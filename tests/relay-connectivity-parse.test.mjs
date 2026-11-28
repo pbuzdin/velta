@@ -13,7 +13,12 @@ const script = new Script(source.slice(start, end), {
   filename: "app/js/app.js",
   lineOffset: source.slice(0, start).split("\n").length - 1,
 });
-const context = createContext({ console });
+const context = createContext({
+  console,
+  // parseConnectivityHtml calls the shared fixed-point tag strip; provide the
+  // real implementation (the module import sits outside the sliced source).
+  stripTagsToText: (await import("../app/js/html-text.js")).stripTagsToText,
+});
 script.runInContext(context);
 const parse = context.parseConnectivityHtml;
 

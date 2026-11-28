@@ -5,6 +5,7 @@
 // proxy (and its CSP has no connect-src for arbitrary Lufi hosts).
 
 import { showModal, toast, confirmModal } from "./ui.js";
+import { stripTagsToText } from "./html-text.js";
 import { escapeHtml, escapeAttr } from "./components.js";
 import { formatBytes, formatDateTime } from "./format.js";
 import { shellProxy } from "./link-preview.js";
@@ -310,7 +311,7 @@ export function wireLargeFileInfo(modal, accountId, msgId) {
     try {
       const proxy = await shellProxy();
       const r = await invoke("lufi_delete", { server: rec.server, short: rec.short, token: rec.token, proxy });
-      if (!r?.success) throw new Error(String(r?.msg || "server refused").replace(/<[^>]*>/g, ""));
+      if (!r?.success) throw new Error(stripTagsToText(String(r?.msg || "server refused")));
       markLufiDeleted(accountId, msgId);
       toast(t("Deleted from the server"), 2200);
     } catch (e) { toast(t("Could not delete: ") + errText(e), 4000, { danger: true }); }

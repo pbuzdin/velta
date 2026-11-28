@@ -6,6 +6,7 @@ import { createNetWatch, NET_DEFAULTS } from "./net-watch.js";
 import "./components.js";
 import { wakeLockAcquire, wakeLockRelease } from "./wakelock.js";
 import { createTransferTracker } from "./transfer-progress.js";
+import { stripTagsToText } from "./html-text.js";
 import { escapeHtml, escapeAttr, buildCategoryChips } from "./components.js";
 import { chatCategoryOf, chatIsUnread, swipeCategoryStep, batteryReactionPlan, chatsInCommon } from "./rpc-core.js";
 import { createLastGood, loadErrorBanner, withTimeout } from "./load-retry.js";
@@ -1182,11 +1183,11 @@ function parseConnectivityHtml(html) {
     if (!colors.length) continue;
     // The core writes the colon inside the bold tag ("<b>domain:</b>") — strip it.
     const domain = ((m[2].match(/<b>([^<]+)<\/b>/) || [])[1] || "relay").replace(/:\s*$/, "");
-    const text = (m[2].split(/<\/b>/i)[1] || "").split(/<br/i)[0].replace(/<[^>]*>/g, "").trim();
+    const text = stripTagsToText((m[2].split(/<\/b>/i)[1] || "").split(/<br/i)[0]);
     // Quota section (quota-list): usage/limit line(s) plus the percent from
     // the progress bar, tag-stripped — e.g. "1.3 GiB of 2 GiB used 67%".
     const quotaEl = m[2].match(/<ul class="quota-list">([\s\S]*?)<\/ul>/);
-    const quota = quotaEl ? quotaEl[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim() : "";
+    const quota = quotaEl ? stripTagsToText(quotaEl[1], " ") : "";
     colors.sort((a, b) => weight[b] - weight[a]);
     out.push({ domain, text, state: stateFor[colors[0]] || "connecting", quota });
   }
@@ -4700,7 +4701,18 @@ function openProfileManagement() {
     // Shown once — the code IS the secret, it cannot be displayed again.
     const genRecovery = async () => {
       const alph = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-      const raw = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => alph[b % alph.length]).join("");
+      // Rejection sampling: mask to 6 bits and reject out-of-range values instead
+      // of taking a modulo — 256 % 30 biases the first letters (CodeQL #14).
+      let raw = "";
+      const rnd = new Uint8Array(16);
+      while (raw.length < 12) {
+        crypto.getRandomValues(rnd);
+        for (const b of rnd) {
+          if (raw.length >= 12) break;
+          const v = b >> 2; // 0..63
+          if (v < alph.length) raw += alph[v];
+        }
+      }
       try {
         await saveWrap("recovery", raw);
         const m = showModal({

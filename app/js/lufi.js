@@ -26,6 +26,7 @@
 // previews). This module is pure logic + storage and runs under node.
 
 import sjcl from "../vendor/sjcl.js";
+import { stripTagsToText } from "./html-text.js";
 import { t } from "./i18n.js";
 
 export const LUFI_SLICE = 750000;
@@ -159,7 +160,7 @@ export async function lufiUpload({ server, file, readSlice, transport, delay, de
       const replyText = await transport.send(buildPartFrame(meta, enc));
       let reply;
       try { reply = JSON.parse(replyText); } catch { throw new Error(t("Unexpected reply from the Lufi server")); }
-      if (!reply || !reply.success) throw new Error(reply?.msg ? String(reply.msg).replace(/<[^>]*>/g, "") : t(t("The Lufi server refused the upload")));
+      if (!reply || !reply.success) throw new Error(reply?.msg ? stripTagsToText(String(reply.msg)) : t(t("The Lufi server refused the upload")));
       if (!/^[A-Za-z0-9_-]+$/.test(String(reply.short || ""))) throw new Error(t("Lufi server sent no file id"));
       short = String(reply.short);
       if (reply.token) token = String(reply.token);
