@@ -187,36 +187,69 @@ export function diagnosticsShareLink(levels) {
   return `velta://diagnostics?${new URLSearchParams({ show: show.join(","), copy: "1" })}`;
 }
 
-export function diagnosticRow(message) {
+export function diagnosticRow(message, { copy = false } = {}) {
   const row = document.createElement("div");
   row.className = "msg-row service";
   row.dataset.msgid = message.id;
+  // No button node in the row: wireDiagCopy injects one on hover, reading
+  // the full text from this expando (JS-owned, not serialized markup). Rows
+  // outside the diagnostics surfaces set no text and never get a button
+  // (#642).
+  if (copy) row._diagText = message.text;
   const bubble = document.createElement("div");
   bubble.className = "service-msg";
   bubble.textContent = diagnosticLine(message);
-  const label = t("Copy text");
-  const copy = document.createElement("button");
-  copy.type = "button";
-  copy.className = "diag-copy-btn";
-  copy.textContent = label;
-  copy.title = label;
-  copy.setAttribute("aria-label", label);
-  copy.addEventListener("click", async e => {
-    e.stopPropagation();
-    const done = ok => {
-      copy.textContent = ok ? t("Copied") : t("Couldn't copy");
-      setTimeout(() => { copy.textContent = label; }, 1200);
-    };
-    try {
-      await navigator.clipboard.writeText(message.text);
-      done(true);
-    } catch {
-      done(false);
-    }
-  });
-  bubble.appendChild(copy);
   row.appendChild(bubble);
   return row;
+}
+
+/**
+ * One delegated listener per container: no copy button sits in the row DOM.
+ * Hovering a diagnostics row injects the button at the row's right edge and
+ * it is removed on leave, so the tree stays lean (#642). Rows without
+ * _diagText (every regular-chat service row) never get a button.
+ */
+export function wireDiagCopy(root) {
+  if (!root?.addEventListener || root.dataset.diagCopyWired) return;
+  root.dataset.diagCopyWired = "1";
+  let live = null;
+  const drop = () => { live?.remove(); live = null; };
+  const inject = row => {
+    drop();
+    const text = row._diagText;
+    if (!text) return;
+    const label = t("Copy text");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "diag-copy-btn";
+    btn.textContent = label;
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.addEventListener("click", async e => {
+      e.stopPropagation();
+      const done = ok => {
+        btn.textContent = ok ? t("Copied") : t("Couldn't copy");
+        setTimeout(() => { btn.textContent = label; }, 1200);
+      };
+      try {
+        await navigator.clipboard.writeText(text);
+        done(true);
+      } catch {
+        done(false);
+      }
+    });
+    row.append(btn);
+    live = btn;
+  };
+  root.addEventListener("pointerover", e => {
+    const row = e.target.closest?.(".msg-row.service");
+    if (!row || live?.parentElement === row) return;
+    inject(row);
+  });
+  root.addEventListener("pointerout", e => {
+    if (live && (!e.relatedTarget || !live.parentElement.contains(e.relatedTarget))) drop();
+  });
+  root.addEventListener("pointerleave", drop);
 }
 
 // #102: core send/relay failures worth surfacing on the relay status line.

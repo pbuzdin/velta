@@ -5,7 +5,7 @@ import { formatTime, formatDay, formatDateTime, formatServerUrl, messageInfoStat
 import { withTimeout } from "./load-retry.js";
 import { escapeHtml, escapeAttr, ticksSvg, setVideoLightboxOpener, noteGestureSwipe, hapticTick } from "./components.js";
 import { bindMenuToggle, showActionBar, showContextMenu, showMessageSheet, showModal, showStickerPicker, closeAllPopups, confirmDeleteMessagesModal, confirmModal, toast, openImageLightbox, openVideoLightbox, CLOSE_SVG, uiZoom } from "./ui.js";
-import { diagnosticRow } from "./diagnostics.js";
+import { DIAGNOSTICS_CHAT_ID, diagnosticRow, wireDiagCopy } from "./diagnostics.js";
 import { attachRecentCommands, recordCommand, recentCommands } from "./recent-commands.js";
 import { recentApps, recordApp, appendAttachLists, openAppBrowser } from "./app-browser.js";
 import { audioPlayerHtml, mountAudioPlayer, decodeAudioDuration } from "./audio-player.js";
@@ -885,6 +885,10 @@ export class ChatView {
     this.scrollEl.after(this.threadPanel);
     wireRowDelegation(this.listEl);
     wireRowDelegation(this.threadPanel);
+    // Diagnostics rows (chat + overlay view share #history) get a hover-
+    // injected copy button through one delegated listener; regular rows
+    // carry no _diagText and are never touched by it (#642).
+    wireDiagCopy(this.listEl);
     // Escape from the composer (locked to the thread) closes the thread too.
     document.getElementById("composer-input")?.addEventListener?.("keydown", e => {
       if (e.key === "Escape" && this.thread && !e.defaultPrevented) { e.preventDefault(); this._closeThread(); }
@@ -2490,8 +2494,6 @@ export class ChatView {
   _chipServiceRow(row, m, alive) {
     const bubble = row.querySelector(".service-msg");
     if (!bubble) return;
-    const copy = bubble.querySelector(".diag-copy-btn");
-    copy?.remove();
     const text = String(m.text || "");
     const full = bubble.textContent || "";
     const at = full.lastIndexOf(text);
@@ -2499,7 +2501,6 @@ export class ChatView {
     const html = serviceChipsHtml(text, m.people);
     if (!html.includes("svc-chip")) return;
     bubble.innerHTML = escapeHtml(full.slice(0, at)) + html + escapeHtml(full.slice(at + text.length));
-    if (copy) bubble.appendChild(copy);
     bubble.addEventListener("click", e => {
       const chip = e.target?.closest?.(".svc-chip");
       if (!chip || !alive()) return;
@@ -2557,18 +2558,15 @@ export class ChatView {
     const own = s?.id === 1; // own: a plain "You" chip, there is no self profile to open
     const name = own ? t("You") : String(s?.name || "").trim();
     if (!s || !name) return;
-    const copy = bubble.querySelector(".diag-copy-btn");
-    copy?.remove();
     const text = String(m.text || "");
     const full = bubble.textContent || "";
     const at = full.lastIndexOf(text);
-    if (!text || at < 0) { if (copy) bubble.appendChild(copy); return; }
+    if (!text || at < 0) return;
     const real = String(s.name || "").trim();
     const lead = !!real && text.startsWith(real) && !/^[\p{L}\p{N}]/u.test(text.slice(real.length));
     const rest = lead ? text.slice(real.length) : " " + text;
     const chip = own ? `<span class="svc-chip is-self">${escapeHtml(name)}</span>` : `<button type="button" class="svc-chip" data-contact-id="${Number(s.id)}" aria-label="${escapeAttr(t("Open profile of {name}", { name }))}">${escapeHtml(name)}</button>`;
     bubble.innerHTML = escapeHtml(full.slice(0, at)) + chip + escapeHtml(rest) + escapeHtml(full.slice(at + text.length));
-    if (copy) bubble.appendChild(copy);
     bubble.addEventListener("click", e => {
       if (!e.target?.closest?.("button.svc-chip") || !alive()) return;
       e.stopPropagation();
@@ -2616,7 +2614,10 @@ export class ChatView {
     const alive = () => this._isCurrent() && this.chat?.id === chatId;
     const liveItem = () => (alive() ? this.msgIndex.get(m.id) : null);
     if (m.kind === "service") {
-      const row = diagnosticRow(m);
+      // The copy button belongs to the diagnostics chat only (#642): other
+      // service rows render without one, and the button is hover-injected
+      // (wireDiagCopy), so no row carries it in the DOM.
+      const row = diagnosticRow(m, { copy: chatId === DIAGNOSTICS_CHAT_ID });
       if (m.people?.length) this._chipServiceRow(row, m, alive);
       if (isWebxdcInfoMsg(m)) this._webxdcInfoRow(row, m, alive);
       if (!item.dayFirst && !item.unreadFirst && !item.readMarker) {
