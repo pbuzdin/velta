@@ -196,7 +196,9 @@ test("members refresh on ChatModified / ContactsChanged", () => {
   assert.match(rpc, /ev\.kind === "ChatModified"\) this\._emitAccount\("chat-members-changed"/);
   assert.match(rpc, /case "ContactsChanged":\s*this\._emitAccount\("chat-members-changed", \{ chatId: 0 \}/);
   const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
-  assert.match(app, /"chat-members-changed", ev => chatView\?\.onMembersChanged/);
+  // #641: the listener also refreshes the bot-name cache on peer renames,
+  // then re-renders the live names — onMembersChanged stays.
+  assert.match(app, /"chat-members-changed", ev => \{[\s\S]*?ensureContactBots\(true\)\.then[\s\S]*?chatView\?\.onMembersChanged\(chatId\);/);
   for (const l of ["ru", "fr"]) {
     assert.ok(JSON.parse(readFileSync(new URL(`../app/locales/${l}.json`, import.meta.url), "utf8"))["Loading members…"]);
   }

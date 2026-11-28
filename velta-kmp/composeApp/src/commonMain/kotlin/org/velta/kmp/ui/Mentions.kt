@@ -34,7 +34,8 @@ internal fun senderFace(
     fallbackName: String,
     cached: SenderFace? = null,
 ): SenderFace {
-    val name = sender?.displayName?.ifBlank { sender.name }?.ifBlank { sender.address }?.ifBlank { null }
+    // #641: a renamed bot's live authname wins (see ContactNameRules).
+    val name = sender?.let { contactDisplayName(it) }?.ifBlank { null }
         ?: member?.name?.ifBlank { null }
         ?: cachedName?.ifBlank { null }
         ?: cached?.name?.ifBlank { null }

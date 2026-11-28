@@ -2393,7 +2393,9 @@ function visibleChats() {
   // so it must kick the bot-flag fetch itself — otherwise contact bots
   // classify as "people" until the next chip interaction.
   // A failed fetch waits for Retry (no 30 s refetch loop on every render).
-  if ((!state.contactBots || state.contactBotsAcct !== core?.accountId) && (cat === "people" || cat === "bots") && state.contactBotsError?.acct !== core?.accountId) ensureContactBots();
+  // #641: fetched for the plain list too — chat titles of bot 1:1 chats
+  // need the live authname, not only the People/Bots chips.
+  if ((!state.contactBots || state.contactBotsAcct !== core?.accountId) && state.contactBotsError?.acct !== core?.accountId) ensureContactBots();
   return state.chats.filter(c => chatCategoryOf(c, chatIsBot) === cat);
 }
 // One entry point for every category change (chip click, swipe): renderChatList
@@ -8033,7 +8035,17 @@ async function boot() {
       if (state.activeChatId) chatView?.onMsgsChanged(state.activeChatId);
       renderLcQueueTray();
     });
-    core.addEventListener("chat-members-changed", ev => chatView?.onMembersChanged(ev?.detail?.chatId || 0));
+    // ContactsChanged also carries peer renames (bot authname updates):
+    // refresh the bot-name cache, then re-render the live names — the core
+    // still re-emits chatlist items with the stale display_name.
+    core.addEventListener("chat-members-changed", ev => {
+      const chatId = ev?.detail?.chatId || 0;
+      ensureContactBots(true).then(() => {
+        scheduleChatListRefresh();
+        refreshActiveChatHeader(chatId);
+      }).catch(() => {});
+      chatView?.onMembersChanged(chatId);
+    });
     core.addEventListener("chat-updated", ev => {
       if (!incrementalChatList()) scheduleChatListRefresh();
       refreshActiveChatHeader(ev?.detail?.chatId);

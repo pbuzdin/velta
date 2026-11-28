@@ -130,10 +130,32 @@ class AppModel(
         private set
     private var contactBotsAcct: Long? = null
 
+    /** contactId -> the bot's live authname (#641). Cleared with the flags. */
+    var contactBotNames by mutableStateOf<Map<Long, String>?>(null)
+        private set
+
     private fun chatIsBot(contactId: Long): Boolean =
         contactBotsAcct == accountId && contactBots?.get(contactId) == true
 
+    /** The bot's current name for a 1:1 chat, or null to keep the core's. */
+    fun botLiveName(contactId: Long?): String? {
+        if (contactId == null || contactBotsAcct != accountId) return null
+        return contactBotNames?.get(contactId)
+    }
+
+    /** Re-stamps bot names onto already-loaded 1:1 rows after a refresh. */
+    private fun applyBotNames() {
+        val map = contactBotNames ?: return
+        if (map.isEmpty()) return
+        chats = chats.map { item ->
+            val live = if (!item.isGroup) botLiveName(item.dmChatContact) else null
+            if (live != null && live != item.name) item.copy(name = live) else item
+        }
+    }
+
     fun ensureContactBots(force: Boolean = false) {
+        // #641: fetched for the plain list too — bot 1:1 titles need the
+        // live authname, not only the People/Bots chips.
         if ((force || chatCategory == "people" || chatCategory == "bots") &&
             (contactBots == null || contactBotsAcct != accountId)
         ) {
@@ -158,8 +180,13 @@ class AppModel(
                 contacts = list
                 // The same call carries the bot flags for the category bar.
                 contactBots = list.associate { it.id to it.isBot }
+                // #641: bots' live names (authname) for chat titles — core
+                // keeps the first-seen display_name on the contact forever.
+                contactBotNames = list.filter { it.isBot && it.authName.isNotBlank() }
+                    .associate { it.id to it.authName }
                 contactBotsAcct = id
                 contactBotsError = null
+                applyBotNames()
             } catch (t: Throwable) {
                 // A failed get_contacts must NOT become "no bots".
                 if (contactBots == null || contactBotsAcct != id) contactBotsError = t.message ?: t.toString()
@@ -2750,6 +2777,10 @@ class AppModel(
                 compareByDescending<ChatListItem> { it.isPinned }
                     .thenByDescending { it.lastUpdated ?: 0L },
             )
+            applyBotNames()
+            // #641: bot 1:1 titles need the live authname — fetch for the
+            // plain list too, not only the People/Bots chips.
+            ensureContactBots()
             scope.launch { loadIdentities(id, items) }
             // Archived count for the list-end link row (web getChatListIds archived:true).
             loadArchivedChats()
@@ -6133,7 +6164,11 @@ class AppModel(
             "ContactsChanged", "IncomingMsgBunch" -> if (forCurrent) {
                 // Names/avatars may change in any chat (sender names are
                 // re-resolved on every group load; the head re-reads).
-                if (event.kind == "ContactsChanged") synchronized(identityCache) { identityCache.clear() }
+                if (event.kind == "ContactsChanged") {
+                    synchronized(identityCache) { identityCache.clear() }
+                    // peer renames ride ContactsChanged: refresh authnames
+                    refreshContacts()
+                }
                 scheduleChatReload(null, head = event.kind == "ContactsChanged")
             }
             "CallEnded" -> if (forCurrent) chatId?.let { recordCallEnded(it) }
