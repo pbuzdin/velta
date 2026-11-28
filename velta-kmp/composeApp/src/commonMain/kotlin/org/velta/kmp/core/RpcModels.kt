@@ -123,6 +123,10 @@ data class Contact(
     val id: Long = 0,
     val name: String = "",
     val displayName: String = "",
+    /** The peer's live From-header name; core never renames a bot's contact
+     *  (Sender header => prevent_rename), so authname is the only current
+     *  name for renamed bots. Core sends camelCase authName. */
+    val authName: String = "",
     val address: String = "",
     val color: String? = null,
     val profileImage: String? = null,

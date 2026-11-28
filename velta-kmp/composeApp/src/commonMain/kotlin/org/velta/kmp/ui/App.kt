@@ -1283,7 +1283,7 @@ private fun ContactRow(contact: org.velta.kmp.core.Contact, onClick: () -> Unit)
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AvatarTile(
-            name = contact.displayName.ifBlank { contact.name.ifBlank { contact.address } },
+            name = contactDisplayName(contact),
             colorHex = contact.color,
             kind = null,
             size = 42.dp,
@@ -1291,7 +1291,7 @@ private fun ContactRow(contact: org.velta.kmp.core.Contact, onClick: () -> Unit)
         )
         Spacer(Modifier.size(10.dp))
         Text(
-            contact.displayName.ifBlank { contact.name.ifBlank { contact.address } },
+            contactDisplayName(contact),
             fontSize = 15.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = Velta.tokens.text,
@@ -1714,7 +1714,7 @@ private fun PickContactsScreen(model: AppModel) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         AvatarTile(
-                            name = contact.displayName.ifBlank { contact.name.ifBlank { contact.address } },
+                            name = contactDisplayName(contact),
                             colorHex = contact.color,
                             kind = null,
                             size = 42.dp,
@@ -1723,7 +1723,7 @@ private fun PickContactsScreen(model: AppModel) {
                         Spacer(Modifier.size(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                contact.displayName.ifBlank { contact.name.ifBlank { contact.address } },
+                                contactDisplayName(contact),
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Velta.tokens.text,
