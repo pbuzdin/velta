@@ -37,6 +37,9 @@ on:
       - 'scripts/e2e-velta-wasm-backup.mjs'
       - '.github/workflows/wasm-core-opt-in.yml'
 
+permissions:
+  contents: read
+
 concurrency:
   group: wasm-core-${{ github.ref }}
   cancel-in-progress: true
