@@ -77,10 +77,12 @@ test("ChatView chips the service row and opens the tapped contact's profile", as
   const m = { id: 9, kind: "service", text: "Member Bob added by Alice.", ts: 0,
     people: [{ id: 11, name: "Alice" }, { id: 12, name: "Bob" }] };
   const row = diagnosticRow(m);
-  assert.equal(row.querySelector(".diag-copy"), null);
-  assert.equal(row.querySelector(".diag-copy-btn").textContent, "Copy text");
+  // #642: no copy button in regular-chat service rows — the button exists
+  // only as a hover injection in the diagnostics surfaces.
+  assert.equal(row.querySelector(".diag-copy-btn"), null);
+  assert.equal(row._diagText, undefined);
   ChatView.prototype._chipServiceRow.call({}, row, m, () => true);
-  assert.equal(row.querySelector(".diag-copy-btn").textContent, "Copy text");
+  assert.equal(row.querySelector(".diag-copy-btn"), null);
   const bubble = row.querySelector(".service-msg");
   assert.match(bubble.innerHTML, /<button type="button" class="svc-chip" data-contact-id="12"[^>]*>Bob<\/button> added by <button[^>]*data-contact-id="11"/);
   const opened = [];

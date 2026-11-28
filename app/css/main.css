@@ -887,21 +887,16 @@ html[data-theme="light"] .service-msg { background: rgba(244,244,244,.8); color:
 .service-msg.webxdc-info:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .service-msg .webxdc-info-icon { width: 1.25em; height: 1.25em; border-radius: 4px; object-fit: cover; vertical-align: -0.25em; margin-right: .35em; }
 .diag-copy-btn {
-  position: absolute; left: 8px; top: 4px;
+  /* Exists only while its row is hovered (wireDiagCopy injects it), so the
+     DOM carries no button between hovers (#642). Right edge: it used to sit
+     on the left and cover the row's content. */
+  position: absolute; right: 8px; top: 4px;
   margin: 0; padding: 0 4px; border: 0; border-radius: 4px;
   background: var(--bg-chat); color: #d7d7de;
   font: inherit; line-height: 1.5; cursor: pointer;
-  display: none;
 }
 html[data-theme="light"] .diag-copy-btn { color: #464b55; }
 .diag-copy-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-@media (hover: hover) and (pointer: fine) {
-  .msg-row.service:hover .diag-copy-btn,
-  .msg-row.service:focus-within .diag-copy-btn { display: inline; }
-}
-@media (hover: none), (pointer: coarse) {
-  .diag-copy-btn { display: inline; }
-}
 
 .msg-sender {
   font-size: calc(var(--msg-font-size) * .871); font-weight: 600; margin-bottom: 2px;

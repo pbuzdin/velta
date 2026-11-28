@@ -30,7 +30,7 @@ test("the bar filters the chat and the link is handled before chat links", () =>
   const html = readFileSync(new URL("../app/index.html", import.meta.url), "utf8");
   const man = readFileSync(new URL("../velta-app/src-tauri/gen/android/app/src/main/AndroidManifest.xml", import.meta.url), "utf8");
   for (const level of ["error", "warning", "info"]) assert.match(html, new RegExp(`data-diag-level="${level}"`));
-  assert.match(app, /shownDiagnostics\(\)\.map\(diagnosticRow\)/);
+  assert.match(app, /shownDiagnostics\(\)\.map\(m => diagnosticRow\(m, \{ copy: true \}\)\)/);
   const handler = app.slice(app.indexOf("async function handleDeeplinkFromUrl"), app.indexOf("function chooseRelayOrNewProfile"));
   assert.ok(handler.includes("parseDiagnosticsLink"));
   assert.ok(handler.indexOf("parseDiagnosticsLink") < handler.indexOf("extractChatLink"));
