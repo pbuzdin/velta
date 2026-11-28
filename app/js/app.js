@@ -5353,7 +5353,7 @@ async function claimAndConfigure(host, token) {
     creds = relayClaimResult(status, body);
     // The invite is consumed at claim time — park the credentials so a
     // configure failure can retry without burning a second invite.
-    sessionStorage.setItem(parkKey, JSON.stringify({ host, token, creds, exp: Date.now() + 30 * 60_000 }));
+    sessionStorage.setItem(parkKey, JSON.stringify({ host, token, creds, exp: Date.now() + 10 * 60_000 }));
   }
   toast(t("Setting up your profile…"));
   if (tauriInvoke() && core.addAccountWithCredentials) {
