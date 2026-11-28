@@ -1,7 +1,8 @@
 package org.velta.kmp
 
-import kotlinx.serialization.json.Json
 import org.velta.kmp.core.Contact
+import org.velta.kmp.core.RpcClient
+import org.velta.kmp.core.RpcTransport
 import org.velta.kmp.ui.contactDisplayName
 import org.velta.kmp.ui.senderFace
 import kotlin.test.Test
@@ -41,7 +42,14 @@ class ContactNameRulesTest {
         val json = """{"id":42,"displayName":"Old Bot Name","name":"Old Bot Name","address":"b@x.org",
             "color":"#888888","authName":"New Bot Name","status":"","isBlocked":false,
             "isKeyContact":false,"e2eeAvail":true,"lastSeen":0,"freshness":"Normal","isBot":true}"""
-        val c = Json.decodeFromString<Contact>(json)
+        // The production decoder (RpcClient.json) — lenient over keys the
+        // model does not render (isKeyContact, e2eeAvail, ...).
+        val transport = object : RpcTransport {
+            override fun start(onLine: (String) -> Unit, onExit: () -> Unit) {}
+            override fun send(line: String) {}
+            override fun close() {}
+        }
+        val c = RpcClient(transport).json.decodeFromString<Contact>(json)
         assertEquals("New Bot Name", c.authName)
         assertEquals("New Bot Name", contactDisplayName(c))
     }
