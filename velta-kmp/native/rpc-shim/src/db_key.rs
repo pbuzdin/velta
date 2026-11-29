@@ -29,6 +29,10 @@ pub struct Prepare {
     pub locked: usize,
     /// Databases re-keyed from the pre-fix key string this run.
     pub rekeyed: usize,
+    /// The attachment re-key scan finished completely this run; the caller
+    /// drops the done-marker only after the core initialized the accounts
+    /// root (#643).
+    pub blobs_done: bool,
     /// Run the core with this key instead of the one passed in: some database
     /// could not be re-keyed yet and still only opens with the legacy key.
     /// Attachments stay under the same key, so nothing is stranded.
@@ -466,9 +470,11 @@ fn reencrypt_blobs(accounts_root: &Path, old_hex: &str, new_hex: &str) -> bool {
         }
     }
     crate::log(&format!("attachments re-keyed: {rewritten} of {}", files.len()));
-    if complete {
-        let _ = fs::write(&done, b"1");
-    }
+    // The done-marker is NOT written here: on a fresh profile this pass runs
+    // BEFORE the core initializes the accounts root, and core's
+    // Accounts::new refuses any non-account entry ("is not empty") — a
+    // marker landing here bricked every fresh install (#643). start_core
+    // drops the marker via write_blobs_done_marker() once the core is up.
     complete
 }
 
@@ -477,6 +483,7 @@ fn reencrypt_blobs(accounts_root: &Path, old_hex: &str, new_hex: &str) -> bool {
 pub fn prepare(accounts_root: &Path, key_hex: Option<&str>) -> Prepare {
     let mut rekeyed = 0;
     let mut key_override = None;
+    let mut blobs_done = false;
     if let Some(new) = key_hex {
         if let Some(old) = legacy_key(new) {
             let (n, pending) = rekey_pass(accounts_root, &old, new);
@@ -486,14 +493,22 @@ pub fn prepare(accounts_root: &Path, key_hex: Option<&str>) -> Prepare {
                 // whole session (databases and attachments) on it.
                 key_override = Some(old);
             } else {
-                reencrypt_blobs(accounts_root, &old, new);
+                blobs_done = reencrypt_blobs(accounts_root, &old, new);
             }
         }
     }
     let mut state = prepare_inner(accounts_root, key_override.as_deref().or(key_hex));
     state.rekeyed = rekeyed;
     state.key_override = key_override;
+    state.blobs_done = blobs_done;
     state
+}
+
+/// Drops the attachment re-key done-marker. Called by start_core only after
+/// the core initialized the accounts root — writing it earlier trips core's
+/// Accounts::new emptiness check on fresh profiles (#643).
+pub fn write_blobs_done_marker(accounts_root: &Path) {
+    let _ = fs::write(accounts_root.join(BLOBS_DONE), b"1");
 }
 
 fn prepare_inner(accounts_root: &Path, key_hex: Option<&str>) -> Prepare {
@@ -503,6 +518,7 @@ fn prepare_inner(accounts_root: &Path, key_hex: Option<&str>) -> Prepare {
         already: 0,
         locked: 0,
         rekeyed: 0,
+        blobs_done: false,
         key_override: None,
     };
     let mut failed = 0;
@@ -734,7 +750,8 @@ mod tests {
         assert!(blob_reads(&r.join("1/dc.db-blobs/a.bin"), &old).is_none());
         assert_eq!(fs::read(r.join("1/dc.db-blobs/plain.txt")).unwrap(), b"legacy plaintext");
         assert!(r.join("1/dc.db.oldkey.bak").exists(), "old copy kept until the next start verifies");
-        assert!(r.join(BLOBS_DONE).exists());
+        assert!(first.blobs_done);
+        assert!(!r.join(BLOBS_DONE).exists(), "prepare never writes the marker — fresh roots must stay empty for Accounts::new (#643)");
 
         let second = prepare(&r, Some(NEW));
         assert_eq!(second.rekeyed, 0);
