@@ -146,6 +146,7 @@ fn worker_main(
     accounts_dir: String,
     stop: Arc<tokio::sync::Notify>,
     ready: std::sync::mpsc::Sender<i32>,
+    blobs_done: bool,
 ) {
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -167,6 +168,12 @@ fn worker_main(
                 return;
             }
         };
+        // The core owns the accounts root now: only after this point may
+        // shim-owned files land in it (#643 — fresh profiles bricked when
+        // the marker preceded Accounts::new).
+        if blobs_done {
+            db_key::write_blobs_done_marker(std::path::Path::new(&accounts_dir));
+        }
         let state = CommandApi::from_arc(accounts.clone()).await;
         let (in_tx, in_rx) = mpsc::unbounded_channel();
         let (out_tx, mut out_rx) = mpsc::channel(64);
@@ -209,6 +216,7 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
     // Never inherit a key from an earlier session in this process: a start
     // that runs keyless must not see the previous start's VELTA_DB_KEY.
     set_core_env(None);
+    let mut blobs_done = false;
     if !db_key.is_empty() {
         // One canonical DEK form: bare hex and `x'hex'` both accepted here,
         // the migration gets bare hex, the core gets `x'hex'`.
@@ -225,6 +233,7 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
             "db-key prepare: migrated {} already {} locked {} rekeyed {}",
             prep.migrated, prep.already, prep.locked, prep.rekeyed
         ));
+        blobs_done = prep.blobs_done;
         if prep.use_key {
             // A database that could not be re-keyed yet keeps the whole
             // session on the legacy key (databases and attachments alike).
@@ -238,7 +247,7 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let handle = match std::thread::Builder::new()
         .name("velta-rpc-shim".into())
-        .spawn(move || worker_main(accounts_dir, stop, ready_tx))
+        .spawn(move || worker_main(accounts_dir, stop, ready_tx, blobs_done))
     {
         Ok(handle) => handle,
         Err(e) => {
