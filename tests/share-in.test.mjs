@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import "./helpers/dom-globals.mjs";
 import {
-  parseSharePayload, shareTextIfUnconsumed, shareViewtype, shareTargets, sharePlan, shareStageKind,
+  parseSharePayload, shareTextIfUnconsumed, shareViewtype, shareTargets, sharePlan, shareStageKind, shareDropsLinkIcon,
   createShareInbox, buildSharePicker,
 } from "../app/js/share-in.js";
 
@@ -147,6 +147,17 @@ test("share plan joins the texts and keeps each file once", () => {
   assert.deepEqual(sharePlan([{ text: "a" }, { file: "content://1" }, { text: "b" }, { file: "content://1" }, { file: "content://2" }, null]),
     { text: "a\n\nb", files: ["content://1", "content://2"] });
   assert.deepEqual(sharePlan([{ text: "" }]), { text: "", files: [] });
+});
+
+test("a link share drops the page favicon and keeps a real photo", () => {
+  const link = "https://github.com/pbuzdin/velta";
+  assert.equal(shareDropsLinkIcon(link, { name: "favicon.png" }), true);
+  assert.equal(shareDropsLinkIcon(link, { name: "apple-touch-icon.png" }), true);
+  assert.equal(shareDropsLinkIcon(link, { width: 32, height: 32 }), true);
+  assert.equal(shareDropsLinkIcon(link, { width: 180, height: 180 }), true);
+  assert.equal(shareDropsLinkIcon(link, { width: 1200, height: 630 }), false);
+  assert.equal(shareDropsLinkIcon(link, { name: "IMG_1.jpg", width: 4000, height: 3000 }), false);
+  assert.equal(shareDropsLinkIcon("look", { width: 32, height: 32, name: "favicon.png" }), false);
 });
 
 test("stage kind: text and one photo/video are staged, the rest is sent", () => {

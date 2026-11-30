@@ -138,7 +138,7 @@ import { linkPreview, linkPreviewCardHtml, linkPreviewMode, firstLink as firstLi
 import { coversMessage, senderPreviewBlocked, itemKey, isItemRevealed, revealItem } from "./text-only-mode.js";
 import { stripTrackingUrl, stripTrackingText, trackingStripEnabled } from "./trackers.js";
 import { getReadMarker, clearReadMarker } from "./read-markers.js";
-import { shareStageKind, shareViewtype } from "./share-in.js";
+import { shareDropsLinkIcon, shareImageSize, shareStageKind, shareViewtype } from "./share-in.js";
 import { initXferUi, maybeSend as xferMaybeSend, noteCard as xferNoteCard, planSend as xferPlanSend, setXferLightboxOpener, paintXferIn } from "./iroh-xfer-ui.js";
 import { THRESHOLD as XFER_THRESHOLD, fileKind, xferVisibleText } from "./iroh-xfer.js";
 import { probeVideo, playLabel } from "./composer-video.js";
@@ -6082,7 +6082,7 @@ export class ChatView {
       input?.focus();
       return "staged";
     }
-    const resolved = [];
+    let resolved = [];
     for (const file of files) {
       let path = file;
       if (/^content:\/\//i.test(file)) {
@@ -6099,6 +6099,8 @@ export class ChatView {
       resolved.push(path);
     }
     let kind = shareStageKind(resolved);
+    const onlyName = resolved.length === 1 ? String(resolved[0]).replace(/\\/g, "/").split("/").pop() : "";
+    if (shareDropsLinkIcon(text, { name: onlyName })) { resolved = []; kind = "text"; }
     if (kind === "image" && !invoke) kind = "send";
     // #470: one big file (Open with, Send to) stages like a picked or
     // dropped one, so the route (Velta Dash or email, or too
@@ -6123,7 +6125,12 @@ export class ChatView {
         const bytes = await attachmentBytes(this.core, path);
         if (!this._isCurrent(session)) return null;
         const name = path.replace(/\\/g, "/").split("/").pop() || "image";
-        this._setPendingMedia("image", new Blob([bytes], { type: exts[extOf(path)] || "image/png" }), path, name);
+        const mime = exts[extOf(path)] || "image/png";
+        const size = await shareImageSize(bytes, mime);
+        if (!this._isCurrent(session)) return null;
+        if (!(size && shareDropsLinkIcon(text, size))) {
+          this._setPendingMedia("image", new Blob([bytes], { type: mime }), path, name);
+        }
       } else if (kind === "video") {
         const path = resolved[0];
         this._setPendingMedia("video", fileUrl(path), path, path.replace(/\\/g, "/").split("/").pop() || "video");

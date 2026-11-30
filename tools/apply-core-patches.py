@@ -3062,7 +3062,8 @@ async fn test_velta_xfer_capability_echo() -> Result<()> {
     # folder, message count, wall time). The measure-first instrument for the
     # sync-speed track (#478-#483): the cold-open backlog cost becomes
     # visible in Diagnostics without a debugger, before any reordering lands
-    # (#479/#480 will need the same anchor family).
+    # (#479/#480 will need the same anchor family). Clock is tools::SystemTime:
+    # Instant::now() panics on wasm32 (#331).
     dict(
         id="#478 sync timing log (imap.rs)",
         file="core/src/imap.rs",
@@ -3079,8 +3080,8 @@ async fn test_velta_xfer_capability_echo() -> Result<()> {
 """,
         where="replace",
         text="""        let mut read_cnt = 0;
-        // VELTA-SYNC-TIMING (#478): wall time for one folder's fetch run.
-        let velta_fetch_started = std::time::Instant::now();
+        // VELTA-SYNC-TIMING (#478). SystemTime, not Instant: Instant::now() panics on wasm32 (#331).
+        let velta_fetch_started = crate::tools::SystemTime::now();
         loop {
             let (n, fetch_more) =
                 Box::pin(self.fetch_new_msg_batch(context, session, folder)).await?;
@@ -3089,7 +3090,10 @@ async fn test_velta_xfer_capability_echo() -> Result<()> {
                 info!(
                     context,
                     "VELTA-SYNC-TIMING {transport_id} {folder}: {read_cnt} messages in {:.2}s",
-                    velta_fetch_started.elapsed().as_secs_f64()
+                    crate::tools::SystemTime::now()
+                        .duration_since(velta_fetch_started)
+                        .unwrap_or_default()
+                        .as_secs_f64()
                 );
                 return Ok(read_cnt > 0);
             }
