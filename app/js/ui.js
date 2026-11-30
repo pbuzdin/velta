@@ -1,5 +1,5 @@
 // ui.js — popup/menu/modal/drawer/toast helpers (plain DOM, no framework)
-import { escapeHtml, escapeAttr, ticksSvg } from "./components.js";
+import { escapeHtml, escapeAttr, ticksSvg, HEADER_KEY, HEADER_STYLES, headerStyle } from "./components.js";
 import { shouldNotifyIncoming } from "./notify-policy.js";
 import { fileUrl } from "./media.js";
 import { linkPreviewMode, setLinkPreviewMode, LINK_PREVIEW_LABELS, LINK_PREVIEW_IP_WARNING } from "./link-preview.js";
@@ -1415,6 +1415,14 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
         <label class="scale-opt" data-amoled-opt${document.documentElement.dataset.theme === "dark" ? "" : " hidden"}><input type="checkbox" role="switch" data-toggle-amoled${localStorage.getItem("velta-amoled") === "1" ? " checked" : ""}><span>${escapeHtml(t("Pure black (AMOLED)"))}</span></label>
       </details>
       <details class="drawer-details">
+        <summary>${ICON.palette}<span data-header-summary>${t("{label}: {state}", { label: t("Chat header"), state: t(HEADER_STYLES.find(([id]) => id === headerStyle())?.[1] || "Gradient") })}</span></summary>
+        <fieldset class="scale-opts" data-header-opts>
+          <legend class="vh">${t("Chat header")}</legend>
+          ${HEADER_STYLES.map(([v, label]) => `<label class="scale-opt"><input type="radio" name="header-style" value="${v}"${v === headerStyle() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+        </fieldset>
+        <div class="bar-opts-hint">${t("1:1 chats. Hue wash is 15% of the contact color over the header.")}</div>
+      </details>
+      <details class="drawer-details">
         <summary>${ICON.language}<span data-lang-summary>${t("{label}: {state}", { label: t("Language"), state: (LANGS.find(([v]) => v === currentLang()) || LANGS[0])[1] })}</span></summary>
         <fieldset class="scale-opts" data-lang-opts>
           <legend class="vh">${t("Language")}</legend>
@@ -1770,6 +1778,16 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     const summary = drawer.querySelector("[data-theme-summary]");
     if (summary) summary.textContent = `${t("{label}: {state}", { label: t("Theme"), state: t(THEME_LABELS[v]) })}`;
     toast(`${t("{label}: {state}", { label: t("Theme"), state: t(THEME_LABELS[v]) })}`);
+  });
+  drawer.querySelector("[data-header-opts]")?.addEventListener("change", e => {
+    const v = e.target?.value;
+    const label = HEADER_STYLES.find(([id]) => id === v)?.[1];
+    if (!label) return;
+    try { if (v === "gradient") localStorage.removeItem(HEADER_KEY); else localStorage.setItem(HEADER_KEY, v); } catch {}
+    const summary = drawer.querySelector("[data-header-summary]");
+    if (summary) summary.textContent = t("{label}: {state}", { label: t("Chat header"), state: t(label) });
+    window.dispatchEvent(new Event("velta-header-style"));
+    toast(t("{label}: {state}", { label: t("Chat header"), state: t(label) }));
   });
 
   // Outside tap closes the drawer. Capture phase, so it wins over whatever

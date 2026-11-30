@@ -2145,6 +2145,15 @@ velta-chat-head.prism-head .cht-name,
 velta-chat-head.prism-head .cht-name-text { color: #f4f4f4; }
 velta-chat-head.prism-head .cht-status { color: rgba(244, 244, 244, .95); }
 velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
+/* Hue wash: 15% of the contact hue over the sidebar. A second background
+   layer, so the name, status and icons keep the theme ink. */
+.chat-head.wash-bar {
+  background:
+    linear-gradient(135deg,
+      color-mix(in srgb, hsl(var(--prism-h, 215) 55% 46%) 15%, transparent),
+      color-mix(in srgb, hsl(calc(var(--prism-h, 215) + 40) 40% 52%) 15%, transparent)),
+    var(--bg-sidebar);
+}
 
 /* ---------- Popups / menus / modals ---------- */
 .pop-overlay {

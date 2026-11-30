@@ -108,6 +108,7 @@ const fmtNum = n => String(n);
 
 export const SETTINGS = [
   oneOf("theme", "Theme", "dw-theme", [["auto", "auto"], ["dark", "dark"], ["light", "light"], ["brutal", "brutal"]], "auto"),
+  oneOf("chat-header", "Chat header", "velta-header", [["gradient", "gradient"], ["wash", "wash"], ["off", "off"]], "gradient", { removeAt: "gradient" }),
   oneOf("language", "Language", "velta-lang", [["english", "en"], ["french", "fr"], ["russian", "ru"]], "en", { removeAt: "en" }),
   offByDefault("amoled", "Pure black (AMOLED)", "velta-amoled"),
   oneOf("interface-scale", "Interface scale", "velta-ui-scale", SCALES, "1", { removeAt: "1" }),

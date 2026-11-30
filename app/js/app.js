@@ -1592,6 +1592,7 @@ function refreshAfterSettingsApply(keys) {
   // Strings are baked at render. Boot reapplies theme, scale and core copies.
   if (has("language")) { location.reload(); return; }
   if (has("theme") || has("amoled")) { state.theme = localStorage.getItem("dw-theme") || "auto"; applyTheme(); }
+  if (has("chat-header") && state.activeChatHead?.chat) replaceChatHead(state.activeChatHead.chat);
   if (has("loop-seal-media")) applyP2pSeal(p2pSealOn());
   if (has("glass-composer")) window.dispatchEvent(new Event("velta-glass-pref"));
   if (has("interface-scale")) applyUiScale();
@@ -4143,6 +4144,9 @@ function bindChatHeadMenu() {
   // Text-only mode (#300) changed in the drawer: the drawer handler already
   // cleared the session's revealed items; re-render the open chat so covered
   // bubbles swap to placeholders (and back) without a reload.
+  window.addEventListener("velta-header-style", () => {
+    if (state.activeChatHead?.chat) replaceChatHead(state.activeChatHead.chat);
+  });
   window.addEventListener("velta-text-only-changed", () => {
     const id = chatView?.chat?.id;
     if (id != null) { chatView.close(); openChat(id); }
