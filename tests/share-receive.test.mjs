@@ -60,6 +60,28 @@ test("one shared photo goes to the attachment strip with the text as caption", a
   assert.ok(calls.some(([cmd]) => cmd === "read_media_bytes"), "preview reads plaintext, not the VLTA staging bytes");
 });
 
+test("a shared link drops a favicon image and keeps the url in the composer", async t => {
+  const { view, node, sent } = await opened(t);
+  shell(view, { "content://chrome/1": "/acc/uploads/favicon.png", "content://chrome/2": "/acc/uploads/preview.png" });
+  const Image = globalThis.Image;
+  const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+  let px = 32;
+  globalThis.Image = class { set src(_) { this.naturalWidth = px; this.naturalHeight = px; queueMicrotask(() => this.onload?.()); } };
+  URL.createObjectURL = () => "blob:icon";
+  URL.revokeObjectURL = () => {};
+  t.after(() => { globalThis.Image = Image; URL.createObjectURL = create; URL.revokeObjectURL = revoke; });
+  node("composer-input").value = "";
+  assert.equal(await view.receiveShare({ text: "https://github.com/pbuzdin/velta", files: ["content://chrome/1"] }), "staged");
+  assert.equal(view.pendingMedia, null);
+  assert.equal(node("composer-input").value, "https://github.com/pbuzdin/velta");
+  assert.equal(sent.length, 0);
+  px = 1200;
+  node("composer-input").value = "";
+  assert.equal(await view.receiveShare({ text: "https://github.com/pbuzdin/velta/issues/1", files: ["content://chrome/2"] }), "staged");
+  assert.equal(view.pendingMedia?.kind, "image");
+  assert.equal(node("composer-input").value, "https://github.com/pbuzdin/velta/issues/1");
+});
+
 test("a shared document is sent with the text as caption; several files go one by one", async t => {
   const { view, sent, changed } = await opened(t);
   shell(view, { "content://d/1": "/acc/uploads/report.pdf", "content://d/2": "/acc/uploads/a.jpg", "content://d/3": "/acc/uploads/b.mp4" });
