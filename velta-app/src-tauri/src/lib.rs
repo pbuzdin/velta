@@ -2060,6 +2060,31 @@ mod seal_hash_tests {
 }
 
 #[cfg(test)]
+mod backup_copy_tests {
+    use super::{backup_copy_outcome, discard_backup_tars};
+
+    #[test]
+    fn backup_copy_keeps_the_tar_unless_the_save_finishes() {
+        assert!(backup_copy_outcome(Ok(()), Ok(()), Ok(())).is_ok());
+        assert!(backup_copy_outcome(Err("write".into()), Ok(()), Ok(())).is_err());
+        assert!(backup_copy_outcome(Ok(()), Err("flush".into()), Ok(())).is_err());
+        assert!(backup_copy_outcome(Ok(()), Ok(()), Err("close".into())).is_err());
+
+        let dir = std::env::temp_dir().join(format!("velta-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("delta-chat-backup.tar"), b"tar").unwrap();
+        std::fs::write(dir.join("note.txt"), b"keep").unwrap();
+        // A failed copy does not reach discard. Calling it only after Ok is
+        // what publish_backup_blocking does; this checks discard itself.
+        discard_backup_tars(&dir);
+        assert!(!dir.join("delta-chat-backup.tar").exists());
+        assert_eq!(std::fs::read(dir.join("note.txt")).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod upload_path_tests {
     use super::{upload_contains, without_verbatim};
 
@@ -3773,19 +3798,37 @@ async fn publish_backup(dir: String, uri: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+/// The cache tar stays unless the bytes were written and the stream was flushed
+/// and closed. A failed save must not delete the only complete copy.
+#[cfg(any(target_os = "android", test))]
+fn backup_copy_outcome(
+    copy: Result<(), String>,
+    flush: Result<(), String>,
+    close: Result<(), String>,
+) -> Result<(), String> {
+    copy?;
+    flush?;
+    close?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "android", test))]
+fn discard_backup_tars(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("tar") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 #[cfg(target_os = "android")]
 fn publish_backup_blocking(dir: String, uri: String) -> Result<(), String> {
     let src = newest_backup_tar(std::path::Path::new(&dir))?;
-    let copied = copy_path_to_content_uri(&src, &uri);
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("tar") {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-    copied
+    copy_path_to_content_uri(&src, &uri)?;
+    discard_backup_tars(std::path::Path::new(&dir));
+    Ok(())
 }
 
 // Java stream copy through one reusable byte[] buffer; `*_label` name the
@@ -3857,14 +3900,16 @@ pub(crate) fn copy_path_to_content_uri(src: &std::path::Path, uri: &str) -> Resu
                     .map_err(|e| format!("OutputStream.write: {e}"))?;
             }
         })();
-        if let Err(e) = env.call_method(&os, "flush", "()V", &[]) {
-            log(&format!("output stream flush: {e}"));
-        }
-        if let Err(e) = env.call_method(&os, "close", "()V", &[]) {
-            log(&format!("output stream close: {e}"));
-        }
+        let flush = env
+            .call_method(&os, "flush", "()V", &[])
+            .map(|_| ())
+            .map_err(|e| format!("output stream flush: {e}"));
+        let close = env
+            .call_method(&os, "close", "()V", &[])
+            .map(|_| ())
+            .map_err(|e| format!("output stream close: {e}"));
         let _ = env.exception_clear();
-        copy_result
+        backup_copy_outcome(copy_result, flush, close)
     })
 }
 
