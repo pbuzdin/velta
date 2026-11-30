@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta 1.5.8: the web app starts again, a quieter header, and a harder security pass — Velta</title>
+  <meta name="description" content="The browser app starts again. A shared link stays a link. A 1:1 header can be a gradient, a light wash, or plain, and a bot's name shows on the message it belongs to. Security fixes in this release were hardened with Gluek.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+    <p><a href="/news">News</a></p>
+    <p class="kicker">Release</p>
+    <h1>Velta 1.5.8: the web app starts again, a quieter header, and a harder security pass</h1>
+    <p><time datetime="2026-11-30">30 November 2026</time> · 4 min read</p>
+    <p>The browser app starts again after a crash on the first sync. A page you share in stays a link. A one-to-one header can keep its color, wash it down, or go plain. Bot names stay current, including a name set on a single message. The security fixes in this release were hardened with <a href="https://github.com/mrgluek">@mrgluek</a>.</p>
+    <div class="body">
+<p>1.5.8 is the release where the public web app comes back, the chat header stops being one look for everyone, and a long list of security fixes lands. Most of that security work is <a href="https://github.com/mrgluek">Gluek</a>'s.</p>
+<h2>The web app starts again</h2>
+<p>A configured profile on velta.cc/web died on the first sync. The inbox timer used a clock that does not exist in the browser build of the core. That path now uses a clock the wasm build has. Open the web app, sign in, and the inbox fetch runs.</p>
+<p>The account snapshot is stricter too. Each checkpoint has one key. The wrap is dropped only after a confirmed rewrite, and a read error is not treated as an empty store.</p>
+<h2>A header you can turn down</h2>
+<p>A one-to-one chat still opens on the contact's Prism gradient. <strong>Chat header</strong> in the drawer now has two other choices. <strong>Hue wash</strong> lays 15% of the contact's color over the header, so the name and the status keep the theme's own ink in light and dark. <strong>Off</strong> leaves the header plain. Groups, channels, Saved messages, and the device chat stay plain either way. The choice exports with the rest of your settings.</p>
+<h2>Bot names, including the one on this message</h2>
+<p>The chat list and the open chat show a bot's current name. A name you set yourself stays. In a group, a bot can also set a sender name on one message. That bubble shows that name. The bot tag and the contact's picture stay, so you can still see it came through the bot.</p>
+<h2>A shared link stays a link</h2>
+<p>Sharing a page into Velta from another app used to attach the site's icon, a tiny square image with a name like favicon. The address now stays in the composer. A photo you share with a link still attaches.</p>
+<p>Backup import is less brittle. An empty or failed backup removes the new profile instead of leaving it behind. The app reloads only after the core has saved the imported state. On Android the backup file is kept unless the write finishes. A fresh install no longer bricks during the first database-key setup.</p>
+<h2>Security, with Gluek</h2>
+<p>Thanks to <a href="https://github.com/mrgluek">@mrgluek</a> for helping harden the security fixes in this release. The ones you can reason about without reading the diff:</p>
+<ul>
+<li><strong>HTML mail</strong> stays local. Remote content in the HTML viewer is off, and the media server sends <code>nosniff</code> and a sandbox policy for HTML and SVG.</li>
+<li><strong>Fetches</strong> that look up a page title, an invite, or a link preview connect only to a public address. The chatmail signup request does not follow redirects.</li>
+<li><strong>Webxdc.</strong> A bridge answer goes only to the app that asked. Each app on Android has its own origin, and only that origin's requests are served. The trust cache clears when you switch accounts.</li>
+<li><strong>Files on Android.</strong> There is no blanket URI grant. The FileProvider is narrower. The installer accepts only the downloaded APK. A content-URI import checks the cursor and the name. A received Dash file name is sanitized, and Dash downloads a file on its own only in an accepted chat where Dash is on.</li>
+<li><strong>Open documents</strong> on the desktop are decrypted copies. Those copies are removed on lock and on the next start. Open asks before it launches an executable.</li>
+<li><strong>Loop.</strong> A pairing invite works once. An unstored message is not acknowledged. A received folder zip does not overwrite a file that is already there, and it refuses entries that share bytes. The node key and history are sealed under the database key and closed on lock.</li>
+<li><strong>The database key</strong> is not swapped out from under a live database. A wrong PIN waits. A biometric unlock requires a real authentication. A cold start with biometrics asks once.</li>
+</ul>
+<p>The same pass pins GitHub Actions to commit SHAs, keeps pull-request builds unsigned, and runs updater signing only on master and tags.</p>
+<h2>Also in this release</h2>
+<ul>
+<li><strong>Auto-download</strong> defaults to 200 KB. Files over the limit download in the background afterwards, newest chat first.</li>
+<li><strong>Photos.</strong> Resize to 2k keeps transparency. The attachment strip has WebP and 2k switches and says why a photo is going out unchanged.</li>
+<li><strong>Diagnostics.</strong> The copy button sits on the diagnostics rows only.</li>
+</ul>
+<ul>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/v1.5.8">Release notes</a></li>
+<li><a href="https://github.com/pbuzdin/velta/compare/v1.5.7...v1.5.8">Compare 1.5.7 with 1.5.8</a></li>
+</ul>
+    </div>
+    <aside>
+      <h2>Get the current build</h2>
+      <p>The current build for Android, Windows, and macOS, plus notes for a self-hosted browser copy.</p>
+      <p><strong><a href="/#download">Download</a></strong></p>
+    </aside>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Compare</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
