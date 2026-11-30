@@ -5054,7 +5054,9 @@ function openProfileManagement() {
     };
     core.addEventListener("imex-progress", onProg);
     job.pending.then(() => finishOk()).catch(err => {
-      if (settled || seen) return;
+      // Progress above 0 is not success. A crash after that (an empty tar
+      // used to panic before progress 0) must still drop the new profile.
+      if (settled) return;
       finishErr(t("Restore failed: couldn't import the backup") + " " + (err?.message || err));
     });
   });

@@ -203,6 +203,9 @@ async fn import_backup(
 ) -> Result<()> {
     let backup_file = File::open(backup_to_import).await?;
     let file_size = backup_file.metadata().await?.len();
+    if file_size == 0 {
+        bail!("backup file is empty");
+    }
     info!(
         context,
         "Import \"{}\" ({} bytes) to \"{}\".",
@@ -299,7 +302,7 @@ where
                 .read
                 .saturating_add(usize_to_u64(buf.filled().len() - before));
 
-            let progress = std::cmp::min(1000 * *this.read / *this.file_size, 999) as u16;
+            let progress = imex_permille(*this.read, *this.file_size);
             if progress > *this.last_progress {
                 this.context.emit_event(EventType::ImexProgress(progress));
                 *this.last_progress = progress;
@@ -536,7 +539,7 @@ where
         if let std::task::Poll::Ready(Ok(written)) = res {
             *this.written = this.written.saturating_add(usize_to_u64(written));
 
-            let progress = std::cmp::min(1000 * *this.written / *this.file_size, 999) as u16;
+            let progress = imex_permille(*this.written, *this.file_size);
             if progress > *this.last_progress {
                 this.context.emit_event(EventType::ImexProgress(progress));
                 *this.last_progress = progress;
@@ -802,6 +805,16 @@ async fn check_backup_version(context: &Context) -> Result<()> {
     Ok(())
 }
 
+/// Thousandths of `total`, capped at 999 so the final 1000 stays the caller's.
+/// A zero total is an empty file or a lied size: dividing would panic the import.
+#[expect(clippy::arithmetic_side_effects)]
+fn imex_permille(done: u64, total: u64) -> u16 {
+    if total == 0 {
+        return 0;
+    }
+    std::cmp::min(1000u64.saturating_mul(done) / total, 999) as u16
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -811,6 +824,14 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::test_utils::{TestContext, TestContextManager, alice_keypair};
+
+    #[test]
+    fn imex_permille_empty_file_does_not_divide() {
+        assert_eq!(imex_permille(0, 0), 0);
+        assert_eq!(imex_permille(1, 0), 0);
+        assert_eq!(imex_permille(50, 100), 500);
+        assert_eq!(imex_permille(100, 100), 999);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_export_public_key_to_asc_file() {
