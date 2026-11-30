@@ -1071,9 +1071,12 @@ export class JsonRpcCore extends EventTarget {
       pinned: !!m.isPinned,
       img: null, // real blobs need blob-dir serving; placeholder for now
       duration: m.duration ? Math.round(m.duration / 1000) : undefined,
+      // A bot or mailing list can set a per-message sender (core
+      // overrideSenderName). That name replaces the contact name on this
+      // bubble. The bot flag and avatar stay the contact's.
       fromContact: out
         ? { id: 1, name: "You", color: "#5aa2e6" }
-        : this._mapContact(sender),
+        : Object.assign(this._mapContact(sender), m.overrideSenderName ? { name: m.overrideSenderName } : null),
     };
     if (vt === "voice" && msg.duration) {
       msg.wave = Array.from({ length: 32 }, () => 4 + Math.floor(Math.random() * 22));

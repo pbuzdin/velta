@@ -83,6 +83,24 @@ test("message info state is Seen plus Encrypted", () => {
   assert.equal(messageInfoState({ from: 0, state: "read" }), "Seen, Encrypted");
 });
 
+test("a bot's per-message sender name replaces the account name", () => {
+  const msg = new JsonRpcCore()._mapMessage({
+    id: 140, chatId: 14, fromId: 58, timestamp: 10, sortTimestamp: 10, receivedTimestamp: 11,
+    state: 13, viewType: "Text", showPadlock: true,
+    overrideSenderName: "Ilya",
+    sender: { id: 58, displayName: "TG Bridge", authName: "TG Bridge", isBot: true, address: "bot@example.org" },
+  });
+  assert.equal(msg.fromContact.name, "Ilya");
+  assert.equal(msg.fromContact.bot, true);
+  assert.equal(msg.fromContact.id, 58);
+  const plain = new JsonRpcCore()._mapMessage({
+    id: 134, chatId: 14, fromId: 20, timestamp: 10, sortTimestamp: 10,
+    state: 13, viewType: "Text",
+    sender: { id: 20, displayName: "Steward Bot", authName: "Steward Bot", isBot: true },
+  });
+  assert.equal(plain.fromContact.name, "Steward Bot");
+});
+
 test("mapped messages keep sent and received instants", () => {
   const msg = new JsonRpcCore()._mapMessage({
     id: 202959, chatId: 1, fromId: 2, timestamp: 100, sortTimestamp: 200, receivedTimestamp: 300,
