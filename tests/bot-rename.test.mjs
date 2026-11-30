@@ -6,12 +6,10 @@ import { JsonRpcCore } from "../app/js/rpc-core.js";
 const src = p => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const app = src("app/js/app.js");
 
-// #641: a Delta Chat bot changes its name via set_config("displayname"); the
-// new name reaches peers only through the From header of its next message.
-// Core never renames the contact (the bot's Sender header triggers
-// prevent_rename), so the display_name stays the first-seen name forever —
-// but authname tracks the live name on every incoming message. Velta shows
-// authname for bots; manual names of non-bot contacts keep winning.
+// A bot renames with set_config("displayname"). The next message updates
+// authname. display_name follows it, unless a local rename filled the name
+// column — then the chat title must show authname. A cached first authname
+// must not cover a chat title the core has already updated.
 
 const BOT = {
   id: 42, displayName: "Old Bot Name", name: "Old Bot Name", address: "bot@example.org",
@@ -79,12 +77,25 @@ test("the bot-name cache is per-account: cleared on account change", async () =>
   assert.equal(core._botNames.size, 0);
 });
 
-test("the app refreshes the bot cache on ContactsChanged and renders it", () => {
-  // the lazy contact fetch no longer waits for the People/Bots chips
-  // the lazy contact fetch no longer waits for the People/Bots chips:
-  // the plain-list render kicks it with the same unloaded/error guard
-  assert.match(app, /#641: fetched for the plain list too[\s\S]*?state\.contactBotsError\?\.acct !== core\?\.accountId\) ensureContactBots\(\);/);
-  assert.doesNotMatch(app, /&& \(cat === "people" \|\| cat === "bots"\) && state\.contactBotsError/);
+test("a cached first authname does not cover a chat title the core already updated", () => {
+  const core = probe();
+  core._mapContact({ ...BOT, displayName: "Old Bot Name", name: "Old Bot Name", authName: "Old Bot Name" });
+  assert.equal(core._botNames.has(42), false); // display_name already is the live name
+  const item = core._mapChatListItem({
+    id: 5, name: "New Bot Name", chatType: "Single", dmChatContact: 42,
+    summaryStatus: 0, lastUpdated: 0,
+  });
+  assert.equal(item.name, "New Bot Name");
+});
+
+test("the plain list fetches bot names, and a live rename reaches the open chat", () => {
+  // The fetch sits above the All/Unread returns. It used to sit below them.
+  const fn = app.slice(app.indexOf("function visibleChats"), app.indexOf("function setChatCategory"));
+  assert.match(fn, /ensureContactBots\(\);/);
+  const fetchAt = fn.indexOf("ensureContactBots()");
+  const allAt = fn.indexOf('if (cat === "all")');
+  assert.ok(fetchAt !== -1 && allAt !== -1 && fetchAt < allAt);
+  assert.match(app, /from\?\.bot && from\.name && applyLiveBotName\(from\.id, from\.name\)/);
+  assert.match(app, /contact\.bot && contact\.name && contact\.name !== chat\.name\)/);
   assert.match(app, /chat-members-changed", ev => \{\s*\n\s*const chatId = ev\?\.detail\?\.chatId \|\| 0;\s*\n\s*ensureContactBots\(true\)\.then/);
-  assert.match(app, /scheduleChatListRefresh\(\);\s*\n\s*refreshActiveChatHeader\(chatId\);/);
 });

@@ -3,20 +3,28 @@ package org.velta.kmp
 import org.velta.kmp.core.Contact
 import org.velta.kmp.core.RpcClient
 import org.velta.kmp.core.RpcTransport
+import org.velta.kmp.ui.botChatTitle
 import org.velta.kmp.ui.contactDisplayName
 import org.velta.kmp.ui.senderFace
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * #641: a Delta Chat bot changes its name via set_config("displayname"); the
- * new name reaches peers only through the From header of the bot's next
- * message. Core never renames the contact (the bot's Sender header triggers
- * prevent_rename), so display_name stays the first-seen name forever while
- * authname tracks the live name. Bots show authname; manual names of humans
- * keep priority.
+ * A bot renames with set_config("displayname"). display_name follows authname
+ * unless a local rename froze it. The chat-title override exists only for
+ * that frozen case — a cached authname must not cover a title core already moved.
  */
 class ContactNameRulesTest {
+    @Test
+    fun `chat title keeps the core name once display_name caught up`() {
+        val caughtUp = Contact(id = 42, displayName = "New Bot Name", name = "", address = "b@x.org", authName = "New Bot Name", isBot = true)
+        assertEquals(null, botChatTitle(caughtUp))
+        val stuck = Contact(id = 42, displayName = "Old Bot Name", name = "Old Bot Name", address = "b@x.org", authName = "New Bot Name", isBot = true)
+        assertEquals("New Bot Name", botChatTitle(stuck))
+        val human = Contact(id = 43, displayName = "Alice", name = "Alice", address = "a@x.org", authName = "Alice Renamed", isBot = false)
+        assertEquals(null, botChatTitle(human))
+    }
+
     @Test
     fun `bot shows the live authname`() {
         val bot = Contact(id = 42, displayName = "Old Bot Name", name = "Old Bot Name", address = "b@x.org", authName = "New Bot Name", isBot = true)

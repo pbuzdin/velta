@@ -143,24 +143,40 @@ class AppModel(
         return contactBotNames?.get(contactId)
     }
 
-    /** Re-stamps bot names onto already-loaded 1:1 rows after a refresh. */
+    /** Re-stamps bot names onto already-loaded 1:1 rows and the open title. */
     private fun applyBotNames() {
         val map = contactBotNames ?: return
         if (map.isEmpty()) return
         chats = chats.map { item ->
-            val live = if (!item.isGroup) botLiveName(item.dmChatContact) else null
+            val id = item.dmChatContact
+            val live = if (!item.isGroup && id != null) map[id] else null
             if (live != null && live != item.name) item.copy(name = live) else item
         }
+        val open = screen as? Screen.Chat ?: return
+        if (open.isGroup) return
+        val live = chats.firstOrNull { it.id == open.chatId }?.dmChatContact?.let { map[it] } ?: return
+        if (live != open.title) screen = open.copy(title = live)
+    }
+
+    /** One fresh contact (the message sender). Keeps a frozen display_name
+     *  from sticking after this message when ContactsChanged never fired. */
+    private fun noteBotContact(contact: Contact?) {
+        if (contact == null || !contact.isBot) return
+        // A late fetch from the account we just left must not stamp this one.
+        if (contactBotsAcct != null && contactBotsAcct != accountId) return
+        val title = botChatTitle(contact)
+        val map = contactBotNames ?: emptyMap()
+        val next = if (title == null) map - contact.id else map + (contact.id to title)
+        if (next == map) return
+        contactBotNames = next
+        if (contactBotsAcct == null) contactBotsAcct = accountId
+        applyBotNames()
     }
 
     fun ensureContactBots(force: Boolean = false) {
-        // #641: fetched for the plain list too — bot 1:1 titles need the
-        // live authname, not only the People/Bots chips.
-        if ((force || chatCategory == "people" || chatCategory == "bots") &&
-            (contactBots == null || contactBotsAcct != accountId)
-        ) {
-            refreshContacts()
-        }
+        // Once per account, including the plain list. The old people/bots
+        // gate skipped the fetch that a frozen bot display_name needs.
+        if (force || contactBots == null || contactBotsAcct != accountId) refreshContacts()
     }
 
     // ---- Contacts view ----
@@ -182,8 +198,7 @@ class AppModel(
                 contactBots = list.associate { it.id to it.isBot }
                 // #641: bots' live names (authname) for chat titles — core
                 // keeps the first-seen display_name on the contact forever.
-                contactBotNames = list.filter { it.isBot && it.authName.isNotBlank() }
-                    .associate { it.id to it.authName }
+                contactBotNames = list.mapNotNull { c -> botChatTitle(c)?.let { c.id to it } }.toMap()
                 contactBotsAcct = id
                 contactBotsError = null
                 applyBotNames()
@@ -3014,7 +3029,7 @@ class AppModel(
                     val c = veltaCore.contact(id, cid)
                     if (c != null) {
                         addr = c.address
-                        contactName = c.displayName
+                        contactName = contactDisplayName(c)
                         lastSeen = c.lastSeen
                         blocked = c.isBlocked
                         description = c.status
@@ -3555,6 +3570,8 @@ class AppModel(
         archivedChats = emptyList()
         contacts = emptyList()
         contactBots = null
+        contactBotNames = null
+        contactBotsAcct = null
         contactBotsError = null
         identities = emptyMap()
         chatMembers = emptyMap()
@@ -5789,7 +5806,7 @@ class AppModel(
             try {
                 val members = veltaCore.chatContactIds(id, chatId).mapNotNull { cid ->
                     val c = runCatching { veltaCore.contact(id, cid) }.getOrNull() ?: return@mapNotNull null
-                    val name = c.displayName.ifBlank { c.name }.ifBlank { return@mapNotNull null }
+                    val name = contactDisplayName(c).ifBlank { return@mapNotNull null }
                     val fpr = runCatching {
                         identityFingerprintFromEncrInfo(veltaCore.contactEncryptionInfo(id, cid) ?: "")
                     }.getOrNull()
@@ -5889,6 +5906,7 @@ class AppModel(
                     openScroll = if (anchor is OpenScroll.Unread && line != null) OpenScroll.Unread(line) else OpenScroll.Bottom
                 }
                 chatMessages = sorted
+                for (m in sorted) noteBotContact(m.sender)
                 hasMoreMessages = from > 0
                 if (followBottom && !opening && (screen as? Screen.Chat)?.chatId == chatId) {
                     openScroll = OpenScroll.Bottom
@@ -6061,6 +6079,7 @@ class AppModel(
                 if ((screen as? Screen.Chat)?.chatId != chatId) return@launch
                 val fetched = veltaCore.messages(id, msgIds.toList())
                 if ((screen as? Screen.Chat)?.chatId != chatId) return@launch
+                for (m in fetched) noteBotContact(m.sender)
                 val byId = fetched.associateBy { it.id }
                 val loaded = chatMessages
                 val touchesWindow = loaded.any { it.id in msgIds }
@@ -6099,7 +6118,9 @@ class AppModel(
         val item = runCatching { veltaCore.chatlistItems(id, listOf(current.chatId)).firstOrNull() }
             .getOrNull() ?: return
         if ((screen as? Screen.Chat)?.chatId != current.chatId) return
-        if (item.name != current.title) screen = current.copy(title = item.name)
+        // Core's item name stays on a local rename. The override is the live one.
+        val live = if (!current.isGroup) botLiveName(item.dmChatContact) ?: item.name else item.name
+        if (live != current.title) screen = current.copy(title = live)
         loadChatHead(item)
     }
 
@@ -6259,17 +6280,21 @@ class AppModel(
         val veltaCore = core ?: return
         val item = runCatching { veltaCore.chatlistItems(eventAccount, listOf(chatId)).firstOrNull() }.getOrNull()
         val msg = incomingMessage(veltaCore, eventAccount, event)
+        if (eventAccount == accountId) noteBotContact(msg?.sender)
         val text = msg?.text.orEmpty()
         if (item?.isMuted == true && !allowsMutedMention(eventAccount, text)) return
         val fallback = L.t("New message")
-        val chatName = item?.name?.ifBlank { null } ?: fallback
+        val group = item?.isGroup == true || item?.chatType == "Group" || item?.chatType == "Mailinglist"
+            || item?.chatType == "OutBroadcast" || item?.chatType == "InBroadcast"
+        val chatName = if (group) item?.name?.ifBlank { null } ?: fallback
+            else msg?.sender?.let { contactDisplayName(it) }?.ifBlank { null } ?: item?.name?.ifBlank { null } ?: fallback
         n.notifyMessage(
             IncomingNotice(
                 accountId = eventAccount,
                 chatId = chatId,
                 chatName = chatName,
                 isGroup = item?.chatType == "Group" || item?.chatType == "Mailinglist",
-                senderName = noticeSenderName(msg?.overrideSenderName, msg?.sender?.displayName, msg?.sender?.name, chatName),
+                senderName = noticeSenderName(msg?.overrideSenderName, msg?.sender?.let { contactDisplayName(it) }, null, chatName),
                 text = if (msg == null) fallback else noticeText(text, msg.viewType, !msg.file.isNullOrEmpty() || !msg.fileName.isNullOrEmpty(), fallback) { L.t(it) },
                 timestampMs = (msg?.timestamp?.takeIf { it > 0 } ?: wallClockSeconds()) * 1000,
                 chatAvatar = item?.avatarPath,
