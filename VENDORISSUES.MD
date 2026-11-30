@@ -778,4 +778,5 @@ now emits one `VELTA-SYNC-TIMING` info line per folder fetch run — transport i
 folder, message count, wall seconds — so a cold-open backlog's cost is visible in
 Diagnostics without a debugger. Deliberately minimal: the newest-first (#479) and
 batch-insert/event-coalescing (#480) ops will anchor on the same loop and need this
-baseline to prove their win. A pure log line; nothing to take upstream.
+baseline to prove their win. A pure log line; nothing to take upstream. The clock is `tools::SystemTime`,
+not `std::time::Instant`: `Instant::now()` panics on wasm32 (#331).

@@ -14,11 +14,41 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 ## Shipped in v1.5.7
 
-`v1.5.7` is the numbered Tauri release (tag `v1.5.7`, 2026-11-27). It is
-everything on master after `v1.5.6` (`badb5636`, 2026-11-21). The version
-fields had been a test train with no tag; the tag is the release, and the
-rows below shipped in it. Nothing is unreleased past this tag. v1.5.6
-history stays in the release notes and `docs/agents/release-ci.md`.
+`v1.5.7` is the last numbered tag (`v1.5.7`, 2026-11-27). It is everything
+on master after `v1.5.6` (`badb5636`, 2026-11-21). The rows below shipped in
+that tag. v1.5.6 history stays in the release notes and
+`docs/agents/release-ci.md`.
+
+## Since v1.5.7
+
+The version field is `1.5.8` (`59fda505`). It is not tagged. Master through
+`aa2510e1` (2026-11-30) is that tree. User-facing notes are
+`.github/release-notes/v1.5.8.md`.
+
+| Area | Issue / change | Landed solution and regression constraint |
+|---|---|---|
+| Sync | #478, 6e8a31e4 | Auto-download defaults to 200 KB. Placeholders catch up in the background, newest chat first. The folder timing log uses tools::SystemTime, not Instant. Instant::now() panics on wasm (#331, 644e3cfe). |
+| Composer photos | #560, #566 | The strip has WebP and 2k chips, replace works for every staged kind, and the cropper fills the modal. 2k keeps transparency. A lossless PNG has a cap. The strip says why a photo sends unchanged. |
+| Desktop accounts root | #559, 84cd49cc | Sidecar and unlock use the real profile's nested accounts root. |
+| Loop / Dash review | #557, #558, #564 | The 1 TiB Loop cap stays. A stored copy is revalidated once. Deflate that shares bytes is refused. A failed Dash send is cleaned up. |
+| Database key | #527, #541, #567, #575, #581, #643, #596 | Key decisions see both accounts-root levels. No re-key without a durable wrap. A live database is never replaced with plain.bak. One DEK form at the shim boundary. The PIN attempt counter stays out of the wrap, and VELTA_DB_KEY is cleared between shim sessions. A fresh install no longer bricks because the re-key done-marker ran before Accounts::new (b6e5157e). KMP encodes both key nibbles and re-keys existing profiles (1658f70f). |
+| HTML mail | #578, 62879d5c | Remote content in the HTML viewer stays off. The media server sends nosniff and a sandbox policy for HTML and SVG. |
+| Dash receive | #576, 8aadfe6c | Auto-download only in an accepted chat with Dash on. Otherwise the row is Download or Request again. Received file names are sanitized. |
+| KMP webxdc | #588, 9819fd4b | One origin per app. Only that origin's requests are served. Links go through the chooser. |
+| KMP biometric | #584, 52c1c7c3 | The biometric key requires a CryptoObject authentication. |
+| Android lock | #583, fbe2cd4c | Auto-lock works with a PIN and no biometric. Wrong PINs wait. |
+| Open attachments | #579, #594, e92a12ce | Desktop Open asks before it launches an executable, and offers Show in folder. |
+| PWA snapshot | #591, c2f675c9, a2b587e4 | One key per checkpoint. The wrap is dropped only after a confirmed rewrite. A read error is not an empty store. The account snapshot is hashed and written one file at a time. |
+| Loop at rest | #592, #626, #607, #628 | The node key and history are sealed under the DEK and closed on lock. A pairing invite is single-use. An unstored message is not acknowledged. A repeated Dash offer keeps its ticket. A folder zip never overwrites a file and refuses entries that share bytes. The KMP ack sweep does not resend a file row as text. |
+| Proxy and fetches | #582, #631, #630 | Relay status and update checks use the configured proxy and skip when it cannot be applied. A direct page-title, invite, or link-preview fetch connects only to a public address. The chatmail signup request does not follow redirects. |
+| Webxdc host | #629, 6ab271ba | A bridge response goes only to the app that asked. The trust cache clears on account switch. |
+| Desktop scratch | #632, 3830931f | Decrypted open-docs are purged on lock and on start. A gunzipped backup uses a private scratch file that is swept. |
+| Android URIs | #633, 71655c7e | No blanket URI grants. The FileProvider is narrower. The installer takes only the downloaded APK. A content-URI import checks the cursor and the name. A biometric cold start unlocks with one confirmation. |
+| Backup import | #331, #634, #635, #644 | The wasm export loop reads bytes and appends the tar without a Tokio runtime. Reload waits until the core has persisted. An empty backup rolls the new profile back (3a0fb601). Android keeps the tar unless flush and close succeed (f27ee744). |
+| Share sheet | 644e3cfe | An https link shared in from another app drops a favicon-named file or a square image of at most 256 px. The link stays in the composer. A real photo shared with a link still attaches. |
+| Bot name | #641, #645 | The list and the open chat show a bot's live authname. A local rename that froze display_name still wins. |
+| Diagnostics copy | #642, 62634165 | The copy button is only on diagnostics rows, injected on hover at the row's right edge. |
+| Security and CI | #639, #577, #627, #637, #638, #570 | Tag-strip sanitizer, unbiased recovery code, tighter workflow permissions. PR builds are unsigned. Updater signing and the PWA deploy run only on master and tags. Actions are pinned to commit SHAs. pwa-web accepts a master workflow_dispatch wasm run. Updater plugin is 2.14.1. |
 
 | Area | Issue / change | Landed solution and regression constraint |
 |---|---|---|
@@ -388,7 +418,7 @@ quilt `tools/apply-core-patches.py`** (anchor + marker ops; never hand-edit
 `core/`, never apply the wasm series in `docs/research/wasm-patches/` to
 production `core/`). The 2.63.0 re-vendor (2aac743) silently dropped two
 hand-made core edits that were never quilt ops (#12, #13 below); v1.4.64
-shipped without them. Restored 2026-10-10. Current quilt at core 2.69.0 (200 ops, 37 files;
+shipped without them. Restored 2026-10-10. Current quilt at core 2.69.0 (214 ops, 39 files;
 intent in VENDORISSUES.MD):
 
 **Refer to core patches by their GitHub tracker issue (e.g. #250), not the quilt op number.** Quilt numbers (#20, #23…) are not clickable and collide with old issue numbers. Use them only where the applicator or series files need them (op ids, `VENDORISSUES.MD` section numbers), and put the issue next to them: "#250 (quilt #29)". Closed #178 still tracks the live quilt #20 and #22-attachment ops, and closed #189 tracks quilt #24. They stay closed because the feature shipped. Wasm series work is tracked in #112 (closed) and #261.
@@ -2740,7 +2770,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 231 files, 1551 tests as of 2026-11-27 (6 skip without
+whole set — 249 files, 1637 tests as of 2026-11-30 (6 skip without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
 present but older than vendored core fails that pin instead of skipping.

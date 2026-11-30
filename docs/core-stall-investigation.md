@@ -35,7 +35,7 @@ of the progress/loader ideas #231–#238, #233 (first-sync strip) and #238
   wake-pending flag so skipped wakes aren't lost; `get_connectivity_html`
   answers "Connecting…" during an IO restart. `tests/core-stall/stop_io_stall.py`
   extended. The #29 state was 196 ops / 37 files (1.5.2); the current quilt,
-  including #30 strict pinned sending, is **200 ops / 37 files**.
+  including #30 strict pinned sending and #33 empty-backup import, is **214 ops / 39 files**.
 
 ## Upstream findings
 

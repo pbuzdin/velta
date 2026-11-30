@@ -111,8 +111,9 @@ resolves, the new device reapplies the tunnel proxy, calls `start_io`
 (unless Sync only active and the user has already left that account), and
 emits `account-changed` without bumping the epoch so the relay line leaves
 "no relay configured" (#118). A rejected import does not start IO. A file
-import still relies on the reload at imex progress 1000, which boots into
-`_startIo`. Profile management → Import backup is that same file import once
+import reloads only after the core has persisted (#634), then boots into
+`_startIo`. An empty tar is refused in core (`imex_permille` / #33) and the
+new profile is rolled back (`3a0fb601`). Profile management → Import backup is that same file import once
 a profile already exists: `beginBackupImport` adds an unconfigured account
 (the core refuses a tar on an account in use), selects it, and deletes it
 again if the import fails. The receive path is `receiveSecondDeviceProfile`,

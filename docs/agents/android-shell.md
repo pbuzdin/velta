@@ -245,7 +245,10 @@ field, a chip per profile when there are several, chat rows that are not
 A profile chip switches and re-opens the picker on that profile. The
 picked chat is opened and `ChatView.receiveShare` takes over: text only →
 composer (appended to a draft); one jpg/png/gif/webp/bmp or video → the
-attachment strip with the text as caption (the user taps Send); a document
+attachment strip with the text as caption (the user taps Send). An https
+link that arrives with a favicon-named file, or a square image of at most
+256 px, drops that icon and keeps the link (`shareDropsLinkIcon`, 644e3cfe).
+A real photo shared with a link still attaches. A document
 or several files → sent at once (one file: text is the caption; several:
 text first, then each file), "Sent to …" toast. `content://` is copied with
 `resolve_content_uri`; a desktop path gets `allow_picked_path` and is

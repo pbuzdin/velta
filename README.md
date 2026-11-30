@@ -18,7 +18,7 @@ Velta shares one web frontend (`app/`) between:
 - **Android mobile** — the same Tauri 2 app, but the Delta Chat core runs in-process inside the APK. A foreground service keeps sync (and notifications) running after the app is backgrounded.
 - **Browser/PWA** — the same frontend as a static site with a WebAssembly build of the Delta Chat core in the tab (forward-ported by Velta's wasm patch series). Mail goes out through a WebSocket proxy on a chatmail relay (the PWA origin and the proxy host can be different domains). A refresh keeps the signed-in account, database included: the browser copy is written when login or an identity restore finishes, when the page goes to the background, and every few seconds, and a copy cut off by a reload is ignored in favour of the previous one. A crash can drop the last few seconds until the next sync. A new deploy reaches an open PWA on its next load; a page that was already open shows an update notice. A public build is published at [velta.cc/web](https://velta.cc/web) by CI (it mints new chatmail accounts through the configured relay even from another origin). Serving `app/` without the wasm dist still falls back to a mock core (UI smoke test). How to host your own copy: [docs/pwa-self-host.md](docs/pwa-self-host.md); standalone WebSocket proxy in one command: [docs/deploy-pwa-websocket-proxy.md](docs/deploy-pwa-websocket-proxy.md).
 
-The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.69.0`, vendored in `core/` and carried with Velta's patch series: 200 quilt operations across 37 files, in patches #10–#30 (relay controls, admin groups, encryption at rest, reply-thread and stall fixes), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
+The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.69.0`, vendored in `core/` and carried with Velta's patch series: 214 quilt operations across 39 files, in patches #10–#30 (relay controls, admin groups, encryption at rest, reply-thread and stall fixes), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
 
 ## Screenshots
 
@@ -616,7 +616,9 @@ management…** row in the settings list.
 - **Export backup** — writes the whole profile (messages, contacts, keys)
   into a timestamped `.tar` in a folder you choose, with an optional
   passphrase (min 6 chars). The profile stays signed in; import via the
-  restore option on the splash. In the browser PWA there is no folder
+  restore option on the splash. A failed or empty import removes the new
+  profile. The app reloads only after the core has saved the imported state.
+  On Android the backup file is kept unless the write finishes. In the browser PWA there is no folder
   picker — the backup downloads straight from the page as
   `velta-backup-<addr>-<date>.tar`. On Android a system save dialog asks
   where to put the `.tar`, so a file manager can reach it.
@@ -856,7 +858,9 @@ The composer has a paper-clip attachment button, and images can also be
 **pasted from the clipboard** (paste a screenshot straight into the composer).
 Both paths run through the same send-image flow: a preview with an optional
 **caption** and a free-form **Crop** step (drag to move the selection, corner
-handle to resize) before sending. Picking two or more photos in the gallery
+handle to resize) before sending. Sharing a web link into Velta from another
+app leaves the link in the composer. A page icon that arrives with that link
+is not attached. A photo you share still is. Picking two or more photos in the gallery
 sends each one immediately as its own message, with no caption strip. One
 photo still stops in the strip. In the browser those photos are written
 into the local core and sent the same way. The drawer's **Image quality** setting controls what happens to the images
@@ -876,7 +880,8 @@ Transparency is still never converted for size alone when the resize is
 off. Tiny originals are never touched. Small photos, GIFs, animated images
 and files are never touched. A transcoded photo also leaves with its real
 extension (`.webp` when the codec changed); a same-format resample keeps
-its name. A pasted screenshot is written under the app's `uploads/` folder and encrypted there before send. From the attachment menu you
+its name. The attachment strip has WebP and 2k switches for a staged photo,
+and it says why a photo is going out unchanged. A pasted screenshot is written under the app's `uploads/` folder and encrypted there before send. From the attachment menu you
 can send:
 
 **Voice message** (not offered in local groups) records from the
@@ -906,7 +911,7 @@ Real media blobs live in the Delta Chat account directory and cannot be reached 
 2. **Loopback media HTTP server** — `127.0.0.1` on an ephemeral port (the CSP allows `http://127.0.0.1:*`, so two Velta builds on one device never collide), random per-launch token compared in constant time and kept out of logs, account-directory-scoped, capped concurrent connections, real ranges. This is the probe-negative path and the one-shot per-element fallback: `<img>`/`<video>`/`<audio>` that fail on a blobfile URL swap to it once before showing an error placeholder. On Android this server remains what `<video>`/`<audio>` can always rely on, since the asset protocol there answers the first range read but fails mid-file ones, which kills demuxing of moov-at-end MP4s (most phone recordings). Cleartext is permitted app-wide (network security config) so user-opened http links render in the in-app browser; the SPA itself never navigates top-level and its CSP blocks plain-http subresources, so the shell's own cleartext traffic stays the loopback media server.
 3. **Tauri asset protocol** — plain GETs (static assets) work everywhere.
 
-Documents open in the system default app from a decrypted temp copy (`open_document`; desktop via `plugin:opener|open_path`, Android via ACTION_VIEW + FileProvider, with Save as… when no app can open it); in the PWA, pdf/text open in a new tab and other files download (since 1.5.3). Since 1.5.4 the message context menu has "Show in folder" on desktop, revealing the attachment's file in the file manager (#279). Video rows render a native `<video preload="metadata">` element — the browser decodes and paints the first frame directly (no extraction pipeline); the file size badge sits top-left, the duration bottom-right, and a centered play button is shown while paused.
+Documents open in the system default app from a decrypted temp copy (`open_document`; desktop via `plugin:opener|open_path`, Android via ACTION_VIEW + FileProvider, with Save as… when no app can open it); in the PWA, pdf/text open in a new tab and other files download (since 1.5.3). Since 1.5.4 the message context menu has "Show in folder" on desktop, revealing the attachment's file in the file manager (#279). Since 1.5.8, Open on desktop asks before it launches an executable attachment. Video rows render a native `<video preload="metadata">` element — the browser decodes and paints the first frame directly (no extraction pipeline); the file size badge sits top-left, the duration bottom-right, and a centered play button is shown while paused.
 
 ### Video placeholder: first frame and badges
 
@@ -1412,7 +1417,8 @@ the bubble — tap one and the command lands in the composer, ready to send.
 Works for any bot chat; the chips are extracted from the bot's own message
 text, so nothing needs to be configured per bot. Every bubble a bot sends
 also carries a small bordered **bot** tag next to the timestamp, so bot
-messages are distinguishable at a glance.
+messages are distinguishable at a glance. The chat list and the open chat
+show the bot's current name. A name you set yourself stays.
 
 Typing `/` in the composer opens a popup of the commands you sent recently in
 that chat (or across the profile when the chat has none yet); arrow keys and
