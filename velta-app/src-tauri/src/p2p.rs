@@ -6232,8 +6232,9 @@ mod tests {
         for e in std::fs::read_dir(&dir).unwrap().flatten() {
             disk.extend(std::fs::read(e.path()).unwrap());
         }
-        for secret in [&old_secret[..], "Sealed-Name-Zed", "history-secret-text", &b.to_string()] {
-            assert!(!disk.windows(secret.len()).any(|w| w == secret.as_bytes()), "{secret} on disk in plaintext");
+        for (i, secret) in [&old_secret[..], "Sealed-Name-Zed", "history-secret-text", &b.to_string()].iter().enumerate() {
+            // Name the probe by index: a failure must not print key material.
+            assert!(!disk.windows(secret.len()).any(|w| w == secret.as_bytes()), "probe #{i} on disk in plaintext");
         }
 
         // App lock: the engine closes, the key goes away.

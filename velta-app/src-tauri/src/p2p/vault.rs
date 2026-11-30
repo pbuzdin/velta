@@ -303,8 +303,9 @@ mod tests {
         begin(&dir, Some(key(1))).unwrap();
 
         let disk = all_bytes(&dir);
-        for secret in [&hex[..], "Alice-secret-name", "peer-secret-id", "group-secret", "chat-secret-1", "chat-secret-2"] {
-            assert!(!contains(&disk, secret), "{secret} still on disk in plaintext");
+        for (i, secret) in [&hex[..], "Alice-secret-name", "peer-secret-id", "group-secret", "chat-secret-1", "chat-secret-2"].iter().enumerate() {
+            // Name the probe by index: a failure must not print key material.
+            assert!(!contains(&disk, secret), "probe #{i} still on disk in plaintext");
         }
         assert!(has_sealed_state(&dir));
         assert_eq!(read(&dir.join("identity.key")).unwrap(), hex.as_bytes());

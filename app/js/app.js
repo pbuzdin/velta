@@ -5367,13 +5367,16 @@ function extractRelayInviteJoin(rawUrl = location.href) {
   return host && token ? { host, token } : null;
 }
 
+// Claimed relay credentials parked in memory only (never Web Storage: the
+// password must not sit in cleartext on disk/profile storage).
+let parkedInviteCreds = null;
+
 async function claimAndConfigure(host, token) {
-  const parkKey = "velta-invite-creds";
+  // Drop anything older builds parked in sessionStorage.
+  try { sessionStorage.removeItem("velta-invite-creds"); } catch {}
   let creds = null;
-  try {
-    const parked = JSON.parse(sessionStorage.getItem(parkKey) || "null");
-    if (parked?.host === host && parked?.token === token && parked.exp > Date.now()) creds = parked.creds;
-  } catch {}
+  const parked = parkedInviteCreds;
+  if (parked?.host === host && parked?.token === token && parked.exp > Date.now()) creds = parked.creds;
   if (!creds) {
     toast(t("Claiming invite…"));
     const invoke = tauriInvoke();
@@ -5404,7 +5407,7 @@ async function claimAndConfigure(host, token) {
     creds = relayClaimResult(status, body);
     // The invite is consumed at claim time — park the credentials so a
     // configure failure can retry without burning a second invite.
-    sessionStorage.setItem(parkKey, JSON.stringify({ host, token, creds, exp: Date.now() + 10 * 60_000 }));
+    parkedInviteCreds = { host, token, creds, exp: Date.now() + 10 * 60_000 };
   }
   toast(t("Setting up your profile…"));
   if (tauriInvoke() && core.addAccountWithCredentials) {
@@ -5414,7 +5417,7 @@ async function claimAndConfigure(host, token) {
     await core.configureWithCredentials(creds.email, creds.password);
     if (core.startIo) await core.startIo();
   }
-  sessionStorage.removeItem(parkKey);
+  parkedInviteCreds = null;
   const epoch = core.accountEpoch;
   await accountRefreshPromise;
   if (accountIsCurrent(epoch)) await askNotificationPermission();
