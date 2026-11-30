@@ -17,7 +17,8 @@ build/test commands, and conventions as they actually exist in this checkout.
 `v1.5.7` is the last numbered tag (`v1.5.7`, 2026-11-27). It is everything
 on master after `v1.5.6` (`badb5636`, 2026-11-21). The rows below shipped in
 that tag. v1.5.6 history stays in the release notes and
-`docs/agents/release-ci.md`.
+`docs/agents/release-ci.md`. README describes the last tag only. Unreleased
+work stays out of it.
 
 ## Since v1.5.7
 
