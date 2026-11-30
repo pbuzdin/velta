@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Velta 1.5.8: the web app starts again, a quieter header, and a harder security pass — Velta</title>
-  <meta name="description" content="The browser app starts again. A shared link stays a link. A 1:1 header can be a gradient, a light wash, or plain, and a bot's name shows on the message it belongs to. Security fixes in this release were hardened with Gluek.">
+  <meta name="description" content="The browser app starts again. A shared link stays a link. A 1:1 header can be a gradient, a light wash, or plain, and a bot's name shows on the message it belongs to.">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -61,9 +61,9 @@
     <p class="kicker">Release</p>
     <h1>Velta 1.5.8: the web app starts again, a quieter header, and a harder security pass</h1>
     <p><time datetime="2026-11-30">30 November 2026</time> · 4 min read</p>
-    <p>The browser app starts again after a crash on the first sync. A page you share in stays a link. A one-to-one header can keep its color, wash it down, or go plain. Bot names stay current, including a name set on a single message. The security fixes in this release were hardened with <a href="https://github.com/mrgluek">@mrgluek</a>.</p>
+    <p>The browser app starts again after a crash on the first sync. A page you share in stays a link. A one-to-one header can keep its color, wash it down, or go plain. Bot names stay current, including a name set on a single message.</p>
     <div class="body">
-<p>1.5.8 is the release where the public web app comes back, the chat header stops being one look for everyone, and a long list of security fixes lands. Most of that security work is <a href="https://github.com/mrgluek">Gluek</a>'s.</p>
+<p>1.5.8 is the release where the public web app comes back, the chat header stops being one look for everyone, and a long list of security fixes lands.</p>
 <h2>The web app starts again</h2>
 <p>A configured profile on velta.cc/web died on the first sync. The inbox timer used a clock that does not exist in the browser build of the core. That path now uses a clock the wasm build has. Open the web app, sign in, and the inbox fetch runs.</p>
 <p>The account snapshot is stricter too. Each checkpoint has one key. The wrap is dropped only after a confirmed rewrite, and a read error is not treated as an empty store.</p>
@@ -74,8 +74,8 @@
 <h2>A shared link stays a link</h2>
 <p>Sharing a page into Velta from another app used to attach the site's icon, a tiny square image with a name like favicon. The address now stays in the composer. A photo you share with a link still attaches.</p>
 <p>Backup import is less brittle. An empty or failed backup removes the new profile instead of leaving it behind. The app reloads only after the core has saved the imported state. On Android the backup file is kept unless the write finishes. A fresh install no longer bricks during the first database-key setup.</p>
-<h2>Security, with Gluek</h2>
-<p>Thanks to <a href="https://github.com/mrgluek">@mrgluek</a> for helping harden the security fixes in this release. The ones you can reason about without reading the diff:</p>
+<h2>Security</h2>
+<p>Thanks to <a href="https://github.com/mrgluek">@mrgluek</a> for helping harden the security fixes in this release.</p>
 <ul>
 <li><strong>HTML mail</strong> stays local. Remote content in the HTML viewer is off, and the media server sends <code>nosniff</code> and a sandbox policy for HTML and SVG.</li>
 <li><strong>Fetches</strong> that look up a page title, an invite, or a link preview connect only to a public address. The chatmail signup request does not follow redirects.</li>
