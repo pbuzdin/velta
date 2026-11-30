@@ -47,6 +47,15 @@ test("verify fails when an op's marker AND anchor are both gone (scratch copy)",
   }
 });
 
+test("#478 sync timing uses SystemTime (Instant::now panics on wasm32, #331)", () => {
+  const tool = readFileSync(new URL("../tools/apply-core-patches.py", import.meta.url), "utf8");
+  const imap = readFileSync(new URL("../core/src/imap.rs", import.meta.url), "utf8");
+  for (const src of [tool, imap]) {
+    assert.match(src, /let velta_fetch_started = crate::tools::SystemTime::now\(\);/);
+    assert.equal(src.includes("velta_fetch_started = std::time::Instant::now()"), false);
+  }
+});
+
 test("#14 reply counts/ids skip hidden rows (send_edit_request's quoting copy is not a reply)", async () => {
   const tool = readFileSync(new URL("../tools/apply-core-patches.py", import.meta.url), "utf8");
   const chat = readFileSync(new URL("../core/src/chat.rs", import.meta.url), "utf8");
