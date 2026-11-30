@@ -67,6 +67,14 @@ test("import pane: PWA shows the tab and writes the picked tar into memfs", () =
   assert.ok(stripped.includes("core.beginBackupImport(picked, importPass.value || null)"), "import still lands in a fresh profile");
 });
 
+test("import failure rolls the new profile back even after progress was shown", () => {
+  const start = source.indexOf("job.pending.then(() => finishOk()).catch");
+  assert.ok(start !== -1, "import completion handler present");
+  const catchBody = source.slice(start, start + 400);
+  assert.match(catchBody, /if \(settled\) return;/);
+  assert.doesNotMatch(catchBody, /settled \|\| seen/);
+});
+
 test("splash restore is offered in the PWA, not only in the desktop app", () => {
   assert.ok(stripped.includes("data-restore"), "splash has a restore action");
   assert.ok(stripped.includes("VELTA_PWA?.wasmCore") && stripped.includes("data-restore"), "wasm PWA can show restore");

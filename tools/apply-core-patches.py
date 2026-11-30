@@ -3100,6 +3100,71 @@ async fn test_velta_xfer_capability_echo() -> Result<()> {
         }
 """,
     ),
+
+    # ---- empty backup import: 1000 * read / file_size panics on 0, and the
+    # UI treats a missing ImexProgress(0) as "keep the new profile".
+    dict(
+        id="#33 empty backup file bails before the stream (imex.rs)",
+        file="core/src/imex.rs",
+        applied='bail!("backup file is empty");',
+        anchor="    let file_size = backup_file.metadata().await?.len();\n",
+        where="replace",
+        text="""    let file_size = backup_file.metadata().await?.len();
+    if file_size == 0 {
+        bail!("backup file is empty");
+    }
+""",
+    ),
+    dict(
+        id="#33 import progress does not divide by zero (imex.rs)",
+        file="core/src/imex.rs",
+        applied="let progress = imex_permille(*this.read, *this.file_size);",
+        anchor="            let progress = std::cmp::min(1000 * *this.read / *this.file_size, 999) as u16;\n",
+        where="replace",
+        text="            let progress = imex_permille(*this.read, *this.file_size);\n",
+    ),
+    dict(
+        id="#33 export progress does not divide by zero (imex.rs)",
+        file="core/src/imex.rs",
+        applied="let progress = imex_permille(*this.written, *this.file_size);",
+        anchor="            let progress = std::cmp::min(1000 * *this.written / *this.file_size, 999) as u16;\n",
+        where="replace",
+        text="            let progress = imex_permille(*this.written, *this.file_size);\n",
+    ),
+    dict(
+        id="#33 imex_permille (imex.rs)",
+        file="core/src/imex.rs",
+        applied="fn imex_permille(done: u64, total: u64) -> u16 {",
+        anchor="#[cfg(test)]\nmod tests {\n",
+        where="before",
+        text="""/// Thousandths of `total`, capped at 999 so the final 1000 stays the caller's.
+/// A zero total is an empty file or a lied size: dividing would panic the import.
+#[expect(clippy::arithmetic_side_effects)]
+fn imex_permille(done: u64, total: u64) -> u16 {
+    if total == 0 {
+        return 0;
+    }
+    std::cmp::min(1000u64.saturating_mul(done) / total, 999) as u16
+}
+
+""",
+    ),
+    dict(
+        id="#33 imex_permille test (imex.rs)",
+        file="core/src/imex.rs",
+        applied="fn imex_permille_empty_file_does_not_divide() {",
+        anchor="    #[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\n    async fn test_export_public_key_to_asc_file() {\n",
+        where="before",
+        text="""    #[test]
+    fn imex_permille_empty_file_does_not_divide() {
+        assert_eq!(imex_permille(0, 0), 0);
+        assert_eq!(imex_permille(1, 0), 0);
+        assert_eq!(imex_permille(50, 100), 500);
+        assert_eq!(imex_permille(100, 100), 999);
+    }
+
+""",
+    ),
 ]
 
 

@@ -47,7 +47,18 @@ const s = globalThis.__glueStore;
 export default async function () {}
 export function vfs_mkdirp() {}
 export function vfs_write(p, b) { s.memfs.set(p, new Uint8Array(b)); }
-export function vfs_read(p) { if (!s.memfs.has(p)) throw new Error("ENOENT " + p); return s.memfs.get(p); }
+let poisonPrev = null;
+export function vfs_read(p) {
+  if (!s.memfs.has(p)) throw new Error("ENOENT " + p);
+  const src = s.memfs.get(p);
+  if (!s.poison) return src;
+  // Zero the previous buffer. A snapshot that kept every file's bytes and
+  // wrote them later persists those zeros.
+  if (poisonPrev) poisonPrev.fill(0);
+  const copy = new Uint8Array(src);
+  poisonPrev = copy;
+  return copy;
+}
 export function vfs_remove(p) { s.memfs.delete(p); }
 export async function vfs_list(p) {
   const pre = p.endsWith("/") ? p : p + "/"; const out = new Set();
@@ -156,6 +167,21 @@ test("a blob written during the walk never leaves the saved db pointing at nothi
   await boot();
   assert.equal(text(store.dbs.get(DB)), "selfavatar=" + BLOB);
   assert.equal(text(store.memfs.get(BLOB)), "jpeg");
+});
+
+test("each account file is copied before the next one is read", async () => {
+  await boot();
+  store.poison = true;
+  store.memfs.set("/accounts/accounts.toml", bytes("toml-ok"));
+  store.memfs.set("/accounts/uuid-1/dc.db-blobs/a.jpg", bytes("jpeg-a"));
+  store.memfs.set("/accounts/uuid-1/dc.db-blobs/b.jpg", bytes("jpeg-b"));
+  store.dbs.set(DB, bytes("configured=1"));
+  assert.equal((await checkpoint()).type, "checkpoint-done");
+  store.poison = false;
+  await boot();
+  assert.equal(text(store.memfs.get("/accounts/accounts.toml")), "toml-ok");
+  assert.equal(text(store.memfs.get("/accounts/uuid-1/dc.db-blobs/a.jpg")), "jpeg-a");
+  assert.equal(text(store.memfs.get("/accounts/uuid-1/dc.db-blobs/b.jpg")), "jpeg-b");
 });
 
 test("remove-file only touches /uploads/<name>", async () => {

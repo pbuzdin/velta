@@ -297,22 +297,27 @@ async function snapshot() {
     // are captured at one point of the core's timeline.
     for (const name of glue.sqlite_list()) dbs.push({ name, bytes: glue.sqlite_export(name) });
   }
-  const files = [];
+  // Paths only. Holding every blob's bytes (then a second copy for the hash)
+  // every 8 s killed the tab once the mailbox had photos.
+  const paths = [];
   const walk = async (path) => {
     for (const entry of await glue.vfs_list(path)) {
       if (entry.endsWith("/")) await walk(entry);
-      else {
-        // Deleted between list and read (housekeeping): skip, not fail.
-        let bytes;
-        try { bytes = glue.vfs_read(entry); } catch { continue; }
-        files.push({ path: entry, bytes });
-      }
+      else paths.push(entry);
     }
   };
   await walk("/accounts");
+  const parts = [];
+  for (const d of dbs) parts.push("db:" + d.name + "\0" + await sha256Hex(d.bytes));
+  for (const entry of paths) {
+    // Deleted between list and read (housekeeping): skip, not fail.
+    let bytes;
+    try { bytes = glue.vfs_read(entry); } catch { continue; }
+    parts.push(entry + "\0" + await sha256Hex(bytes));
+  }
   // The digest is over plaintext, so it is tagged with the mode it was
   // written in: the same data under another mode must be rewritten.
-  const digest = (key ? "enc:" : "plain:") + await digestOf(files, dbs);
+  const digest = (key ? "enc:" : "plain:") + await sha256Hex(new TextEncoder().encode(parts.join("\n")));
   if (digest === lastDigest) return;
   const next = generation + 1;
   // A worker killed mid-write can leave a partial snap-<next>; start clean.
@@ -324,11 +329,15 @@ async function snapshot() {
   if (key) await writeFile(snap, "enc", new Uint8Array([1]));
   const put = async (dir, name, bytes, aad) =>
     writeFile(dir, name, key ? await crypt.encryptFile(key, bytes, aad) : bytes);
-  for (const f of files) {
-    const parts = f.path.split("/").filter(Boolean);
+  // shortcut: a file removed between the hash pass and this write is missing
+  // from this snapshot; the next checkpoint writes the tree again.
+  for (const entry of paths) {
+    let bytes;
+    try { bytes = glue.vfs_read(entry); } catch { continue; }
+    const partsOf = entry.split("/").filter(Boolean);
     let dir = snap;
-    for (let i = 0; i < parts.length - 1; i++) dir = await dir.getDirectoryHandle(parts[i], { create: true });
-    await put(dir, parts[parts.length - 1], f.bytes, fileAad(f.path, next));
+    for (let i = 0; i < partsOf.length - 1; i++) dir = await dir.getDirectoryHandle(partsOf[i], { create: true });
+    await put(dir, partsOf[partsOf.length - 1], bytes, fileAad(entry, next));
   }
   if (dbs.length) {
     const dir = await snap.getDirectoryHandle("sqlite", { create: true });
@@ -349,12 +358,8 @@ async function snapshot() {
   }
 }
 
-async function digestOf(files, dbs) {
-  const parts = [];
-  for (const f of files) parts.push(new TextEncoder().encode(f.path + "\0"), f.bytes);
-  for (const d of dbs) parts.push(new TextEncoder().encode("db:" + d.name + "\0"), d.bytes);
-  const buf = await new Blob(parts).arrayBuffer();
-  const h = await crypto.subtle.digest("SHA-256", buf);
+async function sha256Hex(bytes) {
+  const h = await crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 

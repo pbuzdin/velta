@@ -761,6 +761,15 @@ the `parse_vcard` op also covers the call line (`parse_vcard(&vcard)`); left
 outside the op at first, it showed up as tree-check drift. Velta-only
 sealing, so nothing goes upstream.
 
+### #33. Empty backup import divides by zero (core/src/imex.rs)
+
+**Status: patched locally (quilt ops "#33 …", 5 ops, 1 file).** `ProgressReader`
+and `ProgressWriter` computed `1000 * done / file_size`. A 0-byte file (and a
+transfer that reports size 0) panicked before `ImexProgress(0)`, so the app
+kept the fresh empty profile. `import_backup` now bails on an empty file, and
+`imex_permille` returns 0 when the total is 0. Upstream-worthy: the division
+is in stock chatmail/core.
+
 ### #478. Sync timing log (core/src/imap.rs)
 
 **Status: patched locally (quilt op "#478 sync timing log", 1 op, 1 file).** The
