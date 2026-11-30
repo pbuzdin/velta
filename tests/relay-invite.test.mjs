@@ -33,7 +33,8 @@ test("join deep link, claim flow, and reload resume are wired", () => {
   assert.ok(app.includes('h.startsWith("#/join")'), "hash gate");
   assert.ok(app.includes("async function claimAndConfigure(host, token)"), "claim+configure extracted");
   assert.ok(app.includes('res = await fetch(`https://${host}/i/claim?t=${encodeURIComponent(token)}`'), "claims against the relay origin");
-  assert.ok(app.includes('sessionStorage.setItem(parkKey'), "claimed credentials parked for configure retries");
+  assert.ok(app.includes("parkedInviteCreds = { host, token, creds"), "claimed credentials parked (in memory) for configure retries");
+  assert.ok(!app.includes('sessionStorage.setItem(parkKey') && !app.includes('setItem("velta-invite-creds"'), "relay password never written to Web Storage");
   assert.ok(app.includes("async function createAccountFromRelayInvite(host, token)"), "entry point exists");
   assert.ok(app.includes('sessionStorage.setItem("velta-pending-invite", JSON.stringify({ host, token }))'), "paste-path stash before a tunnel-switch reload");
   assert.ok(app.includes('sessionStorage.getItem("velta-pending-invite")'), "boot resumes a stashed invite");
