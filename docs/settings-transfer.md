@@ -66,6 +66,7 @@ local-chat-typing: on
 | Key | Values | Storage |
 | --- | --- | --- |
 | `theme` | `auto`, `dark`, `light`, `brutal` | `dw-theme` |
+| `chat-header` | `gradient`, `wash`, `off` (absent = gradient) | `velta-header` |
 | `language` | `english`, `french`, `russian` | `velta-lang` |
 | `amoled` | on/off (absent = off) | `velta-amoled` |
 | `interface-scale` | `small`, `normal`, `large` | `velta-ui-scale` |
