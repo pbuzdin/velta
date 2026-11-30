@@ -8,6 +8,16 @@ import { avatarFill, nameHue } from "./name-color.js";
 import { LOOP_SVG, P, svg, labelled } from "./icons.js";
 import { t } from "./i18n.js";
 
+// 1:1 header color. Absent storage is the opaque gradient shipped with #519.
+export const HEADER_KEY = "velta-header";
+export const HEADER_STYLES = [["gradient", "Gradient"], ["wash", "Hue wash"], ["off", "Off"]];
+export function headerStyle() {
+  try {
+    const v = localStorage.getItem(HEADER_KEY);
+    return HEADER_STYLES.some(([id]) => id === v) ? v : "gradient";
+  } catch { return "gradient"; }
+}
+
 const AVATAR_SVG = svg(P.avatarStar, "", 'style="width:55%;height:55%"');
 const DEVICE_SVG = svg(P.device, "", 'style="width:55%;height:55%"');
 
@@ -471,14 +481,15 @@ class VeltaChatHead extends Elena(HTMLElement) {
     const oneToOne = !!c.contactId && !c.isP2pGroup
       && !["group", "channel", "saved", "device", "deaddrop"].includes(c.kind);
     const prismH = oneToOne ? Math.round(nameHue(c.avatarColor || c.name)) : null;
+    const mode = headerStyle();
+    const colored = prismH != null && mode !== "off";
     const bar = this.closest(".chat-head");
-    if (prismH == null) {
-      this.classList.remove("prism-head");
-      bar?.classList.remove("prism-bar");
-    } else {
-      this.classList.add("prism-head");
-      bar?.classList.add("prism-bar");
-      bar?.style.setProperty("--prism-h", String(prismH));
+    this.classList.toggle("prism-head", colored && mode === "gradient");
+    if (bar) {
+      bar.classList.toggle("prism-bar", colored && mode === "gradient");
+      bar.classList.toggle("wash-bar", colored && mode === "wash");
+      if (colored) bar.style.setProperty("--prism-h", String(prismH));
+      else bar.style.removeProperty("--prism-h");
     }
     const st = this.statusLine();
     const online = typeof st === "object" && st.online;
