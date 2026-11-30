@@ -128,6 +128,12 @@ export class JsonRpcCore extends EventTarget {
     this._accountTransitionBusy = false;
     this.pending = new Map();     // rpc id -> {resolve, reject, onLate?}
     this.msgIdCache = newMsgIdCache();  // chatId -> [msgIds ascending]
+    // contactId -> the bot's live authname. Core never renames a bot's
+    // contact (Sender header => prevent_rename): displayname stays the
+    // first-seen name forever, while authname tracks the bot's current
+    // set_config("displayname") from every incoming message. Bots carry no
+    // meaningful manual rename, so the UI shows authname for them.
+    this._botNames = new Map();
     this._msgIdGen = 0; // bumped by every id-cache invalidation (see getMessageIds)
     this._sendingIds = new Set(); // msgIds handed to the core, not yet delivered/failed
     this._sendingBackstopTimer = null;
@@ -244,6 +250,7 @@ export class JsonRpcCore extends EventTarget {
       // Invalidate work started during the transition too, including A -> B -> A.
       this.accountEpoch++;
       this.msgIdCache = newMsgIdCache();
+      this._botNames = new Map();
       this._accountTransitionBusy = false;
       this._emit("account-changed", { accountId: this.accountId, accountEpoch: this.accountEpoch });
     }
@@ -849,9 +856,12 @@ export class JsonRpcCore extends EventTarget {
       if (body) lastMsg = [c.summaryText1, body].filter(Boolean).join(": ");
     }
     const outgoing = c.summaryStatus >= 18 && c.summaryStatus <= 28;
+    // Only when a local rename froze display_name. A cached authname must
+    // not cover a chat title the core has already moved (see _mapContact).
+    const botName = c.dmChatContact != null ? this._botNames.get(c.dmChatContact) : undefined;
     return {
       id: c.id,
-      name: c.name || "?",
+      name: botName || c.name || "?",
       kind,
       chatType: c.chatType || null,
       contactId: c.dmChatContact ?? null,
@@ -934,9 +944,16 @@ export class JsonRpcCore extends EventTarget {
   }
 
   _mapContact(c) {
+    // Cache an override only when a local rename froze display_name behind
+    // authname. When they match, the core chat title is already the live
+    // name — keeping the first authname here hides the rename.
+    const shown = c.displayName || c.name || "";
+    if (c.isBot && c.authName && c.authName !== shown) this._botNames.set(c.id, c.authName);
+    else this._botNames.delete(c.id);
     return {
       id: c.id,
-      name: c.displayName || c.name || c.address || "?",
+      authName: c.authName || "",
+      name: (c.isBot && c.authName) ? c.authName : (c.displayName || c.name || c.address || "?"),
       addr: c.address,
       color: c.color || "#888",
       avatar: c.profileImage || null,
@@ -1009,7 +1026,7 @@ export class JsonRpcCore extends EventTarget {
         people: this._servicePeople(m),
         // #265: who posted an app's info line (own = SELF, id 1).
         webxdcSender: m.systemMessageType === "WebxdcInfoMessage" && (m.fromId === 1 || m.fromId > 9)
-          ? { id: m.fromId, name: m.sender?.displayName || "" } : null,
+          ? { id: m.fromId, name: (m.sender?.isBot && m.sender?.authName) ? m.sender.authName : (m.sender?.displayName || "") } : null,
       };
     }
     const out = m.fromId === 1; // ContactId::SELF
@@ -1097,7 +1114,12 @@ export class JsonRpcCore extends EventTarget {
     if (missing.size) {
       const byId = await this._call("get_contacts_by_ids", accountId, [...missing]).catch(() => ({}));
       for (const msg of messages) for (const p of msg?.people || []) {
-        if (!p.name) { const c = byId?.[String(p.id)]; p.name = c?.displayName || c?.name || ""; }
+        if (!p.name) {
+          const c = byId?.[String(p.id)];
+          // get_contacts_by_ids returns a ContactObject: isBot, not the mapped bot flag.
+          const botAuth = (c?.isBot || c?.bot) && c?.authName;
+          p.name = botAuth ? c.authName : (c?.displayName || c?.name || "");
+        }
       }
     }
     for (const msg of messages) if (msg?.people) msg.people = msg.people.filter(p => p.name);
@@ -1704,7 +1726,7 @@ export class JsonRpcCore extends EventTarget {
     // The chat view opens at the first unread message when there is one.
     const unread = await this._call("get_fresh_msg_cnt", accountId, chatId).catch(() => 0);
     return {
-      id: chatId, name: info.name || "?", kind: this._chatKind(info), chatType: info.chatType || null,
+      id: chatId, name: (contactId != null && this._botNames.get(contactId)) || info.name || "?", kind: this._chatKind(info), chatType: info.chatType || null,
       contactId, unread,
       encrypted: !!info.isEncrypted, verified: false, muted: !!info.isMuted, pinned: !!info.pinned,
       archived: !!info.archived, avatarColor: info.color || null, avatar: info.profileImage || null, contact: null, memberCount: 0,

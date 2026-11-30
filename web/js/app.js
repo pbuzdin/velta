@@ -6,6 +6,7 @@ import { createNetWatch, NET_DEFAULTS } from "./net-watch.js";
 import "./components.js";
 import { wakeLockAcquire, wakeLockRelease } from "./wakelock.js";
 import { createTransferTracker } from "./transfer-progress.js";
+import { stripTagsToText } from "./html-text.js";
 import { escapeHtml, escapeAttr, buildCategoryChips } from "./components.js";
 import { chatCategoryOf, chatIsUnread, swipeCategoryStep, batteryReactionPlan, chatsInCommon } from "./rpc-core.js";
 import { createLastGood, loadErrorBanner, withTimeout } from "./load-retry.js";
@@ -23,7 +24,7 @@ import { initCalls } from "./calls.js";
 import { initWebxdc, openWebxdc, prefetchInfo, appIconUrl } from "./webxdc-manager.js";
 import { initGroupCallUi } from "./group-call-ui.js";
 import { notePushDiagnostic, relaySupportsPush } from "./relay-push.js";
-import { diagnosticsSink, DiagnosticsStore, DIAGNOSTICS_CHAT_ID, diagnosticRow, diagnosticLine, normalizeDiagLevel, parseDiagnosticsLink, diagnosticsShareLink, isSendFailureDiagnostic, createRelaySendErrorState, VELTA_DEBUG, debugLog } from "./diagnostics.js";
+import { diagnosticsSink, DiagnosticsStore, DIAGNOSTICS_CHAT_ID, diagnosticRow, wireDiagCopy, diagnosticLine, normalizeDiagLevel, parseDiagnosticsLink, diagnosticsShareLink, isSendFailureDiagnostic, createRelaySendErrorState, VELTA_DEBUG, debugLog } from "./diagnostics.js";
 import { parseInviteLink, inviteLabel, bindInviteInterception, showInviteDomainsModal, isShortInviteLink, expandShortInvite } from "./invites.js";
 import { activeWsRelay, addWsRelay, listWsRelays, normalizeHost, probeC3Relay, probeDnsVia, useWsRelay } from "./ws-relays.js";
 import { getChoice as getMdChoice, recordChoice as recordMdChoice, markNotified as markMdNotified, classify as classifyMultiDevice, mdLabel, retryDelay as mdRetryDelay, offConfirmText as mdOffConfirmText, forgetAccount as forgetMdAccount, MD_REENABLED_NOTE } from "./multidevice.js";
@@ -262,7 +263,7 @@ function renderDiagnosticsMessages({ force = false } = {}) {
   // view away mid-read.
   const pinned = !scroll ||
     scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
-  history.replaceChildren(...shownDiagnostics().map(diagnosticRow));
+  history.replaceChildren(...shownDiagnostics().map(m => diagnosticRow(m, { copy: true })));
   if (pinned) {
     requestAnimationFrame(() => {
       if (scroll) scroll.scrollTop = scroll.scrollHeight;
@@ -1182,11 +1183,11 @@ function parseConnectivityHtml(html) {
     if (!colors.length) continue;
     // The core writes the colon inside the bold tag ("<b>domain:</b>") — strip it.
     const domain = ((m[2].match(/<b>([^<]+)<\/b>/) || [])[1] || "relay").replace(/:\s*$/, "");
-    const text = (m[2].split(/<\/b>/i)[1] || "").split(/<br/i)[0].replace(/<[^>]*>/g, "").trim();
+    const text = stripTagsToText((m[2].split(/<\/b>/i)[1] || "").split(/<br/i)[0]);
     // Quota section (quota-list): usage/limit line(s) plus the percent from
     // the progress bar, tag-stripped — e.g. "1.3 GiB of 2 GiB used 67%".
     const quotaEl = m[2].match(/<ul class="quota-list">([\s\S]*?)<\/ul>/);
-    const quota = quotaEl ? quotaEl[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim() : "";
+    const quota = quotaEl ? stripTagsToText(quotaEl[1], " ") : "";
     colors.sort((a, b) => weight[b] - weight[a]);
     out.push({ domain, text, state: stateFor[colors[0]] || "connecting", quota });
   }
@@ -1882,6 +1883,9 @@ async function refreshChatList({ fromDirty = false } = {}) {
     }
     state.chats = [diagnostics.getChat(), ...chats.filter(chat => chat.id !== DIAGNOSTICS_CHAT_ID)];
     state.chatListError = null;
+    // A refetch can land before the bot-name cache updates. Re-apply it so
+    // the row the core still calls by the frozen display_name stays live.
+    applyCachedBotNames();
     renderChatList();
     renderLocalChatCard();
     // Archived-folder button visibility (issue #13) — fire-and-forget count.
@@ -2367,6 +2371,9 @@ async function ensureContactBots(force = false) {
   if (!core?.getContacts) return;
   const acct = core.accountId;
   if (!force && state.contactBots && state.contactBotsAcct === acct) return;
+  // visibleChats() calls this on every list render until the fetch lands.
+  if (!force && ensureContactBots.pending) return;
+  ensureContactBots.pending = true;
   // A failed/timed-out get_contacts must NOT become "no bots" (Bots chip
   // showed 0 chats during core stalls): keep the previous flags, and with
   // none yet, leave them unloaded and show the retry banner.
@@ -2376,24 +2383,57 @@ async function ensureContactBots(force = false) {
     state.contactBots = new Map(contacts.map(c => [c.id, !!c.bot]));
     state.contactBotsAcct = acct;
     state.contactBotsError = null;
+    if (applyCachedBotNames() || state.chatCategory === "people" || state.chatCategory === "bots") renderChatList();
   } catch (err) {
     if (core.accountId !== acct) return;
     state.contactBotsError = { acct, err };
+    if (state.chatCategory === "people" || state.chatCategory === "bots") renderChatList();
+  } finally {
+    ensureContactBots.pending = false;
   }
-  if (state.chatCategory === "people" || state.chatCategory === "bots") renderChatList();
+}
+// Puts a bot's live name on its 1:1 row and the open header. `name` is the
+// name just read from the contact (authname when that is the one to show).
+function applyLiveBotName(contactId, name) {
+  if (contactId == null || !name) return false;
+  let changed = false;
+  for (const chat of state.chats) {
+    if (chat.kind === "single" && chat.contactId === contactId && chat.name !== name) {
+      chat.name = name;
+      changed = true;
+    }
+  }
+  const open = state.activeChatHead?.chat;
+  // After the first presence refresh the header holds the list row. The loop
+  // above already wrote the new name onto that object, so compare-then-set
+  // would skip the element and the title would stay stale.
+  if (open?.kind === "single" && open.contactId === contactId && open.id === state.activeChatId) {
+    if (open.name !== name) {
+      open.name = name;
+      if (open.contact) open.contact.name = name;
+      replaceChatHead(open);
+    } else if (changed && state.chats.includes(open)) {
+      replaceChatHead(open);
+    }
+  }
+  return changed;
+}
+function applyCachedBotNames() {
+  let changed = false;
+  if (core?._botNames) for (const [id, name] of core._botNames) if (applyLiveBotName(id, name)) changed = true;
+  return changed;
 }
 const chatIsBot = (contactId) => state.contactBotsAcct === core?.accountId && state.contactBots?.get(contactId) === true;
 function visibleChats() {
   const cat = state.chatCategory;
+  // #77 / #641: bot flags and a frozen bot display_name. The plain list and
+  // Unread need the fetch too — it used to sit below the returns, so All
+  // never loaded it. A failed fetch waits for Retry.
+  if ((!state.contactBots || state.contactBotsAcct !== core?.accountId) && state.contactBotsError?.acct !== core?.accountId) ensureContactBots();
   if (cat === "all") return state.chats;
   // Unread cuts across the kind chips — a group and a person can both be
   // unread, so this is an intersection, not a chatCategoryOf bucket.
   if (cat === "unread") return state.chats.filter(chatIsUnread);
-  // #77: a boot-restored People/Bots view renders before any chip click,
-  // so it must kick the bot-flag fetch itself — otherwise contact bots
-  // classify as "people" until the next chip interaction.
-  // A failed fetch waits for Retry (no 30 s refetch loop on every render).
-  if ((!state.contactBots || state.contactBotsAcct !== core?.accountId) && (cat === "people" || cat === "bots") && state.contactBotsError?.acct !== core?.accountId) ensureContactBots();
   return state.chats.filter(c => chatCategoryOf(c, chatIsBot) === cat);
 }
 // One entry point for every category change (chip click, swipe): renderChatList
@@ -2886,6 +2926,12 @@ async function refreshChatHeadPresence(chatId) {
   try {
     const contact = await core.getContact(chat.contactId);
     if (state.activeChatId !== chat.id) return;
+    // The header paints chat.name. Presence used to refresh the subtitle
+    // only, so a bot rename never reached the open 1:1 title.
+    if (contact.bot && contact.name && contact.name !== chat.name) {
+      chat.name = contact.name;
+      renderChatList();
+    }
     chat.contact = { ...contact, name: contact.name || chat.name, contactId };
     if (state.activeChatHead) {
       replaceChatHead(chat);
@@ -4700,7 +4746,18 @@ function openProfileManagement() {
     // Shown once — the code IS the secret, it cannot be displayed again.
     const genRecovery = async () => {
       const alph = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-      const raw = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => alph[b % alph.length]).join("");
+      // Rejection sampling: mask to 6 bits and reject out-of-range values instead
+      // of taking a modulo — 256 % 30 biases the first letters (CodeQL #14).
+      let raw = "";
+      const rnd = new Uint8Array(16);
+      while (raw.length < 12) {
+        crypto.getRandomValues(rnd);
+        for (const b of rnd) {
+          if (raw.length >= 12) break;
+          const v = b >> 2; // 0..63
+          if (v < alph.length) raw += alph[v];
+        }
+      }
       try {
         await saveWrap("recovery", raw);
         const m = showModal({
@@ -5040,7 +5097,9 @@ function openProfileManagement() {
     };
     core.addEventListener("imex-progress", onProg);
     job.pending.then(() => finishOk()).catch(err => {
-      if (settled || seen) return;
+      // Progress above 0 is not success. A crash after that (an empty tar
+      // used to panic before progress 0) must still drop the new profile.
+      if (settled) return;
       finishErr(t("Restore failed: couldn't import the backup") + " " + (err?.message || err));
     });
   });
@@ -5341,7 +5400,7 @@ async function claimAndConfigure(host, token) {
     creds = relayClaimResult(status, body);
     // The invite is consumed at claim time — park the credentials so a
     // configure failure can retry without burning a second invite.
-    sessionStorage.setItem(parkKey, JSON.stringify({ host, token, creds, exp: Date.now() + 30 * 60_000 }));
+    sessionStorage.setItem(parkKey, JSON.stringify({ host, token, creds, exp: Date.now() + 10 * 60_000 }));
   }
   toast(t("Setting up your profile…"));
   if (tauriInvoke() && core.addAccountWithCredentials) {
@@ -8014,6 +8073,11 @@ async function boot() {
     core.addEventListener("incoming-msg", ev => {
       if (!incrementalChatList()) scheduleChatListRefresh(); // coalesced (one trailing refresh)
       const msg = ev?.detail?.msg;
+      // The decorated sender is the contact after this message. A 1:1 bot
+      // rename often emits no ContactsChanged, and the open header ignores
+      // chatlist refreshes — stamp the name here.
+      const from = msg?.fromContact;
+      if (from?.bot && from.name && applyLiveBotName(from.id, from.name)) renderChatList();
       // A message from the open 1:1 contact may have just proved Velta Dash.
       if (dashBadgeChat && msg?.chatId === dashBadgeChat.id && $("btn-dash")?.hidden) refreshDashBadge(dashBadgeChat);
       // Toasts are throttled to one per 4 s: skip the per-message work
@@ -8033,7 +8097,17 @@ async function boot() {
       if (state.activeChatId) chatView?.onMsgsChanged(state.activeChatId);
       renderLcQueueTray();
     });
-    core.addEventListener("chat-members-changed", ev => chatView?.onMembersChanged(ev?.detail?.chatId || 0));
+    // ContactsChanged also carries peer renames (bot authname updates):
+    // refresh the bot-name cache, then re-render the live names — the core
+    // still re-emits chatlist items with the stale display_name.
+    core.addEventListener("chat-members-changed", ev => {
+      const chatId = ev?.detail?.chatId || 0;
+      ensureContactBots(true).then(() => {
+        scheduleChatListRefresh();
+        refreshActiveChatHeader(chatId);
+      }).catch(() => {});
+      chatView?.onMembersChanged(chatId);
+    });
     core.addEventListener("chat-updated", ev => {
       if (!incrementalChatList()) scheduleChatListRefresh();
       refreshActiveChatHeader(ev?.detail?.chatId);

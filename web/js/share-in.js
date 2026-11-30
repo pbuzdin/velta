@@ -79,6 +79,28 @@ export function sharePlan(items) {
 
 const STAGE_IMAGE = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 
+// Chrome's share sheet puts the page favicon in ClipData next to the URL.
+// tao forwards both. A square image <=256px, or a favicon name, is that icon.
+export function shareDropsLinkIcon(text, { width = 0, height = 0, name = "" } = {}) {
+  if (!/\bhttps?:\/\//i.test(String(text || ""))) return false;
+  if (/favicon|apple-touch-icon|touch-icon/i.test(String(name || ""))) return true;
+  return width > 0 && width === height && width <= 256;
+}
+
+export function shareImageSize(bytes, type = "image/png") {
+  if (typeof Image === "undefined" || typeof URL === "undefined" || !URL.createObjectURL) {
+    return Promise.resolve(null);
+  }
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(new Blob([bytes], { type }));
+    const img = new Image();
+    const finish = (size) => { try { URL.revokeObjectURL(url); } catch { /* gone */ } resolve(size); };
+    img.onload = () => finish({ width: img.naturalWidth || img.width || 0, height: img.naturalHeight || img.height || 0 });
+    img.onerror = () => finish(null);
+    img.src = url;
+  });
+}
+
 // How the chosen chat receives it, from the resolved paths: "text" (text
 // only, into the composer), "image"/"video" (one photo/video into the
 // attachment strip, the text as caption: the user reviews and taps Send),
