@@ -856,7 +856,8 @@ export class JsonRpcCore extends EventTarget {
       if (body) lastMsg = [c.summaryText1, body].filter(Boolean).join(": ");
     }
     const outgoing = c.summaryStatus >= 18 && c.summaryStatus <= 28;
-    // #641: a bot's 1:1 title shows its live authname (see _botNames).
+    // Only when a local rename froze display_name. A cached authname must
+    // not cover a chat title the core has already moved (see _mapContact).
     const botName = c.dmChatContact != null ? this._botNames.get(c.dmChatContact) : undefined;
     return {
       id: c.id,
@@ -943,9 +944,11 @@ export class JsonRpcCore extends EventTarget {
   }
 
   _mapContact(c) {
-    // #641: track the bot's live name (see _botNames). Non-bot contacts
-    // keep core's display_name: manual names must keep winning there.
-    if (c.isBot && c.authName) this._botNames.set(c.id, c.authName);
+    // Cache an override only when a local rename froze display_name behind
+    // authname. When they match, the core chat title is already the live
+    // name — keeping the first authname here hides the rename.
+    const shown = c.displayName || c.name || "";
+    if (c.isBot && c.authName && c.authName !== shown) this._botNames.set(c.id, c.authName);
     else this._botNames.delete(c.id);
     return {
       id: c.id,
@@ -1113,7 +1116,9 @@ export class JsonRpcCore extends EventTarget {
       for (const msg of messages) for (const p of msg?.people || []) {
         if (!p.name) {
           const c = byId?.[String(p.id)];
-          p.name = (c?.bot && c?.authName) ? c.authName : (c?.displayName || c?.name || "");
+          // get_contacts_by_ids returns a ContactObject: isBot, not the mapped bot flag.
+          const botAuth = (c?.isBot || c?.bot) && c?.authName;
+          p.name = botAuth ? c.authName : (c?.displayName || c?.name || "");
         }
       }
     }
