@@ -2889,6 +2889,11 @@ export class ChatView {
     // #177: admin chip on the group admin's messages (own ones too), after the bot chip.
     const adminChip = m.kind === "msg" && m.viewtype !== "sticker" && isAdminGroup(this.chat) && m.from === this.chat.groupAdminId
       ? adminChipHtml() : "";
+    // #659: "sent from Velta" hint before the timestamp, incoming only. The
+    // core sets it from the encrypted Chat-Velta-Client header; a hint, not a
+    // verified badge, so it takes the timestamp's color and no chip frame.
+    const veltaMark = m.kind === "msg" && !out && m.viewtype !== "sticker" && m.fromVelta
+      ? `<span class="velta-mark" title="${escapeAttr(t("Sent from Velta"))}">${labelled(svg(P.veltaMark), t("Sent from Velta"))}</span>` : "";
     const star = m.starred ? labelled(svg(P.star, "star-ico"), t("Starred")).replace("<path ", '<path fill="currentColor" ') : "";
     const ticks = out ? `<span class="ticks-slot">${ticksSvg(m.state, "ticks")}</span>` : "";
     // Failed sends: a small red reason badge in the meta row (floats left,
@@ -2920,7 +2925,7 @@ export class ChatView {
     // A Dash card (#519) carries its own foot row: the status sentence sits
     // beside the timestamp, so the meta fills the card's slot instead of
     // floating at the bubble's end. Every other message keeps the float.
-    const metaInner = `${edited}${star}${botChip}${adminChip}${timeTag(m.ts, formatTime(m.ts))}${ticks}${repliesChip}`;
+    const metaInner = `${edited}${star}${botChip}${adminChip}${veltaMark}${timeTag(m.ts, formatTime(m.ts))}${ticks}${repliesChip}`;
     if (bubble.includes("xfer-meta-slot")) {
       bubble = bubble.replace('<span class="xfer-meta-slot"></span>', `<span class="msg-meta">${metaInner}</span>`);
       bubble += `${failBadge}</div>`;

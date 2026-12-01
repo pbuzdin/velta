@@ -942,6 +942,12 @@ impl Message {
         self.param.get_bool(Param::Bot).unwrap_or_default()
     }
 
+    /// Velta patch (#659): true if the message came, signed and encrypted,
+    /// with the `Chat-Velta-Client` hint. Any client can set it.
+    pub fn is_from_velta(&self) -> bool {
+        self.param.get_bool(Param::VeltaClient).unwrap_or_default()
+    }
+
     /// Return the ephemeral timer duration for a message.
     pub fn get_ephemeral_timer(&self) -> EphemeralTimer {
         self.ephemeral_timer

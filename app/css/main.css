@@ -1475,6 +1475,10 @@ html[data-theme="light"] #chat-view:has(#thread-panel:not([hidden])) #history-sc
    carries the reason badge + retry/remove). Also used in the chat list. */
 .ticks.failed, .ci-ticks.failed { color: var(--danger); }
 .msg-meta .star-ico { width: var(--ico-1); height: var(--ico-1); }
+/* #659 "sent from Velta" hint: inherits the timestamp color (no opacity, so
+   it keeps the meta text's AA ratio), sized to the meta row like the star. */
+.msg-meta .velta-mark { display: inline-flex; cursor: default; }
+.msg-meta .velta-mark svg { width: var(--ico-1); height: var(--ico-1); }
 
 /* In-flight send: dotted ring from ticksSvg("pending") spins in place. */
 .msg-meta .ticks-spin { animation: ticks-spin .9s linear infinite; }

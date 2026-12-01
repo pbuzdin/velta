@@ -1178,6 +1178,22 @@ impl MimeFactory {
             mail_builder::headers::raw::Raw::new("1.0").into(),
         ));
 
+        // Velta patch (#659): "sent from Velta" hint. Encrypted mail only, so
+        // it stays in the protected part; `ui.velta.client_marker` = "0"
+        // turns it off.
+        if self.encryption.is_encrypted()
+            && context
+                .get_ui_config("ui.velta.client_marker")
+                .await?
+                .as_deref()
+                != Some("0")
+        {
+            headers.push((
+                "Chat-Velta-Client",
+                mail_builder::headers::raw::Raw::new("1").into(),
+            ));
+        }
+
         // Velta patch (#31, #470): encrypted mail only, and only once the app
         // turned the transfer on (`ui.velta.xfer` = "1").
         if self.encryption.is_encrypted()

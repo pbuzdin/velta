@@ -1830,5 +1830,8 @@
   "Installer or package": "Installateur ou paquet",
   "Open anyway": "Ouvrir quand même",
   "Open this file?": "Ouvrir ce fichier ?",
-  "{name}\nType: {kind}\n\nOpening this file runs it on your computer. Only open it if you trust the sender.": "{name}\nType : {kind}\n\nL'ouvrir exécute ce fichier sur votre ordinateur. Ne l'ouvrez que si vous faites confiance à l'expéditeur."
+  "{name}\nType: {kind}\n\nOpening this file runs it on your computer. Only open it if you trust the sender.": "{name}\nType : {kind}\n\nL'ouvrir exécute ce fichier sur votre ordinateur. Ne l'ouvrez que si vous faites confiance à l'expéditeur.",
+  "Sent from Velta": "Envoyé depuis Velta",
+  "Tell contacts I use Velta": "Indiquer à mes contacts que j'utilise Velta",
+  "Your encrypted messages carry a small note that they came from Velta, so contacts on Velta see a Velta logo next to the time. Turn off to stop sending it.": "Vos messages chiffrés portent une petite mention indiquant qu'ils viennent de Velta : vos contacts sur Velta voient un logo Velta à côté de l'heure. Désactivez pour ne plus l'envoyer."
 }

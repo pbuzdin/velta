@@ -1830,5 +1830,8 @@
   "Installer or package": "Установщик или пакет",
   "Open anyway": "Всё равно открыть",
   "Open this file?": "Открыть этот файл?",
-  "{name}\nType: {kind}\n\nOpening this file runs it on your computer. Only open it if you trust the sender.": "{name}\nТип: {kind}\n\nОткрытие запустит этот файл на вашем компьютере. Открывайте, только если доверяете отправителю."
+  "{name}\nType: {kind}\n\nOpening this file runs it on your computer. Only open it if you trust the sender.": "{name}\nТип: {kind}\n\nОткрытие запустит этот файл на вашем компьютере. Открывайте, только если доверяете отправителю.",
+  "Sent from Velta": "Отправлено из Velta",
+  "Tell contacts I use Velta": "Сообщать контактам, что я в Velta",
+  "Your encrypted messages carry a small note that they came from Velta, so contacts on Velta see a Velta logo next to the time. Turn off to stop sending it.": "Зашифрованные сообщения несут небольшую пометку, что они отправлены из Velta, и контакты в Velta видят логотип Velta рядом со временем. Выключите, чтобы не отправлять её."
 }

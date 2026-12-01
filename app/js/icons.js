@@ -147,6 +147,10 @@ export const P = {
   dash: '<path d="M5 4l7 16"/><path d="M20.4 4l-.6 1.7"/><path d="M18.5 8.4l-.6 1.7"/><path d="M16.7 12.8l-.9 2.9"/>',
   // email (Dash's email-fallback badge on file cards): envelope
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 6.5L12 13l8.5-6.5"/>',
+  // Velta mark (#659, "sent from Velta" hint in the meta row): the logo's
+  // two arms as strokes, both starting at the same height; the right arm
+  // stops short of the point, as in the logo. Not a check or a badge.
+  veltaMark: '<path d="M6 4l6 16"/><path d="M18 4l-3 10.5"/>',
   shield: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6z"/>',
   shieldCheck: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6z"/><path d="M8.8 12.2l2.3 2.3 4.2-4.6"/>',
 };

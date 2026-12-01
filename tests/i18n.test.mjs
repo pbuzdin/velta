@@ -97,6 +97,7 @@ function requiredKeys() {
     DEVICE_CHAT_HINT, VELTA_WELCOME, UPDATE_REMINDER, ENJOYING_VELTA,
     MD_HINT, MD_REENABLED_NOTE, DL_LIMIT_HINT,
     readFileSync(new URL("../app/js/link-preview.js", import.meta.url), "utf8").match(/LINK_PREVIEW_IP_WARNING =\n  "([^"]+)"/)[1],
+    ui.match(/CLIENT_MARKER_HINT = "([^"]+)"/)[1], // #659
   ]) keys.add(s);
   return keys;
 }
