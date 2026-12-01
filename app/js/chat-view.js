@@ -2871,7 +2871,7 @@ export class ChatView {
       }
       // Plain text with a link only. A baked sender preview is an image, and
       // fetching its caption would put the recipient's IP on that site (#88).
-      if (receiveFetchesPreview(m.viewtype) && firstLinkOf(m.text)) bubble += `<div class="msg-link-preview" data-lp hidden></div>`;
+      if (receiveFetchesPreview(m.viewtype, m.text) && firstLinkOf(m.text)) bubble += `<div class="msg-link-preview" data-lp hidden></div>`;
     } else if (m.viewtype === "call") {
       // Issue #8: call messages render as a Velta call card — direction,
       // state and duration come from core call_info (hydrated below); the

@@ -102,6 +102,8 @@
   --ico-1: 14px; --ico-2: 16px; --ico-3: 20px; --ico-4: 22px; --ico-5: 26px;
   --head-h: 56px; /* shared height of the sidebar and chat header bars */
   --list-bar-h: calc(64px + env(safe-area-inset-bottom)); /* 46px buttons + 18px padding + safe area */
+  --sheet-max-w: 480px; /* touch message sheet on tablets / wide screens */
+  --msg-react-size: 52px; /* quick-reaction circle in the wide sheet */
   color-scheme: dark;
 }
 /* Pure black (AMOLED, #277): an opt-in exception to the "no pure black"
@@ -1803,7 +1805,13 @@ button.reaction-chip { font: inherit; color: inherit; }
     inset 0 -8px 12px rgba(255, 255, 255, .05),
     inset 0 0 0 1px rgba(255, 255, 255, .22);
 }
-#main-composer.glass-on > * { position: relative; z-index: 1; }
+/* Lift the row above the plate. The "/" and "@" listboxes are appended to
+   #main-composer too; they must stay absolute (bottom: 100%) or they join
+   the flex row, stretch the bar to their height and the plate with it. */
+#main-composer.glass-on > :not(.recent-commands-pop) { position: relative; z-index: 1; }
+#main-composer.glass-on > .recent-commands-pop {
+  left: var(--glass-gap); right: calc(var(--glass-gap) + var(--glass-thumb));
+}
 #main-composer.glass-on .composer-input-wrap {
   background: transparent;
   border-color: transparent;
@@ -2326,6 +2334,16 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
 @media (prefers-reduced-motion: reduce) { .msg-del-confirm { animation: none; } }
 .msg-sheet-grab:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .ctx-menu.msg-sheet .msg-reacts { touch-action: none; } /* top strip drags the sheet */
+/* Tablets / wide touch screens: a full-width sheet blew the 1fr reaction
+   circles up to ~160px and the tiles to the full width. Cap the sheet,
+   centre it and give the circles a fixed size. Phones (<600px) unchanged. */
+@media (min-width: 600px) {
+  .ctx-menu.msg-sheet { max-width: var(--sheet-max-w); margin-inline: auto; }
+  .ctx-menu.msg-sheet .msg-reacts {
+    grid-template-columns: repeat(6, var(--msg-react-size));
+    justify-content: space-between;
+  }
+}
 @media (prefers-reduced-motion: reduce) { .ctx-menu.msg-sheet { animation: none; } }
 .msg-reacts {
   display: grid; grid-template-columns: repeat(6, 1fr);
