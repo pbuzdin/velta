@@ -7,6 +7,7 @@ import { escapeHtml, escapeAttr, ticksSvg, setVideoLightboxOpener, noteGestureSw
 import { bindMenuToggle, showActionBar, showContextMenu, showMessageSheet, showModal, showStickerPicker, closeAllPopups, confirmDeleteMessagesModal, confirmModal, toast, openImageLightbox, openVideoLightbox, CLOSE_SVG, uiZoom } from "./ui.js";
 import { DIAGNOSTICS_CHAT_ID, diagnosticRow, wireDiagCopy } from "./diagnostics.js";
 import { attachRecentCommands, recordCommand, recentCommands } from "./recent-commands.js";
+import { anchorPositioningSupported } from "./anchor-pos.js";
 import { recentApps, recordApp, appendAttachLists, openAppBrowser } from "./app-browser.js";
 import { audioPlayerHtml, mountAudioPlayer, decodeAudioDuration } from "./audio-player.js";
 import { openWebxdc, appIconUrl, loadInfoWithRetry, builtinAppCard, isWebxdcInfoMsg, infoFor, GROUP_CALL_FILE_RE, isGroupCallApp, joinGroupCallFor, announceGroupCall } from "./webxdc-manager.js";
@@ -4022,9 +4023,16 @@ export class ChatView {
   // Tablet popover anchor (ui.js wantsMessagePop): the bubble rect and the
   // chat pane's visible list area — right of the chat list, under the header,
   // above the composer (the glass composer overlaps the list, so its top wins).
+  // With CSS anchor positioning only the bubble is passed: main.css anchors
+  // the popover to it and clamps to #chat-view / #history-scroll /
+  // #main-composer by anchor name, so nothing is measured here.
   _sheetAnchor(msgId) {
     const rowEl = this.listEl?.querySelector?.(`[data-msgid="${msgId}"]`);
-    const anchor = rowEl?.querySelector?.(".bubble")?.getBoundingClientRect?.() || null;
+    const bubble = rowEl?.querySelector?.(".bubble");
+    if (bubble && this.scrollEl && anchorPositioningSupported()) {
+      return { anchorEl: bubble, own: rowEl.classList?.contains?.("out") || false };
+    }
+    const anchor = bubble?.getBoundingClientRect?.() || null;
     const list = this.scrollEl?.getBoundingClientRect?.();
     if (!anchor || !list) return {};
     const pane = document.getElementById("chat-view")?.getBoundingClientRect?.() || list;
@@ -4776,7 +4784,8 @@ export class ChatView {
       if (!this.chat?.isP2p && this.scheduled && sendLaterEnabled()) {
         attachItems.push({ label: "Send later", icon: ICO.clock, onClick: () => this._sendLater() });
       }
-      const menu = showContextMenu(attachItems.map(action => ({ ...action, onClick: () => { if (this._isCurrent(session)) return action.onClick(); } })), x, 8);
+      const menu = showContextMenu(attachItems.map(action => ({ ...action, onClick: () => { if (this._isCurrent(session)) return action.onClick(); } })), x, 8,
+        { anchorEl: anchor, area: "above-start" });
       appendAttachLists(menu, {
         apps: recentApps(this.core.accountId),
         commands: recentCommands(this.core.accountId, session.chatId),
@@ -4797,6 +4806,9 @@ export class ChatView {
         }),
       });
       menu.classList.add("attach-pop");
+      // Anchored (CSS anchor positioning): main.css places it above the
+      // button and caps it at the room above; no measuring.
+      if (menu.classList.contains("anchored")) return menu;
       menu.style.top = "auto";
       menu.style.bottom = (window.innerHeight - r.top + 10) / uiZoom() + "px";
       menu.style.left = x / uiZoom() + "px";
