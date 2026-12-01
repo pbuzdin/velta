@@ -1517,6 +1517,7 @@ fn guess_mime(path: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "bmp" => "image/bmp",
+        "avif" => "image/avif",
         "mp3" => "audio/mpeg",
         "m4a" => "audio/mp4",
         "ogg" | "oga" | "opus" => "audio/ogg",

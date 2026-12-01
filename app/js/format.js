@@ -31,6 +31,15 @@ export function pageBounds(ids, { beforeId = null, afterId = null, aroundId = nu
 
 // HTML text / attribute escaping for template strings. Null-safe (null and
 // undefined render as ""). Single source; components.js re-exports both.
+// AVIF: the core sends .avif as Viewtype::File, image/avif (its image crate
+// has no AVIF decoder), but every WebView Velta runs in decodes it, so the
+// chat view draws such a file as a photo; a failed decode falls back to the
+// file chip.
+export function isAvifAttachment({ fileMime, fileName, filePath } = {}) {
+  if (/^image\/avif(?:$|[;\s])/i.test(String(fileMime || ""))) return true;
+  return /\.avif$/i.test(String(fileName || "")) || /\.avif$/i.test(String(filePath || ""));
+}
+
 export function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 }

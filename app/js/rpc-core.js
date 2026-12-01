@@ -98,7 +98,7 @@ const sameAddr = (a, b) => String(a || "").toLowerCase() === String(b || "").toL
 const isUnknownConfigKey = err => /unknown key/i.test(String(err?.message || err));
 
 import { debugLog, reportCheckpoint } from "./diagnostics.js";
-import { pageBounds, channelAuthorId } from "./format.js";
+import { pageBounds, channelAuthorId, isAvifAttachment } from "./format.js";
 import { LruCache } from "./lru.js";
 import { reencodeCoreQrSvg, brandCoreQrSvg } from "./qr-encode.js";
 import { rustLog, tauriInvoke } from "./tauri.js";
@@ -981,7 +981,7 @@ export class JsonRpcCore extends EventTarget {
     if (suffix) msg.text = (msg.text || "").slice(0, suffix.index);
     const ext = String(msg.fileName || "").split(".").pop().toLowerCase();
     const byExt = {
-      png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image", bmp: "image", heic: "image", heif: "image",
+      png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image", bmp: "image", heic: "image", heif: "image", avif: "image",
       mp4: "video", mov: "video", mkv: "video", avi: "video", webm: "video",
       mp3: "audio", m4a: "audio", wav: "audio", flac: "audio", aac: "audio",
     }[ext];
@@ -1031,7 +1031,9 @@ export class JsonRpcCore extends EventTarget {
     }
     const out = m.fromId === 1; // ContactId::SELF
     const sender = m.sender || {};
-    const vt = this._mapViewtype(m.viewType);
+    let vt = this._mapViewtype(m.viewType);
+    // AVIF arrives as a File (see isAvifAttachment): draw it as a photo.
+    if (vt === "file" && isAvifAttachment({ fileMime: m.fileMime, fileName: m.fileName, filePath: m.file })) vt = "image";
     const msg = {
       id: m.id,
       chatId: m.chatId,

@@ -19,6 +19,12 @@
 //    with transparency kept: unconverted they are files to most receivers and
 //    the core cannot recode them. Android does not rely on the WebView: it
 //    converts at pick time with the platform decoder (convert_heic_photo).
+//  * AVIF stills are always converted, whatever the WebP/2k settings say:
+//    the core sends AVIF as a File (its image crate has no AVIF decoder), so
+//    an unconverted one is a file to Delta Chat and older clients. WebP is
+//    usually LARGER than the AVIF it came from, so the only bar is the core's
+//    byte limit (quality ladder, then the smallest attempt). Animated AVIF
+//    ("avis") stays a file. Sending explicitly as a file never comes here.
 //  * When the original is over the core limit, the image is scaled to the
 //    core's pixel budget (maxWh² pixels, the same rule as blob.rs) and the WebP
 //    is accepted only if it fits the byte limit, so the core then leaves it
@@ -64,7 +70,7 @@ const ascii = (b, off, s) => {
   return true;
 };
 
-// → { format: "jpeg"|"png"|"webp"|"gif"|"heic"|null, animated, alpha }
+// → { format: "jpeg"|"png"|"webp"|"gif"|"heic"|"avif"|null, animated, alpha }
 export function sniffImage(bytes) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const info = { format: null, animated: false, alpha: false };
@@ -79,6 +85,9 @@ export function sniffImage(bytes) {
     Object.assign(info, webpFlags(b));
   } else if (b.length >= 6 && (ascii(b, 0, "GIF87a") || ascii(b, 0, "GIF89a"))) {
     info.format = "gif";
+  } else if (avifBrands(b)) {
+    info.format = "avif";
+    info.animated = avifBrands(b).includes("avis");
   } else if (heicBrand(b)) {
     info.format = "heic";
   }
@@ -87,6 +96,17 @@ export function sniffImage(bytes) {
 
 // ISO BMFF: bytes 4..8 are "ftyp", then the major brand. These brands are
 // HEIC/HEIF stills; AVIF has its own brand and decodes everywhere.
+// AVIF: "avif" (still) or "avis" (image sequence = animated) as the major
+// brand or among the compatible brands (a "mif1" major brand is common).
+// → the brand list when it is AVIF, else null.
+function avifBrands(b) {
+  if (b.length < 16 || !ascii(b, 4, "ftyp")) return null;
+  const size = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+  const end = Math.min(b.length, size >= 16 ? size : 16, 4096);
+  const brands = [String.fromCharCode(b[8], b[9], b[10], b[11])];
+  for (let i = 16; i + 4 <= end; i += 4) brands.push(String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]));
+  return brands.includes("avif") || brands.includes("avis") ? brands : null;
+}
 const HEIC_BRANDS = ["heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1"];
 function heicBrand(b) {
   return b.length >= 12 && ascii(b, 4, "ftyp") && HEIC_BRANDS.includes(String.fromCharCode(b[8], b[9], b[10], b[11]));
@@ -156,6 +176,11 @@ export function decideTranscode({ bytes, info, quality = "0", enabled = true }) 
   // with the HEIF codec): unconverted it is a file to most receivers, and
   // the core cannot recode it. No size gate, always within the core's
   // budget, transparency kept (WebP carries it).
+  if (info.format === "avif") {
+    if (bytes > MAX_INPUT_BYTES) return skip("too-big");
+    const { maxBytes, maxWh } = coreLimits(quality);
+    return { try: true, limited: true, maxPixels: maxWh * maxWh, targetBytes: maxBytes, convert: true };
+  }
   if (info.format === "heic") {
     if (bytes > MAX_INPUT_BYTES) return skip("too-big");
     const { maxBytes, maxWh } = coreLimits(quality);
@@ -176,6 +201,8 @@ export function decideTranscode({ bytes, info, quality = "0", enabled = true }) 
 // (the core would otherwise recode the original); below it, a real saving.
 export function webpWins(origBytes, webpBytes, plan) {
   if (!(webpBytes > 0)) return false;
+  // AVIF: converting is the point, not saving bytes (WebP is usually bigger).
+  if (plan?.convert) return plan.targetBytes == null || webpBytes <= plan.targetBytes;
   if (plan?.targetBytes != null) return webpBytes <= plan.targetBytes && webpBytes < origBytes;
   // The 2k cap shrank the picture on purpose: "smaller" is enough, the
   // MIN_SAVING bar is for conversions that only change the codec.
@@ -248,17 +275,22 @@ async function defaultEncode(decoded, width, height, quality, type = "image/webp
 export async function compressImage(blob, { name = null, quality = "0", enabled = true, webp = true, resize = true, deps = {} } = {}) {
   const decode = deps.decode || defaultDecode;
   const encode = deps.encode || defaultEncode;
-  const same = reason => ({ blob, name, transcoded: false, reason });
+  let format = null; // sniffed format, so callers can tell an unconverted AVIF
+  const same = reason => ({ blob, name, transcoded: false, reason, format });
   try {
-    if (!enabled || (!webp && !resize)) return same("disabled");
+    if (!enabled) return same("disabled");
     if (!blob || blob.size > MAX_INPUT_BYTES) return same("too-big");
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const info = sniffImage(bytes);
+    format = info.format;
+    // AVIF converts whatever the two settings say (see the header).
+    const avif = info.format === "avif";
+    if (!avif && !webp && !resize) return same("disabled");
     // WebP off: only the dimension cap acts — the 2k resample comes back in
     // the SAME format (JPEG stays JPEG q0.92; WebP and PNG keep alpha
     // natively, so transparency is no longer a refusal here). Only animated
     // frames are refused — a resample would drop them.
-    if (!webp && resize) {
+    if (!avif && !webp && resize) {
       const outType = info.format === "jpeg" ? "image/jpeg" : info.format === "webp" ? "image/webp" : info.format === "png" ? "image/png" : null;
       if (info.animated || !outType) return same(info.format === "heic" ? "heic-needs-webp" : "no-resize-format");
       const decoded = await decode(blob);
@@ -303,15 +335,22 @@ export async function compressImage(blob, { name = null, quality = "0", enabled 
       const side = resize ? scaledSideCap(at.width, at.height) : null;
       if (side) { at.width = side.width; at.height = side.height; }
       if (at.width * at.height < decoded.width * decoded.height) plan.scaled = true;
+      let smallest = null;
       for (const q of plan.targetBytes != null ? QUALITIES : QUALITIES.slice(0, 1)) {
         const out = await encode(decoded, at.width, at.height, q);
         if (!out || out.type !== "image/webp") return same("no-webp-encoder");
         if (webpWins(bytes.length, out.size, plan)) {
           return { blob: out, name: webpName(name), transcoded: true, from: bytes.length, to: out.size };
         }
+        if (!smallest || out.size < smallest.size) smallest = out;
         // The quality ladder exists only to meet the core's byte limit; the
         // saving-gated case keeps one attempt (lower quality = visible loss).
         if (plan.targetBytes == null) break;
+      }
+      // AVIF: no WebP fits the limit — send the smallest anyway; the core
+      // can decode WebP and recodes it to its limit, still a real image.
+      if (plan.convert && smallest) {
+        return { blob: smallest, name: webpName(name), transcoded: true, from: bytes.length, to: smallest.size };
       }
       return same("not-smaller");
     } finally {

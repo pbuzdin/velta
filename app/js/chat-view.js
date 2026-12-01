@@ -1,7 +1,7 @@
 // chat-view.js — virtualized message history (virtual-scroller) + composer
 import { canEditMsg } from "./msg-edit.js";
 import { prepareBuiltinXdc } from "./builtin-xdc.js";
-import { formatTime, formatDay, formatDateTime, formatServerUrl, messageInfoState, messageInfoReactions, formatBytes, timeTag, stampTime, formatDuration, serviceChipsHtml } from "./format.js";
+import { formatTime, formatDay, formatDateTime, formatServerUrl, messageInfoState, messageInfoReactions, formatBytes, timeTag, stampTime, formatDuration, serviceChipsHtml, isAvifAttachment } from "./format.js";
 import { withTimeout } from "./load-retry.js";
 import { escapeHtml, escapeAttr, ticksSvg, setVideoLightboxOpener, noteGestureSwipe, hapticTick } from "./components.js";
 import { bindMenuToggle, showActionBar, showContextMenu, showMessageSheet, showModal, showStickerPicker, closeAllPopups, confirmDeleteMessagesModal, confirmModal, toast, openImageLightbox, openVideoLightbox, CLOSE_SVG, uiZoom } from "./ui.js";
@@ -397,6 +397,17 @@ export async function showAttachmentInFolder(path, name = null, { onError = (t) 
     onError(t("Couldn't show in folder: ") + (err?.message || err));
     return false;
   }
+}
+
+// The generic attachment chip (.msg-file): open when downloaded, else download.
+// Also the fallback for an AVIF photo the WebView can't decode.
+export function fileChipHtml(m, inProgress = "") {
+  const isDownloaded = m.downloadState === "Done";
+  const sub = m.downloadState === "InProgress" ? inProgress : (m.fileSize ? formatBytes(m.fileSize) : t("Tap to download"));
+  return `<div class="msg-file${isDownloaded ? "" : " download-btn"}" role="button" data-act="${isDownloaded ? "open" : "download"}">
+        <div class="file-ico">${ICO.download}</div>
+        <div><div class="file-name">${escapeHtml(m.fileName || t("File"))}</div><div class="file-size">${escapeHtml(sub)}</div></div>
+      </div>`;
 }
 
 // Image extensions the lightbox can show when native opening is unavailable
@@ -2813,11 +2824,7 @@ export class ChatView {
         <button type="button" class="webxdc-start" data-act="open-webxdc">${escapeHtml(t("Start"))}</button>
       </div>`;
     } else if (m.viewtype === "file") {
-      const isDownloaded = m.downloadState === "Done";
-      bubble += `<div class="msg-file${isDownloaded ? "" : " download-btn"}" role="button" data-act="${isDownloaded ? "open" : "download"}">
-        <div class="file-ico">${ICO.download}</div>
-        <div><div class="file-name">${escapeHtml(m.fileName || t("File"))}</div><div class="file-size">${escapeHtml(m.downloadState === "InProgress" ? this._inProgressLabel(m) : (m.fileSize ? formatBytes(m.fileSize) : t("Tap to download")))}</div></div>
-      </div>`;
+      bubble += fileChipHtml(m, m.downloadState === "InProgress" ? this._inProgressLabel(m) : "");
     } else if (m.viewtype === "vcard") {
       // Shared contact card, styled like the invite cards: avatar on the
       // left, name/address hydrate async from the vCard attachment
@@ -3199,6 +3206,15 @@ export class ChatView {
         }
         diagnosticsSink.append("error", `img ${m.id} failed to load`);
         const box = mediaImg.closest(".msg-image");
+        // AVIF is a File to the core: a WebView that can't decode it shows
+        // the plain file chip (open/save with another app), not a broken photo.
+        if (box && isAvifAttachment(m)) {
+          const holder = document.createElement("div");
+          holder.innerHTML = fileChipHtml(m);
+          box.replaceWith(holder.firstElementChild);
+          notifyHeight();
+          return;
+        }
         if (box && !box.dataset.failed) {
           box.dataset.failed = "1";
           box.innerHTML = `<div class="media-fail"><div class="media-fail-ico">${ICO.photo}</div><div>${escapeHtml(t("Couldn't load image"))}</div></div>`;
@@ -4999,6 +5015,7 @@ export class ChatView {
       const info = ic.sniffImage(bytes);
       const { maxBytes } = ic.coreLimits(mediaQualitySetting());
       if (info.animated || info.format === "gif") return t("Animated — sends as is");
+      if (info.format === "avif") return ""; // always converted to WebP
       if (!info.format) return t("Unsupported format — sends as is");
       if (bytes.length <= Math.min(ic.MIN_BYTES, maxBytes)) return t("Under 256 KB — sends as is");
       if (bytes.length > ic.MAX_INPUT_BYTES) return t("Over 64 MB — sends as is");
@@ -5136,10 +5153,12 @@ export class ChatView {
       // bytes/path on any skip or failure; a transcoded blob has no core path,
       // so it takes the write-to-uploads branch below.
       let sendBlob = pm.blob;
+      let sendViewtype = pm.viewtype || (pm.kind === "file" ? "file" : pm.kind);
       const ic = pm.kind === "image" && pm.blob ? await import("./image-compress.js") : null; // lazy (fix 5)
       // WebP (Compress photos) and the 2k resize are separate settings; the
       // step runs when either is on, so a resize can happen with WebP off.
-      if (ic && (ic.compressEnabled() || ic.resizeEnabled())) {
+      // AVIF always runs it: the photo goes out as WebP (see image-compress).
+      if (ic) {
         const r = await ic.compressImage(pm.blob, {
           name: pm.name, quality: mediaQualitySetting(),
           webp: ic.compressEnabled(), resize: ic.resizeEnabled(),
@@ -5148,6 +5167,9 @@ export class ChatView {
           ? `media: photo transcoded ${r.from} → ${r.to} bytes`
           : `media: photo sent as is (${r.reason})`);
         if (r.transcoded) { sendBlob = r.blob; filePath = null; pm.size = sendBlob.size; }
+        // An AVIF that stayed AVIF (animated, no decoder) is a File: the core
+        // cannot decode it and must not be asked to recode it as an Image.
+        else if (r.format === "avif") sendViewtype = "file";
       }
       if (filePath) {
         filename = filePath.replace(/\\/g, "/").split("/").pop();
@@ -5198,7 +5220,7 @@ export class ChatView {
         }
       }
       if (dash) unstage(); // policy says email after all
-      const msg = await this._sendArchivedAware(session.chatId, { text: prefix + text, viewtype: pm.viewtype || (pm.kind === "file" ? "file" : pm.kind), file: filePath, filename, quoteId, quoteText });
+      const msg = await this._sendArchivedAware(session.chatId, { text: prefix + text, viewtype: sendViewtype, file: filePath, filename, quoteId, quoteText });
       if (!this._isCurrent(session)) return;
       this.appendOutgoing(msg);
       this.onChatsChanged();
@@ -5547,9 +5569,10 @@ export class ChatView {
       if (!this._isCurrent(session) || !resolved) return;
       if (!quote) quote = this._takeQuote();
       const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
-      const name = String(resolved).replace(/\\/g, "/").split("/").pop() || "image";
+      const picked1 = await this._avifPhotoForSend(resolved, String(resolved).replace(/\\/g, "/").split("/").pop() || "image");
+      if (!this._isCurrent(session)) return;
       const msg = await this._sendArchivedAware(session.chatId, {
-        text: q.prefix, viewtype: "image", file: resolved, filename: name,
+        text: q.prefix, viewtype: picked1.viewtype, file: picked1.path, filename: picked1.name,
         quoteId: q.quoteId, quoteText: q.quoteText,
       });
       if (!this._isCurrent(session)) return;
@@ -5571,10 +5594,12 @@ export class ChatView {
         const ext = String(name.split(".").pop() || "png").toLowerCase().replace(/[^a-z0-9]/g, "") || "png";
         const bytes = new Uint8Array(await file.arrayBuffer());
         const path = await this._writeBlobForSend(`image-${Date.now()}-${sent}.${ext}`, bytes);
+        const one = await this._avifPhotoForSend(path, name, bytes, file.type);
+        if (!this._isCurrent(session)) return;
         if (!quote) quote = this._takeQuote();
         const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
         const msg = await this._sendArchivedAware(session.chatId, {
-          text: q.prefix, viewtype: "image", file: path, filename: name,
+          text: q.prefix, viewtype: one.viewtype, file: one.path, filename: one.name,
           quoteId: q.quoteId, quoteText: q.quoteText,
         });
         if (!this._isCurrent(session)) return;
@@ -5584,6 +5609,31 @@ export class ChatView {
       if (sent) this.onChatsChanged();
     } catch (err) {
       if (this._isCurrent(session)) errToast(t("Could not send image: ") + (err?.message || err));
+    }
+  }
+
+  // One photo of a multi-pick (#120) that skips the composer strip. AVIF goes
+  // through the same conversion as a staged photo: WebP (a real Image for
+  // every client), or the original as a File when it stays AVIF. Anything
+  // else is returned unchanged as an Image.
+  async _avifPhotoForSend(path, name, bytes = null, mime = "") {
+    const same = { path, name, viewtype: "image" };
+    if (!isAvifAttachment({ fileMime: mime, fileName: name, filePath: path })) return same;
+    try {
+      const ic = await import("./image-compress.js"); // lazy (fix 5)
+      const src = bytes || await attachmentBytes(this.core, path);
+      const r = await ic.compressImage(new Blob([src], { type: "image/avif" }), {
+        name, quality: mediaQualitySetting(), webp: ic.compressEnabled(), resize: ic.resizeEnabled(),
+      });
+      diagnosticsSink.append("info", r.transcoded
+        ? `media: avif photo transcoded ${r.from} → ${r.to} bytes`
+        : `media: avif photo sent as a file (${r.reason})`);
+      if (!r.transcoded) return { path, name, viewtype: "file" };
+      const out = new Uint8Array(await r.blob.arrayBuffer());
+      return { path: await this._writeBlobForSend(`image-${Date.now()}.webp`, out), name: r.name, viewtype: "image" };
+    } catch (err) {
+      diagnosticsSink.append("warning", `media: avif convert failed: ${err?.message || err}`);
+      return { path, name, viewtype: "file" };
     }
   }
 
@@ -5815,7 +5865,7 @@ export class ChatView {
 
     let filters;
     if (kind === "image") {
-      filters = [{ name: t("Images"), extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"] }];
+      filters = [{ name: t("Images"), extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"] }];
     } else if (kind === "video") {
       filters = [{ name: t("Videos"), extensions: ["mp4", "mov", "mkv", "avi", "webm"] }];
     } else {
@@ -5889,7 +5939,7 @@ export class ChatView {
       // after the copy+seal pass. Images stay synchronous (small), content://
       // URIs already stream in Rust, and a small file still sends at once.
       const pickedNameEarly = String(picked).replace(/\\/g, "/").split("/").pop() || "";
-      const imageExt = kind !== "video" && ["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(extOf(pickedNameEarly).toLowerCase());
+      const imageExt = kind !== "video" && ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"].includes(extOf(pickedNameEarly).toLowerCase());
       if (!imageExt && !/^content:\/\//.test(picked) && (kind === "video" || (kind === "file" && !this.chat?.isP2p))) {
         const pickedName = pickedNameEarly || "attachment";
         const pickedExt = extOf(pickedName).toLowerCase();
@@ -5934,7 +5984,7 @@ export class ChatView {
       // Images and videos go through the pending-attachment strip (caption =
       // composer text); other files send immediately as before. A HEIC that
       // stayed HEIC is a photo only where this WebView can show it.
-      const exts = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" };
+      const exts = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif" };
       const lower = extOf(resolved).toLowerCase();
       const heic = lower === "heic" || lower === "heif";
       const isImage = Object.keys(exts).includes(lower) || (heic && await this._imageDecodes(resolved));
@@ -6008,7 +6058,7 @@ export class ChatView {
         diagnosticsSink.append("info", `drop: staged ${name}`);
         return;
       }
-      const images = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" };
+      const images = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif" };
       if (!images[ext] && !this.chat?.isP2p) {
         const s = await invoke("xfer_file_size", { path: picked }).catch(() => null);
         if (!this._isCurrent(session)) return;
@@ -6141,7 +6191,7 @@ export class ChatView {
     if (kind !== "send") {
       if (kind === "staged") { /* staged above */ } else if (kind === "image") {
         const path = resolved[0];
-        const exts = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" };
+        const exts = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif" };
         const bytes = await attachmentBytes(this.core, path);
         if (!this._isCurrent(session)) return null;
         const name = path.replace(/\\/g, "/").split("/").pop() || "image";

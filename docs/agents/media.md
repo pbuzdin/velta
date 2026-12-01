@@ -116,6 +116,29 @@ sent as is.
 - Tests: `tests/image-compress.test.mjs` (sniffing, decision function,
   keep-smaller, `compressImage` with fake decode/encode deps).
 
+## AVIF photos
+
+The core sends `.avif` as `Viewtype::File`, `image/avif` (`core/src/message.rs`;
+its `image` crate has no AVIF decoder). Core stays unpatched; the UI does both
+directions:
+
+- Receive: `rpc-core._mapMessage` maps a File whose mime is `image/avif` or
+  whose name ends in `.avif` (`format.js isAvifAttachment`) to `viewtype:
+  "image"`, so the bubble, lightbox, Save image, Copy image and Forward all take
+  the photo path. The core reports no dimensions for it, so the first render
+  uses the unknown-size box and remembers the decoded shape. If the `<img>`
+  fails to decode, the bubble swaps to the plain file chip (`fileChipHtml`).
+  The shell serves `.avif` as `image/avif`; its thumbnailer cannot decode AVIF
+  and falls through to the original. The chat media sheet still lists AVIF
+  under Files (it queries the core by viewtype).
+- Send: a still AVIF picked, pasted, dropped or shared as a photo always goes
+  through `compressImage`, whatever the WebP/2k settings say, and leaves as
+  WebP within the core's budget (quality ladder; if nothing fits, the smallest
+  WebP, which the core can recode). Animated AVIF (`avis` brand), a WebView
+  without an AVIF decoder or a WebP encoder: the original goes as a File, never
+  as an Image. Sending as a file keeps the AVIF. Tests:
+  `tests/avif-images.test.mjs`.
+
 ## Sender-side link previews (#88)
 
 Drawer **Link previews** is `off` | `picture` | `fetch` (`linkPreviewMode`).
