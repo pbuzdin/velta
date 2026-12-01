@@ -309,7 +309,7 @@ const heic = (brand = "heic", extra = 0) => bytesOf([0, 0, 0, 24], "ftyp", brand
 
 test("sniffImage: HEIC/HEIF by ftyp brand; AVIF is not HEIC", () => {
   for (const b of ["heic", "heix", "hevc", "hevx", "mif1", "msf1"]) assert.equal(sniffImage(heic(b)).format, "heic", b);
-  assert.equal(sniffImage(heic("avif")).format, null, "AVIF decodes everywhere and keeps its own path");
+  assert.equal(sniffImage(heic("avif")).format, "avif", "AVIF decodes everywhere and keeps its own path");
   assert.equal(sniffImage(bytesOf("ftyp", "heic")).format, null, "ftyp has to sit at byte 4");
 });
 

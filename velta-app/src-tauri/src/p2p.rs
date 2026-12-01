@@ -610,6 +610,7 @@ fn mime_for(name: &str) -> String {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "bmp" => "image/bmp",
+        "avif" => "image/avif",
         "mp4" | "m4v" | "mov" => "video/mp4",
         "webm" => "video/webm",
         "mp3" => "audio/mpeg",

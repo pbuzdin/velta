@@ -77,7 +77,7 @@ export function sharePlan(items) {
   return { text, files };
 }
 
-const STAGE_IMAGE = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+const STAGE_IMAGE = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"];
 
 // Chrome's share sheet puts the page favicon in ClipData next to the URL.
 // tao forwards both. A square image <=256px, or a favicon name, is that icon.
