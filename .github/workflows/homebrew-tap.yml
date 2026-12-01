@@ -7,8 +7,10 @@ name: Homebrew tap
 # dry run (no push) on PRs that touch it.
 #
 # Auth: a Veltarus GitHub App token (client id below, private key in the
-# VELTARUS_PRIVATE_KEY secret) scoped to pbuzdin/homebrew-velta. The app
-# must be installed on that repo; without a token the job warns and skips.
+# VELTARUS_PRIVATE_KEY secret) scoped to pbuzdin/homebrew-velta, which needs
+# the app installed on that repo. Fallback: the HOMEBREW_TAP_TOKEN secret (a
+# fine-grained PAT with Contents read/write on homebrew-velta). With neither,
+# the job warns and skips; the release itself is never failed.
 on:
   workflow_call:
     inputs:
@@ -43,6 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HAS_KEY: ${{ secrets.VELTARUS_PRIVATE_KEY != '' }}
+      HAS_PAT: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -102,13 +105,22 @@ jobs:
           repositories: homebrew-velta
           permission-contents: write
 
+      - name: Pick the push token
+        id: auth
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          if [ -n "$APP_TOKEN" ]; then echo "via=app" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_PAT" = true ]; then echo "via=pat" >> "$GITHUB_OUTPUT"
+          else echo "via=none" >> "$GITHUB_OUTPUT"; fi
+
       - name: Check out the tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: pbuzdin/homebrew-velta
           path: tap
-          token: ${{ steps.app.outputs.token || github.token }}
-          persist-credentials: ${{ steps.app.outputs.token != '' }}
+          token: ${{ steps.app.outputs.token || secrets.HOMEBREW_TAP_TOKEN || github.token }}
+          persist-credentials: ${{ steps.auth.outputs.via != 'none' }}
 
       - name: Rewrite the cask
         id: bump
@@ -125,14 +137,15 @@ jobs:
       - name: Push the cask
         if: steps.bump.outputs.changed == 'true' && steps.tag.outputs.dry == 'false'
         env:
-          HAS_TOKEN: ${{ steps.app.outputs.token != '' }}
+          VIA: ${{ steps.auth.outputs.via }}
           VER: ${{ steps.tag.outputs.version }}
         run: |
           set -euo pipefail
-          if [ "$HAS_TOKEN" != true ]; then
-            echo "::warning::No Veltarus token for pbuzdin/homebrew-velta (VELTARUS_PRIVATE_KEY missing, or the Veltarus app is not installed on that repo) — cask NOT bumped to $VER. Install the app on the tap, then re-run this workflow with tag v$VER."
+          if [ "$VIA" = none ]; then
+            echo "::warning::No token for pbuzdin/homebrew-velta (Veltarus app not installed on it, no HOMEBREW_TAP_TOKEN secret) — cask NOT bumped to $VER. Add homebrew-velta to the Veltarus app, then re-run this workflow with tag v$VER."
             exit 0
           fi
+          echo "pushing via $VIA token"
           cd tap
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -149,9 +162,9 @@ jobs:
           VER: ${{ steps.tag.outputs.version }}
           CHANGED: ${{ steps.bump.outputs.changed }}
           DRY: ${{ steps.tag.outputs.dry }}
-          HAS_TOKEN: ${{ steps.app.outputs.token != '' }}
+          VIA: ${{ steps.auth.outputs.via }}
         run: |
-          echo "Homebrew cask: version=$VER changed=$CHANGED dry_run=$DRY tap_token=$HAS_TOKEN" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$HAS_TOKEN" != true ]; then
-            echo "::warning::Veltarus cannot reach pbuzdin/homebrew-velta yet — install the app on it to enable auto-bumps."
+          echo "Homebrew cask: version=$VER changed=$CHANGED dry_run=$DRY token=$VIA" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$VIA" = none ]; then
+            echo "::warning::No token reaches pbuzdin/homebrew-velta yet — add it to the Veltarus app (or set HOMEBREW_TAP_TOKEN) to enable auto-bumps."
           fi

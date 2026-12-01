@@ -149,9 +149,12 @@ release DMG, checks its sha256 against GitHub's asset digest, rewrites
 downgrade, no-op when unchanged) and pushes to the tap's `main` with a
 Veltarus app token (`actions/create-github-app-token`, client id in the
 workflow, key in the `VELTARUS_PRIVATE_KEY` secret, scoped to
-`homebrew-velta`). The Veltarus app must be installed on
-`pbuzdin/homebrew-velta`; without that the token step fails, the job warns
-and skips, and the release itself is unaffected. To redo a bump by hand:
+`homebrew-velta`), falling back to a `HOMEBREW_TAP_TOKEN` secret
+(fine-grained PAT, Contents read/write on the tap). The Veltarus app must be
+installed on `pbuzdin/homebrew-velta` (GitHub → Settings → Applications →
+Veltarus → Configure → Repository access → add homebrew-velta; we can't add
+it from CI or the box, the API answers 403). With neither token the job
+warns and skips, and the release itself is unaffected. To redo a bump by hand:
 Actions → Homebrew tap → Run workflow → tag `vX.Y.Z` (tick `dry_run` to
 only print the diff). PRs that touch the workflow or script run it as a
 dry run against the latest release.
