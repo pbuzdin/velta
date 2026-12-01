@@ -1,0 +1,170 @@
+name: Homebrew tap
+
+# Bumps Casks/velta.rb in pbuzdin/homebrew-velta (version + sha256 of the
+# release's Velta_<version>_universal.dmg) so `brew install --cask
+# pbuzdin/velta/velta` follows releases. Called by release.yml after the
+# release is published; also runnable by hand for an existing tag, and as a
+# dry run (no push) on PRs that touch it.
+#
+# Auth: a Veltarus GitHub App token (client id below, private key in the
+# VELTARUS_PRIVATE_KEY secret) scoped to pbuzdin/homebrew-velta, which needs
+# the app installed on that repo. Fallback: the HOMEBREW_TAP_TOKEN secret (a
+# fine-grained PAT with Contents read/write on homebrew-velta). With neither,
+# the job warns and skips; the release itself is never failed.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag, e.g. v1.5.9
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, e.g. v1.5.8
+        required: true
+        type: string
+      dry_run:
+        description: Show the cask change without pushing it
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/homebrew-tap.yml
+      - tools/bump-homebrew-cask.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-tap
+  cancel-in-progress: false
+
+jobs:
+  bump-cask:
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.VELTARUS_PRIVATE_KEY != '' }}
+      HAS_PAT: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: tools/bump-homebrew-cask.sh
+          sparse-checkout-cone-mode: false
+
+      # PR dry runs use the latest published release.
+      - name: Resolve tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_TAG: ${{ inputs.tag }}
+          IN_DRY: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          TAG="$IN_TAG"; DRY=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName); DRY=true
+          fi
+          [ "$IN_DRY" = true ] && DRY=true
+          echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::bad tag: $TAG"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "dry=$DRY" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG dry_run=$DRY"
+
+      # Hash the published asset itself (what brew downloads), and cross-check
+      # GitHub's recorded digest for it.
+      - name: Hash the release DMG
+        id: dmg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VER: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          NAME="Velta_${VER}_universal.dmg"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$NAME" --dir dmg
+          SHA=$(sha256sum "dmg/$NAME" | cut -d' ' -f1)
+          API=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+                  -q ".assets[] | select(.name == \"$NAME\") | .digest" | sed 's/^sha256://')
+          if [ -n "$API" ] && [ "$API" != "$SHA" ]; then
+            echo "::error::$NAME: downloaded sha256 $SHA != GitHub digest $API"; exit 1
+          fi
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          echo "$NAME sha256 $SHA"
+
+      - name: Veltarus token for the tap
+        id: app
+        if: env.HAS_KEY == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23li3Yf0BKtGFwBd5R
+          private-key: ${{ secrets.VELTARUS_PRIVATE_KEY }}
+          owner: pbuzdin
+          repositories: homebrew-velta
+          permission-contents: write
+
+      - name: Pick the push token
+        id: auth
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          if [ -n "$APP_TOKEN" ]; then echo "via=app" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_PAT" = true ]; then echo "via=pat" >> "$GITHUB_OUTPUT"
+          else echo "via=none" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Check out the tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: pbuzdin/homebrew-velta
+          path: tap
+          token: ${{ steps.app.outputs.token || secrets.HOMEBREW_TAP_TOKEN || github.token }}
+          persist-credentials: ${{ steps.auth.outputs.via != 'none' }}
+
+      - name: Rewrite the cask
+        id: bump
+        env:
+          VER: ${{ steps.tag.outputs.version }}
+          SHA: ${{ steps.dmg.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          OUT=$(tools/bump-homebrew-cask.sh tap/Casks/velta.rb "$VER" "$SHA")
+          echo "$OUT"
+          git -C tap diff
+          [ "$OUT" = unchanged ] && echo "changed=false" >> "$GITHUB_OUTPUT" || echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Push the cask
+        if: steps.bump.outputs.changed == 'true' && steps.tag.outputs.dry == 'false'
+        env:
+          VIA: ${{ steps.auth.outputs.via }}
+          VER: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$VIA" = none ]; then
+            echo "::warning::No token for pbuzdin/homebrew-velta (Veltarus app not installed on it, no HOMEBREW_TAP_TOKEN secret) — cask NOT bumped to $VER. Add homebrew-velta to the Veltarus app, then re-run this workflow with tag v$VER."
+            exit 0
+          fi
+          echo "pushing via $VIA token"
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -am "velta $VER"
+          for i in 1 2 3; do
+            git push -q origin HEAD:main && { echo "pushed velta $VER"; exit 0; }
+            sleep 5; git pull -q --rebase origin main
+          done
+          exit 1
+
+      - name: Summary
+        if: always()
+        env:
+          VER: ${{ steps.tag.outputs.version }}
+          CHANGED: ${{ steps.bump.outputs.changed }}
+          DRY: ${{ steps.tag.outputs.dry }}
+          VIA: ${{ steps.auth.outputs.via }}
+        run: |
+          echo "Homebrew cask: version=$VER changed=$CHANGED dry_run=$DRY token=$VIA" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$VIA" = none ]; then
+            echo "::warning::No token reaches pbuzdin/homebrew-velta yet — add it to the Veltarus app (or set HOMEBREW_TAP_TOKEN) to enable auto-bumps."
+          fi

@@ -127,6 +127,38 @@ has no self-update manifest. v1.5.4's release job did not download these
 artifacts; a `workflow_dispatch` of `build-linux.yml` can still produce them
 on its own.
 
+## Homebrew cask (pbuzdin/homebrew-velta)
+
+Mac users install with `brew install --cask pbuzdin/velta/velta`. The tap
+repo holds one cask, `Casks/velta.rb`: the versioned
+`Velta_<version>_universal.dmg` URL + sha256, `livecheck` on the GitHub
+latest release, `auto_updates true` (the Tauri updater replaces the app, so
+`brew upgrade` skips it unless `--greedy`), `zap` for the `org.velta` data,
+cache, WebKit and log dirs, and a `postflight_steps` that clears the
+download quarantine because the app is ad-hoc signed and not notarized.
+Homebrew 7 style rejects legacy `postflight do` blocks and a
+`depends_on macos:` at or below Homebrew's own minimum (our 10.15), so the
+cask has `depends_on :macos`. The tap's own CI (`Cask tests`, macos-15)
+runs `brew style`, `brew audit --online --strict` and a real install,
+quarantine check and `--zap` uninstall on every push.
+
+Bumps are automatic: `release.yml` job `homebrew` calls
+`homebrew-tap.yml` after the release is published. It downloads the
+release DMG, checks its sha256 against GitHub's asset digest, rewrites
+`version` + `sha256` with `tools/bump-homebrew-cask.sh` (refuses a
+downgrade, no-op when unchanged) and pushes to the tap's `main` with a
+Veltarus app token (`actions/create-github-app-token`, client id in the
+workflow, key in the `VELTARUS_PRIVATE_KEY` secret, scoped to
+`homebrew-velta`), falling back to a `HOMEBREW_TAP_TOKEN` secret
+(fine-grained PAT, Contents read/write on the tap). The Veltarus app must be
+installed on `pbuzdin/homebrew-velta` (GitHub → Settings → Applications →
+Veltarus → Configure → Repository access → add homebrew-velta; we can't add
+it from CI or the box, the API answers 403). With neither token the job
+warns and skips, and the release itself is unaffected. To redo a bump by hand:
+Actions → Homebrew tap → Run workflow → tag `vX.Y.Z` (tick `dry_run` to
+only print the diff). PRs that touch the workflow or script run it as a
+dry run against the latest release.
+
 ## Windows sidecar rebuild (local, verified on 2026-09-22 for core 2.61.0)
 
 1. Toolchain, vendored locally (gitignored, ~150 MB total):

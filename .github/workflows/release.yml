@@ -198,6 +198,8 @@ jobs:
 
           `Velta_<version>_universal.dmg` runs on Apple Silicon and Intel Macs (macOS 10.15+). It is **not notarized** (no Apple Developer ID yet), so macOS blocks the first launch:
 
+          Easiest: `brew install --cask pbuzdin/velta/velta` (installs from the pbuzdin/homebrew-velta tap and clears the quarantine, so no Gatekeeper prompt). With the DMG:
+
           1. Open the DMG and drag **Velta** into **Applications**.
           2. Remove the download quarantine once, in Terminal:
              `xattr -dr com.apple.quarantine /Applications/Velta.app`
@@ -297,6 +299,14 @@ jobs:
             release-assets/*.pkg.tar.zst
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Homebrew cask (pbuzdin/homebrew-velta): new version + DMG sha256.
+  homebrew:
+    needs: [release]
+    uses: ./.github/workflows/homebrew-tap.yml
+    with:
+      tag: v${{ needs.release.outputs.version }}
+    secrets: inherit
 
   # velta.cc shows "Latest release: vX.Y.Z": copy this release's version.txt
   # to the website branch and rewrite the static fallback text in index.html
