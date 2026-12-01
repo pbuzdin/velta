@@ -169,6 +169,9 @@ function setup(t) {
     // no offline queue.
     hubModel: async () => null,
     lcQueueItems: () => [],
+    // view-transitions.js: no API here, so updates run at once.
+    canViewTransition: () => false,
+    runViewTransition: async (_kind, update) => update(),
   });
   for (const script of scripts) script.runInContext(context);
   const app = new Script(`

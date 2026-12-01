@@ -288,5 +288,5 @@ test("app: viewers open after the info sheet's history settles; Show in chat reu
   assert.match(show, /return chatView\._jumpToMessage\(m\.id\);/);
   assert.match(app, /onShowInChat: \(m\) => showMediaInChat\(m\),/);
   // the race: lightbox tears down on any popstate
-  assert.match(readFileSync(new URL("../app/js/ui.js", import.meta.url), "utf8"), /window\.addEventListener\("popstate", \(\) => teardownLightbox\(false\)\);/);
+  assert.match(readFileSync(new URL("../app/js/ui.js", import.meta.url), "utf8"), /window\.addEventListener\("popstate", \(e\) => teardownLightbox\(false, !e\?\.hasUAVisualTransition\)\);/);
 });

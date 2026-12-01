@@ -99,7 +99,7 @@ export function setAvatarProfileOpener(fn) { avatarProfileOpener = fn; }
 
 // Video playback routes through the fullscreen lightbox (ui.js) - injected
 // here so <velta-video> (components.js) never imports ui.js directly.
-setVideoLightboxOpener((src, name) => openVideoLightbox(src, name));
+setVideoLightboxOpener((src, name, from) => openVideoLightbox(src, name, { from }));
 
 import { diagnosticsSink, debugLog } from "./diagnostics.js";
 import { LruCache } from "./lru.js";
@@ -1019,38 +1019,52 @@ export class ChatView {
       ]);
       step("members");
       if (this._openGen !== openGen || !this._isCurrent(session)) return false;
-      this._clearHistory();
-      if (this._openGen !== openGen || !this._isCurrent(session)) return false;
-      for (const id of this._tombstones) { this._rowCache.delete("m" + id); this._rowSigCache.delete("m" + id); }
-      this._tombstones.clear(); // reopen: the core no longer lists them
-      const { messages, hasMore, hasNewer = false } = page;
-      if (anchorId != null && !messages.some(m => m.id === anchorId)) anchorId = null;
-      this.chat = chat;
-      this._tracked = tracked;
-      this.hasMore = hasMore;
-      this.hasNewer = !!hasNewer;
-      this.readMarkerId = marker;
-      this._userAway = !!restore; // a restored position is the user's own
-      this._openedWithUnread = (chat.unread || 0) > 0;
-      this._firstUnreadId = firstUnread ?? (tracked ? messages.find(m => m.unread)?.id ?? null : null);
-      const draft = this._drafts.get(session.draftKey);
-      const input = document.getElementById("composer-input");
-      input.value = draft?.text || "";
-      input.disabled = false;
-      input.enterKeyHint = localStorage?.getItem("velta-send-enter") !== "0" ? "send" : "enter";
-      sizeComposer(input);
-      this.replyTo = draft?.replyTo || null;
-      this.replyFragment = draft?.replyFragment || null;
-      this._renderReplyPreview();
-      this.renderScheduledChip();
-      this._scheduleLinkPreview();
-      stepAt = Date.now();
-      this._rebuildItems(messages);
-      this._createScroller();
-      step("render");
-      stats.rows = messages.length;
-      requestAnimationFrame(() => { stats.firstPaintMs = Math.round(performance.now() - stats.t0); });
-      this._refreshPinnedBar();
+      // Two-pane layouts crossfade the chat pane from the old history to
+      // this one (view-transitions.js; instant without the API or with
+      // reduced motion). The swap below stays one synchronous turn.
+      let painted = false;
+      const paint = () => {
+        if (this._openGen !== openGen || !this._isCurrent(session)) return;
+        this._clearHistory();
+        if (this._openGen !== openGen || !this._isCurrent(session)) return;
+        for (const id of this._tombstones) { this._rowCache.delete("m" + id); this._rowSigCache.delete("m" + id); }
+        this._tombstones.clear(); // reopen: the core no longer lists them
+        const { messages, hasMore, hasNewer = false } = page;
+        if (anchorId != null && !messages.some(m => m.id === anchorId)) anchorId = null;
+        this.chat = chat;
+        this._tracked = tracked;
+        this.hasMore = hasMore;
+        this.hasNewer = !!hasNewer;
+        this.readMarkerId = marker;
+        this._userAway = !!restore; // a restored position is the user's own
+        this._openedWithUnread = (chat.unread || 0) > 0;
+        this._firstUnreadId = firstUnread ?? (tracked ? messages.find(m => m.unread)?.id ?? null : null);
+        const draft = this._drafts.get(session.draftKey);
+        const input = document.getElementById("composer-input");
+        input.value = draft?.text || "";
+        input.disabled = false;
+        input.enterKeyHint = localStorage?.getItem("velta-send-enter") !== "0" ? "send" : "enter";
+        sizeComposer(input);
+        this.replyTo = draft?.replyTo || null;
+        this.replyFragment = draft?.replyFragment || null;
+        this._renderReplyPreview();
+        this.renderScheduledChip();
+        this._scheduleLinkPreview();
+        stepAt = Date.now();
+        this._rebuildItems(messages);
+        this._createScroller();
+        step("render");
+        stats.rows = messages.length;
+        requestAnimationFrame(() => { stats.firstPaintMs = Math.round(performance.now() - stats.t0); });
+        this._refreshPinnedBar();
+        painted = true;
+      };
+      // paintTransition (app.js) returns a promise when it runs the swap
+      // inside a transition, null when the swap should just happen now.
+      const swap = this.paintTransition?.(paint);
+      if (swap) await swap;
+      else paint();
+      if (!painted || this._openGen !== openGen || !this._isCurrent(session)) return false;
       if (!tracked) {
         await this.core.markRead(chatId);
         step("mark read");
@@ -3184,7 +3198,7 @@ export class ChatView {
           return;
         }
         // Original, not the bubble thumbnail: full-screen shows full resolution.
-        if (mediaImg.naturalWidth) openImageLightbox(fileUrl(m.filePath), m.fileName || "photo");
+        if (mediaImg.naturalWidth) openImageLightbox(fileUrl(m.filePath), m.fileName || "photo", { from: mediaImg });
       });
       const onImgError = () => {
         if (!alive()) return;

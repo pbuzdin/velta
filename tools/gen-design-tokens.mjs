@@ -76,6 +76,10 @@ const DESC = {
   "call-danger-fg": "ink on danger control", "call-accept": "accept", "call-accept-fg": "ink on accept control",
   "call-avatar-bg": "caller avatar fill", "call-avatar-fg": "caller avatar ink", "call-pip-bg": "self-view tile",
   "call-btn-size": "call control diameter",
+  "motion-short": "crossfades — chat pane swap, list filter, viewer backdrop",
+  "motion-medium": "slides + shared-element morph — phone chat slide, media viewer",
+  "ease-standard": "shared-element moves (Material 3 standard)", "ease-out": "entering motion (= ease-out)",
+  "ease-in": "leaving motion (= ease-in)",
 };
 // Special swatch markup overrides (border/shadow/non-color tokens).
 const SWATCH = {

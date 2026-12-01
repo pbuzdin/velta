@@ -108,6 +108,7 @@ import { DASH_SVG, ICON, LOOP_SVG, P, svg } from "./icons.js";
 import { dashState, dashExplainer, irohXferEnabled, peerCapabilityKey, xferVisibleText } from "./iroh-xfer.js";
 import { startCoreWatchdog } from "./core-watchdog.js";
 import { createMediaCatchup } from "./media-catchup.js";
+import { runViewTransition, canViewTransition } from "./view-transitions.js";
 
 // #286: module-top so boot-time relay status refreshes never hit a TDZ.
 const relayFailoverLog = createFailoverLog();
@@ -2440,10 +2441,16 @@ function visibleChats() {
 // One entry point for every category change (chip click, swipe): renderChatList
 // re-syncs the chip active states via syncChatCategoryBar.
 function setChatCategory(cat) {
-  state.chatCategory = cat;
-  localStorage.setItem("velta-chat-category", cat);
-  if (cat === "people" || cat === "bots") ensureContactBots(true);
-  renderChatList();
+  const apply = () => {
+    state.chatCategory = cat;
+    localStorage.setItem("velta-chat-category", cat);
+    if (cat === "people" || cat === "bots") ensureContactBots(true);
+    renderChatList();
+  };
+  // A real switch crossfades the list (view-transitions.js); same chip,
+  // no API or reduced motion: instant, as before.
+  if (cat !== state.chatCategory && canViewTransition()) runViewTransition("chat-cats", apply).catch(() => {});
+  else apply();
 }
 if (chatCatsEl) {
   chatCatsEl.addEventListener("click", e => {
@@ -2998,56 +3005,66 @@ async function openChat(chatId) {
     }
     return;
   }
-  state.activeChatId = chatId;
-  // List clicks skip closeChatUI, so the diagnostics bar and its #history writer would stick.
-  diagnosticsOpen = false;
-  $("diagnostic-actions").hidden = true;
-  chatView.externalSurface = false;
-  $("no-chat").hidden = true;
-  $("chat-view").hidden = false;
-  document.querySelector(".app").classList.add("chat-open");
-  const head = document.createElement("velta-chat-head");
-  head.setData(chat);
-  $("chat-head-info").replaceChildren(head);
-  state.activeChatHead = head;
-  head.addEventListener("click", () => showChatInfo(chat));
-  const callBtn = $("btn-call");
-  // Local (P2P) chats have no call signaling — the p2p engine carries no call
-  // frames, so the dial button would only end in "Call failed".
-  callBtn.hidden = chat.kind !== "single" || chat.isP2p;
-  callBtn.onclick = chat.kind === "single" && !chat.isP2p ? () => startCallIfMicOk(chat) : null;
-  // Video call next to the audio call, like Delta Chat's chat header.
-  const videoBtn = $("btn-video-call");
-  videoBtn.hidden = callBtn.hidden;
-  videoBtn.onclick = callBtn.onclick ? () => startCallIfMicOk(chat, { video: true }) : null;
-  refreshChannelAuthorButton(chat, current);
-  refreshDashBadge(chat, current);
-  refreshLoopBadge(chat);
-  // Device messages are read-only system posts — no composer. Every open
-  // sets it explicitly (closeChatUI restores it to visible). Channels need a
-  // rights check: members without posting rights get no composer either.
-  $("main-composer").hidden = chat.kind === "device" || !!chat.readOnly;
-  // Read-only chats hide every reply affordance too. Channels start assumed
-  // read-only until the rights check resolves; the pill is re-added by row
-  // re-renders / CSS on flip.
-  chatView.readOnly = chat.kind === "device" || chat.kind === "channel" || !!chat.readOnly;
-  if (chat.kind === "channel" && core.canSend) {
-    core.canSend(chatId).then(can => {
-      if (!current() || state.activeChatId !== chatId) return;
-      $("main-composer").hidden = !can;
-      chatView.readOnly = !can;
-    }).catch(() => {});
-  }
-  refreshChatHeadPresence(chatId);
-  // Real member count for groups (the chatlist item doesn't carry it)
-  // (local P2P groups carry memberCount/onlineCount on the chat itself)
-  if ((chat.kind === "group" || chat.kind === "channel") && !chat.isP2pGroup && core.getChatMembers) {
-    core.getChatMembers(chatId).then(members => {
-      if (!current() || state.activeChatId !== chatId) return;
-      chat.memberCount = members.length;
-      replaceChatHead(chat);
-    }).catch(() => {});
-  }
+  // Phones slide the chat column in over the list (view-transitions.js;
+  // the stylesheet's .main slide when the API is missing). The DOM flip
+  // below is one synchronous block either way.
+  const slide = phoneChatSlide();
+  const flip = () => {
+    if (!current()) return false;
+    state.activeChatId = chatId;
+    // List clicks skip closeChatUI, so the diagnostics bar and its #history writer would stick.
+    diagnosticsOpen = false;
+    $("diagnostic-actions").hidden = true;
+    chatView.externalSurface = false;
+    $("no-chat").hidden = true;
+    $("chat-view").hidden = false;
+    document.querySelector(".app").classList.add("chat-open");
+    const head = document.createElement("velta-chat-head");
+    head.setData(chat);
+    $("chat-head-info").replaceChildren(head);
+    state.activeChatHead = head;
+    head.addEventListener("click", () => showChatInfo(chat));
+    const callBtn = $("btn-call");
+    // Local (P2P) chats have no call signaling — the p2p engine carries no call
+    // frames, so the dial button would only end in "Call failed".
+    callBtn.hidden = chat.kind !== "single" || chat.isP2p;
+    callBtn.onclick = chat.kind === "single" && !chat.isP2p ? () => startCallIfMicOk(chat) : null;
+    // Video call next to the audio call, like Delta Chat's chat header.
+    const videoBtn = $("btn-video-call");
+    videoBtn.hidden = callBtn.hidden;
+    videoBtn.onclick = callBtn.onclick ? () => startCallIfMicOk(chat, { video: true }) : null;
+    refreshChannelAuthorButton(chat, current);
+    refreshDashBadge(chat, current);
+    refreshLoopBadge(chat);
+    // Device messages are read-only system posts — no composer. Every open
+    // sets it explicitly (closeChatUI restores it to visible). Channels need a
+    // rights check: members without posting rights get no composer either.
+    $("main-composer").hidden = chat.kind === "device" || !!chat.readOnly;
+    // Read-only chats hide every reply affordance too. Channels start assumed
+    // read-only until the rights check resolves; the pill is re-added by row
+    // re-renders / CSS on flip.
+    chatView.readOnly = chat.kind === "device" || chat.kind === "channel" || !!chat.readOnly;
+    if (chat.kind === "channel" && core.canSend) {
+      core.canSend(chatId).then(can => {
+        if (!current() || state.activeChatId !== chatId) return;
+        $("main-composer").hidden = !can;
+        chatView.readOnly = !can;
+      }).catch(() => {});
+    }
+    refreshChatHeadPresence(chatId);
+    // Real member count for groups (the chatlist item doesn't carry it)
+    // (local P2P groups carry memberCount/onlineCount on the chat itself)
+    if ((chat.kind === "group" || chat.kind === "channel") && !chat.isP2pGroup && core.getChatMembers) {
+      core.getChatMembers(chatId).then(members => {
+        if (!current() || state.activeChatId !== chatId) return;
+        chat.memberCount = members.length;
+        replaceChatHead(chat);
+      }).catch(() => {});
+    }
+    return true;
+  };
+  const flipped = slide ? await runViewTransition("chat-open", flip) : flip();
+  if (!flipped || !current()) return;
   // Hand over the chat fetched above: the view used to fetch it again.
   stepStarted = Date.now();
   const opened = await chatView.open(chatId, chat);
@@ -3070,10 +3087,27 @@ async function openChat(chatId) {
   }
 }
 
-function closeChat() {
+// Back button / swipe-back. The swipe already animated the column away, so
+// it passes { animate: false }; the header button gets a click event.
+function closeChat(opts) {
   const popHistory = history.state?.velta === "chat";
-  closeChatUI();
-  if (popHistory) history.back();
+  const close = () => {
+    closeChatUI();
+    if (popHistory) history.back();
+  };
+  if (opts?.animate !== false && phoneChatSlide({ back: true })) runViewTransition("chat-back", close).catch(() => {});
+  else close();
+}
+
+// The phone list <-> chat slide runs only while the layout is one column,
+// the chat column is actually moving (opening from the list, or closing an
+// open chat) and no swipe-back is dragging it.
+function phoneChatSlide({ back = false } = {}) {
+  const app = document.querySelector(".app");
+  if (!app || !canViewTransition()) return false;
+  if (!matchMedia?.("(max-width: 820px)")?.matches) return false;
+  if (app.classList.contains("swipe-back") || chatView?._backSwipe) return false;
+  return back ? app.classList.contains("chat-open") : !app.classList.contains("chat-open");
 }
 
 function closeChatUI() {
@@ -3196,8 +3230,12 @@ async function openDirectChat(contactId) {
 
 // Android BACK / gesture pops the entry pushed by openChat; this performs
 // the actual teardown. Diagnostics chat uses the same entry shape.
+// The browser's own back animation (hasUAVisualTransition, e.g. Safari's
+// edge swipe) already moved the page, so that pop closes instantly.
 window.addEventListener("popstate", (e) => {
-  if (e.state?.velta !== "chat") closeChatUI();
+  if (e.state?.velta === "chat") return;
+  if (!e.hasUAVisualTransition && phoneChatSlide({ back: true })) runViewTransition("chat-back", closeChatUI).catch(() => {});
+  else closeChatUI();
 });
 
 // The header paints before the async member fetch resolves, and group
@@ -7977,8 +8015,11 @@ async function boot() {
         onChatsChanged: refreshChatList,
         onForward: forwardFlow,
         onOpenChat: id => openChat(Number(id)),
-        onBack: () => closeChat(),
+        onBack: () => closeChat({ animate: false }),
       });
+      // Two-pane layouts crossfade the chat pane when a new history paints.
+      chatView.paintTransition = (paint) =>
+        canViewTransition() && !matchMedia?.("(max-width: 820px)")?.matches ? runViewTransition("chat-swap", paint) : null;
     } catch (err) {
       diagnostics.append("error", `boot: ChatView failed: ${err?.message || err}`);
     }
