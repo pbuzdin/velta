@@ -100,6 +100,14 @@
   /* icon ladder: --ico-1 inline/meta · --ico-2 small ui · --ico-3 rows/buttons · --ico-4 bars · --ico-5 composer.
      The global svg fallback stays 24px; display graphics (30/56/168/280) are deliberately not tokens. */
   --ico-1: 14px; --ico-2: 16px; --ico-3: 20px; --ico-4: 22px; --ico-5: 26px;
+  /* Motion (View Transitions + the phone chat slide). Durations: short for
+     crossfades, medium for slides and the media morph (the .22s chat slide).
+     --ease-out/--ease-in equal the CSS keywords; --ease-standard is the
+     Material 3 standard curve for shared-element moves. */
+  --motion-short: 160ms; --motion-medium: 220ms;
+  --ease-standard: cubic-bezier(.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0, 0, .58, 1);
+  --ease-in: cubic-bezier(.42, 0, 1, 1);
   --head-h: 56px; /* shared height of the sidebar and chat header bars */
   --list-bar-h: calc(64px + env(safe-area-inset-bottom)); /* 46px buttons + 18px padding + safe area */
   --sheet-max-w: 480px; /* touch message sheet on tablets / wide screens */
@@ -3212,7 +3220,7 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
 @media (max-width: 820px) {
   .sidebar { width: 100%; min-width: 0; max-width: none; border-right: 0; }
   .drawer { width: 100%; }
-  .main { position: fixed; inset: 0; transform: translateX(100%); transition: transform .22s ease-out; z-index: 10; }
+  .main { position: fixed; inset: 0; transform: translateX(100%); transition: transform var(--motion-medium) var(--ease-out); z-index: 10; }
   .app.chat-open .main { transform: none; }
   .app.chat-open .sidebar { visibility: hidden; }
   /* Swipe-back (#35) reveals the list under the sliding column. */
@@ -3334,6 +3342,63 @@ html[data-theme="light"] .acct-pop .ctx-item {
   position: relative; z-index: 1;
   background: linear-gradient(rgba(0, 0, 0, .55), transparent);
 }
+
+/* ---------- View Transitions (view-transitions.js) ---------- */
+/* Names exist only while html[data-vt] is set (one transition), so nothing
+   else ever joins a snapshot. Without the API the attribute is never set;
+   with reduced motion the JS never starts one. */
+html[data-vt]::view-transition-group(*) {
+  animation-duration: var(--motion-medium);
+  animation-timing-function: var(--ease-standard);
+}
+/* Chat navigation: the page itself swaps instantly; only the named panes move. */
+html[data-vt^="chat"]::view-transition-old(root) { display: none; }
+html[data-vt^="chat"]::view-transition-new(root) { animation: none; }
+/* Two-pane: a short crossfade of the chat pane when a new history paints. */
+html[data-vt="chat-swap"] .main { view-transition-name: vt-chat; }
+html[data-vt="chat-swap"]::view-transition-group(vt-chat) { animation-duration: var(--motion-short); }
+html[data-vt="chat-swap"]::view-transition-old(vt-chat),
+html[data-vt="chat-swap"]::view-transition-new(vt-chat) { animation-duration: var(--motion-short); animation-timing-function: var(--ease-out); }
+/* Category chips: the list crossfades between filters. */
+html[data-vt="chat-cats"]::view-transition-old(root) { display: none; }
+html[data-vt="chat-cats"]::view-transition-new(root) { animation: none; }
+html[data-vt="chat-cats"] .chat-list { view-transition-name: vt-list; }
+html[data-vt="chat-cats"]::view-transition-group(vt-list),
+html[data-vt="chat-cats"]::view-transition-old(vt-list),
+html[data-vt="chat-cats"]::view-transition-new(vt-list) { animation-duration: var(--motion-short); animation-timing-function: var(--ease-out); }
+@media (max-width: 820px) {
+  /* Phone: the chat column slides over the list, which drifts a quarter
+     left and dims (and back). The group carries the .main offset, so the
+     slide is the group's own move; the stylesheet slide is off meanwhile. */
+  html[data-vt^="chat-"] .main { transition: none; }
+  html[data-vt="chat-open"] .main, html[data-vt="chat-back"] .main { view-transition-name: vt-chat; }
+  html[data-vt="chat-open"] .sidebar, html[data-vt="chat-back"] .sidebar { view-transition-name: vt-list; }
+  html[data-vt="chat-open"]::view-transition-group(vt-chat) { animation-timing-function: var(--ease-out); }
+  html[data-vt="chat-back"]::view-transition-group(vt-chat) { animation-timing-function: var(--ease-in); }
+  html[data-vt="chat-open"]::view-transition-old(vt-chat),
+  html[data-vt="chat-back"]::view-transition-new(vt-chat) { display: none; }
+  html[data-vt="chat-open"]::view-transition-new(vt-chat),
+  html[data-vt="chat-back"]::view-transition-old(vt-chat) { animation: none; }
+  html[data-vt="chat-open"]::view-transition-new(vt-list),
+  html[data-vt="chat-back"]::view-transition-old(vt-list) { display: none; }
+  html[data-vt="chat-open"]::view-transition-group(vt-list),
+  html[data-vt="chat-back"]::view-transition-group(vt-list) { animation: none; }
+  html[data-vt="chat-open"]::view-transition-old(vt-list) {
+    animation: vt-list-away var(--motion-medium) var(--ease-out) both;
+  }
+  html[data-vt="chat-back"]::view-transition-new(vt-list) {
+    animation: vt-list-away var(--motion-medium) var(--ease-in) reverse both;
+  }
+  html[data-vt^="chat-"]::view-transition-group(vt-chat) { z-index: 1; }
+}
+@keyframes vt-list-away { to { transform: translateX(-25%); opacity: .6; } }
+/* Media viewer: the overlay fades over the page while the picture morphs
+   between the bubble and the viewer (one named element, see morphMedia). */
+html[data-vt^="media"]::view-transition-old(root),
+html[data-vt^="media"]::view-transition-new(root) { animation-duration: var(--motion-short); animation-timing-function: var(--ease-out); }
+html[data-vt^="media"]::view-transition-old(vt-media),
+html[data-vt^="media"]::view-transition-new(vt-media) { height: 100%; object-fit: cover; }
+html[data-vt^="media"]::view-transition-group(vt-media) { overflow: clip; border-radius: var(--radius-media); }
 
 /* ---------- failed media placeholder ---------- */
 /* In-bubble meta pair, same as .msg-meta. --text-dim is the canvas pair:

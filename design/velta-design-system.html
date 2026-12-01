@@ -62,7 +62,7 @@
 </head>
 <body>
 <h1 id="top">Velta Design System</h1>
-<p class="sub">Static token reference · snapshot of <span class="mono">app/css/main.css</span> · v1.4.76 · 2026-10-20 · companion to <span class="mono">velta-design-system.svg</span> · regenerate card markup when tokens change</p>
+<p class="sub">Static token reference · snapshot of <span class="mono">app/css/main.css</span> · v1.5.8 · 2026-12-01 · companion to <span class="mono">velta-design-system.svg</span> · regenerate card markup when tokens change</p>
 <p class="sub toc">Sections:
   <a href="#colors-dark">colors-dark</a> · <a href="#colors-light">colors-light</a> · <a href="#colors-brutal">colors-brutal</a> ·
   <a href="#typography">typography</a> · <a href="#spacing">spacing</a> · <a href="#radii">radii</a> ·
@@ -324,6 +324,8 @@
     <tr><td>Shadow</td><td class="mono">0 4px 18px rgba(16,16,16,.45/.18)</td><td>brutal: 4px 4px 0 ink</td></tr>
     <tr><td class="mono">--ico-1..5</td><td class="mono">14 / 16 / 20 / 22 / 26px</td><td>icon ladder: inline · small ui · rows/buttons · bars · composer</td></tr>
     <tr><td>Motion</td><td class="mono">.15s hover · .2s panels</td><td>see SVG “Motion &amp; states”</td></tr>
+    <tr><td class="mono">--motion-short / --motion-medium</td><td class="mono">160ms / 220ms</td><td>crossfades (chat pane swap, list filter, viewer backdrop) / slides + media morph (phone chat slide, viewer)</td></tr>
+    <tr><td class="mono">--ease-standard · --ease-out · --ease-in</td><td class="mono">cubic-bezier(.2,0,0,1) · (0,0,.58,1) · (.42,0,1,1)</td><td>shared-element moves · entering · leaving. View Transitions only when the API exists and motion is not reduced</td></tr>
   </table>
 </section>
 

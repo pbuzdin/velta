@@ -9,6 +9,7 @@ import { APP_VERSION } from "./version.gen.js";
 import { formatSplashVersion } from "./format.js";
 import { searchEmoji } from "./emoji.js";
 import { isAndroid, isTauri, tauriInvoke } from "./tauri.js";
+import { canViewTransition, morphMedia, decodeSoon, fitBox } from "./view-transitions.js";
 import { shellProxy } from "./shell-proxy.js";
 import { collectDeviceInfo, formatDeviceInfo, measureSafeArea } from "./device-info.js";
 import { parseColor, rgbToHsl, nameColor } from "./name-color.js";
@@ -2296,24 +2297,57 @@ let lightboxEl = null, lightboxOnKey = null;
 // video preview button) instead of the page body.
 let lightboxReturn = null;
 
-function teardownLightbox(consumeEntry) {
+// The element the open viewer morphs back into on close (the tapped bubble
+// thumbnail), or null.
+let lightboxFrom = null;
+
+// animate: the user closed it (✕, Esc, tap, BACK) — morph the picture back
+// into its thumbnail (view-transitions.js; instant without the API or with
+// reduced motion). Replacing the viewer on reopen tears down at once.
+function teardownLightbox(consumeEntry, animate = false) {
   if (!lightboxEl) return;
   const el = lightboxEl;
   lightboxEl = null;
   document.removeEventListener("keydown", lightboxOnKey, true);
   lightboxOnKey = null;
-  el.remove();
+  const from = lightboxFrom;
+  lightboxFrom = null;
   const back = lightboxReturn;
   lightboxReturn = null;
-  if (back?.isConnected && typeof back.focus === "function") { try { back.focus({ preventScroll: true }); } catch {} }
+  const remove = () => {
+    el.remove();
+    if (back?.isConnected && typeof back.focus === "function") { try { back.focus({ preventScroll: true }); } catch {} }
+  };
+  if (animate && canViewTransition()) {
+    morphMedia("media-close", { from, to: el.querySelector(".lightbox-img, video.lightbox-video"), update: remove }).catch(() => {});
+  } else {
+    remove();
+  }
   if (consumeEntry && history.state?.velta === "lightbox") history.back();
 }
 
-window.addEventListener("popstate", () => teardownLightbox(false));
+// A browser-drawn back animation (hasUAVisualTransition) already moved the
+// page; that pop closes instantly.
+window.addEventListener("popstate", (e) => teardownLightbox(false, !e?.hasUAVisualTransition));
 
-export function openImageLightbox(src, caption = "") {
+// `from`: the bubble element tapped to open it — the picture morphs out of
+// it and back into it on close (view-transition-name on that one element
+// only, for the length of the transition).
+export function openImageLightbox(src, caption = "", { from = null } = {}) {
   closeAllPopups();
   teardownLightbox(false);
+  if (!canViewTransition()) { buildImageLightbox(src, caption, from); return; }
+  morphMedia("media-open", {
+    from,
+    update: async () => {
+      const img = buildImageLightbox(src, caption, from);
+      await decodeSoon(img);
+      return img;
+    },
+  }).catch(() => {});
+}
+
+function buildImageLightbox(src, caption, from) {
   const overlay = document.createElement("div");
   overlay.className = "lightbox";
   overlay.innerHTML = `
@@ -2331,6 +2365,7 @@ export function openImageLightbox(src, caption = "") {
   const stage = overlay.querySelector(".lightbox-stage");
   img.src = src;
   lightboxEl = overlay;
+  lightboxFrom = from;
   if (history.state?.velta !== "lightbox") history.pushState({ velta: "lightbox" }, "");
 
   let scale = 1, tx = 0, ty = 0;
@@ -2340,7 +2375,7 @@ export function openImageLightbox(src, caption = "") {
   const apply = () => { img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`; };
   const reset = () => { scale = 1; tx = 0; ty = 0; apply(); };
 
-  const close = () => teardownLightbox(true);
+  const close = () => teardownLightbox(true, true);
   lightboxOnKey = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
   document.addEventListener("keydown", lightboxOnKey, true);
   overlay.querySelector(".lightbox-close").addEventListener("click", close);
@@ -2404,6 +2439,7 @@ export function openImageLightbox(src, caption = "") {
   stage.addEventListener("click", e => {
     if (scale <= 1.02 && !e.isTrusted === false && e.detail === 1) close();
   });
+  return img;
 }
 
 const VIDEO_POS_KEY = "velta-video-pos";
@@ -2440,10 +2476,16 @@ function savedVideoRate() {
 // (it toggles play/pause natively); close = button/Esc/BACK.
 // Stretch fills the screen (cover, aspect kept). Speed is the last choice.
 // Position is saved per file and restored on the next open.
-export function openVideoLightbox(src, caption = "") {
+export function openVideoLightbox(src, caption = "", { from = null } = {}) {
   closeAllPopups();
   teardownLightbox(false);
-  lightboxReturn = document.activeElement;
+  if (!canViewTransition()) { buildVideoLightbox(src, caption, from); return; }
+  const ret = document.activeElement;
+  morphMedia("media-open", { from, update: () => buildVideoLightbox(src, caption, from, ret) }).catch(() => {});
+}
+
+function buildVideoLightbox(src, caption, from, ret = document.activeElement) {
+  lightboxReturn = ret;
   const rate = savedVideoRate();
   const overlay = document.createElement("div");
   overlay.className = "lightbox lightbox-video";
@@ -2466,6 +2508,20 @@ export function openVideoLightbox(src, caption = "") {
   video.playbackRate = rate;
   video.src = src;
   lightboxEl = overlay;
+  lightboxFrom = from;
+  // Until metadata loads a bare <video> is 300×150: box it to the
+  // thumbnail's aspect so the open morph lands on the final size.
+  const fr = from?.isConnected ? from.getBoundingClientRect() : null;
+  const sr = overlay.querySelector(".lightbox-stage").getBoundingClientRect();
+  const box = fr?.height > 0 ? fitBox(fr.width / fr.height, sr.width, sr.height) : null;
+  if (box) {
+    video.style.width = `${box.width}px`;
+    video.style.height = `${box.height}px`;
+    const unbox = () => { video.style.width = ""; video.style.height = ""; };
+    video.addEventListener("loadedmetadata", unbox, { once: true });
+    video.addEventListener("error", unbox, { once: true });
+    overlay.querySelector(".lightbox-stretch").addEventListener("click", unbox, { once: true });
+  }
   try { video.focus({ preventScroll: true }); } catch {}
   if (history.state?.velta !== "lightbox") history.pushState({ velta: "lightbox" }, "");
 
@@ -2491,7 +2547,7 @@ export function openVideoLightbox(src, caption = "") {
   });
   video.addEventListener("pause", commit);
 
-  const close = () => teardownLightbox(true);
+  const close = () => teardownLightbox(true, true);
   lightboxOnKey = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
   document.addEventListener("keydown", lightboxOnKey, true);
   overlay.querySelector(".lightbox-close").addEventListener("click", close);
@@ -2507,6 +2563,7 @@ export function openVideoLightbox(src, caption = "") {
   });
   // the video's own clicks toggle play/pause - never bubble into stage close
   video.addEventListener("click", e => e.stopPropagation());
+  return video;
 }
 
 /* ---------- incoming-message notifications ---------- */

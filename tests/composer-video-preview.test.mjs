@@ -106,7 +106,7 @@ test("strip wiring: lightbox player, streamed URL, replace, loader, paste and dr
   // The Dash route line stays in the strip, next to the name.
   assert.match(html, /id="media-preview-name"[\s\S]*id="media-route" class="media-route" role="status"/);
   const ui = read("../app/js/ui.js");
-  assert.match(ui, /lightboxReturn = document\.activeElement;/);
+  assert.match(ui, /const ret = document\.activeElement;[\s\S]*lightboxReturn = ret;/);
 });
 
 test("new strings exist in ru and fr", () => {

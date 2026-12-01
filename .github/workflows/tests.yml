@@ -40,5 +40,7 @@ jobs:
         run: npx --prefix scripts playwright install --with-deps chromium
       - name: Main UI browser smoke
         run: node scripts/e2e-smoke.mjs
+      - name: View Transitions (chat slide, viewer morph, crossfades, reduced motion)
+        run: node scripts/e2e-view-transitions.mjs
       - name: PWA Loop over WebRTC (#468)
         run: node scripts/e2e-webrtc-loop.mjs

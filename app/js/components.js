@@ -253,7 +253,7 @@ class VeltaVideo extends Elena(HTMLElement) {
           // setVideoLightboxOpener - components.js must not import ui.js);
           // inline controls are the fallback when no opener is wired.
           if (videoLightboxOpener) {
-            videoLightboxOpener(this.src, this.name || "Video");
+            videoLightboxOpener(this.src, this.name || "Video", this);
           }
         }
       });
