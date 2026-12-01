@@ -14,6 +14,10 @@ on:
         description: Force VELTA_DEBUG = true (verbose console + js_log)
         type: boolean
         default: false
+      dev_version:
+        description: Optional CI-only semver for the APK (e.g. 1.5.9-dev-avif). Never committed.
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       side_by_side:
@@ -24,6 +28,10 @@ on:
         description: Debug build (export const VELTA_DEBUG = true)
         type: boolean
         default: false
+      dev_version:
+        description: Optional CI-only semver for the APK (e.g. 1.5.9-dev-avif). Never committed.
+        type: string
+        default: ""
 
 env:
   RUST_BACKTRACE: 1
@@ -41,6 +49,77 @@ jobs:
 
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      # Optional CI-only version for test APKs (e.g. 1.5.9-dev-avif).
+      # Rewrites the checkout only — never committed. Must run before
+      # "Record APK cache key" so hashFiles sees the patched Cargo.toml,
+      # Cargo.lock, tauri.conf.json and app/js/version.gen.js. The cached
+      # APK versionName check and the rename step then read those files,
+      # so the artifact is Velta-Test-<dev_version>-arm64.apk.
+      #
+      # Tauri derives versionCode as major*1_000_000 + minor*1_000 + patch
+      # via semver::Version::parse, which accepts a prerelease, so
+      # 1.5.9-dev-avif becomes versionName 1.5.9-dev-avif and versionCode
+      # 1005009. No explicit versionCode override is needed.
+      - name: Apply dev_version (CI checkout only)
+        if: ${{ inputs.dev_version != '' }}
+        env:
+          DEV_VERSION: ${{ inputs.dev_version }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          raw = os.environ.get("DEV_VERSION", "").strip()
+          # SemVer 2.0.0 (semver.org). A leading "v" is not part of semver.
+          semver = re.compile(
+              r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+              r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
+              r"(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
+              r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
+          )
+          if not semver.match(raw):
+              print(
+                  f"::error::dev_version {raw!r} is not valid semver. "
+                  "Use a value like 1.5.9-dev-avif (no leading v).",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          v = raw
+
+          def replace_once(path, pattern, repl, err):
+              text = open(path, encoding="utf-8").read()
+              new, n = re.subn(pattern, repl, text, count=1, flags=re.M)
+              if n != 1:
+                  print(f"::error::{err}", file=sys.stderr)
+                  sys.exit(1)
+              open(path, "w", encoding="utf-8").write(new)
+
+          replace_once(
+              "velta-app/src-tauri/Cargo.toml",
+              r'^version = "[^"]*"',
+              f'version = "{v}"',
+              "version key not found in Cargo.toml [package]",
+          )
+          replace_once(
+              "velta-app/src-tauri/Cargo.lock",
+              r'(?m)(\[\[package\]\]\nname = "velta-app"\nversion = )"[^"]*"',
+              rf'\1"{v}"',
+              'velta-app entry not found in Cargo.lock',
+          )
+          replace_once(
+              "velta-app/src-tauri/tauri.conf.json",
+              r'"version":\s*"[^"]*"',
+              f'"version": "{v}"',
+              "version not found in tauri.conf.json",
+          )
+          replace_once(
+              "app/js/version.gen.js",
+              r'export const APP_VERSION = "[^"]*";',
+              f'export const APP_VERSION = "{v}";',
+              "APP_VERSION not found in app/js/version.gen.js",
+          )
+          print(f"Patched CI checkout version -> {v} (not committed)")
+          PY
 
       - name: Side-by-side test application id
         if: ${{ inputs.side_by_side }}
@@ -73,7 +152,7 @@ jobs:
       # Record the APK cache key BEFORE rust-cache restores core/target/ and
       # src-tauri/target/ into the tree: build outputs inside those paths
       # would change hashFiles every run and make the cache unhittable (the
-      # same ordering the sidecar key records obey). The applicationId/debug
+      # same ordering the sidecar key records obey). The applicationId/debug/dev_version
       # patches above are already applied, so the key sees their result.
       - name: Record APK cache key
         id: apk-key
