@@ -104,6 +104,9 @@
   --list-bar-h: calc(64px + env(safe-area-inset-bottom)); /* 46px buttons + 18px padding + safe area */
   --sheet-max-w: 480px; /* touch message sheet on tablets / wide screens */
   --msg-react-size: 52px; /* quick-reaction circle in the wide sheet */
+  --msg-pop-w: 280px; /* tablet message popover width */
+  --msg-pop-react-size: 36px; /* quick-reaction circle in the tablet popover */
+  --menu-row-h: 40px; /* compact menu row (icon + label) */
   color-scheme: dark;
 }
 /* Pure black (AMOLED, #277): an opt-in exception to the "no pure black"
@@ -2344,6 +2347,43 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
     justify-content: space-between;
   }
 }
+/* Tablet popover (ui.js wantsMessagePop): anchored to the bubble by JS
+   (left/top), clamped inside the chat pane; no scrim. One row of compact
+   reactions, then icon + label rows; Delete last, under a hairline. */
+.ctx-menu.msg-sheet.msg-pop {
+  top: auto; right: auto; bottom: auto; left: auto;
+  width: var(--msg-pop-w); max-width: calc(var(--vw) - 16px); margin: 0;
+  max-height: calc(var(--vh) - 16px);
+  border-radius: 12px; border-bottom: 1px solid var(--border);
+  padding: 6px;
+  animation: menuIn .12s ease-out;
+}
+.ctx-menu.msg-sheet.msg-pop .msg-reacts {
+  display: flex; justify-content: space-between; gap: 2px;
+  margin: 0 0 6px; padding: 0 2px; touch-action: manipulation;
+}
+.ctx-menu.msg-sheet.msg-pop .msg-react {
+  width: var(--msg-pop-react-size); height: var(--msg-pop-react-size);
+  aspect-ratio: auto; flex: none; font-size: var(--ico-4);
+}
+.ctx-menu.msg-sheet.msg-pop .msg-react svg { width: var(--ico-3); height: var(--ico-3); }
+.msg-pop .msg-actions { gap: 0; }
+.msg-pop-list { display: flex; flex-direction: column; }
+.ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item {
+  flex-direction: row; justify-content: flex-start; text-align: left;
+  min-height: var(--menu-row-h); padding: 0 12px; gap: 12px;
+  background: none; box-shadow: none; border-radius: 8px; font-size: 14.5px;
+}
+.ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item:active { background: var(--bg-hover); }
+.ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item svg { width: var(--ico-3); height: var(--ico-3); flex: none; }
+.msg-pop .msg-row-full { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
+.msg-pop .msg-del-confirm .ctx-item { min-height: var(--menu-row-h); }
+.msg-pop .msg-links { margin-top: 4px; }
+@media (hover: hover) and (pointer: fine) {
+  .ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item:hover { background: var(--bg-hover); }
+}
+@media (prefers-reduced-motion: reduce) { .ctx-menu.msg-sheet.msg-pop { animation: none; } }
 @media (prefers-reduced-motion: reduce) { .ctx-menu.msg-sheet { animation: none; } }
 .msg-reacts {
   display: grid; grid-template-columns: repeat(6, 1fr);

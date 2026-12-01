@@ -10,7 +10,7 @@ const css = readFileSync(new URL("../app/css/main.css", import.meta.url), "utf8"
 
 test("two rows of six: 11 quick reactions + the more smiley", () => {
   assert.equal(SHEET_QUICK_REACTIONS + 1, 12);
-  assert.match(ui, /reactions\.slice\(0, SHEET_QUICK_REACTIONS\)/);
+  assert.match(ui, /reactions\.slice\(0, pop \? POP_QUICK_REACTIONS : SHEET_QUICK_REACTIONS\)/);
 });
 
 test("Escape leaves the picker first, then closes", () => {

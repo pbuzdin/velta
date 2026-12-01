@@ -546,26 +546,64 @@ export function sheetEscapeAction(picking) {
   return picking ? "back" : "close";
 }
 
-export function showMessageSheet({ reactions = [], selected = null, onReact, items, links = [], onOpenLink }) {
+// Wide touch screens (tablets, >= 600px): the sheet becomes a popover
+// anchored to the long-pressed bubble, kept inside the chat pane (right of
+// the chat list, above the composer), so both stay visible.
+export const MESSAGE_POP_MIN_WIDTH = 600;
+export function wantsMessagePop(anchor, bounds) {
+  if (!anchor || !bounds) return false;
+  return !!globalThis.matchMedia?.(`(min-width: ${MESSAGE_POP_MIN_WIDTH}px)`)?.matches;
+}
+
+// Popover placement against the bubble rect, clamped to `bounds` (the chat
+// pane's visible list area, viewport px). Own bubbles right-align to their
+// edge, received ones left-align. Below the bubble when it fits, else above
+// when that fits, else the roomier side, pinned inside the bounds. A menu
+// taller than the bounds gets maxHeight and scrolls.
+export function placeMessagePop(anchor, size, bounds, own = false, gap = 6, margin = 8) {
+  const minL = bounds.left + margin, maxL = Math.max(minL, bounds.right - size.width - margin);
+  let left = own ? anchor.right - size.width : anchor.left;
+  left = Math.max(minL, Math.min(left, maxL));
+  const minT = bounds.top + margin, maxB = bounds.bottom - margin;
+  const room = Math.max(0, maxB - minT);
+  const h = Math.min(size.height, room);
+  const below = maxB - (anchor.bottom + gap);
+  const above = (anchor.top - gap) - minT;
+  let top, side;
+  if (below >= h) { top = anchor.bottom + gap; side = "below"; }
+  else if (above >= h) { top = anchor.top - gap - h; side = "above"; }
+  else if (below >= above) { top = maxB - h; side = "below"; }
+  else { top = minT; side = "above"; }
+  top = Math.max(minT, Math.min(top, maxB - h));
+  return { left: Math.round(left), top: Math.round(top), maxHeight: size.height > room ? Math.floor(room) : null, side };
+}
+
+// Popover: one row of quick reactions (6 + the smiley), then a list.
+export const POP_QUICK_REACTIONS = 6;
+
+export function showMessageSheet({ reactions = [], selected = null, onReact, items, links = [], onOpenLink, anchor = null, bounds = null, own = false }) {
   closeAllPopups();
+  const pop = wantsMessagePop(anchor, bounds);
   const menu = document.createElement("div");
-  menu.className = "ctx-menu msg-sheet";
+  menu.className = "ctx-menu msg-sheet" + (pop ? " msg-pop" : "");
   menu.setAttribute("role", "dialog");
   menu.setAttribute("aria-label", t("Message actions"));
-  const grab = document.createElement("button");
-  grab.type = "button";
-  grab.className = "msg-sheet-grab";
-  grab.setAttribute("aria-label", t("Close menu"));
-  grab.addEventListener("click", () => closeAllPopups());
-  menu.append(grab);
-  bindSheetDrag(menu, grab, closeAllPopups);
+  if (!pop) {
+    const grab = document.createElement("button");
+    grab.type = "button";
+    grab.className = "msg-sheet-grab";
+    grab.setAttribute("aria-label", t("Close menu"));
+    grab.addEventListener("click", () => closeAllPopups());
+    menu.append(grab);
+    bindSheetDrag(menu, grab, closeAllPopups);
+  }
 
   // Phone sheet: exactly two rows of quick reactions (11 + the smiley).
   // The smiley swaps the whole sheet body for the picker at the sheet's
   // current height (no resize, no modal); Back / Escape return to the menu.
   let picker = null;
   if (reactions.length) {
-    const quick = reactions.slice(0, SHEET_QUICK_REACTIONS);
+    const quick = reactions.slice(0, pop ? POP_QUICK_REACTIONS : SHEET_QUICK_REACTIONS);
     const { reacts, tray } = buildReactionRow({
       reactions: quick, selected, onReact,
       onMore: (tr) => openSheetPicker(menu, tr),
@@ -578,7 +616,29 @@ export function showMessageSheet({ reactions = [], selected = null, onReact, ite
   const actions = document.createElement("div");
   actions.className = "msg-actions";
   const { tiles, danger } = messageSheetRows(items);
-  if (tiles.length) {
+  if (tiles.length && pop) {
+    // Compact list: icon + label rows; Up/Down/Home/End walk it.
+    const list = document.createElement("div");
+    list.className = "msg-pop-list";
+    list.setAttribute("role", "group");
+    list.setAttribute("aria-label", t("Message actions"));
+    const buttons = tiles.map(it => {
+      const b = sheetAction(it);
+      b.classList.add("msg-pop-row");
+      return b;
+    });
+    list.append(...buttons);
+    list.addEventListener("keydown", (e) => {
+      const i = buttons.indexOf(document.activeElement);
+      if (i < 0) return;
+      const j = gridNeighbor(i, buttons.length, 1, e.key === "ArrowLeft" || e.key === "ArrowRight" ? "" : e.key);
+      if (j !== i || e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        buttons[j].focus();
+      }
+    });
+    actions.append(list);
+  } else if (tiles.length) {
     const grid = document.createElement("div");
     grid.className = "msg-grid";
     grid.setAttribute("role", "group");
@@ -644,10 +704,24 @@ export function showMessageSheet({ reactions = [], selected = null, onReact, ite
   }
 
   const overlay = document.createElement("div");
-  overlay.className = "pop-overlay";
+  // Popover: no scrim, so the chat list and composer stay visible; the
+  // transparent overlay still turns any outside tap into a close.
+  overlay.className = "pop-overlay" + (pop ? " transparent" : "");
   overlay.addEventListener("pointerdown", closeAllPopups);
   overlay.addEventListener("contextmenu", e => { e.preventDefault(); closeAllPopups(); });
   popups().append(overlay, menu);
+  if (pop) {
+    const z = uiZoom();
+    // Layout size, not getBoundingClientRect: the menuIn scale(.94) entry
+    // animation would under-measure and let the popover overlap the composer.
+    const r = menu.getBoundingClientRect();
+    const w = (menu.offsetWidth || r.width / z) * z, h = (menu.offsetHeight || r.height / z) * z;
+    const p = placeMessagePop(anchor, { width: w, height: h }, bounds, own);
+    menu.style.left = p.left / z + "px";
+    menu.style.top = p.top / z + "px";
+    if (p.maxHeight != null) menu.style.maxHeight = p.maxHeight / z + "px";
+    menu.dataset.side = p.side;
+  }
   if (picker) {
     // buildEmojiTray's onBack restores the inline row; in the sheet the
     // whole body comes back instead.

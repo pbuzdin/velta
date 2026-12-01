@@ -3820,7 +3820,7 @@ export class ChatView {
         onDelete: () => this._commitDelete(heldKey),
       }).map(action => ({ ...action, onClick: () => { if (this._isCurrent(session)) return action.onClick(); } }));
       if (!touch) { this._showActionBar(item, "", held, false, session); return; }
-      showMessageSheet({ reactions: [], items: held });
+      showMessageSheet({ reactions: [], items: held, ...this._sheetAnchor(m.id) });
       return;
     }
     const items = [];
@@ -3998,7 +3998,27 @@ export class ChatView {
       items: [...SHEET_PAIRS.flatMap(k => buckets.get(k)), ...tail],
       links: links.length && !(links.length === 1 && links[0] === pressedClean) ? links : [],
       onOpenLink: (url) => openHttp(url),
+      ...this._sheetAnchor(m.id),
     });
+  }
+
+  // Tablet popover anchor (ui.js wantsMessagePop): the bubble rect and the
+  // chat pane's visible list area — right of the chat list, under the header,
+  // above the composer (the glass composer overlaps the list, so its top wins).
+  _sheetAnchor(msgId) {
+    const rowEl = this.listEl?.querySelector?.(`[data-msgid="${msgId}"]`);
+    const anchor = rowEl?.querySelector?.(".bubble")?.getBoundingClientRect?.() || null;
+    const list = this.scrollEl?.getBoundingClientRect?.();
+    if (!anchor || !list) return {};
+    const pane = document.getElementById("chat-view")?.getBoundingClientRect?.() || list;
+    const comp = document.getElementById("main-composer");
+    const compTop = comp && !comp.hidden ? comp.getBoundingClientRect?.()?.top : null;
+    const bottom = compTop > list.top ? Math.min(list.bottom, compTop) : list.bottom;
+    return {
+      anchor,
+      bounds: { left: Math.max(pane.left, list.left), right: Math.min(pane.right, list.right), top: list.top, bottom },
+      own: rowEl.classList?.contains?.("out") || false,
+    };
   }
 
   // Desktop message menu as the bubble action bar: chips anchored above the
