@@ -8,6 +8,7 @@ import { escapeHtml, escapeAttr } from "./components.js";
 import { parseInviteLink } from "./invites.js";
 import { LruCache } from "./lru.js";
 import { tauriInvoke } from "./tauri.js";
+import { xferDisplayText } from "./iroh-xfer.js";
 import { setLinkPreviewProxySource, shellProxy } from "./shell-proxy.js";
 
 // Bounded (lru.js): 100 URLs / 2 MB; size = JSON length*2 (image may be a data URL).
@@ -104,9 +105,13 @@ export function senderPreviewUrl(text, { enabled = false, hasFile = false, dismi
 }
 
 // Receive-time fetch is for plain text only. An image caption — including
-// a card we baked — must not contact the site.
-export function receiveFetchesPreview(viewtype) {
-  return !viewtype || viewtype === "text";
+// a card we baked — must not contact the site. A Velta Dash card (or resend
+// request) is plain text too, but Velta renders it as a file card and hides
+// the Delta Chat explainer; its velta.cc/dash link stays for other apps and
+// must not grow a "Velta Dash — Velta" preview under the card here.
+export function receiveFetchesPreview(viewtype, text = "") {
+  if (viewtype && viewtype !== "text") return false;
+  return !text || xferDisplayText(text) == null;
 }
 
 // Greedy word wrap. `measure` returns a width in the same unit as maxW.

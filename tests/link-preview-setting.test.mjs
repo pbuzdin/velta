@@ -113,6 +113,16 @@ test("a photo caption does not fetch a preview", () => {
   assert.equal(receiveFetchesPreview("video"), false);
 });
 
+test("a Velta Dash card does not fetch the velta.cc/dash preview", () => {
+  const card = "📦 clip.mp4 (115.6 MB) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.\n" +
+    "Open it in Velta, or learn more at https://velta.cc/dash\nVXFER1:abc";
+  assert.equal(receiveFetchesPreview("text", card), false);
+  assert.equal(receiveFetchesPreview(undefined, "learn more at https://velta.cc/dash"), false);
+  // Ordinary text with a link still gets its preview.
+  assert.equal(receiveFetchesPreview("text", "look https://example.com/a"), true);
+  assert.equal(receiveFetchesPreview("text", "https://velta.cc/news"), true);
+});
+
 test("the sent picture signs Velta and the live card does not", () => {
   const bake = renderPreviewImage.toString();
   assert.match(bake, /Sent with Velta/);
