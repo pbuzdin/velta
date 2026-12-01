@@ -141,6 +141,7 @@ import { getReadMarker, clearReadMarker } from "./read-markers.js";
 import { shareDropsLinkIcon, shareImageSize, shareStageKind, shareViewtype } from "./share-in.js";
 import { initXferUi, maybeSend as xferMaybeSend, noteCard as xferNoteCard, planSend as xferPlanSend, setXferLightboxOpener, paintXferIn } from "./iroh-xfer-ui.js";
 import { THRESHOLD as XFER_THRESHOLD, fileKind, xferVisibleText } from "./iroh-xfer.js";
+import { planVideoCompression, webCodecsSupported, compressVideo } from "./video-compress.js";
 import { probeVideo, playLabel } from "./composer-video.js";
 import { reactionToggle, myReaction } from "./reactions.js";
 import { senderColorVars } from "./name-color.js";
@@ -4663,6 +4664,16 @@ export class ChatView {
         });
       });
     }
+    // Video chip: this attachment only (the default follows the route —
+    // video-compress.js). Cancel stops a running compression; the video
+    // stays staged with the chip off, so the next Send sends the original.
+    document.getElementById("btn-media-shrink").addEventListener("click", () => {
+      const pm = this.pendingMedia;
+      if (!pm || pm.kind !== "video" || pm.stage === "compress") return;
+      pm.shrink = !this._videoPlan(pm).on;
+      this._renderMediaPreview();
+    });
+    document.getElementById("btn-media-stop").addEventListener("click", () => this.pendingMedia?.compressAbort?.abort());
     document.getElementById("btn-media-crop").addEventListener("click", async () => {
       const pm = this.pendingMedia;
       if (!pm || pm.kind !== "image" || !pm.blob) return;
@@ -4833,6 +4844,7 @@ export class ChatView {
         pm.staging = null;
         this._renderMediaPreview();
       }
+      if (pm.kind === "video") pm.vcSupported = await webCodecsSupported();
       pm.photoNote = await this._photoSkipNote(pm);
       if (this.pendingMedia === pm) this._renderMediaRoute();
       await this._planPendingRoute(pm);
@@ -4844,6 +4856,7 @@ export class ChatView {
 
   _clearPendingMedia() {
     this.pendingMedia?.probe?.cancel();
+    this.pendingMedia?.compressAbort?.abort();
     if (this.pendingMedia?.blob && this.pendingMedia.url) URL.revokeObjectURL(this.pendingMedia.url);
     this.pendingMedia = null;
     this._renderMediaPreview();
@@ -4858,8 +4871,18 @@ export class ChatView {
     const replace = document.getElementById("btn-media-replace");
     const webpChip = document.getElementById("btn-media-webp");
     const k2Chip = document.getElementById("btn-media-2k");
+    const shrinkChip = document.getElementById("btn-media-shrink");
+    const stopBtn = document.getElementById("btn-media-stop");
     const pm = this.pendingMedia;
     this._renderMediaRoute();
+    const vp = pm?.kind === "video" ? this._videoPlan(pm) : null;
+    const compressing = pm?.stage === "compress";
+    shrinkChip.hidden = !vp?.offer || compressing;
+    if (!shrinkChip.hidden) {
+      shrinkChip.textContent = vp.chip;
+      shrinkChip.setAttribute("aria-pressed", String(vp.on));
+    }
+    stopBtn.hidden = !compressing;
     thumb.classList.remove("ph-word", "is-video");
     if (pm?.staging) thumb.setAttribute("aria-busy", "true"); else thumb.removeAttribute("aria-busy");
     if (!pm) { bar.hidden = true; thumb.replaceChildren(); name.textContent = ""; crop.hidden = true; replace.hidden = true; webpChip.hidden = true; k2Chip.hidden = true; }
@@ -4898,7 +4921,7 @@ export class ChatView {
     }
     name.textContent = pm.name || (pm.kind === "video" ? t("Video") : pm.kind === "file" ? t("File") : t("Photo"));
     crop.hidden = pm.kind !== "image";
-    replace.hidden = false;
+    replace.hidden = pm.stage === "compress";
     // The photo chips only mean something for an image attachment; the
     // pressed state mirrors the send path (image-compress policy keys).
     webpChip.hidden = k2Chip.hidden = pm.kind !== "image";
@@ -4940,8 +4963,13 @@ export class ChatView {
       pm.probe = probeVideo(urls);
     }
     pm.probe.promise.then((r) => {
-      if (this.pendingMedia !== pm || !card.isConnected) return;
+      if (this.pendingMedia !== pm) return;
+      const hadDuration = pm.duration > 0;
+      if (r.duration > 0) pm.duration = r.duration;
+      if (!card.isConnected) return;
       pm.playUrl = r.src;
+      // The duration feeds the compression estimate (chip + route line).
+      if (!hadDuration && pm.duration > 0) queueMicrotask(() => { if (this.pendingMedia === pm) this._renderMediaPreview(); });
       card.setAttribute("aria-busy", "false");
       card.classList.add("ready");
       if (r.poster) {
@@ -4999,6 +5027,69 @@ export class ChatView {
     } catch { return ""; }
   }
 
+  // The compression verdict for a staged video (pure policy + this chip).
+  _videoPlan(pm) {
+    return planVideoCompression({
+      kind: pm?.kind, size: pm?.size, duration: pm?.duration, route: pm?.plan?.route,
+      isP2p: !!this.chat?.isP2p, supported: !!pm?.vcSupported, choice: pm?.shrink ?? null,
+      quality: mediaQualitySetting(),
+    });
+  }
+
+  // Re-encode the staged video in a worker; the strip shows the progress and
+  // a Cancel button. "ok" leaves pm.compressed = { path, name, size } and a
+  // fresh route plan for the new size; "failed" leaves the original staged
+  // (toast + Diagnostics row); "canceled" keeps it staged with the chip off.
+  async _compressPendingVideo(pm, vp) {
+    const abort = pm.compressAbort = new AbortController();
+    pm.stage = "compress";
+    pm.compressPct = 0;
+    this._renderMediaPreview();
+    let r;
+    try {
+      r = await compressVideo({
+        blob: pm.blob || null,
+        urls: pm.blob ? [] : [pm.playUrl, pm.url, pm.corePath ? mediaFallbackUrl(pm.corePath) : null],
+        plan: vp, signal: abort.signal,
+        onProgress: (p) => {
+          if (this.pendingMedia !== pm) return;
+          pm.compressPct = p;
+          this._renderMediaRoute();
+        },
+      });
+    } catch (e) { r = { ok: false, reason: e?.message || String(e) }; }
+    pm.compressAbort = null;
+    pm.stage = null;
+    if (this.pendingMedia !== pm) return "canceled";
+    if (!r.ok && r.reason === "canceled") {
+      pm.shrink = false;
+      diagnosticsSink.append("info", "media: video compression canceled");
+      this._renderMediaPreview();
+      return "canceled";
+    }
+    if (!r.ok) {
+      diagnosticsSink.append("warning", `media: video sent as is (${r.reason})`);
+      toast(t("Couldn't compress the video, so the original is sent"), 5000);
+      this._renderMediaPreview();
+      return "failed";
+    }
+    try {
+      const base = String(pm.name || "").replace(/\.[^.]*$/, "") || "video";
+      const path = await this._writeBlobForSend(`video-${Date.now()}.mp4`, new Uint8Array(await r.blob.arrayBuffer()));
+      pm.compressed = { path, name: `${base}.mp4`, size: r.to };
+      pm.size = r.to;
+      diagnosticsSink.append("info", `media: video compressed ${r.from} → ${r.to} bytes, ${r.width}x${r.height}, ${r.ms} ms`);
+    } catch (e) {
+      diagnosticsSink.append("warning", `media: compressed video not written (${e?.message || e}), sending the original`);
+      this._renderMediaPreview();
+      return "failed";
+    }
+    pm.plan = undefined;
+    this._renderMediaPreview();
+    await this._planPendingRoute(pm); // the new size picks its own route
+    return "ok";
+  }
+
   async _planPendingRoute(pm) {
     pm.checking = true;
     if (this.pendingMedia === pm) this._renderMediaRoute();
@@ -5038,8 +5129,16 @@ export class ChatView {
     // Size unknown yet (xfer_file_size still reading a sealed upload): the
     // check is running all the same, so say so.
     const checking = pm?.checking && (pm.size == null || Number(pm.size) > XFER_THRESHOLD);
-    const stage = pm?.staging ? t("Preparing file…") : pm?.stage === "dash" ? t("Preparing for Velta Dash…") : "";
-    el.textContent = [pm?.size != null ? formatBytes(pm.size) : "", stage || plan?.text || (checking ? t("Checking how to send…") : ""), pm?.photoNote || ""]
+    const stage = pm?.staging ? t("Preparing file…") : pm?.stage === "dash" ? t("Preparing for Velta Dash…")
+      : pm?.stage === "compress" ? t("Compressing video… {percent}%", { percent: Math.round((pm.compressPct || 0) * 100) }) : "";
+    // A video the chip will shrink: the estimate, and "fits email" in place
+    // of the too-big-for-email verdict when the shrink makes it deliverable.
+    const vp = pm?.kind === "video" && !pm.compressed ? this._videoPlan(pm) : null;
+    const fits = vp?.on && plan?.route === "blocked" && vp.fitsEmail;
+    const routeText = fits ? "" : plan?.text;
+    const vNote = vp?.on && vp.estimate && !stage
+      ? t(fits ? "About {size} after compression, fits email" : "About {size} after compression", { size: formatBytes(vp.estimate) }) : "";
+    el.textContent = [pm?.size != null ? formatBytes(pm.size) : "", stage || routeText || (checking ? t("Checking how to send…") : ""), vNote, pm?.photoNote || ""]
       .filter(Boolean).join(" · ");
     el.dataset.route = plan?.route || "";
     el.classList.toggle("is-busy", !!(stage || (checking && !plan)));
@@ -5094,9 +5193,18 @@ export class ChatView {
   async _sendPendingMediaNow(session, pm) {
     if (pm?.planning) await pm.planning;
     if (!this._isCurrent(session) || this.pendingMedia !== pm) return;
+    const input = document.getElementById("composer-input");
+    // WebCodecs compression (video-compress.js) before anything else: it can
+    // turn a blocked (too big for email) video into one email delivers, and
+    // the smaller file then takes the normal route. Failure sends the original.
+    const vp = pm.kind === "video" && !pm.compressed ? this._videoPlan(pm) : null;
+    if (vp?.on && !(pm.plan?.route === "blocked" && !vp.fitsEmail)) {
+      input.readOnly = true;
+      const r = await this._compressPendingVideo(pm, vp);
+      if (r === "canceled" || !this._isCurrent(session) || this.pendingMedia !== pm) return;
+    }
     // Too big for email and Dash cannot deliver: keep it staged, say why.
     if (pm.plan?.route === "blocked") { errToast(pm.plan.text); return; }
-    const input = document.getElementById("composer-input");
     const text = input.value.trim();
     // A Dash send keeps the strip, with "Preparing for Velta Dash…" and the
     // busy ring, until the offer is ready: copying and hashing a big file
@@ -5129,7 +5237,10 @@ export class ChatView {
           : `media: photo sent as is (${r.reason})`);
         if (r.transcoded) { sendBlob = r.blob; filePath = null; pm.size = sendBlob.size; }
       }
-      if (filePath) {
+      if (pm.compressed) {
+        filePath = pm.compressed.path;
+        filename = pm.compressed.name;
+      } else if (filePath) {
         filename = filePath.replace(/\\/g, "/").split("/").pop();
       } else {
         if (!sendBlob) throw new Error(t("Nothing to send"));

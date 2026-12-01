@@ -173,6 +173,9 @@
             <!-- #509 photo settings on the strip: pressed = the send-time state, same keys as Settings. -->
             <button id="btn-media-webp" class="btn-text mp-toggle" type="button" hidden aria-pressed="true" aria-label="Compress photos to save relay space" data-i18n-aria="Compress photos to save relay space">WebP</button>
             <button id="btn-media-2k" class="btn-text mp-toggle" type="button" hidden aria-pressed="true" aria-label="Resize photos to 2k" data-i18n-aria="Resize photos to 2k">2k</button>
+            <!-- WebCodecs video compression (video-compress.js): this video only; the label is the target (720p / 480p). -->
+            <button id="btn-media-shrink" class="btn-text mp-toggle" type="button" hidden aria-pressed="false" aria-label="Compress video before sending" data-i18n-aria="Compress video before sending">720p</button>
+            <button id="btn-media-stop" class="btn-text" type="button" hidden aria-label="Stop compressing and keep the original" data-i18n-aria="Stop compressing and keep the original" data-i18n="Cancel">Cancel</button>
           </div>
         </div>
         <button type="button" id="btn-media-close" class="icon-btn" aria-label="Remove attachment" data-i18n-aria="Remove attachment">

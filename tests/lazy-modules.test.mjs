@@ -28,6 +28,7 @@ function bootGraph() {
 const LAZY = [
   "qr-scan.js", "large-file.js", "lufi.js", "../vendor/sjcl.js", "image-compress.js",
   "settings-transfer.js", "ws-relays-modal.js", "scheduled-ui.js", "identity-backup.js",
+  "video-compress-worker.js", "../vendor/mediabunny.js",
 ];
 
 test("lazy features are not in the static boot graph", () => {

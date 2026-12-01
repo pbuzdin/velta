@@ -195,3 +195,24 @@ upstream quality fixes, not fit problems. Virtual-scroller does the heavy
 lifting well; its one serious bug is patched locally and is also its best
 upstream contribution. Neither should be replaced, and Elena's role should
 not grow into the message list.
+
+---
+
+## 3. Mediabunny (1.66.5, vendored 2026-12-01, 458 KB minified subset)
+
+Upstream: github.com/Vanilagy/mediabunny, MPL-2.0 (file-level copyleft,
+GPL-compatible: the vendored file is unmodified and its header names the
+exact Source Code Form, the npm tarball with its sha512). Same author as
+mp4-muxer, which is deprecated in its favour. `app/vendor/mediabunny.js` is a
+tree-shaken esbuild bundle of the exports the video compressor needs (Input,
+Output, Conversion, MP4/QuickTime/WebM demux, MP4 mux, Blob/Custom sources),
+rebuilt by `tools/vendor-mediabunny.mjs`, which checks the pinned tarball
+hash. Only `app/js/video-compress-worker.js` imports it, so it loads in a
+worker on the first compressed video send and never on boot
+(`tests/lazy-modules.test.mjs`).
+
+Why not mp4box.js + mp4-muxer (~235 KB together): the decode → resize →
+encode → mux pipeline (backpressure, B-frame ordering, rotation metadata,
+audio copy vs re-encode, cancel) would be ~500 lines of our own code around
+two libraries; Mediabunny's Conversion does all of it and reads the input by
+byte range, so a large staged video is never loaded whole.
