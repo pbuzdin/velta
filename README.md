@@ -6,7 +6,7 @@ A cross-platform **Delta Chat** client built as a single PWA-ish web app wrapped
 
 **[Android](https://github.com/pbuzdin/velta/releases/latest/download/Velta-android-arm64.apk)** (~49 MB) · **[Windows](https://github.com/pbuzdin/velta/releases/latest/download/Velta-windows-x64-setup.exe)** (~15 MB) · **[macOS](https://github.com/pbuzdin/velta/releases/latest/download/Velta-macos-universal.dmg)** (~41 MB) · **[Linux](https://github.com/pbuzdin/velta/releases/latest)** (Debian, AppImage, Arch) — always the latest release; sizes approximate
 
-Android needs an arm64 phone. Windows is the x64 installer. macOS is a universal test build that isn't notarized yet, so see [Install](#install) before the first launch. Linux is x86_64 and needs glibc 2.36 or newer (Debian 12, Ubuntu 23.04, Arch); it does not self-update yet — see [Install](#install). Other files and older versions are on the [releases page](https://github.com/pbuzdin/velta/releases).
+Android needs an arm64 phone; you can also get it and its updates through F-Droid from [our own repository](#install). Windows is the x64 installer. macOS is a universal test build that isn't notarized yet, so see [Install](#install) before the first launch. Linux is x86_64 and needs glibc 2.36 or newer (Debian 12, Ubuntu 23.04, Arch); it does not self-update yet — see [Install](#install). Other files and older versions are on the [releases page](https://github.com/pbuzdin/velta/releases).
 
 ## What it is
 
@@ -30,6 +30,30 @@ Captured from the responsive PWA running in demo mode (mock core), dark theme.
 | **Chat opened** | ![Mobile chat](screenshots/mobile-chat.png) | ![Desktop chat](screenshots/desktop-chat.png) |
 
 ## Install
+
+<details>
+<summary>Android via F-Droid (our own repository)</summary>
+
+Velta has its own F-Droid repository at
+[pbuzdin/velta-fdroid](https://github.com/pbuzdin/velta-fdroid). It serves the
+same signed APKs as the [releases](https://github.com/pbuzdin/velta/releases),
+so an update shows up in F-Droid shortly after a release, with no source build
+to wait for. It works with F-Droid, Droid-ify and Neo Store.
+
+1. On the phone, open
+   [pbuzdin.github.io/velta-fdroid](https://pbuzdin.github.io/velta-fdroid/)
+   and tap **Add to F-Droid**, or scan the QR code there with your F-Droid
+   client.
+   To add it by hand, use the address
+   `https://pbuzdin.github.io/velta-fdroid/repo` and check the fingerprint:
+   `1C2E8C4127071DA491BFBD6FA569D8A8677EC9408FFC3D3F845943A4B54D637D`
+2. Search for **Velta** and install it.
+
+A Velta installed from the GitHub APK updates in place, because it's the same
+APK with the same signature. arm64 only, the last three stable releases; test
+builds are never published there.
+
+</details>
 
 <details>
 <summary>macOS (test build): opening a non-notarized app</summary>

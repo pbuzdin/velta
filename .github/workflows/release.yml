@@ -298,6 +298,45 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # F-Droid repo (pbuzdin/velta-fdroid, served at
+  # pbuzdin.github.io/velta-fdroid/repo) republishes this release's APK.
+  # The dispatch needs a token for that repo: the Veltarus app token
+  # (VELTARUS_PRIVATE_KEY, app installed on velta-fdroid), else the
+  # VELTA_FDROID_DISPATCH_TOKEN secret. With neither the step only warns —
+  # velta-fdroid also rebuilds once a day on its own.
+  fdroid:
+    needs: [release]
+    runs-on: ubuntu-latest
+    env:
+      HAS_APP_KEY: ${{ secrets.VELTARUS_PRIVATE_KEY != '' }}
+    steps:
+      - name: Veltarus token for velta-fdroid
+        id: app
+        if: ${{ env.HAS_APP_KEY == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23li3Yf0BKtGFwBd5R # veltarus
+          private-key: ${{ secrets.VELTARUS_PRIVATE_KEY }}
+          owner: pbuzdin
+          repositories: velta-fdroid
+
+      - name: Trigger the F-Droid repo update
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.VELTA_FDROID_DISPATCH_TOKEN }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::No token for pbuzdin/velta-fdroid (install the Veltarus app on it, or set VELTA_FDROID_DISPATCH_TOKEN). The F-Droid repo picks up v$VERSION on its daily run."
+            exit 0
+          fi
+          if gh api repos/pbuzdin/velta-fdroid/dispatches \
+               -f event_type=velta-release -f "client_payload[version]=$VERSION" >/dev/null; then
+            echo "Triggered velta-fdroid for v$VERSION"
+          else
+            echo "::warning::velta-fdroid dispatch failed; the F-Droid repo picks up v$VERSION on its daily run."
+          fi
+
   # velta.cc shows "Latest release: vX.Y.Z": copy this release's version.txt
   # to the website branch and rewrite the static fallback text in index.html
   # ([data-latest-version]). Normal commit; retried on a race with pwa-web.
