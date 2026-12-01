@@ -4127,7 +4127,7 @@ function bindChatHeadMenu() {
         }
       } },
       ]),
-    ], r.right - 220, r.bottom + 6);
+    ], r.right - 220, r.bottom + 6, { anchorEl: e.currentTarget, area: "below-end" });
   });
   $("btn-back").addEventListener("click", closeChat);
   $("btn-chat-search").addEventListener("click", () => openChatSearch());

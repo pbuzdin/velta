@@ -107,6 +107,8 @@
   --msg-pop-w: 280px; /* tablet message popover width */
   --msg-pop-react-size: 36px; /* quick-reaction circle in the tablet popover */
   --menu-row-h: 40px; /* compact menu row (icon + label) */
+  --pop-gap: 6px; /* anchored menu to its anchor (bubble, button) */
+  --pop-edge: 8px; /* anchored menu to the edge of its clamp area */
   color-scheme: dark;
 }
 /* Pure black (AMOLED, #277): an opt-in exception to the "no pure black"
@@ -2863,6 +2865,94 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
    sideways when the bar appears. */
 .attach-pop { min-width: 190px; max-width: 280px; max-height: calc(var(--dvh) * .70); }
 .ctx-menu.attach-pop[popover] { overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
+
+/* ---------- Anchor positioning (anchor-pos.js) ----------
+   Where CSS anchor positioning exists the browser places these menus and
+   flips them; JS adds .anchored and skips its measure-and-place pass.
+   Without it (WebKitGTK, older WebViews) nothing here applies and the JS
+   placement runs unchanged. Static anchors: the chat pane, its message
+   list and the composer; the long-pressed bubble and the menu button get a
+   moving class (setMenuAnchor). */
+@supports (anchor-name: --a) {
+  #chat-view { anchor-name: --velta-chat-pane; }
+  #history-scroll { anchor-name: --velta-history; }
+  #main-composer { anchor-name: --velta-composer; }
+  .msg-pop-anchor { anchor-name: --velta-msg-pop; }
+  .menu-anchor { anchor-name: --velta-menu; }
+
+  /* Tablet message popover: same rules as placeMessagePop (ui.js). Clamp
+     area = the chat pane's visible list: right of the chat list, under the
+     header, above the composer (a hidden composer is no anchor, so the
+     list bottom wins). Received bubbles left-align, own ones right-align,
+     both clamped inside the area. Below the bubble when it fits, else above,
+     else pinned to the roomier side, else the whole area (scrolls). */
+  .ctx-menu.msg-sheet.msg-pop.anchored {
+    --pop-w: min(var(--msg-pop-w), calc(var(--vw) - 16px));
+    --pop-t: calc(anchor(--velta-history top) + var(--pop-edge));
+    --pop-b: calc(max(anchor(--velta-history bottom), anchor(--velta-composer top, 0px)) + var(--pop-edge));
+    --pop-l: calc(max(anchor(--velta-history left), anchor(--velta-chat-pane left, 0px)) + var(--pop-edge));
+    --pop-r: calc(min(anchor(--velta-history right), anchor(--velta-chat-pane right, var(--vw))) - var(--pop-edge) - var(--pop-w));
+    position: fixed; position-anchor: --velta-msg-pop;
+    width: var(--pop-w); max-height: none;
+    left: clamp(var(--pop-l), anchor(left), var(--pop-r));
+    right: auto;
+    top: max(var(--pop-t), calc(anchor(bottom) + var(--pop-gap)));
+    bottom: var(--pop-b);
+    align-self: start;
+    position-try-fallbacks: --msg-pop-above, --msg-pop-pin-end, --msg-pop-pin-start, --msg-pop-fill;
+  }
+  .ctx-menu.msg-sheet.msg-pop.anchored.own {
+    left: clamp(var(--pop-l), calc(anchor(right) - var(--pop-w)), var(--pop-r));
+  }
+
+  /* Neither the composer "/" nor "@" list ever flips: it sits on the
+     composer, edge to edge with the field (glass: the plate), and is
+     capped at the old max-height or the room under the chat header. */
+  .recent-commands-pop.anchored {
+    position: fixed; position-anchor: --velta-composer;
+    left: calc(anchor(left) + 14px); right: calc(anchor(right) + 14px);
+    bottom: anchor(top);
+    top: max(calc(anchor(--velta-history top, 0px) + var(--pop-edge)), calc(anchor(top) - 4px - min(calc(var(--vh) * .50), 340px)));
+    align-self: end;
+    max-height: -webkit-fill-available; max-height: stretch;
+  }
+  #main-composer.glass-on > .recent-commands-pop.anchored {
+    left: calc(anchor(left) + var(--glass-gap));
+    right: calc(anchor(right) + var(--glass-gap) + var(--glass-thumb));
+  }
+
+  /* Header overflow menu: under the button, right edges aligned. */
+  .ctx-menu.anchored-below-end {
+    position-anchor: --velta-menu;
+    inset: auto; position-area: block-end span-inline-start;
+    margin: var(--pop-gap) 0 0;
+    position-try-fallbacks: flip-block, flip-inline;
+  }
+  /* Attach menu: over the button, left edges aligned, capped at the room
+     above (it scrolls inside). */
+  .ctx-menu.anchored-above-start {
+    position-anchor: --velta-menu;
+    inset: auto; position-area: block-start span-inline-end;
+    margin: 2px 0 10px;
+    position-try-fallbacks: flip-inline;
+  }
+  .ctx-menu.attach-pop.anchored-above-start { max-height: -webkit-fill-available; max-height: stretch; }
+}
+@position-try --msg-pop-above {
+  top: var(--pop-t);
+  bottom: max(var(--pop-b), calc(anchor(top) + var(--pop-gap)));
+  align-self: end;
+}
+/* Roomier below (bubble centre at or above the area's centre): pinned to
+   the bottom edge. The top inset grows with (above - below) x 1000, so the
+   option overflows (and is skipped) whenever above is roomier. */
+@position-try --msg-pop-pin-end {
+  top: calc(var(--pop-t) + max(0px, (anchor(top) + anchor(bottom) - anchor(--velta-history top) - min(anchor(--velta-history bottom), anchor(--velta-composer top, 100000px))) * 1000));
+  bottom: var(--pop-b);
+  align-self: end;
+}
+@position-try --msg-pop-pin-start { top: var(--pop-t); bottom: var(--pop-b); align-self: start; }
+@position-try --msg-pop-fill { top: var(--pop-t); bottom: var(--pop-b); align-self: stretch; }
 .attach-sub { min-width: 0; }
 .attach-sub .ctx-item { min-width: 0; }
 .attach-sub .ctx-item span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

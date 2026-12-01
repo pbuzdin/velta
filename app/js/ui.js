@@ -20,6 +20,7 @@ import { glassComposerAvailable } from "./glass-composer.js";
 import { markLangCardDone } from "./lang-cards.js";
 import { DASH_SVG, ICON, LOOP_SVG, P, svg } from "./icons.js";
 import { mountInviteDomains } from "./invite-domains.js";
+import { anchorPositioningSupported, setMenuAnchor } from "./anchor-pos.js";
 
 const popups = () => document.getElementById("popups");
 
@@ -128,10 +129,15 @@ export function bindMenuToggle(btn, open, { closeLabel = "Close menu" } = {}) {
 // Monochrome smiley that expands the quick-reaction row into the tray.
 const SMILEY_SVG = ICON.smiley;
 
-export function showContextMenu(items, x, y) {
+// `anchorEl` + `area` ("below-end": under the element, right edges aligned;
+// "above-start": over it, left edges aligned): with CSS anchor positioning
+// the browser places and flips the menu (main.css .ctx-menu.anchored); else
+// x/y are used as before.
+export function showContextMenu(items, x, y, { anchorEl = null, area = "below-end" } = {}) {
   closeAllPopups();
   const menu = document.createElement("div");
-  menu.className = "ctx-menu";
+  const anchored = !!anchorEl && anchorPositioningSupported();
+  menu.className = "ctx-menu" + (anchored ? " anchored anchored-" + area : "");
   for (const it of items) {
     if (it === "-") {
       const sep = document.createElement("div");
@@ -149,8 +155,9 @@ export function showContextMenu(items, x, y) {
     b.addEventListener("click", () => { closeAllPopups(); it.onClick?.(); });
     menu.appendChild(b);
   }
+  if (anchored) setMenuAnchor(anchorEl, "menu-anchor");
   openLightDismiss(menu);
-  placeMenu(menu, x, y);
+  if (!anchored) placeMenu(menu, x, y);
   return menu;
 }
 
@@ -552,10 +559,14 @@ export function sheetEscapeAction(picking) {
 export const MESSAGE_POP_MIN_WIDTH = 600;
 export function wantsMessagePop(anchor, bounds) {
   if (!anchor || !bounds) return false;
+  return wideMessagePop();
+}
+function wideMessagePop() {
   return !!globalThis.matchMedia?.(`(min-width: ${MESSAGE_POP_MIN_WIDTH}px)`)?.matches;
 }
 
-// Popover placement against the bubble rect, clamped to `bounds` (the chat
+// JS fallback (no CSS anchor positioning): popover placement against the
+// bubble rect, clamped to `bounds` (the chat
 // pane's visible list area, viewport px). Own bubbles right-align to their
 // edge, received ones left-align. Below the bubble when it fits, else above
 // when that fits, else the roomier side, pinned inside the bounds. A menu
@@ -581,11 +592,15 @@ export function placeMessagePop(anchor, size, bounds, own = false, gap = 6, marg
 // Popover: one row of quick reactions (6 + the smiley), then a list.
 export const POP_QUICK_REACTIONS = 6;
 
-export function showMessageSheet({ reactions = [], selected = null, onReact, items, links = [], onOpenLink, anchor = null, bounds = null, own = false }) {
+// `anchorEl` (the bubble) is the CSS anchor-positioning path: the popover is
+// placed by main.css (.msg-pop.anchored) against the bubble and the chat
+// pane, no measuring. `anchor` + `bounds` (rects) are the JS fallback.
+export function showMessageSheet({ reactions = [], selected = null, onReact, items, links = [], onOpenLink, anchor = null, bounds = null, own = false, anchorEl = null }) {
   closeAllPopups();
-  const pop = wantsMessagePop(anchor, bounds);
+  const cssAnchor = !!anchorEl && anchorPositioningSupported();
+  const pop = cssAnchor ? wideMessagePop() : wantsMessagePop(anchor, bounds);
   const menu = document.createElement("div");
-  menu.className = "ctx-menu msg-sheet" + (pop ? " msg-pop" : "");
+  menu.className = "ctx-menu msg-sheet" + (pop ? " msg-pop" : "") + (pop && cssAnchor ? " anchored" + (own ? " own" : "") : "");
   menu.setAttribute("role", "dialog");
   menu.setAttribute("aria-label", t("Message actions"));
   if (!pop) {
@@ -709,8 +724,9 @@ export function showMessageSheet({ reactions = [], selected = null, onReact, ite
   overlay.className = "pop-overlay" + (pop ? " transparent" : "");
   overlay.addEventListener("pointerdown", closeAllPopups);
   overlay.addEventListener("contextmenu", e => { e.preventDefault(); closeAllPopups(); });
+  if (pop && cssAnchor) setMenuAnchor(anchorEl, "msg-pop-anchor");
   popups().append(overlay, menu);
-  if (pop) {
+  if (pop && !cssAnchor) {
     const z = uiZoom();
     // Layout size, not getBoundingClientRect: the menuIn scale(.94) entry
     // animation would under-measure and let the popover overlap the composer.

@@ -10,6 +10,7 @@
 // A member here is { id, name, code } — code "" when the fingerprint is
 // unknown or only derived (no key). SELF is contact id 1.
 import { t } from "./i18n.js";
+import { anchorPositioningSupported } from "./anchor-pos.js";
 
 const WORD = /[\p{L}\p{M}\p{N}_]/u;
 // "@" must start a word: not glued to a letter/digit or an e-mail/handle
@@ -185,7 +186,9 @@ export function attachMentionPicker(input, anchor, getMembers, avatarHtml = () =
     if (pop) return;
     pop = doc.createElement("ul");
     pop.id = "mention-picker";
-    pop.className = "recent-commands-pop mention-pop";
+    // .anchored: main.css pins it over the composer and under the chat
+    // header with CSS anchor positioning; else bottom: 100% as before.
+    pop.className = "recent-commands-pop mention-pop" + (anchorPositioningSupported() ? " anchored" : "");
     pop.setAttribute("role", "listbox");
     pop.setAttribute("aria-label", t("Mention a member"));
     pop.addEventListener("pointerdown", e => e.preventDefault());
