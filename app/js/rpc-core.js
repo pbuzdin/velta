@@ -1070,6 +1070,9 @@ export class JsonRpcCore extends EventTarget {
       dimensionsWidth: m.dimensionsWidth > 0 ? m.dimensionsWidth : null,
       dimensionsHeight: m.dimensionsHeight > 0 ? m.dimensionsHeight : null,
       encrypted: m.showPadlock !== false, // padlock true = e2e-encrypted
+      // #659: core patch flag from the encrypted Chat-Velta-Client header.
+      // A hint (any client can set it), shown only on incoming bubbles.
+      fromVelta: !out && !!m.isFromVelta,
       pinned: !!m.isPinned,
       img: null, // real blobs need blob-dir serving; placeholder for now
       duration: m.duration ? Math.round(m.duration / 1000) : undefined,

@@ -92,6 +92,10 @@ pub enum Param {
     /// For Messages: a message with "Auto-Submitted: auto-generated" header ("bot").
     Bot = b'b',
 
+    /// Velta patch (#659): "1" = a signed, encrypted message carried
+    /// `Chat-Velta-Client` (sent from a Velta app). A hint, not proof.
+    VeltaClient = b'~',
+
     /// For Messages: unset or 0=not forwarded,
     /// 1=forwarded from unknown msg_id, >9 forwarded from msg_id
     Forwarded = b'a',

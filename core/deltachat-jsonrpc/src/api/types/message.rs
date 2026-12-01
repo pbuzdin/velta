@@ -80,6 +80,10 @@ pub struct MessageObject {
     /// True if the message was sent by a bot.
     is_bot: bool,
 
+    /// Velta patch (#659): sent from a Velta app (hint from the encrypted
+    /// `Chat-Velta-Client` header, not proof).
+    is_from_velta: bool,
+
     /// when is_info is true this describes what type of system message it is
     system_message_type: SystemMessageType,
 
@@ -235,6 +239,7 @@ impl MessageObject {
             is_info: message.is_info(),
             is_forwarded: message.is_forwarded(),
             is_bot: message.is_bot(),
+            is_from_velta: message.is_from_velta(),
             system_message_type: message.get_info_type().into(),
             info_contact_id: message
                 .get_info_contact_id(context)

@@ -1611,15 +1611,23 @@ function refreshAfterSettingsApply(keys) {
     renderChatList();
   }
   // Per-account core mirrors (same calls as the drawer handlers).
-  const cfg = [["image-quality", "media_quality", "velta-media-quality", "0"], ["auto-download-limit", "download_limit", "velta-download-limit", "204800"], ["read-receipts", "mdns_enabled", "velta-mdns", null]];
+  const cfg = [["image-quality", "media_quality", "velta-media-quality", "0"], ["auto-download-limit", "download_limit", "velta-download-limit", "204800"], ["read-receipts", "mdns_enabled", "velta-mdns", null], ["client-marker", "ui.velta.client_marker", "velta-client-marker", null]];
   for (const [k, coreKey, lsKey, dflt] of cfg) {
     if (!has(k)) continue;
-    const v = lsKey === "velta-mdns" ? (localStorage.getItem(lsKey) === "0" ? "0" : "1") : (localStorage.getItem(lsKey) || dflt);
+    const v = lsKey === "velta-mdns" ? (localStorage.getItem(lsKey) === "0" ? "0" : "1")
+      : lsKey === "velta-client-marker" ? clientMarkerValue()
+      : (localStorage.getItem(lsKey) || dflt);
     core.setConfig?.(coreKey, v).catch(err => errToast(t("Couldn't save {key}: {why}", { key: k, why: err?.message || err })));
   }
   // Drawer labels/radios/switches read storage at build time.
   rebuildDrawer();
 }
+
+// #659: "Tell contacts I use Velta". Core reads ui.velta.client_marker; "0"
+// stops the encrypted Chat-Velta-Client header. localStorage
+// velta-client-marker ("0" = off) is the device-wide source of truth.
+// Function declarations (hoisted): boot code may run before this line.
+function clientMarkerValue() { return localStorage.getItem("velta-client-marker") === "0" ? "0" : "1"; }
 
 /* ---------------- chat list ---------------- */
 // Event-driven refresh. refreshChatList() refetches the list from the core and
@@ -6305,6 +6313,7 @@ function rebuildDrawer() {
   core.setConfig?.("media_quality", savedMq)
     .then(() => core.setConfig?.("download_limit", savedDl))
     .then(() => core.setConfig?.("mdns_enabled", savedMdns))
+    .then(() => core.setConfig?.("ui.velta.client_marker", clientMarkerValue()))
     .catch(err => diagnostics.append("warning", `settings boot sync failed: ${err?.message || err}`));
   drawer = buildDrawer({
     account: state.account,
@@ -6340,6 +6349,12 @@ function rebuildDrawer() {
       core.setConfig?.("download_limit", value).catch(err =>
         errToast(t("Couldn't save download limit: ") + (err?.message || err)));
       toast(value === "0" ? t("Auto-download limit: none") : t("Auto-download limit set"));
+    },
+    onClientMarker: (on) => {
+      // #659: device-wide switch (velta-client-marker), copied into every
+      // account's core ui config on boot/switch like read receipts.
+      core.setConfig?.("ui.velta.client_marker", on ? "1" : "0").catch(err =>
+        errToast(t("Couldn't save {key}: {why}", { key: t("Tell contacts I use Velta"), why: err?.message || err })));
     },
     onReadReceipts: (on) => {
       // localStorage mirror + per-account core config (same pattern as

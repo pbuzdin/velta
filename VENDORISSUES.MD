@@ -770,6 +770,22 @@ kept the fresh empty profile. `import_backup` now bails on an empty file, and
 `imex_permille` returns 0 when the total is 0. Upstream-worthy: the division
 is in stock chatmail/core.
 
+### #659. "Sent from Velta" hint header (Chat-Velta-Client)
+
+**Status: patched locally (quilt ops "#659 …", 8 ops, 7 files).** Core sent
+no client identification (only `Chat-Version`), so a received message could
+not say it came from Velta. `render_headers` now adds `Chat-Velta-Client: 1`
+when the message is encrypted, so it sits in the protected inner part and
+never in the outer headers or in unencrypted mail. `ui.velta.client_marker`
+= `"0"` turns it off (default: send). On receive, `mimeparser` sets
+`Param::VeltaClient` only when `was_encrypted()`, so a forged outer or
+unencrypted header is ignored; `Message::is_from_velta()` and jsonrpc
+`MessageObject.isFromVelta` expose it. The param key is `b'~'`, off the
+letter range upstream uses; a re-vendor that adds a param on `~` fails to
+compile (duplicate discriminant), so it cannot drift silently. A hint, not
+proof: any client can send the header. Velta-only, nothing goes upstream.
+Test: `mimefactory_tests::test_velta_client_marker`.
+
 ### #478. Sync timing log (core/src/imap.rs)
 
 **Status: patched locally (quilt op "#478 sync timing log", 1 op, 1 file).** The

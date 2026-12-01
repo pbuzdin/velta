@@ -3165,6 +3165,190 @@ fn imex_permille(done: u64, total: u64) -> u16 {
 
 """,
     ),
+    # ---- #659: Chat-Velta-Client hint ("sent from Velta" logo) ----
+    # Encrypted mail only: render_headers output lands in the protected inner
+    # part, and the outer copy list (chat-is-post-message/subject/to) does not
+    # include it. The receiver trusts it only from a signed+encrypted message.
+    # `ui.velta.client_marker` = "0" stops sending it (default: send).
+    # A hint, not proof: any client can set it.
+    dict(
+        id="#659 Chat-Velta-Client header name (headerdef.rs)",
+        file="core/src/headerdef.rs",
+        applied="    ChatVeltaClient,",
+        anchor="    ChatVersion,\n",
+        where="after",
+        text="""    /// Velta patch (#659): "1" = sent from a Velta app. Protected part only.
+    ChatVeltaClient,
+""",
+    ),
+    dict(
+        id="#659 send Chat-Velta-Client in encrypted mail (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied="\"Chat-Velta-Client\"",
+        anchor="""        headers.push((
+            "Chat-Version",
+            mail_builder::headers::raw::Raw::new("1.0").into(),
+        ));
+""",
+        where="after",
+        text="""
+        // Velta patch (#659): "sent from Velta" hint. Encrypted mail only, so
+        // it stays in the protected part; `ui.velta.client_marker` = "0"
+        // turns it off.
+        if self.encryption.is_encrypted()
+            && context
+                .get_ui_config("ui.velta.client_marker")
+                .await?
+                .as_deref()
+                != Some("0")
+        {
+            headers.push((
+                "Chat-Velta-Client",
+                mail_builder::headers::raw::Raw::new("1").into(),
+            ));
+        }
+""",
+    ),
+    dict(
+        id="#659 VeltaClient param (param.rs)",
+        file="core/src/param.rs",
+        applied="    VeltaClient = b'~',",
+        anchor="    Bot = b'b',\n",
+        where="after",
+        text="""
+    /// Velta patch (#659): "1" = a signed, encrypted message carried
+    /// `Chat-Velta-Client` (sent from a Velta app). A hint, not proof.
+    VeltaClient = b'~',
+""",
+    ),
+    dict(
+        id="#659 parse Chat-Velta-Client (mimeparser.rs)",
+        file="core/src/mimeparser.rs",
+        applied="part.param.set(Param::VeltaClient, \"1\");",
+        anchor="""        if self.is_bot == Some(true) {
+            for part in &mut self.parts {
+                part.param.set(Param::Bot, "1");
+            }
+        }
+""",
+        where="after",
+        text="""
+        // Velta patch (#659): trust the hint only inside a signed, encrypted
+        // message; an unencrypted or outer header is ignored.
+        if self.was_encrypted() && self.get_header(HeaderDef::ChatVeltaClient) == Some("1") {
+            for part in &mut self.parts {
+                part.param.set(Param::VeltaClient, "1");
+            }
+        }
+""",
+    ),
+    dict(
+        id="#659 Message::is_from_velta (message.rs)",
+        file="core/src/message.rs",
+        applied="pub fn is_from_velta(&self) -> bool {",
+        anchor="""    pub fn is_bot(&self) -> bool {
+        self.param.get_bool(Param::Bot).unwrap_or_default()
+    }
+""",
+        where="after",
+        text="""
+    /// Velta patch (#659): true if the message came, signed and encrypted,
+    /// with the `Chat-Velta-Client` hint. Any client can set it.
+    pub fn is_from_velta(&self) -> bool {
+        self.param.get_bool(Param::VeltaClient).unwrap_or_default()
+    }
+""",
+    ),
+    dict(
+        id="#659 MessageObject.isFromVelta field (jsonrpc types/message.rs)",
+        file="core/deltachat-jsonrpc/src/api/types/message.rs",
+        applied="    is_from_velta: bool,",
+        anchor="    /// True if the message was sent by a bot.\n    is_bot: bool,\n",
+        where="after",
+        text="""
+    /// Velta patch (#659): sent from a Velta app (hint from the encrypted
+    /// `Chat-Velta-Client` header, not proof).
+    is_from_velta: bool,
+""",
+    ),
+    dict(
+        id="#659 MessageObject.isFromVelta value (jsonrpc types/message.rs)",
+        file="core/deltachat-jsonrpc/src/api/types/message.rs",
+        applied="            is_from_velta: message.is_from_velta(),",
+        anchor="            is_bot: message.is_bot(),\n",
+        where="after",
+        text="""            is_from_velta: message.is_from_velta(),
+""",
+    ),
+    dict(
+        id="#659 tests (mimefactory_tests.rs)",
+        file="core/src/mimefactory/mimefactory_tests.rs",
+        applied="async fn test_velta_client_marker()",
+        anchor="#[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\nasync fn test_protected_headers_directive() -> Result<()> {\n",
+        where="before",
+        text="""/// Velta patch #659: `Chat-Velta-Client` rides only inside the encrypted
+/// part, the opt-out stops it, unencrypted mail never carries it, and a
+/// forged unencrypted header is ignored by the receiver.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_client_marker() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat = tcm.send_recv_accept(alice, bob, "alice->bob").await.chat_id;
+
+    // Default on: inside the encrypted part, never in the outer headers.
+    let sent = bob.send_text(chat, "hi from velta").await;
+    assert!(!sent.payload.contains("Chat-Velta-Client"));
+    let outer = mailparse::parse_mail(sent.payload.as_bytes())?;
+    assert_eq!(outer.headers.get_first_value("Chat-Velta-Client"), None);
+    let mime = MimeMessage::from_bytes(alice, sent.payload.as_bytes()).await?;
+    assert!(mime.was_encrypted());
+    assert_eq!(mime.get_header(HeaderDef::ChatVeltaClient), Some("1"));
+    let rcvd = alice.recv_msg(&sent).await;
+    assert!(rcvd.get_showpadlock());
+    assert!(rcvd.is_from_velta());
+
+    // Opt-out: not sent, not shown.
+    bob.set_ui_config("ui.velta.client_marker", Some("0"))
+        .await?;
+    let sent = bob.send_text(chat, "quiet").await;
+    let mime = MimeMessage::from_bytes(alice, sent.payload.as_bytes()).await?;
+    assert!(mime.was_encrypted());
+    assert_eq!(mime.get_header(HeaderDef::ChatVeltaClient), None);
+    assert!(!alice.recv_msg(&sent).await.is_from_velta());
+    bob.set_ui_config("ui.velta.client_marker", None).await?;
+
+    // Unencrypted mail never carries it.
+    let carol = &TestContext::new().await;
+    carol.configure_addr("carol@example.org").await;
+    carol.allow_unencrypted().await?;
+    let plain = carol
+        .create_chat_with_contact("Dave", "dave@example.net")
+        .await;
+    let sent = carol.send_text(plain.id, "plain").await;
+    assert!(!sent.payload.contains("Chat-Velta-Client"));
+    assert!(sent.payload.contains("Chat-Version: 1.0"));
+
+    // A forged header in unencrypted mail is ignored.
+    alice.allow_unencrypted().await?;
+    let forged = b"From: Mallory <mallory@example.net>\\r\\n\\
+To: alice@example.org\\r\\n\\
+Subject: hi\\r\\n\\
+Message-ID: <velta-forged@example.net>\\r\\n\\
+Chat-Version: 1.0\\r\\n\\
+Chat-Velta-Client: 1\\r\\n\\
+Date: Sun, 22 Mar 2020 22:37:57 +0000\\r\\n\\
+\\r\\n\\
+forged\\r\\n";
+    let received = receive_imf(alice, forged, false).await?.unwrap();
+    let msg = Message::load_from_db(alice, received.msg_ids[0]).await?;
+    assert!(!msg.get_showpadlock());
+    assert!(!msg.is_from_velta());
+    Ok(())
+}
+
+""",
+    ),
 ]
 
 

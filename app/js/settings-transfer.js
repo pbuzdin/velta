@@ -163,6 +163,7 @@ export const SETTINGS = [
   offByDefault("glass-composer", "Liquid glass composer", "velta-glass-composer"),
   onByDefault("send-later", "Send later", "velta-send-later"),
   onByDefault("read-receipts", "Read receipts", "velta-mdns"),
+  onByDefault("client-marker", "Tell contacts I use Velta", "velta-client-marker"),
   onByDefault("remember-scroll", "Remember scroll position", "velta-remember-scroll"),
   onByDefault("local-chat-typing", "Local chat typing hints", "velta-p2p-typing"),
   onByDefault("loop-seal-media", "Encrypt stored media", "velta-p2p-seal"),

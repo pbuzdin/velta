@@ -212,7 +212,7 @@ export class MockCore extends EventTarget {
     // (incoming) carry real quote ids, so both sides show the "N replies"
     // count and the round thread button (contrast + screenshots).
     const tripPlan = this._mkMsg(this.chats[2], { from: 1, text: "Trip plan: we take the morning train, and the long footer with the packing list got cut [...]", ts: now - 120e3, hasHtml: true });
-    const editedHers = this._mkMsg(this.chats[2], { from: 2, edited: true, text: "Edited on her side", ts: now - 100e3, quote: { id: tripPlan.id, text: "Trip plan: the morning train", fromContact: { name: "You" } } });
+    const editedHers = this._mkMsg(this.chats[2], { from: 2, fromVelta: true, edited: true, text: "Edited on her side", ts: now - 100e3, quote: { id: tripPlan.id, text: "Trip plan: the morning train", fromContact: { name: "You" } } });
     this.chats[2].messages.push(
       tripPlan,
       // Contrast fixtures (scripts/e2e-contrast.mjs): every dim in-bubble
@@ -221,7 +221,7 @@ export class MockCore extends EventTarget {
       editedHers,
       this._mkMsg(this.chats[2], { from: 1, edited: true, text: "Edited reply on mine", ts: now - 90e3, quote: { id: editedHers.id, text: "Edited on her side", fromContact: { name: "Ada Byron" } },
         reactions: [{ emoji: "👍", count: 2, mine: true }, { emoji: "🎉", count: 1, mine: false }] }),
-      this._mkMsg(this.chats[2], { from: 2, text: "Reactions on hers", ts: now - 80e3, reactions: [{ emoji: "❤️", count: 1, mine: false }, { emoji: "👍", count: 1, mine: true }] }),
+      this._mkMsg(this.chats[2], { from: 2, fromVelta: true, text: "Reactions on hers", ts: now - 80e3, reactions: [{ emoji: "❤️", count: 1, mine: false }, { emoji: "👍", count: 1, mine: true }] }),
       this._mkMsg(this.chats[2], { from: 2, fwdFrom: "Pavel", text: "Forwarded — the original mail this was cut from lives on another device [...]", ts: now - 60e3, hasHtml: false }),
       // An HTML mail: simplified text in the bubble, formatted original behind
       // "Show Full Message…" — exercises the srcdoc iframe path with real markup.

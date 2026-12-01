@@ -969,6 +969,14 @@ impl MimeMessage {
             }
         }
 
+        // Velta patch (#659): trust the hint only inside a signed, encrypted
+        // message; an unencrypted or outer header is ignored.
+        if self.was_encrypted() && self.get_header(HeaderDef::ChatVeltaClient) == Some("1") {
+            for part in &mut self.parts {
+                part.param.set(Param::VeltaClient, "1");
+            }
+        }
+
         Ok(())
     }
 

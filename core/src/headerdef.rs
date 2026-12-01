@@ -56,6 +56,8 @@ pub enum HeaderDef {
     ContentType,
     ContentId,
     ChatVersion,
+    /// Velta patch (#659): "1" = sent from a Velta app. Protected part only.
+    ChatVeltaClient,
     /// Velta patch (#31, #470): "1" = the sending client fetches iroh file
     /// tickets (automatic large-file transfer).
     ChatVeltaXfer,
