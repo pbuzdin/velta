@@ -282,3 +282,39 @@ Rules the caches live by — break one and the failure mode is below:
 - When a cache key changes shape (as in #377's early-record fix), the first
   run after the change is a cold run that re-saves under the new key; the
   second run proves the hit path plus the identity checks.
+
+## F-Droid repository (pbuzdin/velta-fdroid, 2026-12-01)
+
+Android users can install and update Velta from our own F-Droid repository,
+`https://pbuzdin.github.io/velta-fdroid/repo` (fingerprint
+`1C2E8C4127071DA491BFBD6FA569D8A8677EC9408FFC3D3F845943A4B54D637D`). Add-repo link:
+`fdroidrepos://pbuzdin.github.io/velta-fdroid/repo?fingerprint=1C2E8C4127071DA491BFBD6FA569D8A8677EC9408FFC3D3F845943A4B54D637D`.
+Official F-Droid always builds from source, even for reproducible builds, and
+that is too slow for us. So the repo republishes the APKs from our releases.
+
+- **Where:** the separate public repo `pbuzdin/velta-fdroid`. Its
+  `publish.yml` downloads `Velta-<x.y.z>-arm64.apk` from the latest 3
+  non-draft, non-prerelease releases, runs `fdroid update` (fdroidserver
+  2.4.6) and deploys `_site/` with `actions/deploy-pages`. APKs live only in
+  the Pages artifact, never in git. The stable-named `Velta-android-arm64.apk`
+  and test APKs are never picked up.
+- **Triggers:** the `fdroid` job in `release.yml` sends a `velta-release`
+  repository_dispatch after the release is published. It also runs daily at
+  04:17 UTC, by hand, and on a push to its metadata.
+- **Dispatch token:** the job mints a Veltarus app token for `velta-fdroid`
+  from `VELTARUS_PRIVATE_KEY`. The app must be installed on `velta-fdroid`.
+  If it isn't, the job falls back to the `VELTA_FDROID_DISPATCH_TOKEN` secret
+  (a fine-grained PAT with Contents: write on velta-fdroid). With neither it
+  only warns, which never fails the release, and the daily run picks the
+  release up.
+- **Signing:** the index (index-v1.jar, index-v2 + entry.jar) is signed with
+  the repo key, alias `velta-fdroid`, stored as the velta-fdroid secrets
+  `FDROID_KEYSTORE_B64`, `FDROID_KEYSTORE_PASS` and `FDROID_KEY_PASS`.
+  **Never rotate it casually:** a new key changes the fingerprint and every
+  user has to re-add the repo. The APKs keep the release signing key
+  (`ANDROID_KEYSTORE_B64`), so GitHub and F-Droid installs update each other.
+- **App text:** `metadata/org.velta.yml` plus `metadata/org.velta/en-US/`
+  (icon, screenshots). "What's new" comes from each release body, cut at the
+  first `## ` platform section and limited to 500 chars.
+- **versionCode** must keep rising (`1.5.8` -> `1005008`); F-Droid offers the
+  highest one.
