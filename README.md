@@ -6,7 +6,7 @@ A cross-platform **Delta Chat** client built as a single PWA-ish web app wrapped
 
 **[Android](https://github.com/pbuzdin/velta/releases/latest/download/Velta-android-arm64.apk)** (~49 MB) · **[Windows](https://github.com/pbuzdin/velta/releases/latest/download/Velta-windows-x64-setup.exe)** (~15 MB) · **[macOS](https://github.com/pbuzdin/velta/releases/latest/download/Velta-macos-universal.dmg)** (~41 MB) · **[Linux](https://github.com/pbuzdin/velta/releases/latest)** (Debian, AppImage, Arch) — always the latest release; sizes approximate
 
-Android needs an arm64 phone. Windows is the x64 installer. macOS is a universal test build that isn't notarized yet, so see [Install](#install) before the first launch. Linux is x86_64 and needs glibc 2.36 or newer (Debian 12, Ubuntu 23.04, Arch); it does not self-update yet — see [Install](#install). Other files and older versions are on the [releases page](https://github.com/pbuzdin/velta/releases).
+Android needs an arm64 phone. Windows is the x64 installer. macOS is a universal test build that isn't notarized yet: install it with `brew install --cask pbuzdin/velta/velta`, or see [Install](#install) before the first launch of the DMG. Linux is x86_64 and needs glibc 2.36 or newer (Debian 12, Ubuntu 23.04, Arch); it does not self-update yet — see [Install](#install). Other files and older versions are on the [releases page](https://github.com/pbuzdin/velta/releases).
 
 ## What it is
 
@@ -34,27 +34,39 @@ Captured from the responsive PWA running in demo mode (mock core), dark theme.
 <details>
 <summary>macOS (test build): opening a non-notarized app</summary>
 
-Download `Velta_<version>_universal.dmg` from the
+**Homebrew (recommended):**
+
+```bash
+brew install --cask pbuzdin/velta/velta
+```
+
+This installs the universal app from the
+[pbuzdin/homebrew-velta](https://github.com/pbuzdin/homebrew-velta) tap and
+clears the download quarantine after install, so Velta opens with no
+Gatekeeper prompt. Velta then updates itself; `brew uninstall --cask --zap
+velta` removes the app and its data.
+
+**DMG:** download `Velta_<version>_universal.dmg` from the
 [latest release](https://github.com/pbuzdin/velta/releases/latest). It runs on
 Apple Silicon and Intel Macs, macOS 10.15 or newer. The macOS build was
 contributed by [@mrgluek](https://github.com/mrgluek) - thank you!
 
 The macOS build is **ad-hoc signed and not notarized** (there is no Apple
-Developer ID yet), so Gatekeeper blocks the first launch with "Velta can't be
-opened" / "Apple could not verify…". The app is not damaged; clear the
-download quarantine once:
+Developer ID yet), so Gatekeeper blocks the first launch of the DMG install
+with "Velta can't be opened" / "Apple could not verify…". The app is not
+damaged; approve it once:
 
 1. Open the DMG and drag **Velta** into **Applications**.
-2. Either run, in Terminal:
+2. Try to open Velta once, then open **System Settings → Privacy &
+   Security**, scroll down and click **Open Anyway** (confirm with your
+   password). Or run, in Terminal:
 
    ```bash
    xattr -dr com.apple.quarantine /Applications/Velta.app
    ```
 
-   or try to open Velta once, then open **System Settings → Privacy &
-   Security**, scroll down and click **Open Anyway** (confirm with your
-   password). On macOS 15+ the old right-click → **Open** shortcut no longer
-   bypasses the check — use one of these two ways.
+   On macOS 15+ the old right-click → **Open** shortcut no longer bypasses
+   the check — use one of these two ways.
 3. Start Velta normally from then on.
 
 Microphone (audio calls) and camera (QR scanning) are requested on first
