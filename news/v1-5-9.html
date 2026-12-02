@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta 1.5.9: videos that shrink before they send, AVIF, and motion that fits the platform — Velta</title>
+  <meta name="description" content="Large videos compress in the composer with WebCodecs before they send, AVIF photos arrive as images and leave as WebP, chat motion animates with View Transitions, and outgoing messages carry a Velta mark. Plus a faster cold start, Homebrew and F-Droid automation, and the CORS preflight fix that made video compression work at all.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+    <p><a href="/news">News</a></p>
+    <p class="kicker">Release</p>
+    <h1>Velta 1.5.9: videos that shrink before they send, AVIF, and motion that fits the platform</h1>
+    <p><time datetime="2026-12-02">2 December 2026</time> · 4 min read</p>
+    <p>Large videos compress in the composer before they send, AVIF photos arrive as images and leave as WebP, chat motion animates with the platform's own View Transitions, and messages sent from Velta carry the app's mark. Plus a cold start that fills in instead of staring at a blank pane, Homebrew and F-Droid that update themselves, and the CORS preflight fix without which none of the video work worked.</p>
+    <div class="body">
+<p>1.5.9 is a release about moving data carefully: a video that is too big for email gets smaller while you watch its strip fill, a photo in a format most apps still choke on just renders, and the app itself stops jumping between states and starts animating between them.</p>
+<h2>Videos shrink before they send</h2>
+<p>The composer can now compress large videos with WebCodecs before they go out. Pick a clip, choose <strong>720p</strong> or <strong>480p</strong>, and send — the compressed result is kept when it is at least 10% smaller than the original; otherwise the original goes out unchanged, with a note saying so. Nothing is uploaded to shrink it: the decode, resize, and re-encode happen on the device.</p>
+<p>The honest part is what it took to make that work. The first cut never compressed a picked file at all: the loopback media server answered the compression worker's CORS preflight — an <code>OPTIONS</code> request carrying <code>Range</code> headers — as if it were a full read, so the worker could not fetch the staged video and every clip silently fell back to sending as-is. Preflights now answer <code>204</code> with the allow headers, and foreign origins are still refused.</p>
+<p>The second honest part is the decoder. On Windows the WebView's hardware decoder stalled inside the worker, so desktop decodes in software; a camera-roll clip is usually HEVC, and no software HEVC decoder is available there, so those clips go out unchanged with the note. Android keeps the hardware codec. Compression is offered where it can really run — and the app says which path it took instead of pretending.</p>
+<h2>AVIF arrives</h2>
+<p>A received AVIF image now shows as an image. An AVIF photo you send goes out as WebP, and the conversion respects the Compress-photos switch: turn compression off and the AVIF bytes travel unchanged. Either way, the recipient sees a picture, not a file card.</p>
+<h2>Motion that fits the platform</h2>
+<p>Chat open and back slide, the two-pane switch crossfades, and the media viewer morphs from its card — all through the browser's own View Transitions, so the app moves the way the platform moves instead of improvising with timers. Floating menus position themselves with CSS anchor positioning, keeping their old JavaScript placement as the fallback for engines without it. Reduced-motion preferences are honoured throughout.</p>
+<h2>Your client, signed</h2>
+<p>Messages sent from Velta now identify the client (<code>Chat-Velta-Client</code>), and the chip that shows it wears the app mark rendered from the logo silhouette, monochrome. A setting turns the mark off for people who prefer their mail header quiet.</p>
+<h2>Faster starts</h2>
+<p>The chat list no longer waits for the rest of startup: it begins loading as soon as the account answers, and the list pane shows shimmering placeholder rows instead of blank space until the first render lands. Opening a wide contacts view no longer fires one <code>make_vcard</code> RPC per contact — the avatar identity key is fetched once per account. And <code>__veltaPerf</code> in the devtools console reports boot phases and the slowest core RPCs, so the next bottleneck is measurable the day it appears.</p>
+<h2>Homebrew and F-Droid, maintained by the release</h2>
+<p>Two quieter changes make updates boring, which is the point. The Homebrew cask at <code>pbuzdin/velta/velta</code> is bumped by the release pipeline itself, and Velta's own F-Droid repository picks up each signed release automatically — add the repo once, and updates arrive like any other F-Droid app.</p>
+<h2>Also in this release</h2>
+<ul>
+<li><strong>Start something closes itself</strong> — the new-chat button stays on screen and turns into a close icon while that screen is open; press it again to go back to the list.</li>
+<li><strong>Short messages keep their actions</strong> — on desktop, reply and the actions button sit beside a very short bubble instead of covering its text.</li>
+<li><strong>A tablet menu that stays near its bubble</strong> — the message menu on tablets is a compact popover anchored where you tapped, and the glass composer popups and tablet sheet got their own fixes.</li>
+<li><strong>Sealing survives a locked file</strong> — an attachment held by a scanner or preview is retried on later launches instead of warning every time; it seals when the lock goes away.</li>
+<li><strong>A harder security pass</strong> — the CodeQL triage moved relay credentials out of <code>sessionStorage</code> and made sure test assertions carry no secrets.</li>
+<li><strong>A flat logo on the site</strong> — velta.cc's mark is the tight-cropped flat cut of the app icon, not the glossy padded one.</li>
+</ul>
+<h2>Under the hood</h2>
+<p>The release shipped with a session bench harness: boot phases and per-RPC timings are recorded on every profiled run, which is how the per-contact <code>make_vcard</code> storm and the cold-start gap were found before anyone filed them. The boot chat-list warmup and the avatar memo are the first two numbers that harness paid for.</p>
+<ul>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/v1.5.9">Release notes</a></li>
+<li><a href="https://github.com/pbuzdin/velta/compare/v1.5.8...v1.5.9">Compare 1.5.8 with 1.5.9</a></li>
+</ul>
+    </div>
+    <aside>
+      <h2>Get the current build</h2>
+      <p>The current build for Android, Windows, and macOS, plus notes for a self-hosted browser copy.</p>
+      <p><strong><a href="/#download">Download</a></strong></p>
+    </aside>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Compare</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
