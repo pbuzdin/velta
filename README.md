@@ -18,7 +18,18 @@ Velta shares one web frontend (`app/`) between:
 - **Android mobile** — the same Tauri 2 app, but the Delta Chat core runs in-process inside the APK. A foreground service keeps sync (and notifications) running after the app is backgrounded.
 - **Browser/PWA** — the same frontend as a static site with a WebAssembly build of the Delta Chat core in the tab. Mail rides a WebSocket proxy on a chatmail relay (the PWA origin and the proxy host can differ). A public build lives at [velta.cc/web](https://velta.cc/web); host your own: [docs/pwa-self-host.md](docs/pwa-self-host.md), one-command proxy: [docs/deploy-pwa-websocket-proxy.md](docs/deploy-pwa-websocket-proxy.md). Serving `app/` without the wasm dist falls back to a mock core (UI smoke test).
 
-The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.69.0`, vendored in `core/` and carried with Velta's patch series: 214 quilt operations across 39 files, in patches #10–#30 (relay controls, admin groups, encryption at rest, reply-thread and stall fixes), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
+The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.69.0`, vendored in `core/` and carried with Velta's patch series: 222 quilt operations across 42 files, in patches #10–#30 (relay controls, admin groups, encryption at rest, reply-thread and stall fixes), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
+
+## Unreleased (after v1.5.8)
+
+Not in the download links above. Notes: [.github/release-notes/v1.5.9.md](.github/release-notes/v1.5.9.md).
+
+- Large videos can compress to 720p or 480p in the composer (WebCodecs) before send. A result that is not at least 10% smaller is discarded and the original is sent.
+- The new-chat button sits above the menu button. While Start something is open it stays visible and turns into a close icon; press it again to leave that screen.
+- On a wide window the chat-list toggle is the leftmost button in the chat header (sidebar icon). Ctrl or Cmd+B still toggles it.
+- Received AVIF shows as an image. Sending an AVIF follows the Compress photos switch: off sends the original, on sends WebP.
+- Outgoing messages can carry a small Velta mark. A setting turns it off.
+- The chat list shows placeholder rows during the first load instead of a blank pane.
 
 ## Screenshots
 
@@ -267,8 +278,8 @@ no call signaling.
 **Local groups.** Up to 5 devices (you and up to 4 paired ones) can chat in a group (no server, no
 relay): the creator signs the member list, every message goes straight between
 the members' devices and is replayed to whoever was offline. Groups appear in
-the chat list like any chat (create one from the **Velta Loop** card at the
-top of the chat list, or from the new-chat
+the chat list like any chat (create one from the **Velta Loop** view in the
+bottom bar, or from the new-chat
 menu; only online devices that run a group-capable version can be added). The
 creator renames the group and adds or removes members from the info sheet;
 anyone can leave and the creator can disband. A tick turns double only when

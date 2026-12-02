@@ -211,5 +211,10 @@ swallow that error and send the original file without encrypting it.
   http links render in the in-app browser; the SPA itself never navigates
   top-level and its CSP blocks plain-http subresources, so the shell's own
   cleartext traffic stays the loopback media server.
+- Composer video compression reads that server with a cross-origin Range
+  fetch (`tauri.localhost` → `127.0.0.1`). The response has to expose
+  `Content-Range` and send `Access-Control-Allow-Private-Network`, and the
+  worker asks for a software H.264 decoder. A closed stderr pipe must not
+  panic the server (`media_note`). Otherwise the original video is sent.
 - Attachment size limits and large-message download flow: README
   "Downloading large messages" / "Attachment size limit".

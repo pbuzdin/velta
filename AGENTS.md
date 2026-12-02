@@ -17,8 +17,9 @@ build/test commands, and conventions as they actually exist in this checkout.
 `v1.5.8` is the last numbered tag (`v1.5.8`, 2026-11-30). It is everything
 on master after `v1.5.7` (`509379eb`, 2026-11-27). The rows below shipped in
 that tag. v1.5.7 history stays in the release notes and
-`docs/agents/release-ci.md`. README describes the last tag only. Unreleased
-work stays out of it.
+`docs/agents/release-ci.md`. README's install and product sections describe
+the last tag. Post-tag work is the README "Unreleased" section,
+`.github/release-notes/v1.5.9.md`, and the table below.
 
 User-facing notes are `.github/release-notes/v1.5.8.md`.
 
@@ -94,7 +95,11 @@ Draft for the next release notes; moves into the "Shipped" table at bump time.
 
 | Area | PR / change | Landed solution and regression constraint |
 |---|---|---|
-| Composer video | #655 | Large videos compress with WebCodecs before send. |
+| Composer video | #655 | Large videos compress with WebCodecs (Mediabunny, module worker) before send. Chips: 720p (max side 1280, 2.5 Mbps) and 480p. Press, then Send. A result is kept only when it saves ≥10%. Failure sends the original and toasts. An explicit press on an already-compact clip still lowers bitrate; hard refusals explain themselves in the strip. The worker sets `hardwareAcceleration: "prefer-software"` — WebView2's hardware H.264 decoder deadlocks in a dedicated worker, the 45s stall fires, and the original goes out. The loopback response must expose `Content-Range` and send `Access-Control-Allow-Private-Network` (Edge treats 127.0.0.1 as more private than `tauri.localhost`; a 206 with a hidden Content-Range looks unreadable). `media_note` ignores a closed stderr pipe so a GUI launch cannot panic the media server. |
+| List chrome | post-#282/#456 | `#btn-list-toggle` is created by `initListCollapse` as `.chat-head`'s first child: `ICON.sidebar` (panel + divider), not `chevronLeft`. Wide only (`min-width: 821px`); Ctrl/Cmd+B and the unread badge stay. `#btn-new-chat` is `.list-new`, centered on `#bar-menu` (`syncPlusChip`, 44px, 24px above `--list-bar-h`). The phone FAB stays `right: 16px`, 56px, radius 16px. While `listView === "new"` the chip stays visible and `syncHeaderButtons` swaps in `ICON.close` with label "Close"; the click toggles back to chats. Hidden when the sidebar is collapsed or the view is neither chats nor new. `.sidebar-logo` is 22×23 (`object-fit: contain`; the tight-cropped `v-logo.svg` must not fall back to `width: auto`). `.msg-meta .velta-mark svg` is `0.7em` tall. |
+| AVIF send | #652 follow-up | The Compress photos (WebP) switch owns AVIF transcoding. WebP off sends the AVIF byte-exact (receiver sees a file card; the core has no AVIF decoder). WebP on keeps the quality ladder. Receive-side AVIF rendering is unchanged. |
+| Blob seal | #662 | `ensure_encrypted` retries a lock-shaped rename (Windows 5/32, unix 16/26) at 150/300/450 ms. One summary warning per pass. A failed blob retries next open; the rename stays atomic. Quilt op #178 extended in place (222 ops, 42 files). |
+| Site logo | `c9c0b183` | `app/icons/v-logo.svg` matches the site mark (flat, cropped viewBox). Sidebar 22px, splash 76px, invite-QR overlay 48px. `VELTA_MARK_SVG` is regenerated from that asset. |
 | AVIF photos | #652 | Received AVIF renders as an image; AVIF sends go out as WebP. |
 | UI motion | #658, #657 | View Transitions (chat slide, two-pane crossfade, viewer morph) share the web's `--motion-*`/`--ease-*` tokens via the generated `VeltaMotion`; floating menus use CSS anchor positioning with the JS placement kept as fallback. |
 | UI fixes | #651 | Glass composer popups, tablet message sheet, Dash card link preview. |
@@ -1761,18 +1766,22 @@ Both Python projects use `pyproject.toml`, require Python 3.10+, and configure
   Calls read the LOCAL call log (localStorage `velta-call-log`, capped 30 —
   the core has no call-log API); QR renders `inviteQrProvider(null)` (#37: tabs My code / Scan a QR code — scan tab phones-only, in-page `mountScanner` in qr-scan.js, camera stopped by `stopQrScanner` from `setListView`; Copy a link; Share a link = `share_text` JNI → Share.kt on Android, Web Share elsewhere; logic in qr-actions.js, test tests/qr-screen.test.mjs). Inbound share into a chat is #97 (§4.4), not this button. The
   header search button and `#btn-new-chat` are view toggles
-  (`syncHeaderButtons()` from `setListView` — keep that call). Button
+  (`syncHeaderButtons()` from `setListView` — keep that call). Search swaps
+  to `ICON.close`. The new-chat chip does the same while `listView === "new"`
+  (`ICON.close`, label "Close") and `syncPlusChip` must NOT hide it then —
+  a second press is the only close for Start something. Button
   visibility is user-configurable (drawer → Bottom bar buttons, localStorage
   `velta-bar-hidden`); `applyBarVisibility` adds `.bar-bare` when all four
-  view buttons are hidden; Menu and `#btn-new-chat` are always visible. KEEP:
+  view buttons are hidden; Menu stays visible. The chip hides when the
+  sidebar is collapsed or the view is neither chats nor new. KEEP:
   boot lands on the chats view WITHOUT going through `setListView`, so the
   initial `.bar-btn.active` is painted directly in the bind-ui slice — don't
   rely on `setListView` to mark it.
-  `#btn-new-chat` is `.bar-btn.bar-accent`. `.bar-btn.active` squares the
+  `#btn-new-chat` is `.bar-accent.list-new`, not a bar button. `.bar-btn.active` squares the
   bottom corners for the view tabs; `.bar-btn.bar-accent.active` restores
-  `border-radius: 8px` on all four (#109). Do not set `box-shadow` on that
+  `border-radius: 8px` on all four (#109) for those tabs. Do not set `box-shadow` on that
   rule — it would beat the brutal theme's shadow. Pinned by
-  `tests/native-elements.test.mjs`.
+  `tests/native-elements.test.mjs` and `tests/loop-bar-view.test.mjs`.
   The new view's rows (`newChatOptions`): New chat, New group, New channel
   (#155 — name via `askText`, then `createChat(name, [], "channel")` →
   `create_broadcast`; no member pick, people join with the channel invite
