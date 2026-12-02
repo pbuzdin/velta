@@ -2400,6 +2400,18 @@ export class ChatView {
     // Delegated: Elena re-renders replace the inner elements.
     if (!this._rowResizedBound) {
       this._rowResizedBound = true;
+      // A one-word bubble is narrower than Reply + ⋮, and the track grows
+      // left from the right edge, so the hover covers the text. Park it in
+      // the gutter only then; a wide bubble keeps the corner (the leftover
+      // 10% is not enough for the pill, and the text is still readable).
+      this.listEl.addEventListener("pointerover", (e) => {
+        const row = e.target?.closest?.(".msg-row");
+        if (!row || row.contains(e.relatedTarget)) return;
+        const bubble = row.querySelector(".bubble");
+        const track = bubble?.querySelector(".msg-hover-reply-track");
+        if (!bubble || !track) return;
+        row.classList.toggle("reply-gutter", bubble.clientWidth < track.offsetWidth + 32);
+      });
       this.listEl.addEventListener("velta-row-resized", e => {
         const row = e.target?.closest?.(".msg-row");
         const item = row && this.msgIndex.get(Number(row.dataset.msgid));

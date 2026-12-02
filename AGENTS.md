@@ -12,16 +12,15 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 ---
 
-## Shipped in v1.5.8
+## Shipped in v1.5.9
 
-`v1.5.8` is the last numbered tag (`v1.5.8`, 2026-11-30). It is everything
-on master after `v1.5.7` (`509379eb`, 2026-11-27). The rows below shipped in
-that tag. v1.5.7 history stays in the release notes and
-`docs/agents/release-ci.md`. README's install and product sections describe
-the last tag. Post-tag work is the README "Unreleased" section,
-`.github/release-notes/v1.5.9.md`, and the table below.
+`v1.5.9` is the last numbered tag (`v1.5.9`, 2026-12-02). It is everything
+on master after `v1.5.8` (2026-11-30). The rows below include the v1.5.8
+detail that this file still carries, then the v1.5.9 table. v1.5.8 history
+stays in `.github/release-notes/v1.5.8.md` and `docs/agents/release-ci.md`.
+README's "What's in 1.5.9" section matches the tag.
 
-User-facing notes are `.github/release-notes/v1.5.8.md`.
+User-facing notes are `.github/release-notes/v1.5.9.md`.
 
 | Area | Issue / change | Landed solution and regression constraint |
 |---|---|---|
@@ -89,13 +88,12 @@ User-facing notes are `.github/release-notes/v1.5.8.md`.
 
 ---
 
-## Unreleased (post-v1.5.8, on master)
-
-Draft for the next release notes; moves into the "Shipped" table at bump time.
+### v1.5.9
 
 | Area | PR / change | Landed solution and regression constraint |
 |---|---|---|
-| Composer video | #655 | Large videos compress with WebCodecs (Mediabunny, module worker) before send. Chips: 720p (max side 1280, 2.5 Mbps) and 480p. Press, then Send. A result is kept only when it saves ≥10%. Failure sends the original and toasts. An explicit press on an already-compact clip still lowers bitrate; hard refusals explain themselves in the strip. The worker sets `hardwareAcceleration: "prefer-software"` — WebView2's hardware H.264 decoder deadlocks in a dedicated worker, the 45s stall fires, and the original goes out. The loopback response must expose `Content-Range` and send `Access-Control-Allow-Private-Network` (Edge treats 127.0.0.1 as more private than `tauri.localhost`; a 206 with a hidden Content-Range looks unreadable). `media_note` ignores a closed stderr pipe so a GUI launch cannot panic the media server. |
+| Composer video | #655 | Large videos compress with WebCodecs (Mediabunny, module worker) before send. Chips: 720p (max side 1280, 2.5 Mbps) and 480p. Press, then Send. A result is kept only when it saves ≥10%. Failure sends the original and toasts. An explicit press on an already-compact clip still lowers bitrate; hard refusals explain themselves in the strip. The worker sets `hardwareAcceleration: "prefer-software"` except on Android, where it is `"prefer-hardware"`. WebView2's hardware H.264 decoder deadlocks in a dedicated worker (the 45s stall fires and the original goes out). Android WebView has no software HEVC/AVC codec, so `prefer-software` makes `configure()` throw `Unsupported configuration` on a camera-roll clip. The loopback response must expose `Content-Range` and send `Access-Control-Allow-Private-Network` (Edge treats 127.0.0.1 as more private than `tauri.localhost`; a 206 with a hidden Content-Range looks unreadable). `media_note` ignores a closed stderr pipe so a GUI launch cannot panic the media server. |
+| Short bubbles | desktop hover | `.msg-hover-reply-track` is absolute, pinned to the bubble's right, `width: max-content`, so a one-word bubble is covered by Reply and ⋮. On hover, a bubble narrower than the track plus 32px gets `.reply-gutter`: the track moves to the open side (left of outgoing, right of incoming). A wide bubble keeps the corner overlay. `.has-original` and `.has-thread` start 48px further out; both together, 92px. |
 | List chrome | post-#282/#456 | `#btn-list-toggle` is created by `initListCollapse` as `.chat-head`'s first child: `ICON.sidebar` (panel + divider), not `chevronLeft`. Wide only (`min-width: 821px`); Ctrl/Cmd+B and the unread badge stay. `#btn-new-chat` is `.list-new`, centered on `#bar-menu` (`syncPlusChip`, 44px, 24px above `--list-bar-h`). The phone FAB stays `right: 16px`, 56px, radius 16px. While `listView === "new"` the chip stays visible and `syncHeaderButtons` swaps in `ICON.close` with label "Close"; the click toggles back to chats. Hidden when the sidebar is collapsed or the view is neither chats nor new. `.sidebar-logo` is 22×23 (`object-fit: contain`; the tight-cropped `v-logo.svg` must not fall back to `width: auto`). `.msg-meta .velta-mark svg` is `0.7em` tall. |
 | AVIF send | #652 follow-up | The Compress photos (WebP) switch owns AVIF transcoding. WebP off sends the AVIF byte-exact (receiver sees a file card; the core has no AVIF decoder). WebP on keeps the quality ladder. Receive-side AVIF rendering is unchanged. |
 | Blob seal | #662 | `ensure_encrypted` retries a lock-shaped rename (Windows 5/32, unix 16/26) at 150/300/450 ms. One summary warning per pass. A failed blob retries next open; the rename stays atomic. Quilt op #178 extended in place (222 ops, 42 files). |
@@ -2806,7 +2804,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 258 files, 1714 tests as of 2026-12-02 (6 skip without
+whole set — 258 files, 1723 tests as of 2026-12-02 (6 skip without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
 present but older than vendored core fails that pin instead of skipping.
@@ -3524,7 +3522,7 @@ do-not-regress rules; dates mark when the lesson was learned.
   `hyphens: auto`; machine text (links, e-mail spans, hashtags, code) stays
   `hyphens: manual`. Detail + platform hyphenation matrix:
   `docs/chat-appearance.md`. The same drawer holds **Liquid glass composer**
-  (`glass-composer.js`, off by default): see the unreleased table. Do not
+  (`glass-composer.js`, off by default): see the v1.5.9 UI motion row. Do not
   paint a second fill on `.composer-input-wrap` while `.glass-on` is set.
 
 - **Settings export / apply (2026-10-18)** — `js/settings-transfer.js` is the

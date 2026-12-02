@@ -218,7 +218,9 @@ test("wiring: worker uses the vendored, pinned Mediabunny; send path compresses 
   assert.match(worker, /from "\.\.\/vendor\/mediabunny\.js"/);
   assert.match(worker, /VideoEncoder\.isConfigSupported/);
   assert.match(worker, /discardedTracks/);
-  assert.match(worker, /hardwareAcceleration: "prefer-software"/);
+  assert.match(worker, /hardwareAcceleration: accel/);
+  assert.match(worker, /prefer-hardware/);
+  assert.match(worker, /prefer-software/);
   const vendor = readFileSync(new URL("../app/vendor/mediabunny.js", import.meta.url), "utf8");
   assert.match(vendor.slice(0, 600), /Mediabunny 1\.66\.5/);
   assert.match(vendor.slice(0, 600), /Mozilla Public License 2\.0/);

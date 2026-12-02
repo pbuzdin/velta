@@ -316,5 +316,5 @@ that is too slow for us. So the repo republishes the APKs from our releases.
 - **App text:** `metadata/org.velta.yml` plus `metadata/org.velta/en-US/`
   (icon, screenshots). "What's new" comes from each release body, cut at the
   first `## ` platform section and limited to 500 chars.
-- **versionCode** must keep rising (`1.5.8` -> `1005008`); F-Droid offers the
+- **versionCode** must keep rising (`1.5.9` -> `1005009`); F-Droid offers the
   highest one.

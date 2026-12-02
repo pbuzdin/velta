@@ -20,11 +20,12 @@ Velta shares one web frontend (`app/`) between:
 
 The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.69.0`, vendored in `core/` and carried with Velta's patch series: 222 quilt operations across 42 files, in patches #10–#30 (relay controls, admin groups, encryption at rest, reply-thread and stall fixes), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
 
-## Unreleased (after v1.5.8)
+## What's in 1.5.9
 
-Not in the download links above. Notes: [.github/release-notes/v1.5.9.md](.github/release-notes/v1.5.9.md).
+Notes: [.github/release-notes/v1.5.9.md](.github/release-notes/v1.5.9.md).
 
-- Large videos can compress to 720p or 480p in the composer (WebCodecs) before send. A result that is not at least 10% smaller is discarded and the original is sent.
+- Large videos can compress to 720p or 480p in the composer (WebCodecs) before send. A result that is not at least 10% smaller is discarded and the original is sent. On Android a camera-roll clip uses the hardware codec. Desktop keeps a software decoder, because the Windows hardware decoder stalls in the worker.
+- On desktop, Reply and the actions button sit beside a very short message instead of covering it. Longer messages keep them on the corner.
 - The new-chat button sits above the menu button. While Start something is open it stays visible and turns into a close icon; press it again to leave that screen.
 - On a wide window the chat-list toggle is the leftmost button in the chat header (sidebar icon). Ctrl or Cmd+B still toggles it.
 - Received AVIF shows as an image. Sending an AVIF follows the Compress photos switch: off sends the original, on sends WebP.

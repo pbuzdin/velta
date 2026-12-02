@@ -34,9 +34,13 @@ async function run({ blob, size, plan }) {
   if (!dims) return fail("no video dimensions");
   // Feature check with the real target: WebKitGTK and some Linux Chromium
   // builds expose VideoEncoder without an H.264 encoder.
-  // prefer-software: WebView2's hardware decoder deadlocks inside a worker
-  // (the page then reports "stalled" and sends the original).
-  const sup = await VideoEncoder.isConfigSupported({ codec: "avc1.42E01F", width: dims.width, height: dims.height, bitrate: plan.videoBps, framerate: MAX_FPS, hardwareAcceleration: "prefer-software" })
+  // Windows WebView2: hardware H.264 decode deadlocks in a dedicated worker
+  // (the page then reports "stalled" and sends the original), so software.
+  // Android WebView has no software HEVC/AVC codec. Camera-roll clips are
+  // usually HEVC, and prefer-software makes VideoDecoder.configure throw
+  // "Unsupported configuration". Hardware MediaCodec is the one that works.
+  const accel = /android/i.test(self.navigator?.userAgent || "") ? "prefer-hardware" : "prefer-software";
+  const sup = await VideoEncoder.isConfigSupported({ codec: "avc1.42E01F", width: dims.width, height: dims.height, bitrate: plan.videoBps, framerate: MAX_FPS, hardwareAcceleration: accel })
     .catch(() => null);
   if (!sup?.supported) return fail(`H.264 ${dims.width}x${dims.height} not supported`);
   let fps = 0;
@@ -48,7 +52,7 @@ async function run({ blob, size, plan }) {
     video: {
       codec: "avc", width: dims.width, height: dims.height, fit: "fill",
       bitrate: plan.videoBps, keyFrameInterval: 2, forceTranscode: true,
-      hardwareAcceleration: "prefer-software",
+      hardwareAcceleration: accel,
       ...(fps > MAX_FPS + 1 ? { frameRate: MAX_FPS } : {}),
     },
     // AAC copies as is; anything else (Opus from WebM, PCM) becomes AAC.

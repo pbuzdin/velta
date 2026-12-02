@@ -791,13 +791,25 @@ html[data-theme="light"] .msg-show-in-chat {
    leaves with the bubble. The track stays pointer-events: none so text
    selection still hits the bubble; the button opts back in on row hover.
    Hidden on touch, in selection mode, and in read-only chats. The 4px
-   right overhang matches the old pill and stays inside the row padding. */
+   right overhang matches the old pill and stays inside the row padding.
+   .reply-gutter (set on hover when the bubble is narrower than the pill)
+   parks the track in the open gutter so a one-word bubble stays readable.
+   Saved-copy chevron and the thread disc already occupy the first 44px
+   of that gutter, so those rows start one slot further out. */
 .msg-hover-reply-track {
   position: absolute; top: 0; bottom: 0; right: -4px;
   width: max-content; z-index: 3;
   pointer-events: none;
   display: flex; align-items: flex-start;
 }
+.msg-row.reply-gutter:not(.out) .msg-hover-reply-track { right: auto; left: calc(100% + 4px); }
+.msg-row.reply-gutter.out .msg-hover-reply-track { right: calc(100% + 4px); }
+.msg-row.reply-gutter.has-original:not(.out) .msg-hover-reply-track,
+.msg-row.reply-gutter.has-thread:not(.out) .msg-hover-reply-track { left: calc(100% + 48px); }
+.msg-row.reply-gutter.has-original.out .msg-hover-reply-track,
+.msg-row.reply-gutter.has-thread.out .msg-hover-reply-track { right: calc(100% + 48px); }
+.msg-row.reply-gutter.has-original.has-thread:not(.out) .msg-hover-reply-track { left: calc(100% + 92px); }
+.msg-row.reply-gutter.has-original.has-thread.out .msg-hover-reply-track { right: calc(100% + 92px); }
 .msg-hover-reply {
   position: sticky; top: 8px; height: 24px;
   display: flex; width: max-content; align-items: center; gap: 4px;
