@@ -25,10 +25,13 @@ test("two-pane only, same breakpoint as the layout", () => {
   assert.match(css, /@media \(max-width: 820px\) \{ \.list-toggle \{ display: none; \} \}/);
 });
 
-test("collapsed state: slide out, chevron flips, reduced motion honoured", () => {
+test("collapsed state: sidebar slides out; the toggle is the chat header's first control", () => {
   assert.match(css, /\.app\.list-collapsed \.sidebar \{ margin-left: calc\(-1 \*/);
-  assert.match(css, /\.app\.list-collapsed \.list-toggle svg \{ transform: rotate\(180deg\); \}/);
-  assert.match(css, /prefers-reduced-motion: reduce\) \{\n  \.sidebar, \.list-toggle, \.list-toggle svg \{ transition: none; \}/);
+  assert.match(css, /prefers-reduced-motion: reduce\) \{\n  \.sidebar \{ transition: none; \}/);
+  assert.match(js, /ICON\.sidebar/);
+  assert.match(js, /querySelector\("\.chat-head"\)/);
+  assert.match(js, /insertBefore\(btn, head\.firstChild\)/);
+  assert.doesNotMatch(js, /chevronLeft/);
 });
 
 test("a11y and persistence", () => {

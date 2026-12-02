@@ -25,8 +25,17 @@ test("setListView renders the loop view; chip syncs on every view", () => {
   const app = strip(read("app/js/app.js"));
   assert.match(app, /if \(listView === "loop"\) \{ renderLoopView\(\); syncPlusChip\(\); return; \}/);
   assert.match(app, /function syncPlusChip\(\)/);
-  assert.match(app, /plus\.hidden = listView !== "chats" \|\| collapsed;/);
-  // the + keeps its new-chat behavior
+  const chip = app.slice(app.indexOf("function syncPlusChip"), app.indexOf("function syncHeaderButtons"));
+  assert.match(chip, /getElementById\("bar-menu"\)/);
+  assert.match(chip, /uiZoom\(\)/);
+  assert.match(chip, /min-width: 821px/);
+  const css = read("app/css/main.css");
+  assert.doesNotMatch(css, /40px \+ 12px/);
+  assert.match(css, /\.list-new \{[^}]*bottom: calc\(var\(--list-bar-h\) \+ 24px\)/);
+  // Start something keeps the chip so the cross can close it
+  assert.match(app, /plus\.hidden = \(listView !== "chats" && listView !== "new"\) \|\| collapsed;/);
+  const header = app.slice(app.indexOf("function syncHeaderButtons"), app.indexOf("function sideViewShell"));
+  assert.match(header, /plus\.innerHTML = creating \? ICON\.close : ICON\.plus/);
   assert.match(app, /btn-new-chat"\).addEventListener\("click", \(\) => setListView\(listView === "new" \? "chats" : "new"\)\)/);
 });
 

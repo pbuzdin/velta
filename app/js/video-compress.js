@@ -78,11 +78,21 @@ export function planVideoCompression({ kind, size, duration, route, isP2p = fals
   if (blocked && !secs) return { ...base, reason: "no-duration" }; // can't promise a fit
   const estimate = secs ? estimateBytes(secs, videoBps, p.audioBps) : null;
   if (estimate != null && estimate > bytes * (1 - MIN_SAVING * 2)) {
-    // Re-encoding would not clearly pay at the auto bitrate — but a silent
-    // refusal reads as "compression is broken" (#655 follow-up), so the chip
-    // still shows, default OFF. Invoking it is safe: keepResult() discards a
-    // not-smaller result at the end of the pipeline.
-    return { ...base, offer: true, on: false, reason: "already-compact", estimate, fitsEmail: estimate <= EMAIL_MAX * EMAIL_FIT };
+    // Profile bitrate would not clearly pay, so the chip shows default OFF
+    // (#655 follow-up). The press still wins: otherwise aria-pressed never
+    // flips and Send skips the encoder. When that bitrate would miss the
+    // 10% keep bar, drop it (floor MIN_VIDEO_BPS) so a 12–34 MB clip shrinks.
+    let bps = videoBps;
+    let est = estimate;
+    if (choice === true && secs && est >= bytes * (1 - MIN_SAVING)) {
+      const cap = Math.floor((bytes * (1 - MIN_SAVING) * 0.96 * 8) / (secs * 1.03)) - p.audioBps;
+      if (cap >= MIN_VIDEO_BPS) {
+        bps = Math.min(bps, cap);
+        est = estimateBytes(secs, bps, p.audioBps);
+      }
+    }
+    const on = choice === true && est < bytes * (1 - MIN_SAVING);
+    return { ...base, offer: true, on, reason: on ? "chosen" : "already-compact", videoBps: bps, estimate: est, fitsEmail: est <= EMAIL_MAX * EMAIL_FIT };
   }
   const fitsEmail = estimate != null && estimate <= EMAIL_MAX * EMAIL_FIT;
   const auto = !(route === "iroh" || isP2p);
@@ -179,17 +189,17 @@ export async function compressVideo({ blob = null, urls = [], plan, onProgress =
   const fail = (reason) => ({ ok: false, reason: String(reason || "failed"), ms: Date.now() - t0 });
   if (signal?.aborted) return fail("canceled");
   if (typeof WorkerImpl !== "function") return fail("no-worker");
-  let url = null, size = blob ? blob.size : null;
+  let url = null, size = blob ? blob.size : null, lastErr = "no source";
   if (!blob) {
     for (const u of [...new Set(urls.filter(Boolean))]) {
       try {
         const pr = await probeUrl(u, fetchImpl);
         if (pr.ranged) { size = pr.size; url = u; } else { blob = pr.blob; size = blob.size; }
         break;
-      } catch { /* next URL */ }
+      } catch (e) { lastErr = e?.message || String(e); }
       if (signal?.aborted) return fail("canceled");
     }
-    if (!url && !blob) return fail("unreadable");
+    if (!url && !blob) return fail(urls.some(Boolean) ? `unreadable: ${lastErr}` : "unreadable");
   }
   let worker;
   try { worker = new WorkerImpl(workerUrl, { type: "module", name: "video-compress" }); } catch (e) { return fail(`worker: ${e?.message || e}`); }

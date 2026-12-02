@@ -2112,6 +2112,7 @@ function applyBarVisibility() {
   // Menu button can't be hidden; with everything else hidden the bar loses
   // its background and becomes a floating menu button.
   bar.classList.toggle("bar-bare", !any);
+  syncPlusChip();
 }
 
 function recordCallEnded(chatId) {
@@ -2153,19 +2154,31 @@ function setListView(view) {
   if (listView === "loop") { renderLoopView(); syncPlusChip(); return; }
 }
 
-// #456: the + left the bar — it is a floating chip beside the chat list,
-// visible only while a list-replacing view is NOT hiding the list... i.e.
-// only on the chats view (the list IS the chats there). Hidden on every
-// other view and whenever the two-pane sidebar is collapsed.
+// #456: the + left the bar. Wide: centered on #bar-menu, 24px above the bar.
+// Phone: the FAB. Hidden on every list view except chats and Start something,
+// and whenever the two-pane sidebar is collapsed. Start something stays
+// closable — syncHeaderButtons turns the same button into the cross.
 function syncPlusChip() {
   const plus = document.getElementById("btn-new-chat");
   if (!plus) return;
+  const menu = document.getElementById("bar-menu");
+  const wide = window.matchMedia("(min-width: 821px)").matches;
+  if (wide && menu) {
+    const r = menu.getBoundingClientRect();
+    const z = uiZoom();
+    const size = 44 * z;
+    plus.style.right = "auto";
+    plus.style.left = (r.left + (r.width - size) / 2) / z + "px";
+  } else {
+    plus.style.left = "";
+    plus.style.right = "";
+  }
   const collapsed = document.getElementById("app")?.classList.contains("list-collapsed");
-  plus.hidden = listView !== "chats" || collapsed;
+  plus.hidden = (listView !== "chats" && listView !== "new") || collapsed;
 }
 
-// The header search button doubles as the search view toggle: magnifier
-// opens it, the cross closes. "+" highlights while the new-chat view shows.
+// Search: magnifier opens, cross closes. The new-chat chip: plus opens
+// Start something, cross closes it. The chip is not hidden on that view.
 function syncHeaderButtons() {
   const searchOn = listView === "search";
   const btn = document.getElementById("btn-search");
@@ -2175,8 +2188,17 @@ function syncHeaderButtons() {
       : ICON.search;
     btn.title = searchOn ? t("Close search") : t("Search chats");
   }
+  const creating = listView === "new";
   const plus = document.getElementById("btn-new-chat");
-  plus?.classList.toggle("active", listView === "new");
+  if (plus) {
+    plus.innerHTML = creating ? ICON.close : ICON.plus;
+    const label = creating ? "Close" : "New chat, group, or channel";
+    plus.setAttribute("data-i18n-label", label);
+    const text = t(label);
+    plus.title = text;
+    plus.setAttribute("aria-label", text);
+    plus.classList.toggle("active", creating);
+  }
 }
 
 function sideViewShell(title, subtitle) {
@@ -8132,6 +8154,7 @@ async function boot() {
       // #456: the + chip hides while the two-pane sidebar is collapsed.
       document.getElementById("app")?.addEventListener("transitionend", () => syncPlusChip());
       document.getElementById("app")?.addEventListener("velta-list-collapse", () => syncPlusChip());
+      window.addEventListener("resize", () => syncPlusChip());
       $("bar-menu").addEventListener("click", () => {
         if (drawer?.el?.classList.contains("open")) drawer.close();
         else drawer?.open();

@@ -1055,6 +1055,46 @@ object VeltaIcons {
         }.build()
     }
 
+    /** app/js/icons.js P.sidebar — house style: 24 grid, stroke 2, round caps. */
+    val sidebar: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VeltaIcons.Sidebar",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = PathData {
+        moveTo(5.0f, 3.0f)
+        horizontalLineTo(19.0f)
+        arcTo(2.0f, 2.0f, 0.0f, false, true, 21.0f, 5.0f)
+        verticalLineTo(19.0f)
+        arcTo(2.0f, 2.0f, 0.0f, false, true, 19.0f, 21.0f)
+        horizontalLineTo(5.0f)
+        arcTo(2.0f, 2.0f, 0.0f, false, true, 3.0f, 19.0f)
+        verticalLineTo(5.0f)
+        arcTo(2.0f, 2.0f, 0.0f, false, true, 5.0f, 3.0f)
+        close()
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+            addPath(
+                pathData = PathData {
+        moveTo(9.0f, 3.0f)
+        verticalLineToRelative(18.0f)
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+        }.build()
+    }
+
     /** app/js/icons.js P.playDiag — house style: 24 grid, stroke 2, round caps. */
     val playDiag: ImageVector by lazy {
         ImageVector.Builder(

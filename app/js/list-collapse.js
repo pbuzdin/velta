@@ -1,7 +1,8 @@
-// #282: collapsible chat list on wide (two-pane, >= 821px) layouts. A
-// floating chevron above the list bar's Menu button slides the sidebar out;
-// Ctrl/⌘+B toggles too. The state is layout, not appearance, so it is kept
-// in localStorage only (not in settings export).
+// #282: collapsible chat list on wide (two-pane, >= 821px) layouts. The
+// button is the leftmost control in the chat header; Ctrl/⌘+B toggles too.
+// Narrow layouts hide it (the back button owns that slot). The state is
+// layout, not appearance, so it is kept in localStorage only (not in
+// settings export).
 import { t } from "./i18n.js";
 import { ICON } from "./icons.js";
 
@@ -22,15 +23,16 @@ export const isToggleShortcut = (e) =>
   (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "b" || e.key === "B" || e.code === "KeyB");
 
 export function initListCollapse({ app = document.getElementById("app"), getChats = () => [] } = {}) {
-  if (!app) return null;
+  const head = document.querySelector(".chat-head");
+  if (!app || !head) return null;
   const btn = document.createElement("button");
   btn.type = "button";
   btn.id = "btn-list-toggle";
-  btn.className = "list-toggle";
+  btn.className = "icon-btn list-toggle";
   btn.setAttribute("aria-controls", "sidebar");
-  btn.innerHTML = `${ICON.chevronLeft}<span class="ci-badge list-toggle-badge" hidden></span>`;
+  btn.innerHTML = `${ICON.sidebar}<span class="ci-badge list-toggle-badge" hidden></span>`;
   const badge = btn.querySelector(".list-toggle-badge");
-  app.appendChild(btn);
+  head.insertBefore(btn, head.firstChild);
   const mq = globalThis.matchMedia?.(WIDE_QUERY);
   const wide = () => (mq ? mq.matches : true);
 
@@ -49,23 +51,10 @@ export function initListCollapse({ app = document.getElementById("app"), getChat
     btn.setAttribute("aria-label", label);
     btn.title = `${label} (${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform || "") ? "⌘" : "Ctrl+"}B)`;
     refreshBadge();
-    lift();
     // #456: the floating + chip hides while the sidebar is collapsed.
     app.dispatchEvent(new CustomEvent("velta-list-collapse", { detail: { collapsed } }));
   };
 
-  // Collapsed, the chevron parks at left:12 — the composer spans the whole
-  // pane there, so the button must ride ABOVE its top edge (it grows with
-  // multiline text; a fixed CSS lift would re-overlap). Expanded, the CSS
-  // bottom stands and this is a no-op.
-  const lift = () => {
-    if (!app.classList.contains("list-collapsed")) { btn.style.bottom = ""; return; }
-    const composer = document.getElementById("main-composer");
-    if (!composer) return;
-    const top = composer.getBoundingClientRect().top;
-    if (top > 0) btn.style.bottom = `${Math.round(globalThis.innerHeight - top + 10)}px`;
-  };
-  globalThis.addEventListener?.("resize", () => { if (app.classList.contains("list-collapsed")) lift(); });
   const toggle = () => {
     if (!wide()) return;
     store()?.setItem(LIST_COLLAPSED_KEY, listCollapsedPref() ? "0" : "1");

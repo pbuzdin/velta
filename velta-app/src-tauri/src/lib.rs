@@ -2967,6 +2967,14 @@ fn install_update(_path: String) -> Result<(), String> {
     Err("in-app APK updates are Android-only".into())
 }
 
+/// `eprintln!` panics when stderr is a closed pipe (a GUI launch, or a
+/// parent that exited). That panic resets the socket before any bytes go
+/// out, so every image, video and compression read fails. Ignore the error.
+fn media_note(msg: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{msg}");
+}
+
 fn start_media_server(root: PathBuf) {
     std::thread::Builder::new()
         .name("media-http".into())
@@ -2997,23 +3005,23 @@ fn start_media_server(root: PathBuf) {
                 let Ok(mut stream) = stream else { continue };
                 workers.retain(|w| !w.is_finished());
                 if workers.len() >= MEDIA_MAX_CONNECTIONS {
-                    eprintln!("[media] connection limit reached; dropping one");
+                    media_note(&format!("[media] connection limit reached; dropping one"));
                     continue;
                 }
                 let root = root.clone();
                 match std::thread::Builder::new().name("media-conn".into()).spawn(move || {
                     let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_else(|_| "?".into());
-                    eprintln!("[media] accept from {peer}");
+                    media_note(&format!("[media] accept from {peer}"));
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         serve_media_connection(&mut stream, &root);
                     }));
                     if result.is_err() {
-                        eprintln!("[media] serve_media_connection PANICKED for {peer}");
+                        media_note(&format!("[media] serve_media_connection PANICKED for {peer}"));
                     }
-                    eprintln!("[media] done {peer}");
+                    media_note(&format!("[media] done {peer}"));
                 }) {
                     Ok(handle) => workers.push(handle),
-                    Err(e) => eprintln!("[media] thread spawn failed: {e}"),
+                    Err(e) => media_note(&format!("[media] thread spawn failed: {e}")),
                 }
             }
         })
@@ -3074,11 +3082,17 @@ fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
 
     // Same CORS gate as the blobfile protocol: sandboxed frames send
     // `Origin: null` and must not read account files (see media_cors).
+    // Content-Range is not CORS-safelisted: without Expose-Headers the 720p
+    // probe sees a 206 and still reports the file unreadable. Allow-Private-Network:
+    // Edge treats 127.0.0.1 as more private than tauri.localhost and drops the
+    // preflight without it. Plain <img>/<video> loads send no Origin and skip this.
     let cors = match media_cors(origin.as_deref()) {
-        Ok(Some(o)) => format!("Access-Control-Allow-Origin: {o}\r\nVary: Origin\r\n"),
+        Ok(Some(o)) => format!(
+            "Access-Control-Allow-Origin: {o}\r\nVary: Origin\r\nAccess-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\nAccess-Control-Allow-Private-Network: true\r\n"
+        ),
         Ok(None) => String::new(),
         Err(()) => {
-            eprintln!("[media] 403: foreign origin {origin:?}");
+            media_note(&format!("[media] 403: foreign origin {origin:?}"));
             return not_found();
         }
     };
@@ -3106,7 +3120,7 @@ fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
     let (url_token, enc_path) = match rest.split_once('/') {
         Some(v) => v,
         None => {
-            eprintln!("[media] 404: no token/path separator in {path:?}");
+            media_note(&format!("[media] 404: no token/path separator in {path:?}"));
             return not_found();
         }
     };
@@ -3117,11 +3131,11 @@ fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
         None => (enc_path, None),
     };
     if !constant_time_eq(url_token.as_bytes(), token.as_bytes()) {
-        eprintln!("[media] 404: token mismatch");
+        media_note(&format!("[media] 404: token mismatch"));
         return not_found();
     }
     let file = percent_decode(enc_path);
-    eprintln!("[media] request {file} range={range:?}");
+    media_note(&format!("[media] request {file} range={range:?}"));
 
     let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
     let fpath = std::path::Path::new(&file);
@@ -6593,6 +6607,16 @@ mod media_tests {
         assert!(lower.contains("access-control-allow-methods: get, options"), "{h}");
         assert!(lower.contains("access-control-allow-headers: range"), "{h}");
         assert!(h.contains("Access-Control-Allow-Origin: http://tauri.localhost"), "{h}");
+        assert!(h.contains("Access-Control-Allow-Private-Network: true"), "{h}");
+
+        // The composer probe is a CORS fetch of bytes=0-0. Status 206 is visible;
+        // Content-Range is not, unless this response exposes it.
+        let ranged = get_with(port, "testtoken", &path.to_string_lossy(), Some("bytes=0-0"), Some("http://tauri.localhost"));
+        let hr = head(&ranged);
+        assert!(hr.starts_with("HTTP/1.1 206"), "{hr}");
+        assert!(hr.contains("Content-Range: bytes 0-0/1000"), "{hr}");
+        assert!(hr.contains("Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges"), "{hr}");
+        assert!(hr.contains("Access-Control-Allow-Private-Network: true"), "{hr}");
 
         // A foreign origin preflight is refused like any other foreign read.
         let r2 = options(port, "testtoken", &path.to_string_lossy(), Some("null"));

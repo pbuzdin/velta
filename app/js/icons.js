@@ -61,6 +61,8 @@ export const P = {
   forward: '<path d="M15 14l5-5-5-5M20 9h-9a7 7 0 00-7 7v2"/>',
   pause: '<path d="M9 5.5v13M15 5.5v13"/>',
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  // Chat-list toggle: a window with the left pane marked.
+  sidebar: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
   playDiag: '<path d="M8 5.2l11 6.8-11 6.8z" fill="currentColor" stroke="none"/>',
   relaySend: '<rect x="2.5" y="9.5" width="19" height="11" rx="2"/><path d="M4 11.5l8 5.5 8-5.5"/><path d="M12 12V2.6"/><path d="M8.7 5.6L12 2.2l3.3 3.4"/>',
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/>',
@@ -170,8 +172,9 @@ export const DASH_SVG = `<svg viewBox="0 0 277 260" width="22" height="21" aria-
 /** The Velta V mark as a monochrome silhouette of icons/v-logo.svg (the site
  *  logo's eight facets, flat fills replaced by currentColor; byte-exact
  *  geometry with velta.cc/v-logo.svg). The meta-row "sent from Velta" badge
- *  renders this at --ico-1 — the site's asset is cropped tight (no viewBox
- *  padding), so the mark reads at full size. A parity test pins the two. */
+ *  renders this beside the timestamp. The asset is cropped tight, so the
+ *  CSS sizes it to the digit height (0.7em), not --ico-1. A parity test
+ *  pins the geometry. */
 export const VELTA_MARK_SVG = `<svg viewBox="0 0 624 590" aria-hidden="true"><g fill="currentColor"><path d="M0 0H191L152 98L0 0Z"/><path d="M0 0L152 98L314 424V590L0 0Z"/><path d="M152 98L191 0L402 420L314 424L152 98Z"/><path d="M314 424L402 420L314 590V424Z"/><path d="M434 0H624L483 91L434 0Z"/><path d="M434 0L483 91L407 258L341 225L434 0Z"/><path d="M483 91L624 0L420 385L407 258L483 91Z"/><path d="M341 225L407 258L420 385L341 225Z"/></g></svg>`;
 
 /** index.html is static: its icons are `<svg data-icon="name"></svg>`

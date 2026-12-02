@@ -59,14 +59,24 @@ test("a blocked video is fitted under the email cap, or not offered", () => {
   assert.equal(planVideoCompression({ ...big, size: 80 * MB, duration: 20, route: "blocked" }).videoBps, PROFILES["0"].videoBps);
 });
 
-test("an already-compact video still shows the chip, default off; compact quality targets 480p", () => {
-  // 30 s at ~2.6 Mbps total ≈ 10 MB: re-encoding saves nothing at the auto
-  // bitrate — but a silent refusal reads as broken (#655 follow-up), so the
-  // chip shows unpressed and the user can invoke it (keepResult guards).
+test("an already-compact video still shows the chip, default off; a press runs and targets 480p in compact quality", () => {
+  // 30 s at ~2.6 Mbps total ≈ 10 MB: the profile bitrate saves nothing, so
+  // the chip shows unpressed. The press must stick and aim under the 10% bar,
+  // or Send never calls the encoder (12 MB / 34 MB clips).
   const p = planVideoCompression({ ...big, size: 10 * MB, duration: 30, route: "email" });
   assert.equal(p.reason, "already-compact");
   assert.equal(p.offer, true);
   assert.equal(p.on, false);
+  const pressed = planVideoCompression({ ...big, size: 10 * MB, duration: 30, route: "email", choice: true });
+  assert.equal(pressed.on, true);
+  assert.equal(pressed.reason, "chosen");
+  assert.ok(pressed.videoBps < PROFILES["0"].videoBps);
+  assert.ok(pressed.estimate < 10 * MB * (1 - 0.1));
+  assert.equal(planVideoCompression({ ...big, size: 10 * MB, duration: 30, route: "email", choice: false }).on, false);
+  // Profile bitrate already clears 10% (12.6 MB / 35 s ≈ 11.8 MB): press keeps 720p quality.
+  const mild = planVideoCompression({ ...big, size: 12.6 * MB, duration: 35, route: "email", choice: true });
+  assert.equal(mild.on, true);
+  assert.equal(mild.videoBps, PROFILES["0"].videoBps);
   const c = planVideoCompression({ ...big, route: "email", quality: "1" });
   assert.equal(c.maxSide, 854);
   assert.equal(c.chip, "480p");
@@ -138,7 +148,7 @@ const plan = { maxSide: 1280, videoBps: 2_500_000, audioBps: 128_000 };
 test("compressVideo never rejects: no worker, unreadable source, worker failure", async () => {
   assert.equal((await compressVideo({ blob: new Blob([file]), plan, WorkerImpl: undefined })).reason, "no-worker");
   const r404 = await compressVideo({ urls: ["a", "b"], plan, fetchImpl: async () => ({ status: 404, headers: new Map() }), WorkerImpl: fakeWorker(() => {}) });
-  assert.equal(r404.reason, "unreadable");
+  assert.match(r404.reason, /^unreadable: size probe 404$/);
   const failing = await compressVideo({ blob: new Blob([file]), plan, WorkerImpl: fakeWorker((w) => w.emit({ type: "fail", reason: "H.264 1280x720 not supported" })) });
   assert.deepEqual([failing.ok, failing.reason], [false, "H.264 1280x720 not supported"]);
   const boom = await compressVideo({ blob: new Blob([file]), plan, WorkerImpl: class { constructor() { throw new Error("blocked by CSP"); } } });
@@ -208,6 +218,7 @@ test("wiring: worker uses the vendored, pinned Mediabunny; send path compresses 
   assert.match(worker, /from "\.\.\/vendor\/mediabunny\.js"/);
   assert.match(worker, /VideoEncoder\.isConfigSupported/);
   assert.match(worker, /discardedTracks/);
+  assert.match(worker, /hardwareAcceleration: "prefer-software"/);
   const vendor = readFileSync(new URL("../app/vendor/mediabunny.js", import.meta.url), "utf8");
   assert.match(vendor.slice(0, 600), /Mediabunny 1\.66\.5/);
   assert.match(vendor.slice(0, 600), /Mozilla Public License 2\.0/);

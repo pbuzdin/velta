@@ -36,7 +36,7 @@ test("the mark sits before the timestamp, incoming only, labelled, no chip frame
   const rule = css.slice(css.indexOf(".msg-meta .velta-mark {"), css.indexOf(".msg-meta .velta-mark svg {") + 80);
   // Same color as the timestamp: no own color, no opacity, no border/background (not a badge).
   assert.doesNotMatch(rule, /color:|opacity|border|background/);
-  assert.match(rule, /width: var\(--ico-1\); height: var\(--ico-1\)/);
+  assert.match(rule, /height: 0\.7em/);
 });
 
 test("the glyph is a house-style outline, not a check", () => {
