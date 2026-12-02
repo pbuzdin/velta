@@ -1626,8 +1626,17 @@ fn parse_range(header: &str, len: u64) -> Option<(u64, u64)> {
 /// with the real (shorter) end is valid HTTP; the player asks for the rest.
 const MAX_BLOB_RANGE_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Most bytes an un-ranged `blobfile://` GET may buffer into memory. Larger
+/// files get 413 so `<video>`/`<audio>` falls back to the streaming loopback
+/// media server (or re-requests with a `Range` header, capped above).
+const MAX_BLOB_FULL_GET_BYTES: u64 = 32 * 1024 * 1024;
+
 fn capped_range_end(start: u64, end: u64) -> u64 {
     end.min(start.saturating_add(MAX_BLOB_RANGE_BYTES - 1))
+}
+
+fn blob_full_get_allowed(len: u64) -> bool {
+    len <= MAX_BLOB_FULL_GET_BYTES
 }
 
 fn serve_blob_file(app: &tauri::AppHandle, request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
@@ -1729,10 +1738,11 @@ fn serve_blob_file(app: &tauri::AppHandle, request: tauri::http::Request<Vec<u8>
         Ok(m) if m.is_file() => m,
         _ => return not_found("not found"),
     };
-    let len = match open_attachment(Path::new(&serve_path)) {
-        Ok(reader) => reader.len(),
+    let mut reader = match open_attachment(Path::new(&serve_path)) {
+        Ok(reader) => reader,
         Err(_) => return not_found("read error"),
     };
+    let len = reader.len();
     let mime = guess_mime(&serve_path);
 
     // Thumbnail request: `?w=N` (max dimension in px), full-body GETs only —
@@ -1753,7 +1763,7 @@ fn serve_blob_file(app: &tauri::AppHandle, request: tauri::http::Request<Vec<u8>
     };
 
     if let Some(w) = thumb_w {
-        if let Some(resp) = serve_thumbnail(&accounts, &serve_path, &meta, w, &acao) {
+        if let Some(resp) = serve_thumbnail(&accounts, &serve_path, &meta, w, &acao, &mut reader) {
             return resp;
         }
     }
@@ -1762,9 +1772,7 @@ fn serve_blob_file(app: &tauri::AppHandle, request: tauri::http::Request<Vec<u8>
         if let Some((start, end)) = parse_range(&range, len) {
             let end = capped_range_end(start, end);
             let take = (end - start + 1) as usize;
-            let buf = match open_attachment(Path::new(&serve_path))
-                .and_then(|reader| reader.read_range(start, take).map_err(|e| e.to_string()))
-            {
+            let buf = match reader.read_range(start, take) {
                 Ok(buf) => buf,
                 Err(_) => return not_found("read error"),
             };
@@ -1785,7 +1793,16 @@ fn serve_blob_file(app: &tauri::AppHandle, request: tauri::http::Request<Vec<u8>
             .unwrap();
     }
 
-    match open_attachment(Path::new(&serve_path)).and_then(|reader| reader.read_all().map_err(|e| e.to_string())) {
+    if !blob_full_get_allowed(len) {
+        return cors(tauri::http::Response::builder())
+            .status(413)
+            .header("Accept-Ranges", "bytes")
+            .header("Content-Length", 0)
+            .body(Vec::new())
+            .unwrap();
+    }
+
+    match reader.read_all() {
         Ok(data) => secure(cors(tauri::http::Response::builder()), mime)
             .status(200)
             .header("Content-Type", mime)
@@ -1871,20 +1888,23 @@ fn serve_thumbnail(
     meta: &std::fs::Metadata,
     w: u32,
     acao: &Option<String>,
+    reader: &mut velta_attachment::AttachmentReader,
 ) -> Option<tauri::http::Response<Vec<u8>>> {
-    let data = load_thumbnail(accounts, source, meta, w)?;
+    let data = load_thumbnail(accounts, source, meta, w, reader)?;
     Some(jpeg_response(acao, data))
 }
 
 // Cache-or-generate. None = no thumbnail produced (source already small
 // enough, undecodable, or read error) — the caller falls through to serving
-// the original bytes.
+// the original bytes (with `reader` rewound to offset 0).
 fn load_thumbnail(
     accounts: &std::path::Path,
     source: &str,
     meta: &std::fs::Metadata,
     w: u32,
+    reader: &mut velta_attachment::AttachmentReader,
 ) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
     let cache = thumb_cache_path(accounts, source, meta, w);
     if let Ok(data) = open_attachment(&cache).and_then(|reader| reader.read_all().map_err(|e| e.to_string())) {
         if data.starts_with(&[0xFF, 0xD8]) {
@@ -1895,8 +1915,18 @@ fn load_thumbnail(
             return Some(data);
         }
     }
-    let original = open_attachment(Path::new(source)).ok()?.read_all().ok()?;
-    let thumb = generate_thumbnail(&original, w)?;
+    if !blob_full_get_allowed(reader.len()) {
+        return None;
+    }
+    let mut original = Vec::with_capacity(reader.len() as usize);
+    if reader.seek(SeekFrom::Start(0)).is_err() || reader.read_to_end(&mut original).is_err() {
+        let _ = reader.seek(SeekFrom::Start(0));
+        return None;
+    }
+    let Some(thumb) = generate_thumbnail(&original, w) else {
+        let _ = reader.seek(SeekFrom::Start(0));
+        return None;
+    };
     if let Some(dir) = cache.parent() {
         let _ = std::fs::create_dir_all(dir);
         // Write-then-rename so a concurrent first load never reads a torn file.
@@ -3028,42 +3058,96 @@ fn start_media_server(root: PathBuf) {
         .ok();
 }
 
-fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
-    use std::io::{Read, Seek, SeekFrom, Write};
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+const MEDIA_KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const MEDIA_MAX_REQUESTS_PER_CONN: usize = 64;
 
-    // Read the request head (request line + headers) up to the blank line.
-    // The terminator must be spelled with escapes: a raw CR/LF inside the
-    // literal is normalized by rustc to a bare "\n\n", which never matches a
-    // 4-byte window -- every request then sat until the 10 s read timeout.
-    let mut head = Vec::new();
-    let mut buf = [0u8; 2048];
-    loop {
-        match stream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                head.extend_from_slice(&buf[..n]);
-                if head.windows(4).any(|w| w == b"\r\n\r\n") || head.len() > 64 * 1024 {
-                    break;
-                }
+fn request_keeps_alive(http_version: &str, connection: Option<&str>) -> bool {
+    let mut has_close = false;
+    let mut has_keep = false;
+    if let Some(hdr) = connection {
+        for tok in hdr.split(',') {
+            let t = tok.trim();
+            if t.eq_ignore_ascii_case("close") {
+                has_close = true;
+            } else if t.eq_ignore_ascii_case("keep-alive") {
+                has_keep = true;
             }
-            Err(_) => break,
         }
     }
-    let head = String::from_utf8_lossy(&head);
+    if has_close {
+        false
+    } else if http_version.eq_ignore_ascii_case("HTTP/1.0") {
+        has_keep
+    } else {
+        true
+    }
+}
+
+fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
+    use std::io::Read;
+    let mut pending: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 2048];
+
+    for req_idx in 0..MEDIA_MAX_REQUESTS_PER_CONN {
+        let timeout = if req_idx == 0 {
+            std::time::Duration::from_secs(10)
+        } else {
+            MEDIA_KEEPALIVE_TIMEOUT
+        };
+        let _ = stream.set_read_timeout(Some(timeout));
+
+        // Read the request head (request line + headers) up to the blank line.
+        // The terminator must be spelled with escapes: a raw CR/LF inside the
+        // literal is normalized by rustc to a bare "\n\n", which never matches a
+        // 4-byte window -- every request then sat until the 10 s read timeout.
+        let hdr_end = loop {
+            if let Some(pos) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+                break Some(pos + 4);
+            }
+            if pending.len() > 64 * 1024 {
+                break None;
+            }
+            match stream.read(&mut buf) {
+                Ok(0) => break None,
+                Ok(n) => pending.extend_from_slice(&buf[..n]),
+                Err(_) => break None,
+            }
+        };
+        let Some(hdr_end) = hdr_end else { break };
+        let head_bytes: Vec<u8> = pending.drain(..hdr_end).collect();
+        let last_request = req_idx + 1 >= MEDIA_MAX_REQUESTS_PER_CONN;
+        if !serve_media_request(stream, root, &head_bytes, last_request) {
+            break;
+        }
+    }
+}
+
+fn serve_media_request(
+    stream: &mut std::net::TcpStream,
+    root: &PathBuf,
+    head_bytes: &[u8],
+    last_request: bool,
+) -> bool {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    let head = String::from_utf8_lossy(head_bytes);
     let mut lines = head.split("\r\n");
     let request_line = lines.next().unwrap_or("");
     let mut method = "";
     let mut path = "";
+    let mut http_version = "HTTP/1.1";
     let mut range: Option<String> = None;
     let mut origin: Option<String> = None;
+    let mut connection: Option<String> = None;
     let mut parts = request_line.split(' ');
     if let Some(m) = parts.next() {
         method = m;
     }
     for part in parts {
-        if part.starts_with('/') {
+        if part.starts_with('/') && path.is_empty() {
             path = part;
+        } else if part.starts_with("HTTP/") {
+            http_version = part;
         }
     }
     for line in lines {
@@ -3073,11 +3157,17 @@ fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
             range = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("origin") {
             origin = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("connection") {
+            connection = Some(value.to_string());
         }
     }
 
-    let mut not_found = || {
+    let keep_alive = !last_request && request_keeps_alive(http_version, connection.as_deref());
+    let conn_hdr = if keep_alive { "keep-alive" } else { "close" };
+
+    let mut not_found = || -> bool {
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        false
     };
 
     // Same CORS gate as the blobfile protocol: sandboxed frames send
@@ -3102,13 +3192,16 @@ fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
     // Range header makes the browser preflight. <video>/<img> loads never
     // preflight, so this was never needed until WebCodecs reads (#655).
     if method.eq_ignore_ascii_case("options") {
-        let _ = stream.write_all(
-            format!(
-                "HTTP/1.1 204 No Content\r\n{cors}Access-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let ok = stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 204 No Content\r\n{cors}Access-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nContent-Length: 0\r\nConnection: {conn_hdr}\r\n\r\n"
+                )
+                .as_bytes(),
             )
-            .as_bytes(),
-        );
-        return;
+            .is_ok();
+        let _ = stream.flush();
+        return ok && keep_alive;
     }
 
     // path: /<token>/<percent-encoded-abs-path>
@@ -3151,10 +3244,11 @@ fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
         Ok(m) if m.is_file() => m,
         _ => return not_found(),
     };
-    let len = match open_attachment(Path::new(&serve_path)) {
-        Ok(reader) => reader.len(),
+    let mut file = match open_attachment(Path::new(&serve_path)) {
+        Ok(f) => f,
         Err(_) => return not_found(),
     };
+    let len = file.len();
     let mime = guess_mime(&serve_path);
     let sec = media_security_header_lines(mime);
 
@@ -3171,21 +3265,16 @@ fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
         None
     };
     if let Some(w) = thumb_w {
-        if let Some(data) = load_thumbnail(&accounts, &serve_path, &meta, w) {
+        if let Some(data) = load_thumbnail(&accounts, &serve_path, &meta, w, &mut file) {
             let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nAccept-Ranges: bytes\r\n{cors}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nAccept-Ranges: bytes\r\n{cors}Content-Length: {}\r\nConnection: {conn_hdr}\r\n\r\n",
                 data.len()
             );
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(&data);
-            return;
+            let ok = stream.write_all(head.as_bytes()).is_ok() && stream.write_all(&data).is_ok();
+            let _ = stream.flush();
+            return ok && keep_alive;
         }
     }
-
-    let mut file = match open_attachment(Path::new(&serve_path)) {
-        Ok(f) => f,
-        Err(_) => return not_found(),
-    };
 
     // Range request: seek to the offset and stream exactly the requested
     // interval. (The old path truncated the file from byte 0 without seeking,
@@ -3194,63 +3283,69 @@ fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
     // never a whole-file read.
     if let Some(header) = &range {
         let Some((start, end)) = parse_range(header, len) else {
-            let _ = stream.write_all(
-                format!(
-                    "HTTP/1.1 416 Range Not Satisfiable\r\n{cors}Content-Range: bytes */{len}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            let ok = stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 416 Range Not Satisfiable\r\n{cors}Content-Range: bytes */{len}\r\nContent-Length: 0\r\nConnection: {conn_hdr}\r\n\r\n"
+                    )
+                    .as_bytes(),
                 )
-                .as_bytes(),
-            );
-            return;
+                .is_ok();
+            let _ = stream.flush();
+            return ok && keep_alive;
         };
         let take = end - start + 1;
         if file.seek(SeekFrom::Start(start)).is_err() {
             return not_found();
         }
         let headers = format!(
-            "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\n{sec}{cors}Content-Range: bytes {start}-{end}/{len}\r\nContent-Length: {take}\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\n{sec}{cors}Content-Range: bytes {start}-{end}/{len}\r\nContent-Length: {take}\r\nConnection: {conn_hdr}\r\n\r\n"
         );
         if stream.write_all(headers.as_bytes()).is_err() {
-            return;
+            return false;
         }
         let mut remaining = take;
         let mut chunk = [0u8; 64 * 1024];
         while remaining > 0 {
             let want = std::cmp::min(chunk.len() as u64, remaining) as usize;
             match file.read(&mut chunk[..want]) {
-                Ok(0) => break,
+                Ok(0) => return false,
                 Ok(n) => {
                     if stream.write_all(&chunk[..n]).is_err() {
-                        break;
+                        return false;
                     }
                     remaining -= n as u64;
                 }
-                Err(_) => break,
+                Err(_) => return false,
             }
         }
         let _ = stream.flush();
-        return;
+        return keep_alive;
     }
 
     // Full GET: stream in chunks -- a large video must never be buffered whole.
     let headers = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\n{sec}{cors}Content-Length: {len}\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\n{sec}{cors}Content-Length: {len}\r\nConnection: {conn_hdr}\r\n\r\n"
     );
     if stream.write_all(headers.as_bytes()).is_err() {
-        return;
+        return false;
     }
+    let mut remaining = len;
     let mut chunk = [0u8; 64 * 1024];
-    loop {
+    while remaining > 0 {
         match file.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) => return false,
             Ok(n) => {
                 if stream.write_all(&chunk[..n]).is_err() {
-                    break;
+                    return false;
                 }
+                remaining = remaining.saturating_sub(n as u64);
             }
-            Err(_) => break,
+            Err(_) => return false,
         }
     }
     let _ = stream.flush();
+    keep_alive
 }
 /// Android JNI entry for the shell commands: locks the application context,
 /// then the JVM, attaches the current thread and runs `f` with the env and
@@ -6577,7 +6672,10 @@ mod media_tests {
         let origin_line = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
         exchange(
             port,
-            format!("GET /{token}/{} HTTP/1.1\r\nHost: x\r\n{range_line}{origin_line}\r\n", path),
+            format!(
+                "GET /{token}/{} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{range_line}{origin_line}\r\n",
+                path
+            ),
         )
     }
 
@@ -6585,8 +6683,39 @@ mod media_tests {
         let origin_line = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
         exchange(
             port,
-            format!("OPTIONS /{token}/{} HTTP/1.1\r\nHost: x\r\n{origin_line}\r\n", path),
+            format!(
+                "OPTIONS /{token}/{} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{origin_line}\r\n",
+                path
+            ),
         )
+    }
+
+    fn read_one_http_response(sock: &mut std::net::TcpStream, leftover: &mut Vec<u8>) -> (String, Vec<u8>) {
+        let mut buf = [0u8; 4096];
+        let hdr_end = loop {
+            if let Some(pos) = leftover.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+            let n = sock.read(&mut buf).unwrap();
+            assert!(n > 0, "unexpected EOF while reading headers");
+            leftover.extend_from_slice(&buf[..n]);
+        };
+        let head = String::from_utf8_lossy(&leftover[..hdr_end]).into_owned();
+        leftover.drain(..hdr_end);
+        let content_len: usize = head
+            .split("\r\n")
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+            })
+            .unwrap_or(0);
+        while leftover.len() < content_len {
+            let n = sock.read(&mut buf).unwrap();
+            assert!(n > 0, "unexpected EOF while reading body");
+            leftover.extend_from_slice(&buf[..n]);
+        }
+        let body: Vec<u8> = leftover.drain(..content_len).collect();
+        (head, body)
     }
 
     // The composer video compression fetches range reads from the page
@@ -6831,6 +6960,90 @@ mod media_tests {
             let response = get(port, "cap-token", &file, Some("bytes=0-7"));
             assert!(head(&response).starts_with("HTTP/1.1 206"), "request {i}: {}", head(&response));
         }
+    }
+
+    #[test]
+    fn request_keeps_alive_cases() {
+        assert!(request_keeps_alive("HTTP/1.1", None));
+        assert!(request_keeps_alive("HTTP/1.1", Some("keep-alive")));
+        assert!(!request_keeps_alive("HTTP/1.1", Some("close")));
+        assert!(!request_keeps_alive("HTTP/1.1", Some("keep-alive, Close")));
+        assert!(!request_keeps_alive("HTTP/1.0", None));
+        assert!(request_keeps_alive("HTTP/1.0", Some("keep-alive")));
+    }
+
+    #[test]
+    fn keep_alive_serves_multiple_range_requests_on_one_connection() {
+        let dir = temp_media_dir("keepalive");
+        let _g = media_test_guard();
+        *MEDIA_TOKEN.lock().unwrap() = "ka-token".into();
+        let path = make_media_file(&dir, "clip.mp4", 1000);
+        let port = start_test_server(dir.clone());
+        let p = path.to_string_lossy();
+
+        let mut sock = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        sock.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let mut leftover = Vec::new();
+
+        // 1. OPTIONS preflight stays open.
+        sock.write_all(
+            format!("OPTIONS /ka-token/{p} HTTP/1.1\r\nHost: x\r\nOrigin: http://tauri.localhost\r\n\r\n").as_bytes(),
+        )
+        .unwrap();
+        let (h0, b0) = read_one_http_response(&mut sock, &mut leftover);
+        assert!(h0.starts_with("HTTP/1.1 204"), "{h0}");
+        assert!(h0.contains("Connection: keep-alive"), "{h0}");
+        assert!(b0.is_empty());
+
+        // 2. First Range GET on the same TCP connection.
+        sock.write_all(format!("GET /ka-token/{p} HTTP/1.1\r\nHost: x\r\nRange: bytes=0-99\r\n\r\n").as_bytes())
+            .unwrap();
+        let (h1, b1) = read_one_http_response(&mut sock, &mut leftover);
+        assert!(h1.starts_with("HTTP/1.1 206"), "{h1}");
+        assert!(h1.contains("Connection: keep-alive"), "{h1}");
+        assert_eq!(b1, (0..100).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+
+        // 3. Second Range GET on the same socket with Connection: close.
+        sock.write_all(
+            format!("GET /ka-token/{p} HTTP/1.1\r\nHost: x\r\nRange: bytes=500-599\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+        let (h2, b2) = read_one_http_response(&mut sock, &mut leftover);
+        assert!(h2.starts_with("HTTP/1.1 206"), "{h2}");
+        assert!(h2.contains("Connection: close"), "{h2}");
+        assert_eq!(b2, (500..600).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+
+        // Socket closes cleanly right after the final response.
+        let mut tail = [0u8; 8];
+        assert_eq!(sock.read(&mut tail).unwrap(), 0);
+    }
+
+    #[test]
+    fn blob_full_get_cap_rejects_oversized_unranged_reads() {
+        assert!(blob_full_get_allowed(0));
+        assert!(blob_full_get_allowed(MAX_BLOB_FULL_GET_BYTES));
+        assert!(!blob_full_get_allowed(MAX_BLOB_FULL_GET_BYTES + 1));
+    }
+
+    #[test]
+    fn thumbnail_fallthrough_rewinds_reader_and_serves_full_original() {
+        let dir = temp_media_dir("thumb-rewind");
+        let _g = media_test_guard();
+        *MEDIA_TOKEN.lock().unwrap() = "tw-token".into();
+        // Tiny 16x16 PNG: smaller than w=720, so generate_thumbnail returns None
+        // and the server must rewind the reused reader and stream the full PNG.
+        let img = image::DynamicImage::new_rgb8(16, 16);
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let path = dir.join("small.png");
+        std::fs::write(&path, &png).unwrap();
+        let port = start_test_server(dir.clone());
+
+        let resp = get(port, "tw-token", &format!("{}?w=720", path.to_string_lossy()), None);
+        assert!(head(&resp).starts_with("HTTP/1.1 200 OK"), "{}", head(&resp));
+        assert!(head(&resp).contains("Content-Type: image/png"), "{}", head(&resp));
+        assert_eq!(body(&resp), png.as_slice());
     }
 }
 
