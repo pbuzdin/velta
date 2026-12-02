@@ -574,16 +574,37 @@ fn ensure_encrypted(context: &Context, path: &Path) -> Result<()> {
     if attachment::is_encrypted(path)? {
         return Ok(());
     }
-    let mut input = std::fs::File::open(path)?;
-    let len = input.metadata()?.len();
-    let mut temp = tempfile::Builder::new().prefix("tmp-").tempfile_in(
-        path.parent()
-            .context("attachment has no parent directory")?,
-    )?;
-    attachment::encrypt(&key, &mut input, len, temp.as_file_mut())?;
-    temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|err| err.error)?;
-    Ok(())
+    // #662: the persist below is a rename over the original, which Windows
+    // refuses while any handle holds the file (AV scan, search indexer, a
+    // media preview). Retry transient locks with backoff; a persistently
+    // locked blob stays plaintext and the next migration pass retries it.
+    for attempt in 1..=4u32 {
+        let mut input = std::fs::File::open(path)?;
+        let len = input.metadata()?.len();
+        let mut temp = tempfile::Builder::new().prefix("tmp-").tempfile_in(
+            path.parent()
+                .context("attachment has no parent directory")?,
+        )?;
+        attachment::encrypt(&key, &mut input, len, temp.as_file_mut())?;
+        temp.as_file().sync_all()?;
+        match temp.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(err) => {
+                if attempt < 4 && is_transient_lock(&err.error) {
+                    std::thread::sleep(std::time::Duration::from_millis(150 * attempt));
+                    continue;
+                }
+                return Err(err.error.into());
+            }
+        }
+    }
+    unreachable!("four attempts always return")
+}
+
+// #662: lock-shaped raw os errors worth a retry — Windows ERROR_ACCESS_DENIED
+// (5) / ERROR_SHARING_VIOLATION (32), unix EBUSY (16) / ETXTBSY (26).
+fn is_transient_lock(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(5) | Some(32) | Some(16) | Some(26))
 }
 
 /// Encrypts legacy blobs in place, one atomic file replacement at a time.
@@ -592,6 +613,7 @@ pub(crate) async fn migrate_plaintext_blobs(context: &Context) -> Result<()> {
     let _migration = context.attachment_migration.lock().await;
     let context = context.clone();
     task::spawn_blocking(move || {
+        let mut locked = 0usize;
         for entry in std::fs::read_dir(context.get_blobdir())? {
             let path = entry?.path();
             if !path.is_file() {
@@ -604,12 +626,22 @@ pub(crate) async fn migrate_plaintext_blobs(context: &Context) -> Result<()> {
                 continue;
             }
             if let Err(err) = ensure_encrypted(&context, &path) {
-                warn!(
+                // #662: per-file detail at info; one warning per pass. A busy
+                // Windows profile used to flood the diagnostics chat with one
+                // warning per locked blob on every open.
+                locked += 1;
+                info!(
                     context,
                     "Cannot encrypt attachment {}: {err:#}.",
                     path.display()
                 );
             }
+        }
+        if locked > 0 {
+            warn!(
+                context,
+                "Attachment migration left {locked} blob(s) plaintext (locked); the next open retries them."
+            );
         }
         Ok(())
     })

@@ -796,3 +796,7 @@ Diagnostics without a debugger. Deliberately minimal: the newest-first (#479) an
 batch-insert/event-coalescing (#480) ops will anchor on the same loop and need this
 baseline to prove their win. A pure log line; nothing to take upstream. The clock is `tools::SystemTime`,
 not `std::time::Instant`: `Instant::now()` panics on wasm32 (#331).
+
+## #662 — blob migration warns per locked file, never retries the lock
+
+**Status: patched locally (quilt op "#22 attachment encryption (core/src/blob.rs, hunk 10)" extended, same tracker).** `migrate_plaintext_blobs` runs on every account open (#178 routes the keyed open through the deprecated `Context::open`), sealing legacy plaintext blobs by rename-over-original. Windows refuses the rename while any handle holds the file — antivirus scans, the search indexer, a media preview streaming the just-received image — so a busy profile logged one `Cannot encrypt attachment … Access is denied (os error 5)` WARNING per locked blob on every boot, burying the diagnostics chat (observed live, 2026-12-02). No data loss: the rename is atomic, a failed persist leaves the plaintext original, and the next open retried. The op now retries the persist on lock-shaped raw os errors (Windows 5/32, unix EBUSY/ETXTBSY 16/26) with 150/300/450 ms backoff, demotes per-file detail to `info!`, and emits one summary warning per pass (`N blob(s) stayed plaintext; next open retries`). No upstream candidate: the whole migration is Velta's (#178).
