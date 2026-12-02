@@ -103,6 +103,10 @@ jobs:
           if (Test-Path $dst) { Remove-Item $dst }
           Move-Item -Path $src -Destination $dst
 
+      - name: Install frontend bundler (esbuild)
+        working-directory: ./velta-app
+        run: npm ci --no-fund --no-audit
+
       - name: Build Tauri Windows installer
         working-directory: ./velta-app
         # No updater signing keys here (they stay in build-windows.yml) and

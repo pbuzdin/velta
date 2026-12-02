@@ -68,7 +68,7 @@ jobs:
       # the sidecar key record above).
       - name: Record bundle cache key
         id: bundle-key
-        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'app/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-linux.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'velta-app/package.json', 'velta-app/package-lock.json', 'scripts/build-tauri-frontend.mjs', 'app/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-linux.yml') }}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -107,6 +107,11 @@ jobs:
         with:
           path: velta-app/src-tauri/target/release/bundle
           key: bundles-unsigned-linux-x64-debian12-rust1.98-${{ steps.bundle-key.outputs.hash }}
+
+      - name: Install frontend bundler (esbuild)
+        if: steps.bundle.outputs.cache-hit != 'true'
+        working-directory: ./velta-app
+        run: npm ci --no-fund --no-audit
 
       - name: Build Tauri .deb + AppImage
         if: steps.bundle.outputs.cache-hit != 'true'
