@@ -1682,6 +1682,19 @@ fn serve_blob_file(app: &tauri::AppHandle, request: tauri::http::Request<Vec<u8>
         Some(origin) => b.header("Access-Control-Allow-Origin", origin.as_str()).header("Vary", "Origin"),
         None => b,
     };
+    // CORS preflight for cross-origin range reads (the composer's WebCodecs
+    // video compression fetches blobfile URLs too; see serve_media_connection).
+    if request.method() == tauri::http::Method::OPTIONS {
+        return match cors(tauri::http::Response::builder())
+            .status(204)
+            .header("Access-Control-Allow-Methods", "GET, OPTIONS")
+            .header("Access-Control-Allow-Headers", "Range")
+            .body(Vec::new())
+        {
+            Ok(r) => r,
+            Err(_) => not_found("preflight"),
+        };
+    }
     let secure = |mut b: tauri::http::response::Builder, mime: &str| {
         for (k, v) in media_security_headers(mime) {
             b = b.header(k, v);
@@ -3032,10 +3045,15 @@ fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
     let head = String::from_utf8_lossy(&head);
     let mut lines = head.split("\r\n");
     let request_line = lines.next().unwrap_or("");
+    let mut method = "";
     let mut path = "";
     let mut range: Option<String> = None;
     let mut origin: Option<String> = None;
-    for part in request_line.split(' ') {
+    let mut parts = request_line.split(' ');
+    if let Some(m) = parts.next() {
+        method = m;
+    }
+    for part in parts {
         if part.starts_with('/') {
             path = part;
         }
@@ -3064,6 +3082,20 @@ fn serve_media_connection(stream: &mut std::net::TcpStream, root: &PathBuf) {
             return not_found();
         }
     };
+
+    // CORS preflight for cross-origin range reads: the composer video
+    // compression fetches the staged file from the page origin, and the
+    // Range header makes the browser preflight. <video>/<img> loads never
+    // preflight, so this was never needed until WebCodecs reads (#655).
+    if method.eq_ignore_ascii_case("options") {
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 204 No Content\r\n{cors}Access-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        return;
+    }
 
     // path: /<token>/<percent-encoded-abs-path>
     let rest = match path.split_once('/') {
@@ -6450,6 +6482,14 @@ mod media_tests {
     use super::*;
     use std::io::{Read as _, Write as _};
 
+    // Tests spawn real loopback servers that all read the global MEDIA_TOKEN;
+    // run them serially so one test's token flip cannot 404 another's
+    // requests (the cap test uses a different token than the rest).
+    static MEDIA_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn media_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        MEDIA_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn media_token_compare_is_exact() {
         assert!(constant_time_eq(b"abc123", b"abc123"));
@@ -6527,12 +6567,45 @@ mod media_tests {
         )
     }
 
+    fn options(port: u16, token: &str, path: &str, origin: Option<&str>) -> Vec<u8> {
+        let origin_line = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
+        exchange(
+            port,
+            format!("OPTIONS /{token}/{} HTTP/1.1\r\nHost: x\r\n{origin_line}\r\n", path),
+        )
+    }
+
+    // The composer video compression fetches range reads from the page
+    // origin, so the browser preflights; without this the WebCodecs worker
+    // never sees a byte (#655 follow-up).
+    #[test]
+    fn options_preflight_for_range_reads_is_answered() {
+        let dir = temp_media_dir("preflight");
+        let _g = media_test_guard();
+        *MEDIA_TOKEN.lock().unwrap() = "testtoken".into();
+        let path = make_media_file(&dir, "clip.mp4", 1000);
+        let port = start_test_server(dir.clone());
+
+        let r = options(port, "testtoken", &path.to_string_lossy(), Some("http://tauri.localhost"));
+        let h = head(&r);
+        assert!(h.starts_with("HTTP/1.1 204"), "{h}");
+        let lower = h.to_lowercase();
+        assert!(lower.contains("access-control-allow-methods: get, options"), "{h}");
+        assert!(lower.contains("access-control-allow-headers: range"), "{h}");
+        assert!(h.contains("Access-Control-Allow-Origin: http://tauri.localhost"), "{h}");
+
+        // A foreign origin preflight is refused like any other foreign read.
+        let r2 = options(port, "testtoken", &path.to_string_lossy(), Some("null"));
+        assert!(head(&r2).starts_with("HTTP/1.1 404"), "{}", head(&r2));
+    }
+
     // Regression: the head terminator literal was a raw newline pair, so the
     // server never saw the end of the request head and every request waited
     // for the 10 s read timeout before answering.
     #[test]
     fn request_head_is_parsed_without_waiting_for_the_read_timeout() {
         let dir = temp_media_dir("latency");
+        let _g = media_test_guard();
         *MEDIA_TOKEN.lock().unwrap() = "testtoken".into();
         let path = make_media_file(&dir, "clip.mp4", 100);
         let port = start_test_server(dir.clone());
@@ -6546,6 +6619,7 @@ mod media_tests {
     #[test]
     fn sandboxed_frames_cannot_read_media_and_the_app_origin_can() {
         let dir = temp_media_dir("origin");
+        let _g = media_test_guard();
         *MEDIA_TOKEN.lock().unwrap() = "testtoken".into();
         let path = make_media_file(&dir, "clip.mp4", 100);
         let port = start_test_server(dir.clone());
@@ -6608,6 +6682,7 @@ mod media_tests {
     #[test]
     fn media_server_marks_html_and_svg_as_inert_and_nosniff() {
         let dir = temp_media_dir("headers");
+        let _g = media_test_guard();
         *MEDIA_TOKEN.lock().unwrap() = "testtoken".into();
         let html = make_media_file(&dir, "page.html", 64);
         let svg = make_media_file(&dir, "pic.svg", 64);
@@ -6633,6 +6708,7 @@ mod media_tests {
     #[test]
     fn range_request_serves_the_requested_interval_from_the_right_offset() {
         let dir = temp_media_dir("range");
+        let _g = media_test_guard();
         *MEDIA_TOKEN.lock().unwrap() = "testtoken".into();
         let path = make_media_file(&dir, "clip.mp4", 1000);
         let port = start_test_server(dir.clone());
@@ -6648,6 +6724,7 @@ mod media_tests {
     #[test]
     fn open_ended_and_suffix_ranges_stay_correct() {
         let dir = temp_media_dir("openrange");
+        let _g = media_test_guard();
         *MEDIA_TOKEN.lock().unwrap() = "testtoken".into();
         let path = make_media_file(&dir, "clip.mp4", 1000);
         let port = start_test_server(dir.clone());
@@ -6667,6 +6744,7 @@ mod media_tests {
     #[test]
     fn unsatisfiable_range_gets_416_not_the_whole_file() {
         let dir = temp_media_dir("unsat");
+        let _g = media_test_guard();
         *MEDIA_TOKEN.lock().unwrap() = "testtoken".into();
         let path = make_media_file(&dir, "clip.mp4", 1000);
         let port = start_test_server(dir.clone());
@@ -6680,6 +6758,7 @@ mod media_tests {
     #[test]
     fn full_get_streams_the_whole_file() {
         let dir = temp_media_dir("full");
+        let _g = media_test_guard();
         *MEDIA_TOKEN.lock().unwrap() = "testtoken".into();
         let path = make_media_file(&dir, "clip.mp4", 5000);
         let port = start_test_server(dir.clone());
@@ -6708,6 +6787,7 @@ mod media_tests {
     #[test]
     fn many_requests_do_not_stick_the_connection_cap() {
         let dir = temp_media_dir("cap");
+        let _g = media_test_guard();
         *super::MEDIA_TOKEN.lock().unwrap() = "cap-token".into();
         let path = make_media_file(&dir, "clip.mp4", 64);
         super::start_media_server(dir);
