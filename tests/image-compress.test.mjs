@@ -379,6 +379,29 @@ test("compressImage: WebP off + resize on → oversized JPEG re-encodes as JPEG 
   assert.equal(f.calls.encode.length, 1, "one shot, no ladder");
 });
 
+test("compressImage: WebP off → AVIF sends byte-exact; WebP on → converts (#652 follow-up)", async () => {
+  const avif = () => heic("avif", 200_000);
+  // WebP off, resize on: no canvas AVIF encoder for the 2k cap — unchanged,
+  // the same trade HEIC makes (an unconverted AVIF is a File to the core).
+  const f1 = fakes({});
+  const input = blobOf(avif(), "image/avif");
+  const r1 = await compressImage(input, { name: "photo.avif", webp: false, deps: f1.deps });
+  assert.equal(r1.transcoded, false);
+  assert.equal(r1.reason, "no-resize-format");
+  assert.equal(r1.blob, input, "byte-exact");
+  assert.equal(r1.name, "photo.avif");
+  assert.equal(f1.calls.decode, 0, "no decode without a target format");
+  // WebP off, resize off: plain disabled.
+  const r2 = await compressImage(blobOf(avif(), "image/avif"), { name: "photo.avif", webp: false, resize: false, deps: fakes({}).deps });
+  assert.equal(r2.transcoded, false);
+  assert.equal(r2.reason, "disabled");
+  // WebP on (default): converts — keeping the image an image for the receiver.
+  const f3 = fakes({ w: 1200, h: 900, sizes: [80_000] });
+  const r3 = await compressImage(blobOf(avif(), "image/avif"), { name: "photo.avif", deps: f3.deps });
+  assert.equal(r3.transcoded, true);
+  assert.equal(r3.name, "photo.webp");
+});
+
 test("compressImage: WebP off, image already within 2k → untouched", async () => {
   const f = fakes({ w: 1200, h: 900 });
   const input = blobOf(big(600_000));

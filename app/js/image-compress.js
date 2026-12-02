@@ -19,12 +19,15 @@
 //    with transparency kept: unconverted they are files to most receivers and
 //    the core cannot recode them. Android does not rely on the WebView: it
 //    converts at pick time with the platform decoder (convert_heic_photo).
-//  * AVIF stills are always converted, whatever the WebP/2k settings say:
-//    the core sends AVIF as a File (its image crate has no AVIF decoder), so
-//    an unconverted one is a file to Delta Chat and older clients. WebP is
-//    usually LARGER than the AVIF it came from, so the only bar is the core's
-//    byte limit (quality ladder, then the smallest attempt). Animated AVIF
-//    ("avis") stays a file. Sending explicitly as a file never comes here.
+//  * AVIF stills convert only with WebP on — the "Compress photos" switch
+//    owns transcoding. WebP off sends the AVIF byte-exact (and the 2k cap
+//    cannot rescue it: no canvas AVIF encoder), which is the HEIC trade the
+//    user already opted into: the core sends AVIF as a File (its image crate
+//    has no AVIF decoder), so an unconverted one is a file to Delta Chat and
+//    older clients. WebP on keeps the #652 behavior — WebP is usually LARGER
+//    than the AVIF it came from, so the only bar is the core's byte limit
+//    (quality ladder, then the smallest attempt). Animated AVIF ("avis")
+//    stays a file either way. Sending explicitly as a file never comes here.
 //  * When the original is over the core limit, the image is scaled to the
 //    core's pixel budget (maxWh² pixels, the same rule as blob.rs) and the WebP
 //    is accepted only if it fits the byte limit, so the core then leaves it
@@ -283,14 +286,14 @@ export async function compressImage(blob, { name = null, quality = "0", enabled 
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const info = sniffImage(bytes);
     format = info.format;
-    // AVIF converts whatever the two settings say (see the header).
-    const avif = info.format === "avif";
-    if (!avif && !webp && !resize) return same("disabled");
+    if (!webp && !resize) return same("disabled");
     // WebP off: only the dimension cap acts — the 2k resample comes back in
     // the SAME format (JPEG stays JPEG q0.92; WebP and PNG keep alpha
-    // natively, so transparency is no longer a refusal here). Only animated
-    // frames are refused — a resample would drop them.
-    if (!avif && !webp && resize) {
+    // natively, so transparency is no longer a refusal here). Formats the
+    // canvas cannot encode (AVIF, HEIC, GIF, unknown) are refused — a
+    // resample would drop animation or has no encoder. Only animated frames
+    // are refused for the rest.
+    if (!webp && resize) {
       const outType = info.format === "jpeg" ? "image/jpeg" : info.format === "webp" ? "image/webp" : info.format === "png" ? "image/png" : null;
       if (info.animated || !outType) return same(info.format === "heic" ? "heic-needs-webp" : "no-resize-format");
       const decoded = await decode(blob);

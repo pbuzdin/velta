@@ -119,12 +119,18 @@ function fakes({ w = 1200, h = 800, sizes = [150_000], type = "image/webp", fail
 }
 const avifBlob = (n = 40_000, head = ftyp("avif", "mif1", "miaf")) => new Blob([padded(head, n)], { type: "image/avif" });
 
-test("compressImage: a still AVIF becomes WebP even with both photo settings off", async () => {
+test("compressImage: WebP off leaves a still AVIF byte-exact; JPEG behaves as before", async () => {
+  // #652 follow-up: the "Compress photos (WebP)" switch owns transcoding —
+  // AVIF no longer converts with both settings off (it rides out unchanged,
+  // the HEIC trade: the core then sends it as a File).
   const f = fakes({ sizes: [150_000] });
-  const r = await compressImage(avifBlob(), { name: "cat.avif", webp: false, resize: false, deps: f.deps });
-  assert.equal(r.transcoded, true);
-  assert.equal(r.name, "cat.webp");
-  assert.equal(r.to, 150_000, "bigger than the 40 KB AVIF and still accepted");
+  const input = avifBlob();
+  const r = await compressImage(input, { name: "cat.avif", webp: false, resize: false, deps: f.deps });
+  assert.equal(r.transcoded, false);
+  assert.equal(r.reason, "disabled");
+  assert.equal(r.blob, input);
+  assert.equal(r.name, "cat.avif");
+  assert.equal(f.calls.decode, 0, "no decode without a target format");
   // A plain JPEG with both settings off is left alone, as before.
   const jpeg = new Blob([padded([0xff, 0xd8, 0xff, 0xe0], 2_000_000)], { type: "image/jpeg" });
   assert.equal((await compressImage(jpeg, { webp: false, resize: false, deps: fakes().deps })).reason, "disabled");
