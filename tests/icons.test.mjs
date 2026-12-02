@@ -16,13 +16,17 @@ test("every shared icon uses the house style", () => {
 
 test("VELTA_MARK_SVG is the v-logo.svg silhouette, monochromed", () => {
   // The meta-row "sent from Velta" mark must stay geometry-exact with the
-  // site logo: every ribbon polygon, no gradient machinery (which glitches
-  // at icon size). Silhouette coverage, not byte parity — fill attrs differ.
+  // site logo: every facet, no fill machinery (gradients/bands glitch at
+  // icon size; the site asset is flat). Silhouette coverage, not byte
+  // parity — fill attrs differ.
   const logo = src("app/icons/v-logo.svg");
-  const polys = [...logo.matchAll(/<polygon\b[^>]*?points="([^"]+)"/g)].map(m => m[1]);
-  assert.ok(polys.length >= 8, `expected the logo ribbons, got ${polys.length}`);
-  for (const p of polys) assert.ok(VELTA_MARK_SVG.includes(`points="${p}"`), `missing polygon ${p}`);
-  assert.doesNotMatch(VELTA_MARK_SVG, /gradient|url\(#|stop-color/);
+  const shapes = [
+    ...[...logo.matchAll(/<path\b[^>]*?d="([^"]+)"/g)].map(m => m[1]),
+    ...[...logo.matchAll(/<polygon\b[^>]*?points="([^"]+)"/g)].map(m => m[1]),
+  ];
+  assert.ok(shapes.length >= 8, `expected the logo facets, got ${shapes.length}`);
+  for (const s of shapes) assert.ok(VELTA_MARK_SVG.includes(s), `missing facet ${s.slice(0, 40)}`);
+  assert.doesNotMatch(VELTA_MARK_SVG, /gradient|url\(#|stop-color|="#/);
   assert.match(VELTA_MARK_SVG, /<g fill="currentColor">/);
 });
 

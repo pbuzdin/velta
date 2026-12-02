@@ -217,13 +217,15 @@ svg { width: 24px; height: 24px; display: block; }
   box-sizing: border-box;
   height: calc(var(--head-h) + env(safe-area-inset-top));
 }
-/* Brand mark centered between the menu and search buttons. The V glyph
-   covers only ~57% of the SVG viewBox, so the img is oversized to make the
-   visible mark ~22px, matching the 40px icon buttons beside it. */
+/* Brand mark centered between the menu and search buttons. The site asset
+   (velta.cc/v-logo.svg) is cropped tight — the V fills its viewBox — so the
+   img height IS the visible mark (~22px), matching the 40px icon buttons
+   beside it. (The old glossy asset had ~57% coverage and was oversized to
+   compensate; keep that ratio in mind if the asset ever changes.) */
 .sidebar-logo {
   position: absolute; left: 50%; top: calc(50% + 5px + env(safe-area-inset-top) / 2);
   transform: translate(-50%, -50%);
-  height: 38px; width: auto; opacity: .9;
+  height: 22px; width: auto; opacity: .9;
   pointer-events: none;
 }
 #btn-search { margin-left: auto; }
@@ -3087,7 +3089,7 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
   justify-content: safe center;
   text-align: center; padding: 32px 24px 12px;
 }
-.splash-logo { width: 132px; height: 132px; margin-bottom: 18px; }
+.splash-logo { width: 76px; height: 76px; margin-bottom: 18px; }
 /* Version line (#127): its own flex:none row of the .splash column, between
    the scrolling .splash-main and the App log bar, so it stays pinned just
    above the bar and never overlaps the buttons (they scroll above it).
