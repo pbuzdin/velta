@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { ICON, P, svg, labelled } from "../app/js/icons.js";
+import { ICON, P, svg, labelled, VELTA_MARK_SVG } from "../app/js/icons.js";
 
 const src = f => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
 const jsFiles = readdirSync(new URL("../app/js/", import.meta.url)).filter(f => f.endsWith(".js") && f !== "icons.js" && f !== "mock-core.js");
@@ -12,6 +12,18 @@ test("every shared icon uses the house style", () => {
     assert.match(s, /^<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">/, k);
     assert.doesNotMatch(s, /stroke-width="(?!2")/, k);
   }
+});
+
+test("VELTA_MARK_SVG is the v-logo.svg silhouette, monochromed", () => {
+  // The meta-row "sent from Velta" mark must stay geometry-exact with the
+  // site logo: every ribbon polygon, no gradient machinery (which glitches
+  // at icon size). Silhouette coverage, not byte parity — fill attrs differ.
+  const logo = src("app/icons/v-logo.svg");
+  const polys = [...logo.matchAll(/<polygon\b[^>]*?points="([^"]+)"/g)].map(m => m[1]);
+  assert.ok(polys.length >= 8, `expected the logo ribbons, got ${polys.length}`);
+  for (const p of polys) assert.ok(VELTA_MARK_SVG.includes(`points="${p}"`), `missing polygon ${p}`);
+  assert.doesNotMatch(VELTA_MARK_SVG, /gradient|url\(#|stop-color/);
+  assert.match(VELTA_MARK_SVG, /<g fill="currentColor">/);
 });
 
 test("labelled() turns a decorative icon into a labelled status image", () => {

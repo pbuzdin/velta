@@ -191,7 +191,7 @@ import { lufiUploadFor } from "./lufi-store.js";
 import { parseCryptexLink, cryptexUploadFor } from "./cryptex.js";
 import { isAndroid, rustLog, tauriInvoke } from "./tauri.js";
 import { canShareLink, copyLink, shareLink } from "./qr-actions.js";
-import { ICON, P, svg, labelled } from "./icons.js";
+import { ICON, P, svg, labelled, VELTA_MARK_SVG } from "./icons.js";
 import { t, setLang } from "./i18n.js";
 import { langCardCode, langCardHtml, stripLangLink, markLangCardDone } from "./lang-cards.js";
 import { adminCaps, isAdminGroup, adminChipHtml } from "./admin-group.js";
@@ -2916,7 +2916,7 @@ export class ChatView {
     // core sets it from the encrypted Chat-Velta-Client header; a hint, not a
     // verified badge, so it takes the timestamp's color and no chip frame.
     const veltaMark = m.kind === "msg" && !out && m.viewtype !== "sticker" && m.fromVelta
-      ? `<span class="velta-mark" title="${escapeAttr(t("Sent from Velta"))}">${labelled(svg(P.veltaMark), t("Sent from Velta"))}</span>` : "";
+      ? `<span class="velta-mark" title="${escapeAttr(t("Sent from Velta"))}">${labelled(VELTA_MARK_SVG, t("Sent from Velta"))}</span>` : "";
     const star = m.starred ? labelled(svg(P.star, "star-ico"), t("Starred")).replace("<path ", '<path fill="currentColor" ') : "";
     const ticks = out ? `<span class="ticks-slot">${ticksSvg(m.state, "ticks")}</span>` : "";
     // Failed sends: a small red reason badge in the meta row (floats left,

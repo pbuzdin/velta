@@ -167,6 +167,14 @@ export const LOOP_SVG = `<svg viewBox="0 0 624 590" width="21" height="20" aria-
  *  tip. Filled, like LOOP_SVG; P.dash stays the outline glyph for KMP. */
 export const DASH_SVG = `<svg viewBox="0 0 277 260" width="22" height="21" aria-hidden="true"><g fill="currentColor"><path d="M0 0H79.5L177 187L139.5 260L0 0Z"/><path d="M207.971 131H165.276L148.5 97H225.757L207.971 131Z"/><path d="M186 173L165.276 131H207.971L186 173Z"/><path d="M265.515 21H186.5L197 0H276.5L265.515 21Z"/><path d="M245.636 59H167.5L177 40H255.575L245.636 59Z"/><path d="M225.757 97H148.5L158 78H235.696L225.757 97Z"/></g></svg>`;
 
+/** The Velta V mark as a monochrome silhouette of icons/v-logo.svg (the site
+ *  logo's eight ribbon polygons, gradient fills replaced by currentColor).
+ *  The meta-row "sent from Velta" badge renders this at --ico-1: the gradient
+ *  original bands and glitches at that size, and the hand-drawn P.veltaMark
+ *  stroke approximation reads broken next to real logo geometry. Geometry is
+ *  generated from v-logo.svg — a parity test pins the two together. */
+export const VELTA_MARK_SVG = `<svg viewBox="0 0 1024 1024" aria-hidden="true"><g fill="currentColor"><polygon points="198,240 389,240 350,338"/><polygon points="198,240 350,338 512,664 512,830"/><polygon points="350,338 389,240 600,660 512,664"/><polygon points="512,664 600,660 512,830"/><polygon points="632,240 822,240 681,331"/><polygon points="632,240 681,331 605,498 539,465"/><polygon points="681,331 822,240 618,625 605,498"/><polygon points="539,465 605,498 618,625"/></g></svg>`;
+
 /** index.html is static: its icons are `<svg data-icon="name"></svg>`
  *  placeholders, filled from P here (keeps any class). */
 export function hydrateIcons(root = document) {
