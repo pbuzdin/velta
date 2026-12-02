@@ -88,6 +88,24 @@ User-facing notes are `.github/release-notes/v1.5.8.md`.
 
 ---
 
+## Unreleased (post-v1.5.8, on master)
+
+Draft for the next release notes; moves into the "Shipped" table at bump time.
+
+| Area | PR / change | Landed solution and regression constraint |
+|---|---|---|
+| Composer video | #655 | Large videos compress with WebCodecs before send. |
+| AVIF photos | #652 | Received AVIF renders as an image; AVIF sends go out as WebP. |
+| UI motion | #658, #657 | View Transitions (chat slide, two-pane crossfade, viewer morph) share the web's `--motion-*`/`--ease-*` tokens via the generated `VeltaMotion`; floating menus use CSS anchor positioning with the JS placement kept as fallback. |
+| UI fixes | #651 | Glass composer popups, tablet message sheet, Dash card link preview. |
+| Client mark | #660 | Outgoing messages carry `Chat-Velta-Client: Velta` (opt-out in settings). |
+| Release CI | #654, #656 | Homebrew cask auto-bump after each release; release workflow triggers the velta-fdroid repo (Veltarus app token or `VELTA_FDROID_DISPATCH_TOKEN`, warns without one). |
+| Perf harness | `__veltaPerf` | `window.__veltaPerf.dump()` prints boot phases + the per-method RPC histogram (`app/js/rpc-core.js` records count/total/max/avg, event poll excluded, timeouts recorded). Boot phases come from `bootTimes` (plain Map — the WebView user-timing buffer is not trusted on long sessions). A whole-tree opt-level 3 try was measured with `tools/bench-sidecar.mjs` and reverted: +48% binary size for ~14% on blob sealing, ~0 on chat RPCs; #551's per-crate crypto exceptions stay. |
+| Boot | warmup | The first `refreshChatList()` fires right after `getAccount` and the later await returns the coalesced in-flight promise. Measured flat on desktop WebView2 (core init already overlaps module eval; `core-to-ui` ~220 ms is UI build); kept for slower shells. Sub-marks (`core-to-account`, `account-to-drawer`, `drawer-to-chatview`, `chatview-to-ui`) split that phase for future tuning. |
+| Avatars | #661 | The self fingerprint (multi-key `get_contact_encryption_info` disambiguation) is memoized per `setFingerprintSource` wiring — a cold contacts sweep used to pay one `make_vcard` RPC per contact (135 calls / 1.9 s measured). Truthy-only cache self-heals after configure; account switch resets. |
+
+---
+
 ## 1. Project overview
 
 **Velta** is a cross-platform Delta Chat client built as a Progressive Web App
@@ -520,7 +538,13 @@ scripts/codespell.sh       # spellcheck source code
 
 Build profiles are tuned for size in `Cargo.toml`:
 - `dev` uses `opt-level = 1` and abort-on-panic.
-- `release` uses `opt-level = "z"`, LTO, single codegen unit, and stripping.
+- `release` uses `opt-level = "s"`, LTO, single codegen unit, and stripping.
+- The crypto/hashing hot paths run at `opt-level = 3` via the `[profile.release.package.*]`
+  exceptions in `velta-app/src-tauri/Cargo.toml` and `velta-kmp/native/rpc-shim/Cargo.toml`
+  (#551: AES-GCM 386→1429 MB/s measured). A whole-tree `opt-level = 3` experiment was
+  measured and reverted: +48% binary size for ~14% on blob sealing and ~0 on the
+  chat-shaped RPCs that dominate sessions (see `tools/bench-sidecar.mjs`, `window.__veltaPerf`).
+  `packages/velta-wasm/rust` keeps its own size-tuned profile — the PWA wasm must stay small.
 
 ### 4.2 Velta PWA (`app/`)
 
@@ -2771,7 +2795,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 250 files, 1642 tests as of 2026-11-30 (6 skip without
+whole set — 258 files, 1714 tests as of 2026-12-02 (6 skip without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
 present but older than vendored core fails that pin instead of skipping.

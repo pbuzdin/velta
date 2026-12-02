@@ -122,7 +122,10 @@ native/rpc-shim/ Rust crate, two artifacts (#424): the Android cdylib (in-proces
                  deltachat-rpc-server; jni is an Android-only dep; log() is
                  stderr — stdout IS the RPC framing; loop_host is
                  Android-gated). Cargo.lock is tracked (--locked).
-                 size-tuned release profile (lto + codegen-units=1 + opt-level=s + strip)
+                 size-tuned release profile (lto + codegen-units=1 + opt-level=s +
+                 strip; #551's per-crate crypto exceptions carry the hot AES path —
+                 a whole-tree opt-level=3 try was measured: +48% size for ~0 on
+                 chat RPCs, reverted)
   native/rpc-shim/src/p2p.rs + p2p/ + loop_host.rs
                  the Velta Loop engine (iroh 1.5, LAN discovery, no
                  relay — lifted from velta-app/src-tauri/src/p2p.rs,
