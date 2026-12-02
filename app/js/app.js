@@ -772,7 +772,7 @@ if (window.__TAURI__) {
   // knows this device is NOT storing the database encrypted, or why
   // encrypted profiles cannot open. Dismissible for the session only.
   try {
-    invoke("get_db_key_issue").then((issue) => {
+    const showDbKeyIssue = (issue) => {
       if (!issue || document.getElementById("db-key-notice")) return;
       const missing = issue === "key-missing";
       const el = document.createElement("div");
@@ -790,7 +790,9 @@ if (window.__TAURI__) {
       close.setAttribute("aria-label", t("Dismiss"));
       close.addEventListener("click", () => el.remove());
       document.body.appendChild(el);
-    }).catch(() => {});
+    };
+    listen("velta-db-key-issue", ev => showDbKeyIssue(ev.payload));
+    invoke("get_db_key_issue").then(showDbKeyIssue).catch(() => {});
   } catch (e) {
     console.warn("[velta] db-key notice setup failed:", e);
   }
@@ -7957,6 +7959,7 @@ async function callPeerInfo(chatId) {
 }
 
 async function boot() {
+  let checkBatteryAfterPaint = false;
   try {
     // Calls first: the incoming-call listener must exist as early as the
     // event stream is available, or a call arriving during boot is missed.
@@ -7966,6 +7969,20 @@ async function boot() {
     initGroupCallUi({ open: (msgId) => openWebxdc(msgId, "Velta Circle") });
     window.addEventListener("velta-open-chat", (e) => { if (e.detail?.chatId) openChat(e.detail.chatId); });
     reportUiVisible(); // visibilitychange won't fire for the initial load
+
+    // Kick off media_base_url right away in parallel with getAccount(): it is
+    // pure local Tauri IPC (no core dependency) and finishes well before the
+    // drawer needs window.veltaMediaBase.
+    const mediaBasePromise = (async () => {
+      try {
+        const tauri = window.__TAURI__;
+        const mediaInvoke = tauri?.core?.invoke || tauri?.invoke;
+        if (mediaInvoke) window.veltaMediaBase = await mediaInvoke("media_base_url");
+        appLog(`media base: ${redactMediaUrl(window.veltaMediaBase)}`);
+      } catch (e) {
+        appLog(`media base unavailable: ${e?.message || e}`);
+      }
+    })();
 
     // Live core version for the drawer footer / about modal — the running
     // core (sidecar or in-process) is the source of truth, not the constant.
@@ -8042,12 +8059,14 @@ async function boot() {
 
     // Notifications: asked once, right after the user finishes creating or
     // restoring an account (those flows set the flag) — never at plain boot.
+    // Battery exemption check is deferred past first paint so Android JNI IPC
+    // (and any prompt modal) never stalls the drawer/chat-list render.
     try {
       if (localStorage.getItem("velta-ask-notifications") === "1") {
         localStorage.removeItem("velta-ask-notifications");
         await askNotificationPermission();
       } else if (state.account?.configured) {
-        await askBatteryExemption();
+        checkBatteryAfterPaint = true;
       }
     } catch {}
 
@@ -8073,14 +8092,7 @@ async function boot() {
       if (pendingInvite?.host && pendingInvite?.token) createAccountFromRelayInvite(pendingInvite.host, pendingInvite.token);
     }
 
-    try {
-      const tauri = window.__TAURI__;
-      const mediaInvoke = tauri?.core?.invoke || tauri?.invoke;
-      if (mediaInvoke) window.veltaMediaBase = await mediaInvoke("media_base_url");
-      appLog(`media base: ${redactMediaUrl(window.veltaMediaBase)}`);
-    } catch (e) {
-      appLog(`media base unavailable: ${e?.message || e}`);
-    }
+    await mediaBasePromise;
 
     // Drawer + menu first: the profile/account recovery paths must stay
     // usable even when a later boot stage fails. uiLive marks the point
@@ -8384,6 +8396,7 @@ async function boot() {
   } finally {
     bootMark("velta-boot:ui");
     bootMeasure();
+    if (checkBatteryAfterPaint) askBatteryExemption().catch(() => {});
   }
 }
 

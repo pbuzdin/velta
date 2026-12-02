@@ -123,6 +123,9 @@ pub(crate) fn spawn_sidecar(app: &tauri::AppHandle, key: Option<String>, first: 
         crate::log(
             "sidecar not found; continuing with mock/remote transports available to frontend",
         );
+        if let Some(st) = app.try_state::<RpcState>() {
+            st.mark_boot_failed();
+        }
         set_sidecar_status(
             app,
             serde_json::json!({"running": false, "stage": "missing", "error": "sidecar not found"}),
@@ -230,6 +233,9 @@ pub(crate) fn spawn_sidecar(app: &tauri::AppHandle, key: Option<String>, first: 
         }
         Err(e) => {
             crate::log(&format!("failed to start sidecar: {e}"));
+            if let Some(st) = app.try_state::<RpcState>() {
+                st.mark_boot_failed();
+            }
             set_sidecar_status(
                 app,
                 serde_json::json!({"running": false, "stage": "error", "error": e.to_string()}),

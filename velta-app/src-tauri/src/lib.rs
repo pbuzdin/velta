@@ -4608,6 +4608,14 @@ fn take_opened_urls() -> Vec<String> {
     std::mem::take(&mut *OPENED_URLS.lock().unwrap())
 }
 
+#[cfg(not(target_os = "android"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DesktopBoot {
+    Starting,
+    Ready,
+    Failed,
+}
+
 #[derive(Clone)]
 pub(crate) struct RpcState {
     // webxdc asset serving does request/response round-trips from Rust-side
@@ -4633,6 +4641,8 @@ pub(crate) struct RpcState {
 
     #[cfg(not(target_os = "android"))]
     stdin: Arc<Mutex<Option<ChildStdin>>>,
+    #[cfg(not(target_os = "android"))]
+    boot_tx: Arc<tokio::sync::watch::Sender<DesktopBoot>>,
 }
 
 impl RpcState {
@@ -4648,18 +4658,53 @@ impl RpcState {
     }
 
     #[cfg(not(target_os = "android"))]
+    pub(crate) fn desktop_pending() -> Self {
+        let (boot_tx, _) = tokio::sync::watch::channel(DesktopBoot::Starting);
+        Self {
+            wxdc_pending: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            bg_pending: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            web_pending: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            stdin: Arc::new(Mutex::new(None)),
+            boot_tx: Arc::new(boot_tx),
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn desktop(stdin: ChildStdin) -> Self {
+        let (boot_tx, _) = tokio::sync::watch::channel(DesktopBoot::Ready);
         Self {
             wxdc_pending: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             bg_pending: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             web_pending: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             stdin: Arc::new(Mutex::new(Some(stdin))),
+            boot_tx: Arc::new(boot_tx),
         }
     }
 
     #[cfg(not(target_os = "android"))]
     pub(crate) fn replace_stdin(&self, stdin: ChildStdin) {
         *self.stdin.lock().unwrap() = Some(stdin);
+        let _ = self.boot_tx.send(DesktopBoot::Ready);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn mark_boot_failed(&self) {
+        let _ = self.boot_tx.send(DesktopBoot::Failed);
+    }
+
+    /// Wait for the background desktop boot thread to spawn the sidecar (or
+    /// record failure) so an early WebView `rpc()` overlaps with `db_key` +
+    /// process spawn instead of failing fast into a 3 s frontend retry sleep.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) async fn wait_for_boot(&self) {
+        let mut rx = self.boot_tx.subscribe();
+        if *rx.borrow() == DesktopBoot::Starting {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                rx.wait_for(|s| *s != DesktopBoot::Starting),
+            )
+            .await;
+        }
     }
 
     pub(crate) fn take_web_pending(&self, id: &str) -> Option<tokio::sync::oneshot::Sender<String>> {
@@ -4695,6 +4740,8 @@ fn write_rpc_stdin(stdin: &Arc<Mutex<Option<ChildStdin>>>, request: &str) -> Res
 
 #[tauri::command]
 async fn rpc(request: String, state: State<'_, RpcState>) -> Result<String, String> {
+    #[cfg(not(target_os = "android"))]
+    state.wait_for_boot().await;
     // NOTE: do not log every request here. This command is on the JSON-RPC
     // hot path -- even with the non-blocking logger, formatting a string per
     // RPC adds alloc pressure and grows velta.log unbounded. Use js_log from
@@ -4755,6 +4802,7 @@ pub(crate) async fn sidecar_call(app: &tauri::AppHandle, method: &str, params: s
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let state = app.try_state::<RpcState>().ok_or("Delta Chat core sidecar is not running")?;
+    state.wait_for_boot().await;
     let id = format!("velta-shell-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let request = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
@@ -6266,8 +6314,19 @@ pub fn run() {
             // wrong directory for the whole session.
             set_log_dir(log_dir_path);
             #[cfg(not(target_os = "android"))]
-            purge_open_docs(app.handle());
-            notify_prefs_load(app.handle());            #[cfg(target_os = "android")]
+            {
+                // Housekeeping off the main thread: deleting leftover opened-doc
+                // copies and checking the Windows SendTo shortcut must not delay
+                // WebView creation.
+                let housekeeping_handle = app.app_handle().clone();
+                let _ = std::thread::Builder::new().name("boot-housekeeping".into()).spawn(move || {
+                    purge_open_docs(&housekeeping_handle);
+                    #[cfg(windows)]
+                    ensure_sendto_shortcut();
+                });
+            }
+            notify_prefs_load(app.handle());
+            #[cfg(target_os = "android")]
             {
                 let ext_logs = PathBuf::from("/storage/emulated/0/Android/data")
                     .join(app.config().identifier.clone())
@@ -6293,8 +6352,6 @@ pub fn run() {
             }
 
             log("setup started");
-            #[cfg(windows)]
-            ensure_sendto_shortcut();
 
             let accounts = accounts_dir(app.handle());
             let _ = std::fs::create_dir_all(&accounts);
@@ -6309,7 +6366,7 @@ pub fn run() {
             // mismatch surfaces as "state not managed" at command time); the
             // engine fills in asynchronously so early p2p_* calls report
             // "still starting" instead of failing with an unmanaged-state error.
-            {
+            let p2p_boot = {
                 let p2p_dir = app
                     .path()
                     .resolve("p2p", tauri::path::BaseDirectory::AppLocalData);
@@ -6319,18 +6376,23 @@ pub fn run() {
                 // Media blobs must sit under the accounts dir: the blobfile /
                 // media-server pipeline refuses to serve anything outside it.
                 let blobs_dir = accounts_dir(app.handle()).join("p2p-blobs");
-                if let Ok(dir) = p2p_dir {
+                let start_args = if let Ok(dir) = p2p_dir {
                     state.set_dir(dir.clone());
                     state.set_blobs(blobs_dir.clone());
-                    p2p::spawn_startup(app.handle().clone(), slot, enabled, dir, blobs_dir);
+                    Some((slot, enabled, dir, blobs_dir))
                 } else {
                     log("p2p data dir unavailable");
-                }
+                    None
+                };
                 app.manage(state);
-            }
+                start_args
+            };
 
             #[cfg(target_os = "android")]
             {
+                if let Some((slot, enabled, dir, blobs_dir)) = p2p_boot {
+                    p2p::spawn_startup(app.handle().clone(), slot, enabled, dir, blobs_dir);
+                }
                 // Setup must return immediately so WebView creation is not
                 // delayed; core init continues on its own runtime. Until
                 // tx is set, rpc() calls report "not running", which lets
@@ -6358,34 +6420,53 @@ pub fn run() {
 
             #[cfg(not(target_os = "android"))]
             {
+                // Manage RpcState synchronously in Starting state so setup()
+                // returns immediately and WebView creation overlaps with
+                // keychain I/O, SQLCipher migration checks, and sidecar spawn.
+                // Early rpc() calls await the watch channel instead of failing
+                // fast into a 3 s frontend retry sleep.
+                app.manage(RpcState::desktop_pending());
                 let app_handle = app.app_handle().clone();
-                // #178: load the DEK from the keychain and migrate any
-                // plaintext databases BEFORE the sidecar opens them — the
-                // files must be untouched while sqlcipher_export runs.
-                // #178: load the DEK from the keychain and migrate any plaintext
-                // databases BEFORE the sidecar opens them — the files must be
-                // untouched while sqlcipher_export runs. An app-lock PIN wrap
-                // starts the session LOCKED: the sidecar spawns keyless and
-                // unlock_with_pin respawns it keyed after the PIN is entered.
-                let (db_key, key_issue, app_locked) = db_key::startup(&accounts, app.config().identifier.as_str());
-                set_db_key_issue(key_issue);
-                if app_locked {
-                    let hello = db_key::hello_locked(&accounts);
-                    let mut status = serde_json::json!({ "mode": if hello { "hello" } else { "pin" } });
-                    if hello && db_key::pin_locked(&accounts) {
-                        status["pin"] = serde_json::json!(true);
+                let identifier = app.config().identifier.clone();
+                set_sidecar_status(
+                    &app_handle,
+                    serde_json::json!({"running": true, "stage": "starting"}),
+                );
+                let _ = std::thread::Builder::new().name("desktop-boot".into()).spawn(move || {
+                    // #178: load the DEK from the keychain and migrate any
+                    // plaintext databases BEFORE the sidecar opens them — the
+                    // files must be untouched while sqlcipher_export runs. An
+                    // app-lock PIN/Hello wrap starts the session LOCKED: the
+                    // sidecar spawns keyless and unlock respawns it keyed.
+                    let (db_key, key_issue, app_locked) = db_key::startup(&accounts, identifier.as_str());
+                    set_db_key_issue(key_issue);
+                    if let Some(issue) = get_db_key_issue() {
+                        app_handle.emit("velta-db-key-issue", issue).ok();
                     }
-                    *DB_LOCK_STATUS.lock().unwrap() = Some(status);
-                }
-                if db_key.is_some() {
-                    log("boot: db key applied");
-                } else {
-                    log("boot: db key keyless");
-                }
-                sidecar::spawn_sidecar(&app_handle, db_key, true);
-                // Once the sidecar answers, report accounts the key could not
-                // open (locked screen in the UI); probe keeps a PIN marker.
-                tauri::async_runtime::spawn(probe_db_lock(app_handle.clone()));
+                    if app_locked {
+                        let hello = db_key::hello_locked(&accounts);
+                        let mut status = serde_json::json!({ "mode": if hello { "hello" } else { "pin" } });
+                        if hello && db_key::pin_locked(&accounts) {
+                            status["pin"] = serde_json::json!(true);
+                        }
+                        *DB_LOCK_STATUS.lock().unwrap() = Some(status.clone());
+                        app_handle.emit("velta-db-locked", status).ok();
+                    }
+                    if db_key.is_some() {
+                        log("boot: db key applied");
+                    } else {
+                        log("boot: db key keyless");
+                    }
+                    sidecar::spawn_sidecar(&app_handle, db_key, true);
+                    // Start Loop AFTER spawn_sidecar sets ATTACHMENT_KEY so its
+                    // sealed vault sees the real key without racing db_key::startup.
+                    if let Some((slot, enabled, dir, blobs_dir)) = p2p_boot {
+                        p2p::spawn_startup(app_handle.clone(), slot, enabled, dir, blobs_dir);
+                    }
+                    // Once the sidecar answers, report accounts the key could not
+                    // open (locked screen in the UI); probe keeps a PIN marker.
+                    tauri::async_runtime::spawn(probe_db_lock(app_handle.clone()));
+                });
             }
             Ok(())
         })
@@ -7208,5 +7289,49 @@ mod check_proxy_tests {
         settle();
         assert!(via.load(Ordering::SeqCst) >= 1);
         assert_eq!(direct.load(Ordering::SeqCst), 0, "request went direct");
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod desktop_boot_tests {
+    use super::*;
+
+    #[test]
+    fn pending_rpc_state_wakes_when_boot_fails_and_reports_not_running() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let state = RpcState::desktop_pending();
+            let waiter = state.clone();
+            let t0 = std::time::Instant::now();
+            let handle = tokio::spawn(async move {
+                waiter.wait_for_boot().await;
+                waiter.send_rpc("{}")
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            state.mark_boot_failed();
+            let res = handle.await.unwrap();
+            assert!(t0.elapsed() < std::time::Duration::from_secs(2), "wait_for_boot hung: {:?}", t0.elapsed());
+            assert!(res.unwrap_err().contains("not running"));
+        });
+    }
+
+    #[test]
+    fn pending_rpc_state_wakes_when_boot_becomes_ready() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let state = RpcState::desktop_pending();
+            let waiter = state.clone();
+            let t0 = std::time::Instant::now();
+            let handle = tokio::spawn(async move {
+                waiter.wait_for_boot().await;
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let _ = state.boot_tx.send(DesktopBoot::Ready);
+            handle.await.unwrap();
+            assert!(t0.elapsed() < std::time::Duration::from_secs(2), "wait_for_boot hung: {:?}", t0.elapsed());
+            let t1 = std::time::Instant::now();
+            state.wait_for_boot().await;
+            assert!(t1.elapsed() < std::time::Duration::from_millis(50));
+        });
     }
 }
