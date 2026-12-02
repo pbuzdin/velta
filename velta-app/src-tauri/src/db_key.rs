@@ -950,11 +950,16 @@ pub fn pin_wrap_open(path: &Path, pin: &str) -> PinOpen {
     let now = now_ms();
     let left = pin_wait_left(path, now);
     if left > 0 {
-        let attempts = std::fs::read(path)
+        // The side file holds the live counter; the header is only the
+        // legacy fallback (it stays 0 on wraps written since the side
+        // files exist). Reporting the stale header here would tell the
+        // user "attempt 0" mid-wait, contradicting the pre-wait message.
+        let header = std::fs::read(path)
             .ok()
             .filter(|b| b.len() >= 10)
             .map(|b| u32::from_le_bytes(b[6..10].try_into().unwrap()))
             .unwrap_or(0);
+        let attempts = pin_counter_load(path, header);
         return PinOpen::Wrong { attempts, delay_secs: left };
     }
     pin_wrap_open_now(path, pin, now)
@@ -1841,8 +1846,12 @@ mod tests {
         pin_wrap_write(&wrap, "123456", KEY).unwrap();
         let before = std::fs::read(&wrap).unwrap();
         assert!(matches!(pin_wrap_open(&wrap, "000000"), PinOpen::Wrong { attempts: 1, .. }));
+        // The wait window is enforced — an immediate retry is refused
+        // without deriving — so step past it like the roundtrip test does.
+        test_clock_advance(60_000);
         assert!(matches!(pin_wrap_open(&wrap, "000000"), PinOpen::Wrong { attempts: 2, .. }));
         assert_eq!(std::fs::read(&wrap).unwrap(), before, "wrap bytes changed on a wrong attempt");
+        test_clock_advance(60_000);
         assert!(matches!(pin_wrap_open(&wrap, "123456"), PinOpen::Dek(d) if d == KEY));
         assert_eq!(std::fs::read(&wrap).unwrap(), before, "wrap bytes changed on a right attempt");
     }
