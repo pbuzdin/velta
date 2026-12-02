@@ -20,6 +20,20 @@ test("boot marks wrap imports, core create, and first UI", () => {
   assert.match(stripped, /if \(!VELTA_DEBUG\) return;/);
 });
 
+test("boot paints a chat-list skeleton while the first RPC is in flight", () => {
+  // Returning users saw a blank list pane for the first chatlist RPC (~200ms);
+  // the skeleton fills it and must be cleaned by the first real render.
+  const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
+  assert.match(app, /paintChatListSkeleton\(\);/);
+  assert.match(app, /chat-item-ghost", "chat-item-skeleton"/);
+  // No fake chat-id: renderChatList's ghost branch removes unknown ids, so
+  // the first real render wipes the skeleton without any extra hook.
+  const fn = app.slice(app.indexOf("function paintChatListSkeleton"), app.indexOf("function createChatItemGhost"));
+  assert.doesNotMatch(fn, /setAttribute\("chat-id"/);
+  const css = readFileSync(new URL("../app/css/main.css", import.meta.url), "utf8");
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.chat-item-skeleton/);
+});
+
 test("app.js definitions are not swallowed by a block comment", () => {
   for (const fn of [
     "async function askNotificationPermission()",

@@ -2091,6 +2091,21 @@ velta-chat-item { display: block; }
    height (48px avatar + 2×10px padding); the IntersectionObserver swaps in
    the real element before it scrolls into view. */
 .chat-item-ghost { height: 68px; margin: 0 6px; }
+/* Boot skeleton: the same fixed-height rows, shimmering, painted while the
+   first chatlist RPC is in flight and removed by the first real render. */
+.chat-item-skeleton {
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--bg-hover) 25%, var(--bg-active) 50%, var(--bg-hover) 75%);
+  background-size: 200% 100%;
+  animation: chat-item-skeleton 1.2s linear infinite;
+}
+@keyframes chat-item-skeleton {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-item-skeleton { animation: none; background: var(--bg-hover); }
+}
 /* "Archived chats (N)" row at the bottom of the chat list. */
 .archived-link {
   display: flex; align-items: center; gap: 10px; width: calc(100% - 12px);

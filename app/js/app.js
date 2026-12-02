@@ -2651,6 +2651,27 @@ function syncArchivedLink() {
   if (list.lastElementChild !== link) list.appendChild(link);
 }
 
+// Boot skeleton: shimmer stand-ins painted while the first chatlist RPC is
+// in flight, so a returning user's boot shows list structure immediately
+// instead of a blank pane for the RPC's ~200 ms. Rows carry no chat-id the
+// real list could match, so the first renderChatList() pass removes them
+// (the ghost branch drops unknown ids). Skipped in demo mode (mock resolves
+// instantly — the flash would be pure noise) and for unconfigured profiles
+// (the splash covers the pane anyway).
+function paintChatListSkeleton() {
+  const list = $("chat-list");
+  if (!list || list.children.length) return;
+  if (core?.backend?.kind === "mock" || state.account?.configured === false) return;
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < CHAT_ITEM_FULL_ROWS; i++) {
+    const el = document.createElement("div");
+    el.classList.add("chat-item-ghost", "chat-item-skeleton");
+    el.setAttribute("aria-hidden", "true");
+    frag.appendChild(el);
+  }
+  list.appendChild(frag);
+}
+
 // Fixed-height stand-in for an off-screen chat row: matches one real row
 // (48px avatar + 2×9px padding). Ceiling: a future two-line row layout
 // would need this height (or an IO-driven resize) to keep up.
@@ -8057,6 +8078,7 @@ async function boot() {
       rebuildDrawer();
       refreshAccounts(state.account); // no second getAccount on the startup chain (#46)
       uiLive = true;
+      paintChatListSkeleton();
       bootMark("velta-boot:drawer");
     } catch (err) {
       diagnostics.append("error", `boot: drawer failed: ${err?.message || err}`);
