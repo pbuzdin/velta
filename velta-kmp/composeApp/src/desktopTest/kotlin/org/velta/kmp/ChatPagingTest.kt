@@ -145,7 +145,13 @@ class ChatPagingTest {
             // last page — the user already pulled the older history in.
             model.openChat(model.chats.first())
             awaitRequests(transport, "get_messages", 3)
-            awaitState { model.chatMessages.isNotEmpty() && model.chatMessages.size == totalMessages }
+            // The reload is done when its load job's `finally` cleared
+            // chatLoading (request 3 is only sent from inside that job, so
+            // chatLoading is already true here). Do NOT wait on chatMessages
+            // for this: it still holds the fully-loaded list from before the
+            // reload, so any size check passes at once and the assertions
+            // below raced the reload (flaked on master CI, 2026-12-02).
+            awaitState { !model.chatLoading && model.chatMessages.isNotEmpty() }
             assertTrue(model.hasMoreMessages, "the preserved window still has older pages")
             assertEquals(
                 openWindowTop,
