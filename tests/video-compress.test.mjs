@@ -59,9 +59,14 @@ test("a blocked video is fitted under the email cap, or not offered", () => {
   assert.equal(planVideoCompression({ ...big, size: 80 * MB, duration: 20, route: "blocked" }).videoBps, PROFILES["0"].videoBps);
 });
 
-test("an already compact video is not offered; compact quality targets 480p", () => {
-  // 30 s at ~2.6 Mbps total ≈ 10 MB: re-encoding saves nothing.
-  assert.equal(planVideoCompression({ ...big, size: 10 * MB, duration: 30, route: "email" }).reason, "already-compact");
+test("an already-compact video still shows the chip, default off; compact quality targets 480p", () => {
+  // 30 s at ~2.6 Mbps total ≈ 10 MB: re-encoding saves nothing at the auto
+  // bitrate — but a silent refusal reads as broken (#655 follow-up), so the
+  // chip shows unpressed and the user can invoke it (keepResult guards).
+  const p = planVideoCompression({ ...big, size: 10 * MB, duration: 30, route: "email" });
+  assert.equal(p.reason, "already-compact");
+  assert.equal(p.offer, true);
+  assert.equal(p.on, false);
   const c = planVideoCompression({ ...big, route: "email", quality: "1" });
   assert.equal(c.maxSide, 854);
   assert.equal(c.chip, "480p");

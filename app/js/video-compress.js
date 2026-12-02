@@ -77,7 +77,13 @@ export function planVideoCompression({ kind, size, duration, route, isP2p = fals
   }
   if (blocked && !secs) return { ...base, reason: "no-duration" }; // can't promise a fit
   const estimate = secs ? estimateBytes(secs, videoBps, p.audioBps) : null;
-  if (estimate != null && estimate > bytes * (1 - MIN_SAVING * 2)) return { ...base, reason: "already-compact" };
+  if (estimate != null && estimate > bytes * (1 - MIN_SAVING * 2)) {
+    // Re-encoding would not clearly pay at the auto bitrate — but a silent
+    // refusal reads as "compression is broken" (#655 follow-up), so the chip
+    // still shows, default OFF. Invoking it is safe: keepResult() discards a
+    // not-smaller result at the end of the pipeline.
+    return { ...base, offer: true, on: false, reason: "already-compact", estimate, fitsEmail: estimate <= EMAIL_MAX * EMAIL_FIT };
+  }
   const fitsEmail = estimate != null && estimate <= EMAIL_MAX * EMAIL_FIT;
   const auto = !(route === "iroh" || isP2p);
   const on = choice == null ? auto : !!choice;

@@ -146,6 +146,15 @@ import { planVideoCompression, webCodecsSupported, compressVideo } from "./video
 import { probeVideo, playLabel } from "./composer-video.js";
 import { reactionToggle, myReaction } from "./reactions.js";
 import { senderColorVars } from "./name-color.js";
+
+// Why the strip offers no video compression (planVideoCompression reasons →
+// strip note). A silent no-offer reads as broken; photos explain, videos too.
+const VIDEO_SKIP_NOTE = {
+  "small": "Under 6 MB — sends as is",
+  "unsupported": "Video compression unavailable here — sends as is",
+  "too-long": "Too long to fit email even compressed — sends as is",
+  "no-duration": "Duration unknown — sends as is",
+};
 // Fix 5: image compression and large-file/Lufi upload (with sjcl) load on
 // first use; largeFileAvailable() is just "running in the Tauri shell".
 // The strip's WebP/2k chips (#509) only need the keys' literals — the module
@@ -5206,7 +5215,11 @@ export class ChatView {
     const routeText = fits ? "" : plan?.text;
     const vNote = vp?.on && vp.estimate && !stage
       ? t(fits ? "About {size} after compression, fits email" : "About {size} after compression", { size: formatBytes(vp.estimate) }) : "";
-    el.textContent = [pm?.size != null ? formatBytes(pm.size) : "", stage || routeText || (checking ? t("Checking how to send…") : ""), vNote, pm?.photoNote || ""]
+    // A video the plan refuses outright says why in the strip (photos already
+    // do via photoNote) — a silent no-offer reads as broken (#655 follow-up).
+    const vSkip = vp && !vp.offer && VIDEO_SKIP_NOTE[vp.reason]
+      ? t(VIDEO_SKIP_NOTE[vp.reason]) : "";
+    el.textContent = [pm?.size != null ? formatBytes(pm.size) : "", stage || routeText || (checking ? t("Checking how to send…") : ""), vNote, vSkip, pm?.photoNote || ""]
       .filter(Boolean).join(" · ");
     el.dataset.route = plan?.route || "";
     el.classList.toggle("is-busy", !!(stage || (checking && !plan)));
