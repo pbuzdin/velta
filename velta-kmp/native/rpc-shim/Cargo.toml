@@ -94,6 +94,8 @@ velta-attachment = { path = "../../../packages/attachment-crypto" }
 # Shared plaintext → SQLCipher migration core: ONE implementation for the
 # shell and this shim (12-02 audit: the two copies had drifted).
 velta-dbkey = { path = "../../../packages/db-key-core" }
+# Loop vault: atomic sealed state-file writes (temp + fsync + rename).
+tempfile = "3"
 # JNI is the Android transport only; the desktop bin speaks stdio (#424).
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
