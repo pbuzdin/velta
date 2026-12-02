@@ -15,7 +15,7 @@ test("boot marks wrap imports, core create, and first UI", () => {
   assert.match(source, /bootMark\("velta-boot:imports"\)/);
   assert.match(source, /bootMark\("velta-boot:core"\)/);
   assert.match(source, /bootMark\("velta-boot:ui"\)/);
-  assert.match(source, /try \{ performance\.mark\(name\); \} catch \{\}/);
+  assert.match(source, /bootTimes\.set\(name, performance\.now\(\)\); performance\.mark\(name\);/);
   assert.match(stripped, /function bootMeasure\(\)/);
   assert.match(stripped, /if \(!VELTA_DEBUG\) return;/);
 });

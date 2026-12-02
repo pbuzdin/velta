@@ -46,9 +46,12 @@ const loadScheduledUi = () => import("./scheduled-ui.js");
 const loadIdentityBackup = () => import("./identity-backup.js");
 const showWsRelaysModal = () => loadWsRelaysModal().then((m) => m.showWsRelaysModal());
 // Boot parse/eval marks stay cheap when debug is off; measures log only
-// with VELTA_DEBUG (localStorage velta-debug=1 or ?debug).
+// with VELTA_DEBUG (localStorage velta-debug=1 or ?debug). Phase times are
+// ALSO kept in bootTimes (plain Map) — the User Timing buffer is not trusted
+// for __veltaPerf: WebViews drop or clear entries on long sessions.
+const bootTimes = new Map();
 function bootMark(name) {
-  try { performance.mark(name); } catch {}
+  try { bootTimes.set(name, performance.now()); performance.mark(name); } catch {}
 }
 function bootMeasure() {
   if (!VELTA_DEBUG) return;
@@ -69,6 +72,35 @@ function bootMeasure() {
     log("velta-boot:core-to-ui");
   } catch {}
 }
+// Bench harness (#0): one surface for the boot phases above and the per-method
+// RPC latency histogram recorded in rpc-core.js. From any dev console:
+// __veltaPerf.dump() prints boot phases + the 20 hottest RPCs; e2e rigs can
+// read the returned object instead of scraping the console.
+window.__veltaPerf = {
+  boot() {
+    const at = (n) => bootTimes.get(n) ?? null;
+    const imports = at("velta-boot:imports"), core = at("velta-boot:core"), ui = at("velta-boot:ui");
+    const account = at("velta-boot:account"), drawer = at("velta-boot:drawer"), chatview = at("velta-boot:chatview");
+    const diff = (a, b) => a != null && b != null ? +(b - a).toFixed(1) : null;
+    return {
+      "to-imports": imports,
+      "imports-to-core": diff(imports, core),
+      "core-to-ui": diff(core, ui),
+      "core-to-account": diff(core, account),
+      "account-to-drawer": diff(account, drawer),
+      "drawer-to-chatview": diff(drawer, chatview),
+      "chatview-to-ui": diff(chatview, ui),
+    };
+  },
+  rpc() { return core?.perfSummary ? core.perfSummary() : []; },
+  dump({ top = 20 } = {}) {
+    const boot = this.boot();
+    const rpc = this.rpc().slice(0, top);
+    const rows = rpc.map((e) => `${e.method}  n=${e.count}  total=${e.total}ms  avg=${e.avg.toFixed(1)}ms  max=${e.max}ms`);
+    console.log(`[velta-perf] boot ${JSON.stringify(boot)}\n[velta-perf] top RPCs:\n${rows.join("\n")}`);
+    return { boot, rpc };
+  },
+};
 const acquireCode = async (opts) => (await loadQrScan()).acquireCode(opts);
 // Same handle as qr-scan.js mountScanner; calls made before the module
 // arrives are replayed (start) or cancel the mount (destroy).
@@ -7933,6 +7965,16 @@ async function boot() {
     }
     state.account = account;
     appLog(`boot: account ${state.account.addr} configured=${state.account.configured}`);
+    bootMark("velta-boot:account");
+
+    // Warm the chat list in parallel with the rest of boot: the first
+    // entries+items RPC pair is the slowest single boot stage (~100-200 ms),
+    // and everything between here and the refreshChatList await below is
+    // sync UI work (splash, drawer, ChatView). refreshChatList coalesces
+    // same-epoch calls, so the later await returns this same in-flight work.
+    const chatListWarm = refreshChatList().catch((err) => {
+      diagnostics.append("error", `boot: early chat list load failed: ${err?.message || err}`);
+    });
 
     // Splash: setup screen only when there is no configured profile —
     // returning users never see it. Local-chat-only users skip it too: they
@@ -8015,6 +8057,7 @@ async function boot() {
       rebuildDrawer();
       refreshAccounts(state.account); // no second getAccount on the startup chain (#46)
       uiLive = true;
+      bootMark("velta-boot:drawer");
     } catch (err) {
       diagnostics.append("error", `boot: drawer failed: ${err?.message || err}`);
     }
@@ -8035,6 +8078,7 @@ async function boot() {
       // Two-pane layouts crossfade the chat pane when a new history paints.
       chatView.paintTransition = (paint) =>
         canViewTransition() && !matchMedia?.("(max-width: 820px)")?.matches ? runViewTransition("chat-swap", paint) : null;
+      bootMark("velta-boot:chatview");
     } catch (err) {
       diagnostics.append("error", `boot: ChatView failed: ${err?.message || err}`);
     }
@@ -8048,7 +8092,7 @@ async function boot() {
     if (chatView) {
       appLog("boot: refreshChatList");
       try {
-        await refreshChatList();
+        await chatListWarm; // started right after getAccount; coalesced in-flight work
       } catch (err) {
         diagnostics.append("error", `boot: chat list failed: ${err?.message || err}`);
       }

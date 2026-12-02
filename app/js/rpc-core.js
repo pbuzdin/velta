@@ -150,7 +150,27 @@ export class JsonRpcCore extends EventTarget {
     this.slowRpcMs = 2000;                // "rpc slow:" log threshold
     this._timedOut = new Map();           // id -> {method, started} after a timeout
     this.eventHandlerStallMs = 2000;      // max time one slow handler holds the queue
+    // Per-method RPC latency histogram (bench harness, #0): count/total/max
+    // per method, recorded in _callWithTimeout's done(). Bounded by the number
+    // of distinct RPC methods; the long-parked event poll is excluded.
+    this._perf = new Map();
     this._onLine = this._onLine.bind(this);
+  }
+
+  _perfRecord(method, ms) {
+    if (method === this._eventPollMethod) return;
+    let e = this._perf.get(method);
+    if (!e) this._perf.set(method, (e = { count: 0, total: 0, max: 0 }));
+    e.count++;
+    e.total += ms;
+    if (ms > e.max) e.max = ms;
+  }
+
+  // Sorted slowest-first: [{method, count, total, max, avg}].
+  perfSummary() {
+    return [...this._perf.entries()]
+      .map(([method, e]) => ({ method, count: e.count, total: e.total, max: e.max, avg: e.total / e.count }))
+      .sort((a, b) => b.total - a.total);
   }
 
   _emit(name, detail) { this.dispatchEvent(new CustomEvent(name, { detail })); }
@@ -462,6 +482,7 @@ export class JsonRpcCore extends EventTarget {
       // stalled core) — no late line means the answer was lost.
       const done = () => {
         const ms = Date.now() - started;
+        this._perfRecord(method, ms);
         if (ms >= this.slowRpcMs) this._rpcLog(`rpc slow: ${method} took ${ms} ms`);
       };
       const resolve = v => { done(); resolve0(v); };
@@ -487,6 +508,7 @@ export class JsonRpcCore extends EventTarget {
         if (this.pending.has(id)) {
           this.pending.delete(id);
           this._timedOut.set(id, { method, started });
+          this._perfRecord(method, Date.now() - started);
           if (this._timedOut.size > 200) this._timedOut.delete(this._timedOut.keys().next().value);
           this._rpcLog(`rpc timeout: ${method} after ${Date.now() - started} ms (${this.pending.size} still pending${this._inFlightSummary()})`);
           reject0(new Error("rpc timeout: " + method));

@@ -69,10 +69,15 @@ test("boot opens the share inbox only after the chat list and the first drain", 
   const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8")
     .replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
   const boot = app.slice(app.indexOf("async function boot("));
-  const list = boot.indexOf("await refreshChatList()");
+  // The first list load starts right after getAccount (warmup, #3) and the
+  // readiness gate still awaits it before the share inbox opens.
+  const warm = boot.indexOf("const chatListWarm = refreshChatList()");
+  const drawer = boot.indexOf("rebuildDrawer()");
+  const list = boot.indexOf("await chatListWarm");
   const drain = boot.indexOf("await drainOpened()");
   const ready = boot.indexOf("shareInbox.ready()");
-  assert.ok(list !== -1 && drain > list && ready > drain, "refreshChatList -> drainOpened -> shareInbox.ready");
+  assert.ok(warm !== -1 && warm < drawer, "list warmup starts before the drawer build");
+  assert.ok(list !== -1 && drain > list && ready > drain, "chatListWarm -> drainOpened -> shareInbox.ready");
   assert.match(boot.slice(ready), /visibilitychange[\s\S]*scheduleDrainOpened/);
 });
 

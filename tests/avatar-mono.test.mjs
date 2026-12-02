@@ -68,6 +68,34 @@ test("self encryption-info Me block is the key when present", async () => {
   assert.equal(cachedFingerprintIsDerived(1), false);
 });
 
+test("self disambiguation key is fetched once per wiring, not per contact", async () => {
+  let calls = 0;
+  const SELF = "AAAABBBBCCCCDDDDEEEEFFFF1111222233334444";
+  const info = "Fingerprints:\n\nMe (me@x.org):\nAAAA BBBB CCCC DDDD EEEE\nFFFF 1111 2222 3333 4444\n\nPeer:\nCCCB 5AA9 F6E1 141C 9431\n65F1 DB18 B18C BCF7 0487";
+  setFingerprintSource(async () => info, "M6", {
+    addrOf: async (id) => `c${id}@x.org`,
+    selfFingerprint: async () => { calls++; return SELF; },
+  });
+  await fingerprintFor(10, "c10@x.org");
+  await fingerprintFor(11, "c11@x.org");
+  await fingerprintFor(12, "c12@x.org");
+  assert.equal(calls, 1, "one make_vcard for the whole sweep, not one per contact");
+});
+
+test("re-wiring the source (account switch) resets the self memo", async () => {
+  let calls = 0;
+  const info = "Fingerprints:\n\nMe (me@x.org):\nAAAA BBBB CCCC DDDD EEEE\nFFFF 1111 2222 3333 4444\n\nPeer:\nCCCB 5AA9 F6E1 141C 9431\n65F1 DB18 B18C BCF7 0487";
+  const wire = (acct) => setFingerprintSource(async () => info, acct, {
+    addrOf: async () => "a@x.org",
+    selfFingerprint: async () => { calls++; return "AAAABBBBCCCCDDDDEEEEFFFF1111222233334444"; },
+  });
+  wire("M7a");
+  await fingerprintFor(20, "c@x.org");
+  wire("M7b");
+  await fingerprintFor(21, "c@x.org");
+  assert.equal(calls, 2, "a new wiring re-fetches the self key once");
+});
+
 test("monoFill keeps lightness", () => {
   assert.equal(monoFill([255, 255, 255]), "#ffffff");
   assert.equal(monoFill([0, 0, 0]), "#000000");

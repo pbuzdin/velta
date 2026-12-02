@@ -389,12 +389,30 @@ let addrOf = null;
 // () => OpenPGP fingerprint hex for contact 1. get_contact_encryption_info
 // throws for SELF, so the real key comes from make_vcard (or a test stub).
 let selfFingerprint = null;
+// Account-global memo of that self key for the multi-key disambiguation in
+// fingerprintFor: it used to be fetched per contact parse (core 2.66+ prints
+// no addresses, so every parse asked for it — a cold contacts sweep cost one
+// make_vcard RPC per contact). Cached only when truthy: an unconfigured
+// profile keeps re-asking and self-heals after configure without a re-wire,
+// and setFingerprintSource (account switch) resets it.
+let selfFprHit = null;
+function selfFpr() {
+  if (selfFprHit) return selfFprHit;
+  return Promise.resolve()
+    .then(() => selfFingerprint())
+    .then((f) => {
+      if (f) selfFprHit = Promise.resolve(f);
+      return f || null;
+    })
+    .catch(() => null);
+}
 
 export function setFingerprintSource(fn, accountId = null, extras = null) {
   fingerprintSource = fn;
   fingerprintAccountId = accountId;
   addrOf = typeof extras?.addrOf === "function" ? extras.addrOf : null;
   selfFingerprint = typeof extras?.selfFingerprint === "function" ? extras.selfFingerprint : null;
+  selfFprHit = null;
   // Greyscale stand-ins are not final: the profile may have been configured
   // or the contact's key may have arrived since. Ask again.
   for (const [k, p] of fprCache) if (p.derived) fprCache.delete(k);
@@ -426,7 +444,7 @@ export function fingerprintFor(contactId, addr) {
     // Core 2.66+ no longer prints addresses; our own key disambiguates.
     let own = null;
     if (contactId !== 1 && selfFingerprint && encrInfo && !String(encrInfo).includes(`(${who}`)) {
-      own = await Promise.resolve().then(() => selfFingerprint()).catch(() => null);
+      own = await selfFpr();
     }
     const parsed = parseFingerprint(encrInfo, who, own);
     if (parsed) return parsed;
