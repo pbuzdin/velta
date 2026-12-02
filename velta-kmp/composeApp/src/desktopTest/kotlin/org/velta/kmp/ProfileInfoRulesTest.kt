@@ -70,7 +70,9 @@ class ProfileInfoRulesTest {
             assertFalse(contactCall(t, 10), t.requests.toString())
             assertFalse(contactCall(t, 11), t.requests.toString())
             m.loadChatsInCommon()
-            until { m.commonChats?.map { it.id } == listOf(10L, 11L) }
+            // commonChats and commonCount are two separate state writes; the
+            // test thread can land between them (count still "…"). Wait for both.
+            until { m.commonChats?.map { it.id } == listOf(10L, 11L) && m.commonCount == "(2)" }
             assertEquals("(2)", m.commonCount)
             assertTrue(contactCall(t, 10))
             assertTrue(contactCall(t, 11))
