@@ -30,7 +30,8 @@ test("the mark sits before the timestamp, incoming only, labelled, no chip frame
   const cv = src("app/js/chat-view.js");
   assert.match(cv, /const veltaMark = m\.kind === "msg" && !out && m\.viewtype !== "sticker" && m\.fromVelta/);
   assert.match(cv, /\$\{veltaMark\}\$\{timeTag\(m\.ts, formatTime\(m\.ts\)\)\}/);
-  assert.match(cv, /class="velta-mark" title="\$\{escapeAttr\(t\("Sent from Velta"\)\)\}">\$\{labelled\(svg\(P\.veltaMark\), t\("Sent from Velta"\)\)\}/);
+  assert.match(cv, /class="velta-mark" title="\$\{escapeAttr\(t\("Sent from Velta"\)\)\}">\$\{labelled\(VELTA_MARK_SVG, t\("Sent from Velta"\)\)\}/);
+  assert.match(cv, /import \{ ICON, P, svg, labelled, VELTA_MARK_SVG \} from "\.\/icons\.js"/);
   const css = src("app/css/main.css");
   const rule = css.slice(css.indexOf(".msg-meta .velta-mark {"), css.indexOf(".msg-meta .velta-mark svg {") + 80);
   // Same color as the timestamp: no own color, no opacity, no border/background (not a badge).
