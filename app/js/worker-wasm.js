@@ -265,21 +265,55 @@ async function restore(root) {
 // One snapshot at a time. A refresh flush and the interval must not both
 // write a generation.
 let checkpointChain = Promise.resolve();
-function checkpoint() {
-  const run = checkpointChain.then(snapshot, snapshot);
+function checkpoint(force = false) {
+  const run = checkpointChain.then(() => snapshot(force), () => snapshot(force));
   checkpointChain = run.then(() => {}, () => {});
   return run;
 }
 
 let lastDigest = "";
 
+// Activity gate for the interval tick (12-02 audit): the digest pass reads
+// and hashes EVERY stored file — O(the whole store) every 8 s, pure waste
+// while nothing changed. Every mutation this worker can see (a line in
+// either direction, a page-side file write, a push token) bumps
+// lastActivity, so a quiet worker means nothing changed and the tick
+// skips. Core-internal writes are NOT directly visible to JS, so the
+// safety net is a forced full pass every FORCED_EVERY ticks (~80 s),
+// bounding how long a mutation that produced no line can go unsaved.
+// Explicit checkpoints (visibility-hidden, _persist after sends, restore,
+// encryption switches) always run in full.
+let lastActivity = Date.now();
+let lastSnapshotAt = 0; // when the last digest pass started
+let ticksSinceFull = 0;
+const FORCED_EVERY = 10;
+
 // Collect memfs + databases, then write them into a NEW generation directory
 // and flip `current`. The previous generation stays intact until the flip, so
 // a reload or a killed worker at any point leaves a complete snapshot behind.
-async function snapshot() {
+async function snapshot(force) {
   const root = await opfsRoot();
   if (!root || !glue) return;
   if (!restored) throw new Error("snapshot restore did not complete; not writing");
+  if (!force) {
+    ticksSinceFull += 1;
+    if (lastActivity <= lastSnapshotAt && ticksSinceFull < FORCED_EVERY) return;
+  }
+  ticksSinceFull = 0;
+  // Mark the pass as covering everything up to NOW, before the expensive
+  // part: a line that arrives while the pass runs makes the next tick
+  // dirty again (its writes may land after the databases were exported).
+  // A failed pass saved nothing reliable — the next tick must retry.
+  lastSnapshotAt = Date.now();
+  try {
+    await snapshotWrite(root);
+  } catch (e) {
+    lastSnapshotAt = 0;
+    throw e;
+  }
+}
+
+async function snapshotWrite(root) {
   // Key and mode are captured ONCE for the whole checkpoint. set-encryption /
   // disable-encryption can run while it awaits; every file of this generation
   // (and its `enc` marker) must use this one key.
@@ -387,6 +421,10 @@ function installWsInvite(scope, base, token, device) {
 
 self.onmessage = async (e) => {
   const d = e.data;
+  // Anything that is not a pure read can mutate the store — mark the next
+  // interval tick dirty. (read-file/list-dir happen on every media render;
+  // they must not wake the checkpoint.)
+  if (d.type !== "read-file" && d.type !== "list-dir") lastActivity = Date.now();
   if (d.type === "boot") {
     try {
       glue = await import(d.glueUrl);
@@ -432,14 +470,19 @@ self.onmessage = async (e) => {
       relayBase = relayBaseFromWsUrl(d.wsProxyUrl);
       if (d.wsProxyToken) installWsInvite(self, d.wsProxyUrl, d.wsProxyToken, d.wsProxyDevice);
       dc = await glue.init(
-        (line) => self.postMessage({ type: "line", line }),
+        (line) => {
+          lastActivity = Date.now();
+          self.postMessage({ type: "line", line });
+        },
         d.wsProxyUrl ?? null,
         persist,
       );
       if (persist) setInterval(() => {
-        // Report results to the transport (id-less messages): a failing
-        // checkpoint means nothing is being saved — the transport surfaces
-        // it in the diagnostics chat instead of dropping it on the floor.
+        // Gated (see the activity gate above): a quiet worker skips the
+        // pass entirely. Report results to the transport (id-less
+        // messages): a failing checkpoint means nothing is being saved —
+        // the transport surfaces it in the diagnostics chat instead of
+        // dropping it on the floor.
         checkpoint().then(
           () => self.postMessage({ type: "checkpoint-ok" }),
           (err) => self.postMessage({ type: "checkpoint-failed", error: String(err?.message ?? err) }),
@@ -463,8 +506,9 @@ self.onmessage = async (e) => {
     }
   } else if (d.type === "checkpoint") {
     // Reply only after the rewrite finishes. A caller that does not wait
-    // can reload during removeEntry and boot an empty account.
-    checkpoint().then(
+    // can reload during removeEntry and boot an empty account. Explicit
+    // requests always run a full pass — the caller is about to rely on it.
+    checkpoint(true).then(
       () => self.postMessage({ type: "checkpoint-done", id: d.id }),
       (err) => self.postMessage({ type: "checkpoint-error", id: d.id, error: String(err?.message ?? err) }),
     );
@@ -528,6 +572,7 @@ self.onmessage = async (e) => {
       rawDek = raw;
       dekKey = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
       lastDigest = ""; // the digest is over plaintext: force the encrypted rewrite
+      lastSnapshotAt = 0; // and make sure the next tick is not gated away
       self.postMessage({ type: "encryption-on", id: d.id });
     } catch (err) {
       self.postMessage({ type: "encryption-error", id: d.id, error: String(err?.message ?? err) });
@@ -541,7 +586,7 @@ self.onmessage = async (e) => {
       dekKey = null;
       rawDek = null;
       lastDigest = "";
-      await checkpoint();
+      await checkpoint(true);
       // Drop the wrap only once the latest snapshot is confirmed plaintext.
       if (generationEncrypted !== false) throw new Error("snapshot was not rewritten as plaintext; encryption stays on");
       const root = await opfsRoot();
