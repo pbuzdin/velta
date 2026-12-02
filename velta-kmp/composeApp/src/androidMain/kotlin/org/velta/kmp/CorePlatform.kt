@@ -112,7 +112,7 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
         }
         PinWrap.write(path, newPin, dek)?.let { return it }
         if (PinWrap.open(path, newPin) !is PinUnlock.Dek) {
-            path.delete()
+            PinWrap.remove(path)
             return "wrap verify failed"
         }
         VeltaKeystore.deletePlainWrap(context)
@@ -133,7 +133,7 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
         if (!VeltaLock.on(context)) {
             if (!VeltaKeystore.storePlainWrapHex(context, dek)) return "keychain-unavailable"
         }
-        path.delete()
+        PinWrap.remove(path)
         return "ok"
     }
 
