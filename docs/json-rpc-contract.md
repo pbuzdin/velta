@@ -1,6 +1,6 @@
 # JSON-RPC is the core contract
 
-Four shells talk to the same vendored Delta Chat core (`core/`, 2.68.0). The
+Four shells talk to the same vendored Delta Chat core (`core/`, 2.69.0). The
 only supported core API is **JSON-RPC 2.0** from `core/deltachat-jsonrpc`
 (yerpc `CommandApi` / `RpcSession`). Method names and positional params
 are those in `core/deltachat-jsonrpc/src/api.rs` (`#[rpc(all_positional)]`);
@@ -20,9 +20,9 @@ methods.
 
 ### 1. Desktop Tauri — sidecar stdio
 
-`velta-app` does **not** link the core. It spawns `deltachat-rpc-server`
-(`SIDECAR_NAME`) with cwd = the accounts dir and speaks JSON Lines on
-stdio.
+`velta-app` does **not** link the core. It spawns `velta-rpc-server`
+(`SIDECAR_NAME` — the shim bin from `native/rpc-shim/src/main.rs`) with
+cwd = the accounts dir and speaks JSON Lines on stdio.
 
 - Page: `app/js/transport.js` `tauriTransport` → `invoke("rpc", { request })`.
   `rpc` in `velta-app/src-tauri/src/lib.rs` writes one line to sidecar
@@ -74,20 +74,28 @@ sends a JSON-RPC line; `on_message` posts one back. File/blob reads for
 the page (`readCoreFile`, identity backup, `/blob?p=`) are memfs/sqlite
 VFS helpers on the wrapper, not core mail methods.
 
-### 4. KMP — JNI/FFI JSON-RPC (not direct core types)
+### 4. KMP — JNI JSON-RPC (not direct core types)
 
 Kotlin never imports core Rust types.
 
 - **Android:** `RpcShim.startCore` (`native/rpc-shim`) loads
-  `libvelta_rpc_shim.so`, which mirrors `deltachat-rpc-server` (Accounts
-  + CommandApi + RpcSession) and serves **JSON Lines on 127.0.0.1**.
-  `SocketRpcTransport` is the byte pipe; `RpcClient` / `VeltaCore` are
-  the typed facade.
-- **Desktop:** spawn `deltachat-rpc-server` (`ProcessRpcTransport`,
-  `DC_ACCOUNTS_PATH`). Same JSON Lines.
+  `libvelta_rpc_shim.so`, which builds the same `Accounts` +
+  `CommandApi` + `RpcSession` **inside the app process**. There is no
+  listening port: Kotlin hands a line to `RpcShim.sendLine` (JNI), the
+  session answers through the JNI callback `RpcShim.onNativeLine`;
+  `JniRpcTransport` is the byte pipe and `RpcClient` / `VeltaCore` the
+  typed facade. The Loop engine rides the same pattern as a second JNI
+  channel (`startLoop` / `sendLoopLine` / `onLoopLine`), also without a
+  port. One session per process: a second `startCore` while running
+  reuses it (`startCoreOnce`).
+- **Desktop:** the sidecar is the SAME shim crate's bin
+  (`native/rpc-shim/src/main.rs`, shipped as `velta-rpc-server`), spoken
+  to over stdio exactly like shell #1 (`ProcessRpcTransport`).
 
-The shim's only extra method is `velta_set_push_device_token` (intercept
-before yerpc). That is listed as **fix** below.
+The shim adds nothing outside the session: the push device token goes
+through the normal JSON-RPC method `set_push_device_token` (added
+upstream-side in #225 and dispatched by yerpc like any other call — the
+old pre-dispatch intercept is gone).
 
 ---
 
@@ -99,7 +107,6 @@ before yerpc). That is listed as **fix** below.
 | `VELTA_DB_KEY` env (`x'<64 hex>'`) | Desktop sidecar spawn; Android `init_android_core`; KMP shim `start_core` | **keep** | Quilt #20: SQLCipher open inside `Accounts::load_accounts` / `add_account`. JSON-RPC has no `open` / `change_passphrase`. Unset = upstream empty passphrase. |
 | Pre-open SQLCipher migrate (`db_key.rs`) | Desktop + Android Tauri | **keep** | Plaintext `dc.db` must be rewritten before `Accounts::new` opens the files. |
 | `ANDROID_ACCOUNTS` + `deltachat::Context` (`proxy_android.rs`; headless `start_io`; `stop_background_fetch`; UnifiedPush `set_push_device_token`) | Android Tauri | **keep** (narrow) | In-process owner for headless proxy/push/IO. Desktop twin already uses JSON-RPC (`proxy_desktop` / `sidecar_call`). Do not add more `Context` calls — use `bg_rpc` or a new method. |
-| `Accounts::set_push_device_token` not on JSON-RPC | Android Tauri JNI; wasm `DeltaChat.set_push_device_token`; KMP `velta_set_push_device_token` intercept | **fix** | Same Accounts method, three wrappers. Add a real jsonrpc method and drop the intercept/wasm-only export/JNI apply. |
 | Wasm memfs + sqlite VFS (`vfs_*`, `sqlite_*`, OPFS checkpoint) | PWA | **keep** | Persistence for an in-memory core; not chat/mail state. |
 | Wasm `deltachat::net::ws_tcp::set_ws_proxy_url` | PWA `init` | **keep** | Browser cannot dial IMAP/SMTP; the tunnel URL is process config, set once before the session. |
 | PWA snapshot KEK (`dbKey` / `db-crypt.js`) | PWA | **keep** | Encrypts the OPFS snapshot. Not `VELTA_DB_KEY` / SQLCipher. |
