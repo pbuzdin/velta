@@ -146,6 +146,14 @@ Research: https://github.com/pbuzdin/velta/issues/31#issuecomment-5887003522.
     already-stored files keep their state. The toggle NEVER affects the
     wire — transfers always ride the QUIC-TLS tunnel; it only skips at-rest
     encryption. The chat database itself stays encrypted (#178).
+  - Engine state at rest (12-02): the store beside the blobs
+    (`<accounts>/p2p/identity.key`, `profile.json`, `peers.json`,
+    `groups.json`, `messages-*.jsonl`) is sealed the same way when the
+    session has the attachment key — small files as whole-file VLTA, logs as
+    append-only sealed records (`p2p/vault.rs`, identical in the Tauri shell
+    and the KMP shim). A keyless session (app locked) refuses to start a
+    sealed store and never mints a fresh identity over it; engine close
+    locks the directory until the next keyed start.
   - Folders (#459): Attach → Send folder… (local chats) — `list_folder_files`
     (picked-path gate, depth 12, dotfiles skipped) → `folder-zip.js` STORE zip
     (CRC-32, UTF-8 names, dot segments resolved) → the archive rides the normal

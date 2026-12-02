@@ -29,7 +29,9 @@ This document records the product that is in the tree at `cd59531` (app 1.4.67).
 > v1). Current desktop and Tauri Android behavior is `docs/agents/p2p.md`:
 > ALPN `/velta/p2p/3` first, raw 192 KiB 1:1 chunks, plaintext length on the
 > wire, resume via FileQuery, and `GROUP_FILE_CREDITS` = 8. Group chunks stay
-> 96 KiB base64. The KMP shim was not part of that change.
+> 96 KiB base64. The KMP shim was not part of that wire change (it still
+> negotiates ALPN v2); its engine STATE store is sealed at rest like the
+> desktop's since 2026-12-02 (`p2p/vault.rs` port in the shim).
 
 > The wasm patch series is still an opt-in apply-on-copy layer for producing
 > that artifact; the working PWA does **not** authorize merging those patches
