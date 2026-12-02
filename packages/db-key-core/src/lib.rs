@@ -1,0 +1,837 @@
+//! Shared plaintext → SQLCipher database migration core (Velta #178).
+//!
+//! One implementation of the file work both hosts used to carry as two
+//! drifting copies (12-02 audit, finding 5): classify each
+//! `<accounts>/<uuid>/dc.db` as plaintext / ours / foreign, convert it
+//! (`sqlcipher_export` into `dc.db.enc`, verify integrity + `user_version`
+//! + row counts, swap with the plaintext bytes kept as `*.bak` until a
+//! later start proves the new file), roll an interrupted swap back, and —
+//! before a backup is deleted — prove the live database descends from the
+//! backup by IDENTITY, not row counts (counts shrink in real use: message
+//! deletes, ephemeral housekeeping).
+//!
+//! Hosts keep their own policy: which roots to scan, what a key means
+//! (keychain / PIN / Hello wrap / legacy rekey), and what to hand the core.
+//! The `log` callback keeps crate output in the host's log channel.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+
+/// Tables whose row counts must survive the export (shell parity).
+pub const COUNT_TABLES: [&str; 5] = ["msgs", "chats", "contacts", "config", "keypairs"];
+
+/// Suffixes a migration backup may hide under, for the host's dir scans.
+pub const PLAIN_BAK: &str = "plain.bak";
+
+/// A db we can classify.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Opens without a key.
+    Plain,
+    /// Opens with our key (already migrated, or created keyed).
+    Ours,
+    /// Opens with neither — wrong or missing key. LOCKED, never touched.
+    Foreign,
+}
+
+/// `dc.db` → `dc.db.<suffix>` in the same directory.
+pub fn sibling(db: &Path, suffix: &str) -> PathBuf {
+    let mut name = db.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{suffix}"));
+    db.with_file_name(name)
+}
+
+/// Opens `path`, keyed with `key_hex` when given; true when a query succeeds.
+pub fn opens(path: &Path, key_hex: Option<&str>) -> bool {
+    let Ok(conn) = Connection::open(path) else {
+        return false;
+    };
+    if let Some(hex) = key_hex {
+        if conn
+            .pragma_update(None, "key", format!("x'{hex}'"))
+            .is_err()
+        {
+            return false;
+        }
+    }
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+        .is_ok()
+}
+
+/// Opens `path`, keyed with `key_hex` when given.
+fn open_with(path: &Path, key_hex: Option<&str>) -> Result<Connection, String> {
+    let conn = Connection::open(path).map_err(|e| format!("open failed: {e}"))?;
+    if let Some(k) = key_hex {
+        conn.pragma_update(None, "key", format!("x'{k}'"))
+            .map_err(|e| format!("key failed: {e}"))?;
+    }
+    Ok(conn)
+}
+
+pub fn classify(path: &Path, key_hex: Option<&str>) -> Kind {
+    if opens(path, None) {
+        return Kind::Plain;
+    }
+    if key_hex.is_some_and(|k| opens(path, Some(k))) {
+        return Kind::Ours;
+    }
+    Kind::Foreign
+}
+
+pub fn count(conn: &Connection, table: &str) -> Result<i64, String> {
+    conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+        .map_err(|e| format!("{table}: {e}"))
+}
+
+/// fsync a file (and on unix its directory) so a rename after it cannot
+/// publish an empty or torn file after a power loss.
+pub fn sync_file(path: &Path) -> std::io::Result<()> {
+    // Windows: FlushFileBuffers refuses read-only handles (os error 5) —
+    // open for writing or every migration fails its fsync step.
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
+pub fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir; // Windows: no std directory fsync; the .bak covers it.
+}
+
+/// Every `<root>/<uuid>/dc.db` — including accounts whose `dc.db` is
+/// missing but whose migration backup exists (a crash between the two swap
+/// renames). `bak_siblings` lists the backup suffixes the host knows
+/// (the desktop keeps `plain.bak`; the shim also keeps an `oldkey.bak`
+/// from legacy rekeys).
+pub fn account_dbs(accounts_root: &Path, bak_siblings: &[&str], log: &dyn Fn(&str)) -> Vec<PathBuf> {
+    match fs::read_dir(accounts_root) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|e| e.path().join("dc.db"))
+            .filter(|db| {
+                db.is_file() || bak_siblings.iter().any(|s| sibling(db, s).is_file())
+            })
+            .collect(),
+        Err(e) => {
+            log(&format!("cannot read {}: {e}", accounts_root.display()));
+            Vec::new()
+        }
+    }
+}
+
+/// Export `db` (opened with `src_key`, plaintext when None) into a copy
+/// under `key_hex`, verify it, and swap it in; the source stays as
+/// `<db>.<bak_suffix>` until a later start proves the new file holds the
+/// same data (see [`bak_superseded`]). Any failure leaves the source in
+/// place. Covers both migrations (`src_key = None`, `plain.bak` /
+/// `migrating`) and rekeys (`src_key = Some(old)`, `oldkey.bak` /
+/// `rekeying`).
+pub fn convert(
+    db: &Path,
+    src_key: Option<&str>,
+    key_hex: &str,
+    bak_suffix: &str,
+    marker_suffix: &str,
+    log: &dyn Fn(&str),
+) -> Result<(), String> {
+    let key = format!("x'{key_hex}'");
+    let enc = sibling(db, "enc");
+    let _ = fs::remove_file(&enc);
+
+    let run = || -> Result<(), String> {
+        let plain = open_with(db, src_key)?;
+        plain
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| format!("checkpoint failed: {e}"))?;
+        plain
+            .execute(
+                "ATTACH DATABASE ? AS enc KEY ?",
+                rusqlite::params![enc.to_string_lossy(), key],
+            )
+            .map_err(|e| format!("attach failed: {e}"))?;
+        if let Err(e) = plain.execute_batch("SELECT sqlcipher_export('enc');") {
+            let _ = plain.execute_batch("DETACH DATABASE enc;");
+            return Err(format!("sqlcipher_export failed: {e}"));
+        }
+        plain
+            .execute_batch("DETACH DATABASE enc;")
+            .map_err(|e| format!("detach failed: {e}"))?;
+        let user_version: i64 = plain
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        drop(plain);
+
+        let v = Connection::open(&enc).map_err(|e| format!("reopen enc failed: {e}"))?;
+        v.pragma_update(None, "key", &key)
+            .map_err(|e| format!("key on enc failed: {e}"))?;
+        let integrity: String = v
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if integrity != "ok" {
+            return Err(format!("integrity_check on enc: {integrity}"));
+        }
+        let enc_version: i64 = v
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if enc_version != user_version {
+            v.pragma_update(None, "user_version", user_version)
+                .map_err(|e| format!("user_version copy failed: {e}"))?;
+        }
+        for table in COUNT_TABLES {
+            let plain_n = count(&open_with(db, src_key)?, table)?;
+            let enc_n = count(&v, table)?;
+            if plain_n != enc_n {
+                return Err(format!("row count mismatch on {table}: {plain_n} vs {enc_n}"));
+            }
+        }
+        drop(v);
+        Ok(())
+    };
+
+    if let Err(e) = run().and_then(|()| sync_file(&enc).map_err(|e| format!("fsync enc failed: {e}"))) {
+        let _ = fs::remove_file(&enc);
+        return Err(e);
+    }
+    let dir = db.parent().unwrap_or(Path::new("."));
+
+    let marker = sibling(db, marker_suffix);
+    if let Err(e) = fs::write(&marker, b"1").and_then(|()| sync_file(&marker)) {
+        let _ = fs::remove_file(&enc);
+        return Err(format!("marker write failed: {e}"));
+    }
+    let bak = sibling(db, bak_suffix);
+    let swapped = fs::rename(db, &bak).is_ok()
+        && match fs::rename(&enc, db) {
+            Ok(()) => true,
+            Err(e) => {
+                log(&format!("second rename failed, restoring backup: {e}"));
+                let _ = fs::rename(&bak, db);
+                false
+            }
+        };
+    sync_dir(dir);
+    if !swapped {
+        let _ = fs::remove_file(&enc);
+        let _ = fs::remove_file(&marker);
+        return Err("swap failed".to_string());
+    }
+    let _ = fs::remove_file(&marker);
+    let _ = fs::remove_file(sibling(db, "wal"));
+    let _ = fs::remove_file(sibling(db, "shm"));
+    Ok(())
+}
+
+/// Interrupted-migration rollback, only reached with the marker present.
+/// The unreadable live file is quarantined, never deleted; errors surface.
+pub fn rollback_unfinished(db: &Path, bak: &Path, marker: &Path, log: &dyn Fn(&str)) -> Result<(), String> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let locked = sibling(db, &format!("locked-{ts}"));
+    fs::rename(db, &locked).map_err(|e| format!("quarantine: {e}"))?;
+    if let Err(e) = fs::rename(bak, db) {
+        let _ = fs::rename(&locked, db);
+        return Err(format!("restore backup: {e}"));
+    }
+    let _ = fs::remove_file(marker);
+    log(&format!("rolled back unfinished migration; live db kept as {}", locked.display()));
+    Ok(())
+}
+
+/// Before the migration backup is deleted: the encrypted live database
+/// must descend from the backup, never be a fresh db created over a lost
+/// file. Row counts prove nothing — real use shrinks them (message
+/// deletes, ephemeral housekeeping), and a grow-only check then kept the
+/// plaintext backup forever next to the encrypted database it was
+/// replaced by. The identity is the proof: the account address and the
+/// OpenPGP key material must be the same. A backup that never held an
+/// identity has nothing of value in it and is dropped regardless.
+/// `bak_key` opens the backup (None = plaintext; the shim passes the old
+/// key when proving an `oldkey.bak`).
+pub fn bak_superseded(
+    db: &Path,
+    bak: &Path,
+    bak_key: Option<&str>,
+    key_hex: &str,
+) -> Result<(), String> {
+    let plain = open_with(bak, bak_key)?;
+    let enc = open_with(db, Some(key_hex))?;
+    let addr = |c: &Connection| -> Option<String> {
+        c.query_row("SELECT value FROM config WHERE keyname='addr'", [], |r| r.get(0))
+            .ok()
+    };
+    let keys = |c: &Connection| -> String {
+        c.query_row(
+            "SELECT coalesce(group_concat(hex(public_key)), '') FROM \
+             (SELECT public_key FROM keypairs ORDER BY id)",
+            [],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    };
+    let (bak_addr, bak_keys) = (addr(&plain), keys(&plain));
+    if bak_addr.is_none() && bak_keys.is_empty() {
+        return Ok(());
+    }
+    if bak_addr != addr(&enc) {
+        return Err("identity (addr) differs from backup".to_string());
+    }
+    if bak_keys != keys(&enc) {
+        return Err("key material differs from backup".to_string());
+    }
+    Ok(())
+}
+
+/// What a scan produced (host policy decides what to do with it).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CorePrepare {
+    /// Hand the key to the core this session.
+    pub use_key: bool,
+    /// Plaintext databases converted this run.
+    pub migrated: usize,
+    /// Already encrypted with our key.
+    pub already: usize,
+    /// Unreadable even with our key (stays locked this session).
+    pub locked: usize,
+    /// Migrations that failed this run (nothing was lost; they retry next
+    /// start). Drives the use-key policy below.
+    pub failed: usize,
+}
+
+/// Scan, classify and migrate each database; return the counts and the
+/// use-key policy. The policy (shared by both hosts): a key is handed over
+/// when it does not strand every database — if nothing is encrypted yet and
+/// a migration just failed, run keyless and retry next start; with
+/// something already encrypted the key must go over (those databases
+/// cannot open without it), and failed plaintext ones surface as locked.
+pub fn prepare_dbs(mut dbs: Vec<PathBuf>, key_hex: Option<&str>, log: &dyn Fn(&str)) -> CorePrepare {
+    let mut state = CorePrepare::default();
+
+    // Crash between the two swap renames: dc.db gone, plaintext backup
+    // present. Restore it first — otherwise the core would create a fresh
+    // database in its place and the next start would prune the backup.
+    for db in &dbs {
+        let bak = sibling(db, PLAIN_BAK);
+        if !db.exists() && opens(&bak, None) {
+            log(&format!("restoring plaintext backup over missing {}", db.display()));
+            if let Err(e) = fs::rename(&bak, db) {
+                log(&format!("restore failed for {}: {e}", db.display()));
+            }
+        }
+    }
+    dbs.retain(|db| db.is_file());
+
+    // Classify (and migrate) each database. A `true` result means "restore
+    // path reclassified this one" — it is re-examined on a second pass.
+    for _ in 0..2 {
+        let mut redo = Vec::new();
+        for db in &dbs {
+            let recount = match classify(db, key_hex) {
+                Kind::Plain => {
+                    let Some(k) = key_hex else { continue };
+                    match convert(db, None, k, "plain.bak", "migrating", log) {
+                        Ok(()) => {
+                            state.migrated += 1;
+                            log(&format!("migrated {}", db.display()));
+                        }
+                        Err(e) => {
+                            state.failed += 1;
+                            log(&format!("MIGRATION FAILED for {}: {e}", db.display()));
+                        }
+                    }
+                    false
+                }
+                Kind::Ours => {
+                    state.already += 1;
+                    let _ = fs::remove_file(sibling(db, "migrating"));
+                    // The encrypted copy opens with the key. Drop the
+                    // migration backup only once it is proven to hold the
+                    // same data (never a fresh db over a lost file).
+                    let bak = sibling(db, "plain.bak");
+                    if bak.exists() {
+                        match key_hex.map(|k| bak_superseded(db, &bak, None, k)) {
+                            Some(Ok(())) => {
+                                let _ = fs::remove_file(&bak);
+                            }
+                            Some(Err(e)) => log(&format!("KEEPING backup {}: {e}", bak.display())),
+                            None => {}
+                        }
+                    }
+                    false
+                }
+                Kind::Foreign => {
+                    // Foreign = "did not open with THIS key": a healthy
+                    // encrypted db with a missing/other key lands here too.
+                    // Never replace it with the plaintext backup. Only the
+                    // migration marker proves an unfinished swap, and even
+                    // then the live file is quarantined, never deleted.
+                    let bak = sibling(db, "plain.bak");
+                    let marker = sibling(db, "migrating");
+                    if marker.exists() && bak.exists() && opens(&bak, None) {
+                        match rollback_unfinished(db, &bak, &marker, log) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                log(&format!("rollback FAILED for {}: {e}", db.display()));
+                                state.locked += 1;
+                                false
+                            }
+                        }
+                    } else {
+                        if bak.exists() {
+                            log(&format!("LOCKED {} (keeping {} untouched)", db.display(), bak.display()));
+                        }
+                        state.locked += 1;
+                        false
+                    }
+                }
+            };
+            if recount {
+                redo.push(db.clone());
+            }
+        }
+        if redo.is_empty() {
+            break;
+        }
+        dbs = redo;
+    }
+
+    state.use_key = key_hex.is_some() && (state.already + state.migrated > 0 || state.failed == 0);
+    state
+}
+
+/// The one place the DEK format is decided. Accepts the bare 64-hex form
+/// (Android shell) or the raw SQLCipher `x'<hex>'` form (desktop shell) and
+/// returns lower-case bare hex, or None when it is not a 256-bit key.
+pub fn canonical_dek(s: &str) -> Option<String> {
+    let s = s.trim();
+    let hex = s
+        .strip_prefix("x'")
+        .or_else(|| s.strip_prefix("X'"))
+        .and_then(|r| r.strip_suffix('\''))
+        .unwrap_or(s);
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// The value the core gets in `VELTA_DB_KEY`: always `x'<hex>'`, the only
+/// form the core treats as a raw key and `AttachmentKey::from_db_key` accepts.
+pub fn core_env_key(hex: &str) -> String {
+    format!("x'{hex}'")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const OTHER: &str = "ff112233445566778899aabbccddeeff00112233445566778899aabbccddee00";
+    // Rekey pair: legacy (high-nibble-doubled) form of KEY2.
+    const KEY2: &str = "0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210";
+
+    fn log_noop(_: &str) {}
+    fn old_of(new: &str) -> String {
+        new.as_bytes()
+            .chunks(2)
+            .flat_map(|pair| [pair[0] as char, pair[0] as char])
+            .collect()
+    }
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "velta-dbkey-core-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A tiny stand-in for a core database: the counted tables exist and a
+    /// marker row is in msgs, so verification has something to bite on.
+    fn plant_plain_db(dir: &Path, rows: i64) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        let db = dir.join("dc.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+             CREATE TABLE chats (id INTEGER PRIMARY KEY);
+             CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+             CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+             INSERT INTO config (keyname, value) VALUES ('addr', 'me@example.org');
+             CREATE TABLE keypairs (id INTEGER PRIMARY KEY);
+             PRAGMA user_version = 7;",
+        )
+        .unwrap();
+        for i in 0..rows {
+            conn.execute("INSERT INTO msgs (txt) VALUES (?1)", [&format!("m{i}")])
+                .unwrap();
+        }
+        drop(conn);
+        db
+    }
+
+    fn keyed_count(db: &Path, hex: &str, sql: &str) -> i64 {
+        let c = Connection::open(db).unwrap();
+        c.pragma_update(None, "key", format!("x'{hex}'")).unwrap();
+        c.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn sibling_naming_matches_plan() {
+        let db = Path::new("/x/accounts/uuid/dc.db");
+        assert_eq!(sibling(db, "enc"), PathBuf::from("/x/accounts/uuid/dc.db.enc"));
+        assert_eq!(sibling(db, PLAIN_BAK), PathBuf::from("/x/accounts/uuid/dc.db.plain.bak"));
+    }
+
+    #[test]
+    fn canonical_dek_accepts_both_forms_and_refuses_the_rest() {
+        let hex = "ab".repeat(32);
+        for form in [hex.clone(), format!("x'{hex}'"), format!("X'{}'", hex.to_uppercase())] {
+            assert_eq!(canonical_dek(&form).as_deref(), Some(hex.as_str()));
+            assert_eq!(core_env_key(&hex), format!("x'{hex}'"));
+        }
+        assert_eq!(canonical_dek("nothex"), None);
+        assert_eq!(canonical_dek(&"a".repeat(63)), None);
+    }
+
+    #[test]
+    fn migration_round_trip_and_rollback_copy() {
+        let dir = tmpdir("roundtrip");
+        let db = plant_plain_db(&dir.join("acc1"), 3);
+
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!((p.migrated, p.already, p.locked, p.use_key), (1, 0, 0, true));
+
+        // Encrypted now, plaintext no longer; rows and version survived.
+        assert!(!opens(&db, None));
+        assert!(!opens(&db, Some(OTHER)));
+        assert_eq!(keyed_count(&db, KEY, "SELECT count(*) FROM msgs"), 3);
+        assert_eq!(keyed_count(&db, KEY, "PRAGMA user_version"), 7);
+        // The rollback copy exists until the next startup verifies it,
+        // and still holds the same schema, readable as plaintext.
+        let bak = dir.join("acc1").join("dc.db.plain.bak");
+        assert!(opens(&bak, None));
+
+        // Second startup: classified ours, backup pruned, still keyed.
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!((p.migrated, p.already, p.use_key), (0, 1, true));
+        assert!(!bak.exists());
+        assert_eq!(keyed_count(&db, KEY, "SELECT count(*) FROM msgs"), 3);
+    }
+
+    #[test]
+    fn foreign_database_is_locked_never_touched() {
+        let dir = tmpdir("foreign");
+        let db = plant_plain_db(&dir.join("acc1"), 1);
+        // A completed previous lifecycle: encrypted with someone else's key,
+        // its rollback copy already pruned.
+        prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(OTHER), &log_noop);
+        let _ = fs::remove_file(dir.join("acc1").join("dc.db.plain.bak"));
+        assert!(!opens(&db, None));
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!((p.locked, p.already, p.migrated), (1, 0, 0));
+        // Untouched: still exactly the bytes the other key produced.
+        assert!(opens(&db, Some(OTHER)));
+        assert!(!dir.join("acc1").join("dc.db.plain.bak").exists());
+    }
+
+    #[test]
+    fn interrupted_swap_restores_then_migrates() {
+        let dir = tmpdir("interrupted");
+        let db = plant_plain_db(&dir.join("acc1"), 2);
+        fs::rename(&db, dir.join("acc1").join("dc.db.plain.bak")).unwrap();
+        fs::write(&db, b"not a database at all").unwrap();
+        // Without the migration marker nothing proves a swap was interrupted:
+        // the unreadable file is left alone and the backup kept.
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!((p.locked, p.migrated), (1, 0));
+        assert!(dir.join("acc1").join("dc.db.plain.bak").exists());
+        fs::write(dir.join("acc1").join("dc.db.migrating"), b"1").unwrap();
+
+        // The marked interrupted swap is rolled back to the plaintext backup
+        // and the migration is redone in the same run.
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!((p.locked, p.migrated, p.already), (0, 1, 0));
+        assert!(!opens(&db, None));
+        assert!(opens(&db, Some(KEY)));
+        assert_eq!(keyed_count(&db, KEY, "SELECT count(*) FROM msgs"), 2);
+    }
+
+    /// Crash after `dc.db -> dc.db.plain.bak` but before `dc.db.enc ->
+    /// dc.db`: no live db at all. Must restore and re-migrate, not let the
+    /// core create a fresh database and later prune the only copy.
+    #[test]
+    fn crash_between_renames_restores_and_remigrates() {
+        let dir = tmpdir("crash-renames");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 4);
+        fs::rename(&db, acc.join("dc.db.plain.bak")).unwrap();
+        // A half-written export may also be left behind.
+        fs::write(acc.join("dc.db.enc"), b"partial").unwrap();
+        assert!(!db.exists());
+
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!((p.migrated, p.locked, p.use_key), (1, 0, true));
+        assert_eq!(keyed_count(&db, KEY, "SELECT count(*) FROM msgs"), 4);
+        assert!(!acc.join("dc.db.enc").exists());
+
+        // Next start: backup verified against the live db, then pruned.
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!(p.already, 1);
+        assert!(!acc.join("dc.db.plain.bak").exists());
+    }
+
+    /// The original failure: a FRESH keyed db sits where the data was and
+    /// the plaintext backup still has it. The backup must never be pruned.
+    #[test]
+    fn backup_kept_when_live_db_is_not_the_same_data() {
+        let dir = tmpdir("fresh-over");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 5);
+        let bak = acc.join("dc.db.plain.bak");
+        fs::rename(&db, &bak).unwrap();
+        // Fresh empty keyed db (what the core would create).
+        {
+            let c = Connection::open(&db).unwrap();
+            c.pragma_update(None, "key", format!("x'{KEY}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        assert!(opens(&db, Some(KEY)));
+
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!(p.already, 1);
+        assert!(bak.exists(), "backup with more data must be kept");
+        assert!(opens(&bak, None));
+    }
+
+    /// The 12-02 audit bug: counts shrink in real use (message deletes,
+    /// ephemeral housekeeping), so a grow-only check kept the plaintext
+    /// backup forever next to the encrypted database. A shrunk live db
+    /// with the same identity must still prune it.
+    #[test]
+    fn shrunk_live_db_still_prunes_the_backup() {
+        let dir = tmpdir("shrunk");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 3);
+        assert!(convert(&db, None, KEY, "plain.bak", "migrating", &log_noop).is_ok());
+        let bak = acc.join("dc.db.plain.bak");
+        assert!(bak.exists());
+        // A session deleted every message before the next startup.
+        {
+            let c = Connection::open(&db).unwrap();
+            c.pragma_update(None, "key", format!("x'{KEY}'")).unwrap();
+            c.execute("DELETE FROM msgs", []).unwrap();
+        }
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!(p.already, 1);
+        assert!(!bak.exists(), "identity matches: backup pruned despite the shrink");
+    }
+
+    /// The address alone is not the whole identity: the same address over
+    /// different OpenPGP key material keeps the backup.
+    #[test]
+    fn backup_kept_when_key_material_differs() {
+        let dir = tmpdir("keymat");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 1);
+        let bak = acc.join("dc.db.plain.bak");
+        fs::rename(&db, &bak).unwrap();
+        {
+            let c = Connection::open(&db).unwrap();
+            c.pragma_update(None, "key", format!("x'{KEY}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 INSERT INTO config (keyname, value) VALUES ('addr', 'me@example.org');
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY, public_key BLOB, private_key BLOB);
+                 INSERT INTO keypairs (public_key, private_key) VALUES (x'aa', x'bb');",
+            )
+            .unwrap();
+        }
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!(p.already, 1);
+        assert!(bak.exists(), "different key material: backup kept");
+    }
+
+    /// A backup that never held an identity (fresh, unconfigured account)
+    /// has nothing of value — dropped regardless of the live db.
+    #[test]
+    fn identityless_backup_is_pruned() {
+        let dir = tmpdir("noident");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 1);
+        let bak = acc.join("dc.db.plain.bak");
+        fs::rename(&db, &bak).unwrap();
+        {
+            let c = Connection::open(&bak).unwrap();
+            c.execute("DELETE FROM config", []).unwrap();
+        }
+        {
+            let c = Connection::open(&db).unwrap();
+            c.pragma_update(None, "key", format!("x'{KEY}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!(p.already, 1);
+        assert!(!bak.exists(), "identityless backup pruned");
+    }
+
+    /// Marker (proof of an unfinished swap) => quarantine, never delete.
+    #[test]
+    fn marker_rollback_quarantines_instead_of_deleting() {
+        let dir = tmpdir("quarantine");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 2);
+        fs::rename(&db, acc.join("dc.db.plain.bak")).unwrap();
+        fs::write(&db, b"torn garbage not a database").unwrap();
+        fs::write(acc.join("dc.db.migrating"), b"1").unwrap();
+
+        let _ = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+
+        assert!(fs::read_dir(&acc).unwrap().flatten().any(|e| e
+            .file_name()
+            .to_string_lossy()
+            .starts_with("dc.db.locked-")));
+    }
+
+    /// Rekeys ride the same convert: a legacy-keyed database moves to the
+    /// new key, the old copy stays until the identity proof, and a failed
+    /// rekey leaves the source on the old key untouched.
+    #[test]
+    fn rekey_moves_a_legacy_database_and_keeps_it_on_failure() {
+        let old = old_of(KEY2);
+        let dir = tmpdir("rekey");
+        let acc = dir.join("acc1");
+        let db = {
+            let p = acc.join("dc.db");
+            fs::create_dir_all(&acc).unwrap();
+            let c = Connection::open(&p).unwrap();
+            c.pragma_update(None, "key", format!("x'{old}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 INSERT INTO config (keyname, value) VALUES ('addr', 'a@example.org');
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);
+                 INSERT INTO msgs (txt) VALUES ('hello'), ('loop');",
+            )
+            .unwrap();
+            drop(c);
+            p
+        };
+
+        assert!(convert(&db, Some(&old), KEY2, "oldkey.bak", "rekeying", &log_noop).is_ok());
+        assert_eq!(keyed_count(&db, KEY2, "SELECT count(*) FROM msgs"), 2);
+        assert!(!opens(&db, Some(&old)));
+        let bak = acc.join("dc.db.oldkey.bak");
+        assert!(bak.exists());
+        // Identity proof drops the old copy on the next start.
+        assert!(bak_superseded(&db, &bak, Some(&old), KEY2).is_ok());
+        fs::remove_file(&bak).unwrap();
+
+        // A database that fails verification keeps its bytes and its key.
+        let bad = acc.join("bad.db");
+        {
+            let c = Connection::open(&bad).unwrap();
+            c.pragma_update(None, "key", format!("x'{old}'")).unwrap();
+            c.execute_batch("CREATE TABLE other (x TEXT); INSERT INTO other VALUES ('x');")
+                .unwrap();
+        }
+        assert!(convert(&bad, Some(&old), KEY2, "oldkey.bak", "rekeying", &log_noop).is_err());
+        let c = Connection::open(&bad).unwrap();
+        c.pragma_update(None, "key", format!("x'{old}'")).unwrap();
+        let n: i64 = c.query_row("SELECT count(*) FROM other", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "database untouched");
+    }
+
+    /// Crash points of a rekey: (a) marker set, live file still old — the
+    /// rekey is redone; (c) swap done, marker left — nothing to do and the
+    /// old copy is pruned. A live file that opens with either key is whole.
+    #[test]
+    fn rekey_crash_between_steps_leaves_a_database_that_opens_with_one_key() {
+        let old = old_of(KEY2);
+
+        // (a) stopped after the marker, before the swap: live file still old.
+        let dir = tmpdir("rekey-crash-a");
+        let db = {
+            let p = dir.join("1/dc.db");
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let c = Connection::open(&p).unwrap();
+            c.pragma_update(None, "key", format!("x'{old}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 INSERT INTO config (keyname, value) VALUES ('addr', 'a@example.org');
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);
+                 INSERT INTO msgs (txt) VALUES ('hello'), ('loop');",
+            )
+            .unwrap();
+            p
+        };
+        fs::write(dir.join("1/dc.db.rekeying"), b"1").unwrap();
+        fs::write(dir.join("1/dc.db.enc"), b"half written garbage").unwrap();
+        assert_eq!(keyed_count(&db, &old, "SELECT count(*) FROM msgs"), 2);
+        assert!(convert(&db, Some(&old), KEY2, "oldkey.bak", "rekeying", &log_noop).is_ok());
+        assert_eq!(keyed_count(&db, KEY2, "SELECT count(*) FROM msgs"), 2);
+        assert!(!dir.join("1/dc.db.rekeying").exists());
+
+        // (c) stopped after the swap, marker still there: the new file is live.
+        let dir = tmpdir("rekey-crash-c");
+        let db = {
+            let p = dir.join("1/dc.db");
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let c = Connection::open(&p).unwrap();
+            c.pragma_update(None, "key", format!("x'{KEY2}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 INSERT INTO config (keyname, value) VALUES ('addr', 'a@example.org');
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);
+                 INSERT INTO msgs (txt) VALUES ('hello'), ('loop');",
+            )
+            .unwrap();
+            p
+        };
+        fs::write(dir.join("1/dc.db.rekeying"), b"1").unwrap();
+        let p = prepare_dbs(account_dbs(&dir, &["plain.bak"], &log_noop), Some(KEY2), &log_noop);
+        assert_eq!(p.already, 1);
+        assert_eq!(keyed_count(&db, KEY2, "SELECT count(*) FROM msgs"), 2);
+        assert!(!dir.join("1/dc.db.rekeying").exists());
+        assert!(!dir.join("1/dc.db.oldkey.bak").exists());
+    }
+}

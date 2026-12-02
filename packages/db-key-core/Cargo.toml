@@ -1,0 +1,22 @@
+[package]
+name = "velta-dbkey"
+version = "0.1.0"
+edition = "2021"
+
+# Shared plaintext → SQLCipher migration core (#178, and the 12-02 audit
+# finding that the desktop shell and the KMP shim carried two copies that
+# had already drifted — a fix then had to be made twice, see PR #664).
+# Host-specific logic stays in the hosts: the Tauri shell owns the keychain,
+# PIN and Windows Hello custody; the shim owns the legacy-key rekey and the
+# attachment re-encryption scan. Both call into here for the file work:
+# classification, sqlcipher_export + verify + swap, interrupted-swap
+# rollback, and the identity proof before a migration backup is deleted.
+#
+# The rusqlite feature set MUST match the hosts' (bundled SQLCipher with
+# vendored OpenSSL) so cargo builds one SQLCipher for everything.
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
+
+[dev-dependencies]
+tempfile = "3"

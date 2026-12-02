@@ -22,7 +22,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use rusqlite::Connection;
+// The shared migration core (12-02 audit finding 5: the shell and the shim
+// carried two drifting copies of this code — one implementation now).
+use velta_dbkey::{opens, prepare_dbs, sync_dir};
 
 /// Install `VELTA_DB_KEY` for this process. This is the only writer of that
 /// variable in the crate.
@@ -46,19 +48,6 @@ pub fn install_env(raw: &str) {
 const KEYCHAIN_SERVICE: &str = "chat.velta.dbkey";
 #[cfg(not(target_os = "android"))]
 const KEYCHAIN_USER: &str = "default";
-
-/// Tables whose row counts must survive the migration byte-identical.
-const COUNT_TABLES: [&str; 5] = ["msgs", "chats", "contacts", "config", "keypairs"];
-
-/// A db we can classify.
-enum Kind {
-    /// Opens without a key.
-    Plain,
-    /// Opens with our key (already migrated, or created keyed).
-    Ours,
-    /// Opens with neither — wrong or missing key. LOCKED, never touched.
-    Foreign,
-}
 
 pub struct Prepare {
     /// Pass the key to the sidecar this session.
@@ -218,19 +207,10 @@ fn create_dek(entry: Option<&keyring::Entry>) -> Option<String> {
 
 /// Every `<root>/<uuid>/dc.db` — including accounts whose `dc.db` is
 /// missing but whose migration backup `dc.db.plain.bak` exists (a crash
-/// between the two swap renames).
+/// between the two swap renames). The shared scanner with this host's
+/// backup suffixes.
 fn account_dbs(accounts_root: &Path) -> Vec<PathBuf> {
-    match std::fs::read_dir(accounts_root) {
-        Ok(entries) => entries
-            .flatten()
-            .map(|e| e.path().join("dc.db"))
-            .filter(|db| db.is_file() || sibling(db, "plain.bak").is_file())
-            .collect(),
-        Err(e) => {
-            log(&format!("cannot read {}: {e}", accounts_root.display()));
-            Vec::new()
-        }
-    }
+    velta_dbkey::account_dbs(accounts_root, &["plain.bak"], &log)
 }
 
 /// Any database that is not plaintext (or an unrecoverable interrupted
@@ -241,335 +221,17 @@ pub fn has_encrypted(accounts_root: &Path) -> bool {
         .any(|db| db.is_file() && !opens(db, None))
 }
 
-/// fsync a file (and on unix its directory) so a rename after it cannot
-/// publish an empty or torn file after a power loss.
-fn sync_file(path: &Path) -> std::io::Result<()> {
-    // Windows: FlushFileBuffers refuses read-only handles (os error 5) —
-    // open for writing or every migration fails its fsync step.
-    std::fs::OpenOptions::new().write(true).open(path)?.sync_all()
-}
-
-fn sync_dir(dir: &Path) {
-    #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
-    #[cfg(not(unix))]
-    let _ = dir; // Windows: no std directory fsync; the .bak covers it.
-}
-
-/// Before the migration backup is deleted: the encrypted live database
-/// must descend from the backup, never be a fresh db created over a lost
-/// file. Row counts prove nothing — real use shrinks them (message
-/// deletes, ephemeral housekeeping), and a grow-only check then kept the
-/// plaintext backup forever next to the encrypted database it was
-/// replaced by. The identity is the proof: the account address and the
-/// OpenPGP key material must be the same. A backup that never held an
-/// identity (a fresh, unconfigured account) has nothing of value in it
-/// and is dropped regardless.
-fn bak_superseded(db: &Path, bak: &Path, key_hex: &str) -> Result<(), String> {
-    let plain = Connection::open(bak).map_err(|e| e.to_string())?;
-    let enc = Connection::open(db).map_err(|e| e.to_string())?;
-    enc.pragma_update(None, "key", format!("x'{key_hex}'"))
-        .map_err(|e| e.to_string())?;
-    let addr = |c: &Connection| -> Option<String> {
-        c.query_row("SELECT value FROM config WHERE keyname='addr'", [], |r| r.get(0))
-            .ok()
-    };
-    let keys = |c: &Connection| -> String {
-        c.query_row(
-            "SELECT coalesce(group_concat(hex(public_key)), '') FROM \
-             (SELECT public_key FROM keypairs ORDER BY id)",
-            [],
-            |r| r.get::<_, Option<String>>(0),
-        )
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-    };
-    let (bak_addr, bak_keys) = (addr(&plain), keys(&plain));
-    if bak_addr.is_none() && bak_keys.is_empty() {
-        return Ok(());
-    }
-    if bak_addr != addr(&enc) {
-        return Err("identity (addr) differs from backup".to_string());
-    }
-    if bak_keys != keys(&enc) {
-        return Err("key material differs from backup".to_string());
-    }
-    Ok(())
-}
-
-fn opens(path: &Path, key_hex: Option<&str>) -> bool {
-    let Ok(conn) = Connection::open(path) else {
-        return false;
-    };
-    if let Some(hex) = key_hex {
-        if conn
-            .pragma_update(None, "key", format!("x'{hex}'"))
-            .is_err()
-        {
-            return false;
-        }
-    }
-    conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
-        .is_ok()
-}
-
-fn classify(path: &Path, key_hex: Option<&str>) -> Kind {
-    if opens(path, None) {
-        return Kind::Plain;
-    }
-    if key_hex.is_some_and(|k| opens(path, Some(k))) {
-        return Kind::Ours;
-    }
-    Kind::Foreign
-}
-
-/// `dc.db` → `dc.db.<suffix>` on the same directory.
-fn sibling(db: &Path, suffix: &str) -> PathBuf {
-    let mut name = db.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{suffix}"));
-    db.with_file_name(name)
-}
-
-/// One-time plaintext → SQLCipher migration with rollback (plan §3.2):
-/// checkpoint, `sqlcipher_export` into `dc.db.enc`, verify (integrity,
-/// user_version, row counts), then swap, keeping the plaintext bytes in
-/// `dc.db.plain.bak` until the NEXT startup confirms the encrypted copy
-/// opens with the key. Any failure leaves the plaintext database in place.
-fn migrate(db: &Path, key_hex: &str) -> Result<(), String> {
-    let key = format!("x'{key_hex}'");
-    let enc = sibling(db, "enc");
-    let _ = std::fs::remove_file(&enc);
-
-    let run = || -> Result<(), String> {
-        let plain = Connection::open(db).map_err(|e| format!("open plain failed: {e}"))?;
-        plain
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-            .map_err(|e| format!("checkpoint failed: {e}"))?;
-        plain
-            .execute(
-                "ATTACH DATABASE ? AS enc KEY ?",
-                rusqlite::params![enc.to_string_lossy(), key],
-            )
-            .map_err(|e| format!("attach failed: {e}"))?;
-        if let Err(e) = plain.execute_batch("SELECT sqlcipher_export('enc');") {
-            let _ = plain.execute_batch("DETACH DATABASE enc;");
-            return Err(format!("sqlcipher_export failed: {e}"));
-        }
-        plain
-            .execute_batch("DETACH DATABASE enc;")
-            .map_err(|e| format!("detach failed: {e}"))?;
-        let user_version: i64 = plain
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .map_err(|e| e.to_string())?;
-        drop(plain);
-
-        let v = Connection::open(&enc).map_err(|e| format!("reopen enc failed: {e}"))?;
-        v.pragma_update(None, "key", &key)
-            .map_err(|e| format!("key on enc failed: {e}"))?;
-        let integrity: String = v
-            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-            .map_err(|e| e.to_string())?;
-        if integrity != "ok" {
-            return Err(format!("integrity_check on enc: {integrity}"));
-        }
-        let enc_version: i64 = v
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .map_err(|e| e.to_string())?;
-        if enc_version != user_version {
-            v.pragma_update(None, "user_version", user_version)
-                .map_err(|e| format!("user_version copy failed: {e}"))?;
-        }
-        for table in COUNT_TABLES {
-            let plain_n: i64 = {
-                let c = Connection::open(db).map_err(|e| e.to_string())?;
-                c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-                    .map_err(|e| format!("{table}: {e}"))?
-            };
-            let enc_n: i64 = v
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-                .map_err(|e| format!("{table}: {e}"))?;
-            if plain_n != enc_n {
-                return Err(format!("row count mismatch on {table}: {plain_n} vs {enc_n}"));
-            }
-        }
-        drop(v);
-        Ok(())
-    };
-
-    if let Err(e) = run().and_then(|()| sync_file(&enc).map_err(|e| format!("fsync enc failed: {e}"))) {
-        let _ = std::fs::remove_file(&enc);
-        return Err(e);
-    }
-    let dir = db.parent().unwrap_or(Path::new("."));
-
-    // Same-volume renames do not copy. Windows has no std directory fsync;
-    // the .bak survives until the next startup verifies the swap anyway.
-    let marker = sibling(db, "migrating");
-    if let Err(e) = std::fs::write(&marker, b"1").and_then(|()| sync_file(&marker)) {
-        let _ = std::fs::remove_file(&enc);
-        return Err(format!("marker write failed: {e}"));
-    }
-    let swapped = std::fs::rename(db, sibling(db, "plain.bak")).is_ok()
-        && match std::fs::rename(&enc, db) {
-            Ok(()) => true,
-            Err(e) => {
-                log(&format!("second rename failed, restoring backup: {e}"));
-                let _ = std::fs::rename(sibling(db, "plain.bak"), db);
-                false
-            }
-        };
-    sync_dir(dir);
-    if !swapped {
-        let _ = std::fs::remove_file(&enc);
-        let _ = std::fs::remove_file(&marker);
-        return Err("swap failed".to_string());
-    }
-    let _ = std::fs::remove_file(&marker);
-    let _ = std::fs::remove_file(sibling(db, "wal"));
-    let _ = std::fs::remove_file(sibling(db, "shm"));
-    Ok(())
-}
-
-/// Interrupted-migration rollback, only reached with the marker present.
-/// The unreadable live file is quarantined, never deleted; errors surface.
-fn rollback_unfinished(db: &Path, bak: &Path, marker: &Path) -> Result<(), String> {
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let locked = sibling(db, &format!("locked-{ts}"));
-    std::fs::rename(db, &locked).map_err(|e| format!("quarantine: {e}"))?;
-    if let Err(e) = std::fs::rename(bak, db) {
-        let _ = std::fs::rename(&locked, db);
-        return Err(format!("restore backup: {e}"));
-    }
-    let _ = std::fs::remove_file(marker);
-    log(&format!("rolled back unfinished migration; live db kept as {}", locked.display()));
-    Ok(())
-}
-
 /// Scan, migrate and decide whether the sidecar may get the key. Called
 /// once per desktop startup, before the sidecar exists.
 #[cfg(any(target_os = "android", test))]
 pub fn prepare(accounts_root: &Path, key_hex: Option<&str>) -> Prepare {
-    prepare_dbs(account_dbs(accounts_root), key_hex)
-}
-
-fn prepare_dbs(mut dbs: Vec<PathBuf>, key_hex: Option<&str>) -> Prepare {
-    let mut state = Prepare {
-        use_key: false,
-        migrated: 0,
-        already: 0,
-        locked: 0,
-    };
-    let mut failed = 0;
-
-    // Crash between the two swap renames: dc.db gone, plaintext backup
-    // present. Restore it first — otherwise the core would create a fresh
-    // database in its place and the next start would prune the backup.
-    for db in &dbs {
-        let bak = sibling(db, "plain.bak");
-        if !db.exists() && opens(&bak, None) {
-            log(&format!("restoring plaintext backup over missing {}", db.display()));
-            if let Err(e) = std::fs::rename(&bak, db) {
-                log(&format!("restore failed for {}: {e}", db.display()));
-            }
-        }
+    let core = prepare_dbs(account_dbs(accounts_root), key_hex, &log);
+    Prepare {
+        use_key: core.use_key,
+        migrated: core.migrated,
+        already: core.already,
+        locked: core.locked,
     }
-    dbs.retain(|db| db.is_file());
-
-    // Classify (and migrate) each database. A `None` result means "restore
-    // path reclassified this one" — it is re-examined on a second pass.
-    for _ in 0..2 {
-        let mut redo = Vec::new();
-        for db in &dbs {
-            let recount = match classify(db, key_hex) {
-                Kind::Plain => {
-                    let Some(k) = key_hex else { continue };
-                    match migrate(db, k) {
-                        Ok(()) => {
-                            state.migrated += 1;
-                            log(&format!("migrated {}", db.display()));
-                        }
-                        Err(e) => {
-                            failed += 1;
-                            log(&format!("MIGRATION FAILED for {}: {e}", db.display()));
-                        }
-                    }
-                    false
-                }
-                Kind::Ours => {
-                    state.already += 1;
-                    let _ = std::fs::remove_file(sibling(db, "migrating"));
-                    // The encrypted copy opens with the key. Drop the
-                    // migration backup only once it is proven to hold the
-                    // same data (never a fresh db over a lost file).
-                    let bak = sibling(db, "plain.bak");
-                    if bak.exists() {
-                        match key_hex.map(|k| bak_superseded(db, &bak, k)) {
-                            Some(Ok(())) => {
-                                let _ = std::fs::remove_file(&bak);
-                            }
-                            Some(Err(e)) => log(&format!(
-                                "KEEPING backup {}: {e}",
-                                bak.display()
-                            )),
-                            None => {}
-                        }
-                    }
-                    false
-                }
-                Kind::Foreign => {
-                    // Foreign = "did not open with THIS key": a healthy
-                    // encrypted db with a missing/other key lands here too.
-                    // Never replace it with the plaintext backup. Only the
-                    // migration marker proves an unfinished swap, and even
-                    // then the live file is quarantined, never deleted.
-                    let bak = sibling(db, "plain.bak");
-                    let marker = sibling(db, "migrating");
-                    if marker.exists() && bak.exists() && opens(&bak, None) {
-                        match rollback_unfinished(db, &bak, &marker) {
-                            Ok(()) => true,
-                            Err(e) => {
-                                log(&format!("rollback FAILED for {}: {e}", db.display()));
-                                state.locked += 1;
-                                false
-                            }
-                        }
-                    } else {
-                        if bak.exists() {
-                            log(&format!(
-                                "LOCKED {} (keeping {} untouched)",
-                                db.display(),
-                                bak.display()
-                            ));
-                        }
-                        state.locked += 1;
-                        false
-                    }
-                }
-            };
-            if recount {
-                redo.push(db.clone());
-            }
-        }
-        if redo.is_empty() {
-            break;
-        }
-        dbs = redo;
-    }
-
-    // A key is only handed over when it does not strand every database:
-    // if nothing is encrypted yet and a migration just failed, run this
-    // session unencrypted and retry next start instead of locking the user
-    // out. With something already encrypted the key must go over (those
-    // databases cannot open without it); failed plaintext ones surface as
-    // locked for this session and retry next start.
-    state.use_key = key_hex.is_some() && (state.already + state.migrated > 0 || failed == 0);
-    state
 }
 
 /// #527/#541: the core's accounts root is `<data>/` (shallow: uuid dirs
@@ -618,7 +280,7 @@ pub fn prepare_all(data_dir: &Path, key_hex: Option<&str>) -> Prepare {
             continue;
         }
         any_db = true;
-        let p = prepare_dbs(dbs, key_hex);
+        let p = prepare_dbs(dbs, key_hex, &log);
         any_key |= p.use_key;
         total.migrated += p.migrated;
         total.already += p.already;
@@ -1261,6 +923,7 @@ pub fn hello_unlock(data_dir: &Path, identity: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -1402,7 +1065,7 @@ mod tests {
             let acc = dir.join("acc1");
             let db = plant_plain_db(&acc, 3);
             std::fs::copy(&db, acc.join("dc.db.plain.bak")).unwrap();
-            assert!(migrate(&db, KEY).is_ok());
+            assert!(velta_dbkey::convert(&db, None, KEY, "plain.bak", "migrating", &log).is_ok());
             // migrate() renamed the plain copy to .plain.bak; re-plant an old one
             std::fs::write(acc.join("dc.db.plain.bak"), b"").unwrap();
             let bak = plant_plain_db(&dir.join("old"), 1);
@@ -1508,7 +1171,7 @@ mod tests {
         let dir = tmpdir();
         let acc = dir.join("acc1");
         let db = plant_plain_db(&acc, 3);
-        assert!(migrate(&db, KEY).is_ok());
+        assert!(velta_dbkey::convert(&db, None, KEY, "plain.bak", "migrating", &log).is_ok());
         let bak = acc.join("dc.db.plain.bak");
         assert!(bak.exists());
         // A session deleted every message before the next startup.
@@ -1607,16 +1270,6 @@ mod tests {
     }
 
     #[test]
-    fn sibling_naming_matches_plan() {
-        let db = Path::new("/x/accounts/uuid/dc.db");
-        assert_eq!(sibling(db, "enc"), PathBuf::from("/x/accounts/uuid/dc.db.enc"));
-        assert_eq!(
-            sibling(db, "plain.bak"),
-            PathBuf::from("/x/accounts/uuid/dc.db.plain.bak")
-        );
-    }
-
-    #[test]
     fn pin_wrap_roundtrip_and_backoff() {
         let dir = tmpdir();
         let wrap = pin_wrap_path(&dir);
@@ -1651,12 +1304,16 @@ mod tests {
         test_clock_advance(1_000);
         assert!(matches!(pin_wrap_open(&wrap, "000000"), PinOpen::Wrong { attempts: 2, delay_secs: 2 }));
 
-        // Immediately again: refused with the remaining wait, counter untouched.
+        // Immediately again: refused with the remaining wait, counter
+        // untouched. The remaining value is >= 1 s and NOT bounded above:
+        // the 2 s deadline is stored when the preceding derivation ENDS, so
+        // how much of it is left when this loop runs depends on how long
+        // that derivation took on this machine.
         let before = std::fs::read(&wrap).unwrap();
         let t = std::time::Instant::now();
         for pin in ["000000", "123456"] {
             match pin_wrap_open(&wrap, pin) {
-                PinOpen::Wrong { attempts: 2, delay_secs } => assert!((1..=2).contains(&delay_secs)),
+                PinOpen::Wrong { attempts: 2, delay_secs } => assert!(delay_secs >= 1),
                 _ => panic!("attempt inside the wait must be refused"),
             }
         }

@@ -10380,6 +10380,7 @@ dependencies = [
  "tokio-util",
  "ureq",
  "velta-attachment",
+ "velta-dbkey",
  "walkdir",
  "webpki-roots 0.26.11",
  "windows 0.59.0",
@@ -10397,6 +10398,13 @@ dependencies = [
  "rand 0.9.5",
  "sha2 0.10.9",
  "zeroize",
+]
+
+[[package]]
+name = "velta-dbkey"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
 ]
 
 [[package]]
