@@ -591,7 +591,7 @@ fn ensure_encrypted(context: &Context, path: &Path) -> Result<()> {
             Ok(_) => return Ok(()),
             Err(err) => {
                 if attempt < 4 && is_transient_lock(&err.error) {
-                    std::thread::sleep(std::time::Duration::from_millis(150 * attempt));
+                    std::thread::sleep(std::time::Duration::from_millis(150 * u64::from(attempt)));
                     continue;
                 }
                 return Err(err.error.into());
