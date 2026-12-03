@@ -53,6 +53,16 @@ function deferCalls(core, method) {
 }
 
 // Only the DOM/custom-element surface touched by the extracted app functions.
+// DOM-write budget counters (#678 regression guard): render paths that
+// commit lists must touch only the rows that changed. A test that expects
+// an incremental commit resets elWrites, runs, and asserts the budget — a
+// regression to a wholesale teardown (replaceChildren/appendChild of every
+// row) shows up as a blown budget instead of a silent flicker.
+const elWrites = { appendChild: 0, prepend: 0, replaceChildren: 0, replaceWith: 0, insertBefore: 0, remove: 0 };
+function resetWriteBudget() {
+  for (const k of Object.keys(elWrites)) elWrites[k] = 0;
+}
+
 class Element {
   constructor(tag = "div") {
     this.tagName = tag.toUpperCase();
@@ -69,23 +79,34 @@ class Element {
       contains: name => classes.has(name),
     };
   }
-  appendChild(child) { child.remove(); child.parent = this; this.children.push(child); return child; }
-  prepend(child) { child.remove(); child.parent = this; this.children.unshift(child); return child; }
+  appendChild(child) { if (this.__budgetRoot) elWrites.appendChild++; child.remove(); child.parent = this; this.children.push(child); return child; }
+  prepend(child) { elWrites.prepend++; child.remove(); child.parent = this; this.children.unshift(child); return child; }
   remove() {
+    elWrites.remove++;
     if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1);
     this.parent = null;
   }
   replaceChildren(...children) {
+    if (this.__budgetRoot) elWrites.replaceChildren++;
     for (const child of [...this.children]) child.remove();
     for (const child of children) this.appendChild(child);
   }
   replaceWith(child) {
+    elWrites.replaceWith++;
     const parent = this.parent;
     const index = parent.children.indexOf(this);
     child.remove();
     this.remove();
     parent.children.splice(index, 0, child);
     child.parent = parent;
+  }
+  insertBefore(child, before) {
+    elWrites.insertBefore++;
+    child.remove();
+    const index = before ? this.children.indexOf(before) : -1;
+    this.children.splice(index < 0 ? this.children.length : index, 0, child);
+    child.parent = this;
+    return child;
   }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
@@ -728,12 +749,16 @@ test("refreshChatHeadPresence diffs the head contact before replacing it (#678)"
 
   // Identical data: no swap — the header element (and its hover/focus
   // state) survives the refresh.
+  resetWriteBudget();
   await app.refreshChatHeadPresence(5);
+  assert.deepEqual(elWrites, { appendChild: 0, prepend: 0, replaceChildren: 0, replaceWith: 0, insertBefore: 0, remove: 0 }, "a no-change refresh does zero DOM writes");
   assert.equal(node("chat-head-info").children[0], head, "unchanged contact keeps the head element");
 
   // Presence flipped: exactly one swap, and the new contact lands.
   core.getContact = async () => ({ ...contact, online: true });
+  resetWriteBudget();
   await app.refreshChatHeadPresence(5);
+  assert.equal(elWrites.replaceWith, 1, "a real change swaps exactly one element");
   const fresh = node("chat-head-info").children[0];
   assert.notEqual(fresh, head, "changed presence swaps the head");
   assert.equal(fresh.chat.contact.online, true);
@@ -761,6 +786,7 @@ test("refreshChatList defers the fetch while another view owns the list, flushes
 // getChatList({ query }) on every ~3s typing ping and every 2% transfer step.
 test("chat-updated patches just the named row — no list refresh", async t => {
   const { app, core, timers, shown, node, emit } = setup(t);
+  node("chat-list").__budgetRoot = true;
   const { calls, names } = incrementalCore(core, [1, 2]);
   await app.refreshChatList();
   await flushTimers(timers);
@@ -768,6 +794,7 @@ test("chat-updated patches just the named row — no list refresh", async t => {
   const row1 = node("chat-list").children.find(el => el.chat?.id === 1);
 
   names.set(2, "chat 2 renamed");
+  resetWriteBudget();
   emit("chat-updated", { detail: { chatId: 2 } });
   await flushTimers(timers);
 
@@ -775,6 +802,10 @@ test("chat-updated patches just the named row — no list refresh", async t => {
   assert.deepEqual(calls.entries, [], "no entry-list refetch");
   assert.deepEqual(shown(), ["Diagnostics", "chat 1", "chat 2 renamed"]);
   assert.equal(node("chat-list").children.find(el => el.chat?.id === 1), row1, "the untouched row keeps its element");
+  assert.equal(elWrites.replaceWith, 1, "the touched row swaps via replaceWith");
+  assert.equal(elWrites.insertBefore, 0, "no list-level moves for a row patch");
+  // replaceChildren is asserted over on #677, which carries the per-row
+  // list commit — on this branch the wholesale commit still exists.
 });
 
 test("msgs-changed with a chat id patches the row; without one it takes the old path", async t => {
@@ -843,3 +874,4 @@ test("row patches defer while another view owns the list (#678 finding 3)", asyn
   assert.deepEqual(calls.items, [[2]], "dbg warnings: " + JSON.stringify(effects.warnings));
   assert.deepEqual(shown(), ["Diagnostics", "chat 1", "chat 2 renamed"]);
 });
+
