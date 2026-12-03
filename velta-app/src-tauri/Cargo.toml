@@ -94,6 +94,9 @@ rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"]
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 aes-gcm = "0.10"
 velta-attachment = { path = "../../packages/attachment-crypto" }
+# Shared plaintext → SQLCipher migration core: ONE implementation for this
+# shell and the KMP shim (12-02 audit: the two copies had drifted).
+velta-dbkey = { path = "../../packages/db-key-core" }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native-sync-persistent"] }

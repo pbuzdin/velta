@@ -45,6 +45,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 mod groups;
+pub(crate) mod vault;
 use groups::{
     append_log, check_group_name, delete_log, eff_ts, evaluate_incoming, load_group_log, load_groups, new_gid,
     read_log, roster_events, save_groups, scan_log, sys_kind, sys_rec, Evaluation, GroupFileRec, GroupLogRec, GroupMember,
@@ -357,6 +358,25 @@ fn shim_attachment_key() -> Option<velta_attachment::AttachmentKey> {
         })
         .ok()
         .flatten()
+}
+
+/// The key the vault seals the engine's state files with. Tests must not
+/// depend on the process-wide env (parallel tests set and clear it), so a
+/// per-test thread-local stands in, exactly like the desktop engine.
+fn engine_key() -> Option<velta_attachment::AttachmentKey> {
+    #[cfg(test)]
+    {
+        TEST_ENGINE_KEY.with(|k| k.borrow().clone())
+    }
+    #[cfg(not(test))]
+    {
+        shim_attachment_key()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ENGINE_KEY: std::cell::RefCell<Option<velta_attachment::AttachmentKey>> = const { std::cell::RefCell::new(None) };
 }
 
 fn copy_plain(src: &std::path::Path, dest: &std::path::Path) -> anyhow::Result<()> {
@@ -742,6 +762,8 @@ impl P2p {
         std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         std::fs::create_dir_all(&blobs_dir).with_context(|| format!("create {}", blobs_dir.display()))?;
 
+        // Seal (or refuse, when locked) the engine's own files before reading any.
+        vault::begin(&dir, engine_key())?;
         let secret = load_or_create_identity(&dir)?;
         let name = load_profile(&dir).unwrap_or_default();
 
@@ -860,6 +882,8 @@ impl P2p {
     /// should still drop their own `Arc` references afterwards.
     pub async fn close(&self) {
         self.cancel.cancel();
+        // From here on a late task can neither read nor write the state files.
+        vault::lock(&self.dir);
         // Give the accept/maintenance/session tasks a moment to unwind.
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -913,9 +937,9 @@ impl P2p {
             bail!("name must be 1-64 characters");
         }
         self.inner.lock().unwrap().name = name.clone();
-        std::fs::write(
-            self.dir.join("profile.json"),
-            serde_json::to_vec(&json!({ "name": name }))?,
+        vault::write(
+            &self.dir.join("profile.json"),
+            &serde_json::to_vec(&json!({ "name": name }))?,
         )?;
         Ok(())
     }
@@ -1327,24 +1351,11 @@ impl P2p {
         // Atomic swap: a beacon handler and the pairing flow can persist
         // concurrently, and an in-place truncate+write tears the file —
         // load_peers parses nothing then, and EVERY pairing looks gone.
-        // Unique tmp names keep two writers from clobbering each other's
-        // staging file; the rename is the commit point. Process death
-        // mid-write had the same failure mode.
+        // The vault writes atomically (temp + fsync + rename) and seals the
+        // file when a key is active; two writers are serialized by the
+        // engine lock above.
         let path = self.dir.join("peers.json");
-        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let tmp = self.dir.join(format!(
-            "peers.json.tmp{}",
-            TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let write = || -> Result<()> {
-            std::fs::write(&tmp, serde_json::to_vec(&PeersFile { peers })?)?;
-            std::fs::rename(&tmp, &path)?;
-            Ok(())
-        };
-        if let Err(e) = write() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
+        vault::write(&path, &serde_json::to_vec(&PeersFile { peers })?)?;
         Ok(())
     }
 
@@ -2342,18 +2353,18 @@ impl P2p {
     /// lock on every message: O(n) per send, O(n²) per conversation, and a
     /// stalled receive loop on slow disks.
     fn persist_messages(&self, node_id: &NodeId, append: &[StoredMsg]) {
-        let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.messages_path(node_id))
-        else {
-            return;
-        };
-        use std::io::Write;
+        let mut text = String::new();
         for msg in append {
             if let Ok(line) = serde_json::to_string(msg) {
-                let _ = writeln!(f, "{line}");
+                text.push_str(&line);
+                text.push('\n');
             }
+        }
+        if text.is_empty() {
+            return;
+        }
+        if let Err(e) = vault::append(&self.messages_path(node_id), text.as_bytes()) {
+            crate::log(&format!("loop: could not store messages for {node_id}: {e}"));
         }
     }
 
@@ -4354,9 +4365,11 @@ fn now_ms() -> u64 {
 
 fn load_or_create_identity(dir: &std::path::Path) -> Result<SecretKey> {
     let path = dir.join("identity.key");
-    if let Ok(hex) = std::fs::read_to_string(&path) {
+    if path.exists() {
+        // Never replace an identity we cannot read (sealed, locked, corrupt).
+        let hex = vault::read(&path).ok_or_else(|| anyhow!("identity key unreadable"))?;
         let bytes = HEXLOWER
-            .decode(hex.trim().as_bytes())
+            .decode(String::from_utf8_lossy(&hex).trim().as_bytes())
             .context("bad identity key")?;
         let bytes: [u8; 32] = bytes
             .try_into()
@@ -4365,19 +4378,18 @@ fn load_or_create_identity(dir: &std::path::Path) -> Result<SecretKey> {
     }
     let bytes: [u8; 32] = crate::random_bytes();
     let secret = SecretKey::from_bytes(&bytes);
-    std::fs::write(&path, HEXLOWER.encode(&bytes))?;
+    vault::write(&path, HEXLOWER.encode(&bytes).as_bytes())?;
     Ok(secret)
 }
 
 fn load_profile(dir: &std::path::Path) -> Option<String> {
-    let data = std::fs::read(dir.join("profile.json")).ok()?;
+    let data = vault::read(&dir.join("profile.json"))?;
     let value: Value = serde_json::from_slice(&data).ok()?;
     value["name"].as_str().map(|s| s.to_string())
 }
 
 fn load_peers(dir: &std::path::Path) -> Vec<PersistedPeer> {
-    std::fs::read(dir.join("peers.json"))
-        .ok()
+    vault::read(&dir.join("peers.json"))
         .and_then(|data| serde_json::from_slice::<PeersFile>(&data).ok())
         .map(|f| f.peers)
         .unwrap_or_default()
@@ -4385,7 +4397,7 @@ fn load_peers(dir: &std::path::Path) -> Vec<PersistedPeer> {
 
 fn load_messages(dir: &std::path::Path, node_id: &NodeId) -> Vec<StoredMsg> {
     let path = dir.join(format!("messages-{}.jsonl", HEXLOWER.encode(node_id.as_ref())));
-    let Ok(data) = std::fs::read_to_string(path) else {
+    let Some(data) = vault::read_log(&path) else {
         return Vec::new();
     };
     collapse_history(
@@ -4839,6 +4851,82 @@ mod tests {
         }
     }
 
+    /// End to end through the engine: with a DEK the identity, name, peers
+    /// and history are sealed on disk; closing the engine (app lock) closes
+    /// the directory; a keyless start over it is refused; the unlock start
+    /// brings back the SAME identity and history. (Desktop twin: same test
+    /// name in velta-app p2p.rs.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn engine_state_is_sealed_and_survives_lock_unlock() {
+        let mk = || {
+            velta_attachment::AttachmentKey::from_db_key(
+                "x'0f0e0d0c0b0a09080706050403020100ffeeddccbbaa99887766554433221100'",
+            )
+            .unwrap()
+            .unwrap()
+        };
+        TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = Some(mk()));
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = None);
+            }
+        }
+        let _clear = Clear;
+
+        let dir = temp_dir("seal-state");
+        let blobs = temp_dir("seal-state-blobs");
+        // State left by an older, keyless build.
+        let old_secret = HEXLOWER.encode(&[7u8; 32]);
+        std::fs::write(dir.join("identity.key"), &old_secret).unwrap();
+
+        let (tx, _rx) = std_mpsc::channel();
+        let a = P2p::start(dir.clone(), blobs.clone(), Sink::Test(tx)).await.unwrap();
+        let id = a.node_id();
+        assert_eq!(id, SecretKey::from_bytes(&[7u8; 32]).public(), "identity kept across the migration");
+        a.set_name("Sealed-Name-Zed".into()).unwrap();
+        let peer_id = SecretKey::from_bytes(&[9u8; 32]).public();
+        a.inner.lock().unwrap().peers.insert(peer_id, Peer {
+            kind: PeerKind::Paired, name: "P".into(), addrs: vec![], proto: 2,
+            live: vec![], connecting: false, queued: vec![], msgs: vec![],
+        });
+        a.persist_peers(&a.inner.lock().unwrap()).unwrap();
+        a.persist_messages(&peer_id, &[stored_out("m1", "history-secret-text", "sent")]);
+
+        let mut disk = Vec::new();
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            disk.extend(std::fs::read(e.path()).unwrap());
+        }
+        for (i, secret) in [&old_secret[..], "Sealed-Name-Zed", "history-secret-text", &peer_id.to_string()].iter().enumerate() {
+            // Name the probe by index: a failure must not print key material.
+            assert!(!disk.windows(secret.len()).any(|w| w == secret.as_bytes()), "probe #{i} on disk in plaintext");
+        }
+
+        // App lock: the engine closes, the key goes away.
+        a.close().await;
+        assert!(vault::read(&dir.join("identity.key")).is_none(), "closed engine cannot read its store");
+        assert!(a.set_name("late".into()).is_err(), "closed engine cannot write its store");
+        TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = None);
+        let (tx, _rx) = std_mpsc::channel();
+        assert!(
+            P2p::start(dir.clone(), blobs.clone(), Sink::Test(tx)).await.is_err(),
+            "a sealed store does not start without the key (and mints no new identity)"
+        );
+
+        // Unlock: same identity, name, peer and history.
+        TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = Some(mk()));
+        let (tx, _rx) = std_mpsc::channel();
+        let a2 = P2p::start(dir.clone(), blobs, Sink::Test(tx)).await.unwrap();
+        assert_eq!(a2.node_id(), id);
+        assert_eq!(a2.inner.lock().unwrap().name, "Sealed-Name-Zed");
+        let inner = a2.inner.lock().unwrap();
+        let peer = inner.peers.get(&peer_id).expect("peer restored");
+        assert_eq!(peer.msgs.len(), 1);
+        assert_eq!(peer.msgs[0].text, "history-secret-text");
+        drop(inner);
+        a2.close().await;
+    }
+
     /// Logs written by older builds hold a stale "queued" twin next to the
     /// flushed row; loading keeps one row per id with the latest state and
     /// rebuilds the send queue only from texts that are really still queued.
@@ -5068,7 +5156,7 @@ mod tests {
         assert_eq!(a.inner.lock().unwrap().peers[&c].name, "C");
         a.persist_peers(&a.inner.lock().unwrap()).unwrap();
         assert!(!peers_json_ids(&a).contains(&c.to_string()), "introduced member leaked into peers.json");
-        let raw = std::fs::read_to_string(a.dir.join("peers.json")).unwrap();
+        let raw = String::from_utf8(vault::read(&a.dir.join("peers.json")).unwrap()).unwrap();
         assert!(!raw.contains(&c.to_string()));
         assert!(peers_json_ids(&a).contains(&b.to_string()));
 

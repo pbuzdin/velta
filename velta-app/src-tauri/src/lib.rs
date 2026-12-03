@@ -4268,6 +4268,37 @@ fn sweep_backup_scratch(dir: &Path) {
     }
 }
 
+/// Staged copies of sent attachments (`uploads/`, AppLocalData): the core
+/// copies the bytes into the account blobdir during send, so a staged file
+/// is only needed for the send itself — but nothing deleted it afterwards,
+/// so every sent attachment left a duplicate in the app data forever. Sweep
+/// by age at boot (the backup-scratch pattern with a longer bound: no
+/// in-flight send or pending composer attachment survives days).
+const UPLOADS_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Removes files in `dir` older than [`UPLOADS_MAX_AGE`]. Flat on purpose:
+/// subdirectories are not ours to understand, so they are left alone.
+/// Returns how many files were removed.
+fn sweep_uploads_dir(dir: &Path, now: std::time::SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        if !entry.path().is_file() {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > UPLOADS_MAX_AGE);
+        if old && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn backup_scratch_file(dir: &Path) -> Result<(PathBuf, std::fs::File), String> {
     use std::io::ErrorKind;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -6275,6 +6306,14 @@ pub fn run() {
                     .join("logs");
                 set_mirror_log_dir(ext_logs);
             }
+            // Staged uploads: sweep the stale duplicates of already-sent
+            // attachments out of the app data (see UPLOADS_MAX_AGE).
+            if let Ok(base) = app.path().app_local_data_dir() {
+                let removed = sweep_uploads_dir(&base.join("uploads"), std::time::SystemTime::now());
+                if removed > 0 {
+                    log(&format!("uploads sweep: removed {removed} stale staged files"));
+                }
+            }
             // The loopback media server runs on every platform: Android's
             // asset protocol (WebViewAssetLoader) answers the first range
             // request but fails mid-file reads, so moov-at-end videos die in
@@ -6954,6 +6993,42 @@ mod backup_scratch_tests {
             assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         }
+    }
+}
+
+#[cfg(test)]
+mod uploads_sweep_tests {
+    use super::*;
+
+    #[test]
+    fn stale_staged_uploads_are_swept_fresh_ones_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let up = dir.path().join("uploads");
+        std::fs::create_dir_all(&up).unwrap();
+        let old = up.join("123-staged.jpg");
+        std::fs::write(&old, b"x").unwrap();
+        let aged = std::time::SystemTime::now() - UPLOADS_MAX_AGE - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(aged).unwrap();
+        let fresh = up.join("456-fresh.jpg");
+        std::fs::write(&fresh, b"x").unwrap();
+        let sub = up.join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("deep.bin"), b"x").unwrap();
+
+        assert_eq!(sweep_uploads_dir(&up, std::time::SystemTime::now()), 1);
+        assert!(!old.exists(), "stale staged file removed");
+        assert!(fresh.exists(), "recent staged file kept");
+        assert!(sub.join("deep.bin").exists(), "subdirectories are not recursed");
+        // A second sweep is a no-op.
+        assert_eq!(sweep_uploads_dir(&up, std::time::SystemTime::now()), 0);
+    }
+
+    #[test]
+    fn a_missing_uploads_dir_sweeps_nothing() {
+        assert_eq!(
+            sweep_uploads_dir(&std::env::temp_dir().join(format!("velta-no-uploads-{}", std::process::id())), std::time::SystemTime::now()),
+            0
+        );
     }
 }
 

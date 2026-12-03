@@ -7472,6 +7472,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "velta-dbkey"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+]
+
+[[package]]
 name = "velta-rpc-shim"
 version = "0.1.0"
 dependencies = [
@@ -7489,9 +7496,11 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2 0.5.10",
+ "tempfile",
  "tokio",
  "tokio-util",
  "velta-attachment",
+ "velta-dbkey",
  "yerpc",
 ]
 
