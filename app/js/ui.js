@@ -19,7 +19,7 @@ import { videoPosKey, videoResumeSeconds, rememberVideoPos } from "./video-pos.j
 import { t, currentLang, setLang, LANGS, translateTree } from "./i18n.js";
 import { glassComposerAvailable } from "./glass-composer.js";
 import { markLangCardDone } from "./lang-cards.js";
-import { DASH_SVG, ICON, LOOP_SVG, P, svg } from "./icons.js";
+import { DASH_SVG, ICON, LOOP_SVG, P, VELTA_MARK_SVG, svg } from "./icons.js";
 import { mountInviteDomains } from "./invite-domains.js";
 import { anchorPositioningSupported, setMenuAnchor } from "./anchor-pos.js";
 
@@ -1622,7 +1622,7 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
       <label class="ctx-item" title="${escapeHtml(t("Drops utm and click-id parameters when you paste or open a link. Undo brings them back."))}">${ICON.cleanLink}<span>${escapeHtml(toggleText("Strip tracking from links", trackingStripEnabled() ? "on" : "off"))}</span><input type="checkbox" role="switch" data-toggle="strip-trackers"${trackingStripEnabled() ? " checked" : ""}></label>
       <label class="ctx-item">${ICON.enterKey}<span>${escapeHtml(toggleText("Send on Enter", localStorage.getItem("velta-send-enter") === "0" ? "off" : "on"))}</span><input type="checkbox" role="switch" data-toggle="send-enter"${localStorage.getItem("velta-send-enter") === "0" ? "" : " checked"}></label>
       <label class="ctx-item" title="${escapeHtml(t("Off also stops seen-status sync between your own devices"))}">${ICON.tick2}<span>${escapeHtml(toggleText("Show and send read receipts", localStorage.getItem("velta-mdns") === "0" ? "off" : "on"))}</span><input type="checkbox" role="switch" data-toggle="read-receipts"${localStorage.getItem("velta-mdns") === "0" ? "" : " checked"}></label>
-      <label class="ctx-item" title="${escapeHtml(t(CLIENT_MARKER_HINT))}">${ICON.veltaMark}<span>${escapeHtml(toggleText("Tell contacts I use Velta", localStorage.getItem("velta-client-marker") === "0" ? "off" : "on"))}</span><input type="checkbox" role="switch" data-toggle="client-marker"${localStorage.getItem("velta-client-marker") === "0" ? "" : " checked"}></label>
+      <label class="ctx-item" title="${escapeHtml(t(CLIENT_MARKER_HINT))}">${VELTA_MARK_SVG}<span>${escapeHtml(toggleText("Tell contacts I use Velta", localStorage.getItem("velta-client-marker") === "0" ? "off" : "on"))}</span><input type="checkbox" role="switch" data-toggle="client-marker"${localStorage.getItem("velta-client-marker") === "0" ? "" : " checked"}></label>
       <div class="bar-opts-hint ctx-hint">${escapeHtml(t(CLIENT_MARKER_HINT))}</div>
       <label class="ctx-item" title="${escapeHtml(t("Copies messages you send to your other devices and syncs state between them"))}">${ICON.devices}<span>${escapeHtml(toggleText("Multi-device", mdLabel(multiDeviceState)))}</span><input type="checkbox" role="switch" data-toggle="multidevice"${multiDeviceState === "on" ? " checked" : ""}${multiDeviceState === "on" || multiDeviceState === "off" ? "" : ' aria-checked="mixed"'}></label>
       <div class="bar-opts-hint ctx-hint" data-md-hint>${escapeHtml(t(MD_HINT))}</div>

@@ -39,13 +39,15 @@ test("the mark sits before the timestamp, incoming only, labelled, no chip frame
   assert.match(rule, /height: 0\.7em/);
 });
 
-test("the glyph is a house-style outline, not a check", () => {
-  assert.ok(P.veltaMark);
-  assert.match(ICON.veltaMark, /stroke-width="2"/);
-  assert.doesNotMatch(P.veltaMark, /fill="currentColor"/);
-  // Two separate arms starting at the same height (a check's arms do not).
-  const arms = [...P.veltaMark.matchAll(/M([\d.]+) ([\d.]+)/g)].map(m => +m[2]);
-  assert.deepEqual(arms, [4, 4]);
+test("the drawer switch carries the real brand mark, same as the meta row", () => {
+  const ui = src("app/js/ui.js");
+  // The row titled with CLIENT_MARKER_HINT renders VELTA_MARK_SVG (the logo
+  // geometry), not an outline stand-in — the mark users see next to the
+  // timestamp is the mark on the switch.
+  assert.match(ui, /CLIENT_MARKER_HINT\)\)\}">\$\{VELTA_MARK_SVG\}<span>/);
+  assert.match(ui, /import \{[^}]*VELTA_MARK_SVG[^}]*\} from "\.\/icons\.js"/);
+  // No outline veltaMark glyph lingers in the icon set.
+  assert.equal(P.veltaMark, undefined);
 });
 
 test("Tell contacts I use Velta: drawer switch, default on, core ui config", () => {
