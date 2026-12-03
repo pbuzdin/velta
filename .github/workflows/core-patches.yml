@@ -16,6 +16,7 @@ on:
       - 'core/**'
       - 'packages/attachment-crypto/**'
       - 'packages/velta-p2p/**'
+      - 'packages/db-key-core/**'
       - 'tools/apply-core-patches.py'
       - 'tests/apply-core-patches.test.mjs'
       - 'tests/send-relay-pin.test.mjs'
@@ -27,6 +28,7 @@ on:
       - 'core/**'
       - 'packages/attachment-crypto/**'
       - 'packages/velta-p2p/**'
+      - 'packages/db-key-core/**'
       - 'tools/apply-core-patches.py'
       - 'tests/apply-core-patches.test.mjs'
       - 'tests/send-relay-pin.test.mjs'
@@ -124,6 +126,10 @@ jobs:
 
       - name: Loop engine tests (velta-p2p)
         run: cargo test --manifest-path ../packages/velta-p2p/Cargo.toml
+      # Shared plaintext -> SQLCipher migration crate (consumed by the desktop
+      # shell and the KMP shim). Its own tests run nowhere else.
+      - name: DB key migration tests (velta-dbkey)
+        run: cargo test --manifest-path ../packages/db-key-core/Cargo.toml
 
       - name: cargo check (lib + tests)
         run: cargo check -p deltachat --lib --tests --locked
