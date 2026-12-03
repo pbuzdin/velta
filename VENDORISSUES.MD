@@ -136,6 +136,19 @@ occupies the same slot, reuse the rest by id, unmount only out-of-window
 keys, skip `insertBefore` for nodes already in position — it detaches
 first even when the position is unchanged).
 
+**ACCEPTED UPSTREAM** — catamphetamine/virtual-scroller#24 merged
+2026-12-03 (`f526c409`) and shipped in npm `1.16.5` (published minutes
+after the merge). The maintainer rewrote the implementation in their own
+shape (`_getItemId` captured on the instance, an update-or-create split
+via `_updateItemElement` instead of our keyed-map walk) — same behavior
+class, different code. Consequence: on the next vendor upgrade, DROP the
+local `__vsKeyed` block (upstream carries the fix) and re-review the
+render behavior against `tests/virtual-scroller-keyed.test.mjs` — its
+element-identity budgets apply to any implementation. The `__vsKeyed`
+source pins below will fail on the upgraded file by design; that is the
+re-review trigger. 1.16.4 (the currently vendored build) predates the
+fix, so the local patch stays until that upgrade.
+
 **Local fix** (`__vsKeyed`): when `getItemId` is present, the previous
 window is non-empty and every current child maps 1:1 to a previous item
 key (no key collisions, `childNodes.length === prevWindow.length`), the
