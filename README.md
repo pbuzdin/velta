@@ -20,18 +20,16 @@ Velta shares one web frontend (`app/`) between:
 
 The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.69.0`, vendored in `core/` and carried with Velta's patch series: 222 quilt operations across 42 files, in patches #10–#30 (relay controls, admin groups, encryption at rest, reply-thread and stall fixes), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
 
-## What's in 1.5.9
+## What's in 1.5.10
 
-Notes: [.github/release-notes/v1.5.9.md](.github/release-notes/v1.5.9.md).
+Notes: [.github/release-notes/v1.5.10.md](.github/release-notes/v1.5.10.md).
 
-- Large videos can compress to 720p or 480p in the composer (WebCodecs) before send. A result that is not at least 10% smaller is discarded and the original is sent. On Android a camera-roll clip uses the hardware codec. Desktop keeps a software decoder, because the Windows hardware decoder stalls in the worker.
-- On desktop, Reply and the actions button sit beside a very short message instead of covering it. Longer messages keep them on the corner.
-- The new-chat button sits above the menu button. While Start something is open it stays visible and turns into a close icon; press it again to leave that screen.
-- On a wide window the chat-list toggle is the leftmost button in the chat header (sidebar icon). Ctrl or Cmd+B still toggles it.
-- Received AVIF shows as an image. Sending an AVIF follows the Compress photos switch: off sends the original, on sends WebP.
-- Outgoing messages can carry a small Velta mark. A setting turns it off.
-- The chat list shows placeholder rows during the first load instead of a blank pane.
-
+- The frontend stops re-rendering things that did not change: history rows, chat-list rows, the 1:1 header, and the Loop view now update only what actually changed (fixes an audit of every render path — typing peers and running transfers no longer re-render the whole UI).
+- The online / last-seen line in a 1:1 chat header updates again (it silently stopped in 1.5.9).
+- One switch anatomy everywhere. The Velta Loop switches live in the Loop view; the master switch sits at the bottom as the screen's primary action, Options collapse above it, and chat items scroll under that block.
+- Faster boot: desktop account setup no longer blocks the main thread, and the renderer loads a cached bundle instead of 115 individual files.
+- The media server reuses one connection for media reads, with a cap on full reads of large files.
+- Android: PIN unlock attempts are counted atomically with enforced backoff; the Loop engine's files are sealed at rest; staged uploads are swept at boot.
 ## Screenshots
 
 Captured from the responsive PWA running in demo mode (mock core), dark theme.

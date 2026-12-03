@@ -12,15 +12,14 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 ---
 
-## Shipped in v1.5.9
+## Shipped in v1.5.10
 
-`v1.5.9` is the last numbered tag (`v1.5.9`, 2026-12-02). It is everything
-on master after `v1.5.8` (2026-11-30). The rows below include the v1.5.8
-detail that this file still carries, then the v1.5.9 table. v1.5.8 history
-stays in `.github/release-notes/v1.5.8.md` and `docs/agents/release-ci.md`.
-README's "What's in 1.5.9" section matches the tag.
+`v1.5.10` is the last numbered tag (`v1.5.10`, 2026-12-03). It is everything
+on master after `v1.5.9` (2026-12-02). The v1.5.9 rows below carry forward;
+their user notes stay in `.github/release-notes/v1.5.9.md`.
+README's "What's in 1.5.10" section matches the tag.
 
-User-facing notes are `.github/release-notes/v1.5.9.md`.
+User-facing notes are `.github/release-notes/v1.5.10.md`.
 
 | Area | Issue / change | Landed solution and regression constraint |
 |---|---|---|
@@ -87,6 +86,22 @@ User-facing notes are `.github/release-notes/v1.5.9.md`.
 | Loop 1:1 transfers finish | desktop `p2p.rs`, `local-chat.js` | A sealed upload's on-disk length is ciphertext. `send_file` must announce the `open_plain` plaintext length; announcing `metadata().len()` made `total != size` bail before `FileEnd`, so the bar stuck at 98% or 99% while a folder zip (already plaintext-sized) finished. Current peers negotiate ALPN `/velta/p2p/3`, then v2, then v1. v3 1:1 chunks are raw length-prefixed blobs, 192 KiB, not base64 JSON; v1/v2 and every group chunk stay 96 KiB base64. `GROUP_FILE_CREDITS` is 8. The session reader and writer are separate tasks; `FileEnd` is queued before the local seal; a dead writer keeps the read half and closes the credit semaphore. Progress events fire when the integer percent changes, and the row patches the bar in place. `ack_sweep` does not resend a file row as text. A message event clears the receive bar only when it carries `file`. Retry calls `p2p_resume_file` and falls back to a fresh send. A Loop tap on a bubble with no local path toasts and does not call core `downloadFullMessage`. The KMP shim was not changed. Group frame schema was not changed. |
 
 ---
+
+### v1.5.10
+
+| Area | PR / change | Landed solution and regression constraint |
+|---|---|---|
+| History reconcile | #670 | The vendored virtual-scroller DOM adapter committed with a reference check (`items === prevState.items`), so every prepend/append rebuilt the visible rows. `__vsKeyed` reconciles by item id: in-place nodes stay mounted (`insertBefore` detaches even for a same-position insert, so nodes already in position are skipped), same-key item swaps replace one node, ambiguous states (missing id, duplicate keys, child-count desync) fall back to the stock path. `initialScrollPosition` (1e9, the vendor's snapToEnd idiom) grounds bottom opens so the first mount renders the tail. Upstream: catamphetamine/virtual-scroller#24. Pins: `tests/virtual-scroller-keyed.test.mjs`, VENDORISSUES #32. |
+| Chat-list commit | #677 | `renderChatList` committed with `replaceChildren(...items)` whenever one row displaced another — the whole list detached per reorder. Commits per position now: in-place rows untouched, displaced rows move via `insertBefore(el, ref)`, stale tail children drop, the archived link re-pins (`syncArchivedLink` stays authoritative). Budget: the reorder test asserts pure motion (moves only, zero mounts/rebuilds/teardown) with the harness's `elWrites` counters. |
+| Row-level updates | #680, stacked on #679 | `scheduleChatRowUpdate(chatId)`: a chat-updated or scoped msgs-changed patches ONE row — core chats fetch `getChatListItems([id])`, Loop chats map via `core.getChat` (no core round trip). With Loop on the old path ran a full `getChatList({ query })` per ~3s typing ping and per 2% transfer step. `local-chat emitChanged(chatId)` carries the row identity; chatId 0 keeps the full-refresh fallback; the 30s tick self-heals. Off-view, ids fold into the dirty set and defer. |
+| Header presence | #679 | `refreshChatHeadPresence` diffs the rendered fields (name/online/lastSeen/avatar/bot/color) before swapping the head — the `refreshLocalGroupHeader` pattern. LATENT FIX: it assigned an unbound `contactId` shorthand, threw ReferenceError into the `catch {}` on every call since the bot-rename change, and the presence path never reached the swap (subtitle stale, getContact RPC wasted). Explicit `contactId: chat.contactId` restores it. |
+| Off-view deferral | #679 | `refreshChatList` marks `chatListHiddenDirty` when the chats view is hidden and flushes via `setListView` with `scheduleChatListWork` (NOT `scheduleChatListRefresh` — that sets `dirty.all` and widens a partial fetch to full). |
+| Switch anatomy + Loop UX | #676, #674, #673 | Every drawer switch: stable label + trailing on/off word (`setToggleUi` updates only the word). The Loop drawer row keeps its checkbox and navigates; the Loop switches live in the Loop view. The master switch is the bottom control in both states (off view replaces the Turn-on button with the same switch row); Options ride a collapsed `<details>` pinned in a sticky bottom block that chat rows scroll under; the block's height stretches via `:has(.loop-off)`/`:has(.loop-bottom)` — never a viewport fraction (the old `--dvh * .6` was the wrong box). The off state renders once (fast-path before `hubModel()`); the Options open state survives re-renders. Budget + pins in the harness. |
+| Renderer bundling | #668 | `velta-app/dist` is built with esbuild (`scripts/build-tauri-frontend.mjs`), `frontendDist: ../dist`. Boot loads one cached bundle + lazy chunks instead of ~115 individual files. Sources stay unbundled in `app/` (PWA serves them directly). |
+| Boot / media perf | #666, #665 | Desktop account setup runs off the main thread and boot IPCs overlap. The media server reuses one `open_attachment` reader with HTTP/1.1 keep-alive and caps blobfile full GETs at 32 MiB. |
+| p2p crate merge | #672 | The two Loop engines merged into `packages/velta-p2p` (−7k lines); the Android glue calls it directly (sanitize_name export). |
+| Audit wave | #664, #667, #669, #663 | db-key migration core in `velta-dbkey` (crate tests in CI); KMP PIN wrap with an atomic side-file attempt counter and enforced backoff; Loop engine state sealed at rest (vault port); staged uploads swept at boot; PWA checkpoint gate; contract-doc sync; cargo-audit green (curve25519-dalek 5.1.0). |
+| KMP badge events | #671 | chat-updated/chatlist-item-changed no longer trigger a full message reload for the open chat on KMP — the window keeps its content (web parity). |
 
 ### v1.5.9
 
@@ -2806,7 +2821,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 258 files, 1723 tests as of 2026-12-02 (6 skip without
+whole set — 261 files, 1739 tests as of 2026-12-03 (6 skip without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
 present but older than vendored core fails that pin instead of skipping.
