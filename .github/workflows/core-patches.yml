@@ -126,6 +126,7 @@ jobs:
 
       - name: Loop engine tests (velta-p2p)
         run: cargo test --manifest-path ../packages/velta-p2p/Cargo.toml
+
       # Shared plaintext -> SQLCipher migration crate (consumed by the desktop
       # shell and the KMP shim). Its own tests run nowhere else.
       - name: DB key migration tests (velta-dbkey)

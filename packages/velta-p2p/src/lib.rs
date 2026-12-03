@@ -985,6 +985,11 @@ pub struct P2p {
     /// Shuts down accept/maintenance/session tasks so the endpoint socket is
     /// released when the engine is closed.
     cancel: tokio_util::sync::CancellationToken,
+    /// The runtime the engine was started on. Engine methods that spawn
+    /// (`send`, `resume_file`, `group_file_retry`, ...) are called from SYNC
+    /// Tauri commands, which run on the main thread where there is no Tokio
+    /// context: a bare `tokio::spawn` there panics. Spawn through this handle.
+    rt: tokio::runtime::Handle,
 }
 
 impl P2p {
@@ -1090,6 +1095,7 @@ impl P2p {
             secret,
             alpns,
             sink,
+            rt: tokio::runtime::Handle::current(),
             inner: Mutex::new(Inner {
                 name,
                 token: random_id(),
@@ -1498,7 +1504,7 @@ impl P2p {
         };
         let this = self.clone();
         let dest_write = dest.clone();
-        tokio::spawn(async move {
+        self.rt.spawn(async move {
             let wrote = tokio::task::spawn_blocking(move || write_plain_exact(&dest_write, reader, len)).await;
             let id = match &job.begin {
                 Frame::FileBegin { id, .. } => id.clone(),
@@ -1584,7 +1590,7 @@ impl P2p {
     /// Records the row, then copies and streams off the UI thread.
     fn launch(self: &Arc<Self>, job: Paused) {
         let this = self.clone();
-        tokio::spawn(async move {
+        self.rt.spawn(async move {
             let (id, node) = match &job.begin {
                 Frame::FileBegin { id, .. } => (id.clone(), job.node),
                 _ => return,
@@ -1656,7 +1662,7 @@ impl P2p {
         let cancel = self.out_files.lock().unwrap().get(&id).map(|(_, f)| f.clone()).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         self.out_files.lock().unwrap().insert(id.clone(), (job.node, cancel.clone()));
         let this = self.clone();
-        tokio::spawn(async move {
+        self.rt.spawn(async move {
             let mut from = 0u64;
             if resume {
                 let (tx, rx) = tokio::sync::oneshot::channel();
@@ -1760,7 +1766,7 @@ impl P2p {
             return;
         }
         let this = self.clone();
-        tokio::spawn(async move {
+        self.rt.spawn(async move {
             for id in ids {
                 let Some(job) = this.paused_job(&node, &id) else {
                     this.file_awaiting_ack.lock().unwrap().remove(&id);
@@ -2282,7 +2288,7 @@ impl P2p {
         };
         if should {
             let p2p = self.clone();
-            tokio::spawn(async move {
+            self.rt.spawn(async move {
                 p2p.connect_and_serve(node_id).await;
             });
         }
@@ -2641,7 +2647,7 @@ impl P2p {
         let Some(t) = self.take_rx_for_end(node_id, &id, tx) else { return };
         let this = self.clone();
         let tx = tx.clone();
-        tokio::spawn(async move {
+        self.rt.spawn(async move {
             let done = tokio::task::spawn_blocking(move || seal_rx_blocking(t))
                 .await
                 .unwrap_or(Err("could not store the file"));
@@ -4925,7 +4931,7 @@ impl P2p {
 
     fn spawn_group_file_stream(self: &Arc<Self>, gid: String, id: String, member: NodeId, link: FileLink) {
         let this = self.clone();
-        tokio::spawn(async move { this.stream_group_file(gid, id, member, link).await });
+        self.rt.spawn(async move { this.stream_group_file(gid, id, member, link).await });
     }
 
     /// One recipient's stream: read a chunk from disk, wait for a session
@@ -6327,6 +6333,41 @@ mod tests {
             msgs: Vec::new(),
         });
         id
+    }
+
+    /// Sync Tauri commands (`p2p_send`, `p2p_resume_file`,
+    /// `p2p_group_file_retry`) run on the main thread, which has no Tokio
+    /// context. The engine methods they call spawn (`trigger_connect`,
+    /// `spawn_stream`, ...); a bare `tokio::spawn` there panics, so they
+    /// spawn through the handle captured at start. Call them from a plain
+    /// OS thread and require that nothing panics and the work really runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spawning_methods_work_from_a_thread_without_a_runtime() {
+        let (a, _rx) = start("rt-handle-a").await;
+        let peer = add_fake_peer(&a, PeerKind::Paired, 2);
+        let engine = a.clone();
+        let peer_str = peer.to_string();
+        let res = std::thread::spawn(move || {
+            assert!(tokio::runtime::Handle::try_current().is_err(), "test thread must have no runtime");
+            // Offline peer: queues the text and spawns the connect task.
+            let sent = engine.send(&peer_str, "hello", None, None);
+            // trigger_connect on a peer that is not connecting spawns again.
+            engine.clone().trigger_connect(peer);
+            sent.map(|_| ())
+        })
+        .join();
+        assert!(res.expect("spawning from a non-runtime thread must not panic").is_ok());
+        // The spawned connect task ran on the engine's runtime: it marks the
+        // peer as connecting (and then fails against the fake address).
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let seen = a.inner.lock().unwrap().peers.get(&peer).map(|p| p.connecting || p.queued.len() == 1 || !p.msgs.is_empty());
+            if seen == Some(true) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "send had no effect");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     fn ids(v: &[NodeId]) -> Vec<String> {
