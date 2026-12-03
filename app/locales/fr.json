@@ -865,7 +865,7 @@
   "Connecting to the encryption core…": "Connexion au cœur de chiffrement…",
   "Point the camera at the relay's QR code — or paste the code below.": "Visez le code QR du relais — ou collez le code ci-dessous.",
   "That QR code is not a relay invite": "Ce code QR n'est pas une invitation de relais",
-  "Starting local chat…": "Démarrage de la discussion locale…",
+  "Starting local chat…": "Démarrage du chat local…",
   "Restore is not available on this backend": "La restauration n'est pas disponible sur ce backend",
   "Restore from a backup file needs the Velta app — use \"Add as a second device\" instead": "La restauration depuis un fichier nécessite l'application Velta — utilisez plutôt « Ajouter comme second appareil »",
   "Couldn't read the backup file: ": "Impossible de lire le fichier de sauvegarde : ",
@@ -1839,5 +1839,6 @@
   "{name}\nType: {kind}\n\nOpening this file runs it on your computer. Only open it if you trust the sender.": "{name}\nType : {kind}\n\nL'ouvrir exécute ce fichier sur votre ordinateur. Ne l'ouvrez que si vous faites confiance à l'expéditeur.",
   "Sent from Velta": "Envoyé depuis Velta",
   "Tell contacts I use Velta": "Indiquer à mes contacts que j'utilise Velta",
-  "Your encrypted messages carry a small note that they came from Velta, so contacts on Velta see a Velta logo next to the time. Turn off to stop sending it.": "Vos messages chiffrés portent une petite mention indiquant qu'ils viennent de Velta : vos contacts sur Velta voient un logo Velta à côté de l'heure. Désactivez pour ne plus l'envoyer."
+  "Your encrypted messages carry a small note that they came from Velta, so contacts on Velta see a Velta logo next to the time. Turn off to stop sending it.": "Vos messages chiffrés portent une petite mention indiquant qu'ils viennent de Velta : vos contacts sur Velta voient un logo Velta à côté de l'heure. Désactivez pour ne plus l'envoyer.",
+  "Options": "Options"
 }

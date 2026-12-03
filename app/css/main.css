@@ -2266,8 +2266,17 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   margin-top: 10px; padding-top: 4px;
   border-top: 1px solid var(--border);
 }
+.loop-sets summary {
+  padding: 8px 6px; cursor: pointer; user-select: none; list-style: none;
+  color: var(--text-dim); font-size: 13px;
+}
+.loop-sets summary::-webkit-details-marker { display: none; }
 .loop-sets .ctx-item { width: 100%; }
 .loop-sets .ctx-item input[type="checkbox"] { margin-left: 10px; }
+/* Off state: the explainer up top, the Turn-on control pinned to the
+   bottom of the visible list area. */
+.loop-off { display: flex; flex-direction: column; gap: 8px; min-height: min(calc(var(--dvh) * .6), 480px); }
+.loop-off [data-loop-on] { margin-top: auto; }
 
 /* Drawer spoiler with interface-scale radios */
 .drawer-details summary {
@@ -3840,7 +3849,8 @@ html[data-theme="light"] .webxdc-frame { color-scheme: light; background: var(--
 .lc-card.open .lc-card-body { display: block; }
 .lc-device { font-size: 13px; color: var(--text); }
 .lc-device b { color: var(--text); font-weight: 600; }
-.lc-actions { display: flex; gap: 8px; margin-top: 8px; }
+.lc-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: nowrap; }
+.lc-actions .btn-text { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 4px; padding-right: 4px; }
 .lc-sec { font-size: 12px; color: var(--text-dim); margin-top: 10px; opacity: .8; }
 .lc-row { display: flex; align-items: center; gap: 10px; padding: 8px 6px; border-radius: 10px; cursor: pointer; }
 @media (hover: hover) and (pointer: fine) {
