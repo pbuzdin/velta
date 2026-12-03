@@ -3736,7 +3736,7 @@ object VeltaIcons {
             addPath(
                 pathData = PathData {
         moveTo(18.0f, 4.0f)
-        lineToRelative(-3.0f, 10.5f)
+        lineToRelative(-3.9f, 10.4f)
                 },
                 stroke = SolidColor(Color(0xFF000000)),
             strokeLineWidth = 2f,
