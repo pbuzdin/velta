@@ -22,8 +22,8 @@
 // the next save — the block file is the truth; that is the point.
 
 import { Elena, html, nothing } from "./elena.js";
-import { createGithubBackend } from "./backend-github.js";
-import { planAdd, pageCountOf, pagePath } from "./news-pages.js?v=2";
+import { createGithubBackend } from "./backend-github.js?v=2";
+import { planAdd, pageCountOf, pagePath } from "./news-pages.js?v=3";
 
 const REPO = "pbuzdin/velta";
 const BRANCH = "website";
@@ -96,8 +96,10 @@ const readMinutes = (text) => Math.max(1, Math.round(text.trim().split(/\s+/).le
 
 // Camera originals would sit in git forever at full size: downscale any
 // raster above 1600 px to a WebP before it becomes a commit. SVG and GIF
-// pass through untouched (canvas would rasterize / flatten them). Any
-// canvas failure falls back to the original bytes.
+// pass through untouched (canvas would rasterize / flatten them), and so
+// does WebP — canvas decodes only the first frame, so a >1600 px ANIMATED
+// WebP would silently become a still. Any canvas failure falls back to the
+// original bytes.
 const MAX_IMG = 1600;
 const fileToB64 = (blob, err) =>
   new Promise((resolve, reject) => {
@@ -110,7 +112,8 @@ const fileToB64 = (blob, err) =>
 async function prepImage(file) {
   const dot = file.name.lastIndexOf(".");
   let ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : "";
-  if (/^image\/(svg\+xml|gif)$/.test(file.type)) return { base64: await fileToB64(file, "Could not read the file."), ext, resized: false };
+  if (!ext) ext = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/avif": ".avif" }[file.type] || "";
+  if (/^image\/(svg\+xml|gif|webp)$/.test(file.type)) return { base64: await fileToB64(file, "Could not read the file."), ext, resized: false };
   try {
     const bmp = await createImageBitmap(file);
     if (Math.max(bmp.width, bmp.height) > MAX_IMG) {
@@ -129,9 +132,10 @@ async function prepImage(file) {
 }
 
 // Body of a fresh news post — mirrors the structure of the existing posts
-// (breadcrumb, title, date, summary, div.body, aside).
+// (breadcrumb, kicker, title, date, summary, div.body, aside).
 function postBody({ title, date, summary, mins }) {
   return `<p><a href="/news">News</a></p>
+<p class="kicker">${newsTag(title) || "Note"}</p>
 <h1>${esc(title)}</h1>
 <p><time>${esc(date)}</time> · ${mins} min read</p>
 <p>${esc(summary)}</p>
@@ -164,12 +168,6 @@ function applyActive(nav, active) {
   }
   return nav.replace(/ data-nav="[a-z0-9-]+"/g, "");
 }
-
-const indent = (block) =>
-  block
-    .split("\n")
-    .map((line) => (line.trim() ? "    " + line : line))
-    .join("\n");
 
 // Replacement via function — a string replacement would interpret $& etc.
 // in the edited HTML.
@@ -409,6 +407,7 @@ class VeltaAdmin extends Elena(HTMLElement) {
       const files = list
         .filter((f) => f.type === "file" && f.name.endsWith(".html"))
         .map((f) => ({ path: f.name, name: f.name, size: f.size, sha: f.sha, kind: "page" }));
+      let newsListing = null;
       for (const [dir, kind, htmlOnly] of [
         ["_partials", "block", false],
         ["news", "page", true],
@@ -417,15 +416,18 @@ class VeltaAdmin extends Elena(HTMLElement) {
       ]) {
         if (!list.some((d) => d.type === "dir" && d.name === dir)) continue;
         const sub = await this.backend.list(dir);
+        if (dir === "news") newsListing = sub;
         files.push(
           ...sub
             .filter((f) => f.type === "file" && (!htmlOnly || f.name.endsWith(".html")))
             .map((f) => ({ path: `${dir}/${f.name}`, name: f.name, size: f.size, sha: f.sha, kind })),
         );
       }
-      // News archive pages: news/page-<n>/index.html
-      if (files.some((f) => f.path.startsWith("news/"))) {
-        const dirs = await this.backend.list("news").then((l) => l.filter((d) => d.type === "dir" && /^page-\d+$/.test(d.name))).catch(() => []);
+      // News archive pages: news/page-<n>/index.html (reuses the news
+      // listing — one directory listing is one API call against the rate
+      // limit, which signed-out reads share at 60/hour).
+      if (newsListing) {
+        const dirs = newsListing.filter((d) => d.type === "dir" && /^page-\d+$/.test(d.name));
         for (const d of dirs) {
           for (const f of (await this.backend.list(`news/${d.name}`)).filter((f) => f.type === "file" && f.name === "index.html")) {
             files.push({ path: `news/${d.name}/index.html`, name: d.name, size: f.size, sha: f.sha, kind: "page" });
@@ -645,6 +647,7 @@ class VeltaAdmin extends Elena(HTMLElement) {
     this.busy = true;
     this.error = "";
     this.requestUpdate();
+    let postCreated = false;
     try {
       const [nav, footer] = await Promise.all([
         this.getRaw(NAV_PARTIAL),
@@ -667,6 +670,7 @@ class VeltaAdmin extends Elena(HTMLElement) {
         mainClass: "page",
       });
       await this.putFile(path, `Create ${path}`, newRaw, null);
+      postCreated = true;
 
       // Add the post to /news/ (newest 10) and to the newest archive page
       // (news/page-N/, numbered from the oldest; a full page starts N+1).
@@ -693,6 +697,14 @@ class VeltaAdmin extends Elena(HTMLElement) {
       this.status = "Published and added to the news index — live at velta.cc in about a minute.";
     } catch (e) {
       this.error = String(e.message || e);
+      if (postCreated) {
+        // The post file is committed but the index/archive steps failed;
+        // "Create post" again would stop at "already exists". loadFiles
+        // clears this.error, so refresh first, then say what happened.
+        const cause = this.error;
+        await this.loadFiles();
+        this.error = `${cause} — ${path} WAS created; only the index update failed. Reload, then either add the entry to news/index.html and the newest archive page by hand, or delete ${path} (git history keeps it) and publish again.`;
+      }
       this.busy = false;
       this.requestUpdate();
     }
@@ -972,10 +984,10 @@ class VeltaAdmin extends Elena(HTMLElement) {
         <button data-action="toggle-preview">${this.showPreview ? "Hide preview" : "Show preview"}</button>
         <button data-action="upload-image">Upload image</button>
         <input id="image-input" type="file" accept="image/*" hidden />
-        <input id="commit-msg" placeholder="Commit message (optional)" />
+        <input id="commit-msg" aria-label="Commit message (optional)" placeholder="Commit message (optional)" />
       </p>
       <div class="editor-grid${this.showPreview ? " split" : ""}">
-        <textarea id="editor" spellcheck="false"></textarea>
+        <textarea id="editor" aria-label="Page body" spellcheck="false"></textarea>
         ${this.showPreview ? html`<iframe id="preview" sandbox="" title="Preview"></iframe>` : nothing}
       </div>
     `;

@@ -46,7 +46,7 @@ function pageLinks(count, current) {
 
 const list = (items) => `<ul class="news-list">\n${items.map((li) => `  ${li}`).join("\n")}\n</ul>`;
 
-export function indexBody(items, pageCount) {
+export function indexBody(items, pageCount, intro = "Release notes, guides, and engineering notes. No mailing list.") {
   const nav = pageCount
     ? `\n<nav class="news-pager" aria-label="Older news" data-pages="${pageCount}">
   <h2>Older news</h2>
@@ -55,8 +55,18 @@ export function indexBody(items, pageCount) {
 </nav>`
     : "";
   return `<h1>News</h1>
-<p>Release notes and one guide to how a message moves. No mailing list.</p>
+<p>${intro}</p>
 ${list(items.slice(0, PER_PAGE))}${nav}`;
+}
+
+// The intro paragraph under <h1>News</h1>, kept verbatim across rebuilds —
+// a hand edit to it must survive the next post (it once did not: the
+// hardcoded string silently reverted the live text on every publish).
+export function introOf(indexRaw) {
+  const m = indexRaw.match(MARKERS);
+  const body = m ? m[1] : indexRaw;
+  const p = body.match(/<h1>News<\/h1>\s*<p>([\s\S]*?)<\/p>/);
+  return p ? p[1].trim() : "";
 }
 
 export function pageBody(k, items) {
@@ -98,7 +108,7 @@ export function pageDoc(templateRaw, k, items) {
 }
 
 export function indexDoc(indexRaw, items, pageCount) {
-  return spliceBody(withHead(indexRaw, { canonical: "/news/" }), indexBody(items, pageCount));
+  return spliceBody(withHead(indexRaw, { canonical: "/news/" }), indexBody(items, pageCount, introOf(indexRaw) || undefined));
 }
 
 // Plan the writes for one new item. `newestRaw` is the current newest page

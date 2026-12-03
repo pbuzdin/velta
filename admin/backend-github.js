@@ -14,7 +14,8 @@ export function createGithubBackend({ repo, branch, getToken }) {
     const headers = { Accept: "application/vnd.github+json", ...opts.headers };
     const token = getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`${API}${path}`, { ...opts, headers });
+    // A hung connection must not leave the UI on "Working…" forever.
+    const res = await fetch(`${API}${path}`, { signal: AbortSignal.timeout(30_000), ...opts, headers });
     if (!res.ok) {
       let msg = `GitHub API ${res.status}`;
       try {
