@@ -82,6 +82,13 @@ class Element {
     parent.children.splice(index, 0, child);
     child.parent = parent;
   }
+  insertBefore(child, before) {
+    child.remove();
+    const index = before ? this.children.indexOf(before) : -1;
+    this.children.splice(index < 0 ? this.children.length : index, 0, child);
+    child.parent = this;
+    return child;
+  }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   setData(chat) { this.chat = chat; this.setAttribute("chat-id", chat.id); }
@@ -748,4 +755,27 @@ test("refreshChatList defers the fetch while another view owns the list, flushes
   assert.equal(calls.length, 1, "the deferred fetch runs on return to the chats view");
   calls[0].resolve([chat("B")]);
   await draining;
+});
+
+test("a reorder is a pure move: untouched rows keep their exact elements", async t => {
+  const { app, node } = setup(t);
+  const mk = id => ({ id, kind: "single", name: `chat ${id}`, avatarColor: "#123456", lastMsg: "x", lastTs: 1, unread: 0, pinned: false, muted: false, archived: false, encrypted: true, draft: null, lastFrom: 0, lastState: 0 });
+  app.state.chats = [mk(1), mk(2), mk(3)];
+  app.listView = "chats";
+  app.renderChatList();
+  const list = node("chat-list");
+  const before = [...list.children];
+  assert.deepEqual(before.map(el => el.chat?.id), [1, 2, 3]);
+
+  // A message in chat 3 bumps it to the top: the whole order flips.
+  app.state.chats = [mk(3), mk(1), mk(2)];
+  app.renderChatList();
+  const after = [...list.children];
+  assert.deepEqual(after.map(el => el.chat?.id), [3, 1, 2]);
+  // The rows did not rebuild and were not re-appended wholesale: every
+  // element survives in its new position (a replaceChildren commit here
+  // detached and re-attached all of them — the list visibly rerendered).
+  assert.equal(after[0], before[2], "row 3 moved, same element");
+  assert.equal(after[1], before[0], "row 1 untouched, same element");
+  assert.equal(after[2], before[1], "row 2 untouched, same element");
 });
