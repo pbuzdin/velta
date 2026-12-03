@@ -20,6 +20,11 @@ const scripts = [
   // The presence refresher + the head swap it gates (#678): the slice
   // declaration overwrites the context's no-op stub below.
   ['function renderChatHead(', '/* ---------------- chat open/close'],
+  // The header refresher + the event wiring for row patches (#678): the
+  // wiring slice ends before the 30s safety tick (setInterval is not
+  // part of the harness surface).
+  ['async function refreshActiveChatHeader(', 'async function refreshLocalGroupHeader('],
+  ['core.addEventListener("msgs-changed"', '// Safety net only:'],
 ].map(([start, end]) => {
   const from = source.indexOf(start);
   assert.notEqual(from, -1, `Missing app.js marker: ${start}`);
@@ -191,9 +196,9 @@ function setup(t) {
        get diagnosticsOpen() { return diagnosticsOpen; },
        set diagnosticsOpen(value) { diagnosticsOpen = value; } })
   `).runInContext(context);
-  const emit = name => {
+  const emit = (name, event) => {
     assert.ok(listeners.has(name), `Missing ${name} listener`);
-    for (const callback of listeners.get(name)) callback();
+    for (const callback of listeners.get(name)) callback(event);
   };
   const switchTo = id => {
     core.accountEpoch++;
@@ -748,4 +753,93 @@ test("refreshChatList defers the fetch while another view owns the list, flushes
   assert.equal(calls.length, 1, "the deferred fetch runs on return to the chats view");
   calls[0].resolve([chat("B")]);
   await draining;
+});
+
+// Issue #678 findings 1+4: a change to ONE chat patches that row (one item
+// RPC) instead of running the whole refresh — and with Velta Loop on, where
+// the incremental path is unavailable, the old code paid a full
+// getChatList({ query }) on every ~3s typing ping and every 2% transfer step.
+test("chat-updated patches just the named row — no list refresh", async t => {
+  const { app, core, timers, shown, node, emit } = setup(t);
+  const { calls, names } = incrementalCore(core, [1, 2]);
+  await app.refreshChatList();
+  await flushTimers(timers);
+  calls.entries.length = 0; calls.items.length = 0;
+  const row1 = node("chat-list").children.find(el => el.chat?.id === 1);
+
+  names.set(2, "chat 2 renamed");
+  emit("chat-updated", { detail: { chatId: 2 } });
+  await flushTimers(timers);
+
+  assert.deepEqual(calls.items, [[2]], "exactly the named chat's item is fetched");
+  assert.deepEqual(calls.entries, [], "no entry-list refetch");
+  assert.deepEqual(shown(), ["Diagnostics", "chat 1", "chat 2 renamed"]);
+  assert.equal(node("chat-list").children.find(el => el.chat?.id === 1), row1, "the untouched row keeps its element");
+});
+
+test("msgs-changed with a chat id patches the row; without one it takes the old path", async t => {
+  const { app, core, timers, shown, emit } = setup(t);
+  const { calls, names } = incrementalCore(core, [1, 2]);
+  await app.refreshChatList();
+  await flushTimers(timers);
+  calls.entries.length = 0; calls.items.length = 0;
+
+  // Bare msgs-changed on an incremental core: nothing to do (the tick heals).
+  emit("msgs-changed");
+  await flushTimers(timers);
+  assert.deepEqual(calls.items, []);
+
+  names.set(1, "chat 1 renamed");
+  emit("msgs-changed", { detail: { chatId: 1 } });
+  await flushTimers(timers);
+  assert.deepEqual(calls.items, [[1]], "exactly the named chat's item is fetched");
+  assert.deepEqual(shown(), ["Diagnostics", "chat 1 renamed", "chat 2"]);
+});
+
+test("Loop chat rows patch via core.getChat, not the core item RPCs", async t => {
+  const { app, core, timers, shown, emit } = setup(t);
+  incrementalCore(core, [1]);
+  const p2pRow = { id: "p2p:abc", kind: "single", isP2p: true, name: "Peer", lastMsg: "", lastTs: 1, lastFrom: 0, lastState: null, unread: 0, pinned: false, muted: false, archived: false, encrypted: false, verified: false, draft: null, avatarColor: "#123456" };
+  app.state.chats = [p2pRow];
+  app.listView = "chats";
+  app.renderChatList();
+  let getChatFor = null;
+  core.getChat = async id => { getChatFor = id; return { ...p2pRow, name: "Peer renamed" }; };
+
+  emit("chat-updated", { detail: { chatId: "p2p:abc" } });
+  await flushTimers(timers);
+
+  assert.equal(getChatFor, "p2p:abc", "the Loop chat maps from the engine store");
+  assert.deepEqual(shown(), ["Peer renamed"]);
+});
+
+test("row patches defer while another view owns the list (#678 finding 3)", async t => {
+  const { app, core, timers, shown, emit, effects } = setup(t);
+  const origIds = core.getChatListIds?.bind(core);
+  const { calls, names } = incrementalCore(core, [1, 2]);
+  await app.refreshChatList();
+  await flushTimers(timers);
+  // The 400ms trailing coalescer from the flush above lands here — drain it
+  // before counting, so only the row patch's own fetches are recorded.
+  await flushTimers(timers);
+  calls.entries.length = 0; calls.items.length = 0;
+  console.log("T1 cleared:", JSON.stringify(calls));
+  // Direct var: setListView would render the side view, which the stub DOM
+  // cannot host; the deferral only reads listView.
+  app.listView = "loop";
+
+  names.set(2, "chat 2 renamed");
+  emit("chat-updated", { detail: { chatId: 2 } });
+  await flushTimers(timers);
+  console.log("T2 after hidden emit:", JSON.stringify(calls));
+  assert.deepEqual(calls.items, [], "no fetch while the chats view is hidden");
+
+  app.setListView("chats");
+  const drain3 = flushTimers(timers);
+  await nextTurn();
+  console.log("T3 mid-drain:", JSON.stringify(calls));
+  await drain3;
+  console.log("T3 after drain:", JSON.stringify(calls));
+  assert.deepEqual(calls.items, [[2]], "dbg warnings: " + JSON.stringify(effects.warnings));
+  assert.deepEqual(shown(), ["Diagnostics", "chat 1", "chat 2 renamed"]);
 });
