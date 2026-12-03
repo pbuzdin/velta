@@ -2083,10 +2083,13 @@ async function renderLoopView() {
       <span class="lc-row-queued">${escapeHtml(g.removed ? t("closed") : t("{members} members · {online} online", { members: g.members, online: g.online }))}</span>
       <button type="button" class="btn-text lc-chat" data-chat="${escapeAttr(g.id)}" title="${escapeHtml(t("Open group"))}" aria-label="${escapeAttr(t("Open group {name}", { name: g.name }))}">${escapeHtml(t("Chat"))}</button>
     </div>`).join("")}
+    <div class="loop-bottom">
+    <details class="loop-sets"><summary>${t("Options")}</summary>
     <label class="ctx-item" title="${escapeHtml(t("Show when someone in a local chat is typing, and let them see when you are. Hints are live only and never stored."))}">${ICON.typing}<span>${t("Typing indicator")}</span><span class="loop-state">${t(localStorage.getItem("velta-p2p-typing") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-loop-set="p2p-typing"${localStorage.getItem("velta-p2p-typing") !== "0" ? " checked" : ""}></label>
       <label class="ctx-item" title="${escapeHtml(t("Stored on this device only. Transfers stay end-to-end encrypted either way."))}">${ICON.lock}<span>${t("Encrypt stored media")}</span><span class="loop-state">${t(localStorage.getItem("velta-p2p-seal") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-loop-set="p2p-seal"${localStorage.getItem("velta-p2p-seal") !== "0" ? " checked" : ""}></label>
     </details>
-    <label class="ctx-item">${LOOP_SVG}<span>${t("Velta Loop")}</span><span class="loop-state">${t("on")}</span><input type="checkbox" role="switch" data-loop-set="p2p" checked></label>`;
+    <label class="ctx-item">${LOOP_SVG}<span>${t("Velta Loop")}</span><span class="loop-state">${t("on")}</span><input type="checkbox" role="switch" data-loop-set="p2p" checked></label>
+    </div>`;
   const invoke = tauriInvoke();
   const renderQr = text => core.createQrSvg(text);
   rows.querySelector("[data-invite]").addEventListener("click", () => {

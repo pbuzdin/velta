@@ -2296,10 +2296,33 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
    fraction (the old --dvh * .6) floats the bottom control mid-air on tall
    windows and overflows on short ones, because the measure is the wrong
    box: the view lives inside #chat-list, not the viewport. */
-.side-view:has(.loop-off) { min-height: 100%; display: flex; flex-direction: column; }
-.side-view:has(.loop-off) .side-view-rows { flex: 1; }
+.side-view:has(.loop-off), .side-view:has(.loop-bottom) { min-height: 100%; display: flex; flex-direction: column; }
+.side-view:has(.loop-off) .side-view-rows, .side-view:has(.loop-bottom) .side-view-rows { flex: 1; }
 .loop-off { display: flex; flex-direction: column; gap: 8px; flex: 1; }
 .loop-off .ctx-item { margin-top: auto; }
+/* The master switch is the screen's primary action: a button-like accent
+   card, distinct from the plain option rows above it. It stays a real
+   switch (role=switch, native label toggle) — only the look is a button. */
+.loop-bottom .ctx-item, .loop-off .ctx-item {
+  background: color-mix(in srgb, var(--accent-tint) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  font-weight: 500;
+  cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  .loop-bottom .ctx-item:hover, .loop-off .ctx-item:hover {
+    background: color-mix(in srgb, var(--accent-tint) 24%, transparent);
+  }
+}
+/* On state: Options + the switch ride a sticky bottom block — chat items
+   scroll under it (solid sidebar background) instead of mixing with the
+   options, and the switch keeps its bottom position in both states. */
+.loop-bottom {
+  position: sticky; bottom: 0;
+  margin-top: auto; /* few peers: still sits at the bottom of the view */
+  padding: 6px 0 2px;
+  background: var(--bg-sidebar);
+}
 
 /* Drawer spoiler with interface-scale radios */
 .drawer-details summary {
