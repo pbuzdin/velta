@@ -392,7 +392,7 @@ const MAX_GROUP_XFERS: usize = 32;
 
 /// Strip any path components and odd characters from a peer-supplied name —
 /// the name is untrusted and must never escape the blob directory.
-fn sanitize_name(name: &str) -> String {
+pub fn sanitize_name(name: &str) -> String {
     let base = name
         .rsplit(['/', '\\'])
         .next()
