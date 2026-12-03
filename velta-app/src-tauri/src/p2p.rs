@@ -13,7 +13,7 @@ use std::sync::{
 };
 
 use anyhow::{anyhow, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::PathBuf;
 
 pub use velta_p2p::*;
