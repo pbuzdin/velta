@@ -2053,6 +2053,9 @@ async function renderLoopView() {
     return;
   }
   loopStartRetries = 0;
+  // The Options details is user state — an event-driven re-render of the
+  // view must not collapse it under the user's cursor.
+  const optionsWasOpen = document.querySelector(".loop-sets")?.open ?? false;
   const rows = sideViewShell(t("Velta Loop"), t("Local chat on the same network"));
   const short = (model.device.nodeId || "").slice(0, 8);
   rows.innerHTML = `
@@ -2090,6 +2093,8 @@ async function renderLoopView() {
     </details>
     <label class="ctx-item">${LOOP_SVG}<span>${t("Velta Loop")}</span><span class="loop-state">${t("on")}</span><input type="checkbox" role="switch" data-loop-set="p2p" checked></label>
     </div>`;
+  const details = rows.querySelector(".loop-sets");
+  if (details && optionsWasOpen) details.open = true;
   const invoke = tauriInvoke();
   const renderQr = text => core.createQrSvg(text);
   rows.querySelector("[data-invite]").addEventListener("click", () => {
