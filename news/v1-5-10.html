@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta 1.5.10: an interface that only redraws what changed — Velta</title>
+  <meta name="description" content="An audit of every render path: history rows, chat-list rows, the chat header, and the Loop screen now update only what actually changed. One switch anatomy with the Velta Loop switch pinned to the bottom of its screen, a faster boot, a lighter media path, and a quieter Android.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+    <p><a href="/news">News</a></p>
+    <p class="kicker">Release</p>
+    <h1>Velta 1.5.10: an interface that only redraws what changed</h1>
+    <p><time datetime="2026-12-03">3 December 2026</time> · 3 min read</p>
+    <p>An audit of every render path in the app: history rows, chat-list rows, the one-to-one header, and the Loop screen now update only what actually changed. One switch anatomy everywhere, with the Velta Loop switch pinned to the bottom of its screen. A faster boot, a lighter media path, and a quieter Android.</p>
+    <div class="body">
+<p>1.5.10 is a release about restraint. A profiler found the app redrawing things that had not changed — a whole message tree rebuilt when one message landed, a whole chat list re-appended when one chat re-ordered, a whole header swapped when a presence flag blinked. Every one of those paths now touches only what changed, and tests pin the budgets so they stay that way.</p>
+<h2>History that updates in place</h2>
+<p>Appending new messages, loading older history, and tail refreshes used to detach every visible row and re-append them — each detach fired reconnect side effects in the custom elements inside, so avatars resolved fingerprints again and players restarted. Rows now reconcile by id: a row that did not change is not touched, a changed row swaps alone, and a same-key update replaces exactly that element. The reconciliation ships upstream to the virtual-scroller project, not just into Velta.</p>
+<h2>A chat list that moves one row</h2>
+<p>When a chat jumps to the top because a message landed, the list used to re-append all of it. The commit is now per row: rows that stayed put are not touched, displaced rows move, and the tests assert a reorder is pure motion — moves only, zero mounts, zero rebuilds.</p>
+<h2>One chat, one update</h2>
+<p>A typing peer pinged the app every three seconds, and a running transfer every two percent, and each ping re-fetched and re-rendered the entire chat list. A single chat's change now patches that chat's row: regular chats fetch one item from the core, Loop chats map straight from the local engine. The full list refresh remains as a periodic self-heal, not as the event path.</p>
+<h2>A header that earns its swap</h2>
+<p>The one-to-one header rebuilt itself on every event and every thirty seconds, taking hover and focus with it. It now diffs the fields it renders and swaps only when presence actually changed — which also fixed a silent failure: since the previous release the presence refresher had been dying on an unbound variable swallowed by a catch block, so the "online / last seen" line had quietly stopped updating. It updates again.</p>
+<h2>One switch anatomy</h2>
+<p>Every drawer switch carries a stable label and a trailing on/off word. The Velta Loop switches live in the Loop view: the master switch sits at the bottom of the screen in both states and reads as the screen's primary action, the Options ride a collapsed block pinned above it, and chat items scroll under that block instead of mixing with the options. The off screen renders once and stays still while events arrive.</p>
+<h2>Faster where it was free</h2>
+<p>Desktop account setup no longer blocks the main thread, and boot IPCs overlap. The media server reuses one reader with keep-alive instead of opening a file per request, with a cap on full reads of large files. The desktop renderer ships as a cached bundle built by esbuild — the boot loads one bundle plus lazy chunks instead of ~115 separate files. The two Loop engines merged into a single <code>velta-p2p</code> package, about seven thousand lines lighter.</p>
+<h2>A quieter Android</h2>
+<p>PIN unlock attempts are counted in an atomic side file with enforced backoff. The Loop engine's state files are sealed at rest on Android, the same as on desktop. Staged uploads are swept at boot. The database-key migration core moved into its own crate with its tests running in CI.</p>
+<ul>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/v1.5.10">Release notes</a></li>
+<li><a href="https://github.com/pbuzdin/velta/compare/v1.5.9...v1.5.10">Compare 1.5.9 with 1.5.10</a></li>
+</ul>
+    </div>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Compare</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
