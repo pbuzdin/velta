@@ -126,30 +126,26 @@ native/rpc-shim/ Rust crate, two artifacts (#424): the Android cdylib (in-proces
                  strip; #551's per-crate crypto exceptions carry the hot AES path —
                  a whole-tree opt-level=3 try was measured: +48% size for ~0 on
                  chat RPCs, reverted)
-  native/rpc-shim/src/p2p.rs + p2p/ + loop_host.rs
-                 the Velta Loop engine (iroh 1.5, LAN discovery, no
-                 relay — lifted from velta-app/src-tauri/src/p2p.rs,
-                 Tauri stripped; media sends go through copy_plain —
-                 blob sources are VLTA ciphertext under THIS device's
-                 key, and the peer unwraps with its own, so a byte-exact
-                 copy shipped undecryptable bytes, #450 — and copies are
-                 then VLTA-sealed AT REST with the device attachment key
-                 (#465/#473): outgoing sealed on store (store_outgoing),
-                 received sealed in place on FileEnd, reads decrypt via
-                 open_plain; opt-out setLoopSeal (pref velta-p2p-seal,
-                 LoopRules/LoopScreen toggle "Encrypt stored media",
-                 default ON; never affects the wire), keyless accounts
-                 stay plaintext) behind `loop_host`: a SECOND JNI
-                 channel beside the core session — Kotlin `startLoop`
-                 (binds LAN only after start; the pref gate lives in
-                 Kotlin) / `sendLoopLine`, events via `RpcShim.onLoopLine`
-                 (one `p2p-event` JSON-Lines stream). No listening port;
-                 the core's RPC socket is untouched (#332 m2). peers.json
-                 persists ATOMICALLY (unique tmp + rename): the beacon
-                 handler and the pairing flow can persist concurrently,
-                 and an in-place truncate+write tore the file — a torn
-                 parse reads as an empty book, i.e. every pairing gone
-                 (CI flake + process-death hazard, #438).
+  native/rpc-shim/src/loop_host.rs
+                 the Velta Loop JNI bridge (#332): the engine itself lives in
+                 the shared `packages/velta-p2p` crate (iroh 1.5, LAN
+                 discovery, no relay — ONE source for this shim and the
+                 Tauri shell; media VLTA-sealed at rest, #465/#473, opt-out
+                 setLoopSeal / pref velta-p2p-seal, default ON, never affects
+                 the wire; keyless accounts stay plaintext). The bridge is a
+                 SECOND JNI channel beside the core session — Kotlin
+                 `startLoop` (binds LAN only after start; the pref gate
+                 lives in Kotlin) / `sendLoopLine`, events via
+                 `RpcShim.onLoopLine` (one `p2p-event` JSON-Lines stream).
+                 `start_loop` registers the attachment-key provider
+                 (VELTA_DB_KEY read per use — the env is cleared between
+                 sessions). No listening port; the core's RPC socket is
+                 untouched (#332 m2). peers.json persists ATOMICALLY
+                 (unique tmp + rename): the beacon handler and the pairing
+                 flow can persist concurrently, and an in-place
+                 truncate+write tore the file — a torn parse reads as an
+                 empty book, i.e. every pairing gone (CI flake +
+                 process-death hazard, #438).
   native/rpc-shim/src/db_key.rs
                  plaintext → keyed DB migration (#259 step 2), run from
                  `start_core` before `VELTA_DB_KEY` is set — see the

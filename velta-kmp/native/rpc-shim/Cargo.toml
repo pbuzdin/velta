@@ -82,12 +82,10 @@ socket2 = { version = "0.5", features = ["all"] }
 # #259 step 2: the plaintext → SQLCipher migration opens account databases
 # directly (same bundled SQLCipher the core links).
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
-# Velta Loop (#332): LAN discovery only. The engine never dials a relay.
-# #469: Loop runs on iroh 1.x; the core keeps its own iroh 0.35 (webxdc
-# realtime), so this crate links both copies until upstream core moves.
-iroh = { version = "1.5", default-features = false, features = ["tls-ring"] }
-# mDNS LAN discovery moved out of iroh in 1.x (n0's official crate).
-iroh-mdns-address-lookup = "0.6"
+# Velta Loop (#332): the engine lives in the shared crate — ONE
+# implementation for the desktop shell and this shim (the copies had
+# drifted: the shim was still on ALPN v2). LAN discovery only, no relay.
+velta-p2p = { path = "../../../packages/velta-p2p" }
 # p2p media must ship plaintext: uploads copies are VLTA-encrypted with this
 # device key (same as the desktop fix, #448/#450).
 velta-attachment = { path = "../../../packages/attachment-crypto" }

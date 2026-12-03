@@ -54,7 +54,7 @@ jobs:
           # this workflow (profile, targets, flags) + NDK + rustc.
           # core/ is already the quilt-applied tree; apply-core-patches is
           # not run in this job.
-          key: kmp-shim-android-aarch64-x86_64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ hashFiles('velta-kmp/native/rpc-shim/**', 'core/**', 'packages/attachment-crypto/**', '.github/workflows/build-kmp.yml') }}
+          key: kmp-shim-android-aarch64-x86_64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ hashFiles('velta-kmp/native/rpc-shim/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', '.github/workflows/build-kmp.yml') }}
 
       - name: Rust android targets
         if: steps.shim.outputs.cache-hit != 'true'

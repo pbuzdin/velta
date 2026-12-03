@@ -94,6 +94,9 @@ rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"]
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 aes-gcm = "0.10"
 velta-attachment = { path = "../../packages/attachment-crypto" }
+# Shared Velta Loop engine: ONE implementation for this shell and the KMP
+# shim (the two copies had drifted — shim was a wire version behind).
+velta-p2p = { path = "../../packages/velta-p2p" }
 # Shared plaintext → SQLCipher migration core: ONE implementation for this
 # shell and the KMP shim (12-02 audit: the two copies had drifted).
 velta-dbkey = { path = "../../packages/db-key-core" }

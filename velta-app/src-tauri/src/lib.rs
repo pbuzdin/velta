@@ -20,7 +20,7 @@ use tauri::{Emitter, Manager, State};
 pub mod p2p;
 // #470: automatic iroh file transfer (tickets, resumable hash-checked fetch).
 pub mod xfer;
-pub mod loopzip;
+pub use velta_p2p::zip as loopzip;
 #[cfg(target_os = "android")]
 mod saf;
 mod proxy;
@@ -1437,7 +1437,7 @@ mod win_hello;
 
 // ---------- blobfile:// -- Range-aware media serving ----------
 
-static ATTACHMENT_KEY: Mutex<Option<velta_attachment::AttachmentKey>> = Mutex::new(None);
+pub(crate) use velta_p2p::ATTACHMENT_KEY;
 
 pub(crate) fn set_attachment_db_key(raw: Option<&str>) {
     let key = raw.and_then(|raw| match velta_attachment::AttachmentKey::from_db_key(raw) {
@@ -6260,6 +6260,11 @@ fn start_bg_event_poller(tx: tokio::sync::mpsc::UnboundedSender<String>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Shared Loop engine hooks: its log lines ride the shell logger, and on
+    // Android its folder zips read content:// picks through the SAF bridge.
+    velta_p2p::set_logger(Box::new(|msg| log(msg)));
+    #[cfg(target_os = "android")]
+    velta_p2p::zip::set_uri_opener(Box::new(saf::open_read));
     let builder = tauri::Builder::default();
     // First plugin: WebView2 runs path/init.js inside the webxdc iframe before
     // __TAURI_INTERNALS__ exists. See webxdc_serve::frame_internals_shim.

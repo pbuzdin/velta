@@ -1,0 +1,34 @@
+[package]
+name = "velta-p2p"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Velta Loop engine (iroh QUIC local chat + groups + folder zips), shared by the Tauri shell and the KMP rpc-shim"
+
+[dependencies]
+anyhow = "1"
+data-encoding = "2"
+getrandom = "0.2"
+iroh = { version = "1.5", default-features = false, features = ["tls-ring"] }
+iroh-mdns-address-lookup = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = { version = "0.5", features = ["all"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "time", "net", "io-util"] }
+tokio-util = "0.7"
+velta-attachment = { path = "../attachment-crypto" }
+crc32fast = "1"
+walkdir = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+
+[dev-dependencies]
+iroh035 = { package = "iroh", version = "0.35", default-features = false, features = ["discovery-local-network", "test-utils", "metrics"] }
+
+[lints.rust]
+unsafe_code = "allow"

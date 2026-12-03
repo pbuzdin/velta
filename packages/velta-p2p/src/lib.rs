@@ -45,7 +45,8 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 mod groups;
-pub(crate) mod vault;
+pub mod vault;
+pub mod zip;
 use groups::{
     append_log, check_group_name, delete_log, eff_ts, evaluate_incoming, load_group_log, load_groups, new_gid,
     read_log, roster_events, save_groups, scan_log, sys_kind, sys_rec, Evaluation, GroupFileRec, GroupLogRec, GroupMember,
@@ -59,15 +60,18 @@ const ALPN_V1: &[u8] = b"/velta/p2p/1";
 /// negotiated by TLS before any frame so later versions can add frame types
 /// that a v1 peer will never see (it only offers/accepts v1).
 const ALPN_V2: &[u8] = b"/velta/p2p/2";
+/// Protocol 3: v2 frames, plus raw 1:1 file chunks (no base64 JSON). A peer
+/// that only offers v2 or v1 never sees the raw marker.
+const ALPN_V3: &[u8] = b"/velta/p2p/3";
 /// ALPNs this build accepts and offers, preferred first. The first entry is
 /// the primary ALPN of an outgoing dial, the rest are fallbacks.
 fn default_alpns() -> Vec<Vec<u8>> {
-    vec![ALPN_V2.to_vec(), ALPN_V1.to_vec()]
+    vec![ALPN_V3.to_vec(), ALPN_V2.to_vec(), ALPN_V1.to_vec()]
 }
-/// Protocol number of an established connection (negotiated ALPN); anything
-/// that is not v2 is v1.
+/// Protocol number of an established connection (negotiated ALPN).
 fn proto_of(conn: &Connection) -> u8 {
     match conn.alpn() {
+        a if a == ALPN_V3 => 3,
         a if a == ALPN_V2 => 2,
         _ => 1,
     }
@@ -97,10 +101,15 @@ const BEACON_PORT: u16 = 53717;
 const BEACON_INTERVAL: Duration = Duration::from_secs(2);
 /// A neighbor heard this long ago is considered gone.
 const NEIGHBOR_TTL: Duration = Duration::from_secs(10);
-/// #544: an outbound text unacked this long is re-sent (channel accept on a
-/// dying session is not a delivery). Past the cap only the connect flush
-/// carries it.
+/// #544: an outbound text unacked this long is re-sent. A frame accepted by
+/// a dying session's channel (the write fails after the task pops it, or the
+/// peer's ack rides a session that drops) used to sit at "sent" forever while
+/// the UI's tick said delivered — one side's log had the message, the
+/// other's didn't.
 const ACK_RESEND_MS: u64 = 10_000;
+/// Timer-driven re-sends per message. Past the cap the message falls back to
+/// the session-open flush (queued), so a long-offline peer gets it on its
+/// next connect instead of the engine resending forever.
 const ACK_RESEND_MAX: u32 = 12;
 
 // ---------------------------------------------------------------------------
@@ -120,7 +129,21 @@ enum Frame {
     /// `caption` is optional for wire compatibility with older peers.
     FileBegin { id: String, ts: u64, name: String, size: u64, mime: String, #[serde(default)] caption: String },
     FileChunk { id: String, data: String },
+    /// Raw 1:1 chunk on the session channel. Protocol 3 writes a length-prefixed
+    /// blob; an older peer gets a [`Frame::FileChunk`]. Not a wire JSON type.
+    FileBytes { id: String, data: Vec<u8> },
     FileEnd { id: String },
+    /// #454: "stop this 1:1 transfer" from either side (cancel, or a
+    /// receiver refusing it, e.g. for free space). A 1.5.x peer skips it as
+    /// an unknown frame; protocol-2 sessions only.
+    FileCancel { id: String, #[serde(default)] reason: String },
+    /// #454 resume, sender -> receiver: "how much of `id` do you hold?"
+    /// Sent before re-streaming an interrupted transfer; protocol 2 only.
+    FileQuery { id: String, size: u64 },
+    /// Receiver -> sender: "I hold the first `have` bytes of `id`" (0: start
+    /// over with a FileBegin). The sender then streams the rest as plain
+    /// FileChunks and a FileEnd.
+    FileResume { id: String, have: u64 },
     /// Session keepalive / opening frame.
     Ping,
     // -- Group frames: protocol 2 sessions only, never sent on a v1 session --
@@ -256,6 +279,9 @@ struct StoredMsg {
     #[serde(default)]
     file: Option<StoredFile>,
     /// How many times the ack sweep has re-sent this outbound text (#544).
+    /// Bounds the timer path: past the cap only a session (re)connect
+    /// flush carries the message, so a peer that stays offline cannot be
+    /// spammed forever.
     #[serde(default)]
     retries: u32,
 }
@@ -286,15 +312,44 @@ struct FileRx {
     /// Snapshot of the at-rest seal at FileBegin. A later toggle does not
     /// change this transfer.
     seal: bool,
+    /// Open 1:1 partial. `None` for group transfers, which still open the
+    /// file per chunk. Dropped before the partial is deleted (Windows).
+    out: Option<std::io::BufWriter<std::fs::File>>,
 }
 
-/// Cap for one local-chat media transfer.
-// Parity with the desktop engine (#546): 1:1 Loop sends stream from disk
-// into a .part file, so the ceiling is disk space, not a fixed number. The
-// 1 TB sanity bound keeps a corrupt size header from pinning the receiver.
+impl FileRx {
+    fn discard(self) {
+        drop(self.out);
+        let _ = std::fs::remove_file(&self.partial);
+    }
+}
+
+/// Cap for one local-chat media transfer. Generous on purpose: Loop
+/// delivers with its own chunk frames and never routes through the Dash
+/// fetch path, so the Dash `TooLarge` refusal can't happen
+/// here — the real disk bound is [`require_space`] (free-space check with
+/// [`FREE_SPACE_MARGIN`]) on both sender and receiver, not this constant.
+/// Kept far above the Dash 2 GB ticket cap so a 1:1 sender can spool
+/// large files a Loop receiver happily accepts (#557 review follow-up).
 const MAX_FILE_BYTES: u64 = 1 << 40;
+/// Head room kept free on top of a transfer (the OS, the database, logs).
+const FREE_SPACE_MARGIN: u64 = 256 * 1024 * 1024;
+/// How long a resuming sender waits for the receiver's FileResume before
+/// starting over (an older receiver never answers).
+const RESUME_WAIT: Duration = Duration::from_secs(5);
+
+/// Refuses a write of `bytes` into `dir` that would leave less than
+/// [`FREE_SPACE_MARGIN`] free. Unknown free space (an odd filesystem) passes.
+fn require_space(dir: &std::path::Path, bytes: u64) -> Result<()> {
+    if let Some(free) = crate::free_space(dir) {
+        if free < bytes.saturating_add(FREE_SPACE_MARGIN) {
+            bail!("not enough free space ({} MB needed, {} MB free)", (bytes + FREE_SPACE_MARGIN) >> 20, free >> 20);
+        }
+    }
+    Ok(())
+}
 // V-10/#67: a peer must not pin memory/fds with many parallel inbound
-// transfers on top of the per-file 256 MB cap. Global bound across peers
+// transfers on top of the per-file 2 GB cap. Global bound across peers
 // keeps the whole engine bounded too.
 const MAX_INBOUND_FILES_PER_PEER: usize = 3;
 const MAX_INBOUND_FILES_TOTAL: usize = 8;
@@ -302,10 +357,36 @@ const MAX_INBOUND_FILES_TOTAL: usize = 8;
 const MAX_GROUP_FILE_BYTES: u64 = 32 * 1024 * 1024;
 /// Raw bytes per group file chunk (base64 ~128 KB < MAX_FRAME).
 const GROUP_FILE_CHUNK: usize = 96 * 1024;
+/// Raw 1:1 chunk on protocol 3 (no base64, so it can be larger than the JSON
+/// path and still one frame). Older peers stay at [`GROUP_FILE_CHUNK`] so the
+/// base64 line fits in [`MAX_FRAME`].
+const FILE_CHUNK_RAW: usize = 192 * 1024;
+
+fn chunk_raw(proto: u8) -> usize {
+    if proto >= 3 { FILE_CHUNK_RAW } else { GROUP_FILE_CHUNK }
+}
+
+fn file_chunk_frame(proto: u8, id: &str, raw: &[u8]) -> Frame {
+    if proto >= 3 {
+        Frame::FileBytes { id: id.to_string(), data: raw.to_vec() }
+    } else {
+        Frame::FileChunk { id: id.to_string(), data: BASE64.encode(raw) }
+    }
+}
+
+/// True when the integer percent moved, or this is the first or last byte.
+fn pct_crossed(prev: u64, got: u64, size: u64) -> bool {
+    if size == 0 || got >= size || prev == 0 {
+        return true;
+    }
+    prev * 100 / size != got * 100 / size
+}
 /// Chunks one sender may have queued on a session at a time: the session
 /// writer hands a credit back after each chunk hit the wire, so a slow
 /// receiver holds the sender back and memory stays O(chunk) per recipient.
-const GROUP_FILE_CREDITS: usize = 4;
+/// 1 MB pacing tests are 11 chunks, so this stays below that and the sender
+/// still blocks before FileEnd when the peer does not drain.
+const GROUP_FILE_CREDITS: usize = 8;
 /// Finished/failed group transfers whose per-member state is kept in memory.
 const MAX_GROUP_XFERS: usize = 32;
 
@@ -340,53 +421,19 @@ fn is_safe_transfer_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// #450 (desktop twin: #448): blob sources handed over by the UI may sit
-/// VLTA-encrypted (core encrypts blobdir copies with this device's key), so
-/// a byte-exact copy ships ciphertext the receiving side cannot unwrap with
-/// its own key ("attachment key authentication failed"). Transfers must ship
-/// plaintext: the wire is already E2E (iroh QUIC-TLS on node identity keys),
-/// and the receive path stores plaintext. Non-VLTA sources pass through
-/// byte-exact; a VLTA source with the key absent or wrong fails closed
-/// rather than shipping undecryptable bytes. The key rides in VELTA_DB_KEY
-/// (the same env the core reads).
-fn shim_attachment_key() -> Option<velta_attachment::AttachmentKey> {
-    let raw = std::env::var("VELTA_DB_KEY").ok()?;
-    velta_attachment::AttachmentKey::from_db_key(&raw)
-        .map_err(|err| {
-            eprintln!("[p2p] attachment key rejected: {err}");
-            err
-        })
-        .ok()
-        .flatten()
-}
-
-/// The key the vault seals the engine's state files with. Tests must not
-/// depend on the process-wide env (parallel tests set and clear it), so a
-/// per-test thread-local stands in, exactly like the desktop engine.
-fn engine_key() -> Option<velta_attachment::AttachmentKey> {
-    #[cfg(test)]
-    {
-        TEST_ENGINE_KEY.with(|k| k.borrow().clone())
-    }
-    #[cfg(not(test))]
-    {
-        shim_attachment_key()
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    static TEST_ENGINE_KEY: std::cell::RefCell<Option<velta_attachment::AttachmentKey>> = const { std::cell::RefCell::new(None) };
-}
-
-fn copy_plain(src: &std::path::Path, dest: &std::path::Path) -> anyhow::Result<()> {
+/// #445: picked attachments sit VLTA-encrypted in uploads/ (encrypt_upload
+/// runs on every copy), keyed by THIS device's db key. Transfers must ship
+/// plaintext — the receiving side stores and serves blobs with its own key,
+/// so ciphertext here dies in its unwrap ("attachment key authentication
+/// failed"). The wire is already E2E (iroh QUIC-TLS on node identity keys),
+/// and non-VLTA sources pass through byte-exact. A VLTA source with the key
+/// absent or wrong fails closed rather than shipping undecryptable bytes.
+fn copy_plain(src: &std::path::Path, dest: &std::path::Path, key: Option<&velta_attachment::AttachmentKey>) -> Result<()> {
     if !velta_attachment::is_encrypted(src).unwrap_or(false) {
         std::fs::copy(src, dest)?;
         return Ok(());
     }
-    let key = shim_attachment_key()
-        .ok_or_else(|| anyhow::anyhow!("attachment is encrypted but no device key is available"))?;
-    let mut reader = velta_attachment::AttachmentReader::open(src, Some(&key))?;
+    let mut reader = velta_attachment::AttachmentReader::open(src, key)?;
     let mut out = std::fs::File::create(dest)?;
     std::io::copy(&mut reader, &mut out)?;
     out.sync_all()?;
@@ -407,6 +454,94 @@ fn seal_media() -> bool {
     SEAL_MEDIA.load(Ordering::Relaxed)
 }
 
+/// The key the engine seals its own state with. Tests ignore the process-wide
+/// key (other tests set it for media) and take a per-thread one instead.
+fn engine_key() -> Option<velta_attachment::AttachmentKey> {
+    #[cfg(test)]
+    {
+        TEST_ENGINE_KEY.with(|k| k.borrow().clone())
+    }
+    #[cfg(not(test))]
+    {
+        attachment_key()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ENGINE_KEY: std::cell::RefCell<Option<velta_attachment::AttachmentKey>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The device attachment key (media + vault sealing). Hosts either set
+/// [`ATTACHMENT_KEY`] directly (Tauri shell: from its DEK custody) or
+/// register a provider ([`set_attachment_key_provider`]) that is consulted
+/// on every use — the KMP shim reads `VELTA_DB_KEY` per call because the
+/// env is cleared between sessions.
+pub static ATTACHMENT_KEY: Mutex<Option<velta_attachment::AttachmentKey>> = Mutex::new(None);
+
+static KEY_PROVIDER: std::sync::OnceLock<Box<dyn Fn() -> Option<velta_attachment::AttachmentKey> + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+pub fn set_attachment_key_provider(f: Box<dyn Fn() -> Option<velta_attachment::AttachmentKey> + Send + Sync>) {
+    let _ = KEY_PROVIDER.set(f);
+}
+
+fn attachment_key() -> Option<velta_attachment::AttachmentKey> {
+    if let Some(p) = KEY_PROVIDER.get() {
+        return p();
+    }
+    ATTACHMENT_KEY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Host log sink (Tauri: the bounded velta.log writer). Unset = stderr.
+static LOGGER: std::sync::OnceLock<Box<dyn Fn(&str) + Send + Sync>> = std::sync::OnceLock::new();
+
+pub fn set_logger(f: Box<dyn Fn(&str) + Send + Sync>) {
+    let _ = LOGGER.set(f);
+}
+
+fn log(msg: &str) {
+    match LOGGER.get() {
+        Some(f) => f(msg),
+        None => eprintln!("{msg}"),
+    }
+}
+
+/// N bytes from the OS random source; panics if it fails.
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    getrandom::getrandom(&mut bytes).expect("OS random source unavailable");
+    bytes
+}
+
+/// Bytes the user may still write under `dir`, if the platform says.
+#[cfg(unix)]
+pub fn free_space(dir: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a valid NUL-terminated path and `s` a writable statvfs.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    Some((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
+}
+
+#[cfg(windows)]
+pub fn free_space(dir: &std::path::Path) -> Option<u64> {
+    use windows::{core::HSTRING, Win32::Storage::FileSystem::GetDiskFreeSpaceExW};
+    let mut avail = 0u64;
+    // SAFETY: the out pointer is a live u64; the other outputs are not requested.
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir.as_os_str()), Some(&mut avail as *mut u64), None, None) }.ok()?;
+    Some(avail)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn free_space(_dir: &std::path::Path) -> Option<u64> {
+    None
+}
+
 /// Writes `src` to `dest`. When sealing, `dest` is VLTA and the returned
 /// length is the plaintext size the wire announces. Otherwise [`copy_plain`].
 fn store_outgoing(
@@ -414,7 +549,7 @@ fn store_outgoing(
     dest: &std::path::Path,
     key: Option<&velta_attachment::AttachmentKey>,
     seal: bool,
-) -> anyhow::Result<u64> {
+) -> Result<u64> {
     if seal {
         if let Some(key) = key {
             let mut reader = velta_attachment::AttachmentReader::open(src, Some(key))?;
@@ -425,20 +560,20 @@ fn store_outgoing(
             return Ok(len);
         }
     }
-    copy_plain(src, dest)?;
+    copy_plain(src, dest, key)?;
     Ok(std::fs::metadata(dest)?.len())
 }
 
 fn open_plain(
     path: &std::path::Path,
     key: Option<&velta_attachment::AttachmentKey>,
-) -> anyhow::Result<velta_attachment::AttachmentReader> {
+) -> Result<velta_attachment::AttachmentReader> {
     velta_attachment::AttachmentReader::open(path, key)
 }
 
 /// Replaces a finished plaintext partial with VLTA. Windows cannot rename
 /// over a file that is still there, so the plaintext is removed first.
-fn seal_in_place(path: &std::path::Path, key: &velta_attachment::AttachmentKey) -> anyhow::Result<()> {
+fn seal_in_place(path: &std::path::Path, key: &velta_attachment::AttachmentKey) -> Result<()> {
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("blob");
     let tmp = path.with_file_name(format!(".{name}.vlta"));
     let _ = std::fs::remove_file(&tmp);
@@ -446,9 +581,77 @@ fn seal_in_place(path: &std::path::Path, key: &velta_attachment::AttachmentKey) 
     std::fs::remove_file(path)?;
     if std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
-        anyhow::bail!("could not replace the stored file");
+        bail!("could not replace the stored file");
     }
     Ok(())
+}
+
+fn b64_raw_len(data: &str) -> u64 {
+    let bare = data.trim_end_matches('=').len() as u64;
+    bare * 3 / 4
+}
+
+fn skip_exact(r: &mut impl std::io::Read, n: u64) -> Result<()> {
+    let mut left = n;
+    let mut buf = [0u8; 32 * 1024];
+    while left > 0 {
+        let want = std::cmp::min(left, buf.len() as u64) as usize;
+        let got = r.read(&mut buf[..want])?;
+        if got == 0 {
+            bail!("the file changed while sending");
+        }
+        left -= got as u64;
+    }
+    Ok(())
+}
+
+fn write_plain_exact(dest: &std::path::Path, reader: impl std::io::Read, len: u64) -> Result<()> {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::with_capacity(256 * 1024, std::fs::File::create(dest)?);
+    let mut limited = reader.take(len);
+    if std::io::copy(&mut limited, &mut out)? != len {
+        bail!("the source ended early");
+    }
+    out.flush()?;
+    out.get_ref().sync_all()?;
+    Ok(())
+}
+
+fn open_origin(origin: &XferOrigin) -> Result<Box<dyn std::io::Read + Send>> {
+    match origin {
+        XferOrigin::File(path) => Ok(Box::new(open_plain(path, attachment_key().as_ref())?)),
+        XferOrigin::Zip(plan) => Ok(Box::new(plan.reader())),
+        XferOrigin::Folder(_) | XferOrigin::Stored => bail!("the source is not ready to stream"),
+    }
+}
+
+impl Paused {
+    fn can_resume(&self) -> bool {
+        match &self.origin {
+            XferOrigin::Stored => self.path.exists(),
+            XferOrigin::File(src) | XferOrigin::Folder(src) => src.exists() || self.path.exists(),
+            XferOrigin::Zip(_) => true,
+        }
+    }
+}
+
+/// #551: the blocking half of a 1:1 FileEnd: flush, fsync, length check,
+/// at-rest seal. `Err` carries the failure reason the UI shows; the partial
+/// is gone by then.
+fn seal_rx_blocking(mut t: FileRx) -> std::result::Result<FileRx, &'static str> {
+    use std::io::Write;
+    let flush_ok = match t.out.take() {
+        Some(mut w) => w.flush().and_then(|_| w.get_ref().sync_all()).is_ok(),
+        None => true,
+    };
+    if !flush_ok || t.got != t.size || std::fs::metadata(&t.partial).map(|m| m.len()).unwrap_or(0) != t.size {
+        t.discard();
+        return Err("file ended short");
+    }
+    if !seal_received(&t.partial, t.seal) {
+        return Err("could not store the file");
+    }
+    Ok(t)
 }
 
 /// `false` means the partial was removed and the caller must not publish it.
@@ -456,7 +659,7 @@ fn seal_received(path: &std::path::Path, seal: bool) -> bool {
     if !seal {
         return true;
     }
-    let Some(key) = shim_attachment_key() else { return true };
+    let Some(key) = attachment_key() else { return true };
     if seal_in_place(path, &key).is_err() {
         let _ = std::fs::remove_file(path);
         return false;
@@ -474,6 +677,7 @@ fn mime_for(name: &str) -> String {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "bmp" => "image/bmp",
+        "avif" => "image/avif",
         "mp4" | "m4v" | "mov" => "video/mp4",
         "webm" => "video/webm",
         "mp3" => "audio/mpeg",
@@ -537,10 +741,35 @@ struct PeersFile {
 struct LiveHandle {
     id: u64,
     tx: mpsc::UnboundedSender<Frame>,
-    /// Negotiated protocol of this session (1 or 2).
+    /// Negotiated protocol of this session (1, 2, or 3).
     proto: u8,
     /// Backpressure for bulk group media: see [`GROUP_FILE_CREDITS`].
     credits: Arc<tokio::sync::Semaphore>,
+}
+
+/// Where the bytes of an in-flight 1:1 send still come from. The stored copy
+/// stays a plaintext prefix until FileEnd, so a resume can seek it; it is
+/// sealed only once the copy is complete.
+#[derive(Clone)]
+enum XferOrigin {
+    /// Seekable source (plain file or VLTA). A resume reads it again.
+    File(PathBuf),
+    /// Folder path. Planned in the background, then becomes [`XferOrigin::Zip`].
+    Folder(PathBuf),
+    /// Deterministic archive. A resume re-reads it from the first byte.
+    Zip(crate::zip::FolderZip),
+    /// `Paused::path` is already the full stored copy.
+    Stored,
+}
+
+/// #454: an outgoing 1:1 transfer that lost its session mid-stream.
+#[derive(Clone)]
+struct Paused {
+    node: NodeId,
+    path: PathBuf,
+    size: u64,
+    begin: Frame,
+    origin: XferOrigin,
 }
 
 /// How this device knows a peer.
@@ -641,6 +870,7 @@ struct FileLink {
     tx: FrameTx,
     credits: Arc<tokio::sync::Semaphore>,
     handle: u64,
+    proto: u8,
 }
 
 fn v2_link(peers: &HashMap<NodeId, Peer>, node: &NodeId) -> Option<FileLink> {
@@ -649,7 +879,7 @@ fn v2_link(peers: &HashMap<NodeId, Peer>, node: &NodeId) -> Option<FileLink> {
         .live
         .iter()
         .find(|h| h.proto >= 2 && !h.tx.is_closed())
-        .map(|h| FileLink { tx: h.tx.clone(), credits: h.credits.clone(), handle: h.id })
+        .map(|h| FileLink { tx: h.tx.clone(), credits: h.credits.clone(), handle: h.id, proto: h.proto })
 }
 
 /// Outgoing group media: what is sent and how it went for each member. In
@@ -694,9 +924,10 @@ impl Nearby {
 
 /// Where UI notifications go.
 pub enum Sink {
-    /// Forward events to the shim's p2p event socket writer (KMP lift — the
-    /// web's `p2p-event` Tauri channel becomes a JSON Lines socket stream).
-    Events(tokio::sync::mpsc::UnboundedSender<Value>),
+    /// Forward events to the host UI: the Tauri shell emits `p2p-event` to
+    /// the WebView (and observes transfer events for the Android foreground
+    /// service), the KMP shim writes a JNI `p2p-event` line.
+    Events(Arc<dyn Fn(Value) + Send + Sync>),
     /// Forward events to a test observer.
     #[cfg_attr(not(test), allow(dead_code))]
     Test(std::sync::mpsc::Sender<Value>),
@@ -705,9 +936,7 @@ pub enum Sink {
 impl Sink {
     fn emit(&self, value: Value) {
         match self {
-            Sink::Events(tx) => {
-                let _ = tx.send(value);
-            }
+            Sink::Events(f) => f(value),
             Sink::Test(tx) => {
                 let _ = tx.send(value);
             }
@@ -726,6 +955,23 @@ pub struct P2p {
     /// keying by id alone let one paired peer clobber (or finish) another
     /// peer's transfer that happened to use the same id.
     rx_files: Mutex<HashMap<(NodeId, String), FileRx>>,
+    /// #551: 1:1 files between FileEnd and publish (seal on a blocking
+    /// thread), with the extra sessions that asked again meanwhile.
+    rx_finishing: Mutex<HashMap<(NodeId, String), Vec<mpsc::UnboundedSender<Frame>>>>,
+    /// Serializes picking a free final name and renaming onto it.
+    rx_naming: Mutex<()>,
+    /// #454: outgoing 1:1 streams by transfer id; set to stop one.
+    out_files: Mutex<HashMap<String, (NodeId, Arc<AtomicBool>)>>,
+    /// #454: interrupted outgoing 1:1 transfers, resumed when the peer's
+    /// next session opens (or on Retry). In memory: a restart re-sends.
+    paused: Mutex<HashMap<String, Paused>>,
+    /// Pending FileQuery answers by transfer id.
+    resume_waiters: Mutex<HashMap<String, (NodeId, tokio::sync::oneshot::Sender<u64>)>>,
+    /// (bytes already there, size) of resumed sends, for the progress events.
+    resume_base: Mutex<HashMap<String, (u64, u64)>>,
+    /// FileEnd is on the wire but the peer has not Acked yet. `done` waits
+    /// for that Ack so a lost frame cannot mark both sides finished.
+    file_awaiting_ack: Mutex<HashMap<String, NodeId>>,
     /// Outgoing group media by transfer id.
     group_xfers: Mutex<HashMap<String, GroupXfer>>,
     endpoint: Endpoint,
@@ -832,6 +1078,13 @@ impl P2p {
             dir,
             blobs_dir,
             rx_files: Mutex::new(HashMap::new()),
+            rx_finishing: Mutex::new(HashMap::new()),
+            rx_naming: Mutex::new(()),
+            out_files: Mutex::new(HashMap::new()),
+            paused: Mutex::new(HashMap::new()),
+            resume_waiters: Mutex::new(HashMap::new()),
+            resume_base: Mutex::new(HashMap::new()),
+            file_awaiting_ack: Mutex::new(HashMap::new()),
             group_xfers: Mutex::new(HashMap::new()),
             endpoint,
             secret,
@@ -894,6 +1147,12 @@ impl P2p {
 
     // -- command API ---------------------------------------------------------
 
+    /// The engine's state directory (`<AppLocalData>/p2p/`), for the shell's
+    /// lock hook (`vault::lock`).
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
     /// Snapshot for the UI.
     pub fn status(&self) -> Value {
         let inner = self.inner.lock().unwrap();
@@ -937,10 +1196,7 @@ impl P2p {
             bail!("name must be 1-64 characters");
         }
         self.inner.lock().unwrap().name = name.clone();
-        vault::write(
-            &self.dir.join("profile.json"),
-            &serde_json::to_vec(&json!({ "name": name }))?,
-        )?;
+        vault::write(&self.dir.join("profile.json"), &serde_json::to_vec(&json!({ "name": name }))?)?;
         Ok(())
     }
 
@@ -1115,8 +1371,9 @@ impl P2p {
         Ok(json!({ "id": id, "queued": !now_online }))
     }
 
-    /// Sends a media file to a peer: copies it into our blobs dir, then
-    /// streams FileBegin/FileChunk/FileEnd frames through the live session.
+    /// Sends a media file. Returns as soon as the outgoing row exists so the
+    /// UI can show a spinner; the bytes are copied onto the wire in the
+    /// background (plaintext, sealed only after the copy finishes).
     /// Requires an online peer — offline queuing of large transfers is out of
     /// scope for this cut (ponytail: add spool-to-disk queue if users hit it).
     pub fn send_file(
@@ -1126,7 +1383,6 @@ impl P2p {
         name: &str,
         caption: &str,
     ) -> Result<(String, PathBuf)> {
-        const CHUNK_RAW: usize = 96 * 1024; // base64 ~128KB < MAX_FRAME
         let node_id = NodeId::from_str(peer_str)?;
         // Before the file is copied anywhere: only paired devices get 1:1 media.
         self.require_paired(&node_id)?;
@@ -1134,95 +1390,584 @@ impl P2p {
         if !meta.is_file() {
             bail!("not a file");
         }
-        if meta.len() > MAX_FILE_BYTES {
+        // Uploads are sealed (VLTA). metadata() is the ciphertext length;
+        // the stream sends plaintext. Declaring the ciphertext size made
+        // `total != size` after the last chunk, so FileEnd was never sent
+        // and the bar sat at 99%.
+        let size = open_plain(std::path::Path::new(src), attachment_key().as_ref())
+            .context("open the file")?
+            .len();
+        if size > MAX_FILE_BYTES {
             bail!("file too large for local chat");
         }
+        self.require_online(&node_id)?;
         let safe = sanitize_name(name);
-        let mime = mime_for(&safe);
+        let dest_dir = self.blobs_dir.join("self");
+        std::fs::create_dir_all(&dest_dir)?;
+        require_space(&dest_dir, size)?;
+        let id = random_id();
+        let dest = dest_dir.join(format!("{id}_{safe}"));
+        self.note_outgoing(node_id, &id, size, &safe, caption, &dest)?;
+        let begin = Frame::FileBegin { id: id.clone(), ts: now_ms(), name: safe.clone(), size, mime: mime_for(&safe), caption: caption.to_string() };
+        self.launch(Paused {
+            node: node_id,
+            path: dest.clone(),
+            size,
+            begin,
+            origin: XferOrigin::File(PathBuf::from(src)),
+        });
+        Ok((id, dest))
+    }
 
-        // Sender keeps a copy under blobs so the UI (and the transfer) read
-        // from one canonical location that the media pipeline may serve.
+    /// Sends a whole folder as one `.zip`. The walk happens in the background
+    /// after this returns, so the bubble can spin while the folder is packed.
+    pub fn send_folder(self: &Arc<Self>, peer_str: &str, folder: &str, caption: &str) -> Result<(String, PathBuf, String)> {
+        let node_id = NodeId::from_str(peer_str)?;
+        self.require_paired(&node_id)?;
+        self.require_online(&node_id)?;
+        let base = std::path::Path::new(folder)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let safe = sanitize_name(&format!("{}.zip", if base.is_empty() { "folder" } else { &base }));
         let dest_dir = self.blobs_dir.join("self");
         std::fs::create_dir_all(&dest_dir)?;
         let id = random_id();
         let dest = dest_dir.join(format!("{id}_{safe}"));
-        let key = shim_attachment_key();
-        let seal = seal_media();
-        let size = store_outgoing(std::path::Path::new(src), &dest, key.as_ref(), seal)
-            .with_context(|| "copy into blobs dir".to_string())?;
-        let mut reader = open_plain(&dest, key.as_ref()).map_err(|e| {
-            let _ = std::fs::remove_file(&dest);
-            e
-        })?;
-        let mut data = Vec::new();
-        std::io::Read::read_to_end(&mut reader, &mut data).map_err(|e| {
-            let _ = std::fs::remove_file(&dest);
-            anyhow!(e)
-        })?;
-        let mut frames = Vec::new();
-        frames.push(Frame::FileBegin {
-            id: id.clone(),
-            ts: now_ms(),
-            name: safe.clone(),
-            size,
-            mime: mime.clone(),
-            caption: caption.to_string(),
+        self.note_outgoing(node_id, &id, 0, &safe, caption, &dest)?;
+        self.launch(Paused {
+            node: node_id,
+            path: dest.clone(),
+            size: 0,
+            begin: Frame::FileBegin { id: id.clone(), ts: now_ms(), name: safe.clone(), size: 0, mime: mime_for(&safe), caption: caption.to_string() },
+            origin: XferOrigin::Folder(PathBuf::from(folder)),
         });
-        for chunk in data.chunks(CHUNK_RAW) {
-            frames.push(Frame::FileChunk {
-                id: id.clone(),
-                data: BASE64.encode(chunk),
-            });
-        }
-        frames.push(Frame::FileEnd { id: id.clone() });
+        Ok((id, dest, safe))
+    }
 
-        let ts = now_ms();
-        let now_online = {
-            let mut inner = self.inner.lock().unwrap();
-            let peer = inner
-                .peers
-                .get_mut(&node_id)
-                .filter(|p| p.kind == PeerKind::Paired)
-                .ok_or_else(|| anyhow!("unknown peer"))?;
-            peer.live.retain(|h| !h.tx.is_closed());
-            let mut sent_now = false;
-            if let Some(handle) = peer.live.first() {
-                for f in &frames {
-                    if handle.tx.send(f.clone()).is_err() {
-                        sent_now = false;
-                        break;
-                    }
-                    sent_now = true;
+    /// Sends a laid-out folder zip named `<base>.zip` (desktop walk or an
+    /// Android SAF tree listing). Returns before the archive bytes move.
+    pub fn send_zip(self: &Arc<Self>, peer_str: &str, plan: crate::zip::FolderZip, base: &str, caption: &str) -> Result<(String, PathBuf, String)> {
+        if plan.len() > MAX_FILE_BYTES {
+            bail!("folder too large for local chat");
+        }
+        let node_id = NodeId::from_str(peer_str)?;
+        self.require_paired(&node_id)?;
+        self.require_online(&node_id)?;
+        let safe = sanitize_name(&format!("{}.zip", if base.is_empty() { "folder" } else { base }));
+        let len = plan.len();
+        let dest_dir = self.blobs_dir.join("self");
+        std::fs::create_dir_all(&dest_dir)?;
+        require_space(&dest_dir, len)?;
+        let id = random_id();
+        let dest = dest_dir.join(format!("{id}_{safe}"));
+        self.note_outgoing(node_id, &id, len, &safe, caption, &dest)?;
+        self.launch(Paused {
+            node: node_id,
+            path: dest.clone(),
+            size: len,
+            begin: Frame::FileBegin { id: id.clone(), ts: now_ms(), name: safe.clone(), size: len, mime: mime_for(&safe), caption: caption.to_string() },
+            origin: XferOrigin::Zip(plan),
+        });
+        Ok((id, dest, safe))
+    }
+
+    /// Sends `len` bytes from `reader`. The reader is not rewindable, so the
+    /// background task spools a plaintext copy first, then streams that.
+    /// Android uses it for `content://` picks (no uploads/ copy first).
+    pub fn send_reader(self: &Arc<Self>, peer_str: &str, name: &str, len: u64, reader: impl std::io::Read + Send + 'static, caption: &str) -> Result<(String, PathBuf)> {
+        let node_id = NodeId::from_str(peer_str)?;
+        self.require_paired(&node_id)?;
+        self.require_online(&node_id)?;
+        if len > MAX_FILE_BYTES {
+            bail!("file too large for local chat");
+        }
+        let safe = sanitize_name(name);
+        let dest_dir = self.blobs_dir.join("self");
+        std::fs::create_dir_all(&dest_dir)?;
+        require_space(&dest_dir, len)?;
+        let id = random_id();
+        let dest = dest_dir.join(format!("{id}_{safe}"));
+        self.note_outgoing(node_id, &id, len, &safe, caption, &dest)?;
+        let job = Paused {
+            node: node_id,
+            path: dest.clone(),
+            size: len,
+            begin: Frame::FileBegin { id: id.clone(), ts: now_ms(), name: safe.clone(), size: len, mime: mime_for(&safe), caption: caption.to_string() },
+            origin: XferOrigin::Stored,
+        };
+        let this = self.clone();
+        let dest_write = dest.clone();
+        tokio::spawn(async move {
+            let wrote = tokio::task::spawn_blocking(move || write_plain_exact(&dest_write, reader, len)).await;
+            let id = match &job.begin {
+                Frame::FileBegin { id, .. } => id.clone(),
+                _ => return,
+            };
+            match wrote {
+                Ok(Ok(())) => this.launch(job),
+                Ok(Err(e)) => {
+                    let _ = std::fs::remove_file(&job.path);
+                    this.fail_send(&job.node, &id, &format!("{e:#}"));
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&job.path);
+                    this.fail_send(&job.node, &id, &e.to_string());
                 }
             }
-            let stored = StoredMsg {
-                id: id.clone(),
-                ts,
-                dir: "out".into(),
-                state: if sent_now { "sent" } else { "queued" }.into(),
-                text: caption.to_string(),
-                reply_to: None,
-                reply_text: None,
-                file: Some(StoredFile {
-                    name: safe,
-                    size,
-                    mime,
-                    path: dest.to_string_lossy().to_string(),
-                }),
-                retries: 0,
-            };
-            if !sent_now {
-                bail!("peer is offline — media can't be queued yet, send text instead");
-            }
-            peer.msgs.push(stored.clone());
-            drop(inner);
-            self.persist_messages(&node_id, &[stored]);
-            sent_now
-        };
-        if !now_online {
-            self.clone().trigger_connect(node_id);
-        }
+        });
         Ok((id, dest))
+    }
+
+    fn require_online(self: &Arc<Self>, node_id: &NodeId) -> Result<()> {
+        let online = {
+            let inner = self.inner.lock().unwrap();
+            inner.peers.get(node_id).is_some_and(|p| p.live.iter().any(|h| !h.tx.is_closed()))
+        };
+        if !online {
+            self.clone().trigger_connect(*node_id);
+            bail!("peer is offline — media can't be queued yet, send text instead");
+        }
+        Ok(())
+    }
+
+    fn note_outgoing(&self, node: NodeId, id: &str, size: u64, name: &str, caption: &str, dest: &std::path::Path) -> Result<()> {
+        let stored = StoredMsg {
+            id: id.to_string(),
+            ts: now_ms(),
+            dir: "out".into(),
+            state: "sent".into(),
+            text: caption.to_string(),
+            reply_to: None,
+            reply_text: None,
+            file: Some(StoredFile { name: name.to_string(), size, mime: mime_for(name), path: dest.to_string_lossy().to_string() }),
+            retries: 0,
+        };
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let peer = inner.peers.get_mut(&node).filter(|p| p.kind == PeerKind::Paired).context("unknown peer")?;
+            peer.msgs.push(stored.clone());
+        }
+        self.persist_messages(&node, &[stored]);
+        Ok(())
+    }
+
+    fn set_out_size(&self, node: NodeId, id: &str, size: u64) {
+        let row = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(peer) = inner.peers.get_mut(&node) else { return };
+            let Some(msg) = peer.msgs.iter_mut().rev().find(|m| m.id == id && m.dir == "out") else { return };
+            let Some(file) = msg.file.as_mut() else { return };
+            file.size = size;
+            msg.clone()
+        };
+        self.persist_messages(&node, &[row]);
+    }
+
+    fn fail_send(&self, node: &NodeId, id: &str, reason: &str) {
+        // #557: a spool/launch failure must not leave the cancel handle in
+        // out_files — the card stays "Sending" with no terminal state.
+        self.out_files.lock().unwrap().remove(id);
+        self.sink.emit(json!({
+            "kind": "file-progress", "peerId": node.to_string(), "id": id, "dir": "send",
+            "failed": true, "reason": reason,
+        }));
+    }
+
+    fn file_link(&self, node: &NodeId) -> Option<FileLink> {
+        let inner = self.inner.lock().unwrap();
+        inner.peers.get(node).and_then(|p| {
+            p.live.iter().find(|h| !h.tx.is_closed()).map(|h| FileLink { tx: h.tx.clone(), credits: h.credits.clone(), handle: h.id, proto: h.proto })
+        })
+    }
+
+    /// Records the row, then copies and streams off the UI thread.
+    fn launch(self: &Arc<Self>, job: Paused) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            let (id, node) = match &job.begin {
+                Frame::FileBegin { id, .. } => (id.clone(), job.node),
+                _ => return,
+            };
+            let cancel = this.out_files.lock().unwrap().get(&id).map(|(_, f)| f.clone()).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+            this.out_files.lock().unwrap().insert(id.clone(), (node, cancel.clone()));
+            let job = match this.prepare_job(job).await {
+                Ok(j) => j,
+                Err(e) => {
+                    this.out_files.lock().unwrap().remove(&id);
+                    this.fail_send(&node, &id, &format!("{e:#}"));
+                    return;
+                }
+            };
+            if cancel.load(Ordering::Relaxed) {
+                this.out_files.lock().unwrap().remove(&id);
+                this.fail_send(&node, &id, "cancelled");
+                return;
+            }
+            let Some(link) = this.file_link(&node) else {
+                this.clone().trigger_connect(node);
+                this.out_files.lock().unwrap().remove(&id);
+                this.fail_send(&node, &id, "peer is offline — media can't be queued yet, send text instead");
+                return;
+            };
+            this.spawn_stream(job, id, link, false);
+        });
+    }
+
+    async fn prepare_job(self: &Arc<Self>, job: Paused) -> Result<Paused> {
+        let XferOrigin::Folder(folder) = &job.origin else { return Ok(job) };
+        let folder = folder.clone();
+        let plan = tokio::task::spawn_blocking(move || crate::zip::FolderZip::plan(&folder))
+            .await
+            .map_err(|e| anyhow!("{e}"))??;
+        self.apply_zip(job, plan)
+    }
+
+    fn apply_zip(&self, mut job: Paused, plan: crate::zip::FolderZip) -> Result<Paused> {
+        if plan.len() > MAX_FILE_BYTES {
+            bail!("folder too large for local chat");
+        }
+        let parent = job.path.parent().unwrap_or(std::path::Path::new("."));
+        require_space(parent, plan.len())?;
+        let size = plan.len();
+        job.size = size;
+        // #557: the zip size is only known here, after note_outgoing already
+        // recorded the pre-zip folder — the FileBegin slot above and
+        // set_out_size (card + persisted row) both get the final size, so no
+        // early "Done" can fire.
+        let id = match &mut job.begin {
+            Frame::FileBegin { id, size: slot, .. } => {
+                *slot = size;
+                id.clone()
+            }
+            _ => String::new(),
+        };
+        self.set_out_size(job.node, &id, size);
+        job.origin = XferOrigin::Zip(plan);
+        Ok(job)
+    }
+
+    /// Runs one outgoing stream on its own task. With `resume`, it first asks
+    /// the receiver what it holds (FileQuery) and continues from there; a
+    /// peer that does not answer within [`RESUME_WAIT`] gets the whole file.
+    /// A stream that dies with its session (not cancelled) is parked in
+    /// `paused` and resumes when the peer's next session opens.
+    fn spawn_stream(self: &Arc<Self>, job: Paused, id: String, link: FileLink, resume: bool) {
+        let cancel = self.out_files.lock().unwrap().get(&id).map(|(_, f)| f.clone()).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        self.out_files.lock().unwrap().insert(id.clone(), (job.node, cancel.clone()));
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut from = 0u64;
+            if resume {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                this.resume_waiters.lock().unwrap().insert(id.clone(), (job.node, tx));
+                if link.tx.send(Frame::FileQuery { id: id.clone(), size: job.size }).is_ok() {
+                    if let Ok(Ok(have)) = tokio::time::timeout(RESUME_WAIT, rx).await {
+                        from = have.min(job.size);
+                    }
+                }
+                this.resume_waiters.lock().unwrap().remove(&id);
+            }
+            if from > 0 {
+                this.resume_base.lock().unwrap().insert(id.clone(), (from, job.size));
+            }
+            let begin = (from == 0).then(|| job.begin.clone());
+            let ready = Self::stored_ready(&job.path, job.size);
+            let res = if ready {
+                this.stream_one(&id, &job.path, job.size, from, begin, &link, &cancel).await
+            } else {
+                this.stream_origin(&job, from, begin, &link, &cancel).await
+            };
+            this.out_files.lock().unwrap().remove(&id);
+            this.resume_base.lock().unwrap().remove(&id);
+            if let Err(e) = res {
+                let cancelled = cancel.load(Ordering::Relaxed);
+                if !cancelled && link.tx.is_closed() && job.can_resume() {
+                    this.paused.lock().unwrap().insert(id.clone(), job.clone());
+                }
+                if !cancelled && !link.tx.is_closed() {
+                    let _ = link.tx.send(Frame::FileCancel { id: id.clone(), reason: format!("{e:#}") });
+                }
+                this.sink.emit(json!({
+                    "kind": "file-progress", "peerId": job.node.to_string(), "id": id, "dir": "send",
+                    "failed": true, "cancelled": cancelled, "reason": format!("{e:#}"),
+                }));
+            }
+        });
+    }
+
+    /// #454: resumes an interrupted outgoing transfer (Retry, or the peer's
+    /// session came back). Errors when there is nothing to resume, so the UI
+    /// can fall back to a fresh send.
+    pub fn resume_file(self: &Arc<Self>, peer_str: &str, id: &str) -> Result<()> {
+        let node_id = NodeId::from_str(peer_str)?;
+        let job = {
+            let p = self.paused.lock().unwrap();
+            p.get(id).filter(|j| j.node == node_id).cloned().context("nothing to resume")?
+        };
+        let link = {
+            let inner = self.inner.lock().unwrap();
+            inner.peers.get(&node_id).and_then(|p| p.live.iter().find(|h| !h.tx.is_closed())).map(|h| (FileLink { tx: h.tx.clone(), credits: h.credits.clone(), handle: h.id, proto: h.proto }, h.proto))
+        };
+        let Some((link, proto)) = link else {
+            self.clone().trigger_connect(node_id);
+            bail!("peer is offline");
+        };
+        self.paused.lock().unwrap().remove(id);
+        // Protocol 1 peers don't know FileQuery: start over right away.
+        self.spawn_stream(job, id.to_string(), link, proto >= 2);
+        Ok(())
+    }
+
+    /// Resumes every parked transfer to `node` (its session just opened).
+    fn resume_paused(self: &Arc<Self>, node: NodeId) {
+        let ids: Vec<String> = self.paused.lock().unwrap().iter().filter(|(_, j)| j.node == node).map(|(i, _)| i.clone()).collect();
+        for id in ids {
+            let _ = self.resume_file(&node.to_string(), &id);
+        }
+    }
+
+    fn paused_job(&self, node: &NodeId, id: &str) -> Option<Paused> {
+        let inner = self.inner.lock().unwrap();
+        let msg = inner.peers.get(node)?.msgs.iter().rev().find(|m| m.id == id && m.dir == "out")?;
+        let file = msg.file.clone()?;
+        Some(Paused {
+            node: *node,
+            path: PathBuf::from(&file.path),
+            size: file.size,
+            begin: Frame::FileBegin { id: id.to_string(), ts: msg.ts, name: file.name, size: file.size, mime: file.mime, caption: msg.text.clone() },
+            origin: XferOrigin::Stored,
+        })
+    }
+
+    fn incoming_stored(&self, node: &NodeId, id: &str) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.peers.get(node).is_some_and(|p| p.msgs.iter().any(|m| m.dir == "in" && m.id == id && m.file.is_some()))
+    }
+
+    /// FileEnd made it out and the session died before Ack. Ask what the peer
+    /// kept: a full file gets FileEnd again (they re-Ack), a short one resumes.
+    fn confirm_awaiting(self: &Arc<Self>, node: NodeId, tx: mpsc::UnboundedSender<Frame>) {
+        let proto = {
+            let inner = self.inner.lock().unwrap();
+            inner.peers.get(&node).and_then(|p| p.live.iter().find(|h| h.tx.same_channel(&tx))).map(|h| h.proto).unwrap_or(0)
+        };
+        if proto < 2 {
+            return;
+        }
+        let ids: Vec<String> = self.file_awaiting_ack.lock().unwrap().iter().filter(|(_, n)| **n == node).map(|(id, _)| id.clone()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            for id in ids {
+                let Some(job) = this.paused_job(&node, &id) else {
+                    this.file_awaiting_ack.lock().unwrap().remove(&id);
+                    continue;
+                };
+                let (otx, orx) = tokio::sync::oneshot::channel();
+                this.resume_waiters.lock().unwrap().insert(id.clone(), (node, otx));
+                if tx.send(Frame::FileQuery { id: id.clone(), size: job.size }).is_err() {
+                    this.resume_waiters.lock().unwrap().remove(&id);
+                    continue;
+                }
+                let have = match tokio::time::timeout(RESUME_WAIT, orx).await {
+                    Ok(Ok(h)) => h,
+                    _ => {
+                        this.resume_waiters.lock().unwrap().remove(&id);
+                        continue;
+                    }
+                };
+                this.resume_waiters.lock().unwrap().remove(&id);
+                if !this.file_awaiting_ack.lock().unwrap().contains_key(&id) {
+                    continue;
+                }
+                if have == job.size {
+                    let _ = tx.send(Frame::FileEnd { id: id.clone() });
+                } else {
+                    this.file_awaiting_ack.lock().unwrap().remove(&id);
+                    this.paused.lock().unwrap().insert(id.clone(), job);
+                    let _ = this.resume_file(&node.to_string(), &id);
+                }
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn stream_one(&self, id: &str, path: &std::path::Path, size: u64, from: u64, begin: Option<Frame>, link: &FileLink, cancel: &AtomicBool) -> Result<()> {
+        use std::io::{Read, Seek};
+        let chunk_raw = chunk_raw(link.proto);
+        let closed = || anyhow!("session closed");
+        let mut f = open_plain(path, attachment_key().as_ref()).context("open the stored copy")?;
+        if from > 0 {
+            f.seek(std::io::SeekFrom::Start(from))?;
+        }
+        if let Some(begin) = begin {
+            link.tx.send(begin).map_err(|_| closed())?;
+        }
+        let mut buf = vec![0u8; chunk_raw];
+        let mut total = from;
+        loop {
+            let mut n = 0;
+            while n < buf.len() {
+                let r = f.read(&mut buf[n..])?;
+                if r == 0 {
+                    break;
+                }
+                n += r;
+            }
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > size {
+                bail!("the file changed while sending");
+            }
+            let permit = link.credits.acquire().await.map_err(|_| closed())?;
+            permit.forget();
+            if cancel.load(Ordering::Relaxed) {
+                link.credits.add_permits(1);
+                bail!("cancelled");
+            }
+            link.tx.send(file_chunk_frame(link.proto, id, &buf[..n])).map_err(|_| closed())?;
+        }
+        if total != size {
+            bail!("the file changed while sending");
+        }
+        // Windows cannot seal a file this reader still has open.
+        drop(f);
+        self.finish_xfer(id, path, link).await
+    }
+
+    /// Copies `job`'s source onto `job.path` and onto the wire at the same
+    /// time. `from` is the byte the receiver already has.
+    async fn stream_origin(&self, job: &Paused, from: u64, begin: Option<Frame>, link: &FileLink, cancel: &AtomicBool) -> Result<()> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let chunk_raw = chunk_raw(link.proto);
+        let closed = || anyhow!("session closed");
+        let id = match &job.begin {
+            Frame::FileBegin { id, .. } => id.as_str(),
+            _ => "",
+        };
+        let mut src = open_origin(&job.origin)?;
+        let mut out = std::fs::OpenOptions::new().create(true).read(true).write(true).open(&job.path)?;
+        let disk = out.metadata()?.len().min(from);
+        if out.metadata()?.len() > from {
+            out.set_len(from)?;
+        }
+        skip_exact(&mut src, disk)?;
+        if disk < from {
+            let mut gap = (&mut src).take(from - disk);
+            if std::io::copy(&mut gap, &mut out)? != from - disk {
+                bail!("the file changed while sending");
+            }
+        }
+        out.seek(SeekFrom::Start(from))?;
+        if let Some(begin) = begin {
+            link.tx.send(begin).map_err(|_| closed())?;
+        }
+        let mut buf = vec![0u8; chunk_raw];
+        let mut total = from;
+        let mut out = std::io::BufWriter::with_capacity(1024 * 1024, out);
+        loop {
+            let mut n = 0;
+            while n < buf.len() {
+                let r = src.read(&mut buf[n..])?;
+                if r == 0 {
+                    break;
+                }
+                n += r;
+            }
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > job.size {
+                bail!("the file changed while sending");
+            }
+            out.write_all(&buf[..n])?;
+            let permit = link.credits.acquire().await.map_err(|_| closed())?;
+            permit.forget();
+            if cancel.load(Ordering::Relaxed) {
+                link.credits.add_permits(1);
+                bail!("cancelled");
+            }
+            link.tx.send(file_chunk_frame(link.proto, id, &buf[..n])).map_err(|_| closed())?;
+        }
+        out.flush()?;
+        if total != job.size {
+            bail!("the file changed while sending");
+        }
+        out.get_mut().sync_all()?;
+        drop(out);
+        self.finish_xfer(id, &job.path, link).await
+    }
+
+    /// Queues FileEnd, then seals the local copy. The peer already has every
+    /// byte; sealing first wedged both sides at 99% when a seal (or the
+    /// runtime it blocked) delayed FileEnd. A sealed file is left as it is.
+    async fn finish_xfer(&self, id: &str, path: &std::path::Path, link: &FileLink) -> Result<()> {
+        link.tx.send(Frame::FileEnd { id: id.to_string() }).map_err(|_| anyhow!("session closed"))?;
+        if seal_media() {
+            if let Some(key) = attachment_key() {
+                let path = path.to_path_buf();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if velta_attachment::is_encrypted(&path).unwrap_or(false) {
+                        return Ok(());
+                    }
+                    seal_in_place(&path, &key)
+                })
+                .await;
+            }
+        }
+        Ok(())
+    }
+
+    fn stored_ready(path: &std::path::Path, size: u64) -> bool {
+        if size == 0 || !path.exists() {
+            return false;
+        }
+        if velta_attachment::is_encrypted(path).unwrap_or(false) {
+            return open_plain(path, attachment_key().as_ref()).map(|r| r.len() == size).unwrap_or(false);
+        }
+        std::fs::metadata(path).map(|m| m.len() == size).unwrap_or(false)
+    }
+
+    /// #454: stops a 1:1 transfer from either end. The sender stops reading;
+    /// the receiver drops its partial. The peer is told with a `FileCancel`
+    /// frame (a peer that does not know it skips it; a dropped send still
+    /// fails its size check there).
+    pub fn cancel_file(&self, peer_str: &str, id: &str) -> Result<()> {
+        let node_id = NodeId::from_str(peer_str)?;
+        let mut hit = false;
+        if let Some((_, flag)) = self.out_files.lock().unwrap().get(id).filter(|(n, _)| *n == node_id) {
+            flag.store(true, Ordering::Relaxed);
+            hit = true;
+        }
+        if self.paused.lock().unwrap().remove(id).is_some() {
+            hit = true;
+        }
+        if let Some(t) = self.rx_files.lock().unwrap().remove(&(node_id, id.to_string())) {
+            t.discard();
+            hit = true;
+            self.sink.emit(json!({
+                "kind": "file-progress", "peerId": node_id.to_string(), "id": id, "dir": "recv",
+                "failed": true, "cancelled": true,
+            }));
+        }
+        if !hit {
+            bail!("no such transfer");
+        }
+        if let Some(tx) = self.live_tx(&node_id) {
+            let _ = tx.send(Frame::FileCancel { id: id.to_string(), reason: "cancelled".into() });
+        }
+        Ok(())
+    }
+
+    fn live_tx(&self, node_id: &NodeId) -> Option<mpsc::UnboundedSender<Frame>> {
+        let inner = self.inner.lock().unwrap();
+        inner.peers.get(node_id)?.live.iter().find(|h| h.proto >= 2 && !h.tx.is_closed()).map(|h| h.tx.clone())
     }
 
     /// Removes a paired device: closes its sessions, deletes the pairing,
@@ -1348,14 +2093,7 @@ impl P2p {
                 proto: p.proto,
             })
             .collect();
-        // Atomic swap: a beacon handler and the pairing flow can persist
-        // concurrently, and an in-place truncate+write tears the file —
-        // load_peers parses nothing then, and EVERY pairing looks gone.
-        // The vault writes atomically (temp + fsync + rename) and seals the
-        // file when a key is active; two writers are serialized by the
-        // engine lock above.
-        let path = self.dir.join("peers.json");
-        vault::write(&path, &serde_json::to_vec(&PeersFile { peers })?)?;
+        vault::write(&self.dir.join("peers.json"), &serde_json::to_vec(&PeersFile { peers })?)?;
         Ok(())
     }
 
@@ -1377,8 +2115,8 @@ impl P2p {
     }
 
     /// Opens a connection to `addr`, offering our ALPNs in preference order
-    /// (v2 first, v1 as fallback). A released 1.4.x peer only knows v1, so
-    /// TLS settles on v1 and the session behaves exactly as before.
+    /// (v3, then v2, then v1). A released 1.4.x peer only knows v1, so TLS
+    /// settles on v1 and the session behaves exactly as before.
     async fn dial(&self, addr: NodeAddr) -> Result<Connection> {
         let (primary, rest) = self.alpns.split_first().context("no ALPN configured")?;
         let opts = ConnectOptions::new().with_additional_alpns(rest.to_vec());
@@ -1435,12 +2173,15 @@ impl P2p {
     }
 
     /// #544: re-send outbound texts that were put on the wire but never
-    /// acked. The channel accept in `send()` is a queue accept, not a
-    /// delivery — the session can drop the frame after popping it, and the
-    /// peer's ack itself can ride a session that goes away. Re-sends carry
-    /// the ORIGINAL id (the receiver's dedupe folds them) until the ack
-    /// lands; past [`ACK_RESEND_MAX`] the message parks as "queued" for the
-    /// connect flush. Runs on the beacon tick.
+    /// acked. `send()` marks "sent" when a session's channel accepts the
+    /// frame — that is a queue accept, not a delivery: the session task can
+    /// lose the connection right after popping the frame, and the peer's ack
+    /// itself can ride a session that drops. Either side's log then lacks the
+    /// message while the sender's tick says delivered (observed on the test
+    /// rig: a text acked nowhere, present in neither log). Re-sends carry the
+    /// ORIGINAL id, so the receiver's dedupe folds them; the ack finally
+    /// flips the row. Past [`ACK_RESEND_MAX`] timer resends the message parks
+    /// as "queued" — the session-open flush carries it on the next connect.
     fn ack_sweep(self: &Arc<Self>) {
         let now = now_ms();
         let mut flipped: Vec<(NodeId, Vec<StoredMsg>)> = Vec::new();
@@ -1453,10 +2194,13 @@ impl P2p {
                 }
                 let mut rows = Vec::new();
                 for msg in peer.msgs.iter_mut() {
+                    // File rows are not text. Resending them as Msg made the
+                    // peer Ack the id (sender looks delivered) and store an
+                    // inbound row with no file, which wiped the receive bar.
                     if msg.dir != "out" || msg.state != "sent" || msg.retries >= ACK_RESEND_MAX || msg.file.is_some() {
                         continue;
                     }
-                    if now.saturating_sub(msg.ts) < ACK_RESEND_MS {
+                    if now.saturating_sub(msg.ts) < ACK_RESEND_MS as u64 {
                         continue;
                     }
                     peer.live.retain(|h| !h.tx.is_closed());
@@ -1471,6 +2215,7 @@ impl P2p {
                     match peer.live.first() {
                         Some(handle) if handle.tx.send(frame).is_ok() => {}
                         _ => {
+                            // No usable session: park it for the connect flush.
                             msg.state = "queued".into();
                             peer.queued.push(msg.clone());
                             dials.push(*node_id);
@@ -1611,42 +2356,21 @@ impl P2p {
         drop(conn);
     }
 
-    /// The single writer/reader for one session. Exits on stream end; cleans
-    /// up its live handle afterwards. `framer` must be carried over from the
-    /// handshake: it may already hold buffered bytes that arrived in the same
-    /// read as the handshake frame.
-    async fn session_task(
+    /// Writes queued frames. Split from the reader: one task cannot read
+    /// while `write_all` waits for the peer, so two Loop sends at once stall
+    /// forever just short of FileEnd (bar stuck at 99%, file never opens).
+    async fn session_writer(
         self: Arc<Self>,
         node_id: NodeId,
         mut send: SendStream,
-        mut recv: RecvStream,
-        tx: mpsc::UnboundedSender<Frame>,
         mut rx: mpsc::UnboundedReceiver<Frame>,
-        mut framer: Framer,
+        credits: Arc<tokio::sync::Semaphore>,
+        send_progress: Arc<Mutex<HashMap<String, (u64, u64)>>>,
+        proto: u8,
     ) {
-        let (handle_id, credits) = {
-            let inner = self.inner.lock().unwrap();
-            inner
-                .peers
-                .get(&node_id)
-                .and_then(|p| p.live.iter().find(|h| h.tx.same_channel(&tx)))
-                .map(|h| (h.id, h.credits.clone()))
-                .unwrap_or_else(|| (0, Arc::new(tokio::sync::Semaphore::new(0))))
-        };
-        let mut send_progress: HashMap<String, (u64, u64)> = HashMap::new();
-        if std::env::var("VELTA_P2P_DEBUG").is_ok() {
-            eprintln!("[p2p-dbg] session task started for {}", node_id);
-        }
-        // Right after the opening Ping: tell the peer where each shared group
-        // stands (protocol 2 sessions only).
-        self.group_session_open(node_id, &tx);
-        let mut group_window = (std::time::Instant::now(), 0u32);
-        // Keepalive: without traffic QUIC idles out after IDLE_TIMEOUT and the
-        // peer shows offline even though both engines are healthy.
         let mut next_ping = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             tokio::select! {
-                biased;
                 _ = self.cancel.cancelled() => break,
                 _ = tokio::time::sleep_until(next_ping) => {
                     next_ping = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -1655,53 +2379,143 @@ impl P2p {
                     }
                 }
                 frame = rx.recv() => {
-                    match frame {
-                        Some(frame) => {
-                            if std::env::var("VELTA_P2P_DEBUG").is_ok() {
-                                eprintln!("[p2p-dbg] session writing frame to {}", node_id);
-                            }
-                            // Send-side media progress: bytes confirmed written
-                            // to the wire for this transfer.
-                            if let Frame::FileBegin { id, size, .. } = &frame {
-                                send_progress.insert(id.clone(), (0, *size));
-                            }
-                            if let Frame::FileChunk { id, data } = &frame {
-                                let decoded = data.len() * 3 / 4;
-                                let e = send_progress.entry(id.clone()).or_insert((0u64, 0u64));
-                                e.0 += decoded as u64;
-                                self.sink.emit(json!({
-                                    "kind": "file-progress", "peerId": node_id.to_string(),
-                                    "id": id, "dir": "send", "got": e.0, "size": e.1,
-                                }));
-                            }
-                            if let Frame::FileEnd { id } = &frame {
-                                send_progress.remove(id);
-                                self.sink.emit(json!({
-                                    "kind": "file-progress", "peerId": node_id.to_string(),
-                                    "id": id, "dir": "send", "got": 0, "size": 0, "done": true,
-                                }));
-                            }
-                            if write_json(&mut send, &frame).await.is_err() {
-                                if std::env::var("VELTA_P2P_DEBUG").is_ok() {
-                                    eprintln!("[p2p-dbg] write to {} failed", node_id);
-                                }
-                                break;
-                            }
-                            // Group media: a chunk on the wire hands its credit
-                            // back to the streaming task and moves the progress.
-                            match &frame {
-                                Frame::GroupFileChunk { id, data, .. } => {
-                                    credits.add_permits(1);
-                                    self.group_file_wrote(node_id, id, (data.len() * 3 / 4) as u64);
-                                }
-                                Frame::GroupFileEnd { id, .. } => self.group_file_done(node_id, id),
-                                _ => {}
-                            }
+                    let Some(frame) = frame else { break };
+                    if std::env::var("VELTA_P2P_DEBUG").is_ok() {
+                        eprintln!("[p2p-dbg] session writing frame to {}", node_id);
+                    }
+                    // Count a chunk only after it is on the wire. FileEnd is the
+                    // whole file: show 100% now. Ack still clears the bar.
+                    if let Frame::FileBytes { id, data } = frame {
+                        let n = data.len() as u64;
+                        let ok = if proto >= 3 {
+                            write_raw_chunk(&mut send, &id, &data).await.is_ok()
+                        } else {
+                            write_json(&mut send, &Frame::FileChunk { id: id.clone(), data: BASE64.encode(&data) }).await.is_ok()
+                        };
+                        if !ok {
+                            break;
                         }
-                        None => break, // all senders dropped
+                        let base = self.resume_base.lock().unwrap().get(&id).copied().unwrap_or((0, 0));
+                        let mut prog = send_progress.lock().unwrap();
+                        let e = prog.entry(id.clone()).or_insert(base);
+                        let prev = e.0;
+                        e.0 += n;
+                        let (got, size) = *e;
+                        drop(prog);
+                        if pct_crossed(prev, got, size) {
+                            self.sink.emit(json!({
+                                "kind": "file-progress", "peerId": node_id.to_string(),
+                                "id": id, "dir": "send", "got": got, "size": size,
+                            }));
+                        }
+                        credits.add_permits(1);
+                        continue;
+                    }
+                    if let Frame::FileBegin { id, size, .. } = &frame {
+                        send_progress.lock().unwrap().insert(id.clone(), (0, *size));
+                    }
+                    if write_json(&mut send, &frame).await.is_err() {
+                        if std::env::var("VELTA_P2P_DEBUG").is_ok() {
+                            eprintln!("[p2p-dbg] write to {} failed", node_id);
+                        }
+                        break;
+                    }
+                    if let Frame::FileChunk { id, data } = &frame {
+                        let decoded = b64_raw_len(data);
+                        let base = self.resume_base.lock().unwrap().get(id).copied().unwrap_or((0, 0));
+                        let mut prog = send_progress.lock().unwrap();
+                        let e = prog.entry(id.clone()).or_insert(base);
+                        let prev = e.0;
+                        e.0 += decoded;
+                        let (got, size) = *e;
+                        drop(prog);
+                        if pct_crossed(prev, got, size) {
+                            self.sink.emit(json!({
+                                "kind": "file-progress", "peerId": node_id.to_string(),
+                                "id": id, "dir": "send", "got": got, "size": size,
+                            }));
+                        }
+                    }
+                    if let Frame::FileEnd { id } = &frame {
+                        let size = send_progress.lock().unwrap().remove(id).map(|(_, size)| size).unwrap_or(0);
+                        if size > 0 {
+                            self.sink.emit(json!({
+                                "kind": "file-progress", "peerId": node_id.to_string(),
+                                "id": id, "dir": "send", "got": size, "size": size,
+                            }));
+                        }
+                        self.file_awaiting_ack.lock().unwrap().insert(id.clone(), node_id);
+                    }
+                    match &frame {
+                        Frame::FileChunk { .. } => credits.add_permits(1),
+                        Frame::GroupFileChunk { id, data, .. } => {
+                            credits.add_permits(1);
+                            self.group_file_wrote(node_id, id, b64_raw_len(data));
+                        }
+                        Frame::GroupFileEnd { id, .. } => self.group_file_done(node_id, id),
+                        _ => {}
                     }
                 }
-                read = framer.read_frame(&mut recv) => {
+            }
+        }
+    }
+
+    /// Reads one session. The writer runs beside it. Exits on stream end and
+    /// cleans up its live handle afterwards. `framer` must be carried over
+    /// from the handshake: it may already hold buffered bytes that arrived
+    /// in the same read as the handshake frame.
+    async fn session_task(
+        self: Arc<Self>,
+        node_id: NodeId,
+        send: SendStream,
+        mut recv: RecvStream,
+        tx: mpsc::UnboundedSender<Frame>,
+        rx: mpsc::UnboundedReceiver<Frame>,
+        mut framer: Framer,
+    ) {
+        let (handle_id, credits, proto) = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .peers
+                .get(&node_id)
+                .and_then(|p| p.live.iter().find(|h| h.tx.same_channel(&tx)))
+                .map(|h| (h.id, h.credits.clone(), h.proto))
+                .unwrap_or_else(|| (0, Arc::new(tokio::sync::Semaphore::new(0)), 0))
+        };
+        let send_progress = Arc::new(Mutex::new(HashMap::new()));
+        if std::env::var("VELTA_P2P_DEBUG").is_ok() {
+            eprintln!("[p2p-dbg] session task started for {}", node_id);
+        }
+        // Right after the opening Ping: tell the peer where each shared group
+        // stands (protocol 2 sessions only).
+        self.group_session_open(node_id, &tx);
+        // #454: carry on with transfers the last session dropped.
+        self.resume_paused(node_id);
+        self.confirm_awaiting(node_id, tx.clone());
+        let mut group_window = (std::time::Instant::now(), 0u32);
+        let mut writer = tokio::spawn(self.clone().session_writer(
+            node_id,
+            send,
+            rx,
+            credits.clone(),
+            send_progress.clone(),
+            proto,
+        ));
+        let mut writer_done = false;
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.cancel.cancelled() => break,
+                _ = &mut writer, if !writer_done => {
+                    // The write half can die (peer reset our send) while the
+                    // peer is still sending. Keep reading so a FileEnd is not
+                    // dropped and the partial is not left locked at 0.
+                    // Close credits too: the sender already forgot its permit,
+                    // and a dead writer will never hand it back.
+                    writer_done = true;
+                    credits.close();
+                }
+                read = framer.read_session(&mut recv, proto) => {
                     match read {
                         Ok(Some(frame)) => {
                             if std::env::var("VELTA_P2P_DEBUG").is_ok() {
@@ -1716,6 +2530,10 @@ impl P2p {
                                 if group_window.1 > GROUP_FRAMES_PER_SEC {
                                     continue;
                                 }
+                            }
+                            if let Frame::FileEnd { id } = frame {
+                                self.spawn_file_end(node_id, id, &tx);
+                                continue;
                             }
                             let new_roster = matches!(frame, Frame::GroupState { .. });
                             self.handle_frame(node_id, frame, &tx);
@@ -1734,19 +2552,222 @@ impl P2p {
                 }
             }
         }
+        if !writer_done {
+            writer.abort();
+            let _ = writer.await;
+        }
         // Session ended with transfers still in flight: their tail frames were
         // lost on the dead stream. Tell the UI which sends failed so it can
         // offer retry — there is no resume.
+        let send_progress: Vec<(String, (u64, u64))> = send_progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .collect();
         for (id, _) in send_progress {
             self.sink.emit(json!({
                 "kind": "file-progress", "peerId": node_id.to_string(),
                 "id": id, "dir": "send", "failed": true,
             }));
+            // FileEnd was queued but never written: the copy is whole, so the
+            // next session can send the tail. A mid-copy park already holds
+            // the richer origin and must not be replaced.
+            if self.paused.lock().unwrap().contains_key(&id) {
+                continue;
+            }
+            if let Some(job) = self.paused_job(&node_id, &id) {
+                if Self::stored_ready(&job.path, job.size) {
+                    self.paused.lock().unwrap().insert(id, job);
+                }
+            }
         }
         // Group media over this session is lost too (per member: Retry).
         credits.close();
         self.group_files_failed(node_id, handle_id);
         self.remove_live(node_id, handle_id);
+    }
+
+    /// Writes one plaintext 1:1 chunk. The BufWriter flushes itself; FileEnd
+    /// and FileQuery flush before they trust the length. Progress fires when
+    /// the integer percent moves, not on every chunk.
+    fn recv_file_bytes(&self, node_id: NodeId, id: String, bytes: Vec<u8>) {
+        use std::io::Write;
+        let key = (node_id, id.clone());
+        let wrote = {
+            let mut rx = self.rx_files.lock().unwrap();
+            let Some(t) = rx.get_mut(&key).filter(|t| t.gid.is_none()) else { return };
+            if t.got + bytes.len() as u64 <= t.size && t.out.as_mut().is_some_and(|w| w.write_all(&bytes).is_ok()) {
+                let prev = t.got;
+                t.got += bytes.len() as u64;
+                Some((prev, t.got, t.size))
+            } else {
+                None
+            }
+        };
+        match wrote {
+            Some((prev, got, size)) => {
+                if pct_crossed(prev, got, size) {
+                    self.sink.emit(json!({
+                        "kind": "file-progress", "peerId": node_id.to_string(),
+                        "id": id, "dir": "recv", "got": got, "size": size,
+                    }));
+                }
+            }
+            None => {
+                if let Some(t) = self.rx_files.lock().unwrap().remove(&key) {
+                    if t.gid.is_none() { t.discard(); }
+                }
+                self.sink.emit(json!({
+                    "kind": "file-progress", "peerId": node_id.to_string(), "id": id, "dir": "recv",
+                    "failed": true, "reason": "could not write the file",
+                }));
+            }
+        }
+    }
+
+    fn is_introduced(&self, node_id: &NodeId) -> bool {
+        self.inner.lock().unwrap().peers.get(node_id).is_some_and(|p| p.kind == PeerKind::Introduced)
+    }
+
+    /// #551: a 1:1 FileEnd from the live session. The flush, fsync and
+    /// at-rest seal read and rewrite the whole file, so they run on a
+    /// blocking thread. The reader keeps answering pings, acks and other
+    /// transfers. Completion (Ack, `message` event) still waits for the seal.
+    fn spawn_file_end(self: &Arc<Self>, node_id: NodeId, id: String, tx: &mpsc::UnboundedSender<Frame>) {
+        // handle_frame drops 1:1 frames from introduced members.
+        if self.is_introduced(&node_id) {
+            return;
+        }
+        let Some(t) = self.take_rx_for_end(node_id, &id, tx) else { return };
+        let this = self.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let done = tokio::task::spawn_blocking(move || seal_rx_blocking(t))
+                .await
+                .unwrap_or(Err("could not store the file"));
+            this.complete_rx(node_id, id, done, &tx);
+        });
+    }
+
+    /// Takes a finished 1:1 transfer out of `rx_files` and marks it as
+    /// finishing. `None` when there is nothing to finish: a group id, an
+    /// already stored file (re-Ack), or a FileEnd that repeats while the
+    /// seal runs (that session gets the Ack too).
+    fn take_rx_for_end(&self, node_id: NodeId, id: &str, tx: &mpsc::UnboundedSender<Frame>) -> Option<FileRx> {
+        let key = (node_id, id.to_string());
+        {
+            let rx = self.rx_files.lock().unwrap();
+            if rx.get(&key).is_some_and(|t| t.gid.is_some()) {
+                return None;
+            }
+        }
+        if self.incoming_stored(&node_id, id) {
+            let _ = tx.send(Frame::Ack { id: id.to_string() });
+            return None;
+        }
+        let mut finishing = self.rx_finishing.lock().unwrap();
+        if let Some(waiters) = finishing.get_mut(&key) {
+            if !waiters.iter().any(|w| w.same_channel(tx)) {
+                waiters.push(tx.clone());
+            }
+            return None;
+        }
+        let t = self.rx_files.lock().unwrap().remove(&key)?;
+        finishing.insert(key, Vec::new());
+        Some(t)
+    }
+
+    fn rx_finishing(&self, node_id: &NodeId, id: &str) -> bool {
+        self.rx_finishing.lock().unwrap().contains_key(&(*node_id, id.to_string()))
+    }
+
+    /// Publishes a sealed 1:1 file: final name, history row, Ack, event.
+    fn complete_rx(&self, node_id: NodeId, id: String, done: std::result::Result<FileRx, &'static str>, tx: &mpsc::UnboundedSender<Frame>) {
+        let fail = |reason: &str| {
+            self.sink.emit(json!({
+                "kind": "file-progress", "peerId": node_id.to_string(), "id": id, "dir": "recv",
+                "failed": true, "reason": reason,
+            }));
+        };
+        let t = match done {
+            Ok(t) => t,
+            Err(reason) => {
+                self.rx_finishing.lock().unwrap().remove(&(node_id, id.clone()));
+                fail(reason);
+                return;
+            }
+        };
+        // unique_path + rename under one lock: two seals finishing at once
+        // must not pick the same free name.
+        let final_path = {
+            let _naming = self.rx_naming.lock().unwrap();
+            let final_path = unique_path(&t.dir, &t.name);
+            if std::fs::rename(&t.partial, &final_path).is_err() {
+                drop(_naming);
+                self.rx_finishing.lock().unwrap().remove(&(node_id, id.clone()));
+                t.discard();
+                fail("could not store the file");
+                return;
+            }
+            final_path
+        };
+        let display = final_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| t.name.clone());
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if let Some(peer) = inner.peers.get_mut(&node_id) {
+                peer.msgs.push(StoredMsg {
+                    id: id.clone(),
+                    ts: t.ts,
+                    dir: "in".into(),
+                    state: "acked".into(),
+                    text: t.caption.clone(),
+                    reply_to: None,
+                    reply_text: None,
+                    file: Some(StoredFile {
+                        name: display.clone(),
+                        size: t.got,
+                        mime: t.mime.clone(),
+                        path: final_path.to_string_lossy().to_string(),
+                    }),
+                    retries: 0,
+                });
+                let row = peer.msgs.last().cloned();
+                drop(inner);
+                if !self.persist_messages(&node_id, row.as_slice()) {
+                    // Not stored: no Ack. The row leaves memory so the sender's
+                    // retry (FileQuery/FileEnd) is not answered as already stored.
+                    if let Some(peer) = self.inner.lock().unwrap().peers.get_mut(&node_id) {
+                        if let Some(i) = peer.msgs.iter().rposition(|m| m.dir == "in" && m.id == id) {
+                            peer.msgs.remove(i);
+                        }
+                    }
+                    self.rx_finishing.lock().unwrap().remove(&(node_id, id.clone()));
+                    let _ = std::fs::remove_file(&final_path);
+                    fail("could not store the message");
+                    return;
+                }
+            } else {
+                drop(inner);
+            }
+        }
+        // Stored now: a repeat FileEnd re-Acks through incoming_stored.
+        let waiters = self.rx_finishing.lock().unwrap().remove(&(node_id, id.clone())).unwrap_or_default();
+        tx.send(Frame::Ack { id: id.clone() }).ok();
+        for w in waiters {
+            w.send(Frame::Ack { id: id.clone() }).ok();
+        }
+        self.sink.emit(json!({
+            "kind": "message",
+            "peerId": node_id.to_string(),
+            "id": id,
+            "ts": t.ts,
+            "text": t.caption,
+            "file": { "name": display, "size": t.got, "mime": t.mime,
+                      "path": final_path.to_string_lossy() },
+        }));
     }
 
     fn handle_frame(&self, node_id: NodeId, frame: Frame, tx: &mpsc::UnboundedSender<Frame>) {
@@ -1807,8 +2828,15 @@ impl P2p {
                 if let Some(row) = acked {
                     self.persist_messages(&node_id, &[row]);
                 }
+                let file_done = self.file_awaiting_ack.lock().unwrap().remove(&id).is_some();
                 self.sink
-                    .emit(json!({ "kind": "ack", "peerId": node_id.to_string(), "id": id }));
+                    .emit(json!({ "kind": "ack", "peerId": node_id.to_string(), "id": &id }));
+                if file_done {
+                    self.sink.emit(json!({
+                        "kind": "file-progress", "peerId": node_id.to_string(),
+                        "id": id, "dir": "send", "done": true,
+                    }));
+                }
             }
             Frame::Msg { id, ts, text, reply_to, reply_text } => {
                 // Dedupe: both sides may open sessions simultaneously.
@@ -1840,7 +2868,16 @@ impl P2p {
                         });
                         let row = peer.msgs.last().cloned();
                         drop(inner);
-                        self.persist_messages(&node_id, row.as_slice());
+                        if !self.persist_messages(&node_id, row.as_slice()) {
+                            // Not stored: no Ack, no event, and the in-memory row goes
+                            // again so the sender's resend is not taken for a duplicate.
+                            if let Some(peer) = self.inner.lock().unwrap().peers.get_mut(&node_id) {
+                                if let Some(i) = peer.msgs.iter().rposition(|m| m.dir == "in" && m.id == id) {
+                                    peer.msgs.remove(i);
+                                }
+                            }
+                            return;
+                        }
                     } else {
                         drop(inner);
                     }
@@ -1856,6 +2893,82 @@ impl P2p {
                     "reply_text": reply_text,
                 }));
             }
+            Frame::FileQuery { id, size } => {
+                // A finished transfer already left rx_files. Answer its size
+                // so a lost Ack does not start the file over.
+                // A file still sealing after FileEnd has every byte too.
+                let have = if self.incoming_stored(&node_id, &id) || self.rx_finishing(&node_id, &id) {
+                    size
+                } else {
+                    use std::io::{Seek, SeekFrom, Write};
+                    let mut rx = self.rx_files.lock().unwrap();
+                    let key = (node_id, id.clone());
+                    let aligned = match rx.get_mut(&key) {
+                        Some(t) if t.gid.is_none() && t.size == size => {
+                            if let Some(w) = t.out.as_mut() {
+                                let _ = w.flush();
+                            }
+                            let on_disk = std::fs::metadata(&t.partial).map(|m| m.len()).unwrap_or(0);
+                            let have = on_disk.min(t.got);
+                            let ok = if let Some(w) = t.out.as_mut() {
+                                w.get_mut().set_len(have).and_then(|_| w.get_mut().seek(SeekFrom::Start(have))).is_ok()
+                            } else {
+                                std::fs::OpenOptions::new().write(true).open(&t.partial).and_then(|f| f.set_len(have)).is_ok()
+                            };
+                            if ok {
+                                t.got = have;
+                                Some(have)
+                            } else {
+                                None
+                            }
+                        }
+                        Some(t) if t.gid.is_none() => None,
+                        _ => Some(0),
+                    };
+                    match aligned {
+                        Some(h) => h,
+                        None => {
+                            if let Some(t) = rx.remove(&key) {
+                                t.discard();
+                            }
+                            0
+                        }
+                    }
+                };
+                if is_safe_transfer_id(&id) {
+                    let _ = tx.send(Frame::FileResume { id, have });
+                }
+            }
+            Frame::FileResume { id, have } => {
+                let mut w = self.resume_waiters.lock().unwrap();
+                if w.get(&id).is_some_and(|(n, _)| *n == node_id) {
+                    if let Some((_, reply)) = w.remove(&id) {
+                        let _ = reply.send(have);
+                    }
+                }
+            }
+            Frame::FileCancel { id, reason } => {
+                let out = self.out_files.lock().unwrap().get(&id).filter(|(n, _)| *n == node_id).map(|(_, f)| f.clone());
+                if let Some(flag) = out {
+                    flag.store(true, Ordering::Relaxed);
+                    self.sink.emit(json!({
+                        "kind": "file-progress", "peerId": node_id.to_string(), "id": id, "dir": "send",
+                        "failed": true, "cancelled": true, "reason": reason,
+                    }));
+                }
+                let rx = self.rx_files.lock().unwrap().remove(&(node_id, id.clone()));
+                if let Some(t) = rx {
+                    if t.gid.is_some() {
+                        self.rx_files.lock().unwrap().insert((node_id, id), t);
+                        return;
+                    }
+                    t.discard();
+                    self.sink.emit(json!({
+                        "kind": "file-progress", "peerId": node_id.to_string(), "id": id, "dir": "recv",
+                        "failed": true, "cancelled": true, "reason": reason,
+                    }));
+                }
+            }
             Frame::FileBegin { id, ts, name, size, mime, caption } => {
                 // The transfer id becomes part of the partial file's path, so a
                 // peer-supplied id must be a plain token (ours are random_id()
@@ -1868,10 +2981,16 @@ impl P2p {
                     return;
                 }
                 if size > MAX_FILE_BYTES {
-                    self.sink.emit(json!({
-                        "kind": "error", "peerId": node_id.to_string(),
-                        "message": format!("rejected file: {} bytes over the cap", size),
-                    }));
+                    self.refuse_file(node_id, &id, &format!("rejected file: {} bytes over the cap", size), tx);
+                    return;
+                }
+                if self.incoming_stored(&node_id, &id) {
+                    let _ = tx.send(Frame::Ack { id });
+                    return;
+                }
+                // #551: the same id is still sealing; a fresh partial would
+                // collide with it. The Ack follows when the seal is done.
+                if self.rx_finishing(&node_id, &id) {
                     return;
                 }
                 // V-10/#67: concurrency limits on top of the size cap.
@@ -1883,22 +3002,41 @@ impl P2p {
                     let for_peer = rx.keys().filter(|(n, _)| *n == node_id).count();
                     if for_peer >= MAX_INBOUND_FILES_PER_PEER || rx.len() >= MAX_INBOUND_FILES_TOTAL {
                         drop(rx);
-                        self.sink.emit(json!({
-                            "kind": "error", "peerId": node_id.to_string(),
-                            "message": "rejected file: too many concurrent transfers",
-                        }));
+                        self.refuse_file(node_id, &id, "rejected file: too many concurrent transfers", tx);
                         return;
                     }
                 }
                 let dir = self.blobs_dir.join(node_id.to_string());
                 let _ = std::fs::create_dir_all(&dir);
+                // #454: the limit is free space. Sealing at rest writes a
+                // second copy before the plaintext goes, so it needs twice.
+                let need = if seal_media() && attachment_key().is_some() { size.saturating_mul(2) } else { size };
+                if let Err(e) = require_space(&dir, need) {
+                    self.refuse_file(node_id, &id, &format!("rejected file: {e}"), tx);
+                    return;
+                }
                 let partial = dir.join(format!("partial-{id}"));
+                let safe_name = sanitize_name(&name);
+                if let Some(old) = self.rx_files.lock().unwrap().remove(&(node_id, id.clone())) {
+                    if old.gid.is_some() {
+                        self.rx_files.lock().unwrap().insert((node_id, id), old);
+                        return;
+                    }
+                    old.discard();
+                }
                 match std::fs::File::create(&partial) {
-                    Ok(_) => {
+                    Ok(f) => {
                         self.rx_files.lock().unwrap().insert(
                             (node_id, id.clone()),
-                            FileRx { partial, dir, name: sanitize_name(&name), size, mime, caption, ts, got: 0, gid: None, seal: seal_media() },
+                            FileRx {
+                                partial, dir, name: safe_name.clone(), size, mime: mime.clone(), caption: caption.clone(), ts, got: 0, gid: None, seal: seal_media(),
+                                out: Some(std::io::BufWriter::with_capacity(1024 * 1024, f)),
+                            },
                         );
+                        self.sink.emit(json!({
+                            "kind": "file-progress", "peerId": node_id.to_string(), "id": id,
+                            "dir": "recv", "started": true, "name": safe_name, "size": size, "mime": mime, "text": caption,
+                        }));
                     }
                     Err(e) => self.sink.emit(json!({
                         "kind": "error", "peerId": node_id.to_string(),
@@ -1907,93 +3045,29 @@ impl P2p {
                 }
             }
             Frame::FileChunk { id, data } => {
-                let mut rx = self.rx_files.lock().unwrap();
                 let key = (node_id, id.clone());
-                if let Some(t) = rx.get_mut(&key).filter(|t| t.gid.is_none()) {
-                    let bytes = match BASE64.decode(data.as_bytes()) {
-                        Ok(b) => b,
-                        Err(_) => { rx.remove(&key); return; }
-                    };
-                    if t.got + bytes.len() as u64 > t.size {
-                        // Oversized or corrupt transfer — drop the partial.
-                        rx.remove(&key);
+                let bytes = match BASE64.decode(data.as_bytes()) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        if let Some(t) = self.rx_files.lock().unwrap().remove(&key) {
+                            if t.gid.is_none() { t.discard(); }
+                        }
+                        self.sink.emit(json!({
+                            "kind": "file-progress", "peerId": node_id.to_string(), "id": id, "dir": "recv", "failed": true,
+                        }));
                         return;
                     }
-                    self.sink.emit(json!({
-                        "kind": "file-progress", "peerId": node_id.to_string(),
-                        "id": id, "dir": "recv", "got": t.got, "size": t.size,
-                    }));
-                    use std::io::Write;
-                    if t.partial.exists() {
-                        let mut f = std::fs::OpenOptions::new().append(true).open(&t.partial).ok();
-                        if let Some(f) = f.as_mut() { let _ = f.write_all(&bytes); }
-                    }
-                    t.got += bytes.len() as u64;
-                }
-            }
-            Frame::FileEnd { id } => {
-                let done = {
-                    let mut rx = self.rx_files.lock().unwrap();
-                    let key = (node_id, id.clone());
-                    // A group transfer is finished by its own frame only.
-                    if rx.get(&key).is_some_and(|t| t.gid.is_some()) {
-                        return;
-                    }
-                    rx.remove(&key)
                 };
-                let Some(t) = done else { return };
-                let _ = std::fs::File::open(&t.partial).and_then(|f| f.sync_all());
-                if t.got != t.size {
-                    let _ = std::fs::remove_file(&t.partial);
-                    return;
+                self.recv_file_bytes(node_id, id, bytes);
+            }
+            Frame::FileBytes { id, data } => self.recv_file_bytes(node_id, id, data),
+            Frame::FileEnd { id } => {
+                // Sync callers (tests) seal inline. The live session reader
+                // goes through `spawn_file_end` so a big seal cannot stall it.
+                if let Some(t) = self.take_rx_for_end(node_id, &id, tx) {
+                    let done = seal_rx_blocking(t);
+                    self.complete_rx(node_id, id, done, tx);
                 }
-                if !seal_received(&t.partial, t.seal) {
-                    return;
-                }
-                let final_path = unique_path(&t.dir, &t.name);
-                if std::fs::rename(&t.partial, &final_path).is_err() {
-                    return;
-                }
-                let display = final_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| t.name.clone());
-                {
-                    let mut inner = self.inner.lock().unwrap();
-                    if let Some(peer) = inner.peers.get_mut(&node_id) {
-                        peer.msgs.push(StoredMsg {
-                            id: id.clone(),
-                            ts: t.ts,
-                            dir: "in".into(),
-                            state: "acked".into(),
-                            text: t.caption.clone(),
-                            reply_to: None,
-                            reply_text: None,
-                            file: Some(StoredFile {
-                                name: display.clone(),
-                                size: t.got,
-                                mime: t.mime.clone(),
-                                path: final_path.to_string_lossy().to_string(),
-                            }),
-                            retries: 0,
-                        });
-                        let row = peer.msgs.last().cloned();
-                        drop(inner);
-                        self.persist_messages(&node_id, row.as_slice());
-                    } else {
-                        drop(inner);
-                    }
-                }
-                tx.send(Frame::Ack { id: id.clone() }).ok();
-                self.sink.emit(json!({
-                    "kind": "message",
-                    "peerId": node_id.to_string(),
-                    "id": id,
-                    "ts": t.ts,
-                    "text": t.caption,
-                    "file": { "name": display, "size": t.got, "mime": t.mime,
-                              "path": final_path.to_string_lossy() },
-                }));
             }
         }
     }
@@ -2104,7 +3178,6 @@ impl P2p {
         // is QR proof (the joiner scanned it) — accept. An empty token is a
         // discovery-based request and needs explicit user approval. Anything
         // else is a stale/forged credential and is rejected without a prompt.
-        let expected_token = self.inner.lock().unwrap().token.clone();
         let mut framer = pre_framer;
         let hello = match pre_hello {
             Some(h) => Ok(Ok(h)),
@@ -2114,7 +3187,19 @@ impl P2p {
             Ok(Ok(Hello::Hello { token, name, addrs })) => (token, name, addrs),
             _ => bail!("bad pairing handshake"),
         };
-        if token != expected_token {
+        // The invite token is single-use: the hello that matches it consumes it
+        // (compare and rotate under one lock, so two racing hellos cannot both
+        // win), and the next device needs a fresh invite.
+        let qr_proof = !token.is_empty() && {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.token == token {
+                inner.token = random_id();
+                true
+            } else {
+                false
+            }
+        };
+        if !qr_proof {
             if !token.is_empty() {
                 bail!("wrong pairing token");
             }
@@ -2205,14 +3290,14 @@ impl P2p {
         ) {
             Ok(s) => s,
             Err(e) => {
-                crate::log(&format!("beacon socket create failed: {e}"));
+                log(&format!("beacon socket create failed: {e}"));
                 return;
             }
         };
         let _ = std_sock.set_reuse_address(true);
         let bind_addr: SocketAddr = format!("0.0.0.0:{BEACON_PORT}").parse().unwrap();
         if std_sock.bind(&bind_addr.into()).is_err() {
-            crate::log(&format!("beacon port {BEACON_PORT} unavailable — LAN presence disabled"));
+            log(&format!("beacon port {BEACON_PORT} unavailable — LAN presence disabled"));
             return;
         }
         let _ = std_sock.set_broadcast(true);
@@ -2220,7 +3305,7 @@ impl P2p {
         let socket = match tokio::net::UdpSocket::from_std(std_sock.into()) {
             Ok(s) => s,
             Err(e) => {
-                crate::log(&format!("beacon socket convert failed: {e}"));
+                log(&format!("beacon socket convert failed: {e}"));
                 return;
             }
         };
@@ -2240,7 +3325,8 @@ impl P2p {
                 }
                 _ = tokio::time::sleep_until(next_send) => {
                     next_send = tokio::time::Instant::now() + BEACON_INTERVAL;
-                    // #544: piggyback the unacked-outbound sweep on the beacon tick.
+                    // #544: piggyback the unacked-outbound sweep on the beacon
+                    // tick — one timer, 2 s granularity against a 10 s budget.
                     self.ack_sweep();
                     let na = self.endpoint.addr();
                     let mut targets: Vec<SocketAddr> =
@@ -2352,7 +3438,9 @@ impl P2p {
     /// rewrite cloned and re-serialized the whole history under the engine
     /// lock on every message: O(n) per send, O(n²) per conversation, and a
     /// stalled receive loop on slow disks.
-    fn persist_messages(&self, node_id: &NodeId, append: &[StoredMsg]) {
+    /// Appends rows; false when the write failed (callers that acknowledge
+    /// a message to its sender must not do so then).
+    fn persist_messages(&self, node_id: &NodeId, append: &[StoredMsg]) -> bool {
         let mut text = String::new();
         for msg in append {
             if let Ok(line) = serde_json::to_string(msg) {
@@ -2361,10 +3449,14 @@ impl P2p {
             }
         }
         if text.is_empty() {
-            return;
+            return true;
         }
-        if let Err(e) = vault::append(&self.messages_path(node_id), text.as_bytes()) {
-            crate::log(&format!("loop: could not store messages for {node_id}: {e}"));
+        match vault::append(&self.messages_path(node_id), text.as_bytes()) {
+            Ok(_) => true,
+            Err(e) => {
+                log(&format!("loop: could not store messages for {node_id}: {e}"));
+                false
+            }
         }
     }
 
@@ -3371,6 +4463,17 @@ impl P2p {
         fresh
     }
 
+    /// #454: refuses an inbound 1:1 file. The UI hears why; a protocol-2
+    /// peer gets a `FileCancel` so its sender stops instead of streaming
+    /// into the void (a 1.5.x sender ignores it and fails on its own).
+    fn refuse_file(&self, from: NodeId, id: &str, why: &str, tx: &FrameTx) {
+        self.sink.emit(json!({ "kind": "error", "peerId": from.to_string(), "message": why }));
+        let v2 = self.inner.lock().unwrap().peers.get(&from).is_some_and(|p| p.live.iter().any(|h| h.proto >= 2 && h.tx.same_channel(tx)));
+        if v2 && is_safe_transfer_id(id) {
+            let _ = tx.send(Frame::FileCancel { id: id.to_string(), reason: why.to_string() });
+        }
+    }
+
     /// A 1:1 typing hint from a paired peer on a protocol-2 session.
     fn on_typing(&self, from: NodeId, on: bool, tx: &FrameTx) {
         let mut guard = self.inner.lock().unwrap();
@@ -3654,7 +4757,7 @@ impl P2p {
         let dest_dir = self.blobs_dir.join(format!("g-{gid}"));
         std::fs::create_dir_all(&dest_dir)?;
         let dest = dest_dir.join(format!("out-{id}_{safe}"));
-        let key = shim_attachment_key();
+        let key = attachment_key();
         let seal = seal_media();
         let size = store_outgoing(std::path::Path::new(src), &dest, key.as_ref(), seal)
             .context("copy into blobs dir")?;
@@ -3839,7 +4942,7 @@ impl P2p {
         };
         let res: Result<()> = async {
             let closed = || anyhow!("session closed");
-            let mut f = open_plain(&path, shim_attachment_key().as_ref()).context("open the stored copy")?;
+            let mut f = open_plain(&path, attachment_key().as_ref()).context("open the stored copy")?;
             link.tx
                 .send(Frame::GroupFileBegin { gid: gid.clone(), id: id.clone(), ts, name, size, mime, caption })
                 .map_err(|_| closed())?;
@@ -3970,7 +5073,7 @@ impl P2p {
             keys.into_iter().filter_map(|k| rx.remove(&k)).collect()
         };
         for t in dropped {
-            let _ = std::fs::remove_file(&t.partial);
+            t.discard();
         }
     }
 
@@ -4040,7 +5143,7 @@ impl P2p {
                     Ok(_) => {
                         self.rx_files.lock().unwrap().insert(
                             (from, id),
-                            FileRx { partial, dir, name: sanitize_name(&name), size, mime, caption, ts, got: 0, gid: Some(gid.clone()), seal: seal_media() },
+                            FileRx { partial, dir, name: sanitize_name(&name), size, mime, caption, ts, got: 0, gid: Some(gid.clone()), seal: seal_media(), out: None },
                         );
                     }
                     Err(e) => err(&format!("cannot receive file: {e}")),
@@ -4200,6 +5303,25 @@ struct Framer {
 }
 
 impl Framer {
+    /// Appends one socket read. The bytes live on the heap: a 64KB stack
+    /// array inside this future overflowed the tokio worker.
+    async fn pull(&mut self, recv: &mut RecvStream) -> Result<()> {
+        let start = self.buf.len();
+        self.buf.resize(start + 64 * 1024, 0);
+        let n = match recv.read(&mut self.buf[start..]).await? {
+            Some(0) | None => 0,
+            Some(n) => n,
+        };
+        self.buf.truncate(start + n);
+        if n == 0 {
+            bail!("stream ended");
+        }
+        if std::env::var("VELTA_P2P_DEBUG").is_ok() {
+            eprintln!("[p2p-dbg] framer read {} bytes", n);
+        }
+        Ok(())
+    }
+
     async fn read_json_frame<T: for<'de> Deserialize<'de>>(
         &mut self,
         recv: &mut RecvStream,
@@ -4212,15 +5334,7 @@ impl Framer {
             if self.buf.len() > MAX_FRAME {
                 bail!("frame too large");
             }
-            let mut chunk = [0u8; 4096];
-            let n = recv
-                .read(&mut chunk)
-                .await?
-                .ok_or_else(|| anyhow!("stream ended"))?;
-            if std::env::var("VELTA_P2P_DEBUG").is_ok() {
-                eprintln!("[p2p-dbg] framer read {} bytes", n);
-            }
-            self.buf.extend_from_slice(&chunk[..n]);
+            self.pull(recv).await?;
         }
     }
 
@@ -4231,6 +5345,61 @@ impl Framer {
     ) -> Result<Option<T>> {
         self.read_json_frame(recv).await.map(Some)
     }
+
+    /// JSON frames, or a protocol-3 raw file chunk (leading 0x01).
+    async fn read_session(&mut self, recv: &mut RecvStream, proto: u8) -> Result<Option<Frame>> {
+        if self.buf.is_empty() {
+            self.pull(recv).await?;
+        }
+        if proto >= 3 && self.buf.first() == Some(&RAW_CHUNK_MARK) {
+            return self.read_raw_chunk(recv).await.map(Some);
+        }
+        self.read_json_frame(recv).await.map(Some)
+    }
+
+    async fn fill_buf(&mut self, recv: &mut RecvStream, need: usize) -> Result<()> {
+        while self.buf.len() < need {
+            self.pull(recv).await?;
+        }
+        Ok(())
+    }
+
+    async fn read_raw_chunk(&mut self, recv: &mut RecvStream) -> Result<Frame> {
+        self.fill_buf(recv, 2).await?;
+        let id_len = self.buf[1] as usize;
+        if id_len == 0 || id_len > 64 {
+            bail!("bad chunk id");
+        }
+        self.fill_buf(recv, 2 + id_len + 4).await?;
+        let id = std::str::from_utf8(&self.buf[2..2 + id_len]).context("chunk id")?.to_string();
+        let len = u32::from_be_bytes(self.buf[2 + id_len..6 + id_len].try_into().unwrap()) as usize;
+        if len > FILE_CHUNK_RAW {
+            bail!("chunk too large");
+        }
+        let total = 6 + id_len + len;
+        self.fill_buf(recv, total).await?;
+        let data = self.buf[6 + id_len..total].to_vec();
+        self.buf.drain(..total);
+        Ok(Frame::FileBytes { id, data })
+    }
+}
+
+const RAW_CHUNK_MARK: u8 = 0x01;
+
+async fn write_raw_chunk(send: &mut SendStream, id: &str, data: &[u8]) -> Result<()> {
+    let idb = id.as_bytes();
+    if idb.len() > 64 || data.len() > FILE_CHUNK_RAW {
+        bail!("chunk too large");
+    }
+    let mut hdr = [0u8; 70];
+    let n = 2 + idb.len();
+    hdr[0] = RAW_CHUNK_MARK;
+    hdr[1] = idb.len() as u8;
+    hdr[2..n].copy_from_slice(idb);
+    hdr[n..n + 4].copy_from_slice(&(data.len() as u32).to_be_bytes());
+    send.write_all(&hdr[..n + 4]).await?;
+    send.write_all(data).await?;
+    Ok(())
 }
 
 async fn write_json<T: Serialize>(send: &mut SendStream, value: &T) -> Result<()> {
@@ -4353,7 +5522,7 @@ fn encode_ticket(node_id: NodeId, addrs: &[String], token: &str) -> String {
 }
 
 fn random_id() -> String {
-    HEXLOWER.encode(&crate::random_bytes::<12>())
+    HEXLOWER.encode(&random_bytes::<12>())
 }
 
 fn now_ms() -> u64 {
@@ -4376,7 +5545,7 @@ fn load_or_create_identity(dir: &std::path::Path) -> Result<SecretKey> {
             .map_err(|_| anyhow!("identity key must be 32 bytes"))?;
         return Ok(SecretKey::from_bytes(&bytes));
     }
-    let bytes: [u8; 32] = crate::random_bytes();
+    let bytes: [u8; 32] = random_bytes();
     let secret = SecretKey::from_bytes(&bytes);
     vault::write(&path, HEXLOWER.encode(&bytes).as_bytes())?;
     Ok(secret)
@@ -4437,6 +5606,11 @@ fn queued_from(msgs: &[StoredMsg]) -> Vec<StoredMsg> {
         .cloned()
         .collect()
 }
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4467,6 +5641,119 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+
+    /// The engine's own files are owner-only, and peers.json is replaced
+    /// atomically (temp + rename), never truncated in place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn state_files_are_owner_only_and_peers_json_is_atomic() {
+        let (a, _rx) = start("perm-a").await;
+        let b = add_fake_peer(&a, PeerKind::Paired, 2);
+        a.persist_peers(&a.inner.lock().unwrap()).unwrap();
+        a.persist_messages(&b, &[stored_out("m1", "hello", "sent")]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for f in ["identity.key", "profile.json", "peers.json"] {
+                let mode = std::fs::metadata(a.dir.join(f)).unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0, "{f} is owner-only, got {mode:o}");
+            }
+            let log = std::fs::metadata(a.messages_path(&b)).unwrap().permissions().mode();
+            assert_eq!(log & 0o077, 0, "history log is owner-only, got {log:o}");
+        }
+        let inode = |p: &std::path::Path| {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap())
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = p;
+                0u64
+            }
+        };
+        let before = inode(&a.dir.join("peers.json"));
+        a.persist_peers(&a.inner.lock().unwrap()).unwrap();
+        #[cfg(unix)]
+        assert_ne!(before, inode(&a.dir.join("peers.json")), "replaced by rename, not rewritten in place");
+        let stray: Vec<_> = std::fs::read_dir(&a.dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
+            .collect();
+        assert!(stray.is_empty(), "no temp file left behind");
+    }
+
+    /// End to end through the engine: with a DEK the identity, name, peers and
+    /// history are sealed on disk; closing the engine (app lock) closes the
+    /// directory; a keyless start over it is refused; the unlock start brings
+    /// back the SAME identity and history.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn engine_state_is_sealed_and_survives_lock_unlock() {
+        let mk = || {
+            velta_attachment::AttachmentKey::from_db_key(
+                "x'0f0e0d0c0b0a09080706050403020100ffeeddccbbaa99887766554433221100'",
+            )
+            .unwrap()
+            .unwrap()
+        };
+        TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = Some(mk()));
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = None);
+            }
+        }
+        let _clear = Clear;
+
+        let dir = temp_dir("seal-state");
+        let blobs = temp_dir("seal-state-blobs");
+        // State left by an older, keyless build.
+        let old_secret = HEXLOWER.encode(&[7u8; 32]);
+        std::fs::write(dir.join("identity.key"), &old_secret).unwrap();
+
+        let (tx, _rx) = std_mpsc::channel();
+        let a = P2p::start(dir.clone(), blobs.clone(), Sink::Test(tx)).await.unwrap();
+        let id = a.node_id();
+        assert_eq!(id, SecretKey::from_bytes(&[7u8; 32]).public(), "identity kept across the migration");
+        a.set_name("Sealed-Name-Zed".into()).unwrap();
+        let b = add_fake_peer(&a, PeerKind::Paired, 2);
+        a.persist_peers(&a.inner.lock().unwrap()).unwrap();
+        a.persist_messages(&b, &[stored_out("m1", "history-secret-text", "sent")]);
+
+        let mut disk = Vec::new();
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            disk.extend(std::fs::read(e.path()).unwrap());
+        }
+        for (i, secret) in [&old_secret[..], "Sealed-Name-Zed", "history-secret-text", &b.to_string()].iter().enumerate() {
+            // Name the probe by index: a failure must not print key material.
+            assert!(!disk.windows(secret.len()).any(|w| w == secret.as_bytes()), "probe #{i} on disk in plaintext");
+        }
+
+        // App lock: the engine closes, the key goes away.
+        a.close().await;
+        assert!(vault::read(&dir.join("identity.key")).is_none(), "closed engine cannot read its store");
+        assert!(a.set_name("late".into()).is_err(), "closed engine cannot write its store");
+        TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = None);
+        let (tx, _rx) = std_mpsc::channel();
+        assert!(
+            P2p::start(dir.clone(), blobs.clone(), Sink::Test(tx)).await.is_err(),
+            "a sealed store does not start without the key (and mints no new identity)"
+        );
+
+        // Unlock: same identity, name, peer and history.
+        TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = Some(mk()));
+        let (tx, _rx) = std_mpsc::channel();
+        let a2 = P2p::start(dir.clone(), blobs, Sink::Test(tx)).await.unwrap();
+        assert_eq!(a2.node_id(), id);
+        assert_eq!(a2.inner.lock().unwrap().name, "Sealed-Name-Zed");
+        let inner = a2.inner.lock().unwrap();
+        let peer = inner.peers.get(&b).expect("peer restored");
+        assert_eq!(peer.msgs.len(), 1);
+        assert_eq!(peer.msgs[0].text, "history-secret-text");
+        drop(inner);
+        a2.close().await;
     }
 
     /// #469: Loop runs on iroh 1.x while Velta up to 1.5.x ships iroh 0.35.
@@ -4550,6 +5837,50 @@ mod tests {
         }
     }
 
+    /// The invite token is single-use: the first device that presents it
+    /// pairs, a second one holding the same ticket is turned away, and a fresh
+    /// invite works again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_invite_pairs_one_device_only() {
+        let (alice, alice_rx) = start("alice-once").await;
+        let (bob, _bob_rx) = start("bob-once").await;
+        let (carol, _carol_rx) = start("carol-once").await;
+        let ticket = alice.create_invite().await.unwrap();
+        bob.accept_invite(&ticket).await.unwrap();
+        wait_for(&alice_rx, 15, |e| e["kind"] == "pairing");
+        assert!(carol.accept_invite(&ticket).await.is_err(), "the used ticket must not pair again");
+        assert_eq!(alice.status()["peers"].as_array().unwrap().len(), 1);
+        let fresh = alice.create_invite().await.unwrap();
+        carol.accept_invite(&fresh).await.unwrap();
+    }
+
+    /// A message whose history write failed is neither acknowledged nor
+    /// reported as received; the sender's resend is stored and acknowledged.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_that_could_not_be_stored_is_not_acknowledged() {
+        let (alice, alice_rx) = start("alice-ack").await;
+        let (bob, _bob_rx) = start("bob-ack").await;
+        let bob_id = bob.node_id();
+        let ticket = alice.create_invite().await.unwrap();
+        bob.accept_invite(&ticket).await.unwrap();
+        wait_for(&alice_rx, 15, |e| e["kind"] == "pairing");
+        while alice_rx.try_recv().is_ok() {}
+
+        let path = alice.messages_path(&bob_id);
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir_all(&path).unwrap(); // appending to a directory fails
+        let (tx, mut frames) = mpsc::unbounded_channel();
+        let msg = || Frame::Msg { id: "m1".into(), ts: 1, text: "hello".into(), reply_to: None, reply_text: None };
+        alice.handle_frame(bob_id, msg(), &tx);
+        assert!(frames.try_recv().is_err(), "no Ack for an unstored message");
+        assert!(alice_rx.try_recv().is_err(), "no message event either");
+
+        std::fs::remove_dir_all(&path).unwrap();
+        alice.handle_frame(bob_id, msg(), &tx);
+        assert!(matches!(frames.try_recv(), Ok(Frame::Ack { ref id }) if id == "m1"), "the resend is stored and acked");
+        assert_eq!(wait_for(&alice_rx, 5, |e| e["kind"] == "message")["text"], "hello");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn pair_and_chat() {
         let (alice, alice_rx) = start("alice").await;
@@ -4608,6 +5939,66 @@ mod tests {
 
     fn fake_node_id() -> NodeId {
         SecretKey::from_bytes(&crate::random_bytes()).public()
+    }
+
+    /// #551: the live session seals a FileEnd on a blocking thread. While the
+    /// seal runs, a FileQuery hears "all bytes", a repeat FileEnd from another
+    /// session waits for the same Ack, and a FileBegin for the id is ignored.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn file_end_seals_off_the_reader_and_acks_every_asker() {
+        let (engine, _rx) = start("rxseal").await;
+        let (tx, mut frames) = mpsc::unbounded_channel();
+        let (tx2, mut frames2) = mpsc::unbounded_channel();
+        let a = fake_node_id();
+        let begin = || Frame::FileBegin {
+            id: "s1".into(), ts: 1, name: "s.txt".into(), size: 4,
+            mime: "text/plain".into(), caption: String::new(),
+        };
+        engine.handle_frame(a, begin(), &tx);
+        engine.handle_frame(a, Frame::FileBytes { id: "s1".into(), data: b"abcd".to_vec() }, &tx);
+
+        let t = engine.take_rx_for_end(a, "s1", &tx).expect("a finished transfer");
+        assert!(engine.rx_finishing(&a, "s1"));
+        engine.handle_frame(a, Frame::FileQuery { id: "s1".into(), size: 4 }, &tx2);
+        match frames2.try_recv() {
+            Ok(Frame::FileResume { have, .. }) => assert_eq!(have, 4),
+            other => panic!("expected FileResume, got {other:?}"),
+        }
+        engine.handle_frame(a, Frame::FileEnd { id: "s1".into() }, &tx2);
+        engine.handle_frame(a, begin(), &tx2);
+        assert!(frames2.try_recv().is_err(), "no Ack before the seal");
+        assert!(engine.rx_files.lock().unwrap().is_empty(), "FileBegin while sealing is ignored");
+
+        engine.complete_rx(a, "s1".into(), seal_rx_blocking(t), &tx);
+        assert!(matches!(frames.try_recv(), Ok(Frame::Ack { .. })));
+        assert!(matches!(frames2.try_recv(), Ok(Frame::Ack { .. })));
+        assert!(!engine.rx_finishing(&a, "s1"));
+        assert_eq!(std::fs::read(engine.blobs_dir.join(a.to_string()).join("s.txt")).unwrap(), b"abcd");
+
+        // The live path: spawn, then the Ack arrives once the seal is done.
+        let b = fake_node_id();
+        engine.handle_frame(b, Frame::FileBegin {
+            id: "s2".into(), ts: 1, name: "t.txt".into(), size: 3,
+            mime: "text/plain".into(), caption: String::new(),
+        }, &tx);
+        engine.handle_frame(b, Frame::FileBytes { id: "s2".into(), data: b"xyz".to_vec() }, &tx);
+        engine.spawn_file_end(b, "s2".into(), &tx);
+        let ack = tokio::time::timeout(Duration::from_secs(10), frames.recv()).await.unwrap();
+        assert!(matches!(ack, Some(Frame::Ack { ref id }) if id == "s2"));
+        assert_eq!(std::fs::read(engine.blobs_dir.join(b.to_string()).join("t.txt")).unwrap(), b"xyz");
+
+        // A short file still fails and leaves nothing behind.
+        engine.handle_frame(b, Frame::FileBegin {
+            id: "s3".into(), ts: 1, name: "u.txt".into(), size: 9,
+            mime: "text/plain".into(), caption: String::new(),
+        }, &tx);
+        let t = engine.take_rx_for_end(b, "s3", &tx).unwrap();
+        let partial = t.partial.clone();
+        let done = seal_rx_blocking(t);
+        assert!(matches!(done, Err("file ended short")));
+        engine.complete_rx(b, "s3".into(), done, &tx);
+        assert!(!partial.exists());
+        assert!(!engine.rx_finishing(&b, "s3"));
     }
 
     /// The transfer id is chosen by the sender, so two peers may use the same
@@ -4773,12 +6164,12 @@ mod tests {
         wait_for(b_rx, 20, |e| e["kind"] == "ack" && e["id"] == m2["id"]);
     }
 
-    /// Two current builds negotiate ALPN v2, remember it per session and per
+    /// Two current builds negotiate ALPN v3, remember it per session and per
     /// persisted peer, and 1:1 chat works exactly as before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn existing_pair_and_chat_still_passes_on_alpn_v2() {
-        let (alice, alice_rx) = start("alice-v2").await;
-        let (bob, bob_rx) = start("bob-v2").await;
+    async fn existing_pair_and_chat_still_passes_on_alpn_v3() {
+        let (alice, alice_rx) = start("alice-v3").await;
+        let (bob, bob_rx) = start("bob-v3").await;
         let (alice_id, bob_id) = (alice.node_id(), bob.node_id());
 
         let ticket = alice.create_invite().await.unwrap();
@@ -4786,13 +6177,13 @@ mod tests {
         wait_for(&alice_rx, 15, |e| e["kind"] == "pairing");
         chat_roundtrip(&alice, &alice_rx, &bob, &bob_rx).await;
 
-        assert_eq!(proto_seen(&bob, &alice_id), (2, 2), "dialer side");
-        assert_eq!(proto_seen(&alice, &bob_id), (2, 2), "accepting side");
+        assert_eq!(proto_seen(&bob, &alice_id), (3, 3), "dialer side");
+        assert_eq!(proto_seen(&alice, &bob_id), (3, 3), "accepting side");
         let live_protos = |p: &Arc<P2p>, o: &NodeId| -> Vec<u8> {
             p.inner.lock().unwrap().peers[o].live.iter().map(|h| h.proto).collect()
         };
-        assert!(live_protos(&alice, &bob_id).iter().all(|p| *p == 2));
-        assert!(live_protos(&bob, &alice_id).iter().all(|p| *p == 2));
+        assert!(live_protos(&alice, &bob_id).iter().all(|p| *p == 3));
+        assert!(live_protos(&bob, &alice_id).iter().all(|p| *p == 3));
     }
 
     /// A released 1.4.x build only knows ALPN v1. Pairing and chat must keep
@@ -4849,82 +6240,6 @@ mod tests {
             id: id.into(), ts: 1, dir: "out".into(), state: state.into(), text: text.into(),
             reply_to: None, reply_text: None, file: None, retries: 0,
         }
-    }
-
-    /// End to end through the engine: with a DEK the identity, name, peers
-    /// and history are sealed on disk; closing the engine (app lock) closes
-    /// the directory; a keyless start over it is refused; the unlock start
-    /// brings back the SAME identity and history. (Desktop twin: same test
-    /// name in velta-app p2p.rs.)
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn engine_state_is_sealed_and_survives_lock_unlock() {
-        let mk = || {
-            velta_attachment::AttachmentKey::from_db_key(
-                "x'0f0e0d0c0b0a09080706050403020100ffeeddccbbaa99887766554433221100'",
-            )
-            .unwrap()
-            .unwrap()
-        };
-        TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = Some(mk()));
-        struct Clear;
-        impl Drop for Clear {
-            fn drop(&mut self) {
-                TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = None);
-            }
-        }
-        let _clear = Clear;
-
-        let dir = temp_dir("seal-state");
-        let blobs = temp_dir("seal-state-blobs");
-        // State left by an older, keyless build.
-        let old_secret = HEXLOWER.encode(&[7u8; 32]);
-        std::fs::write(dir.join("identity.key"), &old_secret).unwrap();
-
-        let (tx, _rx) = std_mpsc::channel();
-        let a = P2p::start(dir.clone(), blobs.clone(), Sink::Test(tx)).await.unwrap();
-        let id = a.node_id();
-        assert_eq!(id, SecretKey::from_bytes(&[7u8; 32]).public(), "identity kept across the migration");
-        a.set_name("Sealed-Name-Zed".into()).unwrap();
-        let peer_id = SecretKey::from_bytes(&[9u8; 32]).public();
-        a.inner.lock().unwrap().peers.insert(peer_id, Peer {
-            kind: PeerKind::Paired, name: "P".into(), addrs: vec![], proto: 2,
-            live: vec![], connecting: false, queued: vec![], msgs: vec![],
-        });
-        a.persist_peers(&a.inner.lock().unwrap()).unwrap();
-        a.persist_messages(&peer_id, &[stored_out("m1", "history-secret-text", "sent")]);
-
-        let mut disk = Vec::new();
-        for e in std::fs::read_dir(&dir).unwrap().flatten() {
-            disk.extend(std::fs::read(e.path()).unwrap());
-        }
-        for (i, secret) in [&old_secret[..], "Sealed-Name-Zed", "history-secret-text", &peer_id.to_string()].iter().enumerate() {
-            // Name the probe by index: a failure must not print key material.
-            assert!(!disk.windows(secret.len()).any(|w| w == secret.as_bytes()), "probe #{i} on disk in plaintext");
-        }
-
-        // App lock: the engine closes, the key goes away.
-        a.close().await;
-        assert!(vault::read(&dir.join("identity.key")).is_none(), "closed engine cannot read its store");
-        assert!(a.set_name("late".into()).is_err(), "closed engine cannot write its store");
-        TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = None);
-        let (tx, _rx) = std_mpsc::channel();
-        assert!(
-            P2p::start(dir.clone(), blobs.clone(), Sink::Test(tx)).await.is_err(),
-            "a sealed store does not start without the key (and mints no new identity)"
-        );
-
-        // Unlock: same identity, name, peer and history.
-        TEST_ENGINE_KEY.with(|k| *k.borrow_mut() = Some(mk()));
-        let (tx, _rx) = std_mpsc::channel();
-        let a2 = P2p::start(dir.clone(), blobs, Sink::Test(tx)).await.unwrap();
-        assert_eq!(a2.node_id(), id);
-        assert_eq!(a2.inner.lock().unwrap().name, "Sealed-Name-Zed");
-        let inner = a2.inner.lock().unwrap();
-        let peer = inner.peers.get(&peer_id).expect("peer restored");
-        assert_eq!(peer.msgs.len(), 1);
-        assert_eq!(peer.msgs[0].text, "history-secret-text");
-        drop(inner);
-        a2.close().await;
     }
 
     /// Logs written by older builds hold a stale "queued" twin next to the
@@ -6654,6 +7969,347 @@ mod tests {
         engine.inner.lock().unwrap().peers[node].live.iter().find(|h| !h.tx.is_closed()).unwrap().credits.clone()
     }
 
+    // -- #454 follow-up: streamed 1:1 transfers -------------------------------
+
+    fn file_frames(frames: &[Frame]) -> (usize, usize, usize) {
+        let mut c = (0, 0, 0);
+        for f in frames {
+            match f {
+                Frame::FileBegin { .. } => c.0 += 1,
+                Frame::FileChunk { .. } => c.1 += 1,
+                Frame::FileEnd { .. } => c.2 += 1,
+                _ => {}
+            }
+        }
+        c
+    }
+
+    /// The 1:1 sender is bounded like the group one: with a session that does
+    /// not drain, only GROUP_FILE_CREDITS chunks are ever queued.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_to_one_file_stream_is_paced_by_session_credits() {
+        let (a, _rx) = start("pace11").await;
+        let b = add_fake_peer(&a, PeerKind::Paired, 2);
+        let (_tb, mut rb) = attach_live(&a, b, 2);
+        let (path, data) = write_blob(&a, "big.bin", 1_000_000); // 11 chunks
+        let (id, _) = a.send_file(&b.to_string(), &path, "big.bin", "").unwrap();
+        until(10, "the first credits are used", || rb.len() > GROUP_FILE_CREDITS).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut all = drain(&mut rb);
+        assert_eq!(file_frames(&all), (1, GROUP_FILE_CREDITS, 0), "Begin + the credits, nothing more");
+        let credits = live_credits(&a, &b);
+        let mut guard = 0;
+        while !all.iter().any(|f| matches!(f, Frame::FileEnd { .. })) {
+            guard += 1;
+            assert!(guard < 400, "stream stalled");
+            credits.add_permits(GROUP_FILE_CREDITS);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            all.extend(drain(&mut rb));
+        }
+        assert_eq!(file_frames(&all), (1, 11, 1));
+        let mut got = Vec::new();
+        for f in &all {
+            if let Frame::FileChunk { id: fid, data } = f {
+                assert_eq!(fid, &id);
+                got.extend(BASE64.decode(data.as_bytes()).unwrap());
+            }
+        }
+        assert_eq!(got, data);
+    }
+
+    /// Two Loop sends on one session, opposite directions. One task that
+    /// cannot read while it writes stalls both just short of FileEnd.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simultaneous_one_to_one_sends_both_finish() {
+        let (alice, alice_rx) = start("sim-a").await;
+        let (bob, bob_rx) = start("sim-b").await;
+        pair(&alice, &alice_rx, &bob).await;
+        let aid = alice.node_id().to_string();
+        let bid = bob.node_id().to_string();
+        let (ap, adata) = write_blob(&alice, "a.bin", 3_000_000);
+        let (bp, bdata) = write_blob(&bob, "b.bin", 3_000_000);
+        alice.send_file(&bid, &ap, "a.bin", "").unwrap();
+        bob.send_file(&aid, &bp, "b.bin", "").unwrap();
+        let on_bob = wait_for(&bob_rx, 60, |e| e["kind"] == "message" && e["file"]["name"] == "a.bin");
+        let on_alice = wait_for(&alice_rx, 60, |e| e["kind"] == "message" && e["file"]["name"] == "b.bin");
+        assert_eq!(std::fs::read(on_bob["file"]["path"].as_str().unwrap()).unwrap(), adata);
+        assert_eq!(std::fs::read(on_alice["file"]["path"].as_str().unwrap()).unwrap(), bdata);
+    }
+
+    /// A sealed upload's on-disk length is ciphertext. The wire has to announce
+    /// and send the plaintext length, or the sender bails before FileEnd and
+    /// the bar sits at 99%.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sealed_upload_streams_plaintext_and_finishes() {
+        let key = velta_attachment::AttachmentKey::from_db_key(
+            "x'00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff'",
+        )
+        .unwrap()
+        .unwrap();
+        let prev = {
+            let mut guard = crate::ATTACHMENT_KEY.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = guard.clone();
+            *guard = Some(key.clone());
+            prev
+        };
+        struct Restore(Option<velta_attachment::AttachmentKey>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                *crate::ATTACHMENT_KEY.lock().unwrap_or_else(|e| e.into_inner()) = self.0.take();
+            }
+        }
+        let _restore = Restore(prev);
+
+        let (alice, alice_rx) = start("seal-send-a").await;
+        let (bob, bob_rx) = start("seal-send-b").await;
+        pair(&alice, &alice_rx, &bob).await;
+        let raw: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let plain = alice.dir.join("plain.bin");
+        std::fs::write(&plain, &raw).unwrap();
+        let sealed = alice.dir.join("sealed.vlta");
+        velta_attachment::encrypt_file(&key, &plain, &sealed).unwrap();
+        let cipher = std::fs::metadata(&sealed).unwrap().len();
+        assert_ne!(cipher, raw.len() as u64);
+        alice.send_file(&bob.node_id().to_string(), &sealed.to_string_lossy(), "photo.bin", "").unwrap();
+        let msg = wait_for(&bob_rx, 30, |e| e["kind"] == "message" && e["file"]["name"] == "photo.bin");
+        assert_eq!(msg["file"]["size"].as_u64().unwrap(), raw.len() as u64);
+        assert_eq!(std::fs::read(msg["file"]["path"].as_str().unwrap()).unwrap(), raw);
+        let done = wait_for(&alice_rx, 15, |e| e["kind"] == "file-progress" && e["done"] == true);
+        assert_eq!(done["dir"], "send");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn either_side_can_cancel_a_one_to_one_file() {
+        let (a, a_ev) = start("cancel11").await;
+        let b = add_fake_peer(&a, PeerKind::Paired, 2);
+        let (tb, mut rb) = attach_live(&a, b, 2);
+        let (path, _) = write_blob(&a, "c.bin", 1_000_000);
+        // Sender side: the stream stops and the peer is told.
+        let (id, _) = a.send_file(&b.to_string(), &path, "c.bin", "").unwrap();
+        until(10, "streaming", || rb.len() > GROUP_FILE_CREDITS).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = drain(&mut rb);
+        a.cancel_file(&b.to_string(), &id).unwrap();
+        live_credits(&a, &b).add_permits(100);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let frames = drain(&mut rb);
+        assert!(frames.iter().any(|f| matches!(f, Frame::FileCancel { id: c, .. } if c == &id)), "peer told: {:?}", frames.iter().map(|f| serde_json::to_string(f).unwrap().chars().take(60).collect::<String>()).collect::<Vec<_>>());
+        assert_eq!(file_frames(&frames).2, 0, "no FileEnd after a cancel");
+        assert!(file_frames(&frames).1 <= 1, "at most the chunk already holding a credit");
+        wait_for(&a_ev, 5, |e| e["kind"] == "file-progress" && e["id"] == id.as_str() && e["cancelled"] == true);
+        // Receiver side: a FileCancel from the peer drops the partial.
+        a.handle_frame(b, Frame::FileBegin { id: "in1".into(), ts: 1, name: "x.bin".into(), size: 10, mime: String::new(), caption: String::new() }, &tb);
+        a.handle_frame(b, Frame::FileChunk { id: "in1".into(), data: BASE64.encode(b"hello") }, &tb);
+        let partial = a.blobs_dir.join(b.to_string()).join("partial-in1");
+        assert!(partial.exists());
+        a.handle_frame(b, Frame::FileCancel { id: "in1".into(), reason: "user".into() }, &tb);
+        assert!(!partial.exists(), "partial removed");
+        assert!(a.rx_files.lock().unwrap().is_empty());
+        // And a FileCancel naming another peer's transfer does nothing.
+        let (id2, _) = a.send_file(&b.to_string(), &path, "c.bin", "").unwrap();
+        let other = add_fake_peer(&a, PeerKind::Paired, 2);
+        let (to, _ro) = attach_live(&a, other, 2);
+        a.handle_frame(other, Frame::FileCancel { id: id2.clone(), reason: String::new() }, &to);
+        assert!(!a.out_files.lock().unwrap()[&id2].1.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fail_send_drops_the_out_files_cancel_handle() {
+        // #557: a spool/launch failure must not leave a dangling cancel handle
+        // in out_files — the card stays "Sending" with no terminal state.
+        let (a, _ev) = start("failout1").await;
+        let peer = add_fake_peer(&a, PeerKind::Paired, 2);
+        let id = "failout-id".to_string();
+        a.out_files.lock().unwrap().insert(id.clone(), (peer, Arc::new(AtomicBool::new(true))));
+        a.fail_send(&peer, &id, "spool failed");
+        assert!(a.out_files.lock().unwrap().get(&id).is_none(), "the cancel handle was removed on failure");
+    }
+
+    #[test]
+    fn free_space_refusal_and_new_cap() {
+        assert!(MAX_FILE_BYTES > 2 * 1024 * 1024 * 1024, "no 2 GB cap any more");
+        let d = std::env::temp_dir();
+        assert!(require_space(&d, 1).is_ok());
+        let err = require_space(&d, u64::MAX / 2).unwrap_err().to_string();
+        assert!(err.contains("not enough free space"), "{err}");
+    }
+
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_interrupted_send_resumes_from_what_the_receiver_holds() {
+        let (a, _ev) = start("resume-s").await;
+        let b = add_fake_peer(&a, PeerKind::Paired, 2);
+        let (_tb, rb) = attach_live(&a, b, 2);
+        let (path, data) = write_blob(&a, "r.bin", 1_000_000);
+        let (id, _) = a.send_file(&b.to_string(), &path, "r.bin", "").unwrap();
+        until(10, "streaming", || rb.len() > GROUP_FILE_CREDITS).await;
+        // The session dies mid-stream.
+        let credits = live_credits(&a, &b);
+        drop(rb);
+        credits.close();
+        until(10, "parked for resume", || a.paused.lock().unwrap().contains_key(&id)).await;
+        // A new session: the sender asks first, then streams only the rest.
+        let (tb2, mut rb2) = attach_live(&a, b, 2);
+        a.resume_file(&b.to_string(), &id).unwrap();
+        until(10, "FileQuery sent", || rb2.len() >= 1).await;
+        let q = drain(&mut rb2);
+        assert!(matches!(&q[0], Frame::FileQuery { id: qid, size } if qid == &id && *size == 1_000_000), "{q:?}");
+        a.handle_frame(b, Frame::FileResume { id: id.clone(), have: 500_000 }, &tb2);
+        let credits = live_credits(&a, &b);
+        let mut all = Vec::new();
+        let mut guard = 0;
+        while !all.iter().any(|f| matches!(f, Frame::FileEnd { .. })) {
+            guard += 1;
+            assert!(guard < 400, "stream stalled");
+            credits.add_permits(GROUP_FILE_CREDITS);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            all.extend(drain(&mut rb2));
+        }
+        assert_eq!(file_frames(&all).0, 0, "no FileBegin on a resume");
+        let mut got = Vec::new();
+        for f in &all {
+            if let Frame::FileChunk { data, .. } = f {
+                got.extend(BASE64.decode(data.as_bytes()).unwrap());
+            }
+        }
+        assert_eq!(got, data[500_000..], "exactly the missing tail");
+        assert!(a.paused.lock().unwrap().is_empty());
+        assert!(a.resume_file(&b.to_string(), &id).is_err(), "nothing left to resume");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_receiver_answers_resume_queries_and_finishes_the_file() {
+        let (a, ev) = start("resume-r").await;
+        let b = add_fake_peer(&a, PeerKind::Paired, 2);
+        let (tb, mut rb) = attach_live(&a, b, 2);
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        a.handle_frame(b, Frame::FileBegin { id: "rr".into(), ts: 1, name: "rr.bin".into(), size: data.len() as u64, mime: String::new(), caption: String::new() }, &tb);
+        a.handle_frame(b, Frame::FileChunk { id: "rr".into(), data: BASE64.encode(&data[..100_000]) }, &tb);
+        // A torn tail on disk past what was counted is cut off.
+        let partial = a.blobs_dir.join(b.to_string()).join("partial-rr");
+        {
+            use std::io::Write;
+            std::fs::OpenOptions::new().append(true).open(&partial).unwrap().write_all(b"torn").unwrap();
+        }
+        a.handle_frame(b, Frame::FileQuery { id: "rr".into(), size: data.len() as u64 }, &tb);
+        let r = drain(&mut rb);
+        assert!(r.iter().any(|f| matches!(f, Frame::FileResume { id, have } if id == "rr" && *have == 100_000)), "{r:?}");
+        assert_eq!(std::fs::metadata(&partial).unwrap().len(), 100_000);
+        a.handle_frame(b, Frame::FileChunk { id: "rr".into(), data: BASE64.encode(&data[100_000..]) }, &tb);
+        a.handle_frame(b, Frame::FileEnd { id: "rr".into() }, &tb);
+        let m = wait_for(&ev, 5, |e| e["kind"] == "message" && e["id"] == "rr");
+        assert_eq!(std::fs::read(m["file"]["path"].as_str().unwrap()).unwrap(), data);
+        // Unknown transfer or a different size: start over.
+        a.handle_frame(b, Frame::FileQuery { id: "nope".into(), size: 5 }, &tb);
+        assert!(drain(&mut rb).iter().any(|f| matches!(f, Frame::FileResume { id, have } if id == "nope" && *have == 0)));
+    }
+
+    /// A peer that never answers the query (an older build) gets the whole
+    /// file again after RESUME_WAIT, with a fresh FileBegin.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn resume_without_an_answer_starts_over() {
+        let (a, _ev) = start("resume-old").await;
+        let b = add_fake_peer(&a, PeerKind::Paired, 2);
+        let (_tb, rb) = attach_live(&a, b, 2);
+        let (path, _) = write_blob(&a, "o.bin", 1_000_000);
+        let (id, _) = a.send_file(&b.to_string(), &path, "o.bin", "").unwrap();
+        until(10, "streaming", || rb.len() > GROUP_FILE_CREDITS).await;
+        let credits = live_credits(&a, &b);
+        drop(rb);
+        credits.close();
+        until(10, "parked", || a.paused.lock().unwrap().contains_key(&id)).await;
+        let (_tb2, mut rb2) = attach_live(&a, b, 2);
+        a.resume_file(&b.to_string(), &id).unwrap();
+        tokio::time::sleep(RESUME_WAIT + Duration::from_millis(500)).await;
+        live_credits(&a, &b).add_permits(100);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let all = drain(&mut rb2);
+        assert!(matches!(all[0], Frame::FileQuery { .. }));
+        assert_eq!(file_frames(&all), (1, 11, 1), "query, then the whole file");
+    }
+
+    fn rss_kb() -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).and_then(|l| l.split_whitespace().nth(1)?.parse().ok()))
+            .unwrap_or(0)
+    }
+
+    /// Real engines over iroh: a large file and a folder round-trip with the
+    /// process RSS staying flat. VELTA_BIG_TEST_MB scales the file (default
+    /// 192 MB; run with 2100+ to cover the old 2 GB cap by hand).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn large_file_and_folder_round_trip_with_flat_memory() {
+        use std::io::Write;
+        let mb: u64 = std::env::var("VELTA_BIG_TEST_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(192);
+        let (alice, alice_rx) = start("big-a").await;
+        let (bob, bob_rx) = start("big-b").await;
+        pair(&alice, &alice_rx, &bob).await;
+        let alice_id = alice.node_id().to_string();
+        // Large file, written in 1 MB steps (never whole in memory).
+        let src = bob.dir.join("big.bin");
+        {
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&src).unwrap());
+            let block: Vec<u8> = (0..1024 * 1024).map(|i| (i * 7 % 251) as u8).collect();
+            for i in 0..mb {
+                let mut b = block.clone();
+                b[0] = i as u8;
+                f.write_all(&b).unwrap();
+            }
+        }
+        let size = mb * 1024 * 1024;
+        let base = rss_kb();
+        let peak = Arc::new(AtomicU64::new(base));
+        let stop = Arc::new(AtomicBool::new(false));
+        let sampler = {
+            let (peak, stop) = (peak.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    peak.fetch_max(rss_kb(), Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+        };
+        let (bob2, src2) = (bob.clone(), src.to_string_lossy().to_string());
+        let aid = alice_id.clone();
+        tokio::task::spawn_blocking(move || bob2.send_file(&aid, &src2, "big.bin", "").unwrap()).await.unwrap();
+        let got = wait_for(&alice_rx, 600, |e| e["kind"] == "message" && e["file"]["name"] == "big.bin");
+        stop.store(true, Ordering::Relaxed);
+        sampler.join().unwrap();
+        assert_eq!(got["file"]["size"], size);
+        let out = std::path::PathBuf::from(got["file"]["path"].as_str().unwrap());
+        assert_eq!(std::fs::metadata(&out).unwrap().len(), size);
+        let grew_mb = peak.load(Ordering::Relaxed).saturating_sub(base) / 1024;
+        // RSS is process-wide: other tests running in parallel inflate it,
+        // so the bound is only checked when the run was sized on purpose
+        // (VELTA_BIG_TEST_MB, run alone).
+        if base > 0 && std::env::var("VELTA_BIG_TEST_MB").is_ok() {
+            assert!(grew_mb < 64, "RSS grew {grew_mb} MB for a {mb} MB transfer: not streaming");
+        }
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_dir_all(bob.blobs_dir.join("self"));
+        // A folder: Rust zips it into the stored copy, Alice extracts it.
+        let folder = bob.dir.join("Holiday Фото");
+        std::fs::create_dir_all(folder.join("day 1/raw")).unwrap();
+        std::fs::create_dir_all(folder.join("empty")).unwrap();
+        std::fs::write(folder.join("day 1/a.jpg"), vec![1u8; 200_000]).unwrap();
+        std::fs::write(folder.join("day 1/raw/b.dng"), vec![2u8; 300_000]).unwrap();
+        std::fs::write(folder.join("notes ✓.txt"), "hi").unwrap();
+        let (bob3, f3, aid) = (bob.clone(), folder.to_string_lossy().to_string(), alice_id.clone());
+        let (_, _, name) = tokio::task::spawn_blocking(move || bob3.send_folder(&aid, &f3, "pics").unwrap()).await.unwrap();
+        assert!(name.ends_with(".zip"));
+        let got = wait_for(&alice_rx, 60, |e| e["kind"] == "message" && e["text"] == "pics");
+        let zip = std::path::PathBuf::from(got["file"]["path"].as_str().unwrap());
+        let dest = alice.dir.join("extracted");
+        let n = crate::zip::extract(&mut std::fs::File::open(&zip).unwrap(), &dest, |_, _| {}).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(std::fs::read(dest.join("day 1/raw/b.dng")).unwrap(), vec![2u8; 300_000]);
+        assert_eq!(std::fs::read_to_string(dest.join("notes ✓.txt")).unwrap(), "hi");
+        assert!(dest.join("empty").is_dir());
+        drop(bob_rx);
+    }
+
     fn group_file_frames(frames: &[Frame]) -> (usize, usize, usize) {
         let mut c = (0, 0, 0);
         for f in frames {
@@ -6775,7 +8431,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn group_file_failure_is_per_member_and_retry_resends_to_that_member_only() {
         let (a, ev, gid, [(b, _tb, rb), (d, _td, rd)]) = unit_author("gfile-retry").await;
-        let (path, data) = write_blob(&a, "r.bin", 500_000);
+        let (path, data) = write_blob(&a, "r.bin", 1_000_000); // > GROUP_FILE_CREDITS chunks, so the stream visibly paces
         let id = a.group_send_file(&gid, &path, "r.bin", "").unwrap()["id"].as_str().unwrap().to_string();
         until(10, "streams started", || rb.len() >= 3 && rd.len() >= 3).await;
         // B's session dies: its credits close and the sweep fails its send.
@@ -6932,7 +8588,7 @@ mod tests {
         // A 1:1 transfer is not touched by the sweep.
         me.rx_files.lock().unwrap().insert(
             (sender, "one".into()),
-            FileRx { partial: me.dir.join("p"), dir: me.dir.clone(), name: "x".into(), size: 1, mime: String::new(), caption: String::new(), ts: 0, got: 0, gid: None, seal: false },
+            FileRx { partial: me.dir.join("p"), dir: me.dir.clone(), name: "x".into(), size: 1, mime: String::new(), caption: String::new(), ts: 0, got: 0, gid: None, seal: false, out: None },
         );
         me.drop_group_inbound(|n, _| *n == sender);
         assert_eq!(me.rx_files.lock().unwrap().len(), 1);
@@ -6982,18 +8638,20 @@ mod tests {
         let ev = wait_for(&t.b_rx, 20, |e| e["kind"] == "group-message" && e["text"] == "after");
         assert_eq!(ev["seq"], 1);
     }
-
-    /// #450 (desktop twin: #448): a byte-exact copy of a VLTA source ships
-    /// ciphertext the receiving side cannot unwrap with its own key.
-    /// copy_plain decrypts VLTA sources to plaintext, passes non-VLTA sources
-    /// through byte-exact, and fails closed when the key is absent or wrong.
+    /// #445: uploads/ copies are VLTA-encrypted with this device's db key, so
+    /// a byte-exact copy into blobs ships ciphertext that the receiving side
+    /// cannot unwrap with its own key ("attachment key authentication
+    /// failed"). copy_plain decrypts VLTA sources to plaintext, passes
+    /// non-VLTA sources through byte-exact, and fails closed on a wrong key.
     #[test]
     fn copy_plain_decrypts_vlta_and_fails_closed() {
         let dir = temp_dir("plain-copy");
-        let hex = "x'00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff'";
-        std::env::set_var("VELTA_DB_KEY", hex);
-        let key = shim_attachment_key().unwrap();
-        let other_hex = "x'ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'";
+        let key = velta_attachment::AttachmentKey::from_db_key(
+            "x'00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff'",
+        ).unwrap().unwrap();
+        let other = velta_attachment::AttachmentKey::from_db_key(
+            "x'ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'",
+        ).unwrap().unwrap();
 
         let plain_src = dir.join("plain.jpg");
         std::fs::write(&plain_src, b"jpeg-bytes").unwrap();
@@ -7001,22 +8659,16 @@ mod tests {
         velta_attachment::encrypt_file(&key, &plain_src, &enc_src).unwrap();
 
         let out = dir.join("out-passthrough.bin");
-        copy_plain(&plain_src, &out).unwrap();
+        copy_plain(&plain_src, &out, Some(&key)).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), b"jpeg-bytes", "non-VLTA source copies byte-exact");
 
         let out = dir.join("out-decrypted.bin");
-        copy_plain(&enc_src, &out).unwrap();
+        copy_plain(&enc_src, &out, Some(&key)).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), b"jpeg-bytes", "VLTA source lands as plaintext");
 
-        // A wrong device key must fail closed, not ship undecryptable bytes.
-        std::env::set_var("VELTA_DB_KEY", other_hex);
         let out = dir.join("out-wrongkey.bin");
-        assert!(copy_plain(&enc_src, &out).is_err(), "wrong key fails closed");
-        std::env::remove_var("VELTA_DB_KEY");
-        let out = dir.join("out-nokey.bin");
-        assert!(copy_plain(&enc_src, &out).is_err(), "absent key fails closed");
-        // Restore so the passthrough behavior stays observable.
-        std::env::set_var("VELTA_DB_KEY", hex);
+        assert!(copy_plain(&enc_src, &out, Some(&other)).is_err(), "wrong key fails closed");
+        assert!(copy_plain(&enc_src, &dir.join("out-nokey.bin"), None).is_err(), "absent key fails closed");
     }
 
     /// #465: a sealed blob is VLTA on disk and plaintext through the reader the wire uses.
@@ -7063,48 +8715,10 @@ mod tests {
         assert_eq!(got, raw);
     }
 
-    /// #546: parity with the desktop engine — the ceiling is disk space, not
-    /// a fixed 2 GB/256 MB number.
-    #[test]
-    fn no_fixed_file_cap_below_a_tb() {
-        assert!(MAX_FILE_BYTES > 2 * 1024 * 1024 * 1024, "no 2 GB cap any more");
-    }
-
-    /// A file row is never re-sent as a text message by the ack sweep.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn ack_sweep_leaves_file_rows_alone() {
-        let (alice, alice_rx) = start("alice11").await;
-        let (bob, _bob_rx) = start("bob11").await;
-        let ticket = alice.create_invite().await.unwrap();
-        bob.accept_invite(&ticket).await.unwrap();
-        wait_for(&alice_rx, 15, |e| e["kind"] == "pairing");
-        let bob_id = bob.node_id();
-        let id = random_id();
-        {
-            let mut inner = alice.inner.lock().unwrap();
-            let peer = inner.peers.get_mut(&bob_id).unwrap();
-            peer.msgs.push(StoredMsg {
-                id: id.clone(),
-                ts: now_ms() - ACK_RESEND_MS - 5_000,
-                dir: "out".into(),
-                state: "sent".into(),
-                text: "caption".into(),
-                reply_to: None,
-                reply_text: None,
-                file: Some(StoredFile { name: "a.bin".into(), size: 1, mime: String::new(), path: "/x/a.bin".into() }),
-                retries: 0,
-            });
-        }
-        alice.ack_sweep();
-        let inner = alice.inner.lock().unwrap();
-        let row = inner.peers.get(&bob_id).unwrap().msgs.iter().find(|m| m.id == id).unwrap();
-        assert_eq!((row.state.as_str(), row.retries), ("sent", 0));
-    }
-
     /// #544: a "sent" text whose frame died with its session is re-sent by
     /// the ack sweep (original id → the receiver's dedupe folds repeats),
     /// the ack flips the row, and the retry cap keeps a long-offline peer
-    /// from being hammered. Mirrors velta-app/src-tauri/src/p2p.rs.
+    /// from being hammered.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn ack_sweep_resends_unacked_sent_texts() {
         let (alice, alice_rx) = start("alice10").await;
@@ -7114,8 +8728,10 @@ mod tests {
         wait_for(&alice_rx, 15, |e| e["kind"] == "pairing");
         let bob_id = bob.node_id();
 
+        // The loss, injected: a "sent" row older than the resend budget whose
+        // frame no session will ever carry (live handles cleared).
         let id = random_id();
-        let ts = now_ms() - ACK_RESEND_MS - 5_000;
+        let ts = now_ms() - ACK_RESEND_MS as u64 - 5_000;
         {
             let mut inner = alice.inner.lock().unwrap();
             let peer = inner.peers.get_mut(&bob_id).unwrap();
@@ -7133,6 +8749,8 @@ mod tests {
             });
         }
 
+        // First pass: no session → parks as queued and dials; the connect
+        // flush puts it on the wire, Bob acks, the row flips.
         alice.ack_sweep();
         let got = wait_for(&bob_rx, 20, |e| {
             e["kind"] == "message" && e["text"] == "lost in the wire"
@@ -7147,6 +8765,8 @@ mod tests {
             assert_eq!(row.retries, 1);
         }
 
+        // Exactly-once: a fresh delivered row is not re-sent, and repeats of
+        // an already-received id are folded by Bob's dedupe.
         alice.ack_sweep();
         std::thread::sleep(std::time::Duration::from_millis(300));
         let count = {
@@ -7162,6 +8782,7 @@ mod tests {
         };
         assert_eq!(count, 1, "dedupe folds the re-sent id");
 
+        // The cap: a row past ACK_RESEND_MAX is left alone by the timer.
         let stale_id = random_id();
         {
             let mut inner = alice.inner.lock().unwrap();

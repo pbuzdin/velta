@@ -156,7 +156,7 @@ jobs:
       # patches above are already applied, so the key sees their result.
       - name: Record APK cache key
         id: apk-key
-        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'app/**', 'core/**', 'packages/attachment-crypto/**', '.github/workflows/build-android.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'app/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', '.github/workflows/build-android.yml') }}" >> "$GITHUB_OUTPUT"
 
       # The generated Gradle rustBuild task shells out to `cargo tauri`, so
       # the CARGO tauri-cli must be on PATH (the npm CLI can't serve it).

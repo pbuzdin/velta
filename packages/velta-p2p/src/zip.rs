@@ -43,12 +43,26 @@ pub enum Src {
     Uri(String),
 }
 
+/// Android `content://` opener, registered by the host shell (Tauri's
+/// `saf::open_read` goes through a ContentResolver file descriptor).
+#[cfg(target_os = "android")]
+static URI_OPENER: std::sync::OnceLock<Box<dyn Fn(&str) -> std::io::Result<File> + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn set_uri_opener(f: Box<dyn Fn(&str) -> std::io::Result<File> + Send + Sync>) {
+    let _ = URI_OPENER.set(f);
+}
+
 impl Src {
     fn open(&self) -> std::io::Result<File> {
         match self {
             Src::Path(p) => File::open(p),
             #[cfg(target_os = "android")]
-            Src::Uri(u) => crate::saf::open_read(u),
+            Src::Uri(u) => match URI_OPENER.get() {
+                Some(f) => f(u),
+                None => Err(std::io::Error::other("no content-URI opener registered")),
+            },
             #[cfg(not(target_os = "android"))]
             Src::Uri(_) => Err(std::io::Error::other("content URIs are Android-only")),
         }
