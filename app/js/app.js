@@ -2706,12 +2706,25 @@ function renderChatList() {
     }
     items.push(item);
   }
-  // Only touch the DOM when the row set/order actually changed; moving
-  // existing nodes preserves them (no custom-element re-init).
+  // Only touch the DOM when the row set/order actually changed, and commit
+  // row-by-row: one displaced row (a chat reordering after a new message)
+  // used to fail the sameOrder check and re-append EVERY row via
+  // replaceChildren — detaching and re-attaching the whole list, which
+  // showed as the chat list rerendering on any activity anywhere.
   const link = document.getElementById("archived-link");
-  const sameOrder = items.length === list.children.length - (link?.parentNode === list ? 1 : 0) &&
+  const anchor = link?.parentNode === list ? link : null;
+  const sameOrder = items.length === list.children.length - (anchor ? 1 : 0) &&
     items.every((el, i) => list.children[i] === el);
-  if (!sameOrder) list.replaceChildren(...items);
+  if (!sameOrder) {
+    anchor?.remove(); // syncArchivedLink() re-appends it last
+    let ref = list.firstChild;
+    for (const el of items) {
+      if (el === ref) { ref = ref.nextSibling; continue; }
+      list.insertBefore(el, ref); // move a displaced row or insert a fresh one
+    }
+    while (ref) { const next = ref.nextSibling; ref.remove(); ref = next; }
+    if (anchor) list.appendChild(anchor);
+  }
   if (!chats.length && !(archivedCount && state.chatCategory === "all" && !state.query)) {
     const empty = document.createElement("div");
     empty.style.cssText = "text-align:center;color:var(--text-dim);padding:30px 16px;font-size:14.5px";

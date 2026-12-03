@@ -48,6 +48,16 @@ function deferCalls(core, method) {
 }
 
 // Only the DOM/custom-element surface touched by the extracted app functions.
+// DOM-write budget counters (#678 regression guard): render paths that
+// commit lists must touch only the rows that changed. A test that expects
+// an incremental commit resets elWrites, runs, and asserts the budget — a
+// regression to a wholesale teardown shows up as a blown budget instead of
+// a silent flicker.
+const elWrites = { appendChild: 0, prepend: 0, replaceChildren: 0, replaceWith: 0, insertBefore: 0, remove: 0 };
+function resetWriteBudget() {
+  for (const k of Object.keys(elWrites)) elWrites[k] = 0;
+}
+
 class Element {
   constructor(tag = "div") {
     this.tagName = tag.toUpperCase();
@@ -64,13 +74,15 @@ class Element {
       contains: name => classes.has(name),
     };
   }
-  appendChild(child) { child.remove(); child.parent = this; this.children.push(child); return child; }
+  get firstChild() { return this.children[0] || null; }
+  appendChild(child) { if (this.__budgetRoot) elWrites.appendChild++; child.remove(); child.parent = this; this.children.push(child); return child; }
   prepend(child) { child.remove(); child.parent = this; this.children.unshift(child); return child; }
   remove() {
     if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1);
     this.parent = null;
   }
   replaceChildren(...children) {
+    if (this.__budgetRoot) elWrites.replaceChildren++;
     for (const child of [...this.children]) child.remove();
     for (const child of children) this.appendChild(child);
   }
@@ -81,6 +93,14 @@ class Element {
     this.remove();
     parent.children.splice(index, 0, child);
     child.parent = parent;
+  }
+  insertBefore(child, before) {
+    elWrites.insertBefore++;
+    child.remove();
+    const index = before ? this.children.indexOf(before) : -1;
+    this.children.splice(index < 0 ? this.children.length : index, 0, child);
+    child.parent = this;
+    return child;
   }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
@@ -748,4 +768,43 @@ test("refreshChatList defers the fetch while another view owns the list, flushes
   assert.equal(calls.length, 1, "the deferred fetch runs on return to the chats view");
   calls[0].resolve([chat("B")]);
   await draining;
+});
+
+test("a reorder is a pure move: untouched rows keep their exact elements", async t => {
+  const { app, node } = setup(t);
+  const mk = id => ({ id, kind: "single", name: `chat ${id}`, avatarColor: "#123456", lastMsg: "x", lastTs: 1, unread: 0, pinned: false, muted: false, archived: false, encrypted: true, draft: null, lastFrom: 0, lastState: 0 });
+  app.state.chats = [mk(1), mk(2), mk(3)];
+  app.listView = "chats";
+  app.renderChatList();
+  const list = node("chat-list");
+  const before = [...list.children];
+  assert.deepEqual(before.map(el => el.chat?.id), [1, 2, 3]);
+
+  // A message in chat 3 bumps it to the top: the whole order flips.
+  resetWriteBudget();
+  app.state.chats = [mk(3), mk(1), mk(2)];
+  app.renderChatList();
+  const after = [...list.children];
+  assert.deepEqual(after.map(el => el.chat?.id), [3, 1, 2]);
+  // The rows did not rebuild and were not re-appended wholesale: every
+  // element survives in its new position (a replaceChildren commit here
+  // detached and re-attached all of them — the list visibly rerendered).
+  assert.equal(after[0], before[2], "row 3 moved, same element");
+  assert.equal(after[1], before[0], "row 1 untouched, same element");
+  assert.equal(after[2], before[1], "row 2 untouched, same element");
+  // The reorder is pure motion: two insertBefore moves, zero mounts, zero
+  // wholesale teardown.
+  assert.ok(elWrites.insertBefore >= 1 && elWrites.insertBefore <= 2, "the reorder moves rows instead of rebuilding (" + elWrites.insertBefore + " moves)");
+  assert.equal(elWrites.appendChild, 0, "no rows mounted");
+  assert.equal(elWrites.replaceChildren, 0, "no wholesale list teardown");
+  assert.equal(elWrites.replaceWith, 0, "no rows rebuilt");
+});
+
+// Source pin (#678): the chat-list commit stays per-row — the wholesale
+// replaceChildren(...items) commit detached and re-attached every row on
+// any reorder (the whole list visibly rerendered).
+test("renderChatList commits rows one by one (source pin)", () => {
+  const source = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
+  assert.ok(!source.includes("replaceChildren(...items)"), "the wholesale list commit is back — re-port the per-row commit");
+  assert.ok(source.includes("list.insertBefore(el, ref)"), "per-row commit marker missing");
 });
