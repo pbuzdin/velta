@@ -2272,13 +2272,24 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   margin-top: 10px; padding-top: 4px;
   border-top: 1px solid var(--border);
 }
+/* Collapsed options: the summary rides the drawer-details anatomy, with the
+   same border chevron so the expand affordance is visible. */
 .loop-sets summary {
-  padding: 8px 6px; cursor: pointer; user-select: none; list-style: none;
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; padding: 8px 6px; cursor: pointer; user-select: none; list-style: none;
   color: var(--text-dim); font-size: 13px;
 }
 .loop-sets summary::-webkit-details-marker { display: none; }
+.loop-sets summary::after {
+  content: ""; width: 8px; height: 8px; margin-left: auto; flex: none;
+  border-right: 2px solid var(--text-dim); border-bottom: 2px solid var(--text-dim);
+  transform: rotate(-45deg); transition: transform .15s;
+}
+.loop-sets[open] summary::after { transform: rotate(45deg); }
+@media (hover: hover) and (pointer: fine) {
+  .loop-sets summary:hover { color: var(--text); }
+}
 .loop-sets .ctx-item { width: 100%; }
-.loop-sets .ctx-item input[type="checkbox"] { margin-left: 10px; }
 /* Off state: the explainer up top, the Turn-on control pinned to the
    bottom of the visible list area. */
 .loop-off { display: flex; flex-direction: column; gap: 8px; min-height: min(calc(var(--dvh) * .6), 480px); }
