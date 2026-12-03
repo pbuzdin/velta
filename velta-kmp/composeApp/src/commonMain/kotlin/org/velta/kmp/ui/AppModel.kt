@@ -6166,7 +6166,12 @@ class AppModel(
             "MsgsNoticed" -> {
                 // Read here or on another device: the notification is stale.
                 if (eventAccount != null && chatId != null) notifier?.cancel(eventAccount, chatId)
-                if (forCurrent) scheduleChatReload(chatId)
+                // Noticed changes only the badge — the open chat's message
+                // window cannot change (web rpc-core only invalidates the id
+                // cache). The full reload here used to re-run loadMessages on
+                // EVERY open: marknoticed fires back as this event and the
+                // freshly built window was refetched and rebuilt whole.
+                if (forCurrent) scheduleChatReload(null, listOnly = true)
             }
             // Single-message events refetch just the named message (#507);
             // msgId 0/absent means "many" → full reload.
@@ -6179,7 +6184,9 @@ class AppModel(
                 scheduleChatReload(null, listOnly = true)
             }
             "ChatlistItemChanged" -> if (forCurrent) {
-                if (chatId == null) scheduleChatReload(null, listOnly = true) else scheduleChatReload(chatId)
+                // List refresh only (web app.js does the same): the message
+                // window rides IncomingMsg / msg events, not the summary line.
+                if (chatId == null) scheduleChatReload(null, listOnly = true) else scheduleChatReload(chatId, listOnly = true)
             }
             "ChatlistChanged" -> if (forCurrent) scheduleChatReload(null, listOnly = true)
             "ContactsChanged", "IncomingMsgBunch" -> if (forCurrent) {
