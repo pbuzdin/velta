@@ -178,3 +178,25 @@ test("the can't-measure height race logs at debug, not ERROR (Velta patch)", () 
   assert.ok(vs.slice(at - 120, at).includes("return _("),
     "the can't-measure race must use the debug logger, not the ERROR logger");
 });
+
+// Bottom opens (chat-view _createScroller) pass initialScrollPosition=1e9 so
+// the FIRST mount already renders the tail window; the stock flow mounts
+// window 0 at scrollTop 0 and drags a settling pin down over it.
+test("initialScrollPosition puts the first mount at the tail", () => {
+  const scroll = el("SCROLL");
+  const itemsEl = el("ITEMS");
+  scroll.itemsEl = itemsEl;
+  itemsEl.scrollParent = scroll;
+  const items = Array.from({ length: 80 }, (_, i) => ({ key: "m" + i }));
+  const vs = new VirtualScroller(itemsEl, items, () => el("ROW"), {
+    getScrollableContainer: () => scroll,
+    getItemId: (item) => item.key,
+    getEstimatedItemHeight: () => 40,
+    initialScrollPosition: 1e9,
+  });
+  const st = vs.virtualScroller.getState();
+  assert.ok(st.lastShownItemIndex >= 70,
+    `tail mounted on first render, got first=${st.firstShownItemIndex} last=${st.lastShownItemIndex}`);
+  assert.ok(intersects(scroll, itemsEl), "a row is inside the viewport");
+  vs.stop();
+});

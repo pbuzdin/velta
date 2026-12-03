@@ -1074,7 +1074,13 @@ export class ChatView {
         this._scheduleLinkPreview();
         stepAt = Date.now();
         this._rebuildItems(messages);
-        this._createScroller();
+        // A fully read chat opens at the bottom: hand the scroller the target
+        // scroll position up front (applied once on start; the DOM clamps the
+        // overshoot — the vendor's own snapToEnd uses scrollToY(1e9)) so the
+        // first mount already renders the tail window. Without it the scroller
+        // mounts window 0 at scrollTop 0, the settling pin then drags it down
+        // and every intermediate frame mounts a different row slice.
+        this._createScroller({ initialScrollPosition: anchorId == null && !restore ? 1e9 : undefined });
         step("render");
         stats.rows = messages.length;
         requestAnimationFrame(() => { stats.firstPaintMs = Math.round(performance.now() - stats.t0); });
@@ -2383,11 +2389,14 @@ export class ChatView {
 
   /* ================= virtual scroller ================= */
 
-  _createScroller() {
+  _createScroller({ initialScrollPosition } = {}) {
     this.vs = new VirtualScroller(this.listEl, this.items, (item) => this._renderItem(item), {
       getScrollableContainer: () => this.scrollEl,
       getItemId: (item) => item.key,
       getEstimatedItemHeight: () => 48,
+      // Bottom opens: start at the tail instead of mounting window 0 and
+      // dragging the pin down (see the _createScroller call in open()).
+      ...(initialScrollPosition != null ? { initialScrollPosition } : {}),
       // Default 1 prerenders one viewport of rows (~10 messages) past the
       // visible area; 3 gives ~30 for smoother fast-scroll reach-back.
       getPrerenderMarginRatio: () => 3,
