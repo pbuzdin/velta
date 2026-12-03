@@ -201,6 +201,10 @@ let chatListInFlight = null;
 // mapped items of the last refresh (per account epoch).
 let chatListDirty = { all: true, order: false, ids: new Set() };
 let chatItemCache = null; // { epoch, ids: number[], byId: Map<id, chat|null> }
+// Set when a refresh was requested while the chats view was not on screen:
+// the render is gated anyway, so the fetch is deferred until the user
+// returns to the chats view (issue #678 finding 3).
+let chatListHiddenDirty = false;
 let diagnosticsRowTimer = null;
 let chatNavigation = 0;
 let drawer = null;
@@ -1885,6 +1889,15 @@ function toggleLcQueuePop(chatId) {
 // dirty items — when the core emits fine-grained chat-list events (#25).
 async function refreshChatList({ fromDirty = false } = {}) {
   if (state.accountChanging) return;
+  // The list only renders on the chats view (renderChatList gates), so a
+  // refresh requested while the user sits in the Loop/Contacts/Search view
+  // — or while a transfer pings events from there — spends its RPCs on a
+  // render that is thrown away. Mark dirty instead; setListView flushes it
+  // on the way back to the chats view (#678 finding 3).
+  if (listView !== "chats") {
+    chatListHiddenDirty = true;
+    return;
+  }
   const epoch = core.accountEpoch, query = state.query;
   if (chatListInFlight?.epoch === epoch && chatListInFlight?.query === query) {
     // Event-driven: the dirty flags are still pending — retry after it.
@@ -2195,7 +2208,15 @@ function setListView(view) {
   }
   syncHeaderButtons();
   syncChatCategoryBar();
-  if (listView === "chats") { renderChatList(); renderLocalChatCard(); syncPlusChip(); return; }
+  if (listView === "chats") {
+    // Flush a refresh that was deferred while another view owned the list
+    // (refreshChatList's hidden-view gate). Coalesced like any other.
+    if (chatListHiddenDirty) {
+      chatListHiddenDirty = false;
+      scheduleChatListRefresh();
+    }
+    renderChatList(); renderLocalChatCard(); syncPlusChip(); return;
+  }
   if (listView === "contacts") { renderContactsView(); syncPlusChip(); return; }
   if (listView === "calls") { renderCallsView(); syncPlusChip(); return; }
   if (listView === "qr") { renderQrView(); syncPlusChip(); return; }
@@ -3061,19 +3082,31 @@ function replaceChatHead(chat) {
 // incoming messages) and re-render the active chat head subtitle. The chat
 // object from getChatList lacks the contact — hydrated here on open, on
 // chat-updated for the active chat, and on the 30s list refresh tick.
+// The fields the head actually renders (statusLine: bot/online/lastSeen,
+// plus name and the avatar inputs) — everything else on the contact object
+// is invisible to it.
+const CHAT_HEAD_CONTACT_FIELDS = ["name", "online", "lastSeen", "avatar", "bot", "color"];
 async function refreshChatHeadPresence(chatId) {
   const chat = state.chats.find(c => c.id === chatId) || state.activeChatHead?.chat;
   if (!chat || chat.kind !== "single" || !chat.contactId || !core.getContact) return;
   try {
     const contact = await core.getContact(chat.contactId);
     if (state.activeChatId !== chat.id) return;
+    const next = { ...contact, name: contact.name || chat.name, contactId: chat.contactId };
+    // Diff before swapping: this runs on every chat-updated for the active
+    // chat and on the 30s tick, and a swap re-runs Elena's first render over
+    // the whole avatar subtree while killing header hover/focus. The group
+    // header already refreshes this way (refreshLocalGroupHeader).
+    const same = chat.contact && CHAT_HEAD_CONTACT_FIELDS
+      .every(k => (chat.contact[k] ?? null) === (next[k] ?? null));
+    if (same) return;
     // The header paints chat.name. Presence used to refresh the subtitle
     // only, so a bot rename never reached the open 1:1 title.
     if (contact.bot && contact.name && contact.name !== chat.name) {
       chat.name = contact.name;
       renderChatList();
     }
-    chat.contact = { ...contact, name: contact.name || chat.name, contactId };
+    chat.contact = next;
     if (state.activeChatHead) {
       replaceChatHead(chat);
     }
