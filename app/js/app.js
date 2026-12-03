@@ -1980,6 +1980,32 @@ async function renderLocalChatCard() {
 
 // The Loop bar view: the old hub card, lifted into the side-view shell.
 // Same model (hubModel), same actions, re-rendered on the same events.
+// The on/off switch (and the typing/seal settings) live HERE, not in the
+// drawer — KMP parity (its Loop screen owns the enable switch).
+async function applyP2pEnabled(enable) {
+  try {
+    await setP2pEnabled(enable);
+    toast(enable ? t("Local chat enabled") : t("Local chat disabled"));
+    if (!enable) {
+      const id = String(state.activeChatId || "");
+      if (id.startsWith("p2p:") || id.startsWith("p2pg:")) closeChatUI();
+      refreshChatList();
+      // The browser can enter local chat from the splash and has no
+      // engine. Turning it off must bring setup back on an unconfigured
+      // profile, or the preview is the only screen left.
+      if (state.account?.configured === false && !document.getElementById("splash")) {
+        splashSession = showSplash();
+        splashSession?.showActions();
+      }
+    }
+  } catch (error) {
+    diagnostics.append("error", `Local chat toggle failed: ${error?.message || error}`);
+    errToast(t("Local chat toggle failed: {why}", { why: error?.message || error }), 5000);
+  }
+  rebuildDrawer();
+  renderLoopView(); // no-op unless the Loop view is open
+}
+
 async function renderLoopView() {
   const seq = ++lcCardSeq;
   const model = await hubModel().catch(() => null);
@@ -1991,12 +2017,7 @@ async function renderLoopView() {
       const rows = sideViewShell(t("Velta Loop"), t("Local chat on the same network"));
       rows.innerHTML = `<div class="side-view-sub">${escapeHtml(t("Local chat is off. Turn it on to pair nearby devices and use local groups — everything stays on your network."))}</div>
         <button type="button" class="chat-item side-option" data-loop-on><span class="side-option-label">${escapeHtml(t("Turn on local chat"))}</span>${svg(P.chevronRight, "side-option-arrow")}</button>`;
-      rows.querySelector("[data-loop-on]").addEventListener("click", async () => {
-        await setP2pEnabled(true);
-        toast(t("Velta Loop is on — local chat on the same network"));
-        rebuildDrawer();
-        renderLoopView();
-      });
+      rows.querySelector("[data-loop-on]").addEventListener("click", () => applyP2pEnabled(true));
     }
     return;
   }
@@ -2029,7 +2050,12 @@ async function renderLoopView() {
       <span class="lc-row-name">${escapeHtml(g.name)}</span>
       <span class="lc-row-queued">${escapeHtml(g.removed ? t("closed") : t("{members} members · {online} online", { members: g.members, online: g.online }))}</span>
       <button type="button" class="btn-text lc-chat" data-chat="${escapeAttr(g.id)}" title="${escapeHtml(t("Open group"))}" aria-label="${escapeAttr(t("Open group {name}", { name: g.name }))}">${escapeHtml(t("Chat"))}</button>
-    </div>`).join("")}`;
+    </div>`).join("")}
+    <div class="loop-sets">
+      <label class="ctx-item">${LOOP_SVG}<span>${t("Velta Loop")}</span><span class="loop-state">${t("on")}</span><input type="checkbox" role="switch" data-loop-set="p2p" checked></label>
+      <label class="ctx-item" title="${escapeHtml(t("Show when someone in a local chat is typing, and let them see when you are. Hints are live only and never stored."))}">${ICON.typing}<span>${t("Typing indicator")}</span><span class="loop-state">${t(localStorage.getItem("velta-p2p-typing") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-loop-set="p2p-typing"${localStorage.getItem("velta-p2p-typing") !== "0" ? " checked" : ""}></label>
+      <label class="ctx-item" title="${escapeHtml(t("Stored on this device only. Transfers stay end-to-end encrypted either way."))}">${ICON.lock}<span>${t("Encrypt stored media")}</span><span class="loop-state">${t(localStorage.getItem("velta-p2p-seal") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-loop-set="p2p-seal"${localStorage.getItem("velta-p2p-seal") !== "0" ? " checked" : ""}></label>
+    </div>`;
   const invoke = tauriInvoke();
   const renderQr = text => core.createQrSvg(text);
   rows.querySelector("[data-invite]").addEventListener("click", () => {
@@ -2073,6 +2099,28 @@ async function renderLoopView() {
   }));
   rows.querySelectorAll("[data-open]").forEach(row => row.addEventListener("click", () =>
     openChat(row.dataset.open)));
+  // The three Loop switches: the state word sits right before the checkbox
+  // and updates in place; the label never changes.
+  const setLoopState = (input, on) => {
+    const state = input.closest(".ctx-item")?.querySelector(".loop-state");
+    if (state) state.textContent = t(on ? "on" : "off");
+  };
+  rows.querySelector('[data-loop-set="p2p"]').addEventListener("change", e => applyP2pEnabled(e.target.checked));
+  rows.querySelector('[data-loop-set="p2p-typing"]').addEventListener("change", e => {
+    const on = e.target.checked;
+    if (on) localStorage.removeItem("velta-p2p-typing");
+    else localStorage.setItem("velta-p2p-typing", "0");
+    setLoopState(e.target, on);
+    toast(t("{label}: {state}", { label: t("Typing indicator"), state: t(on ? "on" : "off") }));
+  });
+  rows.querySelector('[data-loop-set="p2p-seal"]').addEventListener("change", e => {
+    const on = e.target.checked;
+    if (on) localStorage.removeItem("velta-p2p-seal");
+    else localStorage.setItem("velta-p2p-seal", "0");
+    setLoopState(e.target, on);
+    window.dispatchEvent(new CustomEvent("velta-p2p-seal", { detail: on }));
+    toast(t("{label}: {state}", { label: t("Encrypt stored media"), state: t(on ? "on" : "off") }));
+  });
 }
 
 // "New group" for local (P2P) chat: name + up to 4 paired devices, then open
@@ -6461,29 +6509,7 @@ function rebuildDrawer() {
     },
     p2pAvailable: p2pAvailable(),
     p2pOn: p2pEnabled(),
-    onP2pToggle: async () => {
-      const enable = !p2pEnabled();
-      try {
-        await setP2pEnabled(enable);
-        toast(enable ? t("Local chat enabled") : t("Local chat disabled"));
-        if (!enable) {
-          const id = String(state.activeChatId || "");
-          if (id.startsWith("p2p:") || id.startsWith("p2pg:")) closeChatUI();
-          refreshChatList();
-          // The browser can enter local chat from the splash and has no
-          // engine. Turning it off must bring setup back on an unconfigured
-          // profile, or the preview is the only screen left.
-          if (state.account?.configured === false && !document.getElementById("splash")) {
-            splashSession = showSplash();
-            splashSession?.showActions();
-          }
-        }
-      } catch (error) {
-        diagnostics.append("error", `Local chat toggle failed: ${error?.message || error}`);
-        errToast(t("Local chat toggle failed: {why}", { why: error?.message || error }), 5000);
-      }
-      rebuildDrawer();
-    },
+    onLoop: () => setListView("loop"),
     accounts: state.accounts,
     currentAccountId: core.accountId,
     onAccountTap: accountTapFlow,

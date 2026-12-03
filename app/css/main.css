@@ -2255,6 +2255,19 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   width: 16px; height: 16px;
   accent-color: var(--accent);
 }
+/* Loop settings live in the Loop side view (#456 follow-up): the state
+   word sits right before the checkbox, the label never changes. The
+   drawer's Loop row is navigation and shows the same trailing state. */
+.ctx-state, .loop-state {
+  margin-left: auto; flex: none;
+  color: var(--text-dim); font-size: 12.5px;
+}
+.loop-sets {
+  margin-top: 10px; padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.loop-sets .ctx-item { width: 100%; }
+.loop-sets .ctx-item input[type="checkbox"] { margin-left: 10px; }
 
 /* Drawer spoiler with interface-scale radios */
 .drawer-details summary {

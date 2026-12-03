@@ -44,9 +44,13 @@ iroh (QUIC, `RelayMode::Disabled`, optional mDNS re-discovery via the
   `app/js/p2p.js`, which calls `p2p_set_enabled(true)` only when opted
   in). KEEP: a fresh install must not open QUIC sockets or broadcast LAN
   beacons without the user asking for it.
-- UI (`app/js/p2p.js`): drawer entry is shown when the engine exists, and
-  also while the preference is on, so a browser that used "Enter local chat…"
-  can turn the preview off. The typing row stays engine-only. Hub with online dots, "Nearby devices" (UDP beacon on port 53717),
+- UI (`app/js/p2p.js`): the drawer entry is navigation into the Loop side
+  view (shown when the engine exists, and also while the preference is on, so
+  a browser that used "Enter local chat…" can turn the preview off from the
+  view's off-state). The on/off, Typing indicator and Encrypt stored media
+  switches live in the Loop view itself (a .loop-sets section; the state word
+  sits right before the checkbox) — KMP parity, its Loop screen owns the
+  enable switch. Hub with online dots, "Nearby devices" (UDP beacon on port 53717),
   invite QR display, pairing via beacon tap (requires approval on the other
   device) or pasted/scanned code (`acquireCode` offers camera scanning —
   native `BarcodeDetector` where the WebView supports it, vendored jsQR (minified, ~131 KB,
@@ -141,7 +145,7 @@ Research: https://github.com/pbuzdin/velta/issues/31#issuecomment-5887003522.
     `read_media_bytes`, so VLTA magic is expected in `p2p-blobs/`. History:
     before #473 blob copies rested as plaintext (the #448/#451 caveat) — the
     sender's uploads/ copy was core-encrypted VLTA the receiver could not
-    unwrap, so `copy_plain` decrypts on copy (#450). Opt-out: drawer
+    unwrap, so `copy_plain` decrypts on copy (#450). Opt-out: Loop-view
     "Encrypt stored media" toggle (default ON, persisted as
     `velta-p2p-seal=0`, applied at shell boot and via `p2p_set_seal` /
     `setLoopSeal`): new sends then rest as plaintext on both disks;
@@ -356,7 +360,7 @@ Research: https://github.com/pbuzdin/velta/issues/31#issuecomment-5887003522.
   ("Anna is typing…", "Anna and Ben are typing…", "Anna, Ben and Cal are
   typing…") which the chat header (`statusLine`) and the chat-list row show;
   `chat-updated` refreshes both (`refreshLocalGroupHeader` also handles 1:1).
-- Setting: drawer row "Typing indicator: on/off" (only while local chat is on),
+- Setting: Loop-view row "Typing indicator" (only while local chat is on),
   localStorage `velta-p2p-typing`, `"0"` = off, default on. Off means neither
   send nor show (incoming hints are ignored too). Frontend-only; the engine has
   no flag.
