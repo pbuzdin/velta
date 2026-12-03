@@ -2290,10 +2290,16 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   .loop-sets summary:hover { color: var(--text); }
 }
 .loop-sets .ctx-item { width: 100%; }
-/* Off state: the explainer up top, the Turn-on control pinned to the
-   bottom of the visible list area. */
-.loop-off { display: flex; flex-direction: column; gap: 8px; min-height: min(calc(var(--dvh) * .6), 480px); }
-.loop-off [data-loop-on] { margin-top: auto; }
+/* Off state: the explainer up top, the Velta Loop switch pinned to the
+   bottom of the visible list area. The stretch is scoped through :has so
+   the other side views keep their natural content height — a viewport
+   fraction (the old --dvh * .6) floats the bottom control mid-air on tall
+   windows and overflows on short ones, because the measure is the wrong
+   box: the view lives inside #chat-list, not the viewport. */
+.side-view:has(.loop-off) { min-height: 100%; display: flex; flex-direction: column; }
+.side-view:has(.loop-off) .side-view-rows { flex: 1; }
+.loop-off { display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.loop-off .ctx-item { margin-top: auto; }
 
 /* Drawer spoiler with interface-scale radios */
 .drawer-details summary {
