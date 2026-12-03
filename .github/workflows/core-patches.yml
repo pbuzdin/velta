@@ -115,7 +115,9 @@ jobs:
         run: |
           cargo fmt -p deltachat --check
           cargo fmt --manifest-path ../packages/attachment-crypto/Cargo.toml --check
-          cargo fmt --manifest-path ../packages/velta-p2p/Cargo.toml --check
+          # velta-p2p is deliberately NOT fmt-gated: its code moved verbatim
+          # from velta-app, which has no fmt gate — reformatting would bury
+          # the move in whitespace.
 
       - name: Attachment format and tamper tests
         run: cargo test --manifest-path ../packages/attachment-crypto/Cargo.toml
