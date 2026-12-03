@@ -1760,6 +1760,63 @@ function scheduleDiagnosticsRowUpdate() {
   }, 250);
 }
 
+// A single chat's data changed (typing ping, message landed, local-chat
+// transfer progress): patch that one row instead of refreshing the list
+// (#678 findings 1+4). With Loop on the old path ran a FULL getChatList —
+// all chats, all fields — on every ~3s typing ping and every 2% transfer
+// step. Core chats fetch their own item (one cheap RPC); Loop chats map
+// from the engine store via core.getChat (no core round trip). The 30s
+// tick keeps the full refresh as the self-healing path.
+let chatRowTimer = null;
+const chatRowPending = new Set();
+function scheduleChatRowUpdate(chatId) {
+  if (chatId == null || chatId === 0 || chatId === "0") return scheduleChatListRefresh();
+  chatRowPending.add(chatId);
+  if (chatRowTimer) return;
+  chatRowTimer = setTimeout(async () => {
+    chatRowTimer = null;
+    const ids = [...chatRowPending];
+    chatRowPending.clear();
+    if (!ids.length) return;
+    if (listView !== "chats") {
+      // Off-view: the render would be gated anyway — fold the ids into the
+      // dirty set; returning to the chats view fetches them (deferral,
+      // #678 finding 3).
+      for (const id of ids) if (Number.isFinite(Number(id))) chatListDirty.ids.add(Number(id));
+      chatListHiddenDirty = true;
+      return;
+    }
+    const epoch = core.accountEpoch;
+    try {
+      const coreIds = ids.filter(id => /^\d+$/.test(String(id))).map(Number);
+      const loopIds = ids.filter(id => !/^\d+$/.test(String(id)));
+      let touched = false;
+      if (coreIds.length && core.getChatListItems) {
+        const items = await core.getChatListItems(coreIds);
+        if (!accountIsCurrent(epoch)) return;
+        for (const id of coreIds) {
+          const fresh = items.get(id);
+          const i = state.chats.findIndex(c => c.id === id);
+          if (i >= 0 && fresh) { state.chats[i] = fresh; touched = true; }
+        }
+      }
+      for (const id of loopIds) {
+        if (!core.getChat) break;
+        const mapped = await core.getChat(id).catch(() => null);
+        if (!accountIsCurrent(epoch)) return;
+        const i = state.chats.findIndex(c => c.id === id);
+        if (i >= 0 && mapped) { state.chats[i] = mapped; touched = true; }
+      }
+      if (touched) {
+        renderChatList();
+        renderLocalChatCard(); // the Loop view shows the same rows' progress
+      }
+    } catch {
+      scheduleChatListRefresh(); // self-heal on any patch failure
+    }
+  }, 300);
+}
+
 // Report UI visibility to the Rust shell. The Android background poller
 // drains core events while the page is hidden or the activity is stopped
 // (Home often leaves document.hidden false and freezes the WebView). Events
@@ -2213,7 +2270,10 @@ function setListView(view) {
     // (refreshChatList's hidden-view gate). Coalesced like any other.
     if (chatListHiddenDirty) {
       chatListHiddenDirty = false;
-      scheduleChatListRefresh();
+      // scheduleChatListWork, NOT scheduleChatListRefresh: the refresh must
+      // keep the dirty ids folded in while the view was hidden — the refresh
+      // scheduler would widen it with dirty.all (a full item fetch).
+      scheduleChatListWork();
     }
     renderChatList(); renderLocalChatCard(); syncPlusChip(); return;
   }
@@ -8313,8 +8373,11 @@ async function boot() {
     core.addEventListener("call-ended", ev => {
       recordCallEnded(ev?.detail?.chatId);
     });
-    core.addEventListener("msgs-changed", () => {
-      if (!incrementalChatList()) scheduleChatListRefresh();
+    core.addEventListener("msgs-changed", ev => {
+      const changedId = ev?.detail?.chatId;
+      // A known chat: patch its row. No id ("many"): the old fallback.
+      if (changedId) scheduleChatRowUpdate(changedId);
+      else if (!incrementalChatList()) scheduleChatListRefresh();
       // Local chat (and any transport without push-to-view) relies on this to
       // pull new messages into the open chat without waiting for the 20s tick.
       if (state.activeChatId) chatView?.onMsgsChanged(state.activeChatId);
@@ -8332,7 +8395,7 @@ async function boot() {
       chatView?.onMembersChanged(chatId);
     });
     core.addEventListener("chat-updated", ev => {
-      if (!incrementalChatList()) scheduleChatListRefresh();
+      scheduleChatRowUpdate(ev?.detail?.chatId);
       refreshActiveChatHeader(ev?.detail?.chatId);
       const updId = ev?.detail?.chatId;
       if (updId && updId === state.activeChatId) refreshChatHeadPresence(updId);

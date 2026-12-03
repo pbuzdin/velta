@@ -124,7 +124,7 @@ function mergeHistory(p, rows) {
   }
   p.early = null;
   // History is older than anything that arrived live in the meantime.
-  if (hist.length) { p.msgs.splice(0, 0, ...hist); emitChanged(); }
+  if (hist.length) { p.msgs.splice(0, 0, ...hist); emitChanged(P2P_PREFIX + p.id); }
 }
 
 async function hydratePeer(p) {
@@ -340,7 +340,7 @@ function applyFileProgress(d) {
   const after = m.transfer?.pct ?? -1;
   // Chunks arrive in bursts: re-render on 2% steps and on any state change.
   if (prev?.state !== upd.state || Math.abs(after - before) >= 2 || after >= 100 || tickBefore !== groupFileState(g, m)) {
-    emitChanged(); chatUpdated(g.id);
+    emitChanged(P2PG_PREFIX + g.id); chatUpdated(g.id);
     emitMsg(P2PG_PREFIX + g.id, mapGroupMsg(g, m));
   }
 }
@@ -504,7 +504,7 @@ async function groupCmd(cmd, args) {
   if (!isTauri()) throw new Error(t("Local groups need the Velta app shell"));
   const info = await invoke()(cmd, args).catch(err => { throw new Error(String(err?.message || err)); });
   const g = applyGroup(info);
-  if (g) { emitChanged(); chatUpdated(g.id); }
+  if (g) { emitChanged(P2PG_PREFIX + g.id); chatUpdated(g.id); }
   return info;
 }
 
@@ -757,8 +757,10 @@ function mapChat(p) {
   };
 }
 
-function emitChanged() {
-  core()?.dispatchEvent?.(new CustomEvent("msgs-changed", { detail: {} }));
+function emitChanged(chatId) {
+  // chatId when the changed chat is known: the app layer patches that row
+  // instead of refreshing the whole list (#678 finding 1).
+  core()?.dispatchEvent?.(new CustomEvent("msgs-changed", { detail: { chatId: chatId || 0 } }));
 }
 
 // The open row listens to msg-updated. msgs-changed only refetches the tail
@@ -773,7 +775,7 @@ function incoming(peerId, text, ts = Date.now()) {
   const p = peer(peerId);
   p.msgs.push({ id: nowId(), ts, text, out: false, acked: true });
   p.unread++;
-  emitChanged();
+  emitChanged(P2P_PREFIX + peerId);
 }
 
 // Simulator-only: an inbound media message (path is a page-served asset).
@@ -784,7 +786,7 @@ function incomingFile(peerId, path, size, mime, ts = Date.now()) {
     file: { name: path.split("/").pop(), size, mime, path },
   });
   p.unread++;
-  emitChanged();
+  emitChanged(P2P_PREFIX + peerId);
 }
 
 // ---------------- simulator (no Tauri shell: dev preview) ----------------
@@ -1043,7 +1045,7 @@ function engineInit() {
       // Re-render only on 2% steps — chunks arrive in rapid bursts.
       if (!msg.transfer || msg.transfer.packing || pct - (msg.transfer.pct || 0) >= 2 || pct >= 100 || msg.transfer.bps !== sp.bps) {
         msg.transfer = { pct, dir: d.dir, bps: sp.bps };
-        emitChanged();
+        emitChanged(P2P_PREFIX + p.id);
         emitMsg(P2P_PREFIX + p.id, mapMsg(p, msg));
       }
     } else if (d.kind === "group-file-progress") {
@@ -1095,7 +1097,7 @@ function engineInit() {
       p?.early?.sent.add(d.id);
     } else if (d.kind === "group-state") {
       const g = applyGroup(d.group);
-      if (g) { emitChanged(); chatUpdated(g.id); }
+      if (g) { emitChanged(P2PG_PREFIX + g.id); chatUpdated(g.id); }
     } else if (d.kind === "group-message") {
       onGroupMessage(d);
     } else if (d.kind === "group-ack") {
