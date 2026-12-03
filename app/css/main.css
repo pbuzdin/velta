@@ -2262,6 +2262,12 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   margin-left: auto; flex: none;
   color: var(--text-dim); font-size: 12.5px;
 }
+/* Switch rows carry a state word AND a checkbox (#676): only one auto
+   margin may stay in the row. The state's auto pins the pair to the row's
+   end; the checkbox's own auto would split the free space with it and
+   strand the state word mid-row, up to ~84px off its checkbox. */
+.ctx-item .ctx-state + input[type="checkbox"],
+.ctx-item .loop-state + input[type="checkbox"] { margin-left: 0; }
 .loop-sets {
   margin-top: 10px; padding-top: 4px;
   border-top: 1px solid var(--border);
