@@ -4611,9 +4611,41 @@ fn take_opened_urls() -> Vec<String> {
 #[cfg(not(target_os = "android"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DesktopBoot {
+    /// `db_key::startup` / migration / keychain are still running.
     Starting,
+    /// The sidecar's stdin is in place: shell-internal callers
+    /// (`sidecar_call`, the proxy keeper) may talk to it, but the page's
+    /// `rpc()` still waits for the transports to be applied.
+    Spawned,
+    /// Sidecar spawned AND `proxy::boot` / `ws_transport::boot` ran: the page
+    /// may start IO.
     Ready,
+    /// No sidecar will come (missing binary, failed spawn, boot thread died).
     Failed,
+}
+
+/// Held by the desktop boot thread. However that thread ends (return, panic
+/// in `db_key::startup`, ...), the page's `rpc()` must not wait on a state
+/// nobody will advance: `Starting` -> `Failed` (no sidecar was ever spawned),
+/// `Spawned` -> `Ready` (the sidecar is up; only the transports step was lost).
+#[cfg(not(target_os = "android"))]
+struct BootGuard(RpcState);
+
+#[cfg(not(target_os = "android"))]
+impl Drop for BootGuard {
+    fn drop(&mut self) {
+        self.0.boot_tx.send_if_modified(|s| match *s {
+            DesktopBoot::Starting => {
+                *s = DesktopBoot::Failed;
+                true
+            }
+            DesktopBoot::Spawned => {
+                *s = DesktopBoot::Ready;
+                true
+            }
+            _ => false,
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -4681,30 +4713,62 @@ impl RpcState {
         }
     }
 
+    /// Swaps in the new sidecar's stdin. Moves `Starting`/`Failed` to
+    /// `Spawned` only: the page is released by [`Self::mark_boot_ready`],
+    /// after the transports are applied (a respawn on lock/unlock leaves a
+    /// `Ready` state alone).
     #[cfg(not(target_os = "android"))]
     pub(crate) fn replace_stdin(&self, stdin: ChildStdin) {
         *self.stdin.lock().unwrap() = Some(stdin);
-        let _ = self.boot_tx.send(DesktopBoot::Ready);
+        self.boot_tx.send_if_modified(|s| {
+            if matches!(*s, DesktopBoot::Starting | DesktopBoot::Failed) {
+                *s = DesktopBoot::Spawned;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// The sidecar is up AND the proxy / WebSocket transport boots ran.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn mark_boot_ready(&self) {
+        // send_replace, never send: `watch::Sender::send` stores NOTHING when
+        // no receiver exists yet (a boot that finishes before the first rpc()
+        // subscribes), which would leave the state at `Starting` for good.
+        let _ = self.boot_tx.send_replace(DesktopBoot::Ready);
     }
 
     #[cfg(not(target_os = "android"))]
     pub(crate) fn mark_boot_failed(&self) {
-        let _ = self.boot_tx.send(DesktopBoot::Failed);
+        let _ = self.boot_tx.send_replace(DesktopBoot::Failed);
     }
 
-    /// Wait for the background desktop boot thread to spawn the sidecar (or
-    /// record failure) so an early WebView `rpc()` overlaps with `db_key` +
-    /// process spawn instead of failing fast into a 3 s frontend retry sleep.
+    /// Wait until the background desktop boot is over (`Ready`) or has
+    /// failed, so an early WebView `rpc()` overlaps with `db_key` + process
+    /// spawn instead of failing fast into a 3 s frontend retry sleep.
+    ///
+    /// NO timeout: a first-run SQLCipher migration of a big mailbox or a
+    /// keychain unlock prompt can take far longer than any fixed bound, and
+    /// giving up while still `Starting` turns a slow boot into "core not
+    /// running". It cannot hang forever on a dead boot either: every way the
+    /// boot ends sets `Failed` (see `BootGuard`).
     #[cfg(not(target_os = "android"))]
     pub(crate) async fn wait_for_boot(&self) {
         let mut rx = self.boot_tx.subscribe();
-        if *rx.borrow() == DesktopBoot::Starting {
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                rx.wait_for(|s| *s != DesktopBoot::Starting),
-            )
+        let _ = rx
+            .wait_for(|s| matches!(*s, DesktopBoot::Ready | DesktopBoot::Failed))
             .await;
-        }
+    }
+
+    /// Like [`Self::wait_for_boot`] but releases as soon as the sidecar's
+    /// stdin exists — for shell-internal callers (`sidecar_call`, the proxy
+    /// keeper), which `proxy::boot` itself starts: they must not wait for the
+    /// state their own start-up is about to set.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) async fn wait_for_spawn(&self) {
+        let mut rx = self.boot_tx.subscribe();
+        let _ = rx.wait_for(|s| *s != DesktopBoot::Starting).await;
     }
 
     pub(crate) fn take_web_pending(&self, id: &str) -> Option<tokio::sync::oneshot::Sender<String>> {
@@ -4802,7 +4866,7 @@ pub(crate) async fn sidecar_call(app: &tauri::AppHandle, method: &str, params: s
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let state = app.try_state::<RpcState>().ok_or("Delta Chat core sidecar is not running")?;
-    state.wait_for_boot().await;
+    state.wait_for_spawn().await;
     let id = format!("velta-shell-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let request = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
@@ -6426,6 +6490,7 @@ pub fn run() {
                 // Early rpc() calls await the watch channel instead of failing
                 // fast into a 3 s frontend retry sleep.
                 app.manage(RpcState::desktop_pending());
+                let boot_guard = BootGuard(app.state::<RpcState>().inner().clone());
                 let app_handle = app.app_handle().clone();
                 let identifier = app.config().identifier.clone();
                 set_sidecar_status(
@@ -6433,6 +6498,7 @@ pub fn run() {
                     serde_json::json!({"running": true, "stage": "starting"}),
                 );
                 let _ = std::thread::Builder::new().name("desktop-boot".into()).spawn(move || {
+                    let _boot_guard = boot_guard;
                     // #178: load the DEK from the keychain and migrate any
                     // plaintext databases BEFORE the sidecar opens them — the
                     // files must be untouched while sqlcipher_export runs. An
@@ -7326,12 +7392,109 @@ mod desktop_boot_tests {
                 waiter.wait_for_boot().await;
             });
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-            let _ = state.boot_tx.send(DesktopBoot::Ready);
+            let _ = state.boot_tx.send_replace(DesktopBoot::Ready);
             handle.await.unwrap();
             assert!(t0.elapsed() < std::time::Duration::from_secs(2), "wait_for_boot hung: {:?}", t0.elapsed());
             let t1 = std::time::Instant::now();
             state.wait_for_boot().await;
             assert!(t1.elapsed() < std::time::Duration::from_millis(50));
         });
+    }
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap()
+    }
+
+    /// True when `fut` is still pending after `ms` of real time.
+    async fn still_waiting<F: std::future::Future>(fut: F, ms: u64) -> bool {
+        tokio::time::timeout(std::time::Duration::from_millis(ms), fut).await.is_err()
+    }
+
+    /// The page's rpc() keeps waiting while the boot is `Starting` (no fixed
+    /// bound: a big migration or a keychain prompt may take minutes) and also
+    /// through `Spawned` (transports not applied yet); only `Ready` releases it.
+    #[test]
+    fn rpc_waits_through_starting_and_spawned_until_ready() {
+        rt().block_on(async {
+            let state = RpcState::desktop_pending();
+            assert!(still_waiting(state.wait_for_boot(), 150).await, "released while Starting");
+            let _ = state.boot_tx.send_replace(DesktopBoot::Spawned);
+            assert!(still_waiting(state.wait_for_boot(), 150).await, "released at Spawned, before the transports");
+            state.mark_boot_ready();
+            assert!(!still_waiting(state.wait_for_boot(), 150).await, "not released at Ready");
+        });
+    }
+
+    /// Shell-internal callers (sidecar_call / proxy keeper) are released as
+    /// soon as the sidecar's stdin exists — the transports step is started
+    /// BY them, so waiting for `Ready` would deadlock it.
+    #[test]
+    fn internal_callers_are_released_at_spawned_not_before() {
+        rt().block_on(async {
+            let state = RpcState::desktop_pending();
+            assert!(still_waiting(state.wait_for_spawn(), 150).await, "released while Starting");
+            let _ = state.boot_tx.send_replace(DesktopBoot::Spawned);
+            assert!(!still_waiting(state.wait_for_spawn(), 150).await, "not released at Spawned");
+        });
+    }
+
+    /// A failed boot releases both kinds of waiter (no hang on `Failed`).
+    #[test]
+    fn failed_boot_releases_every_waiter() {
+        rt().block_on(async {
+            let state = RpcState::desktop_pending();
+            state.mark_boot_failed();
+            assert!(!still_waiting(state.wait_for_boot(), 150).await);
+            assert!(!still_waiting(state.wait_for_spawn(), 150).await);
+        });
+    }
+
+    /// However the boot thread ends, nobody waits on a state it will not
+    /// advance: Starting -> Failed, Spawned -> Ready, terminal states stay.
+    #[test]
+    fn boot_guard_never_leaves_the_page_waiting() {
+        for (from, to) in [
+            (DesktopBoot::Starting, DesktopBoot::Failed),
+            (DesktopBoot::Spawned, DesktopBoot::Ready),
+            (DesktopBoot::Ready, DesktopBoot::Ready),
+            (DesktopBoot::Failed, DesktopBoot::Failed),
+        ] {
+            let state = RpcState::desktop_pending();
+            let _ = state.boot_tx.send_replace(from);
+            // A boot thread that panics drops its guard while unwinding.
+            let guarded = state.clone();
+            let _ = std::thread::spawn(move || {
+                let _guard = BootGuard(guarded);
+                panic!("boot thread died");
+            })
+            .join();
+            assert_eq!(*state.boot_tx.borrow(), to, "from {from:?}");
+        }
+    }
+
+    /// A respawn (lock/unlock) must not downgrade a `Ready` state; a first
+    /// spawn after a failure moves `Failed` to `Spawned`.
+    #[cfg(unix)]
+    #[test]
+    fn replace_stdin_only_advances_starting_or_failed() {
+        let stdin = || {
+            let mut c = std::process::Command::new("cat")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let i = c.stdin.take().unwrap();
+            std::mem::forget(c);
+            i
+        };
+        let state = RpcState::desktop_pending();
+        state.replace_stdin(stdin());
+        assert_eq!(*state.boot_tx.borrow(), DesktopBoot::Spawned);
+        state.mark_boot_ready();
+        state.replace_stdin(stdin());
+        assert_eq!(*state.boot_tx.borrow(), DesktopBoot::Ready, "respawn downgraded Ready");
+        state.mark_boot_failed();
+        state.replace_stdin(stdin());
+        assert_eq!(*state.boot_tx.borrow(), DesktopBoot::Spawned);
     }
 }

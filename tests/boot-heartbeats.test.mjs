@@ -56,3 +56,21 @@ test("#197 android: headless init emits the stages it reaches", () => {
   const transports = ensure.indexOf('log("boot: transports booted")');
   assert.ok(rpc > 0 && proxy > rpc && ws > proxy && transports > ws, "android rpc then transports");
 });
+
+test("desktop boot gate: Ready only after the transports, no timeout, send_replace", () => {
+  // The page's rpc() is released AFTER proxy::boot / ws_transport::boot ran.
+  const proxy = sidecar.indexOf("crate::proxy::boot(");
+  const ws = sidecar.indexOf("crate::ws_transport::boot(");
+  const ready = sidecar.indexOf("st.mark_boot_ready()");
+  assert.ok(proxy > 0 && ws > proxy && ready > ws, "mark_boot_ready after proxy + ws_transport boot");
+  // replace_stdin only moves Starting/Failed -> Spawned; it must not signal Ready.
+  const rs = lib.slice(lib.indexOf("pub(crate) fn replace_stdin"), lib.indexOf("pub(crate) fn mark_boot_ready"));
+  assert.doesNotMatch(rs, /DesktopBoot::Ready/);
+  // wait_for_boot has no fixed bound: a slow migration / keychain prompt must not become "core not running".
+  const wait = lib.slice(lib.indexOf("pub(crate) async fn wait_for_boot"), lib.indexOf("pub(crate) async fn wait_for_spawn"));
+  assert.doesNotMatch(wait, /timeout\(/);
+  // watch::Sender::send stores nothing while no receiver exists yet.
+  assert.doesNotMatch(lib, /boot_tx\.send\(/);
+  // The boot thread's guard turns a dead boot into a terminal state.
+  assert.match(lib, /let _boot_guard = boot_guard;/);
+});

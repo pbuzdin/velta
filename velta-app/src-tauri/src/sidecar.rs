@@ -189,6 +189,12 @@ pub(crate) fn spawn_sidecar(app: &tauri::AppHandle, key: Option<String>, first: 
                 crate::ws_transport::boot(&Host::from_app(app));
                 crate::log("boot: transports booted");
             }
+            // Only now may the page's rpc() start IO: stdin was swapped in above
+            // (shell-internal callers were released then), the transports are
+            // applied. Also lifts a `Failed` left by an earlier failed spawn.
+            if let Some(st) = app.try_state::<RpcState>() {
+                st.mark_boot_ready();
+            }
 
             let app_handle = app.clone();
             std::thread::spawn(move || {
