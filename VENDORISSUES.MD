@@ -113,6 +113,43 @@ follows a link-preview image, a group-call card swap, and the audio
 failure box. Tests: `tests/virtual-scroller-tail.test.mjs`,
 `tests/chat-msg-update-hardening.test.mjs`.
 
+### 32. `setItems` rerenders the DOM list from scratch whenever the items array reference changes
+
+**Status: patched locally (`__vsKeyed` block in the DOM adapter's
+`render()`) — re-apply when re-vendoring.**
+
+The DOM adapter decides between an incremental DOM diff and a full
+teardown with a reference check: `prevState.items === state.items`. Any
+`setItems()` with a newly allocated array — which is every incremental
+update in chat-view: `_prependHistory` (older page), `_loadNewer`,
+arrival batches, tail refetches — takes the `Rerender the list from
+scratch` branch: it unmounts every visible row and re-appends them.
+`_renderItem`'s row cache hides the HTML rebuild, but the
+detach/reattach still fires `disconnectedCallback` /
+`connectedCallback` on every custom element inside rows (avatars
+re-resolve fingerprints, media re-binds) and forces full subtree
+style/layout recalc per row — the "whole message tree re-renders on
+every incremental addition" profile.
+
+Upstream fix sketch: reconcile by `getItemId` (keep nodes whose id still
+occupies the same slot, reuse the rest by id, unmount only out-of-window
+keys, skip `insertBefore` for nodes already in position — it detaches
+first even when the position is unchanged).
+
+**Local fix** (`__vsKeyed`): when `getItemId` is present, the previous
+window is non-empty and every current child maps 1:1 to a previous item
+key (no key collisions, `childNodes.length === prevWindow.length`), the
+render reconciles keyed: unmount out-of-window keys, then walk the new
+window top→bottom keeping/moving/reusing nodes and rendering only
+genuinely new keys; a same-key-different-object swap replaces that one
+node. Anything ambiguous (missing id, duplicate key, desynced child
+count) falls back to the stock path. chat-view also passes
+`initialScrollPosition` (1e9, vendor's own `snapToEnd` idiom — the DOM
+clamps) for bottom opens so the first mount renders the tail window
+instead of mounting window 0 and dragging the settling pin down over it.
+Tests: `tests/virtual-scroller-keyed.test.mjs`,
+`tests/virtual-scroller-tail.test.mjs`.
+
 ---
 
 ## elena (vendored `app/vendor/elena.js`, @elenajs/core 1.0.1)
