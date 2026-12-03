@@ -212,30 +212,40 @@ fn convert(
 }
 
 /// Before the migration backup is deleted: the encrypted live database
-/// must hold the SAME data as the backup, never a fresh db created over a
-/// lost file. Row counts may only grow (core ran since), keypairs must
-/// match exactly, and the identity must be the same.
+/// must descend from the backup, never be a fresh db created over a lost
+/// file. Row counts prove nothing — real use shrinks them (message
+/// deletes, ephemeral housekeeping), and a grow-only check then kept the
+/// plaintext backup forever next to the encrypted database it was
+/// replaced by. The identity is the proof: the account address and the
+/// OpenPGP key material must be the same. A backup that never held an
+/// identity has nothing of value in it and is dropped regardless.
 fn bak_superseded(db: &Path, bak: &Path, bak_key: Option<&str>, key_hex: &str) -> Result<(), String> {
     let plain = open_with(bak, bak_key)?;
-    let enc = Connection::open(db).map_err(|e| e.to_string())?;
-    enc.pragma_update(None, "key", format!("x'{key_hex}'"))
-        .map_err(|e| e.to_string())?;
-    for table in COUNT_TABLES {
-        let (b, e) = (count(&plain, table)?, count(&enc, table)?);
-        let ok = match table {
-            "keypairs" => e == b,
-            _ => e >= b,
-        };
-        if !ok {
-            return Err(format!("row count mismatch on {table}: backup {b}, live {e}"));
-        }
-    }
+    let enc = open_with(db, Some(key_hex))?;
     let addr = |c: &Connection| -> Option<String> {
         c.query_row("SELECT value FROM config WHERE keyname='addr'", [], |r| r.get(0))
             .ok()
     };
-    if addr(&plain) != addr(&enc) {
+    let keys = |c: &Connection| -> String {
+        c.query_row(
+            "SELECT coalesce(group_concat(hex(public_key)), '') FROM \
+             (SELECT public_key FROM keypairs ORDER BY id)",
+            [],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    };
+    let (bak_addr, bak_keys) = (addr(&plain), keys(&plain));
+    if bak_addr.is_none() && bak_keys.is_empty() {
+        return Ok(());
+    }
+    if bak_addr != addr(&enc) {
         return Err("identity (addr) differs from backup".to_string());
+    }
+    if bak_keys != keys(&enc) {
+        return Err("key material differs from backup".to_string());
     }
     Ok(())
 }
@@ -845,6 +855,124 @@ mod tests {
         assert_eq!(n, 1, "database untouched");
         assert_eq!(blob_reads(&r.join("1/dc.db-blobs/a.bin"), &old).unwrap(), b"keep me readable");
         assert!(!r.join(BLOBS_DONE).exists());
+        fs::remove_dir_all(&r).ok();
+    }
+
+    /// Counts shrink in real use (message deletes, ephemeral housekeeping);
+    /// only the identity proves the live db is the migrated one. A shrunk
+    /// live db must still drop the backup, or the plaintext copy stays next
+    /// to the encrypted database forever.
+    #[test]
+    fn shrunk_live_db_still_supersedes_the_backup() {
+        let r = root("shrink");
+        let acc = r.join("1");
+        fs::create_dir_all(&acc).unwrap();
+        // A plaintext pre-#20 database with the usual schema.
+        {
+            let c = Connection::open(acc.join("dc.db")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 INSERT INTO config (keyname, value) VALUES ('addr', 'a@example.org');
+                 INSERT INTO msgs (txt) VALUES ('hello'), ('loop');
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        let first = prepare(&r, Some(NEW));
+        assert_eq!(first.migrated, 1);
+        let bak = acc.join("dc.db.plain.bak");
+        assert!(bak.exists());
+        // A session deleted a message before the next start.
+        {
+            let c = Connection::open(&acc.join("dc.db")).unwrap();
+            c.pragma_update(None, "key", format!("x'{NEW}'")).unwrap();
+            c.execute("DELETE FROM msgs WHERE txt='loop'", []).unwrap();
+        }
+        let second = prepare(&r, Some(NEW));
+        assert_eq!(second.already, 1);
+        assert!(!bak.exists(), "identity matches: backup pruned despite the shrink");
+        fs::remove_dir_all(&r).ok();
+    }
+
+    /// The address alone is not the whole identity: the same address over
+    /// different OpenPGP key material keeps the backup.
+    #[test]
+    fn a_backup_with_other_key_material_is_kept() {
+        let r = root("keymat");
+        let acc = r.join("1");
+        fs::create_dir_all(&acc).unwrap();
+        // Backup: the migrated plaintext (addr set, no keys).
+        {
+            let c = Connection::open(acc.join("dc.db.plain.bak")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 INSERT INTO config (keyname, value) VALUES ('addr', 'a@example.org');
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        // Live: same addr, different key material (a fresh db over a lost file).
+        {
+            let c = Connection::open(acc.join("dc.db")).unwrap();
+            c.pragma_update(None, "key", format!("x'{NEW}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 INSERT INTO config (keyname, value) VALUES ('addr', 'a@example.org');
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY, public_key BLOB, private_key BLOB);
+                 INSERT INTO keypairs (public_key, private_key) VALUES (x'aa', x'bb');",
+            )
+            .unwrap();
+        }
+        let p = prepare(&r, Some(NEW));
+        assert_eq!(p.already, 1);
+        assert!(acc.join("dc.db.plain.bak").exists(), "different key material: backup kept");
+        fs::remove_dir_all(&r).ok();
+    }
+
+    /// A backup that never held an identity has nothing of value — dropped
+    /// regardless of the live db.
+    #[test]
+    fn an_identityless_backup_is_pruned() {
+        let r = root("noident");
+        let acc = r.join("1");
+        fs::create_dir_all(&acc).unwrap();
+        // Backup: plaintext, but with the identity rows gone.
+        {
+            let c = Connection::open(acc.join("dc.db.plain.bak")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        // Live: keyed, no identity either.
+        {
+            let c = Connection::open(acc.join("dc.db")).unwrap();
+            c.pragma_update(None, "key", format!("x'{NEW}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        let p = prepare(&r, Some(NEW));
+        assert_eq!(p.already, 1);
+        assert!(!acc.join("dc.db.plain.bak").exists(), "identityless backup pruned");
         fs::remove_dir_all(&r).ok();
     }
 }

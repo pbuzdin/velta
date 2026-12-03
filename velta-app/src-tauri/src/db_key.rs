@@ -185,6 +185,19 @@ fn persist_verified(
     true
 }
 
+/// Stores the DEK in the keychain and proves the store kept it. Callers
+/// about to delete a wrap that holds the ONLY copy of the key must route
+/// through this — a write the store accepts but drops (#527 shape) must
+/// never lead to that deletion.
+#[cfg(not(target_os = "android"))]
+fn store_dek_verified(entry: &keyring::Entry, dek: &str) -> bool {
+    persist_verified(
+        |hex| entry.set_password(hex).map_err(|e| e.to_string()),
+        || entry.get_password().ok(),
+        dek,
+    )
+}
+
 /// Generate and store a new DEK. `None` = the keychain refused or lost it.
 #[cfg(not(target_os = "android"))]
 fn create_dek(entry: Option<&keyring::Entry>) -> Option<String> {
@@ -245,37 +258,44 @@ fn sync_dir(dir: &Path) {
     let _ = dir; // Windows: no std directory fsync; the .bak covers it.
 }
 
-fn count(conn: &Connection, table: &str) -> Result<i64, String> {
-    conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-        .map_err(|e| format!("{table}: {e}"))
-}
-
 /// Before the migration backup is deleted: the encrypted live database
-/// must be the SAME data as the backup, not a fresh db created over a
-/// missing file. Row counts must match; tables that legitimately change
-/// in a session (msgs, chats, contacts) may only grow — a shrink, or a
-/// different identity (config `addr`, keypairs), keeps the backup.
+/// must descend from the backup, never be a fresh db created over a lost
+/// file. Row counts prove nothing — real use shrinks them (message
+/// deletes, ephemeral housekeeping), and a grow-only check then kept the
+/// plaintext backup forever next to the encrypted database it was
+/// replaced by. The identity is the proof: the account address and the
+/// OpenPGP key material must be the same. A backup that never held an
+/// identity (a fresh, unconfigured account) has nothing of value in it
+/// and is dropped regardless.
 fn bak_superseded(db: &Path, bak: &Path, key_hex: &str) -> Result<(), String> {
     let plain = Connection::open(bak).map_err(|e| e.to_string())?;
     let enc = Connection::open(db).map_err(|e| e.to_string())?;
     enc.pragma_update(None, "key", format!("x'{key_hex}'"))
         .map_err(|e| e.to_string())?;
-    for table in COUNT_TABLES {
-        let (b, e) = (count(&plain, table)?, count(&enc, table)?);
-        let ok = match table {
-            "keypairs" => e == b,
-            _ => e >= b,
-        };
-        if !ok {
-            return Err(format!("row count mismatch on {table}: backup {b}, live {e}"));
-        }
-    }
     let addr = |c: &Connection| -> Option<String> {
         c.query_row("SELECT value FROM config WHERE keyname='addr'", [], |r| r.get(0))
             .ok()
     };
-    if addr(&plain) != addr(&enc) {
+    let keys = |c: &Connection| -> String {
+        c.query_row(
+            "SELECT coalesce(group_concat(hex(public_key)), '') FROM \
+             (SELECT public_key FROM keypairs ORDER BY id)",
+            [],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    };
+    let (bak_addr, bak_keys) = (addr(&plain), keys(&plain));
+    if bak_addr.is_none() && bak_keys.is_empty() {
+        return Ok(());
+    }
+    if bak_addr != addr(&enc) {
         return Err("identity (addr) differs from backup".to_string());
+    }
+    if bak_keys != keys(&enc) {
+        return Err("key material differs from backup".to_string());
     }
     Ok(())
 }
@@ -930,11 +950,16 @@ pub fn pin_wrap_open(path: &Path, pin: &str) -> PinOpen {
     let now = now_ms();
     let left = pin_wait_left(path, now);
     if left > 0 {
-        let attempts = std::fs::read(path)
+        // The side file holds the live counter; the header is only the
+        // legacy fallback (it stays 0 on wraps written since the side
+        // files exist). Reporting the stale header here would tell the
+        // user "attempt 0" mid-wait, contradicting the pre-wait message.
+        let header = std::fs::read(path)
             .ok()
             .filter(|b| b.len() >= 10)
             .map(|b| u32::from_le_bytes(b[6..10].try_into().unwrap()))
             .unwrap_or(0);
+        let attempts = pin_counter_load(path, header);
         return PinOpen::Wrong { attempts, delay_secs: left };
     }
     pin_wrap_open_now(path, pin, now)
@@ -1046,9 +1071,11 @@ pub fn pin_clear(data_dir: &Path, pin: &str, identity: &str) -> Result<(), Strin
     let Some(entry) = keychain_entry(identity) else {
         return Err("keychain-unavailable".to_string());
     };
-    entry
-        .set_password(&dek)
-        .map_err(|e| format!("keychain write failed: {e}"))?;
+    // The wrap is the only copy of the key until the store PROVES it kept
+    // the write; a dropped write must not delete it (custody rule, #527).
+    if !store_dek_verified(&entry, &dek) {
+        return Err("keychain-unavailable".to_string());
+    }
     let _ = std::fs::remove_file(&path);
     log("app-lock PIN removed; DEK back in the keychain");
     Ok(())
@@ -1204,9 +1231,11 @@ pub fn hello_clear(data_dir: &Path, identity: &str) -> Result<(), String> {
     let Some(entry) = keychain_entry(identity) else {
         return Err("keychain-unavailable".to_string());
     };
-    entry
-        .set_password(&dek)
-        .map_err(|e| format!("keychain write failed: {e}"))?;
+    // Same custody rule as pin_clear: the Hello wrap is the only copy of
+    // the key until the store proves it kept the write (#527 shape).
+    if !store_dek_verified(&entry, &dek) {
+        return Err("keychain-unavailable".to_string());
+    }
     let _ = std::fs::remove_file(&path);
     log("Windows Hello removed; DEK back in the keychain");
     Ok(())
@@ -1468,6 +1497,87 @@ mod tests {
         assert_eq!(p.already, 1);
         assert!(bak.exists(), "backup with more data must be kept");
         assert!(opens(&bak, None));
+    }
+
+    /// The original bug: counts shrink in real use (message deletes,
+    /// ephemeral housekeeping), so a grow-only check kept the plaintext
+    /// backup forever next to the encrypted database. A shrunk live db
+    /// with the same identity must still prune it.
+    #[test]
+    fn shrunk_live_db_still_prunes_the_backup() {
+        let dir = tmpdir();
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 3);
+        assert!(migrate(&db, KEY).is_ok());
+        let bak = acc.join("dc.db.plain.bak");
+        assert!(bak.exists());
+        // A session deleted every message before the next startup.
+        {
+            let c = Connection::open(&db).unwrap();
+            c.pragma_update(None, "key", format!("x'{KEY}'")).unwrap();
+            c.execute("DELETE FROM msgs", []).unwrap();
+        }
+        let p = prepare(&dir, Some(KEY));
+        assert_eq!(p.already, 1);
+        assert!(!bak.exists(), "identity matches: backup pruned despite the shrink");
+    }
+
+    /// The address alone is not the whole identity: the same address over
+    /// different OpenPGP key material keeps the backup.
+    #[test]
+    fn backup_kept_when_key_material_differs() {
+        let dir = tmpdir();
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 1);
+        let bak = acc.join("dc.db.plain.bak");
+        std::fs::rename(&db, &bak).unwrap();
+        {
+            let c = Connection::open(&db).unwrap();
+            c.pragma_update(None, "key", format!("x'{KEY}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 INSERT INTO config (keyname, value) VALUES ('addr', 'me@example.org');
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY, public_key BLOB, private_key BLOB);
+                 INSERT INTO keypairs (public_key, private_key) VALUES (x'aa', x'bb');",
+            )
+            .unwrap();
+        }
+        let p = prepare(&dir, Some(KEY));
+        assert_eq!(p.already, 1);
+        assert!(bak.exists(), "different key material: backup kept");
+    }
+
+    /// A backup that never held an identity (a fresh, unconfigured
+    /// account) has nothing of value — dropped regardless of the live db.
+    #[test]
+    fn identityless_backup_is_pruned() {
+        let dir = tmpdir();
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 1);
+        let bak = acc.join("dc.db.plain.bak");
+        std::fs::rename(&db, &bak).unwrap();
+        {
+            let c = Connection::open(&bak).unwrap();
+            c.execute("DELETE FROM config", []).unwrap();
+        }
+        {
+            let c = Connection::open(&db).unwrap();
+            c.pragma_update(None, "key", format!("x'{KEY}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        let p = prepare(&dir, Some(KEY));
+        assert_eq!(p.already, 1);
+        assert!(!bak.exists(), "identityless backup pruned");
     }
 
     #[test]
@@ -1736,8 +1846,12 @@ mod tests {
         pin_wrap_write(&wrap, "123456", KEY).unwrap();
         let before = std::fs::read(&wrap).unwrap();
         assert!(matches!(pin_wrap_open(&wrap, "000000"), PinOpen::Wrong { attempts: 1, .. }));
+        // The wait window is enforced — an immediate retry is refused
+        // without deriving — so step past it like the roundtrip test does.
+        test_clock_advance(60_000);
         assert!(matches!(pin_wrap_open(&wrap, "000000"), PinOpen::Wrong { attempts: 2, .. }));
         assert_eq!(std::fs::read(&wrap).unwrap(), before, "wrap bytes changed on a wrong attempt");
+        test_clock_advance(60_000);
         assert!(matches!(pin_wrap_open(&wrap, "123456"), PinOpen::Dek(d) if d == KEY));
         assert_eq!(std::fs::read(&wrap).unwrap(), before, "wrap bytes changed on a right attempt");
     }

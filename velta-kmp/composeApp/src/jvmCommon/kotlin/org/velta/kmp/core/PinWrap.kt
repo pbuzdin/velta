@@ -3,6 +3,7 @@ package org.velta.kmp.core
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator
 import org.bouncycastle.crypto.params.Argon2Parameters
 import java.io.File
+import java.io.FileOutputStream
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -13,10 +14,26 @@ import javax.crypto.spec.SecretKeySpec
  * `VLTDW | u8 ver=1 | u32 LE attempts | 16B salt | 12B nonce | 48B AES-GCM ct`.
  * KEK is Argon2id(PIN, salt, 64 MiB, t=3, p=1). The attempts counter is
  * cleartext and is not in the AAD, so a wrong guess can bump it without a rewrap.
+ *
+ * The counter and the "not before" deadline live in SIDE FILES next to the
+ * wrap (`<wrap>.attempts`, `<wrap>.wait`), written atomically (temp + fsync
+ * + rename). A wrong attempt must never rewrite the file that holds the
+ * only copy of the key — a torn write there bricks the profile — and a
+ * persisted deadline must survive a process kill, or the backoff is only a
+ * suggestion. The header counter (bytes 6..10) is only read, for wraps
+ * written before the side files. `open` refuses to derive anything inside
+ * the wait window, so the backoff is enforced, not just displayed.
  */
 internal object PinWrap {
     private val MAGIC = byteArrayOf(0x56, 0x4c, 0x54, 0x44, 0x57) // VLTDW
     private const val FILE_LEN = 86
+
+    /** Longest backoff in ms (the cap the desktop clamps a moved clock to). */
+    private const val MAX_BACKOFF_MS = 30_000L
+
+    /** Test hook: shifts the clock, the way the desktop TEST_CLOCK_SKEW does. */
+    @Volatile
+    internal var clockSkewMs: Long = 0
 
     /** null on success, otherwise "pin too short" or "bad dek". */
     fun write(path: File, pin: String, dekHex: String): String? {
@@ -32,7 +49,10 @@ internal object PinWrap {
         head.copyInto(file)
         ct.copyInto(file, head.size)
         path.parentFile?.mkdirs()
-        path.writeBytes(file)
+        writeAtomic(path, file)
+        // A fresh wrap starts from zero attempts and no wait.
+        attemptsFile(path).delete()
+        waitFile(path).delete()
         return null
     }
 
@@ -45,20 +65,37 @@ internal object PinWrap {
         if (bytes.size != FILE_LEN || !bytes.copyOfRange(0, 5).contentEquals(MAGIC) || bytes[5] != 1.toByte()) {
             return PinUnlock.Corrupt
         }
-        val attempts = le32(bytes, 6)
+        val now = System.currentTimeMillis() + clockSkewMs
+        // Inside the wait window nothing runs: no key derivation, no counter
+        // change; the caller just gets the remaining time back.
+        val leftSecs = waitLeftSecs(path, now)
+        if (leftSecs > 0) {
+            return PinUnlock.Wrong(leftSecs)
+        }
+        val attempts = loadCounter(path, le32(bytes, 6))
         val salt = bytes.copyOfRange(10, 26)
         val nonce = bytes.copyOfRange(26, 38)
         val ct = bytes.copyOfRange(38, bytes.size)
         val dek = aes(encrypt = false, kek = derive(pin, salt), nonce = nonce, aad = aad(bytes, salt, nonce), msg = ct)
         if (dek != null && dek.size == 32) {
             storeCounter(path, 0)
+            waitFile(path).delete()
             return PinUnlock.Dek(encodeHex(dek))
         }
         // Unsigned: a hostile counter with the high bit set must not wrap to 0 or throw on shl.
         val cur = attempts.toUInt()
         val next = if (cur == UInt.MAX_VALUE) cur else cur + 1u
         storeCounter(path, next.toInt())
-        return PinUnlock.Wrong(backoffSecs(next.toInt()))
+        val delay = backoffSecs(next.toInt())
+        writeAtomic(waitFile(path), le64(now + delay * 1000))
+        return PinUnlock.Wrong(delay)
+    }
+
+    /** Deletes the wrap and its side files (PIN removal, failed verify). */
+    fun remove(path: File) {
+        path.delete()
+        attemptsFile(path).delete()
+        waitFile(path).delete()
     }
 
     /** 0, then 1, 2, 4, … capped at 30. Matches `db_key.rs` backoff_secs. */
@@ -115,17 +152,79 @@ internal object PinWrap {
             null
         }
 
-    private fun storeCounter(path: File, counter: Int) {
-        val bytes = try {
-            path.readBytes()
+    private fun attemptsFile(path: File) = File(path.parentFile, path.name + ".attempts")
+
+    private fun waitFile(path: File) = File(path.parentFile, path.name + ".wait")
+
+    /** Seconds before the next attempt may run (0 = go ahead). A deadline
+     *  further out than the longest backoff (clock moved) is clamped to it. */
+    private fun waitLeftSecs(path: File, now: Long): Long {
+        val b = try {
+            waitFile(path).readBytes()
         } catch (_: Exception) {
-            return
+            return 0
         }
-        if (bytes.size < 10) return
-        putLe32(bytes, 6, counter)
-        try {
-            path.writeBytes(bytes)
+        if (b.size != 8) return 0
+        var until = 0L
+        for (i in 7 downTo 0) until = (until shl 8) or (b[i].toLong() and 0xff)
+        val leftMs = (until - now).coerceIn(0, MAX_BACKOFF_MS)
+        return (leftMs + 999) / 1000
+    }
+
+    /** Current counter: the side file when it is a complete record, else the
+     *  legacy header value. A torn side file costs only the counter. */
+    private fun loadCounter(path: File, header: Int): Int {
+        val b = try {
+            attemptsFile(path).readBytes()
         } catch (_: Exception) {
+            return header
+        }
+        return if (b.size == 4) le32(b, 0) else header
+    }
+
+    /** Persist the counter via temp + fsync + rename; the wrap is not
+     *  touched. A failed write costs the counter, never the key. */
+    private fun storeCounter(path: File, counter: Int) {
+        if (counter == 0) {
+            // A success clears the counter. The legacy header value is
+            // ignored once the side file says 0, so write 0 rather than
+            // delete when the header still holds an old count (desktop parity).
+            val headerZero = try {
+                val b = path.readBytes()
+                b.size >= 10 && (0..3).all { b[6 + it] == 0.toByte() }
+            } catch (_: Exception) {
+                false
+            }
+            if (headerZero) {
+                attemptsFile(path).delete()
+                return
+            }
+        }
+        writeAtomic(
+            attemptsFile(path),
+            byteArrayOf(
+                counter.toByte(),
+                (counter ushr 8).toByte(),
+                (counter ushr 16).toByte(),
+                (counter ushr 24).toByte(),
+            ),
+        )
+    }
+
+    /** tmp + fsync + rename: a crash never leaves a torn wrap, counter or
+     *  wait file. The wrap holds the only copy of the key. */
+    private fun writeAtomic(file: File, bytes: ByteArray) {
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(bytes)
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
+            }
+        } catch (_: Exception) {
+            tmp.delete()
         }
     }
 
@@ -142,6 +241,8 @@ internal object PinWrap {
         bytes[at + 2] = (value ushr 16).toByte()
         bytes[at + 3] = (value ushr 24).toByte()
     }
+
+    private fun le64(value: Long): ByteArray = ByteArray(8) { i -> (value ushr (8 * i)).toByte() }
 }
 
 internal fun decodeHex(hex: String): ByteArray? {
