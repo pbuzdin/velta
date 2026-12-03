@@ -83,7 +83,7 @@ class ChatOpenReloadTest {
             // the summary update lands as ChatlistItemChanged.
             f.model.handleEvent(event("""{"kind":"MsgsNoticed","chatId":5}"""))
             f.model.handleEvent(event("""{"kind":"ChatlistItemChanged","chatId":5}"""))
-            f.settle()
+            settle()
 
             assertEquals(idsLoads, count(f.transport, "get_message_ids"), "badge events must not refetch message ids")
             assertEquals(msgLoads, count(f.transport, "get_messages"), "badge events must not refetch the message window")
@@ -106,7 +106,7 @@ class ChatOpenReloadTest {
             val idsLoads = count(f.transport, "get_message_ids")
 
             f.model.handleEvent(event("""{"kind":"ReactionsChanged","chatId":5,"msgId":41}"""))
-            f.settle()
+            settle()
 
             assertEquals(idsLoads, count(f.transport, "get_message_ids"), "no id-list refetch for a single message")
             assertEquals(msgLoads + 1, count(f.transport, "get_messages"), "exactly the named message is refetched")
