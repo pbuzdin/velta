@@ -10382,6 +10382,7 @@ dependencies = [
  "ureq",
  "velta-attachment",
  "velta-dbkey",
+ "velta-p2p",
  "walkdir",
  "webpki-roots 0.26.11",
  "windows 0.59.0",
@@ -10406,6 +10407,28 @@ name = "velta-dbkey"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+]
+
+[[package]]
+name = "velta-p2p"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crc32fast",
+ "data-encoding",
+ "getrandom 0.2.17",
+ "iroh 1.5.0",
+ "iroh-mdns-address-lookup",
+ "libc",
+ "serde",
+ "serde_json",
+ "socket2 0.5.10",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "velta-attachment",
+ "walkdir",
+ "windows 0.59.0",
 ]
 
 [[package]]

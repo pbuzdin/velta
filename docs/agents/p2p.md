@@ -1,7 +1,9 @@
 # Local chat (P2P) — agent notes
 
-Extracted from AGENTS.md. Source: `velta-app/src-tauri/src/p2p.rs` +
-`app/js/p2p.js` + `app/js/local-chat.js`.
+Extracted from AGENTS.md. Source: `packages/velta-p2p` (the shared engine —
+one crate for the Tauri shell and the KMP rpc-shim; the shell keeps only
+`velta-app/src-tauri/src/p2p.rs` commands/glue and the shim keeps
+`loop_host.rs` JNI glue) + `app/js/p2p.js` + `app/js/local-chat.js`.
 
 ## Transport
 
@@ -150,8 +152,8 @@ Research: https://github.com/pbuzdin/velta/issues/31#issuecomment-5887003522.
     (`<accounts>/p2p/identity.key`, `profile.json`, `peers.json`,
     `groups.json`, `messages-*.jsonl`) is sealed the same way when the
     session has the attachment key — small files as whole-file VLTA, logs as
-    append-only sealed records (`p2p/vault.rs`, identical in the Tauri shell
-    and the KMP shim). A keyless session (app locked) refuses to start a
+    append-only sealed records (`velta-p2p/src/vault.rs`, shared by the
+    Tauri shell and the KMP shim). A keyless session (app locked) refuses to start a
     sealed store and never mints a fresh identity over it; engine close
     locks the directory until the next keyed start.
   - Folders (#459): Attach → Send folder… (local chats) — `list_folder_files`

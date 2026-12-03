@@ -15,6 +15,7 @@ on:
     paths:
       - 'core/**'
       - 'packages/attachment-crypto/**'
+      - 'packages/velta-p2p/**'
       - 'packages/db-key-core/**'
       - 'tools/apply-core-patches.py'
       - 'tests/apply-core-patches.test.mjs'
@@ -26,6 +27,7 @@ on:
     paths:
       - 'core/**'
       - 'packages/attachment-crypto/**'
+      - 'packages/velta-p2p/**'
       - 'packages/db-key-core/**'
       - 'tools/apply-core-patches.py'
       - 'tests/apply-core-patches.test.mjs'
@@ -115,9 +117,15 @@ jobs:
         run: |
           cargo fmt -p deltachat --check
           cargo fmt --manifest-path ../packages/attachment-crypto/Cargo.toml --check
+          # velta-p2p is deliberately NOT fmt-gated: its code moved verbatim
+          # from velta-app, which has no fmt gate — reformatting would bury
+          # the move in whitespace.
 
       - name: Attachment format and tamper tests
         run: cargo test --manifest-path ../packages/attachment-crypto/Cargo.toml
+
+      - name: Loop engine tests (velta-p2p)
+        run: cargo test --manifest-path ../packages/velta-p2p/Cargo.toml
 
       # Shared plaintext -> SQLCipher migration crate (consumed by the desktop
       # shell and the KMP shim). Its own tests run nowhere else.

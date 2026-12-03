@@ -72,7 +72,7 @@ test("the bubble falls back to the file chip when the AVIF does not decode", () 
 
 test("the shell serves .avif as image/avif", () => {
   assert.match(read("velta-app/src-tauri/src/lib.rs"), /"avif" => "image\/avif"/);
-  assert.match(read("velta-app/src-tauri/src/p2p.rs"), /"avif" => "image\/avif"/);
+  assert.match(read("packages/velta-p2p/src/lib.rs"), /"avif" => "image\/avif"/);
 });
 
 // ---- send: conversion decision ----

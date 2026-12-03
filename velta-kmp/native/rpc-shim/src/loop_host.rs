@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, Notify};
 
-use crate::p2p::{P2p, Sink};
+use velta_p2p::{P2p, Sink};
 
 static LOOP_SERVING: AtomicBool = AtomicBool::new(false);
 static LOOP_LOCK: Mutex<()> = Mutex::new(());
@@ -38,6 +38,19 @@ impl Drop for LoopGuard {
 }
 
 pub fn start_loop(dir: String) -> i32 {
+    // The engine's attachment key (#450/#465): read VELTA_DB_KEY per use —
+    // the env is cleared between shim sessions, so a captured key would go
+    // stale. Registered once; later starts keep the first registration.
+    velta_p2p::set_attachment_key_provider(Box::new(|| {
+        let raw = std::env::var("VELTA_DB_KEY").ok()?;
+        velta_attachment::AttachmentKey::from_db_key(&raw)
+            .map_err(|err| {
+                eprintln!("[p2p] attachment key rejected: {err}");
+                err
+            })
+            .ok()
+            .flatten()
+    }));
     let _guard = LOOP_LOCK.lock().expect("loop start");
     if LOOP_SERVING.load(Ordering::SeqCst) {
         return 1;
@@ -112,7 +125,9 @@ fn worker(dir: String, mut incoming: mpsc::UnboundedReceiver<String>, stop: Arc<
         let engine = match P2p::start(
             accounts.join("p2p"),
             accounts.join("p2p-blobs"),
-            Sink::Events(ev_tx),
+            Sink::Events(Arc::new(move |value| {
+                let _ = ev_tx.send(value);
+            })),
         )
         .await
         {
@@ -179,7 +194,7 @@ async fn dispatch(engine: &Arc<P2p>, line: &str) -> Option<String> {
 async fn call(engine: &Arc<P2p>, method: &str, params: &Value) -> Result<Value> {
     match method {
         "p2p_set_seal" => {
-            crate::p2p::set_seal_media(bool_at(params, 0));
+            velta_p2p::set_seal_media(bool_at(params, 0));
             Ok(Value::Null)
         }
         "p2p_status" => Ok(engine.status()),

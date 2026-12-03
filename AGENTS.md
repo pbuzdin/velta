@@ -301,7 +301,7 @@ A prebuilt set of command-line RPC servers for Windows and Android is kept in
 │       │   ├── db_key.rs     # VELTA_DB_KEY install_env + Android/desktop DEK (#202)
 │       │   ├── win_hello.rs  # Windows Hello KeyCredentialManager DEK wrap (Windows only)
 │       │   ├── log.rs        # bounded drop-newest logger; LOG_ENABLED default OFF; boot: always writes (#196/#197)
-│       │   ├── p2p.rs        # Local chat engine: iroh (relay-less) QUIC pairing + 1:1 chat
+│       │   ├── p2p.rs        # Local chat Tauri glue: managed state, commands, p2p-event sink (engine: packages/velta-p2p)
 │       │   ├── proxy.rs      # saved SOCKS5 proxies + shared proxy_url keeper; backup detachment; WS mutual exclusion; stale DNS-listener cleanup
 │       │   ├── proxy_android.rs / proxy_desktop.rs / proxy_store.rs # in-process / sidecar platform layers + several saved proxies, one or none active
 │       │   ├── ws_transport.rs # WebSocket transport: local SOCKS5 listener tunnelled over the PWA's WS proxy (invite token at the handshake), health-checked, started before IO
@@ -350,6 +350,7 @@ A prebuilt set of command-line RPC servers for Windows and Android is kept in
 ├── docs/research/websockify-c3-deploy.md          # C3 runbook: deploy the websockify-c3 relay, verify, RELAY_WS_URL e2e
 ├── docs/research/wasm-patches/   # 10-patch wasm series (series.txt, VENDORED.md, pinned locks + PROVENANCE); 0011 = blob sync_fs + memfs open_blob (PWA attachments, #261); README = e2e rules (attachment round-trip, IncomingMsg vs MsgsChanged, #271/#272)
 ├── packages/attachment-crypto/ # velta-attachment VLTA format (#22 / #178): wrap + seekable 64 KiB chunks; native only
+├── packages/velta-p2p/       # velta-p2p: the ONE Velta Loop engine (iroh QUIC 1:1 + groups + folder zips + at-rest vault), shared by the Tauri shell (p2p.rs glue) and the KMP rpc-shim (loop_host.rs JNI glue); host hooks: Sink::Events callback, set_logger, set_attachment_key_provider, zip::set_uri_opener (Android SAF)
 ├── packages/velta-wasm/      # MPL wasm wrapper — README = local wasm-pack build + e2e recipes
 ├── scripts/build-pwa.mjs         # C4 PWA dist builder (app/ + wasm assets + pwa-config.js + precache SW + wasm.br/gz sidecars not in PRECACHE); refuses a wasm without sqlite_export unless --allow-no-db-persist — §4.2.1; ship snapshot is git branch pwa-dist
 ├── scripts/relay-invite/         # invite-only signup: invite.py CGI (interstitial + claim) + invite-tool.py CLI + README (deploy/features/troubleshooting) — deployed to the private relay (§4.2.1 relay-list bullet)
@@ -2336,7 +2337,7 @@ The API is consumed by the Velta PWA, the Python `deltachat-rpc-client`, and the
 `deltachat-rpc-server` binary. Use `deltachat-rpc-server --openrpc` to dump the
 full API spec.
 
-### 5.4 Local chat, serverless P2P (`velta-app/src-tauri/src/p2p.rs` + `app/js/p2p.js` + `app/js/local-chat.js`)
+### 5.4 Local chat, serverless P2P (`packages/velta-p2p` + `velta-app/src-tauri/src/p2p.rs` glue + `app/js/p2p.js` + `app/js/local-chat.js`)
 
 A core-independent 1:1 end-to-end-encrypted transport between paired
 devices on the same network (iroh QUIC, relay-less, optional mDNS

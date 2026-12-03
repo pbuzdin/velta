@@ -23,7 +23,6 @@ use tokio::sync::{mpsc, RwLock};
 use tokio::task::JoinHandle;
 use yerpc::{RpcClient, RpcSession};
 
-pub mod p2p;
 mod db_key;
 // The p2p loop host has no desktop caller yet: its only entries are the JNI
 // exports (Kotlin drives it). #398/#454 light it up on desktop.
@@ -36,12 +35,6 @@ mod loop_host;
 /// surfaces in logcat like any println.
 pub(crate) fn log(msg: &str) {
     eprintln!("velta-shim: {msg}");
-}
-
-pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
-    let mut bytes = [0u8; N];
-    getrandom::getrandom(&mut bytes).expect("OS random source unavailable");
-    bytes
 }
 
 /// Per-start stop signal (#224). A stale permit must not kill the next session.
