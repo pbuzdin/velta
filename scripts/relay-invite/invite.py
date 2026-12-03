@@ -113,9 +113,12 @@ def claim(token):
         try:
             creds = create_newemail_dict(read_config(CONFIG_PATH))
         except Exception:
+            # Answer the client instead of dying: an uncaught raise here is a
+            # bare CGI 500 and the app shows a generic "network error" when
+            # the mint simply failed transiently. The use is already refunded.
             inv["uses"] = inv.get("uses", 0) + 1
             _write_store(f, data)
-            raise
+            return 503, {"error": "Could not create the account right now. Try again later."}
         if not create_account(creds["email"], creds["password"]):
             inv["uses"] = inv.get("uses", 0) + 1
             _write_store(f, data)
