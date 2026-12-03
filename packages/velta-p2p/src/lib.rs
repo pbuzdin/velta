@@ -5879,7 +5879,8 @@ mod tests {
         let msg = || Frame::Msg { id: "m1".into(), ts: 1, text: "hello".into(), reply_to: None, reply_text: None };
         alice.handle_frame(bob_id, msg(), &tx);
         assert!(frames.try_recv().is_err(), "no Ack for an unstored message");
-        assert!(alice_rx.try_recv().is_err(), "no message event either");
+        // (Other, unrelated events — presence, pairing — may still arrive late.)
+        assert!(!std::iter::from_fn(|| alice_rx.try_recv().ok()).any(|e| e["kind"] == "message"), "no message event either");
 
         std::fs::remove_dir_all(&path).unwrap();
         alice.handle_frame(bob_id, msg(), &tx);
@@ -6538,11 +6539,16 @@ mod tests {
         a.handle_frame(c, Frame::Ack { id: "x1".into() }, &tx);
         assert!(a.inner.lock().unwrap().peers[&c].msgs.is_empty());
         assert!(a.rx_files.lock().unwrap().is_empty());
-        assert!(a_rx.try_recv().is_err(), "nothing reaches the UI");
+        // (Unrelated late events — presence of a fake peer — do not count.)
+        let leaked: Vec<String> = std::iter::from_fn(|| a_rx.try_recv().ok())
+            .map(|e| e["kind"].as_str().unwrap_or("").to_string())
+            .filter(|k| k == "message" || k.starts_with("file"))
+            .collect();
+        assert!(leaked.is_empty(), "nothing reaches the UI: {leaked:?}");
         // …while a paired contact's identical frame is processed as before.
         a.handle_frame(b, Frame::Msg { id: "x2".into(), ts: 1, text: "legit".into(), reply_to: None, reply_text: None }, &tx);
         assert_eq!(a.inner.lock().unwrap().peers[&b].msgs.len(), 1);
-        assert_eq!(a_rx.try_recv().unwrap()["kind"], "message");
+        wait_for(&a_rx, 5, |e| e["kind"] == "message");
 
         // Presence of an introduced member is never published (the adapter
         // would create a p2p: chat for it); a paired one is.
@@ -6550,7 +6556,7 @@ mod tests {
         let kinds: Vec<String> = std::iter::from_fn(|| a_rx.try_recv().ok()).map(|e| e["kind"].as_str().unwrap_or("").to_string()).collect();
         assert!(!kinds.contains(&"presence".to_string()), "introduced member produced a presence event: {kinds:?}");
         a.emit_presence(b, true);
-        assert_eq!(a_rx.try_recv().unwrap()["kind"], "presence");
+        wait_for(&a_rx, 5, |e| e["kind"] == "presence");
 
         // Restart: groups.json brings the introduced entry back, peers.json
         // still never lists it.
@@ -8147,11 +8153,15 @@ mod tests {
         assert!(!partial.exists(), "partial removed");
         assert!(a.rx_files.lock().unwrap().is_empty());
         // And a FileCancel naming another peer's transfer does nothing.
-        let (id2, _) = a.send_file(&b.to_string(), &path, "c.bin", "").unwrap();
-        let other = add_fake_peer(&a, PeerKind::Paired, 2);
-        let (to, _ro) = attach_live(&a, other, 2);
+        // (A registered transfer, set up directly: a real send can finish and
+        // deregister itself before the assertion reads it.)
+        let id2 = "other-peers-transfer".to_string();
+        let flag = Arc::new(AtomicBool::new(false));
+        a.out_files.lock().unwrap().insert(id2.clone(), (b, flag.clone()));
+        let other = add_fake_peer(&a, PeerKind::Paired, 3);
+        let (to, _ro) = attach_live(&a, other, 3);
         a.handle_frame(other, Frame::FileCancel { id: id2.clone(), reason: String::new() }, &to);
-        assert!(!a.out_files.lock().unwrap()[&id2].1.load(Ordering::Relaxed));
+        assert!(!flag.load(Ordering::Relaxed), "another peer cannot cancel it");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -8474,7 +8484,10 @@ mod tests {
         let (a, ev, gid, [(b, _tb, rb), (d, _td, rd)]) = unit_author("gfile-retry").await;
         let (path, data) = write_blob(&a, "r.bin", 1_000_000); // > GROUP_FILE_CREDITS chunks, so the stream visibly paces
         let id = a.group_send_file(&gid, &path, "r.bin", "").unwrap()["id"].as_str().unwrap().to_string();
-        until(10, "streams started", || rb.len() >= 3 && rd.len() >= 3).await;
+        // Both streams run until every credit is spent (Begin + the credits):
+        // wait for that, or D is still queueing frames when `before_d` is read
+        // below and the "nothing new for D" assert races it under CI load.
+        until(10, "streams started", || rb.len() > GROUP_FILE_CREDITS && rd.len() > GROUP_FILE_CREDITS).await;
         // B's session dies: its credits close and the sweep fails its send.
         let (handle, credits) = {
             let inner = a.inner.lock().unwrap();
