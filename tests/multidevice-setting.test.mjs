@@ -56,7 +56,7 @@ test("(b) hint under the switch; switching off confirms, stronger after a core f
   assert.match(offConfirmText(false), /Keep it on if you use this profile anywhere else/);
   assert.match(offConfirmText(true), /another device may still be using this profile/);
   // a cancelled confirm reverts the switch (ui.js reverts on false)
-  assert.match(ui, /if \(ok === false && e\.target\.isConnected\) setToggleUi\("multidevice", "Multi-device", !on\)/);
+  assert.match(ui, /if \(ok === false && e\.target\.isConnected\) setToggleUi\("multidevice", !on\)/);
 });
 
 test("(c) download-limit note: skipped files stay on the relay; AGENTS.md fixed", () => {

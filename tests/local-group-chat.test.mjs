@@ -403,7 +403,7 @@ test("UI guards exist for p2pg: header line, hidden relay-only actions, gated en
   const { readFileSync } = await import("node:fs");
   const read = f => readFileSync(new URL("../app/js/" + f, import.meta.url), "utf8");
   const comp = read("components.js"), view = read("chat-view.js"), app = read("app.js"), ui = read("ui.js");
-  assert.match(ui, /p2pAvailable \|\| p2pOn \? `<button type="button" class="ctx-item" data-act="loop">[\s\S]{0,300}Velta Loop/, "the Loop entry stays when local chat is on without an engine");
+  assert.match(ui, /p2pAvailable \|\| p2pOn \? `<div class="ctx-item" data-act="loop"[\s\S]{0,400}Velta Loop/, "the Loop entry stays when local chat is on without an engine");
   assert.match(comp, /isP2pGroup[\s\S]{0,200}members[\s\S]{0,40}online/, "header shows N members · M online");
   const head = comp.slice(comp.indexOf("class VeltaChatHead"), comp.indexOf("VeltaChatHead.define()"));
   assert.match(head, /c\.isP2p \? "" : nameBadgesFor\(c\)/, "open Loop header has no wifi glyph");

@@ -2262,12 +2262,67 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   margin-left: auto; flex: none;
   color: var(--text-dim); font-size: 12.5px;
 }
+/* Switch rows carry a state word AND a checkbox (#676): only one auto
+   margin may stay in the row. The state's auto pins the pair to the row's
+   end; the checkbox's own auto would split the free space with it and
+   strand the state word mid-row, up to ~84px off its checkbox. */
+.ctx-item .ctx-state + input[type="checkbox"],
+.ctx-item .loop-state + input[type="checkbox"] { margin-left: 0; }
 .loop-sets {
   margin-top: 10px; padding-top: 4px;
   border-top: 1px solid var(--border);
 }
+/* Collapsed options: the summary rides the drawer-details anatomy, with the
+   same border chevron so the expand affordance is visible. */
+.loop-sets summary {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; padding: 8px 6px; cursor: pointer; user-select: none; list-style: none;
+  color: var(--text-dim); font-size: 13px;
+}
+.loop-sets summary::-webkit-details-marker { display: none; }
+.loop-sets summary::after {
+  content: ""; width: 8px; height: 8px; margin-left: auto; flex: none;
+  border-right: 2px solid var(--text-dim); border-bottom: 2px solid var(--text-dim);
+  transform: rotate(-45deg); transition: transform .15s;
+}
+.loop-sets[open] summary::after { transform: rotate(45deg); }
+@media (hover: hover) and (pointer: fine) {
+  .loop-sets summary:hover { color: var(--text); }
+}
 .loop-sets .ctx-item { width: 100%; }
-.loop-sets .ctx-item input[type="checkbox"] { margin-left: 10px; }
+/* Off state: the explainer up top, the Velta Loop switch pinned to the
+   bottom of the visible list area. The stretch is scoped through :has so
+   the other side views keep their natural content height — a viewport
+   fraction (the old --dvh * .6) floats the bottom control mid-air on tall
+   windows and overflows on short ones, because the measure is the wrong
+   box: the view lives inside #chat-list, not the viewport. */
+.side-view:has(.loop-off), .side-view:has(.loop-bottom) { min-height: 100%; display: flex; flex-direction: column; }
+.side-view:has(.loop-off) .side-view-rows, .side-view:has(.loop-bottom) .side-view-rows { flex: 1; }
+.loop-off { display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.loop-off .ctx-item { margin-top: auto; }
+/* The master switch is the screen's primary action: a button-like accent
+   card, distinct from the plain option rows above it. It stays a real
+   switch (role=switch, native label toggle) — only the look is a button. */
+.loop-bottom .ctx-item, .loop-off .ctx-item {
+  background: color-mix(in srgb, var(--accent-tint) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  font-weight: 500;
+  cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  .loop-bottom .ctx-item:hover, .loop-off .ctx-item:hover {
+    background: color-mix(in srgb, var(--accent-tint) 24%, transparent);
+  }
+}
+/* On state: Options + the switch ride a sticky bottom block — chat items
+   scroll under it (solid sidebar background) instead of mixing with the
+   options, and the switch keeps its bottom position in both states. */
+.loop-bottom {
+  position: sticky; bottom: 0;
+  margin-top: auto; /* few peers: still sits at the bottom of the view */
+  padding: 6px 0 2px;
+  background: var(--bg-sidebar);
+}
 
 /* Drawer spoiler with interface-scale radios */
 .drawer-details summary {
@@ -3840,7 +3895,8 @@ html[data-theme="light"] .webxdc-frame { color-scheme: light; background: var(--
 .lc-card.open .lc-card-body { display: block; }
 .lc-device { font-size: 13px; color: var(--text); }
 .lc-device b { color: var(--text); font-weight: 600; }
-.lc-actions { display: flex; gap: 8px; margin-top: 8px; }
+.lc-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: nowrap; }
+.lc-actions .btn-text { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 4px; padding-right: 4px; }
 .lc-sec { font-size: 12px; color: var(--text-dim); margin-top: 10px; opacity: .8; }
 .lc-row { display: flex; align-items: center; gap: 10px; padding: 8px 6px; border-radius: 10px; cursor: pointer; }
 @media (hover: hover) and (pointer: fine) {

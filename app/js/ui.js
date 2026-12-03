@@ -1466,7 +1466,7 @@ function notifyChecked(storageKey) {
 
 const IS_ANDROID = isAndroid();
 
-export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = null, onSetTheme, onOpenChat, onInvite, onProfile, onEditProfile, onInviteDomains, onWsRelays, p2pAvailable = false, p2pOn = false, onLoop, onRelays, accounts = [], currentAccountId = null, onAccountTap, theme, barHidden = [], onBarToggle, catsHidden = [], onCatToggle, mediaQuality = "0", onMediaQuality, downloadLimit = "0", onDownloadLimit, onReadReceipts, onClientMarker, onLowBatteryToggle, multiDeviceState = "loading", multiDeviceReenabled = false, onMultiDevice, onMultiDeviceKeep, onDrawerOpen, identityBackupAvailable = false, onIdentityBackup, onProxy = null, proxyLabel = "", onWsTransport = null, wsTransportLabel = "", onDiagnostics = null, onPushSection = null, onWebPushSection = null, backendKind = null, onExportSettings = null, onScheduled = null }) {
+export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = null, onSetTheme, onOpenChat, onInvite, onProfile, onEditProfile, onInviteDomains, onWsRelays, p2pAvailable = false, p2pOn = false, onLoop, onP2pToggle, onRelays, accounts = [], currentAccountId = null, onAccountTap, theme, barHidden = [], onBarToggle, catsHidden = [], onCatToggle, mediaQuality = "0", onMediaQuality, downloadLimit = "0", onDownloadLimit, onReadReceipts, onClientMarker, onLowBatteryToggle, multiDeviceState = "loading", multiDeviceReenabled = false, onMultiDevice, onMultiDeviceKeep, onDrawerOpen, identityBackupAvailable = false, onIdentityBackup, onProxy = null, proxyLabel = "", onWsTransport = null, wsTransportLabel = "", onDiagnostics = null, onPushSection = null, onWebPushSection = null, backendKind = null, onExportSettings = null, onScheduled = null }) {
   const inTauri = isTauri();
   const androidApp = IS_ANDROID && inTauri;
   const drawer = document.createElement("div");
@@ -1494,8 +1494,8 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
       <button type="button" class="ctx-item" data-act="saved">${ICON.bookmark}<span>${t("Saved Messages")}</span></button>
       <button type="button" class="ctx-item" data-act="invite">${ICON.invite}<span>${t("Invite friends (QR)")}</span></button>
       ${onPrivacySecurity ? `<button type="button" class="ctx-item" data-act="privacy-security">${ICON.shieldCheck}<span>${t("Privacy & security…")}</span></button>` : ""}
-      ${p2pAvailable || p2pOn ? `<button type="button" class="ctx-item" data-act="loop">${LOOP_SVG}<span class="ctx-stack"><span>Velta Loop</span><span class="ctx-sub">${t("Local chat on the same network")}</span></span><span class="ctx-state">${t(p2pOn ? "on" : "off")}</span></button>` : ""}
-      ${tauriInvoke() ? `<label class="ctx-item" data-setting="dash">${DASH_SVG}<span class="ctx-stack"><span data-lbl>${escapeHtml(toggleText("Velta Dash", localStorage.getItem("velta-iroh-xfer") !== "0" ? "on" : "off"))}</span><span class="ctx-sub">${escapeHtml(t("Fast transfer for files over 6 MB, directly between devices. It starts with a Velta contact after you both exchange a message; email is the fallback."))}</span></span><input type="checkbox" role="switch" data-toggle="iroh-xfer"${localStorage.getItem("velta-iroh-xfer") !== "0" ? " checked" : ""}></label>` : ""}
+      ${p2pAvailable || p2pOn ? `<div class="ctx-item" data-act="loop" role="button" tabindex="0">${LOOP_SVG}<span class="ctx-stack"><span>Velta Loop</span><span class="ctx-sub">${t("Local chat on the same network")}</span></span><span class="ctx-state">${t(p2pOn ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="p2p" aria-label="${escapeAttr(t("Velta Loop"))}"${p2pOn ? " checked" : ""}></div>` : ""}
+      ${tauriInvoke() ? `<label class="ctx-item" data-setting="dash">${DASH_SVG}<span class="ctx-stack"><span>${t("Velta Dash")}</span><span class="ctx-sub">${escapeHtml(t("Fast transfer for files over 6 MB, directly between devices. It starts with a Velta contact after you both exchange a message; email is the fallback."))}</span></span><span class="ctx-state">${t(localStorage.getItem("velta-iroh-xfer") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="iroh-xfer"${localStorage.getItem("velta-iroh-xfer") !== "0" ? " checked" : ""}></label>` : ""}
       <div class="drawer-sec">${t("Settings")}</div>
       <details class="drawer-details">
         <summary>${ICON.palette}<span data-theme-summary>${t("{label}: {state}", { label: t("Theme"), state: t(THEME_LABELS[theme] || "Auto") })}</span></summary>
@@ -1617,17 +1617,17 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
         </fieldset>
         <div class="bar-opts-hint">${t("Don't load attachments or link previews unless you choose to show them. Text and links stay visible.")}</div>
       </details>
-      <label class="ctx-item" title="${escapeHtml(t("Drops utm and click-id parameters when you paste or open a link. Undo brings them back."))}">${ICON.cleanLink}<span>${escapeHtml(toggleText("Strip tracking from links", trackingStripEnabled() ? "on" : "off"))}</span><input type="checkbox" role="switch" data-toggle="strip-trackers"${trackingStripEnabled() ? " checked" : ""}></label>
-      <label class="ctx-item">${ICON.enterKey}<span>${escapeHtml(toggleText("Send on Enter", localStorage.getItem("velta-send-enter") === "0" ? "off" : "on"))}</span><input type="checkbox" role="switch" data-toggle="send-enter"${localStorage.getItem("velta-send-enter") === "0" ? "" : " checked"}></label>
-      <label class="ctx-item" title="${escapeHtml(t("Off also stops seen-status sync between your own devices"))}">${ICON.tick2}<span>${escapeHtml(toggleText("Show and send read receipts", localStorage.getItem("velta-mdns") === "0" ? "off" : "on"))}</span><input type="checkbox" role="switch" data-toggle="read-receipts"${localStorage.getItem("velta-mdns") === "0" ? "" : " checked"}></label>
-      <label class="ctx-item" title="${escapeHtml(t(CLIENT_MARKER_HINT))}">${VELTA_MARK_SVG}<span>${escapeHtml(toggleText("Tell contacts I use Velta", localStorage.getItem("velta-client-marker") === "0" ? "off" : "on"))}</span><input type="checkbox" role="switch" data-toggle="client-marker"${localStorage.getItem("velta-client-marker") === "0" ? "" : " checked"}></label>
+      <label class="ctx-item" title="${escapeHtml(t("Drops utm and click-id parameters when you paste or open a link. Undo brings them back."))}">${ICON.cleanLink}<span>${t("Strip tracking from links")}</span><span class="ctx-state">${t(trackingStripEnabled() ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="strip-trackers"${trackingStripEnabled() ? " checked" : ""}></label>
+      <label class="ctx-item">${ICON.enterKey}<span>${t("Send on Enter")}</span><span class="ctx-state">${t(localStorage.getItem("velta-send-enter") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="send-enter"${localStorage.getItem("velta-send-enter") === "0" ? "" : " checked"}></label>
+      <label class="ctx-item" title="${escapeHtml(t("Off also stops seen-status sync between your own devices"))}">${ICON.tick2}<span>${t("Show and send read receipts")}</span><span class="ctx-state">${t(localStorage.getItem("velta-mdns") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="read-receipts"${localStorage.getItem("velta-mdns") === "0" ? "" : " checked"}></label>
+      <label class="ctx-item" title="${escapeHtml(t(CLIENT_MARKER_HINT))}">${VELTA_MARK_SVG}<span>${t("Tell contacts I use Velta")}</span><span class="ctx-state">${t(localStorage.getItem("velta-client-marker") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="client-marker"${localStorage.getItem("velta-client-marker") === "0" ? "" : " checked"}></label>
       <div class="bar-opts-hint ctx-hint">${escapeHtml(t(CLIENT_MARKER_HINT))}</div>
-      <label class="ctx-item" title="${escapeHtml(t("Copies messages you send to your other devices and syncs state between them"))}">${ICON.devices}<span>${escapeHtml(toggleText("Multi-device", mdLabel(multiDeviceState)))}</span><input type="checkbox" role="switch" data-toggle="multidevice"${multiDeviceState === "on" ? " checked" : ""}${multiDeviceState === "on" || multiDeviceState === "off" ? "" : ' aria-checked="mixed"'}></label>
+      <label class="ctx-item" title="${escapeHtml(t("Copies messages you send to your other devices and syncs state between them"))}">${ICON.devices}<span>${t("Multi-device")}</span><span class="ctx-state" data-md-state>${escapeHtml(mdLabel(multiDeviceState))}</span><input type="checkbox" role="switch" data-toggle="multidevice"${multiDeviceState === "on" ? " checked" : ""}${multiDeviceState === "on" || multiDeviceState === "off" ? "" : ' aria-checked="mixed"'}></label>
       <div class="bar-opts-hint ctx-hint" data-md-hint>${escapeHtml(t(MD_HINT))}</div>
       <div class="bar-opts-hint ctx-hint md-note" data-md-note${multiDeviceReenabled ? "" : " hidden"}><span>${escapeHtml(t(MD_REENABLED_NOTE))}</span> <span class="md-note-acts"><button type="button" class="btn-text" data-md-off>${t("Turn off again")}</button><button type="button" class="btn-text" data-md-keep>${t("Keep on")}</button></span></div>
-      ${androidApp ? `<label class="ctx-item" title="${escapeHtml(t("While the phone is under 10% and off the charger, your latest message in each chat gets a 🪫 reaction so the other side knows replies may stop. Recipients see it as a normal reaction; other clients show the emoji only."))}">${ICON.battery}<span>${escapeHtml(toggleText("Low-battery marker", localStorage.getItem("velta-low-battery-react") === "1" ? "on" : "off"))}</span><input type="checkbox" role="switch" data-toggle="low-battery"${localStorage.getItem("velta-low-battery-react") === "1" ? " checked" : ""}></label>` : ""}
-      <label class="ctx-item">${ICON.download}<span>${escapeHtml(toggleText("Remember scroll position in chats", localStorage.getItem("velta-remember-scroll") === "0" ? "off" : "on"))}</span><input type="checkbox" role="switch" data-toggle="remember-scroll"${localStorage.getItem("velta-remember-scroll") === "0" ? "" : " checked"}></label>
-      <label class="ctx-item">${ICON.demo}<span>${escapeHtml(toggleText("Demo mode", localStorage.getItem("velta-mock") === "1" ? "on" : "off"))}</span><input type="checkbox" role="switch" data-toggle="demo"${localStorage.getItem("velta-mock") === "1" ? " checked" : ""}></label>
+      ${androidApp ? `<label class="ctx-item" title="${escapeHtml(t("While the phone is under 10% and off the charger, your latest message in each chat gets a 🪫 reaction so the other side knows replies may stop. Recipients see it as a normal reaction; other clients show the emoji only."))}">${ICON.battery}<span>${t("Low-battery marker")}</span><span class="ctx-state">${t(localStorage.getItem("velta-low-battery-react") === "1" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="low-battery"${localStorage.getItem("velta-low-battery-react") === "1" ? " checked" : ""}></label>` : ""}
+      <label class="ctx-item">${ICON.download}<span>${t("Remember scroll position in chats")}</span><span class="ctx-state">${t(localStorage.getItem("velta-remember-scroll") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="remember-scroll"${localStorage.getItem("velta-remember-scroll") === "0" ? "" : " checked"}></label>
+      <label class="ctx-item">${ICON.demo}<span>${t("Demo mode")}</span><span class="ctx-state">${t(localStorage.getItem("velta-mock") === "1" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="demo"${localStorage.getItem("velta-mock") === "1" ? " checked" : ""}></label>
       ${onExportSettings ? `<button type="button" class="ctx-item" data-act="export-settings" title="${escapeHtml(t("Sends your Velta preferences as one text message to Saved Messages, so another device can apply them. No relays, keys or addresses."))}">${ICON.bookmarkExport}<span>${t("Export settings to Saved Messages")}</span></button>` : ""}
       ${onScheduled ? `<button type="button" class="ctx-item" data-act="scheduled">${ICON.clock}<span>${t("Scheduled messages")}</span></button>` : ""}
       <button type="button" class="ctx-item" data-act="about">${ICON.info}<span>${t("About Velta")}</span></button>
@@ -1814,7 +1814,7 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     const on = e.target.checked;
     if (on) localStorage.removeItem("velta-client-marker");
     else localStorage.setItem("velta-client-marker", "0");
-    setToggleUi("client-marker", "Tell contacts I use Velta", on);
+    setToggleUi("client-marker", on);
     onClientMarker?.(on);
     toast(toggleText("Tell contacts I use Velta", on ? "on" : "off"));
   });
@@ -1822,7 +1822,7 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     const on = e.target.checked;
     if (on) localStorage.removeItem("velta-mdns");
     else localStorage.setItem("velta-mdns", "0");
-    setToggleUi("read-receipts", "Show and send read receipts", on);
+    setToggleUi("read-receipts", on);
     onReadReceipts?.(on);
     toast(toggleText("Read receipts", on ? "on" : "off"));
   });
@@ -1834,16 +1834,16 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     const on = e.target.checked;
     e.target.indeterminate = false;
     e.target.removeAttribute("aria-checked");
-    setToggleUi("multidevice", "Multi-device", on);
+    setToggleUi("multidevice", on);
     const ok = await onMultiDevice?.(on);
-    if (ok === false && e.target.isConnected) setToggleUi("multidevice", "Multi-device", !on);
+    if (ok === false && e.target.isConnected) setToggleUi("multidevice", !on);
     else if (ok !== false) toast(toggleText("Multi-device", on ? "on" : "off"));
   });
   drawer.querySelector("[data-md-off]")?.addEventListener("click", async e => {
     e.preventDefault();
     const ok = await onMultiDevice?.(false, { quick: true });
     if (ok !== false) {
-      setToggleUi("multidevice", "Multi-device", false);
+      setToggleUi("multidevice", false);
       toast(t("Multi-device off"));
     }
   });
@@ -1854,7 +1854,7 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
   drawer.querySelector('[data-toggle="low-battery"]')?.addEventListener("change", e => {
     const on = e.target.checked;
     localStorage.setItem("velta-low-battery-react", on ? "1" : "0");
-    setToggleUi("low-battery", "Low-battery marker", on);
+    setToggleUi("low-battery", on);
     onLowBatteryToggle?.(on);
     toast(toggleText("Low-battery marker", on ? "on" : "off"));
   });
@@ -1924,12 +1924,18 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
   // Send on Enter / Remember scroll position / Demo mode): the checkbox is the state indicator, the span keeps the
   // human-readable "Name: on/off" form. The rows are labels, not data-act
   // buttons — a click must only flip the checkbox, never close the drawer.
-  const setToggleUi = (key, label, on) => {
+  // The label is static; only the trailing state word updates.
+  const setToggleUi = (key, on) => {
     const row = drawer.querySelector(`[data-toggle="${key}"]`);
     if (row) row.checked = on;
-    const span = drawer.querySelector(`[data-toggle="${key}"]`)?.closest(".ctx-item")?.querySelector("[data-lbl], span");
-    if (span) span.textContent = toggleText(label, on ? "on" : "off");
+    const state = row?.closest(".ctx-item")?.querySelector(".ctx-state");
+    if (state) state.textContent = t(on ? "on" : "off");
   };
+
+  drawer.querySelector('[data-toggle="p2p"]')?.addEventListener("change", e => {
+    setToggleUi("p2p", e.target.checked);
+    onP2pToggle?.(e.target.checked); // flips the real state; rebuilds the drawer
+  });
 
   // #470 Velta Dash: the transfer reads this pref live (iroh-xfer.js); the
   // event re-announces the capability and refreshes the chat header badge.
@@ -1937,7 +1943,7 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     const on = e.target.checked;
     if (on) localStorage.removeItem("velta-iroh-xfer");
     else localStorage.setItem("velta-iroh-xfer", "0");
-    setToggleUi("iroh-xfer", "Velta Dash", on);
+    setToggleUi("iroh-xfer", on);
     toast(toggleText("Velta Dash", on ? "on" : "off"));
     window.dispatchEvent(new CustomEvent("velta-dash", { detail: on }));
   });
@@ -1963,14 +1969,14 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
   drawer.querySelector('[data-toggle="strip-trackers"]')?.addEventListener("change", e => {
     const on = e.target.checked;
     setTrackingStripEnabled(on);
-    setToggleUi("strip-trackers", "Strip tracking from links", on);
+    setToggleUi("strip-trackers", on);
     toast(toggleText("Strip tracking from links", on ? "on" : "off"));
   });
   drawer.querySelector('[data-toggle="send-enter"]')?.addEventListener("change", e => {
     const on = e.target.checked;
     if (on) localStorage.removeItem("velta-send-enter");
     else localStorage.setItem("velta-send-enter", "0");
-    setToggleUi("send-enter", "Send on Enter", on);
+    setToggleUi("send-enter", on);
     const composer = document.getElementById("composer-input");
     if (composer) composer.enterKeyHint = on ? "send" : "enter";
     toast(toggleText("Send on Enter", on ? "on" : "off"));
@@ -1981,18 +1987,32 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     const on = e.target.checked;
     if (on) localStorage.removeItem("velta-remember-scroll");
     else localStorage.setItem("velta-remember-scroll", "0");
-    setToggleUi("remember-scroll", "Remember scroll position in chats", on);
+    setToggleUi("remember-scroll", on);
     toast(toggleText("Remember scroll position in chats", on ? "on" : "off"));
   });
   drawer.querySelector('[data-toggle="demo"]')?.addEventListener("change", e => {
     const on = e.target.checked;
     localStorage.setItem("velta-mock", on ? "1" : "0");
-    setToggleUi("demo", "Demo mode", on);
+    setToggleUi("demo", on);
     toast(toggleText("Demo mode", on ? "on" : "off") + " — " + t("reloading"));
     setTimeout(() => location.reload(), 600);
   });
 
+  // The Loop row is a div (it hosts a real switch), so keyboard activation
+  // is explicit: Enter/Space on the row navigates, the switch stays native.
+  drawer.querySelector('[data-act="loop"]')?.addEventListener("keydown", e => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      close();
+      onLoop?.();
+    }
+  });
+
   drawer.addEventListener("click", e => {
+    // A switch inside a navigable row (Velta Loop) toggles only — it must
+    // not also trigger the row's action.
+    if (e.target.closest("input, select, textarea")) return;
     const btn = e.target.closest("[data-act]");
     if (!btn) return;
     const act = btn.dataset.act;

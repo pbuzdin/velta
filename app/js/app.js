@@ -1995,6 +1995,7 @@ async function renderLocalChatCard() {
 // Same model (hubModel), same actions, re-rendered on the same events.
 // The on/off switch (and the typing/seal settings) live HERE, not in the
 // drawer — KMP parity (its Loop screen owns the enable switch).
+let loopStartRetries = 0;
 async function applyP2pEnabled(enable) {
   try {
     await setP2pEnabled(enable);
@@ -2020,6 +2021,15 @@ async function applyP2pEnabled(enable) {
 }
 
 async function renderLoopView() {
+  // Static off screen: once it is up, core events have nothing to update
+  // here — skip the hubModel() round trip and the wholesale innerHTML
+  // rebuild they used to trigger (the side view lives in #chat-list, so
+  // every event showed as the chat list rerendering). A toggle re-renders
+  // through applyP2pEnabled, which re-enters with the pref flipped.
+  if (listView === "loop" && !p2pEnabled() && !loopStartRetries) {
+    const rows = document.querySelector(".side-view-rows");
+    if (rows?.dataset.loopOff === "1") return;
+  }
   const seq = ++lcCardSeq;
   const model = await hubModel().catch(() => null);
   if (seq !== lcCardSeq) return; // superseded by a newer render
@@ -2028,12 +2038,37 @@ async function renderLoopView() {
     // explains itself and offers the switch, instead of an empty shell.
     if (listView === "loop" && !model) {
       const rows = sideViewShell(t("Velta Loop"), t("Local chat on the same network"));
-      rows.innerHTML = `<div class="side-view-sub">${escapeHtml(t("Local chat is off. Turn it on to pair nearby devices and use local groups — everything stays on your network."))}</div>
-        <button type="button" class="chat-item side-option" data-loop-on><span class="side-option-label">${escapeHtml(t("Turn on local chat"))}</span>${svg(P.chevronRight, "side-option-arrow")}</button>`;
-      rows.querySelector("[data-loop-on]").addEventListener("click", () => applyP2pEnabled(true));
+      if (p2pEnabled() && loopStartRetries < 20) {
+        // The pref is on but the engine is still binding (iroh endpoint,
+        // vault) — hubModel() fails until it is up. Say so and poll, instead
+        // of showing the off state under a Turn-on button that looks dead
+        // (the "very long delay" report).
+        loopStartRetries++;
+        rows.innerHTML = `<div class="loop-off"><div class="side-view-sub">${escapeHtml(t("Starting local chat…"))}</div></div>`;
+        setTimeout(() => { if (listView === "loop") renderLoopView(); }, 750);
+      } else {
+        loopStartRetries = 0;
+        rows.dataset.loopOff = "1";
+        // Same switch row the on state carries, pinned to the bottom: one
+        // control for the feature in both states, same place.
+        rows.innerHTML = `<div class="loop-off"><div class="side-view-sub">${escapeHtml(t("Local chat is off. Turn it on to pair nearby devices and use local groups — everything stays on your network."))}</div>
+          <label class="ctx-item">${LOOP_SVG}<span>${t("Velta Loop")}</span><span class="loop-state">${t("off")}</span><input type="checkbox" role="switch" data-loop-set="p2p"></label></div>`;
+        rows.querySelector('[data-loop-set="p2p"]').addEventListener("change", e => {
+          const input = e.target;
+          if (!input.checked) return;
+          input.disabled = true;
+          const state = input.closest(".ctx-item")?.querySelector(".loop-state");
+          if (state) state.textContent = t("Starting local chat…");
+          applyP2pEnabled(true);
+        });
+      }
     }
     return;
   }
+  loopStartRetries = 0;
+  // The Options details is user state — an event-driven re-render of the
+  // view must not collapse it under the user's cursor.
+  const optionsWasOpen = document.querySelector(".loop-sets")?.open ?? false;
   const rows = sideViewShell(t("Velta Loop"), t("Local chat on the same network"));
   const short = (model.device.nodeId || "").slice(0, 8);
   rows.innerHTML = `
@@ -2064,11 +2099,15 @@ async function renderLoopView() {
       <span class="lc-row-queued">${escapeHtml(g.removed ? t("closed") : t("{members} members · {online} online", { members: g.members, online: g.online }))}</span>
       <button type="button" class="btn-text lc-chat" data-chat="${escapeAttr(g.id)}" title="${escapeHtml(t("Open group"))}" aria-label="${escapeAttr(t("Open group {name}", { name: g.name }))}">${escapeHtml(t("Chat"))}</button>
     </div>`).join("")}
-    <div class="loop-sets">
-      <label class="ctx-item">${LOOP_SVG}<span>${t("Velta Loop")}</span><span class="loop-state">${t("on")}</span><input type="checkbox" role="switch" data-loop-set="p2p" checked></label>
-      <label class="ctx-item" title="${escapeHtml(t("Show when someone in a local chat is typing, and let them see when you are. Hints are live only and never stored."))}">${ICON.typing}<span>${t("Typing indicator")}</span><span class="loop-state">${t(localStorage.getItem("velta-p2p-typing") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-loop-set="p2p-typing"${localStorage.getItem("velta-p2p-typing") !== "0" ? " checked" : ""}></label>
+    <div class="loop-bottom">
+    <details class="loop-sets"><summary>${t("Options")}</summary>
+    <label class="ctx-item" title="${escapeHtml(t("Show when someone in a local chat is typing, and let them see when you are. Hints are live only and never stored."))}">${ICON.typing}<span>${t("Typing indicator")}</span><span class="loop-state">${t(localStorage.getItem("velta-p2p-typing") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-loop-set="p2p-typing"${localStorage.getItem("velta-p2p-typing") !== "0" ? " checked" : ""}></label>
       <label class="ctx-item" title="${escapeHtml(t("Stored on this device only. Transfers stay end-to-end encrypted either way."))}">${ICON.lock}<span>${t("Encrypt stored media")}</span><span class="loop-state">${t(localStorage.getItem("velta-p2p-seal") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-loop-set="p2p-seal"${localStorage.getItem("velta-p2p-seal") !== "0" ? " checked" : ""}></label>
+    </details>
+    <label class="ctx-item">${LOOP_SVG}<span>${t("Velta Loop")}</span><span class="loop-state">${t("on")}</span><input type="checkbox" role="switch" data-loop-set="p2p" checked></label>
     </div>`;
+  const details = rows.querySelector(".loop-sets");
+  if (details && optionsWasOpen) details.open = true;
   const invoke = tauriInvoke();
   const renderQr = text => core.createQrSvg(text);
   rows.querySelector("[data-invite]").addEventListener("click", () => {
@@ -2118,7 +2157,10 @@ async function renderLoopView() {
     const state = input.closest(".ctx-item")?.querySelector(".loop-state");
     if (state) state.textContent = t(on ? "on" : "off");
   };
-  rows.querySelector('[data-loop-set="p2p"]').addEventListener("change", e => applyP2pEnabled(e.target.checked));
+  rows.querySelector('[data-loop-set="p2p"]').addEventListener("change", e => {
+    setLoopState(e.target, e.target.checked);
+    applyP2pEnabled(e.target.checked);
+  });
   rows.querySelector('[data-loop-set="p2p-typing"]').addEventListener("change", e => {
     const on = e.target.checked;
     if (on) localStorage.removeItem("velta-p2p-typing");
@@ -6343,8 +6385,8 @@ function paintMultiDevice() {
     box.checked = multiDeviceState === "on";
     box.indeterminate = !known;
     if (known) box.removeAttribute("aria-checked"); else box.setAttribute("aria-checked", "mixed");
-    const span = box.closest(".ctx-item")?.querySelector("span");
-    if (span) span.textContent = t("Multi-device: {state}", { state: mdLabel(multiDeviceState) === "…" ? "…" : t(mdLabel(multiDeviceState)) });
+    const state = box.closest(".ctx-item")?.querySelector(".ctx-state");
+    if (state) state.textContent = mdLabel(multiDeviceState) === "…" ? "…" : t(mdLabel(multiDeviceState));
   }
   const note = root?.querySelector("[data-md-note]");
   if (note) note.hidden = !multiDeviceReenabled;
@@ -6543,6 +6585,7 @@ function rebuildDrawer() {
     p2pAvailable: p2pAvailable(),
     p2pOn: p2pEnabled(),
     onLoop: () => setListView("loop"),
+    onP2pToggle: (enable) => applyP2pEnabled(enable),
     accounts: state.accounts,
     currentAccountId: core.accountId,
     onAccountTap: accountTapFlow,
