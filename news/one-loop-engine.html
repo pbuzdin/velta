@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>One Loop engine, two apps — Velta</title>
+  <meta name="description" content="The device-to-device Loop engine now lives in one shared crate for the desktop app and the Kotlin Android client — 7,000 fewer lines, and fixes that land once land everywhere.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+    <p><a href="/news">News</a></p>
+    <p class="kicker">Engineering</p>
+    <h1>One Loop engine, two apps</h1>
+    <p><time>3 December 2026</time> · 3 min read</p>
+    <p>The device-to-device Loop engine now lives in one shared crate for the desktop app and the Kotlin Android client — 7,000 fewer lines, and fixes that land once land everywhere.</p>
+    <div class="body">
+      <p>Velta Loop is the part of Velta that talks straight from device to device: local chat, folder sends, and media transfers that never touch a server. It was also the one place where Velta kept two full copies of the same engine — one inside the desktop app, one inside the newer Kotlin Android client. The copies started identical. They did not stay that way.</p>
+<p>That drift had a price you could see. A transfer fix would ship on the desktop and the Kotlin client would still freeze at 99%. The Kotlin copy was a whole protocol version behind, so its transfers ran on the slower, older framing. Every audit finding had to be fixed twice, and twice it was caught only on one side first.</p>
+<h2>What changed</h2>
+<p>The engine is now a single shared crate, <code>velta-p2p</code>, and both apps are thin shells around it: the desktop keeps its command surface, the Android client keeps its JNI bridge, and everything in between — pairing, the wire protocol, groups, folder zips, the encrypted-at-rest store — exists exactly once. About 7,000 lines of duplicate Rust are gone.</p>
+<p>For the Kotlin client this is not just housekeeping. It jumps straight to the current transfer protocol: streamed sends that no longer load whole files into memory, the newer chunk framing, and the fix for the transfer bar that stalled just short of done. Older peers keep working — the protocol falls back a version when it has to.</p>
+<h2>What you will notice</h2>
+<p>Nothing new to tap, on purpose. The desktop app behaves exactly as before. What changes is the curve: a Loop fix now ships to every Velta client at once, the Kotlin Android client stops lagging a protocol version behind, and roughly 7,000 fewer lines stand between a review and a release. The engine's own test suite — a hundred tests that had no CI runner before — now runs on every change.</p>
+<p>The change is in review now and rides an upcoming release. If you use Loop between a desktop and the Kotlin client, that pair is the one to watch: it gains the most.</p>
+<ul><li><a href="https://github.com/pbuzdin/velta/pull/672">The merge, in review (PR #672)</a></li></ul>
+    </div>
+    <aside>
+      <h2>Get the current build</h2>
+      <p>The current build for Android, Windows, and macOS, plus notes for a self-hosted browser copy.</p>
+      <p><strong><a href="/#download">Download</a></strong></p>
+    </aside>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Compare</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
