@@ -3714,38 +3714,6 @@ object VeltaIcons {
         }.build()
     }
 
-    /** app/js/icons.js P.veltaMark — house style: 24 grid, stroke 2, round caps. */
-    val veltaMark: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "VeltaIcons.VeltaMark",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            addPath(
-                pathData = PathData {
-        moveTo(6.0f, 4.0f)
-        lineToRelative(6.0f, 16.0f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(18.0f, 4.0f)
-        lineToRelative(-3.0f, 10.5f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-        }.build()
-    }
-
     /** app/js/icons.js P.shield — house style: 24 grid, stroke 2, round caps. */
     val shield: ImageVector by lazy {
         ImageVector.Builder(
