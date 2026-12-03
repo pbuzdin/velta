@@ -4,7 +4,9 @@
   "identifier": "org.velta",
   "version": "1.5.9",
   "build": {
-    "frontendDist": "../../app"
+    "beforeDevCommand": "node ../scripts/build-tauri-frontend.mjs",
+    "beforeBuildCommand": "node ../scripts/build-tauri-frontend.mjs",
+    "frontendDist": "../dist"
   },
   "app": {
     "withGlobalTauri": true,

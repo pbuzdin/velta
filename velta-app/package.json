@@ -1,0 +1,11 @@
+{
+  "name": "velta-app-frontend-build",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node ../scripts/build-tauri-frontend.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

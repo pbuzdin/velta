@@ -1,4 +1,11 @@
 fn main() {
+    // `frontendDist` points at `../dist` (gitignored, built by esbuild via
+    // `beforeBuildCommand`). For plain `cargo test` / `cargo check` on a fresh
+    // checkout (no `custom-protocol` asset embed), create an empty directory so
+    // `tauri_build::build()` succeeds without requiring `npm ci` first.
+    if std::env::var_os("CARGO_FEATURE_CUSTOM_PROTOCOL").is_none() {
+        let _ = std::fs::create_dir_all("../dist");
+    }
     tauri_build::build();
     // `cargo test` on Windows: tauri-build embeds its Common-Controls v6
     // manifest into the *bin* target only. Without it, test binaries bind the

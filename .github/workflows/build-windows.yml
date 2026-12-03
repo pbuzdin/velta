@@ -58,7 +58,7 @@ jobs:
       - name: Record bundle cache key
         id: bundle-key
         shell: bash
-        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'app/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-windows.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'velta-app/package.json', 'velta-app/package-lock.json', 'scripts/build-tauri-frontend.mjs', 'app/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-windows.yml') }}" >> "$GITHUB_OUTPUT"
 
       # Hash sidecar inputs BEFORE rust-cache restores core/target/, which
       # would change hashFiles('core/**'). Restore the exe AFTER rust-cache
@@ -113,6 +113,11 @@ jobs:
         with:
           path: velta-app/src-tauri/target/release/bundle
           key: bundles-unsigned-windows-x64-rust1.98${{ github.event_name == 'pull_request' && '-pr' || '' }}-${{ steps.bundle-key.outputs.hash }}
+
+      - name: Install frontend bundler (esbuild)
+        if: steps.bundle.outputs.cache-hit != 'true'
+        working-directory: ./velta-app
+        run: npm ci --no-fund --no-audit
 
       # Pull-request builds bundle unsigned (no updater artifacts, no signing
       # secrets in the job); push, tag and manual builds sign the updater

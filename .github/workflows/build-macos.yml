@@ -90,6 +90,10 @@ jobs:
           echo "$REPLY"
           echo "$REPLY" | grep -q deltachat_core_version
 
+      - name: Install frontend bundler (esbuild)
+        working-directory: ./velta-app
+        run: npm ci --no-fund --no-audit
+
       - name: Build Tauri macOS app + DMG
         working-directory: ./velta-app
         env:
