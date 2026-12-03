@@ -18,7 +18,7 @@ test("the unused extract_zip_entries command is gone (#610)", () => {
 
 test("lock_now and process start purge decrypted open-docs copies on desktop (#611)", () => {
   assert.match(fn("async fn lock_now("), /purge_open_docs\(&app\)/);
-  assert.match(rs, /#\[cfg\(not\(target_os = "android"\)\)\]\s*purge_open_docs\(app\.handle\(\)\);/);
+  assert.match(rs, /#\[cfg\(not\(target_os = "android"\)\)\]\s*\{[\s\S]*?purge_open_docs\(&housekeeping_handle\);/);
   assert.match(fn("fn purge_open_docs("), /remove_dir_all\(base\.join\(OPEN_DOCS_DIR\)\)/);
 });
 

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { JsonRpcCore } from "../app/js/rpc-core.js";
 
 const A = 1;
@@ -76,4 +77,26 @@ test("the long-parked event poll is excluded from the histogram", async () => {
   respond(transport.sent.at(-1), []);
   await p;
   assert.deepEqual(core.perfSummary(), []);
+});
+
+test("boot overlaps media_base_url with getAccount and defers battery exemption past first paint", () => {
+  const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
+  const boot = app.slice(app.indexOf("async function boot()"), app.indexOf("// ---- Scheduled messages"));
+
+  const mediaStart = boot.indexOf('mediaInvoke("media_base_url")');
+  const getAcc = boot.indexOf("core.getAccount()");
+  const mediaAwait = boot.indexOf("await mediaBasePromise");
+  const drawer = boot.indexOf("rebuildDrawer()");
+  assert.ok(mediaStart > 0 && getAcc > 0 && mediaAwait > 0 && drawer > 0);
+  assert.ok(mediaStart < getAcc, "media_base_url should start before getAccount()");
+  assert.ok(mediaAwait < drawer, "mediaBasePromise should be awaited before rebuildDrawer()");
+
+  const uiMark = boot.indexOf('bootMark("velta-boot:ui")');
+  const batteryCall = boot.indexOf("askBatteryExemption()");
+  assert.ok(uiMark > 0 && batteryCall > 0);
+  assert.ok(batteryCall > uiMark, "askBatteryExemption() must run after first paint (velta-boot:ui)");
+  assert.doesNotMatch(boot.slice(0, uiMark), /await askBatteryExemption\(/);
+
+  // Desktop background boot emits velta-db-key-issue if it finishes after WebView load.
+  assert.match(app, /listen\("velta-db-key-issue"/);
 });
