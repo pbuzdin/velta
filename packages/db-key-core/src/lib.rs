@@ -775,9 +775,9 @@ mod tests {
         assert_eq!(n, 1, "database untouched");
     }
 
-    /// Crash points of a rekey: (a) marker set, live file still old — the
-    /// rekey is redone; (c) swap done, marker left — nothing to do and the
-    /// old copy is pruned. A live file that opens with either key is whole.
+    /// Crash point of a rekey: (a) marker set, live file still old — the
+    /// rekey is redone over the half-written `.enc`. (The other crash point,
+    /// swap done with the marker left, is host policy: see the shim tests.)
     #[test]
     fn rekey_crash_between_steps_leaves_a_database_that_opens_with_one_key() {
         let old = old_of(KEY2);
@@ -809,29 +809,8 @@ mod tests {
         assert!(!dir.join("1/dc.db.rekeying").exists());
 
         // (c) stopped after the swap, marker still there: the new file is live.
-        let dir = tmpdir("rekey-crash-c");
-        let db = {
-            let p = dir.join("1/dc.db");
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            let c = Connection::open(&p).unwrap();
-            c.pragma_update(None, "key", format!("x'{KEY2}'")).unwrap();
-            c.execute_batch(
-                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
-                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
-                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
-                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
-                 INSERT INTO config (keyname, value) VALUES ('addr', 'a@example.org');
-                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);
-                 INSERT INTO msgs (txt) VALUES ('hello'), ('loop');",
-            )
-            .unwrap();
-            p
-        };
-        fs::write(dir.join("1/dc.db.rekeying"), b"1").unwrap();
-        let p = prepare_dbs(account_dbs(&dir, &["plain.bak"], &log_noop), Some(KEY2), &log_noop);
-        assert_eq!(p.already, 1);
-        assert_eq!(keyed_count(&db, KEY2, "SELECT count(*) FROM msgs"), 2);
-        assert!(!dir.join("1/dc.db.rekeying").exists());
-        assert!(!dir.join("1/dc.db.oldkey.bak").exists());
+        // Clearing a leftover `rekeying` marker is the HOST's job (the shim's
+        // `prepare` owns rekeys; `prepare_dbs` here only knows the `migrating`
+        // marker) — covered by the shim's own rekey tests, not here.
     }
 }
