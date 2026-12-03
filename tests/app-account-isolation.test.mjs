@@ -17,6 +17,9 @@ const scripts = [
   ["async function openChat(", "// Android BACK / gesture"],
   ["function accountIsCurrent(", "// Tell the frontend where blobs live"],
   ['diagnostics.addEventListener("changed"', "/* ---------------- DOM budget watchdog"],
+  // The presence refresher + the head swap it gates (#678): the slice
+  // declaration overwrites the context's no-op stub below.
+  ['function renderChatHead(', '/* ---------------- chat open/close'],
 ].map(([start, end]) => {
   const from = source.indexOf(start);
   assert.notEqual(from, -1, `Missing app.js marker: ${start}`);
@@ -176,7 +179,7 @@ function setup(t) {
   for (const script of scripts) script.runInContext(context);
   const app = new Script(`
     chatView = testChatView;
-    ({ state, refreshChatList, scheduleChatListRefresh, scheduleChatListUpdate, renderChatList, openChat, closeChatUI,
+    ({ state, refreshChatList, scheduleChatListRefresh, scheduleChatListUpdate, renderChatList, openChat, closeChatUI, refreshChatHeadPresence, setListView,
        get archivedCount() { return archivedCount; },
        get inFlight() { return chatListInFlight; },
        get navigation() { return chatNavigation; },
@@ -705,4 +708,44 @@ test("chat list mounts the first rows and ghosts the rest, upgrading on approach
   const upgraded = node("chat-list").children.find(el => el.tagName === "VELTA-CHAT-ITEM" && el.chat?.id === 41);
   assert.ok(upgraded, "the ghost became a real row with its chat data");
   assert.equal(node("chat-list").children.filter(el => el.classList?.contains("chat-item-ghost")).length, 19);
+});
+
+test("refreshChatHeadPresence diffs the head contact before replacing it (#678)", async t => {
+  const { app, node, core } = setup(t);
+  const contact = { name: "Alice", online: false, lastSeen: 100, avatar: null, bot: false, color: "#123456" };
+  core.getContact = async () => ({ ...contact });
+  app.state.chats = [{ id: 5, kind: "single", name: "Alice", contactId: 9, contact: { ...contact } }];
+  app.state.activeChatId = 5;
+  const head = node("chat-head-info").appendChild(node("chat-head"));
+  head.chat = app.state.chats[0];
+  app.state.activeChatHead = head;
+  if (!app.refreshChatHeadPresence.toString().includes("CHAT_HEAD_CONTACT_FIELDS")) throw new Error("STUB-OR-STALE: " + app.refreshChatHeadPresence.toString().slice(0, 60));
+
+  // Identical data: no swap — the header element (and its hover/focus
+  // state) survives the refresh.
+  await app.refreshChatHeadPresence(5);
+  assert.equal(node("chat-head-info").children[0], head, "unchanged contact keeps the head element");
+
+  // Presence flipped: exactly one swap, and the new contact lands.
+  core.getContact = async () => ({ ...contact, online: true });
+  await app.refreshChatHeadPresence(5);
+  const fresh = node("chat-head-info").children[0];
+  assert.notEqual(fresh, head, "changed presence swaps the head");
+  assert.equal(fresh.chat.contact.online, true);
+});
+
+test("refreshChatList defers the fetch while another view owns the list, flushes on return (#678)", async t => {
+  const { app, core, timers } = setup(t);
+  const calls = deferCalls(core, "getChatList");
+  app.listView = "loop";
+
+  await app.refreshChatList();
+  assert.equal(calls.length, 0, "no fetch for a view that does not render the list");
+
+  app.setListView("chats");
+  const draining = flushTimers(timers);
+  await nextTurn();
+  assert.equal(calls.length, 1, "the deferred fetch runs on return to the chats view");
+  calls[0].resolve([chat("B")]);
+  await draining;
 });
