@@ -134,7 +134,7 @@ test("app.js boot sync is write-elided and non-critical boot RPCs are deferred",
   const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
   // The four managed keys go through syncConfig, not raw setConfig chains.
   for (const k of ["media_quality", "download_limit", "mdns_enabled", "ui.velta.client_marker"]) {
-    assert.match(app, new RegExp(`core\\.syncConfig\\?\\.\\("${k.replace(/\./g, "\\.")}"`));
+    assert.match(app, new RegExp(`core\\.syncConfig\\?\\.\\("${k.replace(/\\/g, "\\\\").replace(/\./g, "\\.")}"`));
   }
   assert.doesNotMatch(app, /core\.setConfig\?\.\("media_quality", savedMq\)/);
   // Boot relay refresh, system info, contact sweep and the self vCard wait
