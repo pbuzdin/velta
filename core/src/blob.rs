@@ -578,7 +578,10 @@ fn ensure_encrypted(context: &Context, path: &Path) -> Result<()> {
     // refuses while any handle holds the file (AV scan, search indexer, a
     // media preview). Retry transient locks with backoff; a persistently
     // locked blob stays plaintext and the next migration pass retries it.
-    for attempt in 1..=4u32 {
+    // Encrypt once. Our own read handle must be closed before the rename:
+    // Windows cannot replace a file that is still open, and the open input
+    // here made every persist fail with os error 5.
+    let mut temp = {
         let mut input = std::fs::File::open(path)?;
         let len = input.metadata()?.len();
         let mut temp = tempfile::Builder::new().prefix("tmp-").tempfile_in(
@@ -586,12 +589,16 @@ fn ensure_encrypted(context: &Context, path: &Path) -> Result<()> {
                 .context("attachment has no parent directory")?,
         )?;
         attachment::encrypt(&key, &mut input, len, temp.as_file_mut())?;
-        temp.as_file().sync_all()?;
+        temp
+    };
+    temp.as_file().sync_all()?;
+    for attempt in 1..=4u32 {
         match temp.persist(path) {
             Ok(_) => return Ok(()),
             Err(err) => {
                 if attempt < 4 && is_transient_lock(&err.error) {
                     std::thread::sleep(std::time::Duration::from_millis(150 * u64::from(attempt)));
+                    temp = err.file;
                     continue;
                 }
                 return Err(err.error.into());
