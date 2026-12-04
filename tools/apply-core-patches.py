@@ -4010,7 +4010,10 @@ forged\\r\\n";
 /// - the walk stopped at the newest seen incoming message, so candidates
 ///   are the fresh/noticed messages ordered after every seen one in the
 ///   message list's `(timestamp, id)` order; the oldest candidate wins.
-pub async fn get_first_unread_msg_id(context: &Context, chat_id: ChatId) -> Result<Option<MsgId>> {
+pub async fn get_first_unread_msg_id(
+    context: &Context,
+    chat_id: ChatId,
+) -> Result<Option<MsgId>> {
     let ids = context
         .sql
         .query_map_vec(
@@ -4034,7 +4037,10 @@ pub async fn get_first_unread_msg_id(context: &Context, chat_id: ChatId) -> Resu
                 MessageState::InNoticed,
                 MessageState::InSeen,
             ),
-            |row| row.get::<_, MsgId>(0),
+            |row| {
+                let msg_id: MsgId = row.get(0)?;
+                Ok(msg_id)
+            },
         )
         .await?;
     Ok(ids.into_iter().next())

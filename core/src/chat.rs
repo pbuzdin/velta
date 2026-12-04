@@ -3213,7 +3213,10 @@ pub async fn get_first_unread_msg_id(
                 MessageState::InNoticed,
                 MessageState::InSeen,
             ),
-            |row| row.get::<_, MsgId>(0),
+            |row| {
+                let msg_id: MsgId = row.get(0)?;
+                Ok(msg_id)
+            },
         )
         .await?;
     Ok(ids.into_iter().next())
