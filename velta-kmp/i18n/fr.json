@@ -46,5 +46,7 @@
   "Unmute channel": "Réactiver les notifications du canal",
   "Voice call": "Appel vocal",
   "Read more": "Lire la suite",
-  "Show less": "Réduire"
+  "Show less": "Réduire",
+  "File not sent: ": "Fichier non envoyé : ",
+  "connection lost": "connexion perdue"
 }

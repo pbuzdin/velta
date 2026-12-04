@@ -46,5 +46,7 @@
   "Unmute channel": "Включить уведомления канала",
   "Voice call": "Голосовой звонок",
   "Read more": "Читать далее",
-  "Show less": "Свернуть"
+  "Show less": "Свернуть",
+  "File not sent: ": "Файл не отправлен: ",
+  "connection lost": "соединение потеряно"
 }

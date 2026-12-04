@@ -1635,6 +1635,10 @@ class AppModel(
                         is LoopEvent.Typing -> noteLoopTyping(ev)
                         is LoopEvent.PairRequest -> loopPair = ev.peerId to ev.name
                         is LoopEvent.Refresh -> pokeLoop(ev.chatId)
+                        is LoopEvent.SendFailed -> {
+                            pokeLoop(ev.chatId)
+                            showToast(L.t("File not sent: ") + ev.reason.ifBlank { L.t("connection lost") })
+                        }
                         LoopEvent.Ignore -> Unit
                     }
                 }
