@@ -250,5 +250,5 @@ test("thread sheet reads as a layer over the chat: back chevron, history entry, 
   assert.match(src, /headActions\.style\.visibility = "hidden"/);
   // The covered history dims: top-cast shadow on the sheet, scrim above it.
   assert.match(css, /\.thread-panel \{[^}]*0 -14px 28px rgba\(16,16,16,\.4\)/);
-  assert.match(css, /#chat-view:has\(#thread-panel:not\(\[hidden\]\)\) #history-scroll::after \{[^}]*position: sticky; bottom: 0;/);
+  assert.match(css, /#chat-view\.thread-open #history-scroll::after \{[^}]*position: sticky; bottom: 0;/);
 });

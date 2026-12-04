@@ -47,6 +47,22 @@ function syncComposerState(input) {
   bar.classList.toggle("armed",
     hasText || media?.hidden === false || voice?.hidden === false);
 }
+// #682: explicit state classes on #chat-view replacing the ancestor :has()
+// chains in main.css (those re-styled the whole view on every history page).
+// `thread-open` mirrors #thread-panel visibility; `glass-clear` means the
+// composer sits directly on the history — visible, with no reply/media/link/
+// voice strip and no thread sheet between the list and the field. Call at
+// every point one of those elements' `hidden` flips (a missing element
+// counts as hidden, exactly like the :has() it replaces).
+export function syncChatViewState() {
+  const view = document.getElementById("chat-view");
+  if (!view) return;
+  const hidden = id => document.getElementById(id)?.hidden !== false;
+  view.classList.toggle("thread-open", !hidden("thread-panel"));
+  view.classList.toggle("glass-clear",
+    !hidden("main-composer") && hidden("reply-preview") && hidden("media-preview")
+    && hidden("link-preview-draft") && hidden("voice-rec") && hidden("thread-panel"));
+}
 function sizeComposer(input) {
   if (!input) return;
   syncComposerState(input);
@@ -2135,6 +2151,7 @@ export class ChatView {
     }
     this.thread = { parentId };
     this.threadPanel.hidden = false;
+    syncChatViewState();
     this._renderThreadPanel();
     // Android BACK returns to the chat: the sheet rides a history entry
     // (same contract as modals — showModal in ui.js). LIFO with modal
@@ -2247,6 +2264,7 @@ export class ChatView {
     this.replyFragment = null;
     this._renderReplyPreview();
     this.threadPanel.hidden = true;
+    syncChatViewState();
     this.threadPanel.innerHTML = "";
     // Consume the sheet's history entry — unless the BACK that fired this
     // close already popped it (fromPop).
@@ -4557,8 +4575,9 @@ export class ChatView {
 
   _renderReplyPreview() {
     const bar = document.getElementById("reply-preview");
-    if (!this.replyTo && !this.editingMsg) { bar.hidden = true; return; }
+    if (!this.replyTo && !this.editingMsg) { bar.hidden = true; syncChatViewState(); return; }
     bar.hidden = false;
+    syncChatViewState();
     // Thread mode locks the composer: the quote-bar X hides (the exit is the
     // panel's "Back to chat", which clears the quote with it).
     document.getElementById("btn-reply-close").hidden = !!this.thread;
@@ -4782,6 +4801,7 @@ export class ChatView {
       this._lpSeq++;
       const bar = document.getElementById("link-preview-draft");
       if (bar) bar.hidden = true;
+      syncChatViewState();
     });
     bindMenuToggle(document.getElementById("btn-attach"), e => {
       const session = this._session;
@@ -5030,6 +5050,7 @@ export class ChatView {
     // A staged file arms the arrow even with an empty caption (a file with
     // a blank caption already sends on tap).
     syncComposerState(document.getElementById("composer-input"));
+    syncChatViewState();
   }
 
   // Staged video: a button that plays it in Velta's own lightbox player,
@@ -5446,6 +5467,7 @@ export class ChatView {
     this._lpDismissed = null;
     const bar = document.getElementById("link-preview-draft");
     if (bar) bar.hidden = true;
+    syncChatViewState();
   }
 
   async _refreshLinkPreview() {
@@ -5460,6 +5482,7 @@ export class ChatView {
     if (!url || !bar) {
       this._lpPreview = null;
       if (bar) bar.hidden = true;
+      syncChatViewState();
       return;
     }
     if (this._lpPreview?.url === url && !bar.hidden) return;
@@ -5475,12 +5498,14 @@ export class ChatView {
       if (urlNow !== url) return;
       this._lpPreview = null;
       bar.hidden = true;
+      syncChatViewState();
       return;
     }
     this._lpPreview = { url, preview };
     const body = bar.querySelector("[data-lp-body]");
     if (body) body.innerHTML = linkPreviewCardHtml(preview, url, { link: false });
     bar.hidden = false;
+    syncChatViewState();
   }
 
   // Bake the composer card to WebP (JPEG if the webview won't) and send it.
@@ -5609,6 +5634,7 @@ export class ChatView {
       if (label) label.textContent = t("Recording 0:00");
     }
     syncComposerState(document.getElementById("composer-input"));
+    syncChatViewState();
   }
 
   // Record, then send the blob as a Voice message with a real file. A voice
@@ -6609,11 +6635,14 @@ export class ChatView {
       // Remembered position gate: only a genuine user scroll (input within
       // the last 1.5 s, which covers touch momentum) moves off the bottom —
       // programmatic settles and seeks never fabricate an anchor.
+      // One layout read per scroll event (#682): _nearBottom() forces style
+      // + layout, and nothing between the two checks mutates the scroller.
+      const nearBottom = this._nearBottom();
       if (!this._settling) {
-        if (this._nearBottom()) this._userAway = false;
+        if (nearBottom) this._userAway = false;
         else if (Date.now() - this._userScrollAt < 1500) this._userAway = true;
       }
-      if (this._nearBottom()) {
+      if (nearBottom) {
         if (this.hasNewer) this._loadNewer();
         else this._hideGoDown();
       } else if (this.goDownBtn.hidden) {

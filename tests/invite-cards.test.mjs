@@ -62,6 +62,9 @@ test("proxy invite: card model", () => {
   assert.equal(m.parseProxyInvite(`velta://ws?u=${encodeURIComponent("ws://proxy.example.org")}`), null);
   assert.equal(m.parseProxyInvite("velta://ws?u=wss%3A%2F%2Fuser%40proxy.example.org"), null);
   assert.equal(m.parseProxyInvite("velta://ws?u=%E0%A4%A"), null);
+  // #682: plain links skip the throwing parser via the shape gate — same null.
+  assert.equal(m.parseProxyInvite("https://relay.example.org/i/AbCdEfGh12345678xyz_-"), null);
+  assert.equal(m.parseProxyInvite("https://example.org/page"), null);
 });
 
 test("findInviteLinks: first of each kind, punctuation trimmed", () => {
@@ -111,6 +114,7 @@ test("cards: proxy-only, relay-only, expired, SOCKS5 proxy", () => {
   assert.match(card, /data-ivc-act="socks5"/);
   assert.deepEqual(m.parseSocks5Invite(link), { kind: "socks5", host: "192.168.1.20", port: 1080, auth: true, name: "Home", link });
   assert.equal(m.parseSocks5Invite("velta://proxy?v=1&h=bad_host&p=1080"), null);
+  assert.equal(m.parseSocks5Invite("https://example.org/page"), null); // #682 shape gate
   assert.equal(m.inviteCardsHtml("velta://tunnel?zone=t.example.org&key=bad"), "");
 });
 

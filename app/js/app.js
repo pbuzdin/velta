@@ -18,7 +18,7 @@ import { adminCaps, adminBadgeHtml, adminInfoText, canRemoveMember } from "./adm
 import { mentionsMe, fprCode } from "./mentions.js";
 import { mutedChatAllows, mentionInMutedOn } from "./notify-policy.js";
 import { buildAvatarSvg, setFingerprintSource, fingerprintFor, fingerprintFromVcard, fingerprintGroups, cachedFingerprintIsDerived, relayAddresses } from "./avatar.js";
-import { ChatView, setAvatarProfileOpener, saveAttachmentFile, openAttachmentFile } from "./chat-view.js";
+import { ChatView, setAvatarProfileOpener, saveAttachmentFile, openAttachmentFile, syncChatViewState } from "./chat-view.js";
 import { mediaSectionsHtml, mountChatMedia } from "./chat-media.js";
 import { initCalls } from "./calls.js";
 import { initWebxdc, openWebxdc, prefetchInfo, appIconUrl } from "./webxdc-manager.js";
@@ -473,6 +473,7 @@ function openDiagnosticsChat() {
   $("no-chat").hidden = true;
   $("chat-view").hidden = false;
   document.querySelector(".app").classList.add("chat-open");
+  document.body.classList.add("chat-open"); // #682: body mirror for the CSS state class
   const head = document.createElement("velta-chat-head");
   head.setData(diagnostics.getChat());
   $("chat-head-info").replaceChildren(head);
@@ -480,6 +481,7 @@ function openDiagnosticsChat() {
   $("main-composer").hidden = true;
   $("diagnostic-actions").hidden = false;
   $("reply-preview").hidden = true;
+  syncChatViewState();
   // Logging / DevTools switches reflect their runtime state on every open —
   // the persisted flag is the source of truth, the checkbox follows. Both
   // are shell-only (#458): the PWA has no velta.log file and no DevTools
@@ -3098,6 +3100,7 @@ async function leaveLocalGroupFlow(chat, epoch) {
     if (state.activeChatId === chat.id) {
       chat.readOnly = true;
       $("main-composer").hidden = true;
+      syncChatViewState();
       chatView.readOnly = true;
       refreshActiveChatHeader(chat.id);
     }
@@ -3258,6 +3261,7 @@ async function openChat(chatId) {
     $("no-chat").hidden = true;
     $("chat-view").hidden = false;
     document.querySelector(".app").classList.add("chat-open");
+    document.body.classList.add("chat-open"); // #682: body mirror for the CSS state class
     const head = document.createElement("velta-chat-head");
     head.setData(chat);
     $("chat-head-info").replaceChildren(head);
@@ -3279,6 +3283,7 @@ async function openChat(chatId) {
     // sets it explicitly (closeChatUI restores it to visible). Channels need a
     // rights check: members without posting rights get no composer either.
     $("main-composer").hidden = chat.kind === "device" || !!chat.readOnly;
+    syncChatViewState();
     // Read-only chats hide every reply affordance too. Channels start assumed
     // read-only until the rights check resolves; the pill is re-added by row
     // re-renders / CSS on flip.
@@ -3287,6 +3292,7 @@ async function openChat(chatId) {
       core.canSend(chatId).then(can => {
         if (!current() || state.activeChatId !== chatId) return;
         $("main-composer").hidden = !can;
+        syncChatViewState();
         chatView.readOnly = !can;
       }).catch(() => {});
     }
@@ -3363,8 +3369,10 @@ function closeChatUI() {
   $("chat-view").hidden = true;
   $("no-chat").hidden = false;
   document.querySelector(".app").classList.remove("chat-open");
+  document.body.classList.remove("chat-open"); // #682: body mirror for the CSS state class
   $("diagnostic-actions").hidden = true;
   $("main-composer").hidden = false;
+  syncChatViewState();
   if (chatView) chatView.readOnly = false;
   $("chat-head-actions").style.visibility = "";
   hideDashBadge();
@@ -3511,6 +3519,7 @@ async function refreshLocalGroupHeader(chat, navigation, epoch) {
     if (!changed) return;
     Object.assign(chat, { name: fresh.name, memberCount: fresh.memberCount, onlineCount: fresh.onlineCount, readOnly: fresh.readOnly, canManage: fresh.canManage, typingText: fresh.typingText });
     $("main-composer").hidden = !!chat.readOnly;
+    syncChatViewState();
     chatView.readOnly = !!chat.readOnly;
     replaceChatHead(chat);
   } catch { /* keep the last known state */ }
@@ -4387,6 +4396,7 @@ function bindChatHeadMenu() {
             // channels; reopening shows the history until the user leaves it
             // out of the list themselves.
             $("main-composer").hidden = true;
+            syncChatViewState();
             chatView.readOnly = true;
           } catch (err) {
             errToast(t("Couldn't leave: ") + (err.message || err));
