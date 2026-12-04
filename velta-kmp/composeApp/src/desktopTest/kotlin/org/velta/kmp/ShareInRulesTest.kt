@@ -91,12 +91,16 @@ class ShareInRulesTest {
         assertEquals(listOf(10L, 11L, 14L), forwardPickerTargets(withSpecial).map { it.id })
         assertEquals(listOf(11L), forwardPickerTargets(withSpecial, cat = "groups").map { it.id })
         assertEquals(listOf(10L), forwardPickerTargets(withSpecial, knownOnly = true).map { it.id })
+        assertEquals(listOf(11L), forwardPickerTargets(withSpecial, cat = "groups", knownOnly = true).map { it.id })
         val withChannels = withSpecial + listOf(
             ChatListItem(id = 15, name = "News", chatType = "InBroadcast"),
             ChatListItem(id = 16, name = "Mine", chatType = "OutBroadcast"),
             ChatListItem(id = 17, name = "List", chatType = "Mailinglist"),
         )
         assertEquals(listOf(10L, 11L, 14L, 16L, 17L), forwardPickerTargets(withChannels).map { it.id })
+        assertEquals(listOf(16L, 17L), forwardPickerTargets(withChannels, cat = "channels", knownOnly = true).map { it.id })
+        val bot = ChatListItem(id = 18, name = "Helper", chatType = "Single", dmChatContact = 3)
+        assertEquals(listOf(18L), forwardPickerTargets(withChannels + bot, cat = "bots", isBot = { it == 3L }, knownOnly = true).map { it.id })
     }
 
     // ---- model wiring ----

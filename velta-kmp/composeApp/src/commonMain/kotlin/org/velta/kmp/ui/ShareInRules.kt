@@ -75,17 +75,22 @@ fun shareTargets(chats: List<ChatListItem>, query: String = "", cat: String = "a
 /** app.js forwardFlow uses the same chips. Special chats (id ≤ 9) stay out.
  *  A subscribed channel (InBroadcast) stays out too: core's forwarding list
  *  drops it, and forward_msgs rejects the send. An owned channel stays.
- *  [knownOnly] is the shared "Show only known contacts" switch: 1:1 chats only. */
+ *  [knownOnly] keeps 1:1 chats on all and people. groups, bots, and channels ignore it. */
+internal fun forwardPickerUsesKnown(cat: String) =
+    cat != "groups" && cat != "bots" && cat != "channels"
+
 fun forwardPickerTargets(
     chats: List<ChatListItem>,
     query: String = "",
     cat: String = "all",
     isBot: (Long) -> Boolean = { false },
     knownOnly: Boolean = false,
-): List<ChatListItem> =
-    shareTargets(chats, query, cat, isBot).filter {
-        it.id > 9 && it.chatType != "InBroadcast" && (!knownOnly || chatKindOf(it) == "single")
+): List<ChatListItem> {
+    val known = knownOnly && forwardPickerUsesKnown(cat)
+    return shareTargets(chats, query, cat, isBot).filter {
+        it.id > 9 && it.chatType != "InBroadcast" && (!known || chatKindOf(it) == "single")
     }
+}
 
 /** One burst → the caption text and the distinct files, in order. */
 data class SharePlan(val text: String, val files: List<ShareItem>)

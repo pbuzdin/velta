@@ -853,6 +853,7 @@ class AppModel(
         val memberCount: Int? = null,
         val lastSeen: Long? = null,
         val isBot: Boolean = false,
+        val canPost: Boolean = true,
     )
 
     var chatHead by mutableStateOf<ChatHead?>(null)
@@ -3104,6 +3105,7 @@ class AppModel(
             avatarPath = item.avatarPath,
             fingerprint = identities[item.id],
             isBot = item.dmChatContact?.let { chatIsBot(it) } == true,
+            canPost = item.chatType != "InBroadcast",
         )
         chatHead = head
         ensureContactBots()
@@ -3128,7 +3130,9 @@ class AppModel(
                 // Rights check confirms or clears the optimistic channel bar
                 // (openChat set it from the list item's chat type).
                 val canSend = jstr(chat, "canSend") != "false"
-                val barVisible = ChannelBarRules.showBar(jstr(chat, "chatType"), canSend)
+                val type = jstr(chat, "chatType")
+                val canPost = type == "OutBroadcast" || (type != "InBroadcast" && canSend)
+                val barVisible = ChannelBarRules.showBar(type, canSend)
                 channelBar = if (barVisible) {
                     ChannelBarState(muted = channelBar?.muted ?: (jstr(chat, "isMuted") == "true"))
                 } else null
@@ -3141,13 +3145,14 @@ class AppModel(
                         if (author != null && channelBar != null) channelBar = channelBar?.copy(author = author)
                     }
                 }
-                if (jstr(chat, "chatType") == "Single") {
+                if (type == "Single") {
                     val cid = ids?.firstOrNull() ?: return@launch
                     val contact = veltaCore.contact(id, cid)
                     // Web statusLine: the header keeps the row's own bot flag.
                     chatHead = chatHead?.copy(lastSeen = contact.lastSeen)
                 } else {
-                    chatHead = chatHead?.copy(memberCount = ids?.size ?: 0)
+                    val count = if (head.kind == "channel" && !canPost) null else ids?.size ?: 0
+                    chatHead = chatHead?.copy(memberCount = count, canPost = canPost)
                 }
             }
         }
@@ -4820,6 +4825,7 @@ class AppModel(
     fun forwardTo(chat: ChatListItem) {
         val ids = forwardIds ?: return
         forwardIds = null
+        if (forwardPickerTargets(listOf(chat)).isEmpty()) return
         val veltaCore = core ?: return
         val id = accountId ?: return
         scope.launch {
