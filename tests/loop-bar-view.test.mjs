@@ -63,6 +63,23 @@ test("settings: Bottom bar buttons has the loop key, engine-gated", () => {
   assert.match(ui, /key === "loop" && !p2pAvailable && !p2pOn \? ' hidden'/);
 });
 
+test("#727 a successful pair refreshes the open loop list", () => {
+  const app = strip(read("app/js/app.js"));
+  const p2p = strip(read("app/js/p2p.js"));
+  const between = (src, start, end) => src.slice(src.indexOf(start), src.indexOf(end, src.indexOf(start) + start.length));
+  assert.match(app, /addEventListener\?\.\("velta-p2p-paired", \(\) => \{ renderLocalChatCard\(\); \}\)/);
+  assert.match(between(app, "async function renderLocalChatCard", "async function renderLoopView"), /if \(listView === "loop"\) await renderLoopView\(\)/);
+  assert.match(between(p2p, "function notifyPaired", "function openPairingModal"), /new CustomEvent\("velta-p2p-paired"\)/);
+  assert.match(between(p2p, 'ev.kind === "pairing"', 'ev.kind === "error"'), /notifyPaired\(\)/);
+  assert.match(between(p2p, "p2p_approve_pair", "pairRequestOpen = false"), /if \(accepted\) notifyPaired\(\)/);
+  for (const [fn, next] of [["async function pairNearbyFlow", "function shortId"], ["async function addContact", "function notifyPaired"]]) {
+    const body = between(p2p, fn, next);
+    assert.equal(body.match(/notifyPaired\(\)/g).length, 1);
+    assert.ok(body.indexOf("notifyPaired()") > body.lastIndexOf("return;"));
+  }
+  assert.doesNotMatch(between(p2p, "fail: err =>", "function showCreateGroupModal"), /notifyPaired\(\)/);
+});
+
 test("list-collapse announces collapse so the chip can hide", () => {
   const lc = strip(read("app/js/list-collapse.js"));
   assert.match(lc, /velta-list-collapse/);
