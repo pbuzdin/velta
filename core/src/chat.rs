@@ -3186,10 +3186,7 @@ pub async fn get_chat_msgs_ext(
 /// - the walk stopped at the newest seen incoming message, so candidates
 ///   are the fresh/noticed messages ordered after every seen one in the
 ///   message list's `(timestamp, id)` order; the oldest candidate wins.
-pub async fn get_first_unread_msg_id(
-    context: &Context,
-    chat_id: ChatId,
-) -> Result<Option<MsgId>> {
+pub async fn get_first_unread_msg_id(context: &Context, chat_id: ChatId) -> Result<Option<MsgId>> {
     let ids = context
         .sql
         .query_map_vec(
