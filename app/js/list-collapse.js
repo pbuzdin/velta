@@ -45,6 +45,8 @@ export function initListCollapse({ app = document.getElementById("app"), getChat
     const collapsed = wide() && listCollapsedPref();
     btn.hidden = !wide();
     app.classList.toggle("list-collapsed", collapsed);
+    // #682: body mirror for the toast-bar CSS state class (no ancestor :has).
+    globalThis.document?.body?.classList.toggle("list-collapsed", collapsed);
     document.getElementById("sidebar")?.toggleAttribute("inert", collapsed);
     const label = collapsed ? t("Show chat list") : t("Hide chat list");
     btn.setAttribute("aria-expanded", collapsed ? "false" : "true");

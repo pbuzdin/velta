@@ -150,6 +150,7 @@ export function installGlassComposer(doc = globalThis.document) {
     if (!bar || !view) return;
     if (!glassComposerWanted() || !glassComposerAvailable()) {
       bar.classList.remove("glass-on");
+      view.classList.remove("glass-on"); // #682: state class replaces the ancestor :has()
       return;
     }
     if (!started) {
@@ -179,6 +180,7 @@ export function installGlassComposer(doc = globalThis.document) {
       new ResizeObserver(kick).observe(bar);
     }
     bar.classList.add("glass-on");
+    view.classList.add("glass-on"); // #682: state class replaces the ancestor :has()
     kick();
   };
   globalThis.addEventListener?.("velta-glass-pref", apply);

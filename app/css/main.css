@@ -1415,16 +1415,19 @@ html .invite-card.invite-pending .invite-sub { color: color-mix(in srgb, var(--t
    travels the whole scroll range) whose outward shadow fills the visible
    history. It is the scroller's LAST child, so it paints above the bubbles;
    an inset shadow would paint beneath them. */
-#chat-view:has(#thread-panel:not([hidden])) #history-scroll::after {
+/* .thread-open on #chat-view mirrors #thread-panel's visibility — set by
+   chat-view.js _openThread/_closeThread (#682: an ancestor :has() here cost
+   style recalc on every history page). */
+#chat-view.thread-open #history-scroll::after {
   content: ""; position: sticky; bottom: 0; display: block; height: 0;
   box-shadow: 0 0 0 100vmax rgba(16,16,16,.22);
   pointer-events: none;
 }
-html[data-theme="light"] #chat-view:has(#thread-panel:not([hidden])) #history-scroll::after {
+html[data-theme="light"] #chat-view.thread-open #history-scroll::after {
   box-shadow: 0 0 0 100vmax rgba(16,16,16,.12);
 }
 /* The go-down pill would float over the sheet header. */
-#chat-view:has(#thread-panel:not([hidden])) #btn-go-down { display: none; }
+#chat-view.thread-open #btn-go-down { display: none; }
 .thread-head {
   display: flex; align-items: center; gap: 8px;
   padding: 10px 8px 10px 16px;
@@ -1802,14 +1805,19 @@ button.reaction-chip { font: inherit; color: inherit; }
 /* Lens plate. The list scrolls underneath; at rest the last row sits
    above it (padding), and a drag carries bubbles through the curve.
    Skipped while a strip sits between the list and the field, and while
-   the thread sheet is open — those already fill the backdrop. */
-#chat-view:not(:has(#reply-preview:not([hidden]))):not(:has(#media-preview:not([hidden]))):not(:has(#link-preview-draft:not([hidden]))):not(:has(#voice-rec:not([hidden]))):not(:has(#thread-panel:not([hidden]))) #main-composer.glass-on:not([hidden]) {
+   the thread sheet is open — those already fill the backdrop.
+   #682: both states are explicit classes on #chat-view instead of ancestor
+   :has() chains (which re-styled the whole view on every history page):
+   `glass-clear` = composer visible with no reply/media/link/voice strip and
+   no thread sheet (chat-view.js syncChatViewState), `glass-on` = the glass
+   pref is active on the composer (glass-composer.js). */
+#chat-view.glass-clear.glass-on #main-composer {
   margin-top: calc(var(--composer-glass, 0px) * -1);
 }
-#chat-view:not(:has(#reply-preview:not([hidden]))):not(:has(#media-preview:not([hidden]))):not(:has(#link-preview-draft:not([hidden]))):not(:has(#voice-rec:not([hidden]))):not(:has(#thread-panel:not([hidden]))):has(#main-composer.glass-on:not([hidden])) #history-scroll {
+#chat-view.glass-clear.glass-on #history-scroll {
   padding-bottom: var(--composer-glass, 0px);
 }
-#chat-view:not(:has(#reply-preview:not([hidden]))):not(:has(#media-preview:not([hidden]))):not(:has(#link-preview-draft:not([hidden]))):not(:has(#voice-rec:not([hidden]))):not(:has(#thread-panel:not([hidden]))):has(#main-composer.glass-on:not([hidden])) #btn-go-down {
+#chat-view.glass-clear.glass-on #btn-go-down {
   bottom: calc(var(--composer-glass, 0px) + 12px);
 }
 #main-composer.glass-on {
@@ -2623,8 +2631,9 @@ fieldset.eph-set { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
   .modal:not(.modal-compact) .modal-foot { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
   /* Chat-list context: stop above the bottom action bar (same offset as the
      drawer overlay) — the bar stays visible, dimmed under the scrim, and a
-     tap there dismisses the modal. In a chat (search modal) stay full-screen. */
-  body:not(:has(.app.chat-open)) .modal:not(.modal-compact) {
+     tap there dismisses the modal. In a chat (search modal) stay full-screen.
+     body.chat-open mirrors .app.chat-open (app.js; #682 — no ancestor :has). */
+  body:not(.chat-open) .modal:not(.modal-compact) {
     height: calc(var(--dvh) - var(--list-bar-h));
     align-self: start;
   }
@@ -3106,12 +3115,14 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
 /* Desktop two-pane: the bar spans the ACTIVE context column only, not the
    whole window — list context keeps it inside the sidebar pane (the column
    desktop modals fill), a chat keeps it over the chat area above the
-   composer. #toasts sits outside #app in the DOM, hence :has.
+   composer. #toasts sits outside #app in the DOM, so the context rides on
+   body classes (chat-open / list-collapsed mirror .app's — #682; ancestor
+   :has() here re-styled on every history page).
    Phones (<=820px, one pane) keep the full-width bar. */
 @media (min-width: 821px) {
   .toasts { right: calc(100% - clamp(300px, calc(var(--vw) * .33), 420px)); }
-  body:has(.app.chat-open) .toasts { left: clamp(300px, calc(var(--vw) * .33), 420px); right: 0; }
-  body:has(.app.list-collapsed) .toasts { left: 0; right: 0; }
+  body.chat-open .toasts { left: clamp(300px, calc(var(--vw) * .33), 420px); right: 0; }
+  body.list-collapsed .toasts { left: 0; right: 0; }
 }
 .toast {
   pointer-events: auto;

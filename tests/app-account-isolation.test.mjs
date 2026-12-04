@@ -183,6 +183,9 @@ function setup(t) {
     },
     closeAllPopups: () => { effects.popupsClosed++; node("popups").replaceChildren(); },
     refreshChatHeadPresence: () => {},
+    // chat-view.js import (#682): no composer/thread DOM in this harness; the
+    // class sync itself is covered in chat-view-state-classes.test.mjs.
+    syncChatViewState: () => {},
     refreshAccounts: async () => { effects.accounts.push(core.accountId); },
     setFingerprintSource: callback => effects.fingerprints.push(callback),
     toast: (...args) => effects.toasts.push(args),
