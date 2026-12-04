@@ -193,8 +193,15 @@ pub fn read(path: &Path) -> Option<Vec<u8>> {
     }
 }
 
+/// Serializes log appends. `persist_messages` runs outside the engine lock,
+/// so two tasks can append to the same log at once; unserialized, both see an
+/// empty sealed log and both write the `VLTG` header, and the reader then
+/// stops at the second header, losing every later record.
+static APPEND_LOCK: Mutex<()> = Mutex::new(());
+
 /// Appends text (whole lines) to a log. Sealed as one record when keyed.
 pub fn append(path: &Path, text: &[u8]) -> Result<()> {
+    let _serial = APPEND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let name = name_of(path);
     let mut open = std::fs::OpenOptions::new();
     open.create(true).append(true);
@@ -399,5 +406,30 @@ mod tests {
         }
         write(&p, b"new-content").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"new-content");
+    }
+
+    /// Two writers racing on a brand-new sealed log must not both write the
+    /// log header (the reader stops at the second one).
+    #[test]
+    fn concurrent_first_appends_keep_every_record() {
+        for round in 0..100 {
+            let dir = tmp(&format!("race{round}"));
+            begin(&dir, Some(key(1))).unwrap();
+            let path = dir.join("messages-aa.jsonl");
+            let bar = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let hs: Vec<_> = (0..2)
+                .map(|i| {
+                    let (p, b) = (path.clone(), bar.clone());
+                    std::thread::spawn(move || {
+                        b.wait();
+                        append(&p, format!("line{i}\n").as_bytes()).unwrap();
+                    })
+                })
+                .collect();
+            for h in hs {
+                h.join().unwrap();
+            }
+            assert_eq!(read_log(&path).unwrap_or_default().lines().count(), 2, "round {round}");
+        }
     }
 }
