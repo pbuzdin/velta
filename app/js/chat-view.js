@@ -5815,7 +5815,7 @@ export class ChatView {
           resolved = await resolveAttachmentPath(picked, picked.replace(/\\/g, "/").split("/").pop());
         }
         if (!this._isCurrent(session)) return;
-        if (!resolved) throw new Error(t("Could not send image"));
+        if (!resolved) throw new Error("unresolved");
         if (!quote) quote = this._takeQuote();
         const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
         resolved = (await this._heicToPhoto(resolved, picked)) || resolved;
