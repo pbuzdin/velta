@@ -187,4 +187,23 @@ class PinWrapTest {
             dir.deleteRecursively()
         }
     }
+
+    /** A write that does not land must fail the caller and leave the old
+     *  wrap (the only copy of the key) as it was. */
+    @Test
+    fun failedWriteReportsAnErrorAndKeepsTheOldWrap() {
+        val dir = tempDir()
+        val wrap = File(dir, "dbkey.pin.wrap")
+        try {
+            assertEquals(null, PinWrap.write(wrap, "111111", key))
+            val before = wrap.readBytes()
+            // A directory where the temp file belongs makes the write throw.
+            File(dir, "dbkey.pin.wrap.tmp").mkdirs()
+            assertEquals("wrap write failed", PinWrap.write(wrap, "222222", key))
+            assertTrue(before.contentEquals(wrap.readBytes()), "old wrap untouched")
+            assertEquals(key, assertIs<PinUnlock.Dek>(PinWrap.open(wrap, "111111")).hex)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
