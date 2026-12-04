@@ -52,6 +52,9 @@ function setup({ chats = [diagRow, { id: 10, name: "Alice", kind: "single" }, { 
     window: { __TAURI__: { core: { invoke: async cmd => { log.taken.push(cmd); const q = openedQueue; openedQueue = []; return q; } } } },
     accountIsCurrent: epoch => !state.accountChanging && epoch === core.accountEpoch,
     refreshChatList: async () => { log.refreshes++; if (ctx.__nextChats) { state.chats = ctx.__nextChats; ctx.__nextChats = null; } },
+    // #682: shareChatList reads the windowed-list cache; null = not windowed.
+    chatItemCache: null,
+    ensureFullChatList: async () => {},
     modalHistorySettled: async () => {},
     // #294: the share block refreshes bot flags for the People/Bots chips.
     ensureContactBots: async () => ({}),
