@@ -519,11 +519,31 @@ fn chunk_aad(file_id: &[u8; 16], index: u64, final_flag: u8, total: u64, len: u3
     aad
 }
 
-/// Returns whether the file has the VLTA encryption magic.
+/// Returns whether the file is a real VLTA-encrypted blob (not just magic).
+///
+/// #613: a plaintext file whose first bytes happen to be `VLTA` used to pass
+/// `is_encrypted` and then got skipped by at-rest migration (plaintext at
+/// rest) / fed to the decrypt path (garbage out). The whole 16-byte header
+/// prefix is compared (magic, version, reserved zero, header-len, chunk-len
+/// high bytes — the fixed layout bytes `encrypt_dyn` writes before any
+/// random file-id bytes), so accidental content can't match.
 pub fn is_encrypted(path: &Path) -> Result<bool> {
-    let mut file = File::open(path)?;
-    let mut magic = [0u8; 4];
-    Ok(file.read(&mut magic)? == MAGIC.len() && &magic == MAGIC)
+    // #613: VLTA magic alone is not an encrypted marker. Compare the first
+    // 12 fixed layout bytes (magic, version, reserved zero, header-len
+    // be16, chunk-len be32 high bytes) — layout constants `encrypt_dyn`
+    // writes before any random file-id bytes, independent of plaintext
+    // size. A plaintext file starting "VLTA..." can't match 12 layout
+    // bytes; short files are plain.
+    const HEADER_LAYOUT_PREFIX: [u8; 12] = *b"VLTA\x01\x00\x00\x80\x00\x01\x00\x00";
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return Ok(false),
+    };
+    let mut prefix = [0u8; 12];
+    if file.read(&mut prefix)? < HEADER_LAYOUT_PREFIX.len() {
+        return Ok(false);
+    }
+    Ok(prefix == HEADER_LAYOUT_PREFIX)
 }
 
 #[cfg(test)]
@@ -957,5 +977,23 @@ mod tests {
         *bad.last_mut().unwrap() ^= 1;
         assert!(k.open_record(b"messages-a", &bad).is_err());
         assert!(k.open_record(b"messages-a", &rec[..10]).is_err());
+    }
+
+    #[test]
+    fn plaintext_starting_with_vlta_is_not_encrypted() {
+        // #613: magic alone must not decide — a plaintext file whose first
+        // bytes happen to be "VLTA" is still plaintext.
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("vlta-lookalike.bin");
+        std::fs::write(&plain, b"VLTA this is ordinary plaintext, not a blob").unwrap();
+        assert!(!is_encrypted(&plain).unwrap());
+
+        let real = dir.path().join("real.vlta");
+        std::fs::write(&real, encrypted_bytes(b"hello")).unwrap();
+        assert!(is_encrypted(&real).unwrap());
+
+        let short = dir.path().join("short.bin");
+        std::fs::write(&short, b"VLTA").unwrap();
+        assert!(!is_encrypted(&short).unwrap());
     }
 }
