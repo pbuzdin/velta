@@ -1149,6 +1149,9 @@ pub async fn xfer_offer(
 ) -> Result<String, String> {
     let x = ensure(&state, &app, relay).await?;
     x.sweep();
+    // #609: offer path is caller-supplied — canonicalize + scope check before
+    // reading/sealing/hashing anything off the filesystem.
+    let path = crate::canonical_user_path(&app, &path)?;
     let ttl = ttl_secs.map(Duration::from_secs).unwrap_or(DEFAULT_TTL);
     Ok(x.offer(Path::new(&path), name.as_deref(), ttl).await.map_err(|e| format!("{e:#}"))?.encode())
 }
@@ -1318,7 +1321,9 @@ async fn read_frame(r: &mut iroh035::endpoint::RecvStream) -> Result<Vec<u8>> {
 /// Plaintext size of a file the composer is about to send (sealed uploads
 /// are VLTA ciphertext on disk), without reading it into the webview.
 #[tauri::command]
-pub async fn xfer_file_size(path: String) -> Result<u64, String> {
+pub async fn xfer_file_size(app: tauri::AppHandle, path: String) -> Result<u64, String> {
+    // #609: caller-supplied path — scope check before opening anything.
+    let path = crate::canonical_user_path(&app, &path)?;
     tokio::task::spawn_blocking(move || {
         let key = attachment_key();
         AttachmentReader::open(Path::new(&path), key.as_ref()).map(|r| r.len()).map_err(|e| format!("{e:#}"))
