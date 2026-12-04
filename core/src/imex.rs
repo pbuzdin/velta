@@ -563,6 +563,29 @@ where
     }
 }
 
+/// Velta patch (#483): exports the database only (schema, messages, keys; no
+/// blobdir entries). Same tar layout as [`export_backup_stream`] minus the
+/// blobs, so `import_backup_stream` imports it unchanged.
+pub(crate) async fn export_database_stream<W>(
+    context: &Context,
+    temp_db_path: &Path,
+    writer: W,
+    file_size: u64,
+) -> Result<()>
+where
+    W: tokio::io::AsyncWrite + tokio::io::AsyncWriteExt + Unpin + Send + 'static,
+{
+    let writer = ProgressWriter::new(writer, context.clone(), file_size);
+    let mut builder = tokio_tar::Builder::new(writer);
+
+    builder
+        .append_path_with_name(temp_db_path, DBFILE_BACKUP_NAME)
+        .await?;
+
+    builder.finish().await?;
+    Ok(())
+}
+
 /// Exports the database and blobs into a stream.
 pub(crate) async fn export_backup_stream<'a, W>(
     context: &'a Context,

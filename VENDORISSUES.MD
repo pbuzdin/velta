@@ -883,6 +883,26 @@ already fires once per batch (the consumer-side event sweep, #480's second
 half, is app-side follow-up work). No protocol or schema change. Re-anchor on
 core upgrades.
 
+### #483. Blob-less second-device backup transfer (core/src/imex.rs, core/src/imex/transfer.rs)
+
+**Status: patched locally, opt-in and OFF by default (quilt ops "#483 …", 10
+ops, 2 files; test `imex::transfer::tests::test_blobless_backup_ships_db_only`).**
+`BackupProvider::prepare(context)` is unchanged and ships every blob (no caller
+changed: ffi, jsonrpc, repl and the core tests keep using it).
+`BackupProvider::prepare_with(context, true)` makes the QUIC stream carry the
+database only — schema, messages and keys, no blobdir entries — through the new
+`export_database_stream` (same tar layout minus the blobs, so
+`import_backup_stream` takes it unchanged); size and progress count the
+database only. `export_backup_stream` and the file export are deliberately not
+touched (wasm series 0013 patches that blob loop, and the #22 hunks around it
+stay as they are).
+
+Nothing in core fetches the missing media afterwards, so the receiver has the
+messages but not their files: only an app that shows placeholders and can
+re-download (the #478 lazy-media UX) should pass `true`. No app or RPC surface
+calls it yet; that is the follow-up. No protocol or schema change. Re-anchor on
+core upgrades.
+
 ### #478. Sync timing log (core/src/imap.rs)
 
 **Status: patched locally (quilt op "#478 sync timing log", 1 op, 1 file).** The
