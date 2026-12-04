@@ -12,14 +12,14 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 ---
 
-## Shipped in v1.5.10
+## Shipped in v1.5.11
 
-`v1.5.10` is the last numbered tag (`v1.5.10`, 2026-12-03). It is everything
-on master after `v1.5.9` (2026-12-02). The v1.5.9 rows below carry forward;
-their user notes stay in `.github/release-notes/v1.5.9.md`.
-README's "What's in 1.5.10" section matches the tag.
+`v1.5.11` is the last numbered tag (`v1.5.11`, 2026-12-04). It is everything
+on master after `v1.5.10` (2026-12-03). The v1.5.10 rows below carry forward;
+their user notes stay in `.github/release-notes/v1.5.10.md`.
+README's "What's in 1.5.11" section matches the tag.
 
-User-facing notes are `.github/release-notes/v1.5.10.md`.
+User-facing notes are `.github/release-notes/v1.5.11.md`.
 
 | Area | Issue / change | Landed solution and regression constraint |
 |---|---|---|
@@ -86,6 +86,25 @@ User-facing notes are `.github/release-notes/v1.5.10.md`.
 | Loop 1:1 transfers finish | desktop `p2p.rs`, `local-chat.js` | A sealed upload's on-disk length is ciphertext. `send_file` must announce the `open_plain` plaintext length; announcing `metadata().len()` made `total != size` bail before `FileEnd`, so the bar stuck at 98% or 99% while a folder zip (already plaintext-sized) finished. Current peers negotiate ALPN `/velta/p2p/3`, then v2, then v1. v3 1:1 chunks are raw length-prefixed blobs, 192 KiB, not base64 JSON; v1/v2 and every group chunk stay 96 KiB base64. `GROUP_FILE_CREDITS` is 8. The session reader and writer are separate tasks; `FileEnd` is queued before the local seal; a dead writer keeps the read half and closes the credit semaphore. Progress events fire when the integer percent changes, and the row patches the bar in place. `ack_sweep` does not resend a file row as text. A message event clears the receive bar only when it carries `file`. Retry calls `p2p_resume_file` and falls back to a fresh send. A Loop tap on a bubble with no local path toasts and does not call core `downloadFullMessage`. The KMP shim was not changed. Group frame schema was not changed. |
 
 ---
+
+### v1.5.11
+
+| Area | PR / change | Landed solution and regression constraint |
+|---|---|---|
+| Chat-list windowing | #697 | Boot and full refreshes fetch `get_chatlist_entries` for every id but full items only for the first screen (~40 rows) plus the rows hydrated so far; the row IntersectionObserver hydrates ghosts in batched `get_chatlist_items` calls within 600 px, and a full row that leaves the viewport downgrades back to a ghost. Resume and the 5-minute tick reconcile order + visible only. `ensureFullChatList()` upgrades the cache on demand for pickers/search/chips — never on the boot path. |
+| msgs index | #685 | Quilt op appends `CREATE INDEX IF NOT EXISTS msgs_velta_chat_ts_index ON msgs (chat_id, timestamp, id)` at the end of `migrations::run`. No dbversion step: a local migration number would collide with upstream's next migration on re-vendor, so the op is idempotent on every open and the name stays outside the upstream `msgs_indexN` sequence. Send on a 50k-message chat: 20.6 ms → 0.8 ms. |
+| History style cost | #690 | The 14 ancestor `:has()` chains on `#chat-view`/`body` are explicit JS state classes (`thread-open`, `glass-clear`, …) toggled at the same lifecycle points the selectors matched. Scroller measurement logic untouched, so WebKit scroll anchoring is unaffected. Style recalc during a 4x-throttled fling: 695 → 470 ms. |
+| Boot config hygiene | #689 | `getConfigOnce`/`syncConfig` in rpc-core.js: each config key is read once per account epoch and written only on a real diff; the cache is scoped to account id + epoch and `setConfig` keeps it honest. Non-critical boot RPCs (`get_contacts`, `make_vcard`, connectivity, system info) defer past the first chat-list paint. Mock-core carries both counterparts per the KEEP rule. |
+| Mock-core scaling | #688 | `getReplyCounts` is O(n) (one id Set, one counting pass — was O(n²), ~3.4 s on a 50k mock chat); `getMessage`/`getMessagesByIds`/`callState` share a lazily built id Map dropped on every structural change. `tests/mock-core-scaling.test.mjs` counts message visits through a Proxy, so it fails deterministically on the quadratic version without wall-time flakiness. |
+| Hover reply + row DOM | #725 | `#sel-quote-chip` is gone: with a selection inside a bubble the hover pill reads "Reply with quote". `.msg-hover-reply-track` builds lazily on first hover instead of per rendered bubble. Shared avatar MutationObserver, delegated chat-list listeners, memoized vcard/call-card RPCs. |
+| Elena removal | #686, #698 | `app/vendor/elena.js` deleted; `components.js` defines a ~60-line `VeltaElement` base (observedAttributes from `static props`, synchronous innerHTML render on connect, microtask-coalesced `requestUpdate()`). No shadow DOM, no template diffing; values go through `escapeHtml`/`escapeAttr`, old `unsafeHTML` payloads stay raw — output byte-equivalent. The recreate-instead-of-update policy stays as a documented perf choice. |
+| Desktop boot gate | #720 | `spawn_sidecar` starts the stdout reader, awaits `proxy::boot_now` + `ws_transport::boot_now` (bounded 20 s) and only then `mark_boot_ready()`; a process-wide lock serializes kill/spawn/stdin-swap/reader-start. `wait_for_boot` resolves at Ready/Failed (immediate on Android) and `createCore` awaits it before its handshake timers, so a slow keychain/migration only delays first paint. `p2p_set_enabled(true)` waits for the boot before `spawn_startup`. |
+| Media streaming fallback | #723 | `mediaFallbackForUrl` maps a blobfile URL to the streaming media-server URL for the same path; the lightbox and Dash card preview swap to it once on `error`, Dash Open uses it for files over 32 MiB (the cap itself is unchanged). `serve_media_request` answers HEAD with headers only, refuses other methods with 405 + close, and closes the connection after a request that announces a body. |
+| Core sync/backup | #691, #695, #696 | Backlog after a cold open fetches newest-first (descending fetch_more guard; the struct-field hunks are live in core/src but not yet mirrored as quilt hunks — re-anchor on the next re-vendor). SMTP connect failures persist as `smtp_failure` rows and rank last in transport order. The second-device QR path opts into a blobless QUIC stream; the full .tar backup fallback stays. |
+| Shell hardening | #693, #694 | `is_encrypted` requires the 16-byte fixed header prefix — plaintext starting with "VLTA" is no longer misclassified. `xfer_offer`/`xfer_file_size`/`list_folder_files` canonicalize and allowlist app data + user document dirs at the IPC boundary, with generic errors. |
+| Data safety | #701, #703, #712 | `vault::append` holds a global mutex around length check + header + write (concurrent first appends kept losing records). `bak_superseded` propagates errors other than no-row/no-such-table, so an unreadable migration backup is kept, never deleted. `ensure_encrypted` encrypts+fsyncs once, drops the plaintext handle, then retries only `persist` (Windows rename-over-open-handle). |
+| UI fixes wave | #714 | `refreshChatHeadPresence` diffs against the contact of the rendered header, not the stale `state.chats` row (reopened 1:1 chats showed old presence); the off-view gate keeps the Loop view rendering; both lightbox builders replace a viewer an earlier skipped transition already opened; the bot rename reads `authName`; `selfFpr()` ignores a late answer after a re-wire and KMP `refreshContacts` drops an answer for a switched-away account. |
+| KMP Loop sends | #715 | A failed 1:1 file send reaches the user (toast + chat refresh); `p2p_resume_file`/`p2p_cancel_file` are exposed (`VeltaLoop.resumeFile/cancelFile`); `parseLoopPush` handles `file-progress` (failure, completion, cancel, ticks told apart). Still open: a Retry/Cancel control on the failed bubble, and a failed state persisted in `StoredMsg`. |
 
 ### v1.5.10
 
@@ -2826,7 +2845,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 261 files, 1739 tests as of 2026-12-03 (6 skip without
+whole set — 268 files, 1786 tests as of 2026-12-04 (6 skip without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
 present but older than vendored core fails that pin instead of skipping.
