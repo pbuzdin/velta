@@ -71,7 +71,6 @@ pub fn opened_file_path(url: &str) -> Option<PathBuf> {
 /// evidence of a user pick.
 pub fn check<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: &Path) -> Result<(), String> {
     use tauri::Manager;
-    use tauri_plugin_fs::FsExt;
     if path.as_os_str().is_empty() {
         return Err("empty path".into());
     }
@@ -82,15 +81,19 @@ pub fn check<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: &Path) -> Resul
     if let Ok(d) = app.path().app_cache_dir() {
         bases.push(d);
     }
-    if is_within(path, &bases) || was_opened(path) {
+    if is_within(path, &bases) || user_pick(app, path) {
         return Ok(());
     }
-    if let Some(scope) = app.try_fs_scope() {
-        if scope.is_allowed(path) {
-            return Ok(());
-        }
-    }
     Err("path was not picked by the user".into())
+}
+
+/// Rust-side evidence that the USER picked `path`: the OS opened Velta with
+/// it, or a dialog pick put it in the fs plugin's runtime scope. Says nothing
+/// about Velta's own dirs — the static fs scope covers all of AppLocalData, so
+/// callers that must exclude those (xfer, #609) filter them out first.
+pub fn user_pick<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: &Path) -> bool {
+    use tauri_plugin_fs::FsExt;
+    was_opened(path) || app.try_fs_scope().is_some_and(|s| s.is_allowed(path))
 }
 
 #[cfg(test)]
