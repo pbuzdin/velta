@@ -301,9 +301,10 @@ const GLYPH_LIGHT = "#f4f4f4"; // soft white — never pure
 // it would be a no-op, and a cached string reused across many DOM insertions
 // must not carry an id (duplicate-id clip-path references break when the
 // first row owning the id unmounts).
-// 🐴 ceiling: Elena's unsafeHTML still parses the cached string into DOM on
-// every render; upgrade path if profiling shows that parse matters: return
-// template-content clones instead of strings.
+// 🐴 ceiling: the cached string is still parsed into DOM on every render
+// (the local base class swaps innerHTML wholesale); upgrade path if
+// profiling shows that parse matters: return template-content clones
+// instead of strings.
 // Bounded (lru.js): 100 strings / 2 MB; a miss just rebuilds the string.
 const svgCache = new LruCache({ maxItems: 100, maxBytes: 2 * 1024 * 1024 }); // cacheKey → svg string
 
@@ -352,9 +353,10 @@ export function buildAvatarSvg({ groups, size = 120, radius = 26, withCaptions =
 let clipSeq = 0;
 
 // Identity tiles as CSS backgrounds instead of inline SVG subtrees: a
-// percent-encoded data URL costs zero child nodes per tile and skips
-// Elena's per-render DOM parse entirely; the browser decodes and caches
-// one image per unique fingerprint. Still vector — sharp at any size/DPR.
+// percent-encoded data URL costs zero child nodes per tile and skips the
+// per-render DOM parse of an inline SVG entirely; the browser decodes and
+// caches one image per unique fingerprint. Still vector — sharp at any
+// size/DPR.
 // Only the node-less grid/badge variants (no captions, no clipPath id).
 // Bounded (lru.js): 100 data URLs / 2 MB (size = length*2).
 const bgCache = new LruCache({ maxItems: 100, maxBytes: 2 * 1024 * 1024 }); // fingerprint+variant → data URL

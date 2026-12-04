@@ -409,7 +409,7 @@ test("UI guards exist for p2pg: header line, hidden relay-only actions, gated en
   assert.match(head, /c\.isP2p \? "" : nameBadgesFor\(c\)/, "open Loop header has no wifi glyph");
   const item = comp.slice(comp.indexOf("class VeltaChatItem"), comp.indexOf("VeltaChatItem.define()"));
   assert.match(item, /class="ci-loop"/, "list marks a Loop chat with the Loop logo");
-  assert.match(item, /ci-time">\$\{unsafeHTML\(loopMark\)\}/, "Loop logo sits before the list time");
+  assert.match(item, /ci-time">\$\{loopMark\}/, "Loop logo sits before the list time");
   assert.doesNotMatch(comp, /WIFI_SVG|ci-wifi/, "chat list no longer uses the wifi glyph");
   assert.match(app, /function refreshLoopBadge\(chat\) \{\s*const btn = \$\("btn-loop"\);\s*if \(btn\) btn\.hidden = !chat\?\.isP2p;/, "Loop mark shows only in a Loop chat");
   const html = readFileSync(new URL("../app/index.html", import.meta.url), "utf8");

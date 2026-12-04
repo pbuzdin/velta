@@ -17,7 +17,7 @@ test("chat list item and chat head render (escaping helpers bound locally)", () 
   item.chat = { id: 5, name: "A<b>", kind: "single", lastMsg: "hi <x>", draft: "", ts: Date.now() };
   let out;
   assert.doesNotThrow(() => { out = JSON.stringify(item.render()); });
-  assert.match(out, /A<b>/);
+  assert.match(out, /A&lt;b&gt;/); // render() returns the final escaped string
   const Head = customElements.get("velta-chat-head");
   const head = new Head();
   head.chat = { id: 5, name: "A", kind: "single" };

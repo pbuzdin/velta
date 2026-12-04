@@ -2656,12 +2656,10 @@ function renderChatList() {
   const list = $("chat-list");
   const chats = visibleChats(); // #57: category-filtered, source stays state.chats
   // Reuse row elements only while their display data is unchanged; recreate
-  // an element when its data or active state changes. Recreating runs the
-  // Elena first-render path (safe); updating data on a hydrated element is
-  // NOT safe: Elena's re-render diff compares live children against a fresh
-  // template clone, and custom elements like <velta-avatar> exist only in the
-  // live tree (innerHTML templates contain the bare, unhydrated tag), so the
-  // diff deletes the avatar's rendered children — blank avatars. With
+  // an element when its data or active state changes. This started as a
+  // workaround for the vendored Elena library's unsafe re-render diff; Elena
+  // is gone (components.js now renders via a full innerHTML swap on a local
+  // base class), but the policy stays as a deliberate perf choice: with
   // change-gated recreation, an idle list does zero DOM work and a burst
   // touches only the chats whose data actually changed.
   const existing = new Map();
@@ -3117,8 +3115,10 @@ async function deleteLocalGroupChat(chat, epoch) {
 }
 
 // Fresh <velta-chat-head> for the open chat. Always build a new element instead
-// of setData() on an existing one: Elena's re-render diff strips the hydrated
-// children of the nested <velta-avatar> (see renderChatList).
+// of setData() on an existing one — a deliberate perf choice that predates the
+// local base class (it was mandatory under Elena's unsafe re-render diff; a
+// head re-render is a full innerHTML swap that rebuilds the nested avatar
+// anyway, so reusing the element buys nothing).
 function renderChatHead(chat) {
   const head = document.createElement("velta-chat-head");
   head.setData(chat);
@@ -3149,9 +3149,9 @@ async function refreshChatHeadPresence(chatId) {
     if (state.activeChatId !== chat.id) return;
     const next = { ...contact, name: contact.name || chat.name, contactId: chat.contactId };
     // Diff before swapping: this runs on every chat-updated for the active
-    // chat and on the 30s tick, and a swap re-runs Elena's first render over
-    // the whole avatar subtree while killing header hover/focus. The group
-    // header already refreshes this way (refreshLocalGroupHeader).
+    // chat and on the 30s tick, and a swap re-renders the whole avatar
+    // subtree (full innerHTML swap) while killing header hover/focus. The
+    // group header already refreshes this way (refreshLocalGroupHeader).
     const same = chat.contact && CHAT_HEAD_CONTACT_FIELDS
       .every(k => (chat.contact[k] ?? null) === (next[k] ?? null));
     if (same) return;
