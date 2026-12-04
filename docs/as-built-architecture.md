@@ -45,7 +45,7 @@ This document records the product that is in the tree at `cd59531` (app 1.4.67).
 
 ## Overview
 
-Velta is a Delta Chat client. Mail, contacts, and end-to-end encryption stay inside the vendored Delta Chat core (Autocrypt / OpenPGP as that core implements them). The UI is one static JavaScript frontend (`app/`) of HTML, CSS, and Elena web components, with no bundler and no React or TypeScript application. Supported shells are Tauri 2 on desktop and Android (`velta-app/`). Windows runs the core as a `deltachat-rpc-server` sidecar. Android links `deltachat-jsonrpc` in-process and keeps sync alive with a foreground service. macOS is the same Tauri app, shipped as an ad-hoc-signed universal test build, not a notarized product.
+Velta is a Delta Chat client. Mail, contacts, and end-to-end encryption stay inside the vendored Delta Chat core (Autocrypt / OpenPGP as that core implements them). The UI is one static JavaScript frontend (`app/`) of HTML, CSS, and web components, with no bundler and no React or TypeScript application. Supported shells are Tauri 2 on desktop and Android (`velta-app/`). Windows runs the core as a `deltachat-rpc-server` sidecar. Android links `deltachat-jsonrpc` in-process and keeps sync alive with a foreground service. macOS is the same Tauri app, shipped as an ad-hoc-signed universal test build, not a notarized product.
 
 A second, beta, off-by-default path — local chat — pairs devices on the LAN over iroh QUIC with relays disabled. It is not a second mail crypto stack and it does not replace the core. The standalone browser PWA (including the wasm core) is work in progress and is not a supported release target.
 
@@ -58,7 +58,7 @@ The faceted blue V in `IMG_20260808_215950.jpg` is already the shipping launcher
 Velta exists so a Delta Chat-compatible messenger can ship without Google or Apple client SDKs and without a telemetry channel. The decisions are already recorded and are not re-opened here:
 
 - The mail core is mandatory. Issues #29 and #31 were closed wontfix on 2026-09-30 (`AGENTS.md`, "No built-in Yggdrasil, and the chatmail core stays mandatory"). `core/src/transport.rs` is one IMAP/SMTP relay, not a plugin slot. Local chat wraps the booted core; it does not uninstall it.
-- The UI is the unbundled `app/` tree. `AGENTS.md` §3 and the README ("What it is") fix the frontend as plain HTML/CSS/ES modules. Elena (`app/vendor/elena.js`, `@elenajs/core` v1.0.1) supplies `<velta-avatar>`, `<velta-chat-item>`, `<velta-chat-head>`, and `<velta-video>` (`app/js/components.js`).
+- The UI is the unbundled `app/` tree. `AGENTS.md` §3 and the README ("What it is") fix the frontend as plain HTML/CSS/ES modules. A small local base class (`VeltaElement`) supplies `<velta-avatar>`, `<velta-chat-item>`, `<velta-chat-head>`, and `<velta-video>` (`app/js/components.js`); the vendored Elena library (`app/vendor/elena.js`) was removed 2026-12-04.
 - Push on Android, when a distributor is present, is UnifiedPush (`org.unifiedpush.android:connector`), not FCM. `docs/research/archive/PLAN-UNIFIEDPUSH.MD` and `UnifiedPushService.kt` are the record. The vendored core still contains APNs and FCM token helpers in `core/src/push.rs` because that file is upstream Delta Chat. Velta never obtains an FCM or APNs device token. It passes one opaque `webpush:` string from the UnifiedPush connector into `set_push_device_token` (`velta-app/src-tauri/src/lib.rs`).
 - Privacy is a standing rule: zero analytics and telemetry (`AGENTS.md`, verified there against the tree on 2026-09-15, with the Windows WebView2 install bootstrapper called out as the only documented exception). A fresh search of `app/` finds no Sentry, Firebase, gtag, PostHog, or similar. The shell `Cargo.toml` has no analytics crate.
 
@@ -102,7 +102,7 @@ flowchart TB
     And["Android Tauri 2<br/>in-process deltachat-jsonrpc"]
   end
 
-  UI["app/ static JS + Elena web components<br/>transport.js createCore"]
+  UI["app/ static JS + web components<br/>transport.js createCore"]
   ShellRust["velta-app Rust shell<br/>lib.rs IPC, media server, notifications"]
   Rpc["JSON-RPC 2.0 session<br/>yerpc / deltachat-jsonrpc"]
   DC["Vendored Delta Chat core 2.63.0<br/>SQLCipher accounts, Autocrypt, IMAP/SMTP"]
@@ -369,7 +369,7 @@ Rejected. `AGENTS.md` records #31 closed wontfix: the core owns accounts, histor
 
 ### 2. A React or TypeScript UI, or a bundler
 
-Rejected. `AGENTS.md` §3 and §4.2: plain HTML/CSS/ES modules, no transpiler, Elena vendored, virtual-scroller vendored, demo mode is "open `index.html`". A bundler would fight the CSP (no inline scripts; the one allowed script hash is the blocking scale/boot setup) and the "edit `app/` and force a Tauri re-embed" loop. Web components are already the component model (`app/js/components.js`). The audits in `docs/web-components-audit.md` and `docs/native-elements.md` push toward native elements inside that model, not toward a framework.
+Rejected. `AGENTS.md` §3 and §4.2: plain HTML/CSS/ES modules, no transpiler, virtual-scroller vendored, demo mode is "open `index.html`". A bundler would fight the CSP (no inline scripts; the one allowed script hash is the blocking scale/boot setup) and the "edit `app/` and force a Tauri re-embed" loop. Web components are already the component model (`app/js/components.js`). The audits in `docs/web-components-audit.md` and `docs/native-elements.md` push toward native elements inside that model, not toward a framework.
 
 ### 3. Firebase Cloud Messaging, Play Services, or APNs
 
@@ -467,7 +467,7 @@ Push, crypto, shells, and telemetry stay as decided in `AGENTS.md` and the READM
 |---|---|---|---|
 | 1 | Delta Chat compatible. No second mail crypto stack. | Met | Mail send is `send_msg` → `pgp::pk_encrypt`. Local chat is a separate LAN transport and does not carry mail. |
 | 2 | End-to-end encryption is the core's, not a Velta cipher. | Met | `core/src/pgp.rs` (`create_keypair` Autocrypt shape, `pk_encrypt`), `core/src/mimefactory.rs` asymmetric arm. |
-| 3 | Rust, JavaScript, web components. No React or TypeScript app. | Met | `app/js/*.js`, `app/vendor/elena.js`, `velta-app/src-tauri`. No app `package.json`. |
+| 3 | Rust, JavaScript, web components. No React or TypeScript app. | Met | `app/js/*.js`, `velta-app/src-tauri`. No app `package.json`. |
 | 4 | Local chat exists as beta, with its real limits. Do not extend the protocol. | Met | `p2p.rs`, `local-chat.js`, `p2p.js`. Limits table above. |
 | 5 | No Google or Apple library or API (Play Services, Firebase, FCM, APNs, StoreKit, maps, sign-in). | **Not met.** Material Components is on the Android release runtime classpath. Editing `gen/android` cannot remove it, and a patch or fork of the Tauri crates that declare it is not scheduled. No Play Services, Firebase, FCM, APNs, or StoreKit dependency in `velta-app/src-tauri/Cargo.toml` or the app Gradle file. | App line `implementation("com.google.android.material:material:1.12.0")` and `Theme.MaterialComponents.DayNight.NoActionBar` in both `themes.xml` files. `tauri-plugin-dialog` 2.7.2 declares `material:1.13.0` and `DialogPlugin.kt` uses `MaterialAlertDialogBuilder`. tauri 2.11.5 and `tauri-plugin-fs` 2.5.1 declare `material:1.7.0`. Last `universalRelease` `sdkDependencies.txt` resolves `material:1.13.0`. Release minify and resource shrinking are off. Other platform APIs are classified in the table above. |
 | 6 | Zero telemetry, analytics, and crash reports. | Met | No Sentry or analytics in `app/` or the shell manifest. Observability section is the allowed surface. WebView2 bootstrapper remains the documented Microsoft installer exception, not a Velta reporter. |
@@ -481,7 +481,7 @@ Push, crypto, shells, and telemetry stay as decided in `AGENTS.md` and the READM
 1. **Mail identity, history, and encryption stay in the vendored Delta Chat core 2.63.0.** A Velta-specific cipher would break compatibility. The quilt is a handful of SMTP and fetch patches, not a new stack. (`AGENTS.md`, `core/Cargo.toml`, `core/src/pgp.rs`.)
 2. **Supported shells are Tauri desktop and Tauri Android.** The browser PWA is a wasm development path. The headless service APK was removed from the tree. (`AGENTS.md` §1, README "What it is".)
 3. **Windows and macOS run `deltachat-rpc-server` as a sidecar. Android links `deltachat-jsonrpc` in-process.** One UI, two process shapes, the same JSON-RPC. (`lib.rs` `find_sidecar`, `Cargo.toml` android target.)
-4. **The UI is unbundled JavaScript and Elena web components.** No React, no TypeScript rewrite, no bundler. (`app/js/components.js`, `AGENTS.md` §3.)
+4. **The UI is unbundled JavaScript and web components.** No React, no TypeScript rewrite, no bundler. (`app/js/components.js`, `AGENTS.md` §3.)
 5. **Local chat is an opt-in LAN transport beside the core, not instead of it.** iroh with `RelayMode::Disabled`, pairing token out of band, off until `velta-p2p` is set. (`p2p.rs`, `docs/agents/p2p.md`.)
 6. **Android push is UnifiedPush or `JobScheduler`, never Play Services.** The core is handed a `webpush:` token or a local wake. (`UnifiedPushService.kt`, `BackgroundFetchJob.kt`.)
 7. **Notifications, the share sheet, the file picker, and Custom Tabs are platform or AndroidX APIs.** They are how a sideloaded app reaches the OS. They are not Google product SDKs. Material Components is a Google library and it stays linked: the activity theme parents `Theme.MaterialComponents`, and `tauri-plugin-dialog` 2.7.2 puts `material:1.13.0` on the release classpath because `showMessageDialog` constructs `MaterialAlertDialogBuilder`. tauri 2.11.5 and `tauri-plugin-fs` 2.5.1 also declare `material:1.7.0`. The library is not removed. A fork that would remove it is out of scope for this document. The no-Google-library constraint is not met.

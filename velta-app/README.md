@@ -179,7 +179,7 @@ README's UX section. The sections below are the 1.3.x history.
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │  WebView (system WebView, no bundled browser)                 │
-│  ../app — Velta PWA (vanilla JS + Elena + virtual-scroller) │
+│  ../app (vanilla JS + web components + virtual-scroller)      │
 └──────────────────▲───────────────────────▲────────────────────┘
                  │                       │
    transport.js auto-detects backend      │
@@ -227,13 +227,12 @@ The actual frontend lives one level up:
 ├── js/
 │   ├── app.js                # Bootstrap, chat list, modals, PWA lifecycle
 │   ├── chat-view.js          # Message history, composer, selection
-│   ├── components.js         # Elena web components
+│   ├── components.js         # web components (local VeltaElement base)
 │   ├── rpc-core.js           # Real JSON-RPC core wrapper
 │   ├── transport.js          # Backend auto-detection
 │   ├── ui.js                 # Drawer, menus, modals, toasts
 │   └── mock-core.js          # In-memory demo backend
 ├── vendor/
-│   ├── elena.js              # Lightweight web-components library
 │   └── virtual-scroller.js   # Virtual list helper
 └── sw.js                     # App-shell service worker
 ```
