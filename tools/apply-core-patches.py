@@ -3058,14 +3058,175 @@ async fn test_velta_xfer_capability_echo() -> Result<()> {
         text='        let ctx = self.get_context(account_id).await?;\n        // Velta patch (#547): seal-aware read — see parse_vcard above.\n        let vcard = String::from_utf8(deltachat::blob::open_blob(&ctx, Path::new(&path))?.read_all()?)?;\n        Ok(deltachat::contact::import_vcard(&ctx, &vcard)\n',
     ),
 
-    # ---- autogen hunk 0 (branch)
+    # ---- #391: SMTP connect failures — persist the demotion only after
+    # VELTA_CONNECT_DEMOTE_AFTER in a row (one flaky connect must not make core
+    # forget a working relay or back the pin off for 300 s after a restart).
     dict(
-        id="#autogen branch hunk 0",
-        file='core/src/smtp.rs',
-        applied='             "Failed to connect to SMTP transport {transport_id}: {err:#}."\n                    );\n                    /',
-        anchor='                        context,\n                        "Failed to connect to SMTP transport {transport_id}: {err:#}."\n                    );\n                    self.velta_connect_failed\n                        .insert(transport_id, tools::Time::now());\n                }',
-        where="replace",
-        text='                        context,\n                        "Failed to connect to SMTP transport {transport_id}: {err:#}."\n                    );\n                    // Velta patch (#391): a connect-dead pin must survive a\n                    // restart — record_failure persists smtp_failure rows,\n                    // and sorted transports already rank failures last\n                    // (IFNULL(smtp_failure.id,0) ASC). In-memory\n                    // velta_connect_failed keeps the per-burst backoff.\n                    let _ = record_failure(context, transport_id).await;\n                    self.velta_connect_failed\n                        .insert(transport_id, tools::Time::now());\n                }',
+        id="#391 Smtp counts consecutive connect failures (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="pub(crate) velta_connect_streak: std::collections::BTreeMap<u32, u32>,",
+        anchor="    pub(crate) velta_connect_failed: std::collections::BTreeMap<u32, tools::Time>,\n",
+        where="after",
+        text="""
+    /// Velta patch (#391): consecutive connect failures per transport (cleared
+    /// on a successful connect). A transport is demoted persistently only
+    /// after `VELTA_CONNECT_DEMOTE_AFTER` in a row.
+    pub(crate) velta_connect_streak: std::collections::BTreeMap<u32, u32>,
+""",
+    ),
+    dict(
+        id="#391 demote after N connect failures in a row (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="pub(crate) const VELTA_CONNECT_DEMOTE_AFTER: u32 = 3;",
+        anchor="/// Velta patch (#11): whether the pin is backing off after a recent connect\n/// failure.\nfn velta_pin_backed_off(",
+        where="before",
+        text="""/// Velta patch (#391): how many connect failures in a row (no successful
+/// connect between) it takes to forget a transport's last success and persist
+/// an `smtp_failure` row. One flaky connect must not make core forget a
+/// working relay: the row survives restarts and, with a pin, backs it off for
+/// `VELTA_PIN_BACKOFF` after every restart.
+pub(crate) const VELTA_CONNECT_DEMOTE_AFTER: u32 = 3;
+
+/// Velta patch (#391): count a failed connect to `transport_id`. Returns
+/// whether the transport was demoted: only the `VELTA_CONNECT_DEMOTE_AFTER`-th
+/// consecutive failure (and later ones) calls `record_failure`; earlier ones
+/// leave `smtp_success` / `smtp_failure` untouched.
+async fn velta_note_connect_failure(
+    context: &Context,
+    streak: &mut std::collections::BTreeMap<u32, u32>,
+    transport_id: u32,
+) -> Result<bool> {
+    let count = streak.entry(transport_id).or_insert(0);
+    *count = count.saturating_add(1);
+    if *count < VELTA_CONNECT_DEMOTE_AFTER {
+        return Ok(false);
+    }
+    record_failure(context, transport_id).await?;
+    Ok(true)
+}
+
+""",
+    ),
+    dict(
+        id="#391 connect success resets the streak (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="self.velta_connect_streak.remove(&transport_id);",
+        anchor="                    self.velta_connect_failed.remove(&transport_id);\n",
+        where="after",
+        text="""                    self.velta_connect_streak.remove(&transport_id);
+""",
+    ),
+    dict(
+        id="#391 connect failure persists only after a streak (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="velta_note_connect_failure(\n                        context,",
+        anchor="                    self.velta_connect_failed\n                        .insert(transport_id, tools::Time::now());\n",
+        where="before",
+        text="""                    // Velta patch (#391): a connect-dead relay must stay
+                    // deprioritized across restarts, but one flaky connect
+                    // must not make core forget a working one: persist the
+                    // failure (smtp_failure row, smtp_success dropped) only
+                    // after VELTA_CONNECT_DEMOTE_AFTER failures in a row.
+                    // The in-memory backoff below covers the current burst.
+                    if let Err(err) = velta_note_connect_failure(
+                        context,
+                        &mut self.velta_connect_streak,
+                        transport_id,
+                    )
+                    .await
+                    {
+                        warn!(
+                            context,
+                            "Failed to record connect failure for {transport_id}: {err:#}."
+                        );
+                    }
+""",
+    ),
+    dict(
+        id="#391 tests (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="async fn test_velta_connect_failure_demotes_after_streak()",
+        anchor="// Velta patch (#11, core 2.64+): when the pinned transport rejects a send,\n",
+        where="before",
+        text="""async fn rows(t: &TestContext, table: &str, id: u32) -> Result<usize> {
+    t.sql
+        .count(
+            &format!("SELECT COUNT(*) FROM {table} WHERE transport_id=?"),
+            (id,),
+        )
+        .await
+}
+
+// Velta patch (#391): one flaky connect must not make core forget a working
+// relay. Failures below VELTA_CONNECT_DEMOTE_AFTER in a row leave the
+// persisted order alone; the N-th demotes (success dropped, failure row);
+// a successful connect resets the count, and a send success clears the row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_connect_failure_demotes_after_streak() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let t = &tcm.unconfigured().await;
+
+    transport::add_pseudo_transport(t, "foo@example.net").await?;
+    transport::add_pseudo_transport(t, "bar@example.net").await?;
+    let transports = super::upstream_sorted_transports(t).await?;
+    let [(id_foo, _), (id_bar, _)] = transports[..] else {
+        panic!("Unexpected number of transports");
+    };
+    let ids = |v: Vec<(u32, crate::transport::ConfiguredLoginParam)>| {
+        v.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+
+    // bar is the working relay.
+    super::record_success(t, id_bar).await?;
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_bar, id_foo]
+    );
+
+    // Failures below the threshold change nothing persistent.
+    let mut streak = std::collections::BTreeMap::new();
+    for _ in 1..super::VELTA_CONNECT_DEMOTE_AFTER {
+        assert!(!super::velta_note_connect_failure(t, &mut streak, id_bar).await?);
+        assert_eq!(rows(t, "smtp_success", id_bar).await?, 1);
+        assert_eq!(rows(t, "smtp_failure", id_bar).await?, 0);
+        assert_eq!(
+            ids(super::upstream_sorted_transports(t).await?),
+            [id_bar, id_foo]
+        );
+    }
+    // Nothing for the pin to seed after a "restart" either.
+    let mut fresh = std::collections::BTreeMap::new();
+    super::velta_seed_send_failure(t, Some(id_bar), &mut fresh).await?;
+    assert!(fresh.is_empty());
+
+    // A successful connect resets the count: the next failure starts over.
+    streak.remove(&id_bar);
+    assert!(!super::velta_note_connect_failure(t, &mut streak, id_bar).await?);
+    assert_eq!(rows(t, "smtp_failure", id_bar).await?, 0);
+
+    // N in a row: the relay is demoted persistently.
+    for _ in 1..super::VELTA_CONNECT_DEMOTE_AFTER - 1 {
+        assert!(!super::velta_note_connect_failure(t, &mut streak, id_bar).await?);
+    }
+    assert!(super::velta_note_connect_failure(t, &mut streak, id_bar).await?);
+    assert_eq!(rows(t, "smtp_success", id_bar).await?, 0);
+    assert_eq!(rows(t, "smtp_failure", id_bar).await?, 1);
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_foo, id_bar]
+    );
+
+    // A later successful send restores it.
+    super::record_success(t, id_bar).await?;
+    assert_eq!(rows(t, "smtp_failure", id_bar).await?, 0);
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_bar, id_foo]
+    );
+    Ok(())
+}
+
+""",
     ),
 
     # ---- #478: sync timing log — one line per folder fetch run (transport,
