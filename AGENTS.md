@@ -14,7 +14,7 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 ## Shipped in v1.5.11
 
-`v1.5.11` is the last numbered tag (`v1.5.11`, 2026-12-04). It is everything
+`v1.5.11` is the last numbered tag (`v1.5.11`, 2026-12-05). It is everything
 on master after `v1.5.10` (2026-12-03). The v1.5.10 rows below carry forward;
 their user notes stay in `.github/release-notes/v1.5.10.md`.
 README's "What's in 1.5.11" section matches the tag.
