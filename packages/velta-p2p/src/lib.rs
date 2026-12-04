@@ -5312,13 +5312,16 @@ impl Framer {
     /// Appends one socket read. The bytes live on the heap: a 64KB stack
     /// array inside this future overflowed the tokio worker.
     async fn pull(&mut self, recv: &mut RecvStream) -> Result<()> {
-        let start = self.buf.len();
-        self.buf.resize(start + 64 * 1024, 0);
-        let n = match recv.read(&mut self.buf[start..]).await? {
+        // Read into a scratch buffer and append only after the await: the
+        // session loop drops this future when the writer task ends, and a
+        // zero-filled tail already resized into `self.buf` would then be
+        // parsed as stream bytes (corrupt chunk or a dead session).
+        let mut scratch = vec![0u8; 64 * 1024];
+        let n = match recv.read(&mut scratch).await? {
             Some(0) | None => 0,
             Some(n) => n,
         };
-        self.buf.truncate(start + n);
+        self.buf.extend_from_slice(&scratch[..n]);
         if n == 0 {
             bail!("stream ended");
         }
