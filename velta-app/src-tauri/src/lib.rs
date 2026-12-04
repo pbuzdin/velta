@@ -3139,6 +3139,10 @@ fn serve_media_request(
     let mut range: Option<String> = None;
     let mut origin: Option<String> = None;
     let mut connection: Option<String> = None;
+    // A request body is never read here: if one is announced, the bytes
+    // after the head would be parsed as the next request on a kept-alive
+    // socket, so such a connection is closed after the answer.
+    let mut has_body = false;
     let mut parts = request_line.split(' ');
     if let Some(m) = parts.next() {
         method = m;
@@ -3159,10 +3163,14 @@ fn serve_media_request(
             origin = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("connection") {
             connection = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            has_body = true;
+        } else if name.eq_ignore_ascii_case("content-length") && value.parse::<u64>().map_or(true, |n| n > 0) {
+            has_body = true;
         }
     }
 
-    let keep_alive = !last_request && request_keeps_alive(http_version, connection.as_deref());
+    let keep_alive = !last_request && !has_body && request_keeps_alive(http_version, connection.as_deref());
     let conn_hdr = if keep_alive { "keep-alive" } else { "close" };
 
     let mut not_found = || -> bool {
@@ -3202,6 +3210,19 @@ fn serve_media_request(
             .is_ok();
         let _ = stream.flush();
         return ok && keep_alive;
+    }
+
+    // Only GET and HEAD read a file. Anything else (POST, PUT, ...) would
+    // be answered with the file body and, with a request body pending on
+    // the socket, desync the keep-alive stream.
+    let head_only = method.eq_ignore_ascii_case("head");
+    if !head_only && !method.eq_ignore_ascii_case("get") {
+        let _ = stream.write_all(
+            format!("HTTP/1.1 405 Method Not Allowed\r\n{cors}Allow: GET, HEAD, OPTIONS\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        );
+        let _ = stream.flush();
+        return false;
     }
 
     // path: /<token>/<percent-encoded-abs-path>
@@ -3270,7 +3291,7 @@ fn serve_media_request(
                 "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nAccept-Ranges: bytes\r\n{cors}Content-Length: {}\r\nConnection: {conn_hdr}\r\n\r\n",
                 data.len()
             );
-            let ok = stream.write_all(head.as_bytes()).is_ok() && stream.write_all(&data).is_ok();
+            let ok = stream.write_all(head.as_bytes()).is_ok() && (head_only || stream.write_all(&data).is_ok());
             let _ = stream.flush();
             return ok && keep_alive;
         }
@@ -3304,6 +3325,10 @@ fn serve_media_request(
         if stream.write_all(headers.as_bytes()).is_err() {
             return false;
         }
+        if head_only {
+            let _ = stream.flush();
+            return keep_alive;
+        }
         let mut remaining = take;
         let mut chunk = [0u8; 64 * 1024];
         while remaining > 0 {
@@ -3329,6 +3354,10 @@ fn serve_media_request(
     );
     if stream.write_all(headers.as_bytes()).is_err() {
         return false;
+    }
+    if head_only {
+        let _ = stream.flush();
+        return keep_alive;
     }
     let mut remaining = len;
     let mut chunk = [0u8; 64 * 1024];
@@ -7206,6 +7235,79 @@ mod media_tests {
         assert_eq!(b2, (500..600).map(|i| (i % 251) as u8).collect::<Vec<_>>());
 
         // Socket closes cleanly right after the final response.
+        let mut tail = [0u8; 8];
+        assert_eq!(sock.read(&mut tail).unwrap(), 0);
+    }
+
+    #[test]
+    fn head_has_no_body_and_keeps_the_connection_in_sync() {
+        let dir = temp_media_dir("head");
+        let _g = media_test_guard();
+        *MEDIA_TOKEN.lock().unwrap() = "hd-token".into();
+        let path = make_media_file(&dir, "clip.mp4", 1000);
+        let port = start_test_server(dir.clone());
+        let p = path.to_string_lossy();
+
+        let mut sock = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        sock.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let mut leftover = Vec::new();
+
+        sock.write_all(format!("HEAD /hd-token/{p} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).unwrap();
+        // read_one_http_response reads Content-Length bytes of body; a HEAD
+        // answer carries none, so read the head by hand.
+        let mut buf = [0u8; 4096];
+        let end = loop {
+            if let Some(pos) = leftover.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+            let n = sock.read(&mut buf).unwrap();
+            assert!(n > 0, "EOF before the HEAD answer");
+            leftover.extend_from_slice(&buf[..n]);
+        };
+        let head = String::from_utf8_lossy(&leftover[..end]).into_owned();
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(head.contains("Content-Length: 1000"), "{head}");
+        assert_eq!(leftover.len(), end, "HEAD must not send a body");
+        leftover.clear();
+
+        // The next request on the same socket must get its own answer, not
+        // the tail of a body.
+        sock.write_all(format!("GET /hd-token/{p} HTTP/1.1\r\nHost: x\r\nRange: bytes=0-9\r\n\r\n").as_bytes()).unwrap();
+        let (h, b) = read_one_http_response(&mut sock, &mut leftover);
+        assert!(h.starts_with("HTTP/1.1 206"), "{h}");
+        assert_eq!(b, (0..10).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn other_methods_are_refused_and_bodies_close_the_connection() {
+        let dir = temp_media_dir("methods");
+        let _g = media_test_guard();
+        *MEDIA_TOKEN.lock().unwrap() = "mt-token".into();
+        let path = make_media_file(&dir, "clip.mp4", 1000);
+        let port = start_test_server(dir.clone());
+        let p = path.to_string_lossy();
+
+        let post = exchange(
+            port,
+            format!("POST /mt-token/{p} HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nabcd"),
+        );
+        let h = head(&post);
+        assert!(h.starts_with("HTTP/1.1 405"), "{h}");
+        assert!(body(&post).is_empty());
+
+        // A GET that announces a body: answered, then the socket is closed
+        // (the body bytes are never parsed as a second request).
+        let mut sock = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        sock.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        sock.write_all(
+            format!("GET /mt-token/{p} HTTP/1.1\r\nHost: x\r\nRange: bytes=0-9\r\nContent-Length: 4\r\n\r\nabcd")
+                .as_bytes(),
+        )
+        .unwrap();
+        let mut leftover = Vec::new();
+        let (h, _) = read_one_http_response(&mut sock, &mut leftover);
+        assert!(h.starts_with("HTTP/1.1 206"), "{h}");
+        assert!(h.contains("Connection: close"), "{h}");
         let mut tail = [0u8; 8];
         assert_eq!(sock.read(&mut tail).unwrap(), 0);
     }

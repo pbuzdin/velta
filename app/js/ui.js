@@ -1,7 +1,7 @@
 // ui.js — popup/menu/modal/drawer/toast helpers (plain DOM, no framework)
 import { escapeHtml, escapeAttr, ticksSvg, HEADER_KEY, HEADER_STYLES, headerStyle } from "./components.js";
 import { shouldNotifyIncoming } from "./notify-policy.js";
-import { fileUrl } from "./media.js";
+import { fileUrl, mediaFallbackForUrl } from "./media.js";
 import { linkPreviewMode, setLinkPreviewMode, LINK_PREVIEW_LABELS, LINK_PREVIEW_IP_WARNING } from "./link-preview.js";
 import { textOnlyMode, setTextOnlyMode, TEXT_ONLY_LABELS } from "./text-only-mode.js";
 import { trackingStripEnabled, setTrackingStripEnabled } from "./trackers.js";
@@ -2375,6 +2375,15 @@ function buildImageLightbox(src, caption, from) {
   overlay.querySelector(".lightbox-cap").textContent = caption;
   const img = overlay.querySelector(".lightbox-img");
   const stage = overlay.querySelector(".lightbox-stage");
+  // blobfile refuses an un-ranged read of a very large file (413): one swap
+  // to the streaming media server before the picture is left blank.
+  img.addEventListener("error", () => {
+    if (img.dataset.fallback === "1") return;
+    const fb = mediaFallbackForUrl(img.getAttribute("src") || "");
+    if (!fb) return;
+    img.dataset.fallback = "1";
+    img.src = fb;
+  });
   img.src = src;
   lightboxEl = overlay;
   lightboxFrom = from;

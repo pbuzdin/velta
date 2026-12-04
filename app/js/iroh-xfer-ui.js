@@ -15,7 +15,7 @@ import {
   planRoute, routeText, peerDomains, EMAIL_MAX, offerFailedText, splitFileName, fileKind,
 } from "./iroh-xfer.js";
 import { DASH_SVG, svg, P } from "./icons.js";
-import { fileUrl } from "./media.js";
+import { fileUrl, mediaFallbackForUrl } from "./media.js";
 import { diagnosticsSink } from "./diagnostics.js";
 import { t } from "./i18n.js";
 import { escapeHtml } from "./format.js";
@@ -364,7 +364,10 @@ function openInLightbox(hash) {
 function openFile(hash) {
   const st = cardState.get(hash);
   if (!st?.path) return;
-  const url = safeFileUrl(st.path);
+  let url = safeFileUrl(st.path);
+  // blobfile buffers an un-ranged read whole and refuses files over 32 MiB
+  // (413): open those through the streaming media server.
+  if (st.size > 32 * 1024 * 1024) url = mediaFallbackForUrl(url) || url;
   if (/^https?:/i.test(url) && typeof hooks.openHttp === "function") hooks.openHttp(url);
   else window.open(url, "_blank", "noopener");
 }
@@ -822,6 +825,16 @@ export function initXferUi({ core, invoke, sendText, sendFile, metadata, listen,
         if (fresh && fresh !== "#" && fresh !== (el.getAttribute("src") || "").split("#")[0]) {
           el.dataset.xferRetried = "1";
           el.src = el.tagName === "VIDEO" ? `${fresh}#t=0.001` : fresh;
+          return;
+        }
+      }
+      // blobfile answers 413 to an un-ranged read over 32 MiB (a typical
+      // Dash image): one try through the streaming media server.
+      if (!el.dataset.xferStreamed) {
+        const fb = mediaFallbackForUrl((el.getAttribute("src") || "").split("#")[0]);
+        if (fb) {
+          el.dataset.xferStreamed = "1";
+          el.src = el.tagName === "VIDEO" ? `${fb}#t=0.001` : fb;
           return;
         }
       }
