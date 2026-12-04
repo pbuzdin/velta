@@ -51,7 +51,10 @@ use crate::qr::Qr;
 use crate::stock_str::backup_transfer_msg_body;
 use crate::tools::{TempPathGuard, create_id, time};
 
-use super::{DBFILE_BACKUP_NAME, export_backup_stream, export_database, import_backup_stream};
+use super::{
+    DBFILE_BACKUP_NAME, export_backup_stream, export_database, export_database_stream,
+    import_backup_stream,
+};
 
 /// ALPN protocol identifier for the backup transfer protocol.
 const BACKUP_ALPN: &[u8] = b"/deltachat/backup";
@@ -143,6 +146,16 @@ impl BackupProvider {
     ///
     /// [`Accounts::stop_io`]: crate::accounts::Accounts::stop_io
     pub async fn prepare(context: &Context) -> Result<Self> {
+        Self::prepare_with(context, false).await
+    }
+
+    /// Velta patch (#483): like [`BackupProvider::prepare`]. With `blobless` the
+    /// QUIC stream carries the database only (schema, messages, keys) and no
+    /// blobdir entries, so a second device is up as soon as the database is
+    /// over. The media files are then missing on the receiver: only use it
+    /// when the app can cope (placeholders, re-download). `prepare` ships
+    /// everything.
+    pub async fn prepare_with(context: &Context, blobless: bool) -> Result<Self> {
         let relay_mode = RelayMode::Disabled;
         let endpoint = Box::pin(
             Endpoint::builder()
@@ -197,6 +210,7 @@ impl BackupProvider {
                     cancel_token,
                     drop_token,
                     dbfile,
+                    blobless,
                 )
                 .await;
                 info!(context, "Finished accept loop.");
@@ -222,6 +236,7 @@ impl BackupProvider {
         conn: iroh::endpoint::Connecting,
         auth_token: String,
         dbfile: Arc<TempPathGuard>,
+        blobless: bool,
     ) -> Result<()> {
         let conn = conn.await?;
         let (mut send_stream, mut recv_stream) = conn.accept_bi().await?;
@@ -247,11 +262,20 @@ impl BackupProvider {
                 .context("File size overflow")?;
         }
 
+        // Velta patch (#483): a blob-less transfer ships no blobs, so they do
+        // not count towards the size/progress either.
+        if blobless {
+            file_size = dbfile.metadata()?.len();
+        }
+
         send_stream.write_all(&file_size.to_be_bytes()).await?;
 
-        export_backup_stream(&context, &dbfile, blobdir, send_stream, file_size)
-            .await
-            .context("Failed to write backup into QUIC stream")?;
+        if blobless {
+            export_database_stream(&context, &dbfile, send_stream, file_size).await
+        } else {
+            export_backup_stream(&context, &dbfile, blobdir, send_stream, file_size).await
+        }
+        .context("Failed to write backup into QUIC stream")?;
         info!(context, "Finished writing backup into QUIC stream.");
         let mut buf = [0u8; 1];
         info!(context, "Waiting for acknowledgment.");
@@ -287,6 +311,7 @@ impl BackupProvider {
         cancel_token: async_channel::Receiver<()>,
         drop_token: CancellationToken,
         dbfile: TempPathGuard,
+        blobless: bool,
     ) {
         let dbfile = Arc::new(dbfile);
         loop {
@@ -306,7 +331,7 @@ impl BackupProvider {
                         let context = context.clone();
                         let auth_token = auth_token.clone();
                         let dbfile = dbfile.clone();
-                        if let Err(err) = Self::handle_connection(context.clone(), conn, auth_token, dbfile).race(
+                        if let Err(err) = Self::handle_connection(context.clone(), conn, auth_token, dbfile, blobless).race(
                             async {
                                 cancel_token.recv().await.ok();
                                 Err(format_err!("Backup transfer canceled"))
@@ -604,5 +629,47 @@ mod tests {
         ctx.evtracker
             .get_matching(|ev| matches!(ev, EventType::ImexProgress(0)))
             .await;
+    }
+
+    /// Velta patch (#483): `prepare_with(.., true)` transfers the messages but
+    /// no blob; the default `prepare` (test_send_receive above) still ships
+    /// every blob.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_blobless_backup_ships_db_only() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let ctx0 = tcm.alice().await;
+        let self_chat = ctx0.get_self_chat().await;
+        let mut msg = Message::new_text("hi there".to_string());
+        send_msg(&ctx0, self_chat.id, &mut msg).await?;
+        let file = ctx0.get_blobdir().join("hello.txt");
+        fs::write(&file, "i am attachment").await?;
+        let mut msg = Message::new(Viewtype::File);
+        msg.set_file_and_deduplicate(&ctx0, &file, Some("hello.txt"), Some("text/plain"))?;
+        send_msg(&ctx0, self_chat.id, &mut msg).await?;
+        assert!(
+            fs::read_dir(ctx0.get_blobdir())
+                .await?
+                .next_entry()
+                .await?
+                .is_some()
+        );
+
+        let provider = BackupProvider::prepare_with(&ctx0, true).await?;
+        let ctx1 = tcm.unconfigured().await;
+        get_backup(&ctx1, provider.qr()).await?;
+        tokio::time::timeout(Duration::from_secs(30), provider)
+            .await
+            .expect("timed out")
+            .expect("error in provider");
+
+        let self_chat = ctx1.get_self_chat().await;
+        let msgs = get_chat_msgs(&ctx1, self_chat.id).await?;
+        assert_eq!(msgs.len(), 2, "both messages arrive");
+        let mut blobs = fs::read_dir(ctx1.get_blobdir()).await?;
+        assert!(
+            blobs.next_entry().await?.is_none(),
+            "a blob-less transfer must not ship any blob"
+        );
+        Ok(())
     }
 }

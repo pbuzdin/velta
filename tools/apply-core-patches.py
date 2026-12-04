@@ -3698,6 +3698,219 @@ async fn test_insert_imap_rows_batch() -> Result<()> {
 """,
     ),
 
+    # ---- #483: blob-less second-device backup transfer (core/src/imex.rs,
+    # core/src/imex/transfer.rs). Opt-in only: `BackupProvider::prepare` is
+    # unchanged (blobs included), `prepare_with(context, true)` ships the
+    # database only. export_backup_stream and the file export are NOT touched
+    # (the wasm series 0013 patches that loop); the blob-less stream is a
+    # separate small exporter with the same tar layout, so the receiver's
+    # import_backup_stream takes it unchanged. These ops anchor on text the
+    # #22 attachment-encryption hunks produce, so they stay after them.
+    dict(
+        id="#483 export_database_stream (imex.rs)",
+        file="core/src/imex.rs",
+        applied="pub(crate) async fn export_database_stream<W>(",
+        anchor="/// Exports the database and blobs into a stream.\n",
+        where="before",
+        text="""/// Velta patch (#483): exports the database only (schema, messages, keys; no
+/// blobdir entries). Same tar layout as [`export_backup_stream`] minus the
+/// blobs, so `import_backup_stream` imports it unchanged.
+pub(crate) async fn export_database_stream<W>(
+    context: &Context,
+    temp_db_path: &Path,
+    writer: W,
+    file_size: u64,
+) -> Result<()>
+where
+    W: tokio::io::AsyncWrite + tokio::io::AsyncWriteExt + Unpin + Send + 'static,
+{
+    let writer = ProgressWriter::new(writer, context.clone(), file_size);
+    let mut builder = tokio_tar::Builder::new(writer);
+
+    builder
+        .append_path_with_name(temp_db_path, DBFILE_BACKUP_NAME)
+        .await?;
+
+    builder.finish().await?;
+    Ok(())
+}
+
+""",
+    ),
+    dict(
+        id="#483 transfer imports export_database_stream (transfer.rs)",
+        file="core/src/imex/transfer.rs",
+        applied="export_database_stream,",
+        anchor="use super::{DBFILE_BACKUP_NAME, export_backup_stream, export_database, import_backup_stream};\n",
+        where="replace",
+        text="""use super::{
+    DBFILE_BACKUP_NAME, export_backup_stream, export_database, export_database_stream,
+    import_backup_stream,
+};
+""",
+    ),
+    dict(
+        id="#483 BackupProvider::prepare_with (transfer.rs)",
+        file="core/src/imex/transfer.rs",
+        applied="pub async fn prepare_with(context: &Context, blobless: bool) -> Result<Self> {",
+        anchor="""    pub async fn prepare(context: &Context) -> Result<Self> {
+        let relay_mode = RelayMode::Disabled;
+""",
+        where="replace",
+        text="""    pub async fn prepare(context: &Context) -> Result<Self> {
+        Self::prepare_with(context, false).await
+    }
+
+    /// Velta patch (#483): like [`BackupProvider::prepare`]. With `blobless` the
+    /// QUIC stream carries the database only (schema, messages, keys) and no
+    /// blobdir entries, so a second device is up as soon as the database is
+    /// over. The media files are then missing on the receiver: only use it
+    /// when the app can cope (placeholders, re-download). `prepare` ships
+    /// everything.
+    pub async fn prepare_with(context: &Context, blobless: bool) -> Result<Self> {
+        let relay_mode = RelayMode::Disabled;
+""",
+    ),
+    dict(
+        id="#483 accept_loop gets blobless (transfer.rs, call)",
+        file="core/src/imex/transfer.rs",
+        applied="                    dbfile,\n                    blobless,\n",
+        anchor="""                    drop_token,
+                    dbfile,
+                )
+                .await;
+""",
+        where="replace",
+        text="""                    drop_token,
+                    dbfile,
+                    blobless,
+                )
+                .await;
+""",
+    ),
+    dict(
+        id="#483 accept_loop gets blobless (transfer.rs, signature)",
+        file="core/src/imex/transfer.rs",
+        applied="        dbfile: TempPathGuard,\n        blobless: bool,\n",
+        anchor="""        drop_token: CancellationToken,
+        dbfile: TempPathGuard,
+    ) {
+""",
+        where="replace",
+        text="""        drop_token: CancellationToken,
+        dbfile: TempPathGuard,
+        blobless: bool,
+    ) {
+""",
+    ),
+    dict(
+        id="#483 accept_loop passes blobless on (transfer.rs)",
+        file="core/src/imex/transfer.rs",
+        applied="Self::handle_connection(context.clone(), conn, auth_token, dbfile, blobless)",
+        anchor="Self::handle_connection(context.clone(), conn, auth_token, dbfile)",
+        where="replace",
+        text="Self::handle_connection(context.clone(), conn, auth_token, dbfile, blobless)",
+    ),
+    dict(
+        id="#483 handle_connection gets blobless (transfer.rs, signature)",
+        file="core/src/imex/transfer.rs",
+        applied="        dbfile: Arc<TempPathGuard>,\n        blobless: bool,\n",
+        anchor="""        dbfile: Arc<TempPathGuard>,
+    ) -> Result<()> {
+""",
+        where="replace",
+        text="""        dbfile: Arc<TempPathGuard>,
+        blobless: bool,
+    ) -> Result<()> {
+""",
+    ),
+    dict(
+        id="#483 handle_connection sizes the db only (transfer.rs)",
+        file="core/src/imex/transfer.rs",
+        applied="            file_size = dbfile.metadata()?.len();\n",
+        anchor="        send_stream.write_all(&file_size.to_be_bytes()).await?;\n",
+        where="before",
+        text="""        // Velta patch (#483): a blob-less transfer ships no blobs, so they do
+        // not count towards the size/progress either.
+        if blobless {
+            file_size = dbfile.metadata()?.len();
+        }
+
+""",
+    ),
+    dict(
+        id="#483 handle_connection exports the db only (transfer.rs)",
+        file="core/src/imex/transfer.rs",
+        applied="export_database_stream(&context, &dbfile, send_stream, file_size)",
+        anchor="""        export_backup_stream(&context, &dbfile, blobdir, send_stream, file_size)
+            .await
+            .context("Failed to write backup into QUIC stream")?;
+""",
+        where="replace",
+        text="""        if blobless {
+            export_database_stream(&context, &dbfile, send_stream, file_size).await
+        } else {
+            export_backup_stream(&context, &dbfile, blobdir, send_stream, file_size).await
+        }
+        .context("Failed to write backup into QUIC stream")?;
+""",
+    ),
+    dict(
+        id="#483 blob-less transfer test (transfer.rs)",
+        file="core/src/imex/transfer.rs",
+        applied="async fn test_blobless_backup_ships_db_only",
+        anchor="""        drop(provider);
+        ctx.evtracker
+            .get_matching(|ev| matches!(ev, EventType::ImexProgress(0)))
+            .await;
+    }
+""",
+        where="after",
+        text="""
+    /// Velta patch (#483): `prepare_with(.., true)` transfers the messages but
+    /// no blob; the default `prepare` (test_send_receive above) still ships
+    /// every blob.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_blobless_backup_ships_db_only() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let ctx0 = tcm.alice().await;
+        let self_chat = ctx0.get_self_chat().await;
+        let mut msg = Message::new_text("hi there".to_string());
+        send_msg(&ctx0, self_chat.id, &mut msg).await?;
+        let file = ctx0.get_blobdir().join("hello.txt");
+        fs::write(&file, "i am attachment").await?;
+        let mut msg = Message::new(Viewtype::File);
+        msg.set_file_and_deduplicate(&ctx0, &file, Some("hello.txt"), Some("text/plain"))?;
+        send_msg(&ctx0, self_chat.id, &mut msg).await?;
+        assert!(
+            fs::read_dir(ctx0.get_blobdir())
+                .await?
+                .next_entry()
+                .await?
+                .is_some()
+        );
+
+        let provider = BackupProvider::prepare_with(&ctx0, true).await?;
+        let ctx1 = tcm.unconfigured().await;
+        get_backup(&ctx1, provider.qr()).await?;
+        tokio::time::timeout(Duration::from_secs(30), provider)
+            .await
+            .expect("timed out")
+            .expect("error in provider");
+
+        let self_chat = ctx1.get_self_chat().await;
+        let msgs = get_chat_msgs(&ctx1, self_chat.id).await?;
+        assert_eq!(msgs.len(), 2, "both messages arrive");
+        let mut blobs = fs::read_dir(ctx1.get_blobdir()).await?;
+        assert!(
+            blobs.next_entry().await?.is_none(),
+            "a blob-less transfer must not ship any blob"
+        );
+        Ok(())
+    }
+""",
+    ),
+
     # ---- empty backup import: 1000 * read / file_size panics on 0, and the
     # UI treats a missing ImexProgress(0) as "keep the new profile".
     dict(
