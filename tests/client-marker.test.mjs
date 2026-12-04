@@ -55,7 +55,8 @@ test("Tell contacts I use Velta: drawer switch, default on, core ui config", () 
   assert.match(ui, /data-toggle="client-marker"\$\{localStorage\.getItem\("velta-client-marker"\) === "0" \? "" : " checked"\}/);
   const app = src("app/js/app.js");
   assert.match(app, /core\.setConfig\?\.\("ui\.velta\.client_marker", on \? "1" : "0"\)/);
-  assert.match(app, /core\.setConfig\?\.\("ui\.velta\.client_marker", clientMarkerValue\(\)\)/);
+  // #682: the boot sync is write-elided (set_config only when the value differs).
+  assert.match(app, /core\.syncConfig\?\.\("ui\.velta\.client_marker", clientMarkerValue\(\)\)/);
   assert.match(app, /function clientMarkerValue\(\) \{ return localStorage\.getItem\("velta-client-marker"\) === "0" \? "0" : "1"; \}/);
   // Core side: "0" stops the header, anything else sends it.
   const quilt = src("tools/apply-core-patches.py");

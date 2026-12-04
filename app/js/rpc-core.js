@@ -2257,6 +2257,42 @@ export class JsonRpcCore extends EventTarget {
 
   async setConfig(key, value) {
     await this._call("set_config", this.accountId, key, value === null ? null : String(value));
+    // Keep the once-per-boot read cache honest for later readers.
+    if (this._cfgOnce?.scope === this._cfgScope()) {
+      this._cfgOnce.map.set(key, value === null ? null : String(value));
+    }
+  }
+
+  // #682 boot hygiene: per-account read cache for config keys the boot path
+  // touches more than once (drawer sync runs on every rebuildDrawer). One
+  // get_config per key per account epoch; concurrent readers share the
+  // in-flight promise. Only for keys written through setConfig — a core-side
+  // writer (imex flipping bcc_self, proxy.rs rewriting proxy_url) would
+  // leave the cache stale.
+  _cfgScope() { return `${this.accountId}:${this.accountEpoch}`; }
+
+  async getConfigOnce(key) {
+    const scope = this._cfgScope();
+    if (this._cfgOnce?.scope !== scope) this._cfgOnce = { scope, map: new Map() };
+    const map = this._cfgOnce.map;
+    if (!map.has(key)) {
+      map.set(key, this.getConfig(key).catch(err => {
+        map.delete(key); // a failed read must not pin
+        throw err;
+      }));
+    }
+    return map.get(key);
+  }
+
+  // Write-eliding config sync (#682): reads the current value once and calls
+  // set_config only when it actually differs — on a phone every set_config
+  // is an fsync, and the boot sync used to write every key on every boot and
+  // every drawer rebuild. Returns true when a write happened.
+  async syncConfig(key, value) {
+    const v = value === null ? null : String(value);
+    if (await this.getConfigOnce(key) === v) return false;
+    await this.setConfig(key, value);
+    return true;
   }
 
   // VENDORISSUES #23: profiles configured before the opt-in flip carry
@@ -2271,7 +2307,7 @@ export class JsonRpcCore extends EventTarget {
     if (markers[this.accountId]) return false;
     let flipped = false;
     try {
-      if (String(await this.getConfig("autorelay")) === "1") {
+      if (String(await this.getConfigOnce("autorelay")) === "1") {
         await this.setConfig("autorelay", "0");
         flipped = true;
       }

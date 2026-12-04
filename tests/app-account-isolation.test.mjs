@@ -177,6 +177,10 @@ function setup(t) {
     console: { warn: (...args) => effects.warnings.push(args) },
     setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
     clearTimeout: id => timers.delete(id),
+    // #682: boot defers non-critical RPCs to idle; run them at once here —
+    // these tests assert the eventual effects, not the scheduling.
+    deferIdle: (fn) => fn(),
+    idlePromise: () => Promise.resolve(),
     testChatView: {
       close: () => { effects.closes++; },
       open: async (id, chat) => { effects.opens.push([core.accountId, id]); effects.openedWith = chat; return true; },
