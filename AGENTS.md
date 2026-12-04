@@ -12,14 +12,14 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 ---
 
-## Shipped in v1.5.10
+## Shipped in v1.5.11
 
-`v1.5.10` is the last numbered tag (`v1.5.10`, 2026-12-03). It is everything
-on master after `v1.5.9` (2026-12-02). The v1.5.9 rows below carry forward;
-their user notes stay in `.github/release-notes/v1.5.9.md`.
-README's "What's in 1.5.10" section matches the tag.
+`v1.5.11` is the last numbered tag (`v1.5.11`, 2026-12-04). It is everything
+on master after `v1.5.10` (2026-12-03). The v1.5.10 rows below carry forward;
+their user notes stay in `.github/release-notes/v1.5.10.md`.
+README's "What's in 1.5.11" section matches the tag.
 
-User-facing notes are `.github/release-notes/v1.5.10.md`.
+User-facing notes are `.github/release-notes/v1.5.11.md`.
 
 | Area | Issue / change | Landed solution and regression constraint |
 |---|---|---|
@@ -87,6 +87,25 @@ User-facing notes are `.github/release-notes/v1.5.10.md`.
 
 ---
 
+### v1.5.11
+
+| Area | PR / change | Landed solution and regression constraint |
+|---|---|---|
+| Chat-list windowing | #697 | Boot and full refreshes fetch `get_chatlist_entries` for every id but full items only for the first screen (~40 rows) plus the rows hydrated so far; the row IntersectionObserver hydrates ghosts in batched `get_chatlist_items` calls within 600 px, and a full row that leaves the viewport downgrades back to a ghost. Resume and the 5-minute tick reconcile order + visible only. `ensureFullChatList()` upgrades the cache on demand for pickers/search/chips — never on the boot path. |
+| msgs index | #685 | Quilt op appends `CREATE INDEX IF NOT EXISTS msgs_velta_chat_ts_index ON msgs (chat_id, timestamp, id)` at the end of `migrations::run`. No dbversion step: a local migration number would collide with upstream's next migration on re-vendor, so the op is idempotent on every open and the name stays outside the upstream `msgs_indexN` sequence. Send on a 50k-message chat: 20.6 ms → 0.8 ms. |
+| History style cost | #690 | The 14 ancestor `:has()` chains on `#chat-view`/`body` are explicit JS state classes (`thread-open`, `glass-clear`, …) toggled at the same lifecycle points the selectors matched. Scroller measurement logic untouched, so WebKit scroll anchoring is unaffected. Style recalc during a 4x-throttled fling: 695 → 470 ms. |
+| Boot config hygiene | #689 | `getConfigOnce`/`syncConfig` in rpc-core.js: each config key is read once per account epoch and written only on a real diff; the cache is scoped to account id + epoch and `setConfig` keeps it honest. Non-critical boot RPCs (`get_contacts`, `make_vcard`, connectivity, system info) defer past the first chat-list paint. Mock-core carries both counterparts per the KEEP rule. |
+| Mock-core scaling | #688 | `getReplyCounts` is O(n) (one id Set, one counting pass — was O(n²), ~3.4 s on a 50k mock chat); `getMessage`/`getMessagesByIds`/`callState` share a lazily built id Map dropped on every structural change. `tests/mock-core-scaling.test.mjs` counts message visits through a Proxy, so it fails deterministically on the quadratic version without wall-time flakiness. |
+| Hover reply + row DOM | #725 | `#sel-quote-chip` is gone: with a selection inside a bubble the hover pill reads "Reply with quote". `.msg-hover-reply-track` builds lazily on first hover instead of per rendered bubble. Shared avatar MutationObserver, delegated chat-list listeners, memoized vcard/call-card RPCs. |
+| Elena removal | #686, #698 | `app/vendor/elena.js` deleted; `components.js` defines a ~60-line `VeltaElement` base (observedAttributes from `static props`, synchronous innerHTML render on connect, microtask-coalesced `requestUpdate()`). No shadow DOM, no template diffing; values go through `escapeHtml`/`escapeAttr`, old `unsafeHTML` payloads stay raw — output byte-equivalent. The recreate-instead-of-update policy stays as a documented perf choice. |
+| Desktop boot gate | #720 | `spawn_sidecar` starts the stdout reader, awaits `proxy::boot_now` + `ws_transport::boot_now` (bounded 20 s) and only then `mark_boot_ready()`; a process-wide lock serializes kill/spawn/stdin-swap/reader-start. `wait_for_boot` resolves at Ready/Failed (immediate on Android) and `createCore` awaits it before its handshake timers, so a slow keychain/migration only delays first paint. `p2p_set_enabled(true)` waits for the boot before `spawn_startup`. |
+| Media streaming fallback | #723 | `mediaFallbackForUrl` maps a blobfile URL to the streaming media-server URL for the same path; the lightbox and Dash card preview swap to it once on `error`, Dash Open uses it for files over 32 MiB (the cap itself is unchanged). `serve_media_request` answers HEAD with headers only, refuses other methods with 405 + close, and closes the connection after a request that announces a body. |
+| Core sync/backup | #691, #695, #696 | Backlog after a cold open fetches newest-first (descending fetch_more guard; the struct-field hunks are live in core/src but not yet mirrored as quilt hunks — re-anchor on the next re-vendor). SMTP connect failures persist as `smtp_failure` rows and rank last in transport order. The second-device QR path opts into a blobless QUIC stream; the full .tar backup fallback stays. |
+| Shell hardening | #693, #694 | `is_encrypted` requires the 16-byte fixed header prefix — plaintext starting with "VLTA" is no longer misclassified. `xfer_offer`/`xfer_file_size`/`list_folder_files` canonicalize and allowlist app data + user document dirs at the IPC boundary, with generic errors. |
+| Data safety | #701, #703, #712 | `vault::append` holds a global mutex around length check + header + write (concurrent first appends kept losing records). `bak_superseded` propagates errors other than no-row/no-such-table, so an unreadable migration backup is kept, never deleted. `ensure_encrypted` encrypts+fsyncs once, drops the plaintext handle, then retries only `persist` (Windows rename-over-open-handle). |
+| UI fixes wave | #714 | `refreshChatHeadPresence` diffs against the contact of the rendered header, not the stale `state.chats` row (reopened 1:1 chats showed old presence); the off-view gate keeps the Loop view rendering; both lightbox builders replace a viewer an earlier skipped transition already opened; the bot rename reads `authName`; `selfFpr()` ignores a late answer after a re-wire and KMP `refreshContacts` drops an answer for a switched-away account. |
+| KMP Loop sends | #715 | A failed 1:1 file send reaches the user (toast + chat refresh); `p2p_resume_file`/`p2p_cancel_file` are exposed (`VeltaLoop.resumeFile/cancelFile`); `parseLoopPush` handles `file-progress` (failure, completion, cancel, ticks told apart). Still open: a Retry/Cancel control on the failed bubble, and a failed state persisted in `StoredMsg`. |
+
 ### v1.5.10
 
 | Area | PR / change | Landed solution and regression constraint |
@@ -109,7 +128,7 @@ User-facing notes are `.github/release-notes/v1.5.10.md`.
 | Area | PR / change | Landed solution and regression constraint |
 |---|---|---|
 | Composer video | #655 | Large videos compress with WebCodecs (Mediabunny, module worker) before send. Chips: 720p (max side 1280, 2.5 Mbps) and 480p. Press, then Send. A result is kept only when it saves ≥10%. Failure sends the original and toasts. An explicit press on an already-compact clip still lowers bitrate; hard refusals explain themselves in the strip. The worker sets `hardwareAcceleration: "prefer-software"` except on Android, where it is `"prefer-hardware"`. WebView2's hardware H.264 decoder deadlocks in a dedicated worker (the 45s stall fires and the original goes out). Android WebView has no software HEVC/AVC codec, so `prefer-software` makes `configure()` throw `Unsupported configuration` on a camera-roll clip. The loopback response must expose `Content-Range` and send `Access-Control-Allow-Private-Network` (Edge treats 127.0.0.1 as more private than `tauri.localhost`; a 206 with a hidden Content-Range looks unreadable). `media_note` ignores a closed stderr pipe so a GUI launch cannot panic the media server. |
-| Short bubbles | desktop hover | `.msg-hover-reply-track` is absolute, pinned to the bubble's right, `width: max-content`, so a one-word bubble is covered by Reply and ⋮. On hover, a bubble narrower than the track plus 32px gets `.reply-gutter`: the track moves to the open side (left of outgoing, right of incoming). A wide bubble keeps the corner overlay. `.has-original` and `.has-thread` start 48px further out; both together, 92px. |
+| Short bubbles | desktop hover | `.msg-hover-reply-track` is absolute, pinned to the bubble's right, `width: max-content`, so a one-word bubble is covered by Reply and ⋮. The track is not rendered with the row: `_ensureHoverTrack` builds it on the row's first pointerover (delegated listener in `_createScroller`), which also measures for the gutter rule — freshly rendered rows carry no per-bubble buttons. On hover, a bubble narrower than the track plus 32px gets `.reply-gutter`: the track moves to the open side (left of outgoing, right of incoming). A wide bubble keeps the corner overlay. `.has-original` and `.has-thread` start 48px further out; both together, 92px. |
 | List chrome | post-#282/#456 | `#btn-list-toggle` is created by `initListCollapse` as `.chat-head`'s first child: `ICON.sidebar` (panel + divider), not `chevronLeft`. Wide only (`min-width: 821px`); Ctrl/Cmd+B and the unread badge stay. `#btn-new-chat` is `.list-new`, centered on `#bar-menu` (`syncPlusChip`, 44px, 24px above `--list-bar-h`). The phone FAB stays `right: 16px`, 56px, radius 16px. While `listView === "new"` the chip stays visible and `syncHeaderButtons` swaps in `ICON.close` with label "Close"; the click toggles back to chats. Hidden when the sidebar is collapsed or the view is neither chats nor new. `.sidebar-logo` is 22×23 (`object-fit: contain`; the tight-cropped `v-logo.svg` must not fall back to `width: auto`). `.msg-meta .velta-mark svg` is `0.7em` tall. |
 | AVIF send | #652 follow-up | The Compress photos (WebP) switch owns AVIF transcoding. WebP off sends the AVIF byte-exact (receiver sees a file card; the core has no AVIF decoder). WebP on keeps the quality ladder. Receive-side AVIF rendering is unchanged. |
 | Blob seal | #662 | `ensure_encrypted` retries a lock-shaped rename (Windows 5/32, unix 16/26) at 150/300/450 ms. One summary warning per pass. A failed blob retries next open; the rename stays atomic. Quilt op #178 extended in place (222 ops, 42 files). |
@@ -1408,7 +1427,7 @@ Both Python projects use `pyproject.toml`, require Python 3.10+, and configure
   `tests/chat-msg-update-hardening.test.mjs`.
 - **Read-only chats hide every reply affordance** (1.4.26): device chats and
   channels the member cannot post in get no hover-reply pill, no
-  context-menu/selection Reply, no selection-quote chip — `app.js` derives
+  context-menu/selection Reply — `app.js` derives
   `chatView.readOnly` from the chat kind plus the core's `can_send` check
   (the same check that hides the composer), ChatView applies a
   `chat-read-only` body class for DOM-rendered buttons and guards
@@ -1557,12 +1576,14 @@ Both Python projects use `pyproject.toml`, require Python 3.10+, and configure
   screen. Close does not `preventDefault` its pointerdown; Reply and Copy
   do, and they snapshot the span first. While the mode is open, long-press
   and `contextmenu` do not open the bubble menu (`_msgContextMenu` returns;
-  the long-press timer is not armed). The floating `#sel-quote-chip` stays
-  hidden so there is one Reply. Desktop mouse selection is unchanged and
-  still uses the chip — which binds ONLY on
-  `(hover: hover) and (pointer: fine)` (#113: touch selects through this
-  Select-text flow instead; `_bindSelectionQuote` gates itself, pinned by
-  `tests/selection-quote.test.mjs`). The desktop menu does not offer Select text.
+  the long-press timer is not armed). The floating `#sel-quote-chip` is
+  gone: desktop mouse selections are tracked by `_bindQuoteSelection`
+  (selectionchange → `this._quoteSel = { msgId, fragment } | null`, forced
+  null while this bar is up), and the bubble's hover Reply pill relabels to
+  "Reply with quote" and calls `_setReplyFragment` while its row holds the
+  selection. Touch selects through this
+  Select-text flow instead, pinned by
+  `tests/selection-quote.test.mjs`. The desktop menu does not offer Select text.
   A coarse pointer gets a bottom sheet (`showMessageSheet`) instead of the
   menu: two rows of reactions, the last cell opening a searchable emoji
   tray, then actions in two columns of related pairs (Reply/Forward,
@@ -2824,7 +2845,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 261 files, 1739 tests as of 2026-12-03 (6 skip without
+whole set — 268 files, 1786 tests as of 2026-12-04 (6 skip without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
 present but older than vendored core fails that pin instead of skipping.
