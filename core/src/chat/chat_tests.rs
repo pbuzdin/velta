@@ -7240,3 +7240,69 @@ async fn test_long_html_message() -> Result<()> {
 
     Ok(())
 }
+
+/// Velta #684 (#682): get_first_unread_msg_id() answers in one SQL query
+/// what the jsonrpc layer used to walk message by message. The explicit
+/// expectations below encode the old walk's results: newest-to-oldest,
+/// stop at the newest seen incoming message, collect incoming
+/// fresh/noticed, skip outgoing without stopping.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_first_unread_single_query() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let alice_chat_id = alice.create_chat_id(&bob).await;
+
+    // Bob's history: in id1, in id2, out, in id4, in id5 (all incoming
+    // start fresh).
+    let sent = alice.send_text(alice_chat_id, "one").await;
+    let m1 = bob.recv_msg(&sent).await;
+    let bob_chat_id = m1.chat_id;
+    let sent = alice.send_text(alice_chat_id, "two").await;
+    let m2 = bob.recv_msg(&sent).await;
+    bob.send_text(bob_chat_id, "outgoing").await;
+    let sent = alice.send_text(alice_chat_id, "three").await;
+    let m4 = bob.recv_msg(&sent).await;
+    let sent = alice.send_text(alice_chat_id, "four").await;
+    let m5 = bob.recv_msg(&sent).await;
+
+    // Nothing seen: the oldest fresh incoming message wins — the last
+    // candidate the old reverse walk recorded.
+    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(m1.id)
+    );
+
+    // The newest seen incoming message bounds the walk; the outgoing
+    // message after it neither counts nor stops the walk.
+    crate::message::markseen_msgs(&bob, vec![m1.id]).await?;
+    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(m2.id)
+    );
+    crate::message::markseen_msgs(&bob, vec![m2.id]).await?;
+    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(m4.id)
+    );
+
+    // Noticed incoming messages still count as unread.
+    marknoticed_chat(&bob, bob_chat_id).await?;
+    crate::message::markseen_msgs(&bob, vec![m4.id]).await?;
+    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(m5.id)
+    );
+
+    // Everything seen: no first unread message.
+    crate::message::markseen_msgs(&bob, vec![m5.id]).await?;
+    assert_eq!(get_first_unread_msg_id(&bob, bob_chat_id).await?, None);
+
+    // markfresh_chat() makes the last incoming message unread again.
+    markfresh_chat(&bob, bob_chat_id).await?;
+    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(m5.id)
+    );
+    Ok(())
+}
