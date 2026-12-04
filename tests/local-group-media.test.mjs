@@ -19,7 +19,7 @@ globalThis.window = globalThis;
 const ME = "aaaa".repeat(16), BOB = "bbbb".repeat(16), CAL = "cccc".repeat(16);
 const GID = "11".repeat(16);
 const member = (id, name) => ({ id, name, self: id === ME, online: true, introduced: false });
-const engine = { log: [], seq: 0, refuse: null, retryFail: new Set(), history: [] };
+const engine = { log: [], seq: 0, refuse: null, hang: false, retryFail: new Set(), history: [] };
 const listener = { current: null };
 const invoke = async (cmd, args = {}) => {
   engine.log.push({ cmd, args });
@@ -31,6 +31,7 @@ const invoke = async (cmd, args = {}) => {
     case "p2p_messages": return [];
     case "p2p_group_messages": return engine.history;
     case "p2p_group_send_file": {
+      if (engine.hang) return new Promise(() => {});
       if (engine.refuse) throw new Error(engine.refuse);
       const id = "F" + ++engine.seq;
       return {
@@ -171,4 +172,45 @@ test("incoming file: a media bubble from the sender, de-duplicated; list preview
   const chat = (await core.getChatList({})).find(c => c.id === CHAT);
   assert.match(chat.lastMsg, /^Bob: 📎 b\.pdf$/);
   assert.ok(chat.unread >= 2);
+});
+
+test("a convert error marks that group file failed and does not call the engine", async () => {
+  engine.log.length = 0;
+  const before = (await msgs()).length;
+  const m = await send({ filename: "bad.heic", file: "/tmp/bad.heic", sendError: "HEIC convert failed" });
+  assert.equal(cmds("p2p_group_send_file").length, 0);
+  assert.equal(m.transfer.failed, true);
+  assert.equal(m.state, "failed");
+  assert.equal(m.fileName, "bad.heic");
+  assert.equal((await msgs()).length, before + 1);
+});
+
+test("a group file that stays at 0% with no byte fails closed", async () => {
+  const stall = lc.loopSendMs.stall;
+  lc.loopSendMs.stall = 40;
+  try {
+    const m = await send({ filename: "stuck.heic", file: "/tmp/stuck.heic" });
+    assert.equal(m.state, "pending");
+    assert.equal(m.transfer.pct, 0);
+    await new Promise(r => setTimeout(r, 120));
+    const row = (await msgs()).find(x => x.id === m.id);
+    assert.equal(row.transfer.failed, true);
+    assert.equal(row.state, "failed");
+  } finally {
+    lc.loopSendMs.stall = stall;
+  }
+});
+
+test("a group send that never settles rejects and leaves no bubble", async () => {
+  const before = (await msgs()).length;
+  const wait = lc.loopSendMs.wait;
+  lc.loopSendMs.wait = 40;
+  engine.hang = true;
+  try {
+    await assert.rejects(() => send({ filename: "hang.heic", file: "/tmp/hang.heic" }), /timeout/);
+    assert.equal((await msgs()).length, before);
+  } finally {
+    engine.hang = false;
+    lc.loopSendMs.wait = wait;
+  }
 });

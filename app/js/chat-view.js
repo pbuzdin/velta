@@ -161,7 +161,7 @@ import { prepareHtmlView } from "./html-view.js";
 import { executableKind } from "./exec-types.js";
 import { fingerprintFor, cachedFingerprintIsDerived } from "./avatar.js";
 import { detectTextLang, uiLang } from "./text-lang.js";
-import { lcRetryTransfer, lcCancelTransfer, lcSendFolder, lcSendTree, lcSendContentUri } from "./local-chat.js";
+import { lcRetryTransfer, lcCancelTransfer, lcSendFolder, lcSendTree, lcSendContentUri, loopSendMs } from "./local-chat.js";
 import { TypingSender } from "./typing.js";
 import { linkPreview, linkPreviewCardHtml, linkPreviewMode, firstLink as firstLinkOf, senderPreviewUrl, receiveFetchesPreview, renderPreviewImage, LINK_PREVIEW_IP_WARNING } from "./link-preview.js";
 import { coversMessage, senderPreviewBlocked, itemKey, isItemRevealed, revealItem } from "./text-only-mode.js";
@@ -5802,28 +5802,51 @@ export class ChatView {
     const invoke = tauriInvoke();
     let quote = null;
     let sent = 0;
+    const loop = String(session.chatId || "").startsWith("p2p:") || String(session.chatId || "").startsWith("p2pg:");
     for (let i = 0; i < paths.length; i++) {
       if (!this._isCurrent(session)) return;
       const picked = paths[i];
       let resolved;
-      if (/^content:\/\//.test(picked)) {
-        resolved = await invoke("resolve_content_uri", { uri: picked, filename: `${Date.now()}-${i}`, encrypt: true });
-      } else {
-        await invoke("allow_picked_path", { path: picked }).catch(e => rustLog(`allow_picked_path: ${e}`));
-        resolved = await resolveAttachmentPath(picked, picked.replace(/\\/g, "/").split("/").pop());
+      try {
+        if (/^content:\/\//.test(picked)) {
+          resolved = await invoke("resolve_content_uri", { uri: picked, filename: `${Date.now()}-${i}`, encrypt: true });
+        } else {
+          await invoke("allow_picked_path", { path: picked }).catch(e => rustLog(`allow_picked_path: ${e}`));
+          resolved = await resolveAttachmentPath(picked, picked.replace(/\\/g, "/").split("/").pop());
+        }
+        if (!this._isCurrent(session)) return;
+        if (!resolved) throw new Error(t("Could not send image"));
+        if (!quote) quote = this._takeQuote();
+        const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
+        resolved = (await this._heicToPhoto(resolved, picked)) || resolved;
+        if (!this._isCurrent(session)) return;
+        const picked1 = await this._avifPhotoForSend(resolved, String(resolved).replace(/\\/g, "/").split("/").pop() || "image");
+        if (!this._isCurrent(session)) return;
+        const msg = await this._sendArchivedAware(session.chatId, {
+          text: q.prefix, viewtype: picked1.viewtype, file: picked1.path, filename: picked1.name,
+          quoteId: q.quoteId, quoteText: q.quoteText,
+        });
+        if (!this._isCurrent(session)) return;
+        this.appendOutgoing(msg);
+        sent++;
+      } catch (err) {
+        if (!this._isCurrent(session)) return;
+        if (!loop) {
+          errToast(t("Could not send image: ") + (err?.message || err));
+          continue;
+        }
+        if (!quote) quote = this._takeQuote();
+        const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
+        const name = String(resolved || picked).replace(/\\/g, "/").split("/").pop() || "image";
+        const msg = await this._sendArchivedAware(session.chatId, {
+          text: q.prefix, viewtype: "image", file: resolved || picked, filename: name,
+          quoteId: q.quoteId, quoteText: q.quoteText,
+          sendError: String(err?.message || err),
+        }).catch(() => null);
+        if (!this._isCurrent(session)) return;
+        if (msg) this.appendOutgoing(msg);
+        sent++;
       }
-      if (!this._isCurrent(session) || !resolved) return;
-      if (!quote) quote = this._takeQuote();
-      const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
-      const picked1 = await this._avifPhotoForSend(resolved, String(resolved).replace(/\\/g, "/").split("/").pop() || "image");
-      if (!this._isCurrent(session)) return;
-      const msg = await this._sendArchivedAware(session.chatId, {
-        text: q.prefix, viewtype: picked1.viewtype, file: picked1.path, filename: picked1.name,
-        quoteId: q.quoteId, quoteText: q.quoteText,
-      });
-      if (!this._isCurrent(session)) return;
-      this.appendOutgoing(msg);
-      sent++;
     }
     if (sent) this.onChatsChanged();
   }
@@ -6346,12 +6369,12 @@ export class ChatView {
     const invoke = tauriInvoke();
     if (!invoke || !(await import("./image-compress.js")).compressEnabled()) return null;
     try {
-      const photo = await invoke("convert_heic_photo", { uri: contentUri, filename: name });
+      const photo = await withTimeout(invoke("convert_heic_photo", { uri: contentUri, filename: name }), loopSendMs.wait, "convert_heic_photo");
       if (photo) diagnosticsSink.append("info", `HEIC photo converted for sending: ${String(photo).replace(/\\/g, "/").split("/").pop()}`);
       return photo || null;
     } catch (err) {
       diagnosticsSink.append("warning", `HEIC convert failed: ${err?.message || err}`);
-      return null;
+      throw err;
     }
   }
 
