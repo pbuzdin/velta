@@ -3976,6 +3976,205 @@ forged\\r\\n";
 
 """,
     ),
+
+    # ---- #684 (#682 P3): get_first_unread_message_of_chat in one SQL query.
+    # The jsonrpc endpoint loaded every chat item and ran one get_state query
+    # per message walking back to the last seen incoming message (528 ms on a
+    # 50k-message chat). core gains chat::get_first_unread_msg_id() — one
+    # indexed SELECT with the old walk's exact semantics — and the jsonrpc
+    # body becomes a single call.
+    dict(
+        id="#684 first-unread SQL query (chat.rs)",
+        file="core/src/chat.rs",
+        applied="pub async fn get_first_unread_msg_id(",
+        anchor="""            (chat_id,),
+            process_row,
+            process_rows,
+        )
+        .await?;
+    Ok(items)
+}
+""",
+        where="after",
+        text="""
+/// Velta patch (#684, #682): the jsonrpc `get_first_unread_message_of_chat`
+/// walked `get_chat_msgs()` newest to oldest with one `get_state()` query
+/// per message (528 ms on a 50k-message chat). Same answer, one indexed
+/// query.
+///
+/// Semantics identical to the old walk:
+/// - only visible (`hidden=0`) messages count (the `get_chat_msgs_ext()`
+///   filter);
+/// - candidates are incoming fresh/noticed messages; outgoing states are
+///   skipped — they neither count nor stop the walk;
+/// - the walk stopped at the newest seen incoming message, so candidates
+///   are the fresh/noticed messages ordered after every seen one in the
+///   message list's `(timestamp, id)` order; the oldest candidate wins.
+pub async fn get_first_unread_msg_id(context: &Context, chat_id: ChatId) -> Result<Option<MsgId>> {
+    let ids = context
+        .sql
+        .query_map_vec(
+            "SELECT m.id
+               FROM msgs m
+              WHERE m.chat_id=?
+                AND m.hidden=0
+                AND m.state IN (?, ?)
+                AND NOT EXISTS (
+                      SELECT 1
+                        FROM msgs s
+                       WHERE s.chat_id=m.chat_id
+                         AND s.hidden=0
+                         AND s.state=?
+                         AND (s.timestamp, s.id) >= (m.timestamp, m.id))
+              ORDER BY m.timestamp, m.id
+              LIMIT 1;",
+            (
+                chat_id,
+                MessageState::InFresh,
+                MessageState::InNoticed,
+                MessageState::InSeen,
+            ),
+            |row| {
+                let msg_id: MsgId = row.get(0)?;
+                Ok(msg_id)
+            },
+        )
+        .await?;
+    Ok(ids.into_iter().next())
+}
+""",
+    ),
+    dict(
+        id="#684 first-unread chat imports (jsonrpc api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="    self, Chat, ChatId, MessageListOptions, add_contact_to_chat, forward_msgs, forward_msgs_2ctx,\n",
+        anchor="    self, Chat, ChatId, ChatItem, MessageListOptions, add_contact_to_chat, forward_msgs,\n    forward_msgs_2ctx, get_chat_media, get_chat_msgs, get_chat_msgs_ext, markfresh_chat,\n    marknoticed_all_chats, marknoticed_chat, remove_contact_from_chat,\n",
+        where="replace",
+        text="    self, Chat, ChatId, MessageListOptions, add_contact_to_chat, forward_msgs, forward_msgs_2ctx,\n    get_chat_media, get_chat_msgs_ext, markfresh_chat, marknoticed_all_chats, marknoticed_chat,\n    remove_contact_from_chat,\n",
+    ),
+    dict(
+        id="#684 first-unread message imports (jsonrpc api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="    self, Message, MsgId, Viewtype, delete_msgs_ext, get_existing_msg_ids,\n",
+        anchor="    self, Message, MessageState, MsgId, Viewtype, delete_msgs_ext, get_existing_msg_ids,\n",
+        where="replace",
+        text="    self, Message, MsgId, Viewtype, delete_msgs_ext, get_existing_msg_ids,\n",
+    ),
+    dict(
+        id="#684 first-unread body (jsonrpc api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="chat::get_first_unread_msg_id(&ctx",
+        anchor="""        // TODO: implement this in core with an SQL query, that will be way faster
+        let messages = get_chat_msgs(&ctx, ChatId::new(chat_id)).await?;
+        let mut first_unread_message_id = None;
+        for item in messages.into_iter().rev() {
+            if let ChatItem::Message { msg_id } = item {
+                match msg_id.get_state(&ctx).await? {
+                    MessageState::InSeen => break,
+                    MessageState::InFresh | MessageState::InNoticed => {
+                        first_unread_message_id = Some(msg_id)
+                    }
+                    _ => continue,
+                }
+            }
+        }
+        Ok(first_unread_message_id.map(|id| id.to_u32()))
+""",
+        where="replace",
+        text="""        // Velta patch (#684, #682): one indexed SQL query in core instead
+        // of the N+1 walk over get_chat_msgs() + per-message get_state()
+        // (528 ms on a 50k-message chat). Same semantics; see
+        // chat::get_first_unread_msg_id().
+        Ok(chat::get_first_unread_msg_id(&ctx, ChatId::new(chat_id))
+            .await?
+            .map(|id| id.to_u32()))
+""",
+    ),
+    dict(
+        id="#684 first-unread equivalence test (chat_tests.rs)",
+        file="core/src/chat/chat_tests.rs",
+        applied="async fn test_velta_first_unread_single_query()",
+        anchor="""    let html = bob_msg.id.get_html(bob).await?.unwrap();
+    assert_eq!(html, "Some <b>HTML</b> text");
+
+    Ok(())
+}
+""",
+        where="after",
+        text="""
+/// Velta #684 (#682): get_first_unread_msg_id() answers in one SQL query
+/// what the jsonrpc layer used to walk message by message. The explicit
+/// expectations below encode the old walk's results: newest-to-oldest,
+/// stop at the newest seen incoming message, collect incoming
+/// fresh/noticed, skip outgoing without stopping.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_first_unread_single_query() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let alice_chat_id = alice.create_chat_id(&bob).await;
+
+    // Bob's history: in id1, in id2, out, in id4, in id5 (all incoming
+    // start fresh).
+    let sent = alice.send_text(alice_chat_id, "one").await;
+    let m1 = bob.recv_msg(&sent).await;
+    let bob_chat_id = m1.chat_id;
+    bob_chat_id.accept(&bob).await?;
+    let sent = alice.send_text(alice_chat_id, "two").await;
+    let m2 = bob.recv_msg(&sent).await;
+    bob.send_text(bob_chat_id, "outgoing").await;
+    let sent = alice.send_text(alice_chat_id, "three").await;
+    let m4 = bob.recv_msg(&sent).await;
+    let sent = alice.send_text(alice_chat_id, "four").await;
+    let m5 = bob.recv_msg(&sent).await;
+
+    // Nothing seen: the oldest unread incoming item wins — the auto
+    // created "end-to-end encrypted" info message (incoming, noticed),
+    // exactly what the old walk returned.
+    let info_id = match get_chat_msgs(&bob, bob_chat_id).await?.first() {
+        Some(ChatItem::Message { msg_id }) => *msg_id,
+        other => panic!("expected info message first, got {other:?}"),
+    };
+    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(info_id)
+    );
+
+    // The newest seen incoming message bounds the walk; the outgoing
+    // message after it neither counts nor stops the walk.
+    crate::message::markseen_msgs(&bob, vec![m1.id]).await?;
+    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(m2.id)
+    );
+    crate::message::markseen_msgs(&bob, vec![m2.id]).await?;
+    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(m4.id)
+    );
+
+    // Noticed incoming messages still count as unread.
+    marknoticed_chat(&bob, bob_chat_id).await?;
+    crate::message::markseen_msgs(&bob, vec![m4.id]).await?;
+    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(m5.id)
+    );
+
+    // Everything seen: no first unread message.
+    crate::message::markseen_msgs(&bob, vec![m5.id]).await?;
+    assert_eq!(get_first_unread_msg_id(&bob, bob_chat_id).await?, None);
+
+    // markfresh_chat() makes the last incoming message unread again.
+    markfresh_chat(&bob, bob_chat_id).await?;
+    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(m5.id)
+    );
+    Ok(())
+}
+""",
+    ),
 ]
 
 

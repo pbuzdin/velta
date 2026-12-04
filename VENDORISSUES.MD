@@ -910,6 +910,25 @@ the sync-track deferrals). Last-SMTP-response "on the bubble" stamping is
 app/UI side (`last_send_error` already recorded on the connection). Re-anchor
 on core upgrades.
 
+### #684. First-unread lookup is an N+1 walk (deltachat-jsonrpc/src/api.rs)
+
+**Status: patched locally (quilt ops "#684 …", 5 ops, 3 files).** The jsonrpc
+`get_first_unread_message_of_chat` (which carried its own `TODO: implement
+this in core with an SQL query`) loaded every chat item via `get_chat_msgs()`
+and then ran one `get_state()` query per message, walking newest-to-oldest
+back to the last seen incoming message — 528 ms in a 50k-message chat
+(#682, item P3; target <5 ms). Core now has
+`chat::get_first_unread_msg_id()`: a single indexed SELECT over `msgs`
+(msgs_index7 family) that returns the oldest visible incoming
+fresh/noticed message ordered after every seen incoming message in the
+message list's `(timestamp, id)` order — outgoing states are skipped
+without stopping the walk, exactly the old loop's semantics. The jsonrpc
+body is one call; the now-unused `ChatItem`/`get_chat_msgs`/`MessageState`
+imports went with it. Velta-only, nothing to take upstream (the TODO is
+upstream's, but the endpoint semantics are only exercised by Velta's UI).
+Test: `chat_tests::test_velta_first_unread_single_query` pins the old
+walk's expected ids across seen/noticed/fresh/outgoing mixes.
+
 ## #662 — blob migration warns per locked file, never retries the lock
 
 **Status: patched locally (quilt op "#22 attachment encryption (core/src/blob.rs, hunk 10)" extended, same tracker).** `migrate_plaintext_blobs` runs on every account open (#178 routes the keyed open through the deprecated `Context::open`), sealing legacy plaintext blobs by rename-over-original. Windows refuses the rename while any handle holds the file — antivirus scans, the search indexer, a media preview streaming the just-received image — so a busy profile logged one `Cannot encrypt attachment … Access is denied (os error 5)` WARNING per locked blob on every boot, burying the diagnostics chat (observed live, 2026-12-02). No data loss: the rename is atomic, a failed persist leaves the plaintext original, and the next open retried. The op now retries the persist on lock-shaped raw os errors (Windows 5/32, unix EBUSY/ETXTBSY 16/26) with 150/300/450 ms backoff, demotes per-file detail to `info!`, and emits one summary warning per pass (`N blob(s) stayed plaintext; next open retries`). No upstream candidate: the whole migration is Velta's (#178).
