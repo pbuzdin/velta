@@ -42,6 +42,19 @@ const browser = await chromium.launch({
   args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
 })
 
+// WCAG contrast is judged on the resting state. A toast or sheet that is still
+// fading in (toastIn, .18s) is composited at partial opacity and reads as a
+// false violation (seen in CI: the webxdc toast over group-call-bar, 2.40:1).
+// Wait for finite opacity animations to finish before auditing; the cap keeps
+// a stuck animation from hanging a screen, and infinite ones (spinners) are
+// ignored.
+const settle = page => page.evaluate(() => Promise.race([
+  Promise.allSettled(document.getAnimations()
+    .filter(a => a.effect && a.effect.getComputedTiming().iterations !== Infinity && a.effect.getKeyframes().some(k => 'opacity' in k))
+    .map(a => a.finished)),
+  new Promise(r => setTimeout(r, 2000)),
+]))
+
 // ---- in-page audit -------------------------------------------------------
 function audit() {
   const parse = s => {
@@ -242,6 +255,7 @@ async function runCombo([theme, accent]) {
       await page.goto(base); await page.waitForSelector('.chat-item', { timeout: 15000 }); await page.waitForTimeout(500)
       if (id !== 'toast') await page.evaluate(() => document.querySelectorAll('.toasts > *').forEach(t => t.remove()))
       await go(page)
+      await settle(page)
       const { violations, skipped } = await page.evaluate(audit)
       skippedCount += skipped.length
       for (const v of violations) { if (!found.has(v)) found.set(v, []); found.get(v).push(tag) }
@@ -273,6 +287,7 @@ async function runCombo([theme, accent]) {
         window.webxdc = { setUpdateListener: () => Promise.resolve(), veltaCall: { available: () => Promise.resolve(true), getTheme: () => Promise.resolve(tk), onState: () => {}, getState: () => Promise.resolve(st), join: () => Promise.resolve(), leave() {}, setMuted() {} } }
       }, tokens)
       await page.goto(`${origin}/webxdc/group-call/index.html`); await page.waitForTimeout(500)
+      await settle(page)
       const { violations, skipped } = await page.evaluate(audit)
       skippedCount += skipped.length
       for (const v of violations) { if (!found.has(v)) found.set(v, []); found.get(v).push(tag) }
