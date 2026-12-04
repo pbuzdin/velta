@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta 1.5.11: quote a selection, a faster second device, and a lighter chat — Velta</title>
+  <meta name="description" content="Select text in a bubble and reply with that quote. A second device links without its media blobs. Large files stream, the desktop boot waits for its transports, and the chat list loads a window. Sends in a large chat are far faster.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+    <p><a href="/news">News</a></p>
+    <p class="kicker">Release</p>
+    <h1>Velta 1.5.11: quote a selection, a faster second device, and a lighter chat</h1>
+    <p><time datetime="2026-12-05">5 December 2026</time> · 5 min read</p>
+    <p>Select text inside a bubble and reply with exactly those words. Linking a second device transfers the account without its media blobs. Large files stream past the full-read cap, the desktop boot waits for its transports before it says Ready, and a reopened chat shows the presence of the person on screen. The chat list loads a window, sends in a large chat are much faster, and the vendored Elena library is gone.</p>
+    <div class="body">
+<p>1.5.11 is a wide release. Quoting, setup, files, boot, and the chat list all changed, and a set of failures that used to stay quiet now report themselves.</p>
+<h2>Reply with the words you selected</h2>
+<p>Select text inside a bubble and hover it: the bubble's Reply pill becomes "Reply with quote", so a quote starts from exactly the words you picked. The separate floating quote chip is gone. The per-bubble hover reply track is built lazily on first hover, chat-list listeners are delegated, and vCard and call-card lookups are memoized, so message rows stay lighter.</p>
+<h2>A second device without the media</h2>
+<p>Linking a second device over the QR path now transfers the account database without its media blobs, so setup finishes quickly and media catches up lazily afterwards. The full backup archive remains as the fallback.</p>
+<h2>Large files open again</h2>
+<p>Files over the 32 MiB full-read cap now fall back to streaming. The image lightbox and the Dash card preview swap to the streaming URL when the capped read fails, and Dash Open uses it for large files. The media server answers HEAD requests with headers only and refuses other methods instead of serving them like GET. A lightbox no longer opens twice when an earlier open transition was skipped.</p>
+<h2>Boot that waits its turn</h2>
+<p>Desktop boot no longer races the backend. Sidecar spawning is serialized, the boot waits — bounded, so a hung transport cannot hold the page — for the network transports before reporting Ready, and the UI handshake waits for the boot instead of timing out during a slow keychain read or migration. Config keys are written only when their value actually changes, repeated config reads are shared, and non-critical calls no longer compete with the first chat-list paint.</p>
+<h2>Presence, the Loop, and bot names</h2>
+<p>Reopening a one-to-one chat could leave a stale online or last-seen line. The header now compares against the contact that is actually rendered. The Loop view keeps refreshing while it is on screen: the off-view deferral no longer freezes it. A successful pair redraws the open Loop list, so the new contact shows up without leaving the view. A bot's live name drives the per-message sender rename again, and the self-fingerprint no longer races an account switch — a late answer is ignored.</p>
+<h2>A failed Loop send is reported</h2>
+<p>On Android, a failed Loop file send reaches you as a toast and a chat refresh, and resume and cancel are reachable from the app. A HEIC send that never finishes fails the card instead of staying on "sending".</p>
+<h2>Data that survives a bad write</h2>
+<p>Concurrent vault writes are serialized so no records are lost. A database-key migration keeps a backup it cannot read instead of deleting it. Sealing a legacy plaintext blob closes the file first, which was a Windows-only failure. Content that merely starts with the "VLTA" bytes is no longer treated as encrypted. A failed PIN wrap write is an error and never deletes the old wrap.</p>
+<h2>Paths, relays, and the backlog</h2>
+<p>File-transfer and folder-listing commands canonicalize paths. Media reads stay inside the account, uploads, and incoming-transfer directories. A file you picked is still accepted, including one outside those directories; the rest of the app data directory is refused. SMTP connect failures are remembered, so a failing relay ranks last on the next send instead of being retried first. After a cold open, backlog sync fetches newest first, so recent messages arrive before old backlog. A "Sync latest messages first" switch leaves that on unless you turn it off. The forward picker drops channels you cannot post to.</p>
+<h2>A window, not the whole list</h2>
+<p>The chat list loads a window. Boot and refreshes fetch full data only for the first screen of chats. Rows below hydrate in batches as you scroll and drop back to lightweight placeholders when they leave the screen. On an account with a thousand chats the boot chat-list fetch drops from about 250 ms to about 10–25 ms, and resume no longer refetches every chat.</p>
+<h2>Faster sends, smoother history</h2>
+<p>A new database index makes the send path and the chat-list summary constant-time: 26× faster sends on a 50,000-message chat. History scrolling no longer restyles the whole chat view through ancestor <code>:has()</code> chains on every prepended page. Explicit state classes replace those chains and cut style recalculation by about a third during a fast fling.</p>
+<h2>Elena is gone</h2>
+<p>The vendored Elena templating library is gone, replaced by a small local base class with no re-render diffing. The rendered output is the same, there is one less dependency, and a whole bug class is gone by construction.</p>
+<p>Mr Gluek helped harden this release.</p>
+<ul>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/v1.5.11">Release notes</a></li>
+<li><a href="https://github.com/pbuzdin/velta/compare/v1.5.10...v1.5.11">Compare 1.5.10 with 1.5.11</a></li>
+</ul>
+    </div>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Compare</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
