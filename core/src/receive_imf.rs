@@ -1967,6 +1967,26 @@ async fn add_parts(
                 "Ignoring ephemeral timer change to {ephemeral_timer:?} because it is outdated."
             );
         }
+    } else if !chat_id.is_special()
+        && !mime_parser.parts.is_empty()
+        && mime_parser.is_system_message == SystemMessage::EphemeralTimerChanged
+    {
+        // Velta patch (#479): an explicit timer change that equals the current
+        // value still has to leave its timestamp behind. Otherwise the newest-first
+        // sync applies "off" (no-op, nothing recorded) and then an older "1 hour"
+        // change, which is newer than the stored timestamp 0, wins.
+        let members = chat::get_chat_contacts(context, chat_id).await?;
+        if (!members.contains(&ContactId::SELF) || members.contains(&from_id))
+            && is_group_admin_contact(context, &grpid, from_id).await?
+        {
+            chat_id
+                .update_timestamp(
+                    context,
+                    Param::EphemeralSettingsTimestamp,
+                    mime_parser.timestamp_sent,
+                )
+                .await?;
+        }
     }
 
     let mut better_msg = if mime_parser.is_system_message == SystemMessage::LocationStreamingEnabled

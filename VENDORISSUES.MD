@@ -843,7 +843,7 @@ Test: `mimefactory_tests::test_velta_client_marker`.
 
 ### #479. Sync backlog newest-first after cold open (core/src/imap.rs, core/src/imap/session.rs)
 
-**Status: patched locally (quilt ops "#479 …", 7 ops, 3 files; tests
+**Status: patched locally (quilt ops "#479 …", 10 ops, 4 files; tests
 `test_newest_first_walk_covers_the_backlog` and
 `test_newest_first_walk_survives_restart_and_failure` in
 core/src/imap/imap_tests.rs, run against the real `imap_sync` table).** When
@@ -863,6 +863,35 @@ watermark. A failed batch keeps the cursor and fetches the same window again.
 Within a window results stay ascending (`BTreeMap` order); ordering across
 windows is by message timestamp, as for any late arrival. Pure fetch
 scheduling; nothing goes upstream. Re-anchor on core upgrades.
+
+**Switch ("Sync latest messages first").** The Velta-owned ui config
+`ui.velta.fetch_newest_first` (unset or anything but `"0"` = on) selects the
+walk; `"0"` makes `plan_batch_for_mode` return `Ascending` and drops the
+in-memory cursor, i.e. the unchanged upstream oldest-first batches. Switching
+mid-walk loses nothing (the watermark never moved). Test:
+`test_sync_latest_first_switch`.
+
+**Ordering safety (newer messages reach `receive_imf` before older ones).**
+Audited against core's group-state guards, each proved by a DB-backed test that
+delivers the sender's messages newest-first (`test_out_of_order_*` in
+imap_tests.rs):
+- member list: per-contact `add_timestamp`/`remove_timestamp` from
+  `Chat-Group-Member-Timestamps` (`update_chats_contacts_timestamps`) —
+  already safe (remove/re-add/remove in both orders);
+- group name and description: `(timestamp, value)` compare against
+  `GroupNameTimestamp`/`GroupDescriptionTimestamp` — already safe;
+- group avatar: `AvatarTimestamp` via `update_timestamp` — already safe;
+- ephemeral timer: **gap, closed** by op "#479 an explicit timer change records
+  its timestamp": a change that equals the current value (e.g. "off" after
+  "1 hour" while the receiver still has "off") recorded no
+  `EphemeralSettingsTimestamp`, so the older "1 hour" arriving later won.
+  Explicit changes from a member admin now bump the timestamp even when the
+  value is unchanged.
+Not covered (cosmetic, self-healing): a contact's display name from the
+`From` header is last-processed-wins (`authname`, no timestamp), and members
+added/removed by messages from legacy peers without
+`Chat-Group-Member-Timestamps` (only ad-hoc groups; Velta clients always send
+it) apply unconditionally.
 
 ### #480. One SQLite transaction for the imap rows of a fetch batch (core/src/imap.rs)
 
