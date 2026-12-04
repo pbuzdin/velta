@@ -1674,11 +1674,12 @@ function refreshAfterSettingsApply(keys) {
     renderChatList();
   }
   // Per-account core mirrors (same calls as the drawer handlers).
-  const cfg = [["image-quality", "media_quality", "velta-media-quality", "0"], ["auto-download-limit", "download_limit", "velta-download-limit", "204800"], ["read-receipts", "mdns_enabled", "velta-mdns", null], ["client-marker", "ui.velta.client_marker", "velta-client-marker", null]];
+  const cfg = [["image-quality", "media_quality", "velta-media-quality", "0"], ["auto-download-limit", "download_limit", "velta-download-limit", "204800"], ["read-receipts", "mdns_enabled", "velta-mdns", null], ["client-marker", "ui.velta.client_marker", "velta-client-marker", null], ["newest-first", "ui.velta.fetch_newest_first", "velta-newest-first", null]];
   for (const [k, coreKey, lsKey, dflt] of cfg) {
     if (!has(k)) continue;
     const v = lsKey === "velta-mdns" ? (localStorage.getItem(lsKey) === "0" ? "0" : "1")
       : lsKey === "velta-client-marker" ? clientMarkerValue()
+      : lsKey === "velta-newest-first" ? newestFirstValue()
       : (localStorage.getItem(lsKey) || dflt);
     core.setConfig?.(coreKey, v).catch(err => errToast(t("Couldn't save {key}: {why}", { key: k, why: err?.message || err })));
   }
@@ -1691,6 +1692,12 @@ function refreshAfterSettingsApply(keys) {
 // velta-client-marker ("0" = off) is the device-wide source of truth.
 // Function declarations (hoisted): boot code may run before this line.
 function clientMarkerValue() { return localStorage.getItem("velta-client-marker") === "0" ? "0" : "1"; }
+
+// #479: "Sync latest messages first". Core reads ui.velta.fetch_newest_first;
+// "0" fetches a backlog oldest-first like upstream, anything else walks it
+// newest-first. localStorage velta-newest-first ("0" = off) is the
+// device-wide source of truth, copied into every account like the switches above.
+function newestFirstValue() { return localStorage.getItem("velta-newest-first") === "0" ? "0" : "1"; }
 
 /* ---------------- chat list ---------------- */
 // Event-driven refresh. refreshChatList() refetches the list from the core and
@@ -6778,6 +6785,7 @@ function rebuildDrawer() {
     core.syncConfig?.("download_limit", savedDl),
     core.syncConfig?.("mdns_enabled", savedMdns),
     core.syncConfig?.("ui.velta.client_marker", clientMarkerValue()),
+    core.syncConfig?.("ui.velta.fetch_newest_first", newestFirstValue()),
   ]).catch(err => diagnostics.append("warning", `settings boot sync failed: ${err?.message || err}`));
   drawer = buildDrawer({
     account: state.account,
@@ -6819,6 +6827,13 @@ function rebuildDrawer() {
       // account's core ui config on boot/switch like read receipts.
       core.setConfig?.("ui.velta.client_marker", on ? "1" : "0").catch(err =>
         errToast(t("Couldn't save {key}: {why}", { key: t("Tell contacts I use Velta"), why: err?.message || err })));
+    },
+    onNewestFirst: (on) => {
+      // #479: device-wide switch (velta-newest-first), copied into every
+      // account's core ui config on boot/switch. Takes effect on the next
+      // fetch batch; nothing is lost either way.
+      core.setConfig?.("ui.velta.fetch_newest_first", on ? "1" : "0").catch(err =>
+        errToast(t("Couldn't save {key}: {why}", { key: t("Sync latest messages first"), why: err?.message || err })));
     },
     onReadReceipts: (on) => {
       // localStorage mirror + per-account core config (same pattern as

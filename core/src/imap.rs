@@ -578,7 +578,14 @@ impl Imap {
 
         let uids_to_prefetch = 500;
         // Velta patch (#479): newest-first backlog window, see `plan_batch`.
-        let velta_plan = plan_batch(
+        // The "Sync latest messages first" switch turns it off: the old
+        // oldest-first batches, cursor dropped.
+        let velta_newest_first = velta_newest_first_enabled(context).await?;
+        if !velta_newest_first {
+            self.newest_first.remove(folder);
+        }
+        let velta_plan = plan_batch_for_mode(
+            velta_newest_first,
             self.newest_first.get(folder).copied(),
             uid_validity,
             old_uid_next,
@@ -881,6 +888,35 @@ pub(crate) enum CursorUpdate {
     Keep,
     Set(NewestFirst),
     Clear,
+}
+
+/// Velta patch (#479): ui config key of the "Sync latest messages first"
+/// switch. Unset or anything but "0" means on.
+pub(crate) const VELTA_NEWEST_FIRST_KEY: &str = "ui.velta.fetch_newest_first";
+
+/// Velta patch (#479): whether the backlog is fetched newest-first.
+pub(crate) async fn velta_newest_first_enabled(context: &Context) -> Result<bool> {
+    Ok(context
+        .get_ui_config(VELTA_NEWEST_FIRST_KEY)
+        .await?
+        .as_deref()
+        != Some("0"))
+}
+
+/// Velta patch (#479): `plan_batch`, or upstream's ascending batch when the
+/// switch is off.
+pub(crate) fn plan_batch_for_mode(
+    newest_first: bool,
+    cursor: Option<NewestFirst>,
+    uidvalidity: u32,
+    old_uid_next: u32,
+    mailbox_uid_next: u32,
+    batch: u32,
+) -> BatchPlan {
+    if !newest_first {
+        return BatchPlan::Ascending;
+    }
+    plan_batch(cursor, uidvalidity, old_uid_next, mailbox_uid_next, batch)
 }
 
 pub(crate) fn plan_batch(

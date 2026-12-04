@@ -1841,5 +1841,7 @@
   "Sent from Velta": "Envoyé depuis Velta",
   "Tell contacts I use Velta": "Indiquer à mes contacts que j'utilise Velta",
   "Your encrypted messages carry a small note that they came from Velta, so contacts on Velta see a Velta logo next to the time. Turn off to stop sending it.": "Vos messages chiffrés portent une petite mention indiquant qu'ils viennent de Velta : vos contacts sur Velta voient un logo Velta à côté de l'heure. Désactivez pour ne plus l'envoyer.",
-  "Options": "Options"
+  "Options": "Options",
+  "Sync latest messages first": "Synchroniser d’abord les derniers messages",
+  "While your chats are still syncing, the newest messages arrive first and older ones fill in behind them. Turn off to sync oldest first.": "Pendant la synchronisation de vos discussions, les messages les plus récents arrivent d’abord et les plus anciens suivent. Désactivez pour synchroniser du plus ancien au plus récent."
 }

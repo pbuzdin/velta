@@ -28,6 +28,8 @@ const popups = () => document.getElementById("popups");
 // Popover API: Chromium 114+ and Safari 17+. macOS 10.15/11 stay on the overlay.
 // "Name: on/off" row text for drawer toggles; the state words are keys too.
 // #659: drawer hint under "Tell contacts I use Velta" (also the row title).
+// #479: drawer hint under "Sync latest messages first" (also the row title).
+export const NEWEST_FIRST_HINT = "While your chats are still syncing, the newest messages arrive first and older ones fill in behind them. Turn off to sync oldest first.";
 export const CLIENT_MARKER_HINT = "Your encrypted messages carry a small note that they came from Velta, so contacts on Velta see a Velta logo next to the time. Turn off to stop sending it.";
 function toggleText(label, state) {
   return t("{label}: {state}", { label: t(label), state: state === "…" ? "…" : t(state) });
@@ -1466,7 +1468,7 @@ function notifyChecked(storageKey) {
 
 const IS_ANDROID = isAndroid();
 
-export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = null, onSetTheme, onOpenChat, onInvite, onProfile, onEditProfile, onInviteDomains, onWsRelays, p2pAvailable = false, p2pOn = false, onLoop, onP2pToggle, onRelays, accounts = [], currentAccountId = null, onAccountTap, theme, barHidden = [], onBarToggle, catsHidden = [], onCatToggle, mediaQuality = "0", onMediaQuality, downloadLimit = "0", onDownloadLimit, onReadReceipts, onClientMarker, onLowBatteryToggle, multiDeviceState = "loading", multiDeviceReenabled = false, onMultiDevice, onMultiDeviceKeep, onDrawerOpen, identityBackupAvailable = false, onIdentityBackup, onProxy = null, proxyLabel = "", onWsTransport = null, wsTransportLabel = "", onDiagnostics = null, onPushSection = null, onWebPushSection = null, backendKind = null, onExportSettings = null, onScheduled = null }) {
+export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = null, onSetTheme, onOpenChat, onInvite, onProfile, onEditProfile, onInviteDomains, onWsRelays, p2pAvailable = false, p2pOn = false, onLoop, onP2pToggle, onRelays, accounts = [], currentAccountId = null, onAccountTap, theme, barHidden = [], onBarToggle, catsHidden = [], onCatToggle, mediaQuality = "0", onMediaQuality, downloadLimit = "0", onDownloadLimit, onReadReceipts, onClientMarker, onNewestFirst, onLowBatteryToggle, multiDeviceState = "loading", multiDeviceReenabled = false, onMultiDevice, onMultiDeviceKeep, onDrawerOpen, identityBackupAvailable = false, onIdentityBackup, onProxy = null, proxyLabel = "", onWsTransport = null, wsTransportLabel = "", onDiagnostics = null, onPushSection = null, onWebPushSection = null, backendKind = null, onExportSettings = null, onScheduled = null }) {
   const inTauri = isTauri();
   const androidApp = IS_ANDROID && inTauri;
   const drawer = document.createElement("div");
@@ -1622,6 +1624,8 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
       <label class="ctx-item" title="${escapeHtml(t("Off also stops seen-status sync between your own devices"))}">${ICON.tick2}<span>${t("Show and send read receipts")}</span><span class="ctx-state">${t(localStorage.getItem("velta-mdns") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="read-receipts"${localStorage.getItem("velta-mdns") === "0" ? "" : " checked"}></label>
       <label class="ctx-item" title="${escapeHtml(t(CLIENT_MARKER_HINT))}">${VELTA_MARK_SVG}<span>${t("Tell contacts I use Velta")}</span><span class="ctx-state">${t(localStorage.getItem("velta-client-marker") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="client-marker"${localStorage.getItem("velta-client-marker") === "0" ? "" : " checked"}></label>
       <div class="bar-opts-hint ctx-hint">${escapeHtml(t(CLIENT_MARKER_HINT))}</div>
+      <label class="ctx-item" title="${escapeHtml(t(NEWEST_FIRST_HINT))}">${ICON.download}<span>${t("Sync latest messages first")}</span><span class="ctx-state">${t(localStorage.getItem("velta-newest-first") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="newest-first"${localStorage.getItem("velta-newest-first") === "0" ? "" : " checked"}></label>
+      <div class="bar-opts-hint ctx-hint">${escapeHtml(t(NEWEST_FIRST_HINT))}</div>
       <label class="ctx-item" title="${escapeHtml(t("Copies messages you send to your other devices and syncs state between them"))}">${ICON.devices}<span>${t("Multi-device")}</span><span class="ctx-state" data-md-state>${escapeHtml(mdLabel(multiDeviceState))}</span><input type="checkbox" role="switch" data-toggle="multidevice"${multiDeviceState === "on" ? " checked" : ""}${multiDeviceState === "on" || multiDeviceState === "off" ? "" : ' aria-checked="mixed"'}></label>
       <div class="bar-opts-hint ctx-hint" data-md-hint>${escapeHtml(t(MD_HINT))}</div>
       <div class="bar-opts-hint ctx-hint md-note" data-md-note${multiDeviceReenabled ? "" : " hidden"}><span>${escapeHtml(t(MD_REENABLED_NOTE))}</span> <span class="md-note-acts"><button type="button" class="btn-text" data-md-off>${t("Turn off again")}</button><button type="button" class="btn-text" data-md-keep>${t("Keep on")}</button></span></div>
@@ -1817,6 +1821,14 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     setToggleUi("client-marker", on);
     onClientMarker?.(on);
     toast(toggleText("Tell contacts I use Velta", on ? "on" : "off"));
+  });
+  drawer.querySelector('[data-toggle="newest-first"]')?.addEventListener("change", e => {
+    const on = e.target.checked;
+    if (on) localStorage.removeItem("velta-newest-first");
+    else localStorage.setItem("velta-newest-first", "0");
+    setToggleUi("newest-first", on);
+    onNewestFirst?.(on);
+    toast(toggleText("Sync latest messages first", on ? "on" : "off"));
   });
   drawer.querySelector('[data-toggle="read-receipts"]')?.addEventListener("change", e => {
     const on = e.target.checked;
