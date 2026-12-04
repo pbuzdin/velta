@@ -97,7 +97,8 @@ test("the plain list fetches bot names, and a live rename reaches the open chat"
   const fetchAt = fn.indexOf("ensureContactBots()");
   const allAt = fn.indexOf('if (cat === "all")');
   assert.ok(fetchAt !== -1 && allAt !== -1 && fetchAt < allAt);
-  assert.match(app, /from\?\.bot && from\.name && applyLiveBotName\(from\.id, from\.name\)/);
+  assert.match(app, /from\?\.bot && from\.authName && applyLiveBotName\(from\.id, from\.authName\)/);
+  assert.match(app, /if \(applyBotNameFromSender\(from\)\) renderChatList\(\)/);
   assert.match(app, /contact\.bot && contact\.name && contact\.name !== chat\.name\)/);
   assert.match(app, /chat-members-changed", ev => \{\s*\n\s*const chatId = ev\?\.detail\?\.chatId \|\| 0;\s*\n\s*ensureContactBots\(true\)\.then/);
 });

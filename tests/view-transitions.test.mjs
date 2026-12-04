@@ -133,3 +133,14 @@ test("wiring: swipe-back never animates twice; viewers morph from the tapped ele
   assert.match(cv, /setVideoLightboxOpener\(\(src, name, from\) => openVideoLightbox\(src, name, \{ from \}\)\)/);
   assert.match(read("app/js/components.js"), /videoLightboxOpener\(this\.src, this\.name \|\| "Video", this\)/);
 });
+
+test("each lightbox build replaces a viewer that a skipped transition already opened", () => {
+  const ui = read("app/js/ui.js");
+  for (const fn of ["buildImageLightbox(src, caption, from) {", "buildVideoLightbox(src, caption, from, ret = document.activeElement) {"]) {
+    const at = ui.indexOf(`function ${fn}`);
+    assert.notEqual(at, -1, fn);
+    const body = ui.slice(at, ui.indexOf("lightboxEl = overlay;", at));
+    assert.match(body, /teardownLightbox\(false\);/, `${fn} must tear down a viewer opened by an earlier callback`);
+    assert.ok(body.indexOf("teardownLightbox(false)") < body.indexOf("document.createElement"), "teardown before the new overlay is built");
+  }
+});

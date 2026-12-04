@@ -193,6 +193,9 @@ class AppModel(
             contactsLoading = true
             try {
                 val list = veltaCore.contacts(id)
+                // The profile can switch while get_contacts is in flight: contact
+                // ids are per account, so a late answer must not land in the new one.
+                if (accountId != id) return@launch
                 contacts = list
                 // The same call carries the bot flags for the category bar.
                 contactBots = list.associate { it.id to it.isBot }
@@ -204,6 +207,7 @@ class AppModel(
                 applyBotNames()
             } catch (t: Throwable) {
                 // A failed get_contacts must NOT become "no bots".
+                if (accountId != id) return@launch
                 if (contactBots == null || contactBotsAcct != id) contactBotsError = t.message ?: t.toString()
                 println("velta-kmp: contacts failed: $t")
             } finally {

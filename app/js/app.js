@@ -1939,6 +1939,9 @@ async function refreshChatList({ fromDirty = false } = {}) {
   // on the way back to the chats view (#678 finding 3).
   if (listView !== "chats") {
     chatListHiddenDirty = true;
+    // The Loop view is event-driven (peers, presence, transfers) and renders
+    // from the engine, not from this list: keep it live while it is open.
+    if (listView === "loop") renderLocalChatCard();
     return;
   }
   const epoch = core.accountEpoch, query = state.query;
@@ -2696,6 +2699,12 @@ function applyLiveBotName(contactId, name) {
   }
   return changed;
 }
+// A bot message's sender object. Its `name` can be the bot's per-message
+// overrideSenderName (a relayed user on a bridge bot), which is not the bot's
+// own name; only the contact's authname is.
+function applyBotNameFromSender(from) {
+  return !!(from?.bot && from.authName && applyLiveBotName(from.id, from.authName));
+}
 function applyCachedBotNames() {
   let changed = false;
   if (core?._botNames) for (const [id, name] of core._botNames) if (applyLiveBotName(id, name)) changed = true;
@@ -3339,8 +3348,12 @@ async function refreshChatHeadPresence(chatId) {
     // chat and on the 30s tick, and a swap re-renders the whole avatar
     // subtree (full innerHTML swap) while killing header hover/focus. The
     // group header already refreshes this way (refreshLocalGroupHeader).
-    const same = chat.contact && CHAT_HEAD_CONTACT_FIELDS
-      .every(k => (chat.contact[k] ?? null) === (next[k] ?? null));
+    // Compare against the contact the rendered header was built from. The
+    // state.chats row keeps the contact of an earlier open, while a reopen
+    // renders a fresh getChat result with no contact at all.
+    const rendered = state.activeChatHead?.chat?.id === chat.id ? state.activeChatHead.chat : chat;
+    const same = rendered.contact && CHAT_HEAD_CONTACT_FIELDS
+      .every(k => (rendered.contact[k] ?? null) === (next[k] ?? null));
     if (same) return;
     // The header paints chat.name. Presence used to refresh the subtitle
     // only, so a bot rename never reached the open 1:1 title.
@@ -8573,7 +8586,7 @@ async function boot() {
       // rename often emits no ContactsChanged, and the open header ignores
       // chatlist refreshes — stamp the name here.
       const from = msg?.fromContact;
-      if (from?.bot && from.name && applyLiveBotName(from.id, from.name)) renderChatList();
+      if (applyBotNameFromSender(from)) renderChatList();
       // A message from the open 1:1 contact may have just proved Velta Dash.
       if (dashBadgeChat && msg?.chatId === dashBadgeChat.id && $("btn-dash")?.hidden) refreshDashBadge(dashBadgeChat);
       // Toasts are throttled to one per 4 s: skip the per-message work
