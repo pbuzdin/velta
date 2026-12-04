@@ -838,21 +838,45 @@ Test: `mimefactory_tests::test_velta_client_marker`.
 
 ### #479. Sync backlog newest-first after cold open (core/src/imap.rs, core/src/imap/session.rs)
 
-**Status: patched locally (quilt ops "#479 newest-first prefetch window" +
-"#479 fetch_more guard descends the backlog", 2 ops, 2 files; unit test
-`newest_first_window_walks_down_to_watermark` in core/src/imap/imap_tests.rs).**
-`fetch_new_msg_batch` prefetches the newest window — server UIDNEXT-1 walked
-down to the DB watermark `old_uid_next` — instead of the ascending
-`prefetch(old_uid_next, 500)` range, so the most recent chat populates in the
-first batch time after a cold open; older history catches up afterwards.
-Results within a batch stay ascending (BTreeMap order), so ordering/threading
-invariants don't change. `Imap::newest_first_top` carries the window (None
-when no backlog). `fetch_more` keeps descending while older backlog remains
-and still chases newer arrivals above the window; an exhausted range collapses
-to (0,0) and the loop stops. `session.prefetch` body moved to
-`prefetch_set(set)` (pub(crate)) taking an explicit UID range; `prefetch`
-delegates. Nothing upstream: pure fetch scheduling. Re-anchor on core
-upgrades.
+**Status: patched locally (quilt ops "#479 …", 7 ops, 3 files; tests
+`test_newest_first_walk_covers_the_backlog` and
+`test_newest_first_walk_survives_restart_and_failure` in
+core/src/imap/imap_tests.rs, run against the real `imap_sync` table).** When
+the persisted watermark (`imap_sync.uid_next`) trails the mailbox by more than
+one batch (500 UIDs), `fetch_new_msg_batch` prefetches the newest window
+first and walks down to the watermark, so the most recent chat fills in during
+the first batch after a cold open. A backlog of at most one batch is fetched
+exactly like upstream (`BatchPlan::Ascending`).
+
+The persisted watermark does not move while the walk is running; it jumps to
+the first window's top + 1 when the last (oldest) window has been fetched. The
+cursor (`Imap::newest_first`, per folder) lives in memory only: after a crash,
+a restart or a UIDVALIDITY change the walk simply starts over from the newest
+window, and messages that are already known are skipped by
+`prefetch_should_download` (headers only), so nothing is ever left behind the
+watermark. A failed batch keeps the cursor and fetches the same window again.
+Within a window results stay ascending (`BTreeMap` order); ordering across
+windows is by message timestamp, as for any late arrival. Pure fetch
+scheduling; nothing goes upstream. Re-anchor on core upgrades.
+
+### #480. One SQLite transaction for the imap rows of a fetch batch (core/src/imap.rs)
+
+**Status: patched locally (quilt ops "#480 …", 4 ops, 2 files; test
+`test_insert_imap_rows_batch` in core/src/imap/imap_tests.rs).** Upstream
+inserts one `imap` row per prefetched message, each its own autocommit — 500
+transactions for a 500-message backlog. `fetch_new_msg_batch` now parses all
+responses first and collects the rows (`ImapRow`), writes them with
+`insert_imap_rows` in ONE transaction (same upsert as before), and only then
+runs the unchanged per-message download decisions. The rows have to exist
+before that second pass and before `fetch_many_msgs`:
+`prefetch_should_download` calls `markseen_on_imap_table`, and receive_imf runs
+`UPDATE imap SET target=…, rfc724_mid=… WHERE rfc724_mid=…` while the batch is
+downloaded — both need the row of the message being handled. `set_uid_next`
+and the fetch-error behaviour are untouched, so a failed batch is not marked
+done. No per-message event emission existed or was added: `IncomingMsgBunch`
+already fires once per batch (the consumer-side event sweep, #480's second
+half, is app-side follow-up work). No protocol or schema change. Re-anchor on
+core upgrades.
 
 ### #478. Sync timing log (core/src/imap.rs)
 
@@ -864,21 +888,6 @@ Diagnostics without a debugger. Deliberately minimal: the newest-first (#479) an
 batch-insert/event-coalescing (#480) ops will anchor on the same loop and need this
 baseline to prove their win. A pure log line; nothing to take upstream. The clock is `tools::SystemTime`,
 not `std::time::Instant`: `Instant::now()` panics on wasm32 (#331).
-
-### #480. One SQLite transaction per fetch batch + coalesced batch event (core/src/imap.rs)
-
-**Status: patched locally (quilt ops "#480 imap row collection for batch tx" +
-"#480 batch transaction closure carries imap rows", 2 ops, 1 file).** The
-per-message `INSERT INTO imap ... ON CONFLICT` loop (one autocommit per row —
-500 transactions for a 500-message backlog) now collects rows into `imap_rows`
-and inserts them in a single batch transaction, atomic with the
-`available_post_msgs` + `download` folder accounting that already ran per
-batch. `fetch_new_msg_batch` keeps `set_uid_next` where it was (single-row
-upsert); the existing `IncomingMsgBunch` fire-once-per-batch is the coalesced
-batch signal — no per-message event emission was added. The consumer sweep
-(desktop/KMP/wasm bridge event granularity — `MessagesChanged` shape change
-needs app-side work) is a follow-up PR, not gated here. No protocol/DB schema
-change. Re-anchor on core upgrades.
 
 ## #662 — blob migration warns per locked file, never retries the lock
 

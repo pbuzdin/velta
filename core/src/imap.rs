@@ -123,10 +123,9 @@ pub(crate) struct Imap {
     /// so that the other transports fetch nothing.
     pub(crate) background_fetch_stop_token: Option<CancellationToken>,
 
-    /// Newest-first backlog cursor (#479): server UIDNEXT-1 at first batch,
-    /// walked down toward the DB watermark `old_uid_next` across batch calls.
-    /// None when no backlog is pending (cold-open done).
-    pub(crate) newest_first_top: Option<u32>,
+    /// Velta patch (#479): per-folder newest-first backlog cursor, in memory
+    /// only (see `plan_batch`).
+    pub(crate) newest_first: std::collections::BTreeMap<String, NewestFirst>,
 }
 
 #[derive(Debug, Default)]
@@ -271,6 +270,7 @@ impl Imap {
             resync_request_sender,
             resync_request_receiver,
             background_fetch_stop_token: None,
+            newest_first: Default::default(),
         })
     }
 
@@ -507,24 +507,6 @@ impl Imap {
         Ok(msgs_fetched)
     }
 
-/// Velta patch (#479): newest-first window — see VENDORISSUES.MD #479.
-pub(crate) fn next_newest_first_window(
-    top: &mut Option<u32>,
-    uid_next: u32,
-    batch: u32,
-    mailbox_uid_next: u32,
-) -> (u32, u32) {
-    let cur = top.get_or_insert_with(|| mailbox_uid_next.saturating_sub(1).max(uid_next));
-    let end = *cur;
-    let start = uid_next.max(end.saturating_sub(batch.saturating_sub(1)));
-    if end < start {
-        *top = uid_next;
-        return (0, 0);
-    }
-    *top = start.saturating_sub(1);
-    (start, end)
-}
-
     /// Fetches new messages.
     ///
     /// Returns true if at least one message was fetched.
@@ -595,12 +577,25 @@ pub(crate) fn next_newest_first_window(
         );
 
         let uids_to_prefetch = 500;
-        // Velta patch (#479): newest-first backlog window instead of ascending prefetch.
-        let (window_start, window_end) = next_newest_first_window(&mut self.newest_first_top, old_uid_next, uids_to_prefetch, session.selected_mailbox.as_ref().and_then(|m| m.uid_next).unwrap_or_default());
-        let msgs = session
-            .prefetch_set(format!("{window_start}:{window_end}"))
-            .await
-            .context("prefetch")?;
+        // Velta patch (#479): newest-first backlog window, see `plan_batch`.
+        let velta_plan = plan_batch(
+            self.newest_first.get(folder).copied(),
+            uid_validity,
+            old_uid_next,
+            session
+                .selected_mailbox
+                .as_ref()
+                .and_then(|m| m.uid_next)
+                .unwrap_or_default(),
+            uids_to_prefetch,
+        );
+        let msgs = match velta_plan {
+            BatchPlan::Ascending => session.prefetch(old_uid_next, uids_to_prefetch).await,
+            BatchPlan::Walk { start, end, .. } => {
+                session.prefetch_set(format!("{start}:{end}")).await
+            }
+        }
+        .context("prefetch")?;
         let read_cnt = msgs.len();
         let _fetch_msgs_lock_guard = context.fetch_msgs_mutex.lock().await;
         if let Some(stop_token) = &self.background_fetch_stop_token {
@@ -629,10 +624,11 @@ pub(crate) fn next_newest_first_window(
             .filter(|&l| 0 < l);
 
         // Store the info about IMAP messages in the database.
-        // #480: rows are collected here and inserted in one batch transaction
-        // below (per-message autocommit was 500 transactions per backlog).
-        let mut imap_rows: Vec<(u32, String, String, u32, i64, String)> = Vec::new();
-        for (uid, ref fetch_response) in msgs {
+        // Velta patch (#480): the first pass parses the responses and collects
+        // the `imap` rows, which are written in one transaction below.
+        let mut imap_rows: Vec<ImapRow> = Vec::new();
+        let mut velta_entries = Vec::new();
+        for &(uid, ref fetch_response) in &msgs {
             let headers = match get_fetch_headers(fetch_response) {
                 Ok(headers) => headers,
                 Err(err) => {
@@ -664,8 +660,21 @@ pub(crate) fn next_newest_first_window(
 
             let target = if delete { "" } else { folder };
 
-            // #480: insert in the single batch transaction below, not per message.
-            imap_rows.push((self.transport_id, message_id.clone(), folder.to_string(), uid, uid_validity as i64, target.to_string()));
+            imap_rows.push(ImapRow {
+                transport_id: self.transport_id,
+                rfc724_mid: message_id.clone(),
+                folder: folder.to_string(),
+                uid,
+                uidvalidity: uid_validity,
+                target: target.to_string(),
+            });
+            velta_entries.push((uid, fetch_response, headers, message_id, size, delete));
+        }
+
+        // Velta patch (#480): one transaction instead of one autocommit per message.
+        insert_imap_rows(context, &imap_rows).await?;
+
+        for (uid, fetch_response, headers, message_id, size, delete) in velta_entries {
             if !delete
                 && prefetch_should_download(context, &headers, &message_id, fetch_response.flags())
                     .await
@@ -750,11 +759,44 @@ pub(crate) fn next_newest_first_window(
         // and determining its UIDNEXT and before prefetch.
         let mut new_uid_next = largest_uid_fetched + 1;
         let fetch_more = fetch_res.is_ok() && {
-            // #479: keep walking down while an older backlog remains, or up
-            // while the server gained newer messages above the window.
+            let prefetch_uid_next = old_uid_next + uids_to_prefetch;
+            // If we have successfully fetched all messages we planned during prefetch,
+            // then we have covered at least the range between old UIDNEXT
+            // and UIDNEXT of the mailbox at the time of selecting it.
+            new_uid_next = max(new_uid_next, min(prefetch_uid_next, mailbox_uid_next));
+
             new_uid_next = max(new_uid_next, largest_uid_skipped.unwrap_or(0) + 1);
-            new_uid_next = max(new_uid_next, min(window_end.saturating_add(1), mailbox_uid_next));
-            window_start > old_uid_next || mailbox_uid_next > window_end.saturating_add(1)
+
+            prefetch_uid_next < mailbox_uid_next
+        };
+        // Velta patch (#479): a newest-first window must not move the persisted
+        // watermark; only the batch that reaches it does (see `finish_walk_batch`).
+        let fetch_more = if let BatchPlan::Walk {
+            next,
+            done_uid_next,
+            ..
+        } = velta_plan
+        {
+            let (velta_update, velta_uid_next, velta_more) = finish_walk_batch(
+                next,
+                done_uid_next,
+                fetch_res.is_ok(),
+                old_uid_next,
+                mailbox_uid_next,
+            );
+            match velta_update {
+                CursorUpdate::Keep => {}
+                CursorUpdate::Set(cursor) => {
+                    self.newest_first.insert(folder.to_string(), cursor);
+                }
+                CursorUpdate::Clear => {
+                    self.newest_first.remove(folder);
+                }
+            }
+            new_uid_next = velta_uid_next;
+            velta_more
+        } else {
+            fetch_more
         };
         if new_uid_next > old_uid_next {
             set_uid_next(context, self.transport_id, folder, new_uid_next).await?;
@@ -776,20 +818,6 @@ pub(crate) fn next_newest_first_window(
                 download_later.len(),
             );
             let trans_fn = |t: &mut rusqlite::Transaction| {
-                // #480: one transaction per fetch batch — the per-message imap
-                // rows collected above land here, atomic with the folder
-                // accounting inserts below (was 500 autocommits per backlog).
-                if !imap_rows.is_empty() {
-                    let mut stmt = t.prepare(
-                        "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
-                           VALUES (?, ?, ?, ?, ?, ?)
-                           ON CONFLICT(transport_id, folder, uid, uidvalidity)
-                           DO UPDATE SET rfc724_mid=excluded.rfc724_mid, target=excluded.target",
-                    )?;
-                    for row in imap_rows {
-                        stmt.execute(row).context("INSERT imap row")?;
-                    }
-                }
                 let mut stmt = t.prepare("INSERT OR IGNORE INTO available_post_msgs VALUES (?)")?;
                 for rfc724_mid in available_post_msgs {
                     stmt.execute((rfc724_mid,))
@@ -812,6 +840,150 @@ pub(crate) fn next_newest_first_window(
 
         Ok((read_cnt, fetch_more))
     }
+}
+
+/// Velta patch (#479): newest-first backlog walk, see VENDORISSUES.MD #479.
+///
+/// `old_uid_next` is the persisted watermark: every UID below it is
+/// processed. While it trails the mailbox by more than one batch, the newest
+/// window is fetched first and older windows follow down to the watermark.
+/// The watermark itself only moves when the walk is finished, so the cursor
+/// can live in memory: after a restart the walk simply starts over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NewestFirst {
+    /// UIDVALIDITY the cursor belongs to; another value discards it.
+    uidvalidity: u32,
+    /// Highest UID covered by the first (newest) window.
+    hi: u32,
+    /// Upper bound, inclusive, of the next older window still to fetch.
+    end: u32,
+}
+
+/// What `fetch_new_msg_batch` fetches next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BatchPlan {
+    /// Upstream behaviour: one batch of UIDs ascending from the watermark.
+    Ascending,
+    /// Fetch the UIDs `start..=end`. `next` is the cursor to keep once the
+    /// batch succeeded; `None` means this window reaches the watermark, so
+    /// the walk is over and the watermark may move to `done_uid_next`.
+    Walk {
+        start: u32,
+        end: u32,
+        next: Option<NewestFirst>,
+        done_uid_next: u32,
+    },
+}
+
+/// How a finished newest-first batch changes the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CursorUpdate {
+    Keep,
+    Set(NewestFirst),
+    Clear,
+}
+
+pub(crate) fn plan_batch(
+    cursor: Option<NewestFirst>,
+    uidvalidity: u32,
+    old_uid_next: u32,
+    mailbox_uid_next: u32,
+    batch: u32,
+) -> BatchPlan {
+    // UIDs start at 1; "0:0" is not a valid set.
+    let lo = old_uid_next.max(1);
+    let cursor =
+        cursor.filter(|c| c.uidvalidity == uidvalidity && c.end >= lo && c.hi < mailbox_uid_next);
+    let (end, hi) = match cursor {
+        Some(c) => (c.end, c.hi),
+        None => {
+            // A backlog of at most one batch is fetched exactly like upstream.
+            if mailbox_uid_next.saturating_sub(lo) <= batch {
+                return BatchPlan::Ascending;
+            }
+            let hi = mailbox_uid_next.saturating_sub(1);
+            (hi, hi)
+        }
+    };
+    let start = lo.max(end.saturating_sub(batch.saturating_sub(1)));
+    let next = (start > lo).then(|| NewestFirst {
+        uidvalidity,
+        hi,
+        end: start.saturating_sub(1),
+    });
+    BatchPlan::Walk {
+        start,
+        end,
+        next,
+        done_uid_next: hi.saturating_add(1),
+    }
+}
+
+/// Outcome of a newest-first batch: the cursor change, the watermark to
+/// persist (never above `old_uid_next` until the walk is done) and whether
+/// another batch should follow.
+pub(crate) fn finish_walk_batch(
+    next: Option<NewestFirst>,
+    done_uid_next: u32,
+    fetched_ok: bool,
+    old_uid_next: u32,
+    mailbox_uid_next: u32,
+) -> (CursorUpdate, u32, bool) {
+    if !fetched_ok {
+        // The same window is fetched again.
+        return (CursorUpdate::Keep, old_uid_next, false);
+    }
+    match next {
+        Some(next) => (CursorUpdate::Set(next), old_uid_next, true),
+        None => (
+            CursorUpdate::Clear,
+            done_uid_next,
+            done_uid_next < mailbox_uid_next,
+        ),
+    }
+}
+
+/// Velta patch (#480): one `imap` row of a prefetched batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImapRow {
+    pub(crate) transport_id: u32,
+    pub(crate) rfc724_mid: String,
+    pub(crate) folder: String,
+    pub(crate) uid: u32,
+    pub(crate) uidvalidity: u32,
+    pub(crate) target: String,
+}
+
+/// Velta patch (#480): writes the `imap` rows of a prefetch batch in one
+/// transaction, with the same upsert the per-message insert used.
+pub(crate) async fn insert_imap_rows(context: &Context, rows: &[ImapRow]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    context
+        .sql
+        .transaction(|t| {
+            let mut stmt = t.prepare(
+                "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
+                   VALUES         (?,            ?,          ?,      ?,   ?,           ?)
+                   ON CONFLICT(transport_id, folder, uid, uidvalidity)
+                   DO UPDATE SET rfc724_mid=excluded.rfc724_mid,
+                                 target=excluded.target",
+            )?;
+            for row in rows {
+                stmt.execute((
+                    row.transport_id,
+                    &row.rfc724_mid,
+                    &row.folder,
+                    row.uid,
+                    row.uidvalidity,
+                    &row.target,
+                ))
+                .context("INSERT imap row")?;
+            }
+            Ok(())
+        })
+        .await
 }
 
 impl Session {
