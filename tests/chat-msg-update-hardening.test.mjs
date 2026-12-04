@@ -689,11 +689,9 @@ test("Select text opens an in-bubble bar and blocks the message menu", async t =
   assert.deepEqual(bar.children.map(b => b.textContent), ["Reply", "Copy", "Close"]);
   assert.equal(bar, row.querySelector(".bubble").children[0], "the bar sits at the top of the bubble");
   assert.deepEqual(view.vs.heightCalls, ["m10"]);
-  assert.equal(view._selChip.hidden, true);
 
-  view._selChip.hidden = false;
-  view._updateSelChip();
-  assert.equal(view._selChip.hidden, true, "the floating Reply chip stays hidden while the bar is up");
+  view._updateQuoteSel();
+  assert.equal(view._quoteSel, null, "the selection tracker stays idle while the Select-text bar is up");
 
   node("popups").replaceChildren();
   view._msgContextMenu(view.msgIndex.get(10), 8, 8);

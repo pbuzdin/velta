@@ -140,6 +140,18 @@ export function wireRowDelegation(container) {
     container.addEventListener(type, routeRowEvent, type === "touchmove" ? { passive: false } : type === "touchstart" ? { passive: true } : undefined);
   }
 }
+// Memoized card RPC: one promise per key, shared while in flight (a fast
+// scroll cannot double-fire), evicted on rejection so a failed parse still
+// retries on the next render — the old fire-and-forget failure behavior.
+function memoCardRpc(cache, key, fn) {
+  let p = cache.get(key);
+  if (!p) {
+    p = Promise.resolve().then(fn);
+    cache.set(key, p);
+    p.catch(() => { if (cache.peek(key) === p) cache.delete(key); });
+  }
+  return p;
+}
 import { fileUrl, mediaFallbackUrl, redactMediaUrl } from "./media.js";
 import { parkMedia, unparkMedia } from "./media-park.js";
 import { renderMarkdown, extractBotCommands } from "./markdown.js";
@@ -831,6 +843,12 @@ export class ChatView {
     // those orphans go first, a signature of a cached row is never evicted.
     this._rowSigCache = new LruCache({ maxItems: ROW_CACHE_MAX, maxBytes: Infinity, sizeOf: () => 0,
       canEvict: (_sig, key) => !this._rowCache.has(key) });  // item.key → render signature of the cached row
+    // Card RPC memos: a vcard/call row scrolled out of the virtual window
+    // and back re-mounted and re-paid parseVcard/callState. Keyed
+    // `accountId:msgId`, and cleared with the row cache on account switch
+    // (ids are per-account).
+    this._vcardMemo = new LruCache({ maxItems: ROW_CACHE_MAX, maxBytes: Infinity, sizeOf: () => 0 });  // accountId:msgId → parseVcard promise
+    this._callMemo = new LruCache({ maxItems: ROW_CACHE_MAX, maxBytes: Infinity, sizeOf: () => 0 });   // accountId:msgId → callState promise
     this.hasMore = false;
     this.loadingMore = false;
     // Read tracking (see _checkSeen): the loaded window may stop short of
@@ -874,6 +892,9 @@ export class ChatView {
     this.replyTo = null;
     this.replyFragment = null;
     this.editingMsg = null;
+    // In-bubble text selection tracked for the quote-aware hover Reply pill
+    // ({ msgId, fragment } | null) — maintained by _bindQuoteSelection.
+    this._quoteSel = null;
     this.pendingMedia = null; // attachment awaiting send: {kind, blob?, url, corePath, name}
     this._lpPreview = null;   // {url, preview} card the next send will bake
     this._lpDismissed = null; // exact URL the user crossed out
@@ -936,7 +957,7 @@ export class ChatView {
     this._newWhileAway = 0;
 
     this._bindComposer();
-    this._bindSelectionQuote();
+    this._bindQuoteSelection();
     this._bindScroll();
     this._bindHistorySwipe();
     this._bindSelectionBar();
@@ -947,7 +968,7 @@ export class ChatView {
 
   // Read-only chat (device chats, channels the member cannot post in):
   // there is no composer to reply into, so every reply affordance hides —
-  // hover pill and selection-quote chip via the body class, context menu /
+  // the hover pill via the body class, context menu /
   // selection bar here, and _setReply as the backstop. app.js derives this
   // from the chat kind and the core's can_send rights check.
   get readOnly() { return this._readOnly; }
@@ -980,6 +1001,8 @@ export class ChatView {
       for (const el of this._rowCache.values()) parkMedia(el);
       this._rowCache.clear();
       this._rowSigCache.clear();
+      this._vcardMemo.clear();
+      this._callMemo.clear();
       this._rowCacheAccount = this.core.accountId;
     }
     // Not installed yet: the chat on screen keeps its session until the page
@@ -1439,6 +1462,7 @@ export class ChatView {
     this.externalSurface = false;
     this._hideGoDown();
     this._leaveTextSelection();
+    this._quoteSel = null;
     this._cancelHistorySwipe?.();
   }
 
@@ -2427,15 +2451,19 @@ export class ChatView {
     // Delegated: component re-renders swap innerHTML, replacing the inner elements.
     if (!this._rowResizedBound) {
       this._rowResizedBound = true;
-      // A one-word bubble is narrower than Reply + ⋮, and the track grows
-      // left from the right edge, so the hover covers the text. Park it in
-      // the gutter only then; a wide bubble keeps the corner (the leftover
-      // 10% is not enough for the pill, and the text is still readable).
+      // First hover on a row builds its hover track (Reply + ⋮) lazily via
+      // _ensureHoverTrack — freshly rendered rows carry no per-bubble
+      // buttons. The same pass measures the track for the reply-gutter
+      // narrow-bubble rule: a one-word bubble is narrower than Reply + ⋮,
+      // and the track grows left from the right edge, so the hover covers
+      // the text. Park it in the gutter only then; a wide bubble keeps the
+      // corner (the leftover 10% is not enough for the pill, and the text
+      // is still readable).
       this.listEl.addEventListener("pointerover", (e) => {
         const row = e.target?.closest?.(".msg-row");
         if (!row || row.contains(e.relatedTarget)) return;
         const bubble = row.querySelector(".bubble");
-        const track = bubble?.querySelector(".msg-hover-reply-track");
+        const track = this._ensureHoverTrack(row);
         if (!bubble || !track) return;
         row.classList.toggle("reply-gutter", bubble.clientWidth < track.offsetWidth + 32);
       });
@@ -3030,48 +3058,11 @@ export class ChatView {
       };
     }
 
-    // One-click reply (desktop hover): the pill sits on a full-height track
-    // so it sticks for the whole bubble (issue #26). Same _setReply the
-    // context menu uses, plus composer focus. Read-only chats (no composer)
-    // get no pill; the body class also hides any already-mounted ones.
-    // The ⋮ chip rides the same track in every chat (read-only included):
-    // it toggles the bubble action bar, the only mouse/keyboard path to the
-    // message menu (right-click needs a mouse).
-    const track = document.createElement("div");
-    track.className = "msg-hover-reply-track";
-    let onHoverReply = null;
-    if (!this.readOnly) {
-      const hoverReply = document.createElement("button");
-      hoverReply.type = "button";
-      hoverReply.className = "msg-hover-reply";
-      hoverReply.title = t("Reply");
-      hoverReply.innerHTML = `${ICO.reply}<span>${escapeHtml(t("Reply"))}</span>`;
-      hoverReply.dataset.hoverAct = "reply"; // delegated: see the row click handler
-      onHoverReply = () => {
-        const it = liveItem();
-        if (!it) return;
-        this._setReply(it);
-        document.getElementById("composer-input")?.focus();
-      };
-      track.appendChild(hoverReply);
-    }
-    const hoverMore = document.createElement("button");
-    hoverMore.type = "button";
-    hoverMore.className = "msg-hover-reply msg-hover-more";
-    hoverMore.title = t("Message actions");
-    hoverMore.setAttribute("aria-label", t("Message actions"));
-    hoverMore.innerHTML = ICO.dots;
-    hoverMore.dataset.hoverAct = "more"; // delegated: see the row click handler
-    const onHoverMore = () => {
-      const it = liveItem();
-      if (!it || this._textSelect) return;
-      // Already open for this message: the bar anchors right over this chip,
-      // so a click here means the user missed it — do nothing, not flicker.
-      if (this._barFor === it.msg.id && this._barCleanup) return;
-      this._msgContextMenu(it, 0, 0, "");
-    };
-    track.appendChild(hoverMore);
-    row.querySelector(".bubble")?.appendChild(track);
+    // One-click reply (desktop hover, issue #26) and the ⋮ action chip are
+    // NOT built here: _ensureHoverTrack creates the track lazily on the
+    // row's first pointerover (delegated listener in _createScroller), so a
+    // freshly rendered list carries no per-bubble buttons. Clicks resolve
+    // through the row delegation in ev.click below.
 
     // Wire up real local file URLs for images / video / audio. When media
     // can't load, show a clear placeholder instead of a broken element.
@@ -3431,12 +3422,27 @@ export class ChatView {
     ev.touchcancel = () => endReplySwipe(false);
     ev.click = e => {
       // Formerly own listeners on the avatar and hover chips, which stopped
-      // propagation before the row saw the click.
-      const hoverAct = e.target.closest?.(".msg-hover-reply")?.dataset?.hoverAct;
-      if (hoverAct) {
+      // propagation before the row saw the click. The hover track is built
+      // lazily (_ensureHoverTrack), so the item resolves here from the row.
+      const hoverBtn = e.target.closest?.(".msg-hover-reply");
+      if (hoverBtn) {
         e.stopPropagation();
-        if (hoverAct === "more") onHoverMore();
-        else onHoverReply?.();
+        const it = liveItem();
+        if (!it) return;
+        if (hoverBtn.dataset.hoverAct === "more") {
+          if (this._textSelect) return;
+          // Already open for this message: the bar anchors right over this
+          // chip, so a click here means the user missed it — do nothing,
+          // not flicker.
+          if (this._barFor === it.msg.id && this._barCleanup) return;
+          this._msgContextMenu(it, 0, 0, "");
+        } else if (this._quoteSel?.msgId === m.id) {
+          // A live selection inside this bubble turns the pill into a
+          // fragment quote (it reads "Reply with quote" — _ensureHoverTrack).
+          this._setReplyFragment(m.id, this._quoteSel.fragment);
+        } else {
+          this._setReply(it);
+        }
         return;
       }
       if (onAvatar && e.target.closest?.("velta-avatar")) { e.stopPropagation(); onAvatar(); return; }
@@ -3582,7 +3588,7 @@ export class ChatView {
   async _hydrateCallCard(row, m) {
     let state = null;
     try {
-      state = await this.core.callState?.(m.id) ?? null;
+      state = await memoCardRpc(this._callMemo, `${this.core.accountId}:${m.id}`, () => this.core.callState?.(m.id) ?? null) ?? null;
     } catch { return; } // not a call / backend without calls — keep fallback text
     if (!state || !row.isConnected) return;
     const card = row.querySelector(".call-card");
@@ -3740,9 +3746,9 @@ export class ChatView {
     }
   }
 
-  // Desktop already selects with the mouse and the floating Reply chip.
-  // Same gate as the touch user-select:none rule. A missing matchMedia
-  // (the node tests) still offers the item.
+  // Desktop already selects with the mouse and quotes through the hover
+  // Reply pill. Same gate as the touch user-select:none rule. A missing
+  // matchMedia (the node tests) still offers the item.
   _offerSelectText() {
     try {
       return !matchMedia("(hover: hover) and (pointer: fine)").matches;
@@ -3790,7 +3796,6 @@ export class ChatView {
       this._leaveTextSelection();
     };
     this._textSelect = { row, target, bar, exit };
-    if (this._selChip) this._selChip.hidden = true;
     try {
       const sel = window.getSelection();
       const range = document.createRange();
@@ -3808,7 +3813,7 @@ export class ChatView {
   // Guarded at continuation time against account epoch and chat identity —
   // rows are cached across chat switches, so build-time sessions go stale.
   _hydrateVcardCard(row, m) {
-    this.core.parseVcard(m.filePath).then(([c]) => {
+    memoCardRpc(this._vcardMemo, `${this.core.accountId}:${m.id}`, () => this.core.parseVcard(m.filePath)).then(([c]) => {
       if (!this._isCurrent() || this.chat?.id !== m.chatId || !c) return;
       const card = row.querySelector(".vcard-card");
       const nameEl = row.querySelector("[data-vcard-name]");
@@ -4592,61 +4597,100 @@ export class ChatView {
       : xferVisibleText(this.replyTo.text || this.replyTo.viewtype);
   }
 
-  // Selection → floating "Reply" chip: watches text selections anchored in a
-  // bubble's text and offers quoting just that fragment. Desktop-only
-  // (#113): touch reaches the same action through the in-bubble "Select
-  // text" bar (whose Reply button quotes the fragment), and the floating
-  // chip would only fight the system selection menu for space.
-  _bindSelectionQuote() {
-    try {
-      if (!matchMedia("(hover: hover) and (pointer: fine)").matches) return;
-    } catch { /* no matchMedia (node tests): bind, desktop-assumed */ }
-    const chip = document.createElement("button");
-    chip.id = "sel-quote-chip";
-    chip.type = "button";
-    chip.hidden = true;
-    chip.textContent = t("Reply");
-    chip.addEventListener("pointerdown", e => e.preventDefault()); // keep the selection alive
-    chip.addEventListener("click", () => {
-      const sel = this._pendingQuoteSel;
-      chip.hidden = true;
-      if (sel) this._setReplyFragment(sel.msgId, sel.fragment);
-    });
-    document.body.appendChild(chip);
-    this._selChip = chip;
+  // The hover track (Reply pill + ⋮ action chip) is built lazily on a row's
+  // first pointerover (delegated listener in _createScroller) instead of at
+  // render: a freshly rendered list carries no per-bubble buttons. Once
+  // mounted, the track stays with the (virtual-scroller managed, LRU-cached)
+  // row. Clicks are delegated through the row's ev.click.
+  _ensureHoverTrack(row) {
+    const bubble = row?.querySelector?.(".bubble");
+    if (!bubble) return null;
+    const mounted = bubble.querySelector(".msg-hover-reply-track");
+    if (mounted) return mounted;
+    // Selection mode and Select-text mode own the bubble — no hover chrome
+    // (the .selectable / chat-read-only CSS rules stay as the fallback for
+    // tracks mounted before the mode started).
+    if (this.selection.size || this._textSelect) return null;
+    const track = document.createElement("div");
+    track.className = "msg-hover-reply-track";
+    if (!this.readOnly) {
+      // The pill sits on a full-height track so it sticks for the whole
+      // bubble (issue #26). A live selection inside this bubble turns it
+      // into a fragment quote ("Reply with quote", _setReplyFragment).
+      const hoverReply = document.createElement("button");
+      hoverReply.type = "button";
+      hoverReply.className = "msg-hover-reply";
+      const label = this._quoteSel?.msgId === Number(row.dataset.msgid) ? t("Reply with quote") : t("Reply");
+      hoverReply.title = label;
+      hoverReply.innerHTML = `${ICO.reply}<span>${escapeHtml(label)}</span>`;
+      hoverReply.dataset.hoverAct = "reply"; // delegated: see the row click handler
+      track.appendChild(hoverReply);
+    }
+    // The ⋮ chip rides the same track in every chat (read-only included):
+    // it toggles the bubble action bar, the only mouse/keyboard path to the
+    // message menu (right-click needs a mouse).
+    const hoverMore = document.createElement("button");
+    hoverMore.type = "button";
+    hoverMore.className = "msg-hover-reply msg-hover-more";
+    hoverMore.title = t("Message actions");
+    hoverMore.setAttribute("aria-label", t("Message actions"));
+    hoverMore.innerHTML = ICO.dots;
+    hoverMore.dataset.hoverAct = "more"; // delegated: see the row click handler
+    track.appendChild(hoverMore);
+    bubble.appendChild(track);
+    return track;
+  }
 
+  // Flip a mounted Reply pill between plain Reply and "Reply with quote" as
+  // the in-bubble selection comes and goes.
+  _refreshHoverReply(row) {
+    const btn = row?.querySelector?.(".msg-hover-reply");
+    if (!btn || btn.dataset?.hoverAct !== "reply") return;
+    const label = this._quoteSel?.msgId === Number(row.dataset.msgid) ? t("Reply with quote") : t("Reply");
+    if (btn.title === label) return;
+    btn.title = label;
+    const span = btn.querySelector("span");
+    if (span) span.textContent = label;
+  }
+
+  // Selection → quote-aware hover Reply: watches text selections anchored in
+  // a bubble's text and remembers the selected fragment, so that bubble's
+  // hover Reply pill quotes just that span (_setReplyFragment). The pill is
+  // the only desktop affordance — touch quotes through the in-bubble "Select
+  // text" bar instead (whose Reply button does the same).
+  _bindQuoteSelection() {
     let raf = 0;
-    const schedule = () => {
+    document.addEventListener("selectionchange", () => {
       if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
-        try { this._updateSelChip(); }
-        catch (e) { (window.__chipErr = window.__chipErr || []).push(e.message + " | " + e.stack.split("\n")[1]); }
+        this._updateQuoteSel();
       });
-    };
-    document.addEventListener("selectionchange", schedule);
-    this.scrollEl.addEventListener("scroll", () => { chip.hidden = true; }, { passive: true });
+    });
   }
 
-  _updateSelChip() {
-    const chip = this._selChip;
-    // The in-bubble bar already has Reply. A second floating chip would
-    // sit on top of the same selection.
-    if (this._textSelect) { chip.hidden = true; return; }
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) { chip.hidden = true; return; }
-    const range = sel.getRangeAt(0);
-    const startNode = range.startContainer.nodeType === 3 ? range.startContainer.parentElement : range.startContainer;
-    const row = startNode?.closest?.(".msg-text")?.closest(".msg-row");
-    if (!row || !this.listEl.contains(row) || !row.dataset.msgid) { chip.hidden = true; return; }
-    const fragment = sel.toString().replace(/\s+/g, " ").trim().slice(0, 800);
-    const rect = range.getBoundingClientRect();
-    if (!fragment || !rect || (!rect.width && !rect.height)) { chip.hidden = true; return; }
-    this._pendingQuoteSel = { msgId: Number(row.dataset.msgid), fragment, rect };
-    chip.hidden = false;
-    const z = uiZoom();
-    chip.style.left = Math.max(8, Math.min(rect.left + rect.width / 2 - 36, innerWidth - 84)) / z + "px";
-    chip.style.top = Math.max(8, rect.top - 42) / z + "px";
+  _updateQuoteSel() {
+    let next = null;
+    const sel = window.getSelection?.();
+    // The in-bubble Select-text bar already has its own Reply — a selection
+    // inside it must not also arm the hover pill.
+    if (!this._textSelect && sel && !sel.isCollapsed && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      const startNode = range.startContainer?.nodeType === 3 ? range.startContainer.parentElement : range.startContainer;
+      const row = startNode?.closest?.(".msg-text")?.closest(".msg-row");
+      const fragment = sel.toString().replace(/\s+/g, " ").trim().slice(0, 800);
+      if (row && this.listEl.contains?.(row) && row.dataset.msgid && fragment) {
+        next = { msgId: Number(row.dataset.msgid), fragment };
+      }
+    }
+    const prev = this._quoteSel;
+    if (prev?.msgId === next?.msgId && prev?.fragment === next?.fragment) return;
+    this._quoteSel = next;
+    // Repaint the pill of the row losing the selection and of the row
+    // gaining it (usually the same row, or none while nothing is mounted).
+    const ids = new Set([prev?.msgId, next?.msgId]);
+    ids.delete(undefined);
+    for (const id of ids) this._refreshHoverReply(this.listEl.querySelector?.(`[data-msgid="${id}"]`));
   }
 
   /* ================= composer ================= */

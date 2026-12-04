@@ -837,10 +837,9 @@ html[data-theme="light"] .msg-show-in-chat {
    bar covers the ⋮ and clicks land on the bar instead. */
 .msg-row.bar-open .msg-hover-reply-track { display: none; }
 /* Read-only chats (device chats, channels without posting rights): no
-   composer exists to reply into — hide the hover pill, the selection-quote
-   chip and the selection bar's Reply button (flag set by chat-view.js). */
+   composer exists to reply into — hide the hover pill and the selection
+   bar's Reply button (flag set by chat-view.js). */
 body.chat-read-only .msg-hover-reply,
-body.chat-read-only #sel-quote-chip,
 body.chat-read-only [data-sel="reply"] { display: none; }
 /* Read-only chats (channels without posting rights, device chats) hide the
    composer with [hidden] - without extra bottom space the last message row
@@ -1173,14 +1172,6 @@ html[data-theme="light"] .msg-row.out .msg-text blockquote {
   color: #4d5a68;
 }
 
-/* Floating "Reply" chip when text is selected inside a bubble (fragment quote) */
-#sel-quote-chip {
-  position: fixed; z-index: 860;
-  border: 0; border-radius: 16px; padding: 6px 14px;
-  background: var(--accent); color: var(--on-accent);
-  font-size: 13px; font-weight: 600;
-  box-shadow: var(--shadow); cursor: pointer;
-}
 .msg-text li { margin: 4px 0; display: list-item; }
 .msg-text li:first-child { margin-top: 0; }
 .msg-text li:last-child { margin-bottom: 0; }

@@ -3043,18 +3043,34 @@ function hydrateChatItems(ids) {
   })().finally(() => { chatHydrateRunning = false; });
 }
 
-function createChatItem(chat, active) {
-  const chatId = chat.id;
-  const item = document.createElement("velta-chat-item");
-  item.addEventListener("click", () => openChat(chatId));
-  item.addEventListener("contextmenu", e => {
+// Chat-list rows carry no listeners of their own (the wireRowDelegation
+// shape from chat-view.js): one click + one contextmenu on the container,
+// the row resolved from the event target. Guards match the old per-row
+// handlers exactly — Alt+right-click stays the WebView devtools menu, and
+// the context menu preventDefault fires even when the chat is gone.
+function wireChatListDelegation(list) {
+  if (!list?.addEventListener) return;
+  const rowOf = e => e.target?.closest?.("velta-chat-item");
+  list.addEventListener("click", e => {
+    const item = rowOf(e);
+    if (item) openChat(Number(item.getAttribute("chat-id")));
+  });
+  list.addEventListener("contextmenu", e => {
     if (e.altKey) return; // Alt+right-click → WebView devtools menu
+    const item = rowOf(e);
+    if (!item) return;
     e.preventDefault();
-    const current = state.chats.find(c => c.id === chatId);
+    const current = state.chats.find(c => c.id === Number(item.getAttribute("chat-id")));
     // #682: a stub in state.chats carries no flags — the mounted row's own
     // data is the fresh one then.
     chatContextMenu(current && !current.ghost ? current : item.chat, e.clientX, e.clientY);
   });
+}
+wireChatListDelegation($("chat-list"));
+
+function createChatItem(chat, active) {
+  const chatId = chat.id;
+  const item = document.createElement("velta-chat-item");
   item._veltaActive = active;
   item.setData(chat); // sets item.chat — used by chatItemUpToDate
   if (active) item.setAttribute("active", "");

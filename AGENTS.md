@@ -109,7 +109,7 @@ User-facing notes are `.github/release-notes/v1.5.10.md`.
 | Area | PR / change | Landed solution and regression constraint |
 |---|---|---|
 | Composer video | #655 | Large videos compress with WebCodecs (Mediabunny, module worker) before send. Chips: 720p (max side 1280, 2.5 Mbps) and 480p. Press, then Send. A result is kept only when it saves ≥10%. Failure sends the original and toasts. An explicit press on an already-compact clip still lowers bitrate; hard refusals explain themselves in the strip. The worker sets `hardwareAcceleration: "prefer-software"` except on Android, where it is `"prefer-hardware"`. WebView2's hardware H.264 decoder deadlocks in a dedicated worker (the 45s stall fires and the original goes out). Android WebView has no software HEVC/AVC codec, so `prefer-software` makes `configure()` throw `Unsupported configuration` on a camera-roll clip. The loopback response must expose `Content-Range` and send `Access-Control-Allow-Private-Network` (Edge treats 127.0.0.1 as more private than `tauri.localhost`; a 206 with a hidden Content-Range looks unreadable). `media_note` ignores a closed stderr pipe so a GUI launch cannot panic the media server. |
-| Short bubbles | desktop hover | `.msg-hover-reply-track` is absolute, pinned to the bubble's right, `width: max-content`, so a one-word bubble is covered by Reply and ⋮. On hover, a bubble narrower than the track plus 32px gets `.reply-gutter`: the track moves to the open side (left of outgoing, right of incoming). A wide bubble keeps the corner overlay. `.has-original` and `.has-thread` start 48px further out; both together, 92px. |
+| Short bubbles | desktop hover | `.msg-hover-reply-track` is absolute, pinned to the bubble's right, `width: max-content`, so a one-word bubble is covered by Reply and ⋮. The track is not rendered with the row: `_ensureHoverTrack` builds it on the row's first pointerover (delegated listener in `_createScroller`), which also measures for the gutter rule — freshly rendered rows carry no per-bubble buttons. On hover, a bubble narrower than the track plus 32px gets `.reply-gutter`: the track moves to the open side (left of outgoing, right of incoming). A wide bubble keeps the corner overlay. `.has-original` and `.has-thread` start 48px further out; both together, 92px. |
 | List chrome | post-#282/#456 | `#btn-list-toggle` is created by `initListCollapse` as `.chat-head`'s first child: `ICON.sidebar` (panel + divider), not `chevronLeft`. Wide only (`min-width: 821px`); Ctrl/Cmd+B and the unread badge stay. `#btn-new-chat` is `.list-new`, centered on `#bar-menu` (`syncPlusChip`, 44px, 24px above `--list-bar-h`). The phone FAB stays `right: 16px`, 56px, radius 16px. While `listView === "new"` the chip stays visible and `syncHeaderButtons` swaps in `ICON.close` with label "Close"; the click toggles back to chats. Hidden when the sidebar is collapsed or the view is neither chats nor new. `.sidebar-logo` is 22×23 (`object-fit: contain`; the tight-cropped `v-logo.svg` must not fall back to `width: auto`). `.msg-meta .velta-mark svg` is `0.7em` tall. |
 | AVIF send | #652 follow-up | The Compress photos (WebP) switch owns AVIF transcoding. WebP off sends the AVIF byte-exact (receiver sees a file card; the core has no AVIF decoder). WebP on keeps the quality ladder. Receive-side AVIF rendering is unchanged. |
 | Blob seal | #662 | `ensure_encrypted` retries a lock-shaped rename (Windows 5/32, unix 16/26) at 150/300/450 ms. One summary warning per pass. A failed blob retries next open; the rename stays atomic. Quilt op #178 extended in place (222 ops, 42 files). |
@@ -1408,7 +1408,7 @@ Both Python projects use `pyproject.toml`, require Python 3.10+, and configure
   `tests/chat-msg-update-hardening.test.mjs`.
 - **Read-only chats hide every reply affordance** (1.4.26): device chats and
   channels the member cannot post in get no hover-reply pill, no
-  context-menu/selection Reply, no selection-quote chip — `app.js` derives
+  context-menu/selection Reply — `app.js` derives
   `chatView.readOnly` from the chat kind plus the core's `can_send` check
   (the same check that hides the composer), ChatView applies a
   `chat-read-only` body class for DOM-rendered buttons and guards
@@ -1557,12 +1557,14 @@ Both Python projects use `pyproject.toml`, require Python 3.10+, and configure
   screen. Close does not `preventDefault` its pointerdown; Reply and Copy
   do, and they snapshot the span first. While the mode is open, long-press
   and `contextmenu` do not open the bubble menu (`_msgContextMenu` returns;
-  the long-press timer is not armed). The floating `#sel-quote-chip` stays
-  hidden so there is one Reply. Desktop mouse selection is unchanged and
-  still uses the chip — which binds ONLY on
-  `(hover: hover) and (pointer: fine)` (#113: touch selects through this
-  Select-text flow instead; `_bindSelectionQuote` gates itself, pinned by
-  `tests/selection-quote.test.mjs`). The desktop menu does not offer Select text.
+  the long-press timer is not armed). The floating `#sel-quote-chip` is
+  gone: desktop mouse selections are tracked by `_bindQuoteSelection`
+  (selectionchange → `this._quoteSel = { msgId, fragment } | null`, forced
+  null while this bar is up), and the bubble's hover Reply pill relabels to
+  "Reply with quote" and calls `_setReplyFragment` while its row holds the
+  selection. Touch selects through this
+  Select-text flow instead, pinned by
+  `tests/selection-quote.test.mjs`. The desktop menu does not offer Select text.
   A coarse pointer gets a bottom sheet (`showMessageSheet`) instead of the
   menu: two rows of reactions, the last cell opening a searchable emoji
   tray, then actions in two columns of related pairs (Reply/Forward,
