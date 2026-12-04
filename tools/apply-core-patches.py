@@ -3058,6 +3058,60 @@ async fn test_velta_xfer_capability_echo() -> Result<()> {
         text='        let ctx = self.get_context(account_id).await?;\n        // Velta patch (#547): seal-aware read — see parse_vcard above.\n        let vcard = String::from_utf8(deltachat::blob::open_blob(&ctx, Path::new(&path))?.read_all()?)?;\n        Ok(deltachat::contact::import_vcard(&ctx, &vcard)\n',
     ),
 
+    # ---- #479: sync backlog newest-first after cold open (core/src/imap.rs).
+    # fetch_new_msg_batch prefetches the newest window (server UIDNEXT-1 down
+    # to the DB watermark) instead of the ascending range; results within a
+    # batch stay ascending so ordering/threading invariants hold. Window state
+    # lives on Imap::newest_first_top (None when no backlog). fetch_more keeps
+    # descending while older backlog remains and still chases newer arrivals
+    # above the window. Pure fetch scheduling — nothing upstream.
+    dict(
+        id="#479 newest-first prefetch window (imap.rs)",
+        file="core/src/imap.rs",
+        applied="next_newest_first_window",
+        anchor="""        let uids_to_prefetch = 500;
+        let msgs = session
+            .prefetch(old_uid_next, uids_to_prefetch)
+            .await
+            .context("prefetch")?;
+""",
+        where="replace",
+        text="""        let uids_to_prefetch = 500;
+        // Velta patch (#479): newest-first backlog window instead of ascending prefetch.
+        let (window_start, window_end) = next_newest_first_window(&mut self.newest_first_top, old_uid_next, uids_to_prefetch, session.selected_mailbox.as_ref().and_then(|m| m.uid_next).unwrap_or_default());
+        let msgs = session
+            .prefetch_set(format!("{window_start}:{window_end}"))
+            .await
+            .context("prefetch")?;
+""",
+    ),
+    dict(
+        id="#479 fetch_more guard descends the backlog (imap.rs)",
+        file="core/src/imap.rs",
+        applied="window_start > old_uid_next || mailbox_uid_next > window_end.saturating_add(1)",
+        anchor="""        let fetch_more = fetch_res.is_ok() && {
+            let prefetch_uid_next = old_uid_next + uids_to_prefetch;
+            // If we have successfully fetched all messages we planned during prefetch,
+            // then we have covered at least the range between old UIDNEXT
+            // and UIDNEXT of the mailbox at the time of selecting it.
+            new_uid_next = max(new_uid_next, min(prefetch_uid_next, mailbox_uid_next));
+
+            new_uid_next = max(new_uid_next, largest_uid_skipped.unwrap_or(0) + 1);
+
+            prefetch_uid_next < mailbox_uid_next
+        };
+""",
+        where="replace",
+        text="""        let fetch_more = fetch_res.is_ok() && {
+            // #479: keep walking down while an older backlog remains, or up
+            // while the server gained newer messages above the window.
+            new_uid_next = max(new_uid_next, largest_uid_skipped.unwrap_or(0) + 1);
+            new_uid_next = max(new_uid_next, min(window_end.saturating_add(1), mailbox_uid_next));
+            window_start > old_uid_next || mailbox_uid_next > window_end.saturating_add(1)
+        };
+""",
+    ),
+
     # ---- #478: sync timing log — one line per folder fetch run (transport,
     # folder, message count, wall time). The measure-first instrument for the
     # sync-speed track (#478-#483): the cold-open backlog cost becomes

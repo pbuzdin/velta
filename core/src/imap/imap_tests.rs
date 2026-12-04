@@ -141,3 +141,20 @@ async fn test_loop_queries_do_not_scan_imap() -> Result<()> {
     assert!(scans.is_empty(), "{scans:#?}");
     Ok(())
 }
+
+#[test]
+fn newest_first_window_walks_down_to_watermark() {
+    // Velta patch (#479): backlog above watermark 8000, server UIDNEXT 9501, batch 500.
+    let mut top: Option<u32> = None;
+    let (a, b) = super::next_newest_first_window(&mut top, 8000, 500, 9501);
+    assert_eq!((a, b), (9001, 9500));
+    let (c, d) = super::next_newest_first_window(&mut top, 8000, 500, 9501);
+    assert_eq!((c, d), (8501, 9000));
+    let (e, f) = super::next_newest_first_window(&mut top, 8000, 500, 9501);
+    assert_eq!((e, f), (8001, 8500));
+    let (g, h) = super::next_newest_first_window(&mut top, 8000, 500, 9501);
+    assert_eq!((g, h), (8000, 8000));
+    // Exhausted: range collapses to (0,0); the fetch loop must stop.
+    let (i, j) = super::next_newest_first_window(&mut top, 8000, 500, 9501);
+    assert_eq!((i, j), (0, 0));
+}

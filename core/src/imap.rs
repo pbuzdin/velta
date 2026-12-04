@@ -122,6 +122,11 @@ pub(crate) struct Imap {
     /// The background fetch is cancelled once messages are fetched from one of the transports,
     /// so that the other transports fetch nothing.
     pub(crate) background_fetch_stop_token: Option<CancellationToken>,
+
+    /// Newest-first backlog cursor (#479): server UIDNEXT-1 at first batch,
+    /// walked down toward the DB watermark `old_uid_next` across batch calls.
+    /// None when no backlog is pending (cold-open done).
+    pub(crate) newest_first_top: Option<u32>,
 }
 
 #[derive(Debug, Default)]
@@ -502,6 +507,24 @@ impl Imap {
         Ok(msgs_fetched)
     }
 
+/// Velta patch (#479): newest-first window — see VENDORISSUES.MD #479.
+pub(crate) fn next_newest_first_window(
+    top: &mut Option<u32>,
+    uid_next: u32,
+    batch: u32,
+    mailbox_uid_next: u32,
+) -> (u32, u32) {
+    let cur = top.get_or_insert_with(|| mailbox_uid_next.saturating_sub(1).max(uid_next));
+    let end = *cur;
+    let start = uid_next.max(end.saturating_sub(batch.saturating_sub(1)));
+    if end < start {
+        *top = uid_next;
+        return (0, 0);
+    }
+    *top = start.saturating_sub(1);
+    (start, end)
+}
+
     /// Fetches new messages.
     ///
     /// Returns true if at least one message was fetched.
@@ -572,8 +595,10 @@ impl Imap {
         );
 
         let uids_to_prefetch = 500;
+        // Velta patch (#479): newest-first backlog window instead of ascending prefetch.
+        let (window_start, window_end) = next_newest_first_window(&mut self.newest_first_top, old_uid_next, uids_to_prefetch, session.selected_mailbox.as_ref().and_then(|m| m.uid_next).unwrap_or_default());
         let msgs = session
-            .prefetch(old_uid_next, uids_to_prefetch)
+            .prefetch_set(format!("{window_start}:{window_end}"))
             .await
             .context("prefetch")?;
         let read_cnt = msgs.len();
@@ -739,15 +764,11 @@ impl Imap {
         // and determining its UIDNEXT and before prefetch.
         let mut new_uid_next = largest_uid_fetched + 1;
         let fetch_more = fetch_res.is_ok() && {
-            let prefetch_uid_next = old_uid_next + uids_to_prefetch;
-            // If we have successfully fetched all messages we planned during prefetch,
-            // then we have covered at least the range between old UIDNEXT
-            // and UIDNEXT of the mailbox at the time of selecting it.
-            new_uid_next = max(new_uid_next, min(prefetch_uid_next, mailbox_uid_next));
-
+            // #479: keep walking down while an older backlog remains, or up
+            // while the server gained newer messages above the window.
             new_uid_next = max(new_uid_next, largest_uid_skipped.unwrap_or(0) + 1);
-
-            prefetch_uid_next < mailbox_uid_next
+            new_uid_next = max(new_uid_next, min(window_end.saturating_add(1), mailbox_uid_next));
+            window_start > old_uid_next || mailbox_uid_next > window_end.saturating_add(1)
         };
         if new_uid_next > old_uid_next {
             set_uid_next(context, self.transport_id, folder, new_uid_next).await?;
