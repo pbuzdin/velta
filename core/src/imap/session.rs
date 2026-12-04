@@ -118,6 +118,15 @@ impl Session {
         let uid_last = uid_next.saturating_add(n_uids - 1);
         // fetch messages with larger UID than the last one seen
         let set = format!("{uid_next}:{uid_last}");
+        self.prefetch_set(set).await
+    }
+
+    /// Velta patch (#479): prefetch the messages in the inclusive UID range
+    /// `set` (e.g. "123:456"). Returns the results in ascending UID order.
+    pub(crate) async fn prefetch_set(
+        &mut self,
+        set: String,
+    ) -> Result<Vec<(u32, async_imap::types::Fetch)>> {
         let mut list = self
             .uid_fetch(set, PREFETCH_FLAGS)
             .await
