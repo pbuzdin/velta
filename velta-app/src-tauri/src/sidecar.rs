@@ -65,6 +65,7 @@ use std::sync::Mutex;
 #[cfg(not(target_os = "android"))]
 static SIDECAR_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
 /// Serializes [`spawn_sidecar`] (boot spawn vs PIN/Hello unlock respawns).
+#[cfg(not(target_os = "android"))]
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 /// Upper bound for applying the proxy / WebSocket transport at boot.
 const TRANSPORT_BOOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
