@@ -519,6 +519,8 @@ the `hydrated` attribute, no component wraps static markup, and every instance i
 created by JS. As a result Elena gives Velta reactive props + templating, but none
 of the "HTML/CSS first" behaviour it was chosen for (`components.js:1`: "Progressive
 Web Components built on Elena").
+**Resolved 2026-12-04 by removal:** Elena is gone; `components.js` uses a local
+base class (`VeltaElement`) with no progressive layer to leave unused.
 
 **D2 (medium): the self-heal code depends on minified private fields.**
 `delete this.D; delete this.F; this.N?.()` gated on `this.h`
@@ -527,6 +529,9 @@ Web Components built on Elena").
 workaround, which brings back blank avatars and videos. It's already ledgered as
 VENDORISSUES #8; the new point is that the phase-2 a11y work adds more nested
 elements and makes this worse.
+**Resolved 2026-12-04 by removal:** the self-heal block, the MutationObserver
+and the private-field reach-ins are deleted with the library; the base class
+re-renders via full innerHTML swaps, so the diff bug it healed cannot occur.
 
 **D3 (medium): recreating instead of updating would destroy focus.** Because of
 E2, rows and heads are replaced whenever their data changes (`app.js:1557-1566`,

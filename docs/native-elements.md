@@ -183,7 +183,7 @@ Support: universal. Styling: `appearance:none` + `::-webkit-progress-*` / `::-mo
 | Candidate | file:line | Suggestion | Benefit | Effort | Risk | Pri |
 |---|---|---|---|---|---|---|
 | Message images | `chat-view.js:1432` | `data-src` + `decoding="async"`; the virtual scroller only mounts visible rows, so `loading="lazy"` adds little. Keep. Add `fetchpriority="high"` on the lightbox image (`ui.js:1055`) | Low | S | Low | P3 |
-| Avatars | `components.js:107` | already lazy/decoded async (Elena avatar), keep | – | – | – | keep |
+| Avatars | `components.js:107` | already lazy/decoded async (`<velta-avatar>`), keep | – | – | – | keep |
 | webxdc icon | `chat-view.js:1476` | add `loading="lazy"` | Low | S | Low | P3 |
 | Thumbnails at DPR | thumbnail URLs (`?w=720`) | `srcset` (360/720/1440w) + `sizes`, or `<picture>` with WebP when the core can produce it. Mainly saves PWA bandwidth | Med (PWA) | M | Med (media URL chain, WebView2 protocol quirks in `media.js:34,79`) | P3 |
 | Audio messages | `chat-view.js:1463` | native `<audio controls preload=metadata>`, keep; add `aria-label="Voice message from …"` | Low | S | Low | P2 |

@@ -2214,7 +2214,7 @@ async function showAbout({ onDiagnostics = null, backendKind = null } = {}) {
       <div class="info-row"><span class="k">${escapeHtml(t("Core"))}</span><span class="v">deltachat-core-rust ${CORE_VERSION}</span></div>
       <div class="info-row"><span class="k">${escapeHtml(t("Transport"))}</span><span class="v">${escapeHtml(t("chatmail relays (IMAP/SMTP)"))}</span></div>
       <div class="info-row"><span class="k">${escapeHtml(t("Encryption"))}</span><span class="v">${escapeHtml(t("OpenPGP, end-to-end"))}</span></div>
-      <div class="info-row"><span class="k">${escapeHtml(t("UI stack"))}</span><span class="v">${escapeHtml(t("Elena progressive web components"))}</span></div>
+      <div class="info-row"><span class="k">${escapeHtml(t("UI stack"))}</span><span class="v">${escapeHtml(t("Progressive web components"))}</span></div>
       ${tauri ? `<label class="info-row" data-file-logging>
         <span class="k">${escapeHtml(t("File logging"))}</span>
         <span class="v"><input type="checkbox" data-file-logging-sw></span>

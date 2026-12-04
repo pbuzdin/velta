@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { installChatViewGlobals, installFakeDocument } from "./helpers/fake-dom.mjs";
 
-// Regression (missing 'Velta dev diary' avatar): an in-place re-render of a
-// <velta-chat-item> diffs its bare nested <velta-avatar> and strips the tile;
-// the avatar stayed connected but empty (zero width). The avatar now heals
-// itself when emptied, the CSS reserves the slot, and a failed image falls
-// back to initials on every later render.
+// Regression (missing 'Velta dev diary' avatar): a row re-render must never
+// leave a connected <velta-avatar> empty. The local base class (which
+// replaced the vendored Elena library) renders via a full innerHTML swap on
+// connect and on every coalesced requestUpdate(), so an emptied avatar is
+// impossible by construction; the CSS reserves the slot, and a failed image
+// falls back to initials on every later render.
 installChatViewGlobals();
 installFakeDocument();
 await import("../app/js/components.js");
@@ -19,7 +20,7 @@ test("channel row embeds an avatar element, with or without an image", () => {
   for (const avatar of [undefined, "/blob/broken.png"]) {
     const item = new Item();
     item.chat = { ...channel, avatar };
-    const out = item.render().values.map(String).join("");
+    const out = item.render();
     assert.match(out, /<velta-avatar[^>]*size="48"/);
   }
 });
@@ -55,19 +56,32 @@ test("failed image falls back to initials, also on later re-renders", () => {
   }
 });
 
-test("avatar emptied by a parent diff while connected re-renders itself", () => {
-  const a = avatar({ avatar: "" });
-  let rerenders = 0;
-  Object.defineProperty(a, "isConnected", { value: true });
-  Object.defineProperty(a, "childElementCount", { get: () => 0 });
-  a.h = true; a.D = "old"; a.F = "old";
-  a.N = () => { rerenders++; assert.equal(a.D, undefined); };
-  a.querySelector = () => null;
-  a._heal();
-  assert.equal(rerenders, 1);
-  const src = readFileSync(new URL("../app/js/components.js", import.meta.url), "utf8");
-  assert.match(src, /new MutationObserver\(\(\) => this\._heal\(\)\)/);
-  assert.match(src, /observe\(this, \{ childList: true \}\)/);
+test("base class: connect renders, attribute changes re-render once per microtask", async () => {
+  const A = customElements.get("velta-avatar");
+  const a = new A();
+  a.setAttribute("name", "Ada Byron");
+  a.setAttribute("size", "48");
+  a.connectedCallback();
+  assert.match(a.innerHTML, /velta-avatar-tile/);
+  assert.equal(a.name, "Ada Byron");
+  assert.equal(a.size, "48", "size attribute lands in the field (CSS reads the attribute)");
+  let renders = 0;
+  const orig = a.render.bind(a);
+  a.render = () => { renders++; return orig(); };
+  // A burst of attribute changes + requestUpdate() calls coalesces into one
+  // re-render on the microtask queue.
+  a.setAttribute("name", "Grace Hopper");
+  a.attributeChangedCallback("name", "Ada Byron", "Grace Hopper");
+  a.requestUpdate();
+  a.requestUpdate();
+  await new Promise(r => queueMicrotask(r));
+  assert.equal(renders, 1);
+  assert.match(a.innerHTML, /GH/);
+  // Post-disconnect updates are inert.
+  a.disconnectedCallback();
+  a.requestUpdate();
+  await new Promise(r => queueMicrotask(r));
+  assert.equal(renders, 1);
 });
 
 test("CSS reserves a fixed, non-shrinking avatar slot", () => {

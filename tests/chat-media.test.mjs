@@ -105,7 +105,8 @@ test("rows and tiles: escaped, durations, sizes, accessible labels, no custom el
   assert.match(mediaTileHtml(sec("photos"), sample[1], { fileUrl: (p, o) => `u/${p}${o?.thumb ? "?w" : ""}` }), /<img class="media-tile-inner" src="u\/blobs\/a\.jpg\?w" alt="Photo, .*Ann" loading="lazy"/);
   assert.match(mediaTileHtml(sec("photos"), { id: 9, downloadState: "Available" }), /not downloaded/);
   const all = [mediaSectionsHtml(), ...MEDIA_SECTIONS.map(s => s.layout === "grid" ? mediaTileHtml(s, sample[3]) : mediaRowHtml(s, sample[6]))].join("");
-  // Elena pitfall (e7ecf79): nothing here may be a custom element a host diff could empty.
+  // Plain-DOM rule (from the Elena era, e7ecf79; the library is gone but the
+  // rule stays): nothing here may be a custom element.
   assert.doesNotMatch(all, /<[a-z]+-[a-z-]+[\s>]/);
   assert.equal((mediaSectionsHtml().match(/<details /g) || []).length, 5);
   assert.doesNotMatch(mediaSectionsHtml(), / open[\s>]/, "collapsed by default");

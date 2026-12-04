@@ -37,8 +37,9 @@ Ground rules for every phase:
 - No bundler, no npm runtime deps in `app/` (`AGENTS.md` §6.2). Test-only deps
   stay outside `app/`, for example in `scripts/package.json` or a new
   `tests/a11y/package.json`.
-- Keep Elena for leaf components only (VENDOR-REVIEW §1). Message rows stay
-  hand-rendered.
+- Keep the custom-element base class for leaf components only (VENDOR-REVIEW
+  §1; Elena itself was removed 2026-12-04 in favour of the local
+  `VeltaElement`). Message rows stay hand-rendered.
 - Keep the Android BACK/history contract of modals, the drawer and lightboxes
   (`ui.js:99-152`, `1033-1045`), and "settle BEFORE close" (`AGENTS.md` §6.2).
 - Run `node --test tests/*.test.mjs` after every phase. Today: 357/357 green.
@@ -95,7 +96,7 @@ replaces it. This is mainly a **PWA** win; on Tauri and Android it is cosmetic.
 | 1.1 | **Pre-paint theme.** Move `dw-theme` → `data-theme` and the `theme-color` resolution into a parser-blocking classic script (extend `ui-scale.js` or add `boot-theme.js`; CSP needs an external script, no inline). Keep `applyTheme()` in `app.js` for live changes. | `app/js/ui-scale.js` (or new), `app/index.html:19`, `app/js/app.js:866-876` | 0.5 |
 | 1.2 | **Chat-list skeleton.** Static `<li class="chat-skel" aria-hidden="true">` ×8 inside `#chat-list`, plus `aria-busy="true"` on the list, using CSS-only rows (avatar circle + two bars, `prefers-reduced-motion` aware) at the same height as a real row (fix the 66/68 px drift in `AGENTS.md` §7.2). `renderChatList()` already removes non-row children (`app.js:1580`); it should also clear `aria-busy`. | `app/index.html:54`, `app/css/main.css` (~1184-1202), `app/js/app.js:1553-1625` | 1 |
 | 1.3 | **Boot status line.** A static visually-hidden `role="status"` boot message ("Starting Velta…") plus a visible one-line hint under the skeleton. `app.js` updates it on each boot stage it already logs (`appLog("boot: …")`): for the PWA, "Loading secure core…", then "Opening profile…". It is removed at `boot: done`. On first run, the splash replaces it. | `app/index.html`, `app/js/app.js:4466-4766` | 0.5 |
-| 1.4 | **Pre-hydration CSS for the Elena elements.** `velta-chat-item:not([hydrated])` gets min-height = row height. `velta-avatar:not([hydrated])` gets the size from a `--size` custom property (set as an attribute-driven inline var, or default 46 px) and a neutral tile background. `velta-chat-head:not([hydrated])` gets min-height 42 px. Add the Elena-recommended `:not(:defined)` self-destructing hide (2 s animation) only if any element ever lands in static HTML. | `app/css/main.css:1137-1233` | 0.5 |
+| 1.4 | **Pre-hydration CSS for the custom elements.** SUPERSEDED 2026-12-04: the `hydrated` attribute was an Elena feature and is gone with the library; the base class renders synchronously on connect, so there is no pre-hydration window to style. (Original item: `velta-chat-item:not([hydrated])` min-height, `velta-avatar:not([hydrated])` `--size` tile, `velta-chat-head:not([hydrated])` min-height.) | `app/css/main.css:1137-1233` | 0.5 |
 | 1.5 | **Static empty and splash templates.** Move the chat-list empty-state copy and the splash skeleton (logo, `<h1>`, tagline) into `<template>`s in `index.html`, so the JS clones markup instead of building strings with inline styles. The splash can then be shown immediately on PWA first run, before the wasm core answers `getAccount`, with buttons disabled (`aria-disabled`) until the core is live. | `app/index.html`, `app/js/app.js:1612-1621,3843-3880` | 0.5 |
 
 **Risks.**

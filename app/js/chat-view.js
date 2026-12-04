@@ -2406,7 +2406,7 @@ export class ChatView {
     });
     // Media components (velta-video poster reservation) report row height
     // changes that happened after mount — keep the scroller's math fresh.
-    // Delegated: Elena re-renders replace the inner elements.
+    // Delegated: component re-renders swap innerHTML, replacing the inner elements.
     if (!this._rowResizedBound) {
       this._rowResizedBound = true;
       // A one-word bubble is narrower than Reply + ⋮, and the track grows

@@ -167,6 +167,11 @@ Tests: `tests/virtual-scroller-keyed.test.mjs`,
 
 ## elena (vendored `app/vendor/elena.js`, @elenajs/core 1.0.1)
 
+**REMOVED 2026-12-04:** `app/vendor/elena.js` is deleted; `components.js`
+now uses a small local base class (`VeltaElement`) with full-innerHTML
+renders and no template diffing. Entries #3, #8 and #9 below are moot —
+kept for history.
+
 ### 3. A `null` prop default makes attribute values go through `JSON.parse`
 
 **Status: worked around by convention (never declare a prop default as

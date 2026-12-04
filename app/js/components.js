@@ -1,5 +1,4 @@
-// components.js — Progressive Web Components built on Elena (@elenajs/core)
-import { Elena, html, unsafeHTML } from "../vendor/elena.js";
+// components.js — Progressive Web Components on a small local base class.
 import { formatListTime, timeAgo, timeTag, formatDuration } from "./format.js";
 import { fileUrl, mediaFallbackUrl } from "./media.js";
 import { diagnosticsSink } from "./diagnostics.js";
@@ -21,9 +20,68 @@ export function headerStyle() {
 const AVATAR_SVG = svg(P.avatarStar, "", 'style="width:55%;height:55%"');
 const DEVICE_SVG = svg(P.device, "", 'style="width:55%;height:55%"');
 
+/* ---------- VeltaElement — local web-components base ----------
+   Replaces the vendored Elena library (@elenajs/core, removed). Only the
+   features Velta used: string props backed by observed attributes, an
+   innerHTML first render on connect, and microtask-coalesced re-renders
+   via requestUpdate(). No shadow DOM, no prop reflection, no template
+   diffing — every render is a full innerHTML swap, so nested custom
+   elements are re-created, never diffed (the Elena diff bug class is
+   gone by construction). All props are plain strings: no JSON/number
+   coercion, no prop defaults table, no warnings. */
+class VeltaElement extends HTMLElement {
+  static get observedAttributes() { return this.props || []; }
+
+  connectedCallback() {
+    for (const name of this.constructor.props || []) {
+      const v = this.getAttribute(name);
+      if (v !== null) this[name] = v;
+    }
+    this._render();
+    this._live = true;
+  }
+
+  disconnectedCallback() { this._live = false; }
+
+  attributeChangedCallback(name, oldV, newV) {
+    if (oldV === newV) return;
+    this[name] = newV ?? "";
+    if (this._live) this.requestUpdate();
+  }
+
+  // Coalesced re-render: a burst of attribute/prop changes folds into one
+  // innerHTML swap per microtask. Same name Elena exposed, so call sites
+  // are unchanged.
+  requestUpdate() {
+    if (!this._live || this._queued) return;
+    this._queued = true;
+    queueMicrotask(() => {
+      this._queued = false;
+      if (this._live) this._render();
+    });
+  }
+
+  _render() {
+    this.willUpdate();
+    this.innerHTML = this.render();
+    this.updated();
+  }
+
+  willUpdate() {}
+  updated() {}
+  render() { return ""; }
+
+  static define() {
+    const tag = this.tagName;
+    // Node tests import this module with only an HTMLElement stub — no
+    // customElements registry — and never instantiate the elements.
+    if (tag && typeof customElements !== "undefined" && !customElements.get(tag)) customElements.define(tag, this);
+  }
+}
+
 /* ---------- <velta-avatar> ---------- */
 function specialKind(kind) { return kind === "saved" || kind === "device"; }
-class VeltaAvatar extends Elena(HTMLElement) {
+class VeltaAvatar extends VeltaElement {
   static tagName = "velta-avatar";
   static props = ["name", "color", "kind", "size", "avatar", "contact-id", "addr"];
 
@@ -32,33 +90,13 @@ class VeltaAvatar extends Elena(HTMLElement) {
   kind = "single";
   size = "46";
   avatar = "";
-  addr = ""; // no default → Elena warns once per instance on every render
+  addr = "";
+  "contact-id" = "";
   #avatarFailed = false;
   #lastAvatar = null;
 
-  constructor(...args) {
-    super(...args);
-    this["contact-id"] = null;
-  }
-
   connectedCallback() {
-    super.connectedCallback?.();
-    // Self-heal: Elena's re-render diff compares live children against a
-    // freshly parsed template clone — and a custom element inside a template
-    // is bare (unhydrated), so a diff pass deletes our rendered circle and
-    // leaves us connected but empty. Clearing Elena's render caches forces
-    // the next N() through the full first-render path, restoring the circle.
-    this._heal();
-    // The same diff runs on every in-place re-render of the HOST (a chat
-    // item's setData/requestUpdate, chat head refresh): the host's template
-    // holds a bare <velta-avatar>, so the diff strips our tile while we stay
-    // connected and none of our attributes change, i.e. nothing re-renders
-    // us. The row was left with an empty, zero-width avatar. Watch our own
-    // children and heal whenever a diff empties us (microtask, before paint).
-    if (!this._healObserver && typeof MutationObserver !== "undefined") {
-      this._healObserver = new MutationObserver(() => this._heal());
-    }
-    this._healObserver?.observe(this, { childList: true });
+    super.connectedCallback();
     // Identity tiles need the contact's fingerprint — resolve it once per
     // contact and re-render when it arrives (initials show until then).
     // Photo contacts need it too: the photo is padded onto the color matrix.
@@ -67,26 +105,6 @@ class VeltaAvatar extends Elena(HTMLElement) {
         .then((fpr) => { if (fpr && this.isConnected) this.requestUpdate(); })
         .catch(() => {});
     }
-    // Bind the img wiring on first connect too: updated() fires only on
-    // re-renders, and a first render that never gets a follow-up update
-    // (fingerprint already cached) stayed unbound — its img shimmered
-    // forever. rAF = after Elena's synchronous first render, before paint.
-    requestAnimationFrame(() => this._bindImg());
-  }
-
-  disconnectedCallback() {
-    super.disconnectedCallback?.();
-    this._healObserver?.disconnect();
-  }
-
-  // Re-render through Elena's first-render path when we are connected,
-  // already hydrated, but empty (see connectedCallback).
-  _heal() {
-    if (!this.isConnected || !this.h || this.childElementCount !== 0) return;
-    delete this.D;
-    delete this.F;
-    this.N?.();
-    this._bindImg();
   }
 
   willUpdate() {
@@ -101,6 +119,8 @@ class VeltaAvatar extends Elena(HTMLElement) {
   }
 
   // Idempotent per img node (dataset guard): error fallback + shimmer stop.
+  // innerHTML swaps destroy child nodes, so every re-render binds the fresh
+  // img; the guard only dedupes repeated updated() calls on the same node.
   _bindImg() {
     const img = this.querySelector?.("img.velta-avatar-img");
     if (!img || img.dataset.errBound) return;
@@ -138,9 +158,9 @@ class VeltaAvatar extends Elena(HTMLElement) {
         // Single-quoted url(): the encoded SVG contains no raw quotes.
         const groups = fingerprintGroups(cachedFingerprint(Number(this["contact-id"])));
         const bg = groups ? avatarBackgroundUrl({ groups, badge: false, mono: cachedFingerprintIsDerived(Number(this["contact-id"])) }) : "";
-        return html`<div class="${cls}" style="${style}${bg ? `background-image:url('${bg}');background-size:100% 100%;` : ""}" aria-hidden="true"><span class="velta-avatar-photo"><img class="velta-avatar-img" src="${this.avatar}" alt="" loading="lazy"></span></div>`;
+        return `<div class="${escapeAttr(cls)}" style="${escapeAttr(style)}${bg ? `background-image:url('${escapeAttr(bg)}');background-size:100% 100%;` : ""}" aria-hidden="true"><span class="velta-avatar-photo"><img class="velta-avatar-img" src="${escapeAttr(this.avatar)}" alt="" loading="lazy"></span></div>`;
       }
-      return html`<div class="${cls}" style="${style}" aria-hidden="true">${this.initials()}<img class="velta-avatar-img" src="${this.avatar}" alt="" loading="lazy"></div>`;
+      return `<div class="${escapeAttr(cls)}" style="${escapeAttr(style)}" aria-hidden="true">${escapeHtml(this.initials())}<img class="velta-avatar-img" src="${escapeAttr(this.avatar)}" alt="" loading="lazy"></div>`;
     }
     // GPG-fingerprint identity tile for photo-less single contacts:
     // equal-height color matrix with the fingerprint glyph on a dark badge,
@@ -148,12 +168,12 @@ class VeltaAvatar extends Elena(HTMLElement) {
     if (!special && this.kind === "single") {
       const groups = fingerprintGroups(cachedFingerprint(Number(this["contact-id"])));
       const bg = groups ? avatarBackgroundUrl({ groups, badge: true, mono: cachedFingerprintIsDerived(Number(this["contact-id"])) }) : "";
-      if (bg) return html`<div class="${cls}" style="${style}background-image:url('${bg}');background-size:100% 100%;" aria-hidden="true"></div>`;
+      if (bg) return `<div class="${escapeAttr(cls)}" style="${escapeAttr(style)}background-image:url('${escapeAttr(bg)}');background-size:100% 100%;" aria-hidden="true"></div>`;
     }
-    const inner = this.kind === "saved" ? unsafeHTML(AVATAR_SVG)
-      : this.kind === "device" ? unsafeHTML(DEVICE_SVG)
-      : this.initials();
-    return html`<div class="${cls}" style="${style}" aria-hidden="true">${inner}</div>`;
+    const inner = this.kind === "saved" ? AVATAR_SVG
+      : this.kind === "device" ? DEVICE_SVG
+      : escapeHtml(this.initials());
+    return `<div class="${escapeAttr(cls)}" style="${escapeAttr(style)}" aria-hidden="true">${inner}</div>`;
   }
 }
 VeltaAvatar.define();
@@ -218,7 +238,7 @@ export function buildCategoryChips({ active = "all", onChange, doc = document } 
 const PLAY_SVG = svg(P.videoPlay, "", 'style="width:100%;height:100%;display:block"');
 const VIDEO_FAIL_SVG = svg(P.trash, "", 'style="width:100%;height:100%;display:block"');
 
-class VeltaVideo extends Elena(HTMLElement) {
+class VeltaVideo extends VeltaElement {
   static tagName = "velta-video";
   static props = ["src", "duration", "name", "file", "size"];
 
@@ -232,14 +252,7 @@ class VeltaVideo extends Elena(HTMLElement) {
   #shaped = false; // host box already patched to the real aspect
 
   connectedCallback() {
-    super.connectedCallback?.();
-    // Self-heal (same Elena diff quirk as VeltaAvatar): a re-render pass can
-    // strip our rendered child while leaving us connected.
-    if (this.h && this.childElementCount === 0) {
-      delete this.D;
-      delete this.F;
-      this.N?.();
-    }
+    super.connectedCallback();
     if (!this._clickBound) {
       this._clickBound = true;
       this.addEventListener("click", (e) => {
@@ -322,7 +335,7 @@ class VeltaVideo extends Elena(HTMLElement) {
 
   render() {
     if (this.#failed) {
-      return html`<div class="media-fail"><div class="media-fail-ico">${unsafeHTML(VIDEO_FAIL_SVG)}</div><div>${escapeHtml(t("Video can't be played"))}</div></div>`;
+      return `<div class="media-fail"><div class="media-fail-ico">${VIDEO_FAIL_SVG}</div><div>${escapeHtml(t("Video can't be played"))}</div></div>`;
     }
     // Native preload as the poster: metadata + a first-frame fetch via the
     // #t fragment paints frame 0 with no extraction pipeline at all. The
@@ -332,11 +345,11 @@ class VeltaVideo extends Elena(HTMLElement) {
     // near the same spot). The no-opener fallback re-adds them in updated().
     const d = Number(this.duration) || 0;
     const dur = d > 0 ? formatDuration(d) : "";
-    return html`<div class="velta-video-card">
-      <video preload="metadata" playsinline src="${this.src}${this.src.includes("#") ? "" : "#t=0.1"}"></video>
-      <span class="velta-video-play">${unsafeHTML(PLAY_SVG)}</span>
-      ${this.size ? html`<span class="velta-video-size">${this.size}</span>` : ""}
-      ${dur ? html`<span class="velta-video-dur">${dur}</span>` : ""}
+    return `<div class="velta-video-card">
+      <video preload="metadata" playsinline src="${escapeAttr(this.src)}${this.src.includes("#") ? "" : "#t=0.1"}"></video>
+      <span class="velta-video-play">${PLAY_SVG}</span>
+      ${this.size ? `<span class="velta-video-size">${escapeHtml(this.size)}</span>` : ""}
+      ${dur ? `<span class="velta-video-dur">${escapeHtml(dur)}</span>` : ""}
     </div>`;
   }
 }
@@ -374,27 +387,12 @@ export function ticksSvg(state, cls = "ci-ticks") {
 }
 
 /* ---------- <velta-chat-item> ---------- */
-class VeltaChatItem extends Elena(HTMLElement) {
+class VeltaChatItem extends VeltaElement {
   static tagName = "velta-chat-item";
   static props = ["chat-id", "active"];
-  static events = ["click"];
 
   chat = null;
-  // Elena reads prop defaults from instance fields; attribute-style prop
-  // names ("chat-id") can't be declared as class fields, so install them in
-  // the constructor — otherwise every attribute set logs a
-  // "Prop has no default" warning, which during refresh storms was
-  // hundreds of console messages per second.
-  constructor(...args) {
-    super(...args);
-    // "" (string), NOT null: Elena picks the conversion from typeof the
-    // default — typeof null is "object", which made it JSON-parse every
-    // attribute value, logging "Invalid JSON: c49" for the string ids the
-    // pick/forward lists use. app.js reads the attribute back with
-    // Number(...) so a string default is safe here too.
-    this["chat-id"] = "";
-    this["active"] = "";
-  }
+  active = "";
 
   setData(chat) {
     this.chat = chat;
@@ -404,7 +402,7 @@ class VeltaChatItem extends Elena(HTMLElement) {
 
   render() {
     const c = this.chat;
-    if (!c) return html`<div></div>`;
+    if (!c) return `<div></div>`;
     const nameBadges = nameBadgesFor(c);
     const loopMark = c.isP2p
       ? `<span class="ci-loop" role="img" aria-label="${escapeHtml(t("Velta Loop"))}" title="${escapeHtml(t("Velta Loop"))}">${LOOP_SVG}</span>`
@@ -422,17 +420,17 @@ class VeltaChatItem extends Elena(HTMLElement) {
       : c.kind === "deaddrop"
         ? `<span class="draft">${escapeHtml(t("Contact request:"))}</span> ${escapeHtml(c.lastMsg || t("tap to accept"))}`
         : c.lastMsg ? escapeHtml(c.lastMsg) : "";
-    return html`
+    return `
       <div class="chat-item${this.active !== null && this.active !== undefined && this.getAttribute("active") !== null ? " active" : ""}" role="option">
-        ${unsafeHTML(`<velta-avatar name="${escapeAttr(c.name)}" color="${c.avatarColor || ""}" kind="${c.kind}" size="48"${c.contactId ? ` contact-id="${c.contactId}"` : ""}${c.contact?.addr ? ` addr="${escapeAttr(c.contact.addr)}"` : ""}${c.avatar ? ` avatar="${escapeAttr(fileUrl(c.avatar))}"` : ""}></velta-avatar>`)}
+        <velta-avatar name="${escapeAttr(c.name)}" color="${c.avatarColor || ""}" kind="${c.kind}" size="48"${c.contactId ? ` contact-id="${c.contactId}"` : ""}${c.contact?.addr ? ` addr="${escapeAttr(c.contact.addr)}"` : ""}${c.avatar ? ` avatar="${escapeAttr(fileUrl(c.avatar))}"` : ""}></velta-avatar>
         <div class="ci-main">
           <div class="ci-top">
-            <div class="ci-name">${c.name} ${unsafeHTML(nameBadges)}</div>
-            <div class="ci-time">${unsafeHTML(loopMark)}${c.lastTs ? unsafeHTML(timeTag(c.lastTs, formatListTime(c.lastTs))) : ""}</div>
+            <div class="ci-name">${escapeHtml(c.name)} ${nameBadges}</div>
+            <div class="ci-time">${loopMark}${c.lastTs ? timeTag(c.lastTs, formatListTime(c.lastTs)) : ""}</div>
           </div>
           <div class="ci-bottom">
-            <div class="ci-last">${unsafeHTML(ticks)} ${unsafeHTML(last)}</div>
-            ${unsafeHTML(right)}
+            <div class="ci-last">${ticks} ${last}</div>
+            ${right}
           </div>
         </div>
       </div>`;
@@ -441,9 +439,8 @@ class VeltaChatItem extends Elena(HTMLElement) {
 VeltaChatItem.define();
 
 /* ---------- <velta-chat-head> ---------- */
-class VeltaChatHead extends Elena(HTMLElement) {
+class VeltaChatHead extends VeltaElement {
   static tagName = "velta-chat-head";
-  static events = ["click"];
 
   chat = null;
 
@@ -474,7 +471,7 @@ class VeltaChatHead extends Elena(HTMLElement) {
 
   render() {
     const c = this.chat;
-    if (!c) return html`<div></div>`;
+    if (!c) return `<div></div>`;
     // #519 follow-up: a 1:1 header wears the contact's Prism hue — the
     // drawer fingerprint gradient rotated to their color. Groups, Loop
     // chats and special kinds stay on the plain header.
@@ -499,13 +496,13 @@ class VeltaChatHead extends Elena(HTMLElement) {
       : escapeHtml(stText);
     // Loop chats wear the mark in the header actions (#btn-loop), not a wifi glyph on the name.
     const nameBadges = c.isP2p ? "" : nameBadgesFor(c);
-    return html`
+    return `
       <div class="chat-head-avatar">
-        ${unsafeHTML(`<velta-avatar name="${escapeAttr(c.name)}" color="${c.avatarColor || ""}" kind="${c.kind}" size="42"${c.contactId ? ` contact-id="${c.contactId}"` : ""}${c.contact?.addr ? ` addr="${escapeAttr(c.contact.addr)}"` : ""}${c.avatar ? ` avatar="${escapeAttr(fileUrl(c.avatar))}"` : ""}></velta-avatar>`)}
+        <velta-avatar name="${escapeAttr(c.name)}" color="${c.avatarColor || ""}" kind="${c.kind}" size="42"${c.contactId ? ` contact-id="${c.contactId}"` : ""}${c.contact?.addr ? ` addr="${escapeAttr(c.contact.addr)}"` : ""}${c.avatar ? ` avatar="${escapeAttr(fileUrl(c.avatar))}"` : ""}></velta-avatar>
       </div>
       <div class="chat-head-text">
-        <div class="cht-name"><span class="cht-name-text">${c.name}</span>${unsafeHTML(nameBadges)}</div>
-        <div class="cht-status${online ? " online" : ""}">${unsafeHTML(stHtml)}</div>
+        <div class="cht-name"><span class="cht-name-text">${escapeHtml(c.name)}</span>${nameBadges}</div>
+        <div class="cht-status${online ? " online" : ""}">${stHtml}</div>
       </div>`;
   }
 }
