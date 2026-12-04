@@ -12,6 +12,7 @@ import { typingText, SHOW_TTL_MS } from "./typing.js";
 import { tauriInvoke } from "./tauri.js";
 import { shareViewtype } from "./share-in.js";
 import { t } from "./i18n.js";
+import { withTimeout } from "./load-retry.js";
 
 const P2P_PREFIX = "p2p:";
 // Local groups (serverless group chats of up to 5 devices) live in their own
@@ -889,12 +890,17 @@ export async function lcRetryTransfer(chatId, msgId, memberId = null) {
   if (!file.path) throw new Error("original file is gone");
   p.msgs = p.msgs.filter(x => x.id !== msgId);
   try {
-    const res = await invoke()("p2p_send_file", { peerId, path: file.path, name: file.name || "file", caption: msg.text || "" });
-    p.msgs.push({
+    const res = await withTimeout(
+      invoke()("p2p_send_file", { peerId, path: file.path, name: file.name || "file", caption: msg.text || "" }),
+      loopSendMs.wait, "p2p_send_file");
+    const fresh = {
       id: nowId(), engineId: res.id, ts: Date.now(), text: msg.text || "", out: true, acked: false,
       file: { name: file.name || "file", size: file.size || 0, mime: file.mime || "", path: res.path },
       transfer: { packing: true, dir: "send", pct: 0 },
-    });
+    };
+    adoptEarlySend(fresh);
+    p.msgs.push(fresh);
+    if (fresh.transfer?.packing) armPackingStall(peerId, fresh);
   } catch (err) {
     p.msgs.push(msg); // still offline — restore the failed card
     emitChanged();
@@ -943,6 +949,7 @@ async function sendStreamed(chatId, cmd, args, caption, mime) {
     // The invoke returns before the bytes move (a folder is still being walked).
     transfer: { packing: true, dir: "send", pct: 0 },
   };
+  adoptEarlySend(msg);
   p.msgs.push(msg);
   emitChanged();
   return mapMsg(p, msg);
@@ -992,6 +999,98 @@ export async function hubModel() {
 let engineHooked = false;
 // #454: transfer id -> { t, got, bps } for the speed shown on the bar.
 const speedOf = new Map();
+const earlySend = new Map();
+export const loopSendMs = { wait: 120_000, stall: 120_000 };
+
+function rememberEarlySend(d) {
+  if (!d?.id || d.dir !== "send") return;
+  const prev = earlySend.get(d.id);
+  if (prev?.failed || prev?.done) return;
+  if (earlySend.size > 40) earlySend.delete(earlySend.keys().next().value);
+  earlySend.set(d.id, d);
+}
+
+function paintSendProgress(msg, d) {
+  if (d.failed) {
+    msg.transfer = { failed: true, cancelled: !!d.cancelled, pct: msg.transfer?.pct || 0, dir: d.dir || "send" };
+    return true;
+  }
+  if (d.done) {
+    delete msg.transfer;
+    return true;
+  }
+  if (d.size && msg.file && !msg.file.size) msg.file.size = d.size;
+  const pct = d.size ? Math.min(100, Math.floor(d.got / d.size * 100)) : 0;
+  const now = Date.now();
+  const sp = speedOf.get(d.id) || { t: now, got: d.got, bps: 0 };
+  if (now - sp.t >= 1000) {
+    sp.bps = Math.max(0, Math.round((d.got - sp.got) * 1000 / (now - sp.t)));
+    sp.t = now; sp.got = d.got;
+  }
+  speedOf.set(d.id, sp);
+  if (!msg.transfer || msg.transfer.packing || pct - (msg.transfer.pct || 0) >= 2 || pct >= 100 || msg.transfer.bps !== sp.bps) {
+    msg.transfer = { pct, dir: d.dir, bps: sp.bps };
+    return true;
+  }
+  return false;
+}
+
+function adoptEarlySend(msg) {
+  const d = msg?.engineId ? earlySend.get(msg.engineId) : null;
+  if (!d) return;
+  earlySend.delete(msg.engineId);
+  paintSendProgress(msg, d);
+}
+
+function armPackingStall(peerId, msg) {
+  const ms = loopSendMs.stall;
+  if (!ms || !msg?.transfer?.packing) return;
+  const localId = msg.id;
+  const t = setTimeout(() => {
+    const p = store.peers.get(peerId);
+    const m = p?.msgs.find(x => x.id === localId);
+    if (!m?.transfer?.packing || m.transfer.failed || (m.transfer.pct || 0) > 0) return;
+    m.transfer = { failed: true, dir: "send", pct: m.transfer.pct || 0 };
+    emitChanged();
+    emitMsg(P2P_PREFIX + peerId, mapMsg(p, m));
+  }, ms);
+  t.unref?.();
+}
+
+function armGroupStall(g, msg) {
+  const ms = loopSendMs.stall;
+  if (!ms || !msg?.engineId) return;
+  const gid = g.id;
+  const id = msg.engineId;
+  const t = setTimeout(() => {
+    const group = store.groups.get(gid);
+    const m = group?.msgs.find(x => x.engineId === id);
+    const s = group && m ? xferSummary(group, m) : null;
+    if (!s || s.sending === 0 || s.pct > 0 || m.transfer?.failed) return;
+    if ([...m.xfer.values()].some(v => (v.got || 0) > 0)) return;
+    for (const [k, v] of m.xfer) {
+      if (v.state === "sending") m.xfer.set(k, { state: "failed", got: v.got || 0 });
+    }
+    refreshTransfer(group, m);
+    emitChanged();
+    chatUpdated(gid);
+    emitMsg(P2PG_PREFIX + gid, mapGroupMsg(group, m));
+  }, ms);
+  t.unref?.();
+}
+
+function pushFailedFile(p, text, name, path, err) {
+  const msg = {
+    id: nowId(), ts: Date.now(), text: text || "", out: true, acked: false,
+    file: { name: name || "file", size: null, mime: "", path: path || null },
+    transfer: { failed: true, dir: "send", pct: 0 },
+  };
+  p.msgs.push(msg);
+  emitChanged();
+  emitMsg(P2P_PREFIX + p.id, mapMsg(p, msg));
+  toast(String(err?.message || err));
+  return mapMsg(p, msg);
+}
 
 function engineInit() {
   if (engineHooked || !isTauri()) return;
@@ -1014,35 +1113,9 @@ function engineInit() {
         emitMsg(P2P_PREFIX + p.id, mapMsg(p, p.msgs[p.msgs.length - 1]));
         return;
       }
-      if (!msg) return;
-      if (d.failed) {
-        // Session died, or either side cancelled (#454): the bubble shows
-        // why, and a Retry on the sending side. A dropped session also
-        // resumes by itself when the peer reconnects (progress replaces this).
-        msg.transfer = { failed: true, cancelled: !!d.cancelled, pct: msg.transfer?.pct || 0, dir: d.dir };
-        emitChanged();
-        emitMsg(P2P_PREFIX + p.id, mapMsg(p, msg));
-        return;
-      }
-      if (d.done) {
-        delete msg.transfer; // swap the bar for the finished file card
-        emitChanged();
-        emitMsg(P2P_PREFIX + p.id, mapMsg(p, msg));
-        return;
-      }
-      if (d.size && msg.file && !msg.file.size) msg.file.size = d.size;
-      const pct = d.size ? Math.min(100, Math.floor(d.got / d.size * 100)) : 0;
-      // #454: speed over a ~1 s window, kept off the store (not persisted).
-      const now = Date.now();
-      const sp = speedOf.get(d.id) || { t: now, got: d.got, bps: 0 };
-      if (now - sp.t >= 1000) {
-        sp.bps = Math.max(0, Math.round((d.got - sp.got) * 1000 / (now - sp.t)));
-        sp.t = now; sp.got = d.got;
-      }
-      speedOf.set(d.id, sp);
+      if (!msg) { rememberEarlySend(d); return; }
       // Re-render only on 2% steps — chunks arrive in rapid bursts.
-      if (!msg.transfer || msg.transfer.packing || pct - (msg.transfer.pct || 0) >= 2 || pct >= 100 || msg.transfer.bps !== sp.bps) {
-        msg.transfer = { pct, dir: d.dir, bps: sp.bps };
+      if (paintSendProgress(msg, d)) {
         emitChanged();
         emitMsg(P2P_PREFIX + p.id, mapMsg(p, msg));
       }
@@ -1305,8 +1378,8 @@ function handler(prop) {
       };
 
     case "sendMessage":
-      return async (t, id, { text = "", viewtype = "text", file = null, filename = null, quoteId = null, quoteText = null } = {}) => {
-        if (isGroupId(id)) return sendGroupMessage(gidOf(id), { text, viewtype, file, filename, quoteId, quoteText });
+      return async (t, id, { text = "", viewtype = "text", file = null, filename = null, quoteId = null, quoteText = null, sendError = null } = {}) => {
+        if (isGroupId(id)) return sendGroupMessage(gidOf(id), { text, viewtype, file, filename, quoteId, quoteText, sendError });
         if (!String(id).startsWith(P2P_PREFIX)) return t.sendMessage(id, { text, viewtype, file, filename, quoteId, quoteText });
         const peerId = String(id).slice(P2P_PREFIX.length);
         const p = peer(peerId);
@@ -1316,6 +1389,7 @@ function handler(prop) {
         if (file) {
           const name = filename || String(file).split(/[\/]/).pop() || "file";
           const viewtype = viewtypeFor(name);
+          if (sendError) return pushFailedFile(p, text, name, file, sendError);
           if (isTauri()) {
             if (p.online === false) {
               // Offline: queue the file — the tray sends it when the peer
@@ -1330,14 +1404,23 @@ function handler(prop) {
               emitChanged();
               return mapMsg(p, msg);
             }
-            const res = await invoke()("p2p_send_file", { peerId, path: file, name, caption: text })
-              .catch(err => { throw new Error(String(err?.message || err)); });
+            let res;
+            try {
+              res = await withTimeout(
+                invoke()("p2p_send_file", { peerId, path: file, name, caption: text }),
+                loopSendMs.wait, "p2p_send_file");
+            } catch (err) {
+              return pushFailedFile(p, text, name, file, err);
+            }
+            if (!res?.id) return pushFailedFile(p, text, name, file, "p2p_send_file");
             const msg = {
               id: nowId(), engineId: res.id, ts: Date.now(), text, out: true, acked: false,
               file: { name: res.name || name, size: res.size || 0, mime: "", path: res.path },
               transfer: { packing: true, dir: "send", pct: 0 },
             };
+            adoptEarlySend(msg);
             p.msgs.push(msg);
+            if (msg.transfer?.packing) armPackingStall(peerId, msg);
             return mapMsg(p, msg);
           }
           if (p.online === false) {
@@ -1479,7 +1562,9 @@ function handler(prop) {
 // does not travel with a file. Fails (no bubble) when nobody can be reached.
 async function sendGroupFile(g, { text, file, filename }) {
   const name = filename || String(file).split(/[\\/]/).pop() || "file";
-  const res = await invoke()("p2p_group_send_file", { gid: g.id, path: file, name, caption: text || "" })
+  const res = await withTimeout(
+    invoke()("p2p_group_send_file", { gid: g.id, path: file, name, caption: text || "" }),
+    loopSendMs.wait, "p2p_group_send_file")
     .catch(err => { throw new Error(String(err?.message || err)); });
   const msg = {
     id: nowId(), engineId: res.id, seq: null, from: selfIdOf(g), ts: res.tsEff || res.ts || Date.now(),
@@ -1492,6 +1577,7 @@ async function sendGroupFile(g, { text, file, filename }) {
   if (early) { for (const [k, v] of early) msg.xfer.set(k, v); g.earlyXfer.delete(res.id); }
   refreshTransfer(g, msg);
   g.msgs.push(msg);
+  if (msg.transfer && !msg.transfer.failed) armGroupStall(g, msg);
   emitChanged(); chatUpdated(g.id);
   return mapGroupMsg(g, msg);
 }
@@ -1517,12 +1603,27 @@ export async function lcRetryGroupFile(chatId, msgId, memberId = null) {
   emitChanged(); chatUpdated(g.id);
 }
 
-async function sendGroupMessage(gid, { text = "", viewtype = "text", file = null, filename = null, quoteId = null, quoteText = null } = {}) {
+async function sendGroupMessage(gid, { text = "", viewtype = "text", file = null, filename = null, quoteId = null, quoteText = null, sendError = null } = {}) {
   const g = store.groups.get(gid);
   if (!g) throw new Error("Unknown local group");
   if (viewtype === "voice") throw new Error(t("Voice messages aren't available in local groups"));
   if (g.removed) throw new Error(g.closed ? t("This group was disbanded") : t("You are not in this group any more"));
   if (!isTauri()) throw new Error(t("Local groups need the Velta app shell"));
+  if (sendError) {
+    const name = filename || (file ? String(file).split(/[\\/]/).pop() : "") || "file";
+    const msg = {
+      id: nowId(), engineId: null, seq: null, from: selfIdOf(g), ts: Date.now(),
+      text: text || "", out: true,
+      file: { name, size: null, mime: "", path: typeof file === "string" ? file : null },
+      xfer: new Map(g.members.filter(o => !o.self).map(o => [o.id, { state: "failed", got: 0 }])),
+    };
+    refreshTransfer(g, msg);
+    if (!msg.transfer) msg.transfer = { failed: true, dir: "send", pct: 0 };
+    g.msgs.push(msg);
+    emitChanged(); chatUpdated(gid);
+    toast(String(sendError?.message || sendError));
+    return mapGroupMsg(g, msg);
+  }
   if (file) return sendGroupFile(g, { text, file, filename });
   // The composer quotes by the adapter's numeric id; the wire carries the
   // engine id of the quoted message.

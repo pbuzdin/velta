@@ -29,7 +29,7 @@ globalThis.__TAURI__ = {
 };
 const fire = payload => listener.current({ payload });
 
-const { withLocalChat, lcRetryTransfer } = await import("../app/js/local-chat.js");
+const { withLocalChat, lcRetryTransfer, loopSendMs } = await import("../app/js/local-chat.js");
 
 const events = [];
 const inner = {
@@ -276,4 +276,94 @@ test("file sends get NUMERIC view ids (append-only filter), engine id kept in en
   // progress events address the message by engine id and still find it
   fire({ kind: "file-progress", peerId: "x", id: file.engineId, dir: "send", got: 10, size: 100 });
   assert.equal((await p2pMsgs()).find(m => m.id === file.id).transfer.pct, 10);
+});
+
+test("a file-progress failure that beats the send reply marks that message, and a rejected send does not throw", async () => {
+  globalThis.__TAURI__.core.invoke = baseInvoke;
+  fire({ kind: "presence", peerId: "x", online: true });
+  const orig = globalThis.__TAURI__.core.invoke;
+  globalThis.__TAURI__.core.invoke = async (cmd, args) => {
+    if (cmd === "p2p_send_file") {
+      const id = `E${++sendN}`;
+      fire({ kind: "file-progress", peerId: "x", id, dir: "send", failed: true });
+      return { id, path: "/stored/copy.bin", name: args.name };
+    }
+    return orig(cmd, args);
+  };
+  try {
+    const early = await core.sendMessage("p2p:x", { text: "", file: "/src/a.heic", filename: "a.heic" });
+    assert.equal(early.transfer.failed, true);
+    assert.equal(early.transfer.packing, undefined);
+    globalThis.__TAURI__.core.invoke = async (cmd) => {
+      if (cmd === "p2p_send_file") throw new Error("cannot open HEIC");
+      throw new Error("unexpected command " + cmd);
+    };
+    const rejected = await core.sendMessage("p2p:x", { text: "", file: "/src/b.heic", filename: "b.heic" });
+    assert.equal(rejected.transfer.failed, true);
+    assert.equal(rejected.fileName, "b.heic");
+  } finally {
+    globalThis.__TAURI__.core.invoke = baseInvoke;
+  }
+  const next = await core.sendMessage("p2p:x", { text: "", file: "/src/c.heic", filename: "c.heic" });
+  assert.equal(next.transfer.packing, true);
+  assert.notEqual(next.engineId, undefined);
+});
+
+test("sendError marks the file failed and does not call p2p_send_file", async () => {
+  globalThis.__TAURI__.core.invoke = baseInvoke;
+  fire({ kind: "presence", peerId: "x", online: true });
+  let calls = 0;
+  globalThis.__TAURI__.core.invoke = async (cmd, args) => {
+    if (cmd === "p2p_send_file") calls++;
+    return baseInvoke(cmd, args);
+  };
+  try {
+    const m = await core.sendMessage("p2p:x", { text: "", file: "/src/a.heic", filename: "a.heic", sendError: "HEIC convert failed" });
+    assert.equal(calls, 0);
+    assert.equal(m.transfer.failed, true);
+    assert.equal(m.fileName, "a.heic");
+  } finally {
+    globalThis.__TAURI__.core.invoke = baseInvoke;
+  }
+});
+
+test("a p2p_send_file that never settles fails that message closed", async () => {
+  fire({ kind: "presence", peerId: "x", online: true });
+  const wait = loopSendMs.wait;
+  loopSendMs.wait = 30;
+  globalThis.__TAURI__.core.invoke = async (cmd, args) => {
+    if (cmd === "p2p_send_file") return new Promise(() => {});
+    return baseInvoke(cmd, args);
+  };
+  try {
+    const m = await core.sendMessage("p2p:x", { text: "", file: "/src/hang.heic", filename: "hang.heic" });
+    assert.equal(m.transfer.failed, true);
+    assert.equal(m.transfer.packing, undefined);
+  } finally {
+    loopSendMs.wait = wait;
+    globalThis.__TAURI__.core.invoke = baseInvoke;
+  }
+  const next = await core.sendMessage("p2p:x", { text: "", file: "/src/ok.bin", filename: "ok.bin" });
+  assert.equal(next.transfer.packing, true);
+});
+
+test("a send that stays at packing with no byte fails closed; progress cancels that", async () => {
+  fire({ kind: "presence", peerId: "x", online: true });
+  const stall = loopSendMs.stall;
+  loopSendMs.stall = 40;
+  try {
+    const stuck = await core.sendMessage("p2p:x", { text: "", file: "/src/stuck.heic", filename: "stuck.heic" });
+    assert.equal(stuck.transfer.packing, true);
+    await new Promise(r => setTimeout(r, 120));
+    const row = (await p2pMsgs()).find(m => m.id === stuck.id);
+    assert.equal(row.transfer.failed, true);
+    const moving = await core.sendMessage("p2p:x", { text: "", file: "/src/move.bin", filename: "move.bin" });
+    fire({ kind: "file-progress", peerId: "x", id: moving.engineId, dir: "send", got: 10, size: 100 });
+    await new Promise(r => setTimeout(r, 120));
+    const live = (await p2pMsgs()).find(m => m.id === moving.id);
+    assert.equal(live.transfer.failed, undefined);
+    assert.equal(live.transfer.pct, 10);
+  } finally {
+    loopSendMs.stall = stall;
+  }
 });
