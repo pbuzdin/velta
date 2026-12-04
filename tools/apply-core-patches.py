@@ -3112,6 +3112,72 @@ async fn test_velta_xfer_capability_echo() -> Result<()> {
 """,
     ),
 
+    # ---- #480: one SQLite transaction per fetch batch + coalesced batch event.
+    # The per-message imap INSERT OR CONFLICT loop becomes row collection;
+    # the bulk insert lands inside the existing batch transaction (atomic
+    # with available_post_msgs + download accounting). IncomingMsgBunch
+    # already fires once per batch; no per-message event emission added.
+    # Consumer sweep (desktop/KMP/wasm event granularity) is app-side
+    # follow-up, not gated here.
+    dict(
+        id="#480 imap row collection for batch tx (imap.rs)",
+        file="core/src/imap.rs",
+        applied="imap_rows.push((self.transport_id, message_id.clone()",
+        anchor="""        let target = if delete { "" } else { folder };
+
+            context
+                .sql
+                .execute(
+                    "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
+                       VALUES         (?,            ?,          ?,      ?,   ?,           ?)
+                       ON CONFLICT(transport_id, folder, uid, uidvalidity)
+                       DO UPDATE SET rfc724_mid=excluded.rfc724_mid,
+                                     target=excluded.target",
+                    (
+                        self.transport_id,
+                        &message_id,
+                        &folder,
+                        uid,
+                        uid_validity,
+                        target,
+                    ),
+                )
+                .await?;
+""",
+        where="replace",
+        text="""        let target = if delete { "" } else { folder };
+
+            // #480: insert in the single batch transaction below, not per message.
+            imap_rows.push((self.transport_id, message_id.clone(), folder.to_string(), uid, uid_validity as i64, target.to_string()));
+""",
+    ),
+    dict(
+        id="#480 batch transaction closure carries imap rows (imap.rs)",
+        file="core/src/imap.rs",
+        applied="for row in imap_rows",
+        anchor="""            let trans_fn = |t: &mut rusqlite::Transaction| {
+                let mut stmt = t.prepare("INSERT OR IGNORE INTO available_post_msgs VALUES (?)")?;
+""",
+        where="replace",
+        text="""            let trans_fn = |t: &mut rusqlite::Transaction| {
+                // #480: one transaction per fetch batch — the per-message imap
+                // rows collected above land here, atomic with the folder
+                // accounting inserts below (was 500 autocommits per backlog).
+                if !imap_rows.is_empty() {
+                    let mut stmt = t.prepare(
+                        "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
+                           VALUES (?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(transport_id, folder, uid, uidvalidity)
+                           DO UPDATE SET rfc724_mid=excluded.rfc724_mid, target=excluded.target",
+                    )?;
+                    for row in imap_rows {
+                        stmt.execute(row).context("INSERT imap row")?;
+                    }
+                }
+                let mut stmt = t.prepare("INSERT OR IGNORE INTO available_post_msgs VALUES (?)")?;
+""",
+    ),
+
     # ---- #478: sync timing log — one line per folder fetch run (transport,
     # folder, message count, wall time). The measure-first instrument for the
     # sync-speed track (#478-#483): the cold-open backlog cost becomes

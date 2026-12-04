@@ -629,6 +629,9 @@ pub(crate) fn next_newest_first_window(
             .filter(|&l| 0 < l);
 
         // Store the info about IMAP messages in the database.
+        // #480: rows are collected here and inserted in one batch transaction
+        // below (per-message autocommit was 500 transactions per backlog).
+        let mut imap_rows: Vec<(u32, String, String, u32, i64, String)> = Vec::new();
         for (uid, ref fetch_response) in msgs {
             let headers = match get_fetch_headers(fetch_response) {
                 Ok(headers) => headers,
@@ -661,25 +664,8 @@ pub(crate) fn next_newest_first_window(
 
             let target = if delete { "" } else { folder };
 
-            context
-                .sql
-                .execute(
-                    "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
-                       VALUES         (?,            ?,          ?,      ?,   ?,           ?)
-                       ON CONFLICT(transport_id, folder, uid, uidvalidity)
-                       DO UPDATE SET rfc724_mid=excluded.rfc724_mid,
-                                     target=excluded.target",
-                    (
-                        self.transport_id,
-                        &message_id,
-                        &folder,
-                        uid,
-                        uid_validity,
-                        target,
-                    ),
-                )
-                .await?;
-
+            // #480: insert in the single batch transaction below, not per message.
+            imap_rows.push((self.transport_id, message_id.clone(), folder.to_string(), uid, uid_validity as i64, target.to_string()));
             if !delete
                 && prefetch_should_download(context, &headers, &message_id, fetch_response.flags())
                     .await
@@ -790,6 +776,20 @@ pub(crate) fn next_newest_first_window(
                 download_later.len(),
             );
             let trans_fn = |t: &mut rusqlite::Transaction| {
+                // #480: one transaction per fetch batch — the per-message imap
+                // rows collected above land here, atomic with the folder
+                // accounting inserts below (was 500 autocommits per backlog).
+                if !imap_rows.is_empty() {
+                    let mut stmt = t.prepare(
+                        "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
+                           VALUES (?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(transport_id, folder, uid, uidvalidity)
+                           DO UPDATE SET rfc724_mid=excluded.rfc724_mid, target=excluded.target",
+                    )?;
+                    for row in imap_rows {
+                        stmt.execute(row).context("INSERT imap row")?;
+                    }
+                }
                 let mut stmt = t.prepare("INSERT OR IGNORE INTO available_post_msgs VALUES (?)")?;
                 for rfc724_mid in available_post_msgs {
                     stmt.execute((rfc724_mid,))

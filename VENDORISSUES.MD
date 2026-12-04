@@ -865,6 +865,21 @@ batch-insert/event-coalescing (#480) ops will anchor on the same loop and need t
 baseline to prove their win. A pure log line; nothing to take upstream. The clock is `tools::SystemTime`,
 not `std::time::Instant`: `Instant::now()` panics on wasm32 (#331).
 
+### #480. One SQLite transaction per fetch batch + coalesced batch event (core/src/imap.rs)
+
+**Status: patched locally (quilt ops "#480 imap row collection for batch tx" +
+"#480 batch transaction closure carries imap rows", 2 ops, 1 file).** The
+per-message `INSERT INTO imap ... ON CONFLICT` loop (one autocommit per row —
+500 transactions for a 500-message backlog) now collects rows into `imap_rows`
+and inserts them in a single batch transaction, atomic with the
+`available_post_msgs` + `download` folder accounting that already ran per
+batch. `fetch_new_msg_batch` keeps `set_uid_next` where it was (single-row
+upsert); the existing `IncomingMsgBunch` fire-once-per-batch is the coalesced
+batch signal — no per-message event emission was added. The consumer sweep
+(desktop/KMP/wasm bridge event granularity — `MessagesChanged` shape change
+needs app-side work) is a follow-up PR, not gated here. No protocol/DB schema
+change. Re-anchor on core upgrades.
+
 ## #662 — blob migration warns per locked file, never retries the lock
 
 **Status: patched locally (quilt op "#22 attachment encryption (core/src/blob.rs, hunk 10)" extended, same tracker).** `migrate_plaintext_blobs` runs on every account open (#178 routes the keyed open through the deprecated `Context::open`), sealing legacy plaintext blobs by rename-over-original. Windows refuses the rename while any handle holds the file — antivirus scans, the search indexer, a media preview streaming the just-received image — so a busy profile logged one `Cannot encrypt attachment … Access is denied (os error 5)` WARNING per locked blob on every boot, burying the diagnostics chat (observed live, 2026-12-02). No data loss: the rename is atomic, a failed persist leaves the plaintext original, and the next open retried. The op now retries the persist on lock-shaped raw os errors (Windows 5/32, unix EBUSY/ETXTBSY 16/26) with 150/300/450 ms backoff, demotes per-file detail to `info!`, and emits one summary warning per pass (`N blob(s) stayed plaintext; next open retries`). No upstream candidate: the whole migration is Velta's (#178).
