@@ -2360,6 +2360,11 @@ export function openImageLightbox(src, caption = "", { from = null } = {}) {
 }
 
 function buildImageLightbox(src, caption, from) {
+  // With a view transition the open callback runs a frame after
+  // openImageLightbox tore the old viewer down. A second open in that window
+  // runs both callbacks (a skipped transition still runs its update), so each
+  // build replaces whatever viewer is up, or the first overlay is orphaned.
+  teardownLightbox(false);
   const overlay = document.createElement("div");
   overlay.className = "lightbox";
   overlay.innerHTML = `
@@ -2506,6 +2511,8 @@ export function openVideoLightbox(src, caption = "", { from = null } = {}) {
 }
 
 function buildVideoLightbox(src, caption, from, ret = document.activeElement) {
+  // Same as buildImageLightbox: a build that runs after another one replaces it.
+  teardownLightbox(false);
   lightboxReturn = ret;
   const rate = savedVideoRate();
   const overlay = document.createElement("div");

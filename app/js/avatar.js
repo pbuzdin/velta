@@ -398,12 +398,16 @@ let selfFingerprint = null;
 // profile keeps re-asking and self-heals after configure without a re-wire,
 // and setFingerprintSource (account switch) resets it.
 let selfFprHit = null;
+// Bumped by every re-wiring: a lookup that started under an older wiring
+// (another account) must not store its answer in the memo of the new one.
+let selfFprGen = 0;
 function selfFpr() {
   if (selfFprHit) return selfFprHit;
+  const gen = selfFprGen, source = selfFingerprint;
   return Promise.resolve()
-    .then(() => selfFingerprint())
+    .then(() => source())
     .then((f) => {
-      if (f) selfFprHit = Promise.resolve(f);
+      if (f && gen === selfFprGen) selfFprHit = Promise.resolve(f);
       return f || null;
     })
     .catch(() => null);
@@ -415,6 +419,7 @@ export function setFingerprintSource(fn, accountId = null, extras = null) {
   addrOf = typeof extras?.addrOf === "function" ? extras.addrOf : null;
   selfFingerprint = typeof extras?.selfFingerprint === "function" ? extras.selfFingerprint : null;
   selfFprHit = null;
+  selfFprGen++;
   // Greyscale stand-ins are not final: the profile may have been configured
   // or the contact's key may have arrived since. Ask again.
   for (const [k, p] of fprCache) if (p.derived) fprCache.delete(k);

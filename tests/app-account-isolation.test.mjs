@@ -65,6 +65,7 @@ class Element {
     this.parent = null;
     this.attributes = new Map();
     this.style = {};
+    this.dataset = {};
     this.hidden = false;
     this.value = "";
     const classes = new Set();
@@ -206,7 +207,7 @@ function setup(t) {
   for (const script of scripts) script.runInContext(context);
   const app = new Script(`
     chatView = testChatView;
-    ({ state, refreshChatList, scheduleChatListRefresh, scheduleChatListUpdate, renderChatList, openChat, closeChatUI, refreshChatHeadPresence, setListView, ensureFullChatList,
+    ({ state, refreshChatList, scheduleChatListRefresh, scheduleChatListUpdate, renderChatList, openChat, closeChatUI, refreshChatHeadPresence, setListView, ensureFullChatList, applyBotNameFromSender,
        get archivedCount() { return archivedCount; },
        get inFlight() { return chatListInFlight; },
        get navigation() { return chatNavigation; },
@@ -218,9 +219,9 @@ function setup(t) {
        get diagnosticsOpen() { return diagnosticsOpen; },
        set diagnosticsOpen(value) { diagnosticsOpen = value; } })
   `).runInContext(context);
-  const emit = name => {
+  const emit = (name, ev) => {
     assert.ok(listeners.has(name), `Missing ${name} listener`);
-    for (const callback of listeners.get(name)) callback();
+    for (const callback of listeners.get(name)) callback(ev);
   };
   const switchTo = id => {
     core.accountEpoch++;
@@ -858,9 +859,59 @@ test("refreshChatHeadPresence diffs the head contact before replacing it (#678)"
   assert.equal(fresh.chat.contact.online, true);
 });
 
-test("refreshChatList defers the fetch while another view owns the list, flushes on return (#678)", async t => {
-  const { app, core, timers } = setup(t);
+test("a bot's per-message sender name does not rename its 1:1 chat", async t => {
+  const { app } = setup(t);
+  app.state.chats = [{ id: 5, kind: "single", name: "Bridge", contactId: 9 }];
+  const from = (name, authName) => ({ id: 9, bot: true, name, authName });
+  // The bubble carries the relayed user's name; the contact's own authname
+  // is unchanged, so the chat title must stay.
+  app.applyBotNameFromSender(from("Ilya", "Bridge"));
+  assert.equal(app.state.chats[0].name, "Bridge");
+  // A real rename of the bot still lands.
+  app.applyBotNameFromSender(from("Ilya", "Bridge v2"));
+  assert.equal(app.state.chats[0].name, "Bridge v2");
+});
+
+test("a reopened 1:1 header is rebuilt with the contact even when the chat row already holds one", async t => {
+  const { app, node, core } = setup(t);
+  const contact = { name: "Alice", online: false, lastSeen: 100, avatar: null, bot: false, color: "#123456" };
+  core.getContact = async () => ({ ...contact });
+  // The list row kept the contact hydrated by an earlier open; the reopen
+  // rendered the header from a fresh getChat result that carries none.
+  app.state.chats = [{ id: 5, kind: "single", name: "Alice", contactId: 9, contact: { ...contact } }];
+  app.state.activeChatId = 5;
+  const head = node("chat-head-info").appendChild(node("chat-head"));
+  head.chat = { id: 5, kind: "single", name: "Alice", contactId: 9 };
+  app.state.activeChatHead = head;
+
+  await app.refreshChatHeadPresence(5);
+  const fresh = node("chat-head-info").children[0];
+  assert.notEqual(fresh, head, "the contact-less header is replaced");
+  assert.equal(fresh.chat.contact.lastSeen, 100, "the new header carries the contact");
+
+  await app.refreshChatHeadPresence(5);
+  assert.equal(node("chat-head-info").children[0], fresh, "now unchanged: no second swap");
+});
+
+test("refreshChatList keeps the Loop view live while the chat-list fetch is deferred", async t => {
+  const { app, context, core, node } = setup(t);
   const calls = deferCalls(core, "getChatList");
+  // The off screen is already up, so a Loop render stops at its first check
+  // after asking whether local chat is on: that question is the probe.
+  node(".side-view-rows").dataset.loopOff = "1";
+  let renders = 0;
+  context.p2pEnabled = () => { renders++; return false; };
+  app.listView = "loop";
+  await app.refreshChatList();
+  await nextTurn();
+  assert.equal(calls.length, 0, "the list is still not fetched off-view");
+  assert.equal(renders, 1, "the Loop view re-rendered");
+});
+
+test("refreshChatList defers the fetch while another view owns the list, flushes on return (#678)", async t => {
+  const { app, core, timers, node } = setup(t);
+  const calls = deferCalls(core, "getChatList");
+  node(".side-view-rows").dataset.loopOff = "1";
   app.listView = "loop";
 
   await app.refreshChatList();

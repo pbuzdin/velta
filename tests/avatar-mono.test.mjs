@@ -96,6 +96,24 @@ test("re-wiring the source (account switch) resets the self memo", async () => {
   assert.equal(calls, 2, "a new wiring re-fetches the self key once");
 });
 
+test("a self-key lookup that outlives an account switch does not fill the new account's memo", async () => {
+  const info = "Fingerprints:\n\nMe (me@x.org):\nAAAA BBBB CCCC DDDD EEEE\nFFFF 1111 2222 3333 4444\n\nPeer:\nCCCB 5AA9 F6E1 141C 9431\n65F1 DB18 B18C BCF7 0487";
+  let releaseA;
+  const lateA = new Promise((r) => { releaseA = r; });
+  setFingerprintSource(async () => info, "M8a", { addrOf: async () => "a@x.org", selfFingerprint: () => lateA });
+  const pendingA = fingerprintFor(40, "c@x.org");
+  await new Promise((r) => setTimeout(r, 0)); // A's self lookup is now in flight
+  let callsB = 0;
+  setFingerprintSource(async () => info, "M8b", {
+    addrOf: async () => "a@x.org",
+    selfFingerprint: async () => { callsB++; return "1111222233334444555566667777888899990000"; },
+  });
+  releaseA("AAAABBBBCCCCDDDDEEEEFFFF1111222233334444"); // the OTHER account's key
+  await pendingA;
+  await fingerprintFor(41, "c@x.org");
+  assert.equal(callsB, 1, "B asks its own source instead of reusing A's late answer");
+});
+
 test("monoFill keeps lightness", () => {
   assert.equal(monoFill([255, 255, 255]), "#ffffff");
   assert.equal(monoFill([0, 0, 0]), "#000000");
