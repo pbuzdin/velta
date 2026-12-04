@@ -4,6 +4,9 @@ import org.bouncycastle.crypto.generators.Argon2BytesGenerator
 import org.bouncycastle.crypto.params.Argon2Parameters
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -49,7 +52,10 @@ internal object PinWrap {
         head.copyInto(file)
         ct.copyInto(file, head.size)
         path.parentFile?.mkdirs()
-        writeAtomic(path, file)
+        // The wrap holds the only copy of the key: a write that did not land
+        // must fail the caller (which may be about to delete other copies),
+        // not look like success.
+        if (!writeAtomic(path, file)) return "wrap write failed"
         // A fresh wrap starts from zero attempts and no wait.
         attemptsFile(path).delete()
         waitFile(path).delete()
@@ -212,21 +218,36 @@ internal object PinWrap {
     }
 
     /** tmp + fsync + rename: a crash never leaves a torn wrap, counter or
-     *  wait file. The wrap holds the only copy of the key. */
-    private fun writeAtomic(file: File, bytes: ByteArray) {
+     *  wait file. The wrap holds the only copy of the key. Returns false when
+     *  the new bytes did not replace [file] (the old file is left as it was). */
+    private fun writeAtomic(file: File, bytes: ByteArray): Boolean {
         val tmp = File(file.parentFile, file.name + ".tmp")
-        try {
+        return try {
             FileOutputStream(tmp).use { out ->
                 out.write(bytes)
                 out.fd.sync()
             }
-            if (!tmp.renameTo(file)) {
-                tmp.delete()
+            // File.renameTo does not replace an existing file on every JVM
+            // platform (Windows) and reports failure only as `false`.
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
+            true
         } catch (_: Exception) {
             tmp.delete()
+            false
         }
     }
+
+    /** Puts back wrap bytes read before a failed [write] sequence. */
+    fun restore(path: File, bytes: ByteArray): Boolean = writeAtomic(path, bytes)
 
     private fun le32(bytes: ByteArray, at: Int): Int {
         return (bytes[at].toInt() and 0xff) or

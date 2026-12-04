@@ -110,9 +110,12 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
             // The running core's key only. getOrCreateDek would mint one over a keyless database.
             liveDek ?: return "no-key"
         }
+        // The wrap is the only copy of the key: never delete one that was
+        // there before this call. Put the old bytes back if the new one fails.
+        val before = if (path.exists()) path.readBytes() else null
         PinWrap.write(path, newPin, dek)?.let { return it }
         if (PinWrap.open(path, newPin) !is PinUnlock.Dek) {
-            PinWrap.remove(path)
+            if (before != null) PinWrap.restore(path, before) else PinWrap.remove(path)
             return "wrap verify failed"
         }
         VeltaKeystore.deletePlainWrap(context)
