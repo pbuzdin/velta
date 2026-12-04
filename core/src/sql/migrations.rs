@@ -2713,6 +2713,20 @@ CREATE TABLE smtp_failure (
         .await?;
     }
 
+    // Velta patch (#683, perf review #682): the parent-message lookup on
+    // send (chat::parent_query, ORDER BY timestamp DESC, id DESC LIMIT 1)
+    // and the chat-list summaries otherwise build a temp B-tree over the
+    // whole chat (only msgs_index2(chat_id) existed). IF NOT EXISTS on
+    // every open instead of a dbversion step, so upstream's migration
+    // numbering is untouched; the name avoids any future upstream
+    // msgs_indexN collision.
+    sql.execute(
+        "CREATE INDEX IF NOT EXISTS msgs_velta_chat_ts_index \
+         ON msgs (chat_id, timestamp, id)",
+        (),
+    )
+    .await?;
+
     let new_version = sql
         .get_raw_config_int(VERSION_CFG)
         .await?

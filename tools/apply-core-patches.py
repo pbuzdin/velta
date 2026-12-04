@@ -3349,6 +3349,36 @@ forged\\r\\n";
 
 """,
     ),
+
+    # ---- #683 (perf review #682, P2): msgs(chat_id, timestamp, id) index ----
+    # No dbversion step on purpose: a local migration number would collide
+    # with upstream's next migration on re-vendor. The op runs
+    # CREATE INDEX IF NOT EXISTS at the end of migrations::run, so it applies
+    # to fresh and existing databases on every open, and upstream numbering
+    # stays untouched. Deliberately NOT named msgs_index9: an upstream
+    # migration adding its own msgs_index9 must not collide with this one.
+    dict(
+        id="#683 msgs(chat_id,timestamp,id) index (migrations.rs)",
+        file="core/src/sql/migrations.rs",
+        applied="msgs_velta_chat_ts_index",
+        anchor="    let new_version = sql\n        .get_raw_config_int(VERSION_CFG)\n",
+        where="before",
+        text="""    // Velta patch (#683, perf review #682): the parent-message lookup on
+    // send (chat::parent_query, ORDER BY timestamp DESC, id DESC LIMIT 1)
+    // and the chat-list summaries otherwise build a temp B-tree over the
+    // whole chat (only msgs_index2(chat_id) existed). IF NOT EXISTS on
+    // every open instead of a dbversion step, so upstream's migration
+    // numbering is untouched; the name avoids any future upstream
+    // msgs_indexN collision.
+    sql.execute(
+        "CREATE INDEX IF NOT EXISTS msgs_velta_chat_ts_index \\
+         ON msgs (chat_id, timestamp, id)",
+        (),
+    )
+    .await?;
+
+""",
+    ),
 ]
 
 
