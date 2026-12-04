@@ -624,7 +624,11 @@ impl Imap {
             .filter(|&l| 0 < l);
 
         // Store the info about IMAP messages in the database.
-        for (uid, ref fetch_response) in msgs {
+        // Velta patch (#480): the first pass parses the responses and collects
+        // the `imap` rows, which are written in one transaction below.
+        let mut imap_rows: Vec<ImapRow> = Vec::new();
+        let mut velta_entries = Vec::new();
+        for &(uid, ref fetch_response) in &msgs {
             let headers = match get_fetch_headers(fetch_response) {
                 Ok(headers) => headers,
                 Err(err) => {
@@ -656,25 +660,21 @@ impl Imap {
 
             let target = if delete { "" } else { folder };
 
-            context
-                .sql
-                .execute(
-                    "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
-                       VALUES         (?,            ?,          ?,      ?,   ?,           ?)
-                       ON CONFLICT(transport_id, folder, uid, uidvalidity)
-                       DO UPDATE SET rfc724_mid=excluded.rfc724_mid,
-                                     target=excluded.target",
-                    (
-                        self.transport_id,
-                        &message_id,
-                        &folder,
-                        uid,
-                        uid_validity,
-                        target,
-                    ),
-                )
-                .await?;
+            imap_rows.push(ImapRow {
+                transport_id: self.transport_id,
+                rfc724_mid: message_id.clone(),
+                folder: folder.to_string(),
+                uid,
+                uidvalidity: uid_validity,
+                target: target.to_string(),
+            });
+            velta_entries.push((uid, fetch_response, headers, message_id, size, delete));
+        }
 
+        // Velta patch (#480): one transaction instead of one autocommit per message.
+        insert_imap_rows(context, &imap_rows).await?;
+
+        for (uid, fetch_response, headers, message_id, size, delete) in velta_entries {
             if !delete
                 && prefetch_should_download(context, &headers, &message_id, fetch_response.flags())
                     .await
@@ -941,6 +941,49 @@ pub(crate) fn finish_walk_batch(
             done_uid_next < mailbox_uid_next,
         ),
     }
+}
+
+/// Velta patch (#480): one `imap` row of a prefetched batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImapRow {
+    pub(crate) transport_id: u32,
+    pub(crate) rfc724_mid: String,
+    pub(crate) folder: String,
+    pub(crate) uid: u32,
+    pub(crate) uidvalidity: u32,
+    pub(crate) target: String,
+}
+
+/// Velta patch (#480): writes the `imap` rows of a prefetch batch in one
+/// transaction, with the same upsert the per-message insert used.
+pub(crate) async fn insert_imap_rows(context: &Context, rows: &[ImapRow]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    context
+        .sql
+        .transaction(|t| {
+            let mut stmt = t.prepare(
+                "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
+                   VALUES         (?,            ?,          ?,      ?,   ?,           ?)
+                   ON CONFLICT(transport_id, folder, uid, uidvalidity)
+                   DO UPDATE SET rfc724_mid=excluded.rfc724_mid,
+                                 target=excluded.target",
+            )?;
+            for row in rows {
+                stmt.execute((
+                    row.transport_id,
+                    &row.rfc724_mid,
+                    &row.folder,
+                    row.uid,
+                    row.uidvalidity,
+                    &row.target,
+                ))
+                .context("INSERT imap row")?;
+            }
+            Ok(())
+        })
+        .await
 }
 
 impl Session {

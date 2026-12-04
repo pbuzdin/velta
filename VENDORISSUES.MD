@@ -859,6 +859,25 @@ Within a window results stay ascending (`BTreeMap` order); ordering across
 windows is by message timestamp, as for any late arrival. Pure fetch
 scheduling; nothing goes upstream. Re-anchor on core upgrades.
 
+### #480. One SQLite transaction for the imap rows of a fetch batch (core/src/imap.rs)
+
+**Status: patched locally (quilt ops "#480 …", 4 ops, 2 files; test
+`test_insert_imap_rows_batch` in core/src/imap/imap_tests.rs).** Upstream
+inserts one `imap` row per prefetched message, each its own autocommit — 500
+transactions for a 500-message backlog. `fetch_new_msg_batch` now parses all
+responses first and collects the rows (`ImapRow`), writes them with
+`insert_imap_rows` in ONE transaction (same upsert as before), and only then
+runs the unchanged per-message download decisions. The rows have to exist
+before that second pass and before `fetch_many_msgs`:
+`prefetch_should_download` calls `markseen_on_imap_table`, and receive_imf runs
+`UPDATE imap SET target=…, rfc724_mid=… WHERE rfc724_mid=…` while the batch is
+downloaded — both need the row of the message being handled. `set_uid_next`
+and the fetch-error behaviour are untouched, so a failed batch is not marked
+done. No per-message event emission existed or was added: `IncomingMsgBunch`
+already fires once per batch (the consumer-side event sweep, #480's second
+half, is app-side follow-up work). No protocol or schema change. Re-anchor on
+core upgrades.
+
 ### #478. Sync timing log (core/src/imap.rs)
 
 **Status: patched locally (quilt op "#478 sync timing log", 1 op, 1 file).** The

@@ -142,6 +142,80 @@ async fn test_loop_queries_do_not_scan_imap() -> Result<()> {
     Ok(())
 }
 
+async fn imap_row_count(t: &TestContext) -> Result<usize> {
+    t.sql
+        .count("SELECT COUNT(*) FROM imap WHERE folder='INBOX'", ())
+        .await
+}
+
+/// Velta patch (#480): the batch insert keeps the per-message upsert
+/// semantics, and the rows are there for `markseen_on_imap_table` and for the
+/// `UPDATE imap SET target=..., rfc724_mid=...` that receive_imf runs while
+/// the batch is being downloaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_insert_imap_rows_batch() -> Result<()> {
+    let t = TestContext::new_alice().await;
+    let row = |uid, mid: &str, target: &str| ImapRow {
+        transport_id: 1,
+        rfc724_mid: mid.to_string(),
+        folder: "INBOX".to_string(),
+        uid,
+        uidvalidity: 7,
+        target: target.to_string(),
+    };
+    insert_imap_rows(&t, &[]).await?;
+    assert_eq!(imap_row_count(&t).await?, 0);
+
+    insert_imap_rows(
+        &t,
+        &[
+            row(1, "a@example.org", "INBOX"),
+            row(2, "b@example.org", "INBOX"),
+            row(3, "c@example.org", ""),
+        ],
+    )
+    .await?;
+    assert_eq!(imap_row_count(&t).await?, 3);
+
+    // The same UID again is an upsert, not a second row.
+    insert_imap_rows(&t, &[row(2, "b2@example.org", "")]).await?;
+    assert_eq!(imap_row_count(&t).await?, 3);
+    let (mid, target): (String, String) = t
+        .sql
+        .query_row("SELECT rfc724_mid, target FROM imap WHERE uid=2", (), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .await?;
+    assert_eq!((mid.as_str(), target.as_str()), ("b2@example.org", ""));
+
+    // markseen finds the batch-inserted row by Message-ID ...
+    markseen_on_imap_table(&t, "a@example.org").await?;
+    assert_eq!(
+        t.sql
+            .count(
+                "SELECT COUNT(*) FROM imap_markseen JOIN imap ON imap.id=imap_markseen.id
+                 WHERE imap.rfc724_mid='a@example.org'",
+                ()
+            )
+            .await?,
+        1
+    );
+    // ... and a receive-time UPDATE (server-side deletion) hits it.
+    t.sql
+        .execute(
+            "UPDATE imap SET target='' WHERE rfc724_mid=?",
+            ("a@example.org",),
+        )
+        .await?;
+    assert_eq!(
+        t.sql
+            .count("SELECT COUNT(*) FROM imap WHERE target='' AND uid=1", ())
+            .await?,
+        1
+    );
+    Ok(())
+}
+
 /// Velta patch (#479): runs `plan_batch` / `finish_walk_batch` exactly as
 /// `fetch_new_msg_batch` does, against the real `imap_sync` table: the
 /// watermark is re-read before every batch and persisted with `set_uid_next`

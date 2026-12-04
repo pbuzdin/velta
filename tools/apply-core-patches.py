@@ -3474,6 +3474,220 @@ async fn test_newest_first_walk_survives_restart_and_failure() {
 """,
     ),
 
+    # ---- #480: one SQLite transaction for the imap rows of a fetch batch
+    # (core/src/imap.rs). The per-message `INSERT INTO imap ... ON CONFLICT`
+    # (one autocommit per message: 500 for a 500-message backlog) becomes a
+    # first pass that parses every prefetch response and collects its imap row,
+    # one transaction that writes all rows, and a second pass that runs the
+    # unchanged download decisions. The rows must exist BEFORE the second pass
+    # and before fetch_many_msgs: prefetch_should_download ->
+    # markseen_on_imap_table and receive_imf's `UPDATE imap SET target=...,
+    # rfc724_mid=...` both read/update the row of the message being handled.
+    dict(
+        id="#480 first pass collects imap rows (imap.rs)",
+        file="core/src/imap.rs",
+        applied="let mut velta_entries = Vec::new();",
+        anchor="""        // Store the info about IMAP messages in the database.
+        for (uid, ref fetch_response) in msgs {
+            let headers = match get_fetch_headers(fetch_response) {
+""",
+        where="replace",
+        text="""        // Store the info about IMAP messages in the database.
+        // Velta patch (#480): the first pass parses the responses and collects
+        // the `imap` rows, which are written in one transaction below.
+        let mut imap_rows: Vec<ImapRow> = Vec::new();
+        let mut velta_entries = Vec::new();
+        for &(uid, ref fetch_response) in &msgs {
+            let headers = match get_fetch_headers(fetch_response) {
+""",
+    ),
+    dict(
+        id="#480 one transaction for the imap rows (imap.rs)",
+        file="core/src/imap.rs",
+        applied="insert_imap_rows(context, &imap_rows).await?;",
+        anchor="""            let target = if delete { "" } else { folder };
+
+            context
+                .sql
+                .execute(
+                    "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
+                       VALUES         (?,            ?,          ?,      ?,   ?,           ?)
+                       ON CONFLICT(transport_id, folder, uid, uidvalidity)
+                       DO UPDATE SET rfc724_mid=excluded.rfc724_mid,
+                                     target=excluded.target",
+                    (
+                        self.transport_id,
+                        &message_id,
+                        &folder,
+                        uid,
+                        uid_validity,
+                        target,
+                    ),
+                )
+                .await?;
+
+            if !delete
+                && prefetch_should_download(context, &headers, &message_id, fetch_response.flags())
+""",
+        where="replace",
+        text="""            let target = if delete { "" } else { folder };
+
+            imap_rows.push(ImapRow {
+                transport_id: self.transport_id,
+                rfc724_mid: message_id.clone(),
+                folder: folder.to_string(),
+                uid,
+                uidvalidity: uid_validity,
+                target: target.to_string(),
+            });
+            velta_entries.push((uid, fetch_response, headers, message_id, size, delete));
+        }
+
+        // Velta patch (#480): one transaction instead of one autocommit per message.
+        insert_imap_rows(context, &imap_rows).await?;
+
+        for (uid, fetch_response, headers, message_id, size, delete) in velta_entries {
+            if !delete
+                && prefetch_should_download(context, &headers, &message_id, fetch_response.flags())
+""",
+    ),
+    dict(
+        id="#480 insert_imap_rows (imap.rs)",
+        file="core/src/imap.rs",
+        applied="pub(crate) async fn insert_imap_rows(",
+        anchor="impl Session {\n    /// Synchronizes UIDs in the database with UIDs on the server.\n",
+        where="before",
+        text="""/// Velta patch (#480): one `imap` row of a prefetched batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImapRow {
+    pub(crate) transport_id: u32,
+    pub(crate) rfc724_mid: String,
+    pub(crate) folder: String,
+    pub(crate) uid: u32,
+    pub(crate) uidvalidity: u32,
+    pub(crate) target: String,
+}
+
+/// Velta patch (#480): writes the `imap` rows of a prefetch batch in one
+/// transaction, with the same upsert the per-message insert used.
+pub(crate) async fn insert_imap_rows(context: &Context, rows: &[ImapRow]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    context
+        .sql
+        .transaction(|t| {
+            let mut stmt = t.prepare(
+                "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
+                   VALUES         (?,            ?,          ?,      ?,   ?,           ?)
+                   ON CONFLICT(transport_id, folder, uid, uidvalidity)
+                   DO UPDATE SET rfc724_mid=excluded.rfc724_mid,
+                                 target=excluded.target",
+            )?;
+            for row in rows {
+                stmt.execute((
+                    row.transport_id,
+                    &row.rfc724_mid,
+                    &row.folder,
+                    row.uid,
+                    row.uidvalidity,
+                    &row.target,
+                ))
+                .context("INSERT imap row")?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+""",
+    ),
+    dict(
+        id="#480 imap row batch tests (imap_tests.rs)",
+        file="core/src/imap/imap_tests.rs",
+        applied="async fn test_insert_imap_rows_batch",
+        anchor="""    assert!(scans.is_empty(), "{scans:#?}");
+    Ok(())
+}
+""",
+        where="after",
+        text="""
+async fn imap_row_count(t: &TestContext) -> Result<usize> {
+    t.sql
+        .count("SELECT COUNT(*) FROM imap WHERE folder='INBOX'", ())
+        .await
+}
+
+/// Velta patch (#480): the batch insert keeps the per-message upsert
+/// semantics, and the rows are there for `markseen_on_imap_table` and for the
+/// `UPDATE imap SET target=..., rfc724_mid=...` that receive_imf runs while
+/// the batch is being downloaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_insert_imap_rows_batch() -> Result<()> {
+    let t = TestContext::new_alice().await;
+    let row = |uid, mid: &str, target: &str| ImapRow {
+        transport_id: 1,
+        rfc724_mid: mid.to_string(),
+        folder: "INBOX".to_string(),
+        uid,
+        uidvalidity: 7,
+        target: target.to_string(),
+    };
+    insert_imap_rows(&t, &[]).await?;
+    assert_eq!(imap_row_count(&t).await?, 0);
+
+    insert_imap_rows(
+        &t,
+        &[
+            row(1, "a@example.org", "INBOX"),
+            row(2, "b@example.org", "INBOX"),
+            row(3, "c@example.org", ""),
+        ],
+    )
+    .await?;
+    assert_eq!(imap_row_count(&t).await?, 3);
+
+    // The same UID again is an upsert, not a second row.
+    insert_imap_rows(&t, &[row(2, "b2@example.org", "")]).await?;
+    assert_eq!(imap_row_count(&t).await?, 3);
+    let (mid, target): (String, String) = t
+        .sql
+        .query_row("SELECT rfc724_mid, target FROM imap WHERE uid=2", (), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .await?;
+    assert_eq!((mid.as_str(), target.as_str()), ("b2@example.org", ""));
+
+    // markseen finds the batch-inserted row by Message-ID ...
+    markseen_on_imap_table(&t, "a@example.org").await?;
+    assert_eq!(
+        t.sql
+            .count(
+                "SELECT COUNT(*) FROM imap_markseen JOIN imap ON imap.id=imap_markseen.id
+                 WHERE imap.rfc724_mid='a@example.org'",
+                ()
+            )
+            .await?,
+        1
+    );
+    // ... and a receive-time UPDATE (server-side deletion) hits it.
+    t.sql
+        .execute(
+            "UPDATE imap SET target='' WHERE rfc724_mid=?",
+            ("a@example.org",),
+        )
+        .await?;
+    assert_eq!(
+        t.sql
+            .count("SELECT COUNT(*) FROM imap WHERE target='' AND uid=1", ())
+            .await?,
+        1
+    );
+    Ok(())
+}
+""",
+    ),
+
     # ---- empty backup import: 1000 * read / file_size panics on 0, and the
     # UI treats a missing ImexProgress(0) as "keep the new profile".
     dict(
