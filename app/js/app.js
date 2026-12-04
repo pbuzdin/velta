@@ -1057,9 +1057,13 @@ function wireFingerprints() {
       addrOf: async (contactId) => (await core.getContact(contactId))?.addr || "",
       // get_contact_encryption_info throws for contact 1; make_vcard carries
       // the public key, whose OpenPGP fingerprint is the real identity.
-      selfFingerprint: async () => core.makeVcard
-        ? fingerprintFromVcard(await core.makeVcard([1]))
-        : null,
+      // #682: the first chat-list rows ask for this during first paint —
+      // wait for an idle slot before paying the make_vcard RPC.
+      selfFingerprint: async () => {
+        if (!core.makeVcard) return null;
+        await idlePromise();
+        return fingerprintFromVcard(await core.makeVcard([1]));
+      },
     },
   );
 }
@@ -1240,6 +1244,17 @@ function parseConnectivityHtml(html) {
   const smtpVia = (html.match(/<span class="smtp-via">([^<]+)<\/span>/) || [])[1] || null;
   return { segs: out, smtpState, smtpVia };
 }
+
+// #682 boot hygiene: non-critical boot RPCs (relay HTML, system info,
+// contact sweep, self vCard) wait for an idle slot so they never compete
+// with the first chat-list paint. requestIdleCallback fires after the first
+// render; the setTimeout fallback (WebViews without rIC) still lands behind
+// boot's awaited work. Function declarations: boot code runs before this line.
+function deferIdle(fn) {
+  if (typeof window !== "undefined" && window.requestIdleCallback) window.requestIdleCallback(fn);
+  else setTimeout(fn, 0);
+}
+function idlePromise() { return new Promise(res => deferIdle(res)); }
 
 // Relay-status refresh coalescing. refreshRelayStatus is driven by
 // connectivity-changed, but its own get_connectivity RPCs make the core
@@ -1544,7 +1559,9 @@ core.addEventListener?.("smtp-message-sent", () => {
   if (relaySendErrorState.clear()) renderRelayLine();
 });
 renderRelayLine();
-refreshRelayStatus();
+// #682: the boot relay refresh (get_connectivity + get_connectivity_html)
+// is status chrome — keep it off the first-paint critical path.
+deferIdle(() => refreshRelayStatus());
 
 /* ---------------- theme ---------------- */
 // theme: "auto" (follow the system, default) | "dark" | "light".
@@ -2605,8 +2622,9 @@ function visibleChats() {
   const cat = state.chatCategory;
   // #77 / #641: bot flags and a frozen bot display_name. The plain list and
   // Unread need the fetch too — it used to sit below the returns, so All
-  // never loaded it. A failed fetch waits for Retry.
-  if ((!state.contactBots || state.contactBotsAcct !== core?.accountId) && state.contactBotsError?.acct !== core?.accountId) ensureContactBots();
+  // never loaded it. A failed fetch waits for Retry. #682: deferred to idle
+  // so the get_contacts sweep never competes with the first chat-list paint.
+  if ((!state.contactBots || state.contactBotsAcct !== core?.accountId) && state.contactBotsError?.acct !== core?.accountId) deferIdle(() => ensureContactBots());
   if (cat === "all") return state.chats;
   // Unread cuts across the kind chips — a group and a person can both be
   // unread, so this is an intersection, not a chatCategoryOf bucket.
@@ -6523,11 +6541,15 @@ function rebuildDrawer() {
   // multi-device-sync it, so this one value is copied into the open account.
   const savedDl = savedDownloadLimit();
   const savedMdns = localStorage.getItem("velta-mdns") ?? "1";
-  core.setConfig?.("media_quality", savedMq)
-    .then(() => core.setConfig?.("download_limit", savedDl))
-    .then(() => core.setConfig?.("mdns_enabled", savedMdns))
-    .then(() => core.setConfig?.("ui.velta.client_marker", clientMarkerValue()))
-    .catch(err => diagnostics.append("warning", `settings boot sync failed: ${err?.message || err}`));
+  // #682: write-elided sync — one get_config per key per account, set_config
+  // only when the value actually differs (every write is an fsync on a
+  // phone, and rebuildDrawer re-runs this sync on every drawer rebuild).
+  Promise.all([
+    core.syncConfig?.("media_quality", savedMq),
+    core.syncConfig?.("download_limit", savedDl),
+    core.syncConfig?.("mdns_enabled", savedMdns),
+    core.syncConfig?.("ui.velta.client_marker", clientMarkerValue()),
+  ]).catch(err => diagnostics.append("warning", `settings boot sync failed: ${err?.message || err}`));
   drawer = buildDrawer({
     account: state.account,
     theme: state.theme,
@@ -8101,9 +8123,10 @@ async function boot() {
 
     // Live core version for the drawer footer / about modal — the running
     // core (sidecar or in-process) is the source of truth, not the constant.
-    core.getSystemInfo?.().then((info) => {
+    // #682: footer chrome only — off the first-paint critical path.
+    deferIdle(() => core.getSystemInfo?.().then((info) => {
       if (info?.deltachat_core_version) setCoreVersionDisplay(info.deltachat_core_version);
-    }).catch(() => {});
+    }).catch(() => {}));
 
     appLog("boot: getAccount");
     // Flush anything the pre-app.js safety net (boot-net.js) caught while

@@ -52,7 +52,8 @@ test("strings translated in ru and fr", () => {
 test("app: failed get_contacts no longer becomes an empty bot map", () => {
   assert.doesNotMatch(app, /catch \{ state\.contactBots = new Map\(\); \}/);
   assert.match(app, /state\.contactBotsError = \{ acct, err \}/);
-  assert.match(app, /state\.contactBotsError\?\.acct !== core\?\.accountId\) ensureContactBots\(\)/);
+  // #682: the list-render fetch is deferred to an idle slot.
+  assert.match(app, /state\.contactBotsError\?\.acct !== core\?\.accountId\) deferIdle\(\(\) => ensureContactBots\(\)\)/);
 });
 
 test("app: relays modal keeps the last good list and never shows 'No relays' for a failure", () => {

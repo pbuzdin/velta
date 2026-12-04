@@ -91,7 +91,9 @@ test("a cached first authname does not cover a chat title the core already updat
 test("the plain list fetches bot names, and a live rename reaches the open chat", () => {
   // The fetch sits above the All/Unread returns. It used to sit below them.
   const fn = app.slice(app.indexOf("function visibleChats"), app.indexOf("function setChatCategory"));
-  assert.match(fn, /ensureContactBots\(\);/);
+  // #682: the fetch is deferred to an idle slot so it never competes with
+  // the first chat-list paint.
+  assert.match(fn, /deferIdle\(\(\) => ensureContactBots\(\)\);/);
   const fetchAt = fn.indexOf("ensureContactBots()");
   const allAt = fn.indexOf('if (cat === "all")');
   assert.ok(fetchAt !== -1 && allAt !== -1 && fetchAt < allAt);

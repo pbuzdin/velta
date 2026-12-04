@@ -662,6 +662,19 @@ export class MockCore extends EventTarget {
     else this._config[key] = String(value);
   }
 
+  // Demo twins of rpc-core's #682 boot helpers (same write-elision contract;
+  // the demo map needs no read cache — reads are free).
+  async getConfigOnce(key) {
+    return this.getConfig(key);
+  }
+
+  async syncConfig(key, value) {
+    const v = value === null ? null : String(value);
+    if ((await this.getConfig(key)) === v) return false;
+    await this.setConfig(key, v);
+    return true;
+  }
+
   async getChatContactIds(chatId) {
     return (await this.getChatMembers(chatId)).map(m => m.id);
   }
