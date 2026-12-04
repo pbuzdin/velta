@@ -123,10 +123,9 @@ pub(crate) struct Imap {
     /// so that the other transports fetch nothing.
     pub(crate) background_fetch_stop_token: Option<CancellationToken>,
 
-    /// Newest-first backlog cursor (#479): server UIDNEXT-1 at first batch,
-    /// walked down toward the DB watermark `old_uid_next` across batch calls.
-    /// None when no backlog is pending (cold-open done).
-    pub(crate) newest_first_top: Option<u32>,
+    /// Velta patch (#479): per-folder newest-first backlog cursor, in memory
+    /// only (see `plan_batch`).
+    pub(crate) newest_first: std::collections::BTreeMap<String, NewestFirst>,
 }
 
 #[derive(Debug, Default)]
@@ -271,6 +270,7 @@ impl Imap {
             resync_request_sender,
             resync_request_receiver,
             background_fetch_stop_token: None,
+            newest_first: Default::default(),
         })
     }
 
@@ -507,24 +507,6 @@ impl Imap {
         Ok(msgs_fetched)
     }
 
-/// Velta patch (#479): newest-first window — see VENDORISSUES.MD #479.
-pub(crate) fn next_newest_first_window(
-    top: &mut Option<u32>,
-    uid_next: u32,
-    batch: u32,
-    mailbox_uid_next: u32,
-) -> (u32, u32) {
-    let cur = top.get_or_insert_with(|| mailbox_uid_next.saturating_sub(1).max(uid_next));
-    let end = *cur;
-    let start = uid_next.max(end.saturating_sub(batch.saturating_sub(1)));
-    if end < start {
-        *top = uid_next;
-        return (0, 0);
-    }
-    *top = start.saturating_sub(1);
-    (start, end)
-}
-
     /// Fetches new messages.
     ///
     /// Returns true if at least one message was fetched.
@@ -595,12 +577,25 @@ pub(crate) fn next_newest_first_window(
         );
 
         let uids_to_prefetch = 500;
-        // Velta patch (#479): newest-first backlog window instead of ascending prefetch.
-        let (window_start, window_end) = next_newest_first_window(&mut self.newest_first_top, old_uid_next, uids_to_prefetch, session.selected_mailbox.as_ref().and_then(|m| m.uid_next).unwrap_or_default());
-        let msgs = session
-            .prefetch_set(format!("{window_start}:{window_end}"))
-            .await
-            .context("prefetch")?;
+        // Velta patch (#479): newest-first backlog window, see `plan_batch`.
+        let velta_plan = plan_batch(
+            self.newest_first.get(folder).copied(),
+            uid_validity,
+            old_uid_next,
+            session
+                .selected_mailbox
+                .as_ref()
+                .and_then(|m| m.uid_next)
+                .unwrap_or_default(),
+            uids_to_prefetch,
+        );
+        let msgs = match velta_plan {
+            BatchPlan::Ascending => session.prefetch(old_uid_next, uids_to_prefetch).await,
+            BatchPlan::Walk { start, end, .. } => {
+                session.prefetch_set(format!("{start}:{end}")).await
+            }
+        }
+        .context("prefetch")?;
         let read_cnt = msgs.len();
         let _fetch_msgs_lock_guard = context.fetch_msgs_mutex.lock().await;
         if let Some(stop_token) = &self.background_fetch_stop_token {
@@ -764,11 +759,44 @@ pub(crate) fn next_newest_first_window(
         // and determining its UIDNEXT and before prefetch.
         let mut new_uid_next = largest_uid_fetched + 1;
         let fetch_more = fetch_res.is_ok() && {
-            // #479: keep walking down while an older backlog remains, or up
-            // while the server gained newer messages above the window.
+            let prefetch_uid_next = old_uid_next + uids_to_prefetch;
+            // If we have successfully fetched all messages we planned during prefetch,
+            // then we have covered at least the range between old UIDNEXT
+            // and UIDNEXT of the mailbox at the time of selecting it.
+            new_uid_next = max(new_uid_next, min(prefetch_uid_next, mailbox_uid_next));
+
             new_uid_next = max(new_uid_next, largest_uid_skipped.unwrap_or(0) + 1);
-            new_uid_next = max(new_uid_next, min(window_end.saturating_add(1), mailbox_uid_next));
-            window_start > old_uid_next || mailbox_uid_next > window_end.saturating_add(1)
+
+            prefetch_uid_next < mailbox_uid_next
+        };
+        // Velta patch (#479): a newest-first window must not move the persisted
+        // watermark; only the batch that reaches it does (see `finish_walk_batch`).
+        let fetch_more = if let BatchPlan::Walk {
+            next,
+            done_uid_next,
+            ..
+        } = velta_plan
+        {
+            let (velta_update, velta_uid_next, velta_more) = finish_walk_batch(
+                next,
+                done_uid_next,
+                fetch_res.is_ok(),
+                old_uid_next,
+                mailbox_uid_next,
+            );
+            match velta_update {
+                CursorUpdate::Keep => {}
+                CursorUpdate::Set(cursor) => {
+                    self.newest_first.insert(folder.to_string(), cursor);
+                }
+                CursorUpdate::Clear => {
+                    self.newest_first.remove(folder);
+                }
+            }
+            new_uid_next = velta_uid_next;
+            velta_more
+        } else {
+            fetch_more
         };
         if new_uid_next > old_uid_next {
             set_uid_next(context, self.transport_id, folder, new_uid_next).await?;
@@ -811,6 +839,107 @@ pub(crate) fn next_newest_first_window(
         fetch_res?;
 
         Ok((read_cnt, fetch_more))
+    }
+}
+
+/// Velta patch (#479): newest-first backlog walk, see VENDORISSUES.MD #479.
+///
+/// `old_uid_next` is the persisted watermark: every UID below it is
+/// processed. While it trails the mailbox by more than one batch, the newest
+/// window is fetched first and older windows follow down to the watermark.
+/// The watermark itself only moves when the walk is finished, so the cursor
+/// can live in memory: after a restart the walk simply starts over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NewestFirst {
+    /// UIDVALIDITY the cursor belongs to; another value discards it.
+    uidvalidity: u32,
+    /// Highest UID covered by the first (newest) window.
+    hi: u32,
+    /// Upper bound, inclusive, of the next older window still to fetch.
+    end: u32,
+}
+
+/// What `fetch_new_msg_batch` fetches next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BatchPlan {
+    /// Upstream behaviour: one batch of UIDs ascending from the watermark.
+    Ascending,
+    /// Fetch the UIDs `start..=end`. `next` is the cursor to keep once the
+    /// batch succeeded; `None` means this window reaches the watermark, so
+    /// the walk is over and the watermark may move to `done_uid_next`.
+    Walk {
+        start: u32,
+        end: u32,
+        next: Option<NewestFirst>,
+        done_uid_next: u32,
+    },
+}
+
+/// How a finished newest-first batch changes the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CursorUpdate {
+    Keep,
+    Set(NewestFirst),
+    Clear,
+}
+
+pub(crate) fn plan_batch(
+    cursor: Option<NewestFirst>,
+    uidvalidity: u32,
+    old_uid_next: u32,
+    mailbox_uid_next: u32,
+    batch: u32,
+) -> BatchPlan {
+    // UIDs start at 1; "0:0" is not a valid set.
+    let lo = old_uid_next.max(1);
+    let cursor =
+        cursor.filter(|c| c.uidvalidity == uidvalidity && c.end >= lo && c.hi < mailbox_uid_next);
+    let (end, hi) = match cursor {
+        Some(c) => (c.end, c.hi),
+        None => {
+            // A backlog of at most one batch is fetched exactly like upstream.
+            if mailbox_uid_next.saturating_sub(lo) <= batch {
+                return BatchPlan::Ascending;
+            }
+            let hi = mailbox_uid_next.saturating_sub(1);
+            (hi, hi)
+        }
+    };
+    let start = lo.max(end.saturating_sub(batch.saturating_sub(1)));
+    let next = (start > lo).then(|| NewestFirst {
+        uidvalidity,
+        hi,
+        end: start.saturating_sub(1),
+    });
+    BatchPlan::Walk {
+        start,
+        end,
+        next,
+        done_uid_next: hi.saturating_add(1),
+    }
+}
+
+/// Outcome of a newest-first batch: the cursor change, the watermark to
+/// persist (never above `old_uid_next` until the walk is done) and whether
+/// another batch should follow.
+pub(crate) fn finish_walk_batch(
+    next: Option<NewestFirst>,
+    done_uid_next: u32,
+    fetched_ok: bool,
+    old_uid_next: u32,
+    mailbox_uid_next: u32,
+) -> (CursorUpdate, u32, bool) {
+    if !fetched_ok {
+        // The same window is fetched again.
+        return (CursorUpdate::Keep, old_uid_next, false);
+    }
+    match next {
+        Some(next) => (CursorUpdate::Set(next), old_uid_next, true),
+        None => (
+            CursorUpdate::Clear,
+            done_uid_next,
+            done_uid_next < mailbox_uid_next,
+        ),
     }
 }
 

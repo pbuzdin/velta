@@ -838,21 +838,26 @@ Test: `mimefactory_tests::test_velta_client_marker`.
 
 ### #479. Sync backlog newest-first after cold open (core/src/imap.rs, core/src/imap/session.rs)
 
-**Status: patched locally (quilt ops "#479 newest-first prefetch window" +
-"#479 fetch_more guard descends the backlog", 2 ops, 2 files; unit test
-`newest_first_window_walks_down_to_watermark` in core/src/imap/imap_tests.rs).**
-`fetch_new_msg_batch` prefetches the newest window — server UIDNEXT-1 walked
-down to the DB watermark `old_uid_next` — instead of the ascending
-`prefetch(old_uid_next, 500)` range, so the most recent chat populates in the
-first batch time after a cold open; older history catches up afterwards.
-Results within a batch stay ascending (BTreeMap order), so ordering/threading
-invariants don't change. `Imap::newest_first_top` carries the window (None
-when no backlog). `fetch_more` keeps descending while older backlog remains
-and still chases newer arrivals above the window; an exhausted range collapses
-to (0,0) and the loop stops. `session.prefetch` body moved to
-`prefetch_set(set)` (pub(crate)) taking an explicit UID range; `prefetch`
-delegates. Nothing upstream: pure fetch scheduling. Re-anchor on core
-upgrades.
+**Status: patched locally (quilt ops "#479 …", 7 ops, 3 files; tests
+`test_newest_first_walk_covers_the_backlog` and
+`test_newest_first_walk_survives_restart_and_failure` in
+core/src/imap/imap_tests.rs, run against the real `imap_sync` table).** When
+the persisted watermark (`imap_sync.uid_next`) trails the mailbox by more than
+one batch (500 UIDs), `fetch_new_msg_batch` prefetches the newest window
+first and walks down to the watermark, so the most recent chat fills in during
+the first batch after a cold open. A backlog of at most one batch is fetched
+exactly like upstream (`BatchPlan::Ascending`).
+
+The persisted watermark does not move while the walk is running; it jumps to
+the first window's top + 1 when the last (oldest) window has been fetched. The
+cursor (`Imap::newest_first`, per folder) lives in memory only: after a crash,
+a restart or a UIDVALIDITY change the walk simply starts over from the newest
+window, and messages that are already known are skipped by
+`prefetch_should_download` (headers only), so nothing is ever left behind the
+watermark. A failed batch keeps the cursor and fetches the same window again.
+Within a window results stay ascending (`BTreeMap` order); ordering across
+windows is by message timestamp, as for any late arrival. Pure fetch
+scheduling; nothing goes upstream. Re-anchor on core upgrades.
 
 ### #478. Sync timing log (core/src/imap.rs)
 
