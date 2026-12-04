@@ -3058,6 +3058,16 @@ async fn test_velta_xfer_capability_echo() -> Result<()> {
         text='        let ctx = self.get_context(account_id).await?;\n        // Velta patch (#547): seal-aware read — see parse_vcard above.\n        let vcard = String::from_utf8(deltachat::blob::open_blob(&ctx, Path::new(&path))?.read_all()?)?;\n        Ok(deltachat::contact::import_vcard(&ctx, &vcard)\n',
     ),
 
+    # ---- autogen hunk 0 (branch)
+    dict(
+        id="#autogen branch hunk 0",
+        file='core/src/smtp.rs',
+        applied='             "Failed to connect to SMTP transport {transport_id}: {err:#}."\n                    );\n                    /',
+        anchor='                        context,\n                        "Failed to connect to SMTP transport {transport_id}: {err:#}."\n                    );\n                    self.velta_connect_failed\n                        .insert(transport_id, tools::Time::now());\n                }',
+        where="replace",
+        text='                        context,\n                        "Failed to connect to SMTP transport {transport_id}: {err:#}."\n                    );\n                    // Velta patch (#391): a connect-dead pin must survive a\n                    // restart — record_failure persists smtp_failure rows,\n                    // and sorted transports already rank failures last\n                    // (IFNULL(smtp_failure.id,0) ASC). In-memory\n                    // velta_connect_failed keeps the per-burst backoff.\n                    let _ = record_failure(context, transport_id).await;\n                    self.velta_connect_failed\n                        .insert(transport_id, tools::Time::now());\n                }',
+    ),
+
     # ---- #478: sync timing log — one line per folder fetch run (transport,
     # folder, message count, wall time). The measure-first instrument for the
     # sync-speed track (#478-#483): the cold-open backlog cost becomes

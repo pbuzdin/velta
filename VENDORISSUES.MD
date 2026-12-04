@@ -847,6 +847,22 @@ batch-insert/event-coalescing (#480) ops will anchor on the same loop and need t
 baseline to prove their win. A pure log line; nothing to take upstream. The clock is `tools::SystemTime`,
 not `std::time::Instant`: `Instant::now()` panics on wasm32 (#331).
 
+### #391. Send failover: next relay in-burst + dead-pin memory (core/src/smtp.rs)
+
+**Status: partial — connect-failure persistence shipped (1 of 3 acceptance
+items).** Shipped: `connect` error branch calls `record_failure`, persisting
+an `smtp_failure` row; `sorted_transports` already orders failure rows last
+(`IFNULL(smtp_failure.id,0) ASC`), so a connect-dead pin stays deprioritized
+across a restart — closing the "in-memory `velta_connect_failed` lost on
+restart" gap. The in-burst *connect* failover loop (try the next non-paused,
+non-strict-pinned transport on connect error) already existed. Deferred with
+reason: in-burst failover on *send* (DATA) relay-class errors — the message
+waits/re-queues today instead of rotating the transport in the same burst —
+needs a multi-transport SMTP-failure harness to verify (same discipline as
+the sync-track deferrals). Last-SMTP-response "on the bubble" stamping is
+app/UI side (`last_send_error` already recorded on the connection). Re-anchor
+on core upgrades.
+
 ## #662 — blob migration warns per locked file, never retries the lock
 
 **Status: patched locally (quilt op "#22 attachment encryption (core/src/blob.rs, hunk 10)" extended, same tracker).** `migrate_plaintext_blobs` runs on every account open (#178 routes the keyed open through the deprecated `Context::open`), sealing legacy plaintext blobs by rename-over-original. Windows refuses the rename while any handle holds the file — antivirus scans, the search indexer, a media preview streaming the just-received image — so a busy profile logged one `Cannot encrypt attachment … Access is denied (os error 5)` WARNING per locked blob on every boot, burying the diagnostics chat (observed live, 2026-12-02). No data loss: the rename is atomic, a failed persist leaves the plaintext original, and the next open retried. The op now retries the persist on lock-shaped raw os errors (Windows 5/32, unix EBUSY/ETXTBSY 16/26) with 150/300/450 ms backoff, demotes per-file detail to `info!`, and emits one summary warning per pass (`N blob(s) stayed plaintext; next open retries`). No upstream candidate: the whole migration is Velta's (#178).
