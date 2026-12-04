@@ -4119,6 +4119,7 @@ async fn test_velta_first_unread_single_query() -> Result<()> {
     let sent = alice.send_text(alice_chat_id, "one").await;
     let m1 = bob.recv_msg(&sent).await;
     let bob_chat_id = m1.chat_id;
+    bob_chat_id.accept(&bob).await?;
     let sent = alice.send_text(alice_chat_id, "two").await;
     let m2 = bob.recv_msg(&sent).await;
     bob.send_text(bob_chat_id, "outgoing").await;
@@ -4127,11 +4128,16 @@ async fn test_velta_first_unread_single_query() -> Result<()> {
     let sent = alice.send_text(alice_chat_id, "four").await;
     let m5 = bob.recv_msg(&sent).await;
 
-    // Nothing seen: the oldest fresh incoming message wins — the last
-    // candidate the old reverse walk recorded.
+    // Nothing seen: the oldest unread incoming item wins — the auto
+    // created "end-to-end encrypted" info message (incoming, noticed),
+    // exactly what the old walk returned.
+    let info_id = match get_chat_msgs(&bob, bob_chat_id).await?.first() {
+        Some(ChatItem::Message { msg_id }) => *msg_id,
+        other => panic!("expected info message first, got {other:?}"),
+    };
     assert_eq!(
         get_first_unread_msg_id(&bob, bob_chat_id).await?,
-        Some(m1.id)
+        Some(info_id)
     );
 
     // The newest seen incoming message bounds the walk; the outgoing
