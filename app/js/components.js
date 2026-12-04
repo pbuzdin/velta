@@ -456,7 +456,10 @@ class VeltaChatHead extends VeltaElement {
       return n === 1 ? t("1 member · {online} online", { online: on }) : t("{n} members · {online} online", { n, online: on });
     }
     if (c.kind === "group") return c.memberCount ? (c.memberCount === 1 ? t("1 member") : t("{n} members", { n: c.memberCount })) : "…";
-    if (c.kind === "channel") return (c.memberCount || 0) === 1 ? t("1 subscriber") : t("{n} subscribers", { n: (c.memberCount || 0).toLocaleString() });
+    if (c.kind === "channel") {
+      if (c.chatType === "InBroadcast" || c.readOnly || c.canSend === false) return "";
+      return (c.memberCount || 0) === 1 ? t("1 subscriber") : t("{n} subscribers", { n: (c.memberCount || 0).toLocaleString() });
+    }
     if (c.kind === "saved") return t("your personal space");
     if (c.kind === "device") return t("local device messages");
     if (c.contact) {

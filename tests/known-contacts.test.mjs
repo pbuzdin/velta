@@ -29,12 +29,25 @@ test("contact pickers (New chat + Add members): toggle filters, filtered-empty h
   assert.match(pick, /resolve\(contacts\.filter\(c => selected\.has\(c\.id\)\)\)/);
 });
 
-test("forward modal: the toggle joins the search in one combined filter", () => {
+test("forward modal: known-only toggle only on all and people", () => {
   const fwd = app.slice(app.indexOf("async function forwardFlow("), app.indexOf("/* ---------------- drawer"));
-  // #294 added the category chips between the search and the list.
-  assert.match(fwd, /wrap\.append\(knownContactsToggleRow\(applyFilter\), search, cats\.el, list, empty\)/);
-  assert.match(fwd, /\(!knownContactsOnly\(\) \|\| chat\.kind === "single"\)/);
+  assert.match(fwd, /const knownRow = knownContactsToggleRow\(applyFilter\)/);
+  assert.match(fwd, /wrap\.append\(knownRow, search, cats\.el, list, empty\)/);
+  assert.match(fwd, /knownRow\.hidden = cat !== "all" && cat !== "people"/);
+  assert.match(fwd, /const knownOnly = !knownRow\.hidden && knownContactsOnly\(\)/);
+  assert.match(fwd, /\(!knownOnly \|\| chat\.kind === "single"\)/);
+  assert.match(fwd, /c\.chatType !== "InBroadcast"/);
+  assert.match(fwd, /if \(core\.canSend && !\(await core\.canSend\(chat\.id\)\)\) return;/);
   assert.match(fwd, /applyFilter\(\);\n  search\.addEventListener\("input", applyFilter\);/);
+});
+
+test("channel header omits the subscriber line when the user cannot post", () => {
+  const comp = read("app/js/components.js");
+  const head = comp.slice(comp.indexOf("statusLine()"), comp.indexOf("render() {", comp.indexOf("class VeltaChatHead")));
+  assert.match(head, /if \(c\.chatType === "InBroadcast" \|\| c\.readOnly \|\| c\.canSend === false\) return "";/);
+  assert.match(head, /t\("\{n\} subscribers", \{ n: \(c\.memberCount \|\| 0\)\.toLocaleString\(\) \}\)/);
+  const item = comp.slice(comp.indexOf("class VeltaChatItem"), comp.indexOf("VeltaChatItem.define()"));
+  assert.doesNotMatch(item, /subscribers/);
 });
 
 test("contacts view: toggle above the scroller host, data filtered, filtered-empty hint", () => {

@@ -4062,7 +4062,7 @@ private fun chatHeadStatus(head: AppModel.ChatHead?): String? {
         "saved" -> L.t("your personal space")
         "device" -> L.t("local device messages")
         "group" -> head.memberCount?.let { n -> L.t("{n} members").replace("{n}", n.toString()) }
-        "channel" -> head.memberCount?.let { n -> L.t("{n} subscribers").replace("{n}", n.toString()) }
+        "channel" -> if (head.canPost) head.memberCount?.let { n -> L.t("{n} subscribers").replace("{n}", n.toString()) } else null
         else -> when {
             head.isBot -> L.t("bot")
             (head.lastSeen ?: 0L) > 0L ->

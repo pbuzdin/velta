@@ -636,7 +636,7 @@ internal fun ForwardPicker(model: AppModel, row: @Composable (ChatListItem, () -
     LaunchedEffect(Unit) { model.ensureContactBots(force = true) }
     PlatformBackHandler { close() }
     SheetModal(title = L.t("Forward to…"), onClose = close) {
-        KnownToggleRow(model)
+        if (forwardPickerUsesKnown(cat)) KnownToggleRow(model)
         val searchLabel = L.t("Search chats")
         BasicTextField(
             value = query,

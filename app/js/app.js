@@ -6363,13 +6363,15 @@ async function forwardFlow(msgIds) {
   empty.className = "p2p-hint"; empty.style.opacity = ".6";
   empty.textContent = t("No chats match.");
   empty.hidden = true;
-  wrap.append(knownContactsToggleRow(applyFilter), search, cats.el, list, empty);
-  const targets = state.chats.filter(c => !["deaddrop", "device"].includes(c.kind) && !c.isP2pGroup);
+  const knownRow = knownContactsToggleRow(applyFilter);
+  wrap.append(knownRow, search, cats.el, list, empty);
+  const targets = state.chats.filter(c => c.chatType !== "InBroadcast" && !["deaddrop", "device"].includes(c.kind) && !c.isP2pGroup);
   const items = [];
   for (const chat of targets) {
     const item = document.createElement("velta-chat-item");
     item.setData(chat);
     item.addEventListener("click", async () => {
+      if (core.canSend && !(await core.canSend(chat.id))) return;
       close();
       if (!accountIsCurrent(epoch)) return;
       await core.forwardMessages(fromChatId, msgIds, chat.id);
@@ -6384,12 +6386,14 @@ async function forwardFlow(msgIds) {
   // #158 search × #169 known-contacts × #294 categories: one filter.
   function applyFilter() {
     const q = search.value.trim().toLowerCase();
+    knownRow.hidden = cat !== "all" && cat !== "people";
+    const knownOnly = !knownRow.hidden && knownContactsOnly();
     let shown = 0;
     for (const [chat, item] of items) {
       const inCat = cat === "all"
         || (cat === "saved" ? chat.kind === "saved" : chatCategoryOf(chat, chatIsBot) === cat);
       const hit = inCat
-        && (!knownContactsOnly() || chat.kind === "single")
+        && (!knownOnly || chat.kind === "single")
         && (!q || (chat.name || "").toLowerCase().includes(q));
       item.hidden = !hit;
       shown += hit;
