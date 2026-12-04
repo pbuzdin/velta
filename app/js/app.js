@@ -199,8 +199,14 @@ let chatListInFlight = null;
 // Incremental chat list (issue #25): what changed since the last refresh,
 // fed by the core's ChatlistChanged / ChatlistItemChanged events, and the
 // mapped items of the last refresh (per account epoch).
-let chatListDirty = { all: true, order: false, ids: new Set() };
-let chatItemCache = null; // { epoch, ids: number[], byId: Map<id, chat|null> }
+// `visible` asks the next partial refresh to also refetch every hydrated
+// item (resume / 5-minute tick — #682), so rows on screen stay fresh without
+// an O(#chats) item fetch.
+let chatListDirty = { all: true, order: false, visible: false, ids: new Set() };
+// byId holds items only for hydrated rows when `windowed` is set (#682):
+// boot and full refreshes fetch the first screen of items, the rest are
+// id-only stubs ({ id, ghost: true }) until they approach the viewport.
+let chatItemCache = null; // { epoch, ids: number[], byId: Map<id, chat|null>, windowed: boolean }
 // Set when a refresh was requested while the chats view was not on screen:
 // the render is gated anyway, so the fetch is deferred until the user
 // returns to the chats view (issue #678 finding 3).
@@ -1070,7 +1076,7 @@ core.addEventListener("account-changing", () => {
   chatListRefreshTimer = null;
   chatListInFlight = null;
   chatItemCache = null;
-  chatListDirty = { all: true, order: false, ids: new Set() };
+  chatListDirty = { all: true, order: false, visible: false, ids: new Set() };
   state.chats = [];
   state.chatListError = null;
   state.contactBotsError = null;
@@ -1687,7 +1693,20 @@ function queueIncomingNotify(msg) {
 async function flushIncomingNotify(groups, epoch) {
   for (const [chatId, msgs] of groups) {
     if (epoch !== core.accountEpoch || notifyThrottled()) return;
-    const chat = state.chats.find(c => c.id === chatId);
+    let chat = state.chats.find(c => c.id === chatId);
+    if (chat?.ghost) {
+      // #682: the row is beyond the hydrated window — fetch its item so the
+      // mute gate and the chat name work for far chats too.
+      const fetched = await core.getChatListItems?.([chatId]).catch(() => null);
+      if (epoch !== core.accountEpoch) return;
+      const item = fetched?.get?.(chatId);
+      if (item) {
+        chatItemCache?.byId?.set(chatId, item);
+        const i = state.chats.findIndex(c => c.id === chatId);
+        if (i >= 0 && state.chats[i].ghost) state.chats[i] = item;
+        chat = item;
+      }
+    }
     let msg = msgs[msgs.length - 1];
     // Muted chats stay quiet unless a message @mentions me (setting,
     // default on; docs/mentions.md). Android posts from Rust instead.
@@ -1724,11 +1743,12 @@ function scheduleChatListRefresh(delay = 400) {
 // (order: true) is stale. Falls back to a full refresh on cores that don't
 // emit the fine-grained chat-list events, and while local chat is on (its
 // peers are merged in by the getChatList proxy only).
-function scheduleChatListUpdate({ chatId = 0, order = false } = {}, delay = 400) {
+function scheduleChatListUpdate({ chatId = 0, order = false, visible = false } = {}, delay = 400) {
   if (!incrementalChatList()) { scheduleChatListRefresh(delay); return; }
   if (order) chatListDirty.order = true;
   else if (chatId) chatListDirty.ids.add(chatId);
   else chatListDirty.all = true; // ChatlistItemChanged without a chat: every item
+  if (visible) chatListDirty.visible = true;
   scheduleChatListWork(delay);
 }
 
@@ -1770,7 +1790,11 @@ function refreshAfterBackground() {
   // invalidated the per-chat id lists — drop them so the refetches below
   // (and every chat opened next) see what arrived (#411).
   core.invalidateAllChats?.();
-  scheduleChatListRefresh();
+  // #682: reconcile the entry list plus the hydrated rows instead of a full
+  // item fetch — O(visible + changed), not O(#chats). Ghost rows refetch
+  // their item when they next approach the viewport.
+  if (incrementalChatList()) scheduleChatListUpdate({ order: true, visible: true });
+  else scheduleChatListRefresh();
   // Delivery events the background poller consumed while hidden never
   // reached the JS side — reconcile the sending-dash bookkeeping too.
   core.reconcileSending?.();
@@ -1905,7 +1929,7 @@ async function refreshChatList({ fromDirty = false } = {}) {
     return chatListInFlight.promise;
   }
   const dirty = chatListDirty;
-  chatListDirty = { all: false, order: false, ids: new Set() };
+  chatListDirty = { all: false, order: false, visible: false, ids: new Set() };
   const incremental = incrementalChatList() && !query;
   const partial = incremental && fromDirty && !dirty.all && chatItemCache?.epoch === epoch;
   const request = { epoch, query };
@@ -1917,7 +1941,12 @@ async function refreshChatList({ fromDirty = false } = {}) {
       const cache = chatItemCache;
       const ids = dirty.order ? await core.getChatListIds({}) : cache.ids;
       if (!accountIsCurrent(epoch) || chatListInFlight !== request) return;
-      const need = ids.filter(id => dirty.ids.has(id) || !cache.byId.has(id));
+      // #682: a windowed cache holds items only for hydrated rows — fetch the
+      // dirty ids, the hydrated rows asked to stay fresh (resume / tick) and
+      // the first screen (always mounted); the rest hydrate on approach.
+      const need = ids.filter((id, i) => dirty.ids.has(id)
+        || (dirty.visible && cache.byId.has(id))
+        || (!cache.byId.has(id) && (!cache.windowed || i < CHAT_ITEM_FULL_ROWS)));
       const fetched = need.length ? await core.getChatListItems(need) : new Map();
       if (!accountIsCurrent(epoch) || query !== state.query || chatListInFlight !== request) return;
       for (const [id, chat] of fetched) cache.byId.set(id, chat);
@@ -1926,13 +1955,25 @@ async function refreshChatList({ fromDirty = false } = {}) {
         for (const id of cache.byId.keys()) if (!listed.has(id)) cache.byId.delete(id);
       }
       cache.ids = ids;
-      chats = ids.map(id => cache.byId.get(id)).filter(Boolean);
+      chats = chatRowsFrom(ids, cache.byId, cache.windowed);
     } else if (incremental) {
       const ids = await core.getChatListIds({});
-      const byId = ids.length ? await core.getChatListItems(ids) : new Map();
+      // #682 windowed chat list: at boot and on full refreshes fetch full
+      // items only for the first screen plus the rows hydrated so far —
+      // get_chatlist_entries carries every id (search / archived count /
+      // ghosts) at ~15 ms per 1000 chats, while full items cost ~250 ms.
+      // Small lists, searches, non-"all" categories and ensureFullChatList
+      // keep the full fetch.
+      const prev = chatItemCache?.epoch === epoch ? chatItemCache.byId : null;
+      const windowed = state.chatCategory === "all"
+        && typeof IntersectionObserver === "function" && ids.length > CHAT_LIST_WINDOW_MIN;
+      const want = windowed
+        ? ids.filter((id, i) => i < CHAT_ITEM_FULL_ROWS || prev?.has(id))
+        : ids;
+      const byId = want.length ? await core.getChatListItems(want) : new Map();
       if (!accountIsCurrent(epoch) || query !== state.query || chatListInFlight !== request) return;
-      chatItemCache = { epoch, ids, byId };
-      chats = ids.map(id => byId.get(id)).filter(Boolean);
+      chatItemCache = { epoch, ids, byId, windowed };
+      chats = chatRowsFrom(ids, byId, windowed);
     } else {
       chats = await core.getChatList({ query });
       if (!accountIsCurrent(epoch) || query !== state.query || chatListInFlight !== request) return;
@@ -1977,6 +2018,41 @@ async function refreshChatList({ fromDirty = false } = {}) {
   }
   })();
   return request.promise;
+}
+
+// Rows for the chat list from the entry order + the item cache (#682). In a
+// windowed cache an id without an item becomes an id-only stub — renderChatList
+// shows it as a ghost row and the IntersectionObserver hydrates it on
+// approach. Fetched-but-failed items (null) drop out, as before.
+function chatRowsFrom(ids, byId, windowed) {
+  return ids
+    .map(id => byId.has(id) ? byId.get(id) : (windowed ? { id, ghost: true } : null))
+    .filter(Boolean);
+}
+
+// #682: a windowed list holds id-only stubs beyond the hydrated window.
+// Surfaces that need EVERY chat's data (category chips, chat search,
+// contacts/forward/share pickers) upgrade the cache to a full item list on
+// demand — a user action, never the boot path. Works from any view
+// (refreshChatList defers its fetch while another view owns the list).
+async function ensureFullChatList() {
+  for (let tries = 0; tries < 2; tries++) {
+    const cache = chatItemCache;
+    if (!cache?.windowed) return;
+    const epoch = core.accountEpoch;
+    const missing = cache.ids.filter(id => !cache.byId.has(id));
+    let fetched;
+    try { fetched = missing.length ? await core.getChatListItems(missing) : new Map(); }
+    catch { return; } // stay windowed; the caller renders what it has
+    if (!accountIsCurrent(epoch)) return;
+    if (chatItemCache !== cache) continue; // a refresh replaced it — re-check
+    for (const [id, chat] of fetched) cache.byId.set(id, chat);
+    cache.windowed = false;
+    state.chats = [diagnostics.getChat(), ...chatRowsFrom(cache.ids, cache.byId, false)];
+    applyCachedBotNames();
+    renderChatList();
+    return;
+  }
 }
 
 // Local chat hub card: lives at the top of the chat list while local chat
@@ -2330,6 +2406,9 @@ async function renderContactsView() {
   // #169: the toggle lives above the scroller's host — the VirtualScroller
   // owns rows' children, so the label must be a sibling, not a child.
   rows.before(knownContactsToggleRow(() => renderContactsView()));
+  // #682: the known-contacts filter needs every 1:1 row — hydrate a windowed
+  // list first (no-op otherwise).
+  await ensureFullChatList();
   let contacts = [];
   try { contacts = await core.getContacts(); } catch { /* demo mode */ }
   if (listView !== "contacts") return; // user switched away mid-fetch
@@ -2396,6 +2475,9 @@ async function renderArchivedTab(rows) {
 
 function renderCallsView() {
   const rows = sideViewShell(t("Calls"), t("Calls you ended on this device (kept locally — the core stores no call log)"));
+  // #682: names come from state.chats — hydrate a windowed list, then
+  // re-render so far chats don't read "Unknown chat".
+  if (chatItemCache?.windowed) ensureFullChatList().then(() => { if (listView === "calls") renderCallsView(); });
   let log = [];
   try { log = JSON.parse(localStorage.getItem(CALL_LOG_KEY)) || []; } catch { }
   if (!log.length) {
@@ -2621,6 +2703,9 @@ function setChatCategory(cat) {
     localStorage.setItem("velta-chat-category", cat);
     if (cat === "people" || cat === "bots") ensureContactBots(true);
     renderChatList();
+    // #682: kind/unread filters need every chat's data — a windowed list
+    // (id-only stubs beyond the hydrated rows) upgrades to a full fetch.
+    if (cat !== "all") ensureFullChatList();
   };
   // A real switch crossfades the list (view-transitions.js); same chip,
   // no API or reduced motion: instant, as before.
@@ -2686,20 +2771,30 @@ function renderChatList() {
   // measured ~85 ms / 210 KiB for 301 chats against ~8 ms for one screen.
   // The first CHAT_ITEM_FULL_ROWS mount fully (the list opens at the top);
   // the rest stay as fixed-height placeholder divs that the Intersection-
-  // Observer upgrades as they approach the viewport. Item DATA for every
-  // row is already in state.chats (one bulk RPC), so an upgrade is pure
-  // DOM work. Environments without IntersectionObserver (headless harness)
-  // keep mounting everything, as before.
+  // Observer upgrades as they approach the viewport — and downgrades back
+  // once they leave it (#682), so a 1000-chat list keeps ~a screen of DOM,
+  // not ~25k nodes. In a windowed list (#682) rows past the hydrated set
+  // are id-only stubs ({ id, ghost: true }): they render as ghosts and the
+  // observer fetches their items in batches. Environments without
+  // IntersectionObserver (headless harness) keep mounting everything.
   for (const [index, chat] of chats.entries()) {
     const active = chat.id === (state.pendingChatId ?? state.activeChatId);
     let item = existing.get(chat.id);
-    if (item) {
+    if (chat.ghost) {
+      // No item data yet: keep (or drop back to) a placeholder — the
+      // observer hydrates and mounts it on approach.
+      item = ghosts.get(chat.id) || createChatItemGhost(chat);
+      existing.get(chat.id)?.replaceWith(item);
+    } else if (item) {
       if (!chatItemUpToDate(item, chat, active)) {
         const fresh = createChatItem(chat, active);
         item?.replaceWith(fresh);
         item = fresh;
       }
-    } else if (index < CHAT_ITEM_FULL_ROWS || typeof IntersectionObserver !== "function") {
+    } else if ((index < CHAT_ITEM_FULL_ROWS && !ghosts.has(chat.id)) || typeof IntersectionObserver !== "function") {
+      // A ghost element already at this position means the row was
+      // downgraded while off screen — keep it a ghost (the observer
+      // re-upgrades it if visible) instead of remounting on every render.
       item = createChatItem(chat, active);
     } else {
       item = ghosts.get(chat.id) || createChatItemGhost(chat);
@@ -2831,28 +2926,95 @@ function createChatItemGhost(chat) {
   return el;
 }
 
-// Upgrades ghost rows to full <velta-chat-item>s once they come within
-// 600px of the viewport. Never downgrades again — scrolling back shows the
-// already-mounted row (cheap enough at chat-list sizes).
+// Watches the chat-list rows: a ghost approaching the viewport (600px
+// margin) upgrades to a full <velta-chat-item> — synchronously when its item
+// is cached, via a batched item fetch when the list is windowed (#682) — and
+// a full row that leaves the margin downgrades back to a ghost, so a
+// 1000-chat list keeps about a screen of DOM mounted instead of ~25k nodes.
 let chatItemGhostIO = null;
 function watchChatItemGhosts(list) {
   if (typeof IntersectionObserver !== "function") return;
   chatItemGhostIO?.disconnect();
-  const ghosts = list.querySelectorAll?.(".chat-item-ghost");
-  if (!ghosts?.length) return;
+  const targets = [...(list.children || [])].filter(el =>
+    (el.tagName === "VELTA-CHAT-ITEM" || el.classList?.contains?.("chat-item-ghost"))
+    && el.getAttribute?.("chat-id") != null);
+  if (!targets.length) return;
   chatItemGhostIO = new IntersectionObserver(entries => {
+    const needItems = [];
     for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      const ghost = entry.target;
-      chatItemGhostIO.unobserve(ghost);
-      const chat = state.chats.find(c => c.id === Number(ghost.getAttribute("chat-id")));
-      if (!chat) { ghost.remove(); continue; }
-      ghost.replaceWith(createChatItem(chat, chat.id === state.activeChatId));
+      const el = entry.target;
+      if (entry.isIntersecting) {
+        if (!el.classList?.contains?.("chat-item-ghost")) continue;
+        chatItemGhostIO.unobserve(el);
+        const chat = state.chats.find(c => c.id === Number(el.getAttribute("chat-id")));
+        if (!chat) { el.remove(); continue; }
+        if (chat.ghost) { needItems.push(chat.id); continue; } // #682: fetch, then mount
+        el.replaceWith(createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId)));
+      } else if (el.tagName === "VELTA-CHAT-ITEM") {
+        // Downgrade a far-off-screen row back to a placeholder. Skipped
+        // while the list is not on screen (a hidden view/tab reports every
+        // row as non-intersecting) and for the open chat's row.
+        if (listView !== "chats" || document.hidden) continue;
+        const id = Number(el.getAttribute("chat-id"));
+        if (id === (state.pendingChatId ?? state.activeChatId)) continue;
+        chatItemGhostIO.unobserve(el);
+        el.replaceWith(createChatItemGhost({ id }));
+        // Windowed lists also drop the item data, so resume / tick refreshes
+        // stay O(visible): the ghost refetches on its next approach.
+        if (chatItemCache?.windowed) chatItemCache.byId.delete(id);
+      }
     }
+    if (needItems.length) hydrateChatItems(needItems);
   }, { rootMargin: "600px 0px" });
-  for (const ghost of ghosts) chatItemGhostIO.observe(ghost);
+  for (const el of targets) chatItemGhostIO.observe(el);
 }
 const CHAT_ITEM_FULL_ROWS = 40;
+// Above this many chats a full refresh fetches items for the first screen
+// only (windowed mode, #682); below it the behavior is the pre-#682 full
+// fetch, so small lists are untouched.
+const CHAT_LIST_WINDOW_MIN = 80;
+
+// Batched item fetch for windowed ghost rows (#682): the ids an
+// IntersectionObserver pass collected go out as one get_chatlist_items
+// call; results land in the item cache, replace the state.chats stubs and
+// upgrade the still-mounted ghosts in place.
+const chatHydrateQueue = new Set();
+let chatHydrateRunning = false;
+function hydrateChatItems(ids) {
+  for (const id of ids) chatHydrateQueue.add(id);
+  if (chatHydrateRunning) return;
+  chatHydrateRunning = true;
+  (async () => {
+    while (chatHydrateQueue.size) {
+      const epoch = core.accountEpoch;
+      const cache = chatItemCache;
+      const batch = [...chatHydrateQueue].filter(id => cache && !cache.byId.has(id));
+      chatHydrateQueue.clear();
+      if (!cache || !batch.length) continue;
+      let fetched;
+      try { fetched = await core.getChatListItems(batch); }
+      catch { continue; } // ghosts stay; a later render re-observes and retries
+      if (!accountIsCurrent(epoch)) return;
+      if (chatItemCache !== cache) continue; // a refresh replaced it; ghosts re-observe
+      for (const [id, chat] of fetched) {
+        cache.byId.set(id, chat);
+        if (!chat) continue;
+        const i = state.chats.findIndex(c => c.id === id);
+        if (i >= 0 && state.chats[i].ghost) state.chats[i] = chat;
+      }
+      if (listView !== "chats") continue;
+      const list = $("chat-list");
+      let upgraded = false;
+      for (const ghost of [...(list?.querySelectorAll?.(".chat-item-ghost") || [])]) {
+        const chat = fetched.get(Number(ghost.getAttribute("chat-id")));
+        if (chat) { ghost.replaceWith(createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId))); upgraded = true; }
+      }
+      // The fresh rows are not observed yet — re-arm so they downgrade again
+      // once they leave the viewport.
+      if (upgraded) watchChatItemGhosts(list);
+    }
+  })().finally(() => { chatHydrateRunning = false; });
+}
 
 function createChatItem(chat, active) {
   const chatId = chat.id;
@@ -2862,7 +3024,9 @@ function createChatItem(chat, active) {
     if (e.altKey) return; // Alt+right-click → WebView devtools menu
     e.preventDefault();
     const current = state.chats.find(c => c.id === chatId);
-    if (current) chatContextMenu(current, e.clientX, e.clientY);
+    // #682: a stub in state.chats carries no flags — the mounted row's own
+    // data is the fresh one then.
+    chatContextMenu(current && !current.ghost ? current : item.chat, e.clientX, e.clientY);
   });
   item._veltaActive = active;
   item.setData(chat); // sets item.chat — used by chatItemUpToDate
@@ -3142,7 +3306,9 @@ function replaceChatHead(chat) {
 // is invisible to it.
 const CHAT_HEAD_CONTACT_FIELDS = ["name", "online", "lastSeen", "avatar", "bot", "color"];
 async function refreshChatHeadPresence(chatId) {
-  const chat = state.chats.find(c => c.id === chatId) || state.activeChatHead?.chat;
+  const found = state.chats.find(c => c.id === chatId);
+  // #682: an id-only stub has no kind/contact — the open head's chat does.
+  const chat = (found && !found.ghost ? found : null) || state.activeChatHead?.chat;
   if (!chat || chat.kind !== "single" || !chat.contactId || !core.getContact) return;
   try {
     const contact = await core.getContact(chat.contactId);
@@ -4145,9 +4311,12 @@ async function showChatInfo(chat) {
     const countEl = commonDetails.querySelector("[data-common-count]");
     if (countEl) countEl.textContent = "…";
     let started = false;
-    commonDetails.addEventListener("toggle", () => {
+    commonDetails.addEventListener("toggle", async () => {
       if (!commonDetails.open || started) return;
       started = true;
+      // #682: the membership walk needs every chat, not the hydrated window.
+      await ensureFullChatList();
+      if (!commonDetails.isConnected || !accountIsCurrent(epoch)) return;
       const list = commonDetails.querySelector("[data-common-list]");
       const idsOf = (id) => typeof id === "number"
         ? core.getChatContactIds(id)
@@ -4325,7 +4494,11 @@ async function showMediaInChat(m) {
 function activeChat() {
   const id = state.activeChatId;
   if (id == null) return null;
-  return state.chats.find(c => c.id === id) || (chatView?.chat?.id === id ? chatView.chat : null);
+  const found = state.chats.find(c => c.id === id);
+  // #682: prefer real data over an id-only stub from a windowed list; the
+  // stub stays the last resort, and a chat outside the list is still null.
+  if (found && !found.ghost) return found;
+  return (chatView?.chat?.id === id ? chatView.chat : null) || found || null;
 }
 function bindChatHeadMenu() {
   bindMenuToggle($("btn-chat-menu"), e => {
@@ -4515,6 +4688,9 @@ async function pickContactModal(title, multi = false) {
   if (state.accountChanging) return null;
   const epoch = core.accountEpoch;
   const contacts = await core.getContacts();
+  // #682: the known-contacts filter reads 1:1 rows from state.chats — a
+  // windowed list hydrates fully so far contacts are not hidden.
+  await ensureFullChatList();
   if (!accountIsCurrent(epoch)) return null;
   return new Promise(resolve => {
     const list = document.createElement("div");
@@ -4698,6 +4874,9 @@ function renderSearchView() {
   };
   input.addEventListener("input", render);
   render();
+  // #682: name search covers every chat — a windowed list hydrates fully,
+  // then the results re-render (render bails if the view moved on).
+  if (chatItemCache?.windowed) ensureFullChatList().then(render);
   setTimeout(() => input.focus(), 60);
 }
 
@@ -5984,15 +6163,17 @@ async function shareAccountSettled(ms = 20000) {
 }
 
 // The full chat list of the current profile. state.chats is it unless the
-// chat-list search narrowed it or it has not loaded (only the diagnostics
-// row) — then ask the core directly.
+// chat-list search narrowed it, it has not loaded (only the diagnostics
+// row), or it is windowed (#682: id-only stubs beyond the hydrated rows) —
+// then hydrate / ask the core directly.
 async function shareChatList(epoch) {
   const loaded = state.chats.filter(c => c.id !== DIAGNOSTICS_CHAT_ID);
-  if (loaded.length && !state.query) return state.chats;
+  if (loaded.length && !state.query && !chatItemCache?.windowed) return state.chats;
   try {
     if (!state.query) {
-      await refreshChatList();
-      if (state.chats.some(c => c.id !== DIAGNOSTICS_CHAT_ID)) return state.chats;
+      if (chatItemCache?.windowed) await ensureFullChatList();
+      else await refreshChatList();
+      if (state.chats.some(c => c.id !== DIAGNOSTICS_CHAT_ID) && !chatItemCache?.windowed) return state.chats;
     }
     const chats = await core.getChatList({});
     return accountIsCurrent(epoch) ? chats : [];
@@ -6098,6 +6279,9 @@ function scheduleDrainOpened() {
 async function forwardFlow(msgIds) {
   if (state.accountChanging) return;
   const epoch = core.accountEpoch, fromChatId = state.activeChatId, navigation = chatNavigation;
+  // #682: the picker lists every chat — a windowed list hydrates fully first.
+  await ensureFullChatList();
+  if (!accountIsCurrent(epoch)) return;
   const wrap = document.createElement("div");
   // Search above the chat list (#158) — same matching as the search screen.
   const search = document.createElement("input");
@@ -8399,14 +8583,14 @@ async function boot() {
     // round trips, so don't run it more often than needed.
     // Incremental cores (#25): each tick only re-reads the entry list (new
     // chats / contact requests show up, ids only); every 10th tick (5 min)
-    // is a full item refresh in case a chat-list event was ever missed.
+    // also refetches the hydrated rows in case a chat-list event was missed
+    // — O(visible), not O(#chats) (#682); ghosts refetch on approach.
     let safetyTick = 0;
     setInterval(() => {
-      if (incrementalChatList() && ++safetyTick % 10) scheduleChatListUpdate({ order: true });
+      if (incrementalChatList()) scheduleChatListUpdate(++safetyTick % 10 ? { order: true } : { order: true, visible: true });
       else scheduleChatListRefresh();
-      const activeId = state.activeChatId;
-      const activeChat = activeId != null ? state.chats.find(c => c.id === activeId) : null;
-      if (activeChat?.kind === "single") refreshChatHeadPresence(activeId);
+      const openChatEntry = activeChat();
+      if (openChatEntry?.kind === "single") refreshChatHeadPresence(openChatEntry.id);
     }, 30000);
 
     // Auto-reconnect: the service APK can restart or drop its loopback socket
@@ -8525,7 +8709,7 @@ const schedBrowserOnly = () => !tauriInvoke();
 function scheduledChatName(it) {
   if (it.accountId === core?.accountId) {
     const c = state.chats.find(x => x.id === it.chatId);
-    if (c) return c.name;
+    if (c?.name) return c.name; // #682: an id-only stub has no name
   }
   const acc = (state.accounts || []).find(a => a.id === it.accountId);
   return `${acc?.displayName || acc?.addr || t("Profile")} · #${it.chatId}`;

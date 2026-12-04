@@ -199,7 +199,7 @@ function setup(t) {
   for (const script of scripts) script.runInContext(context);
   const app = new Script(`
     chatView = testChatView;
-    ({ state, refreshChatList, scheduleChatListRefresh, scheduleChatListUpdate, renderChatList, openChat, closeChatUI, refreshChatHeadPresence, setListView,
+    ({ state, refreshChatList, scheduleChatListRefresh, scheduleChatListUpdate, renderChatList, openChat, closeChatUI, refreshChatHeadPresence, setListView, ensureFullChatList,
        get archivedCount() { return archivedCount; },
        get inFlight() { return chatListInFlight; },
        get navigation() { return chatNavigation; },
@@ -712,8 +712,9 @@ test("chat list mounts the first rows and ghosts the rest, upgrading on approach
   assert.deepEqual(rows.map(r => r.chat.id), Array.from({ length: 40 }, (_, i) => i + 1));
   assert.equal(ghosts.length, 20, "off-screen rows are placeholders, not custom elements");
   assert.deepEqual(ghosts.map(g => Number(g.getAttribute("chat-id"))), Array.from({ length: 20 }, (_, i) => i + 41));
-  assert.equal(effects.ioCallbacks.length, 1, "one IntersectionObserver watches the ghosts");
-  assert.equal(effects.ioObserved.length, 20);
+  assert.equal(effects.ioCallbacks.length, 1, "one IntersectionObserver watches the rows");
+  // #682: full rows are observed too, so they can downgrade off screen.
+  assert.equal(effects.ioObserved.length, 60, "40 full rows + 20 ghosts observed");
 
   // A re-render (no data change) reuses the same elements and ghosts.
   const topBefore = rows[0];
@@ -728,6 +729,102 @@ test("chat list mounts the first rows and ghosts the rest, upgrading on approach
   const upgraded = node("chat-list").children.find(el => el.tagName === "VELTA-CHAT-ITEM" && el.chat?.id === 41);
   assert.ok(upgraded, "the ghost became a real row with its chat data");
   assert.equal(node("chat-list").children.filter(el => el.classList?.contains("chat-item-ghost")).length, 19);
+});
+
+/* ---- windowed chat list (issue #682) ---- */
+
+const manyIds = n => Array.from({ length: 100 }, (_, i) => i + 1).slice(0, n);
+
+test("windowed: boot fetches items for the first screen only; the rest are id-only stubs (#682)", async t => {
+  const { app, core, timers, node } = setup(t);
+  const ids = manyIds(100);
+  const { calls } = incrementalCore(core, ids);
+  await app.refreshChatList();
+  await flushTimers(timers);
+  assert.deepEqual(calls.items, [ids.slice(0, 40)], "one screen of items, not all 100");
+  assert.equal(app.state.chats.filter(c => c.ghost).length, 60, "far rows are id-only stubs");
+  const list = node("chat-list");
+  assert.equal(list.children.filter(el => el.tagName === "VELTA-CHAT-ITEM").length, 40);
+  assert.equal(list.children.filter(el => el.classList?.contains("chat-item-ghost")).length, 61);
+});
+
+test("windowed: a list at the threshold keeps the pre-#682 full fetch", async t => {
+  const { app, core, timers } = setup(t);
+  const ids = manyIds(80);
+  const { calls } = incrementalCore(core, ids);
+  await app.refreshChatList();
+  await flushTimers(timers);
+  assert.deepEqual(calls.items, [ids], "80 chats: every item fetched, as before");
+  assert.equal(app.state.chats.filter(c => c.ghost).length, 0);
+});
+
+test("windowed: ghosts approaching the viewport hydrate through one batched item fetch (#682)", async t => {
+  const { app, core, timers, node, effects } = setup(t);
+  const { calls } = incrementalCore(core, manyIds(100));
+  await app.refreshChatList();
+  await flushTimers(timers);
+  calls.items.length = 0;
+  const list = node("chat-list");
+  const ghostOf = id => list.children.find(el => el.classList?.contains("chat-item-ghost") && Number(el.getAttribute("chat-id")) === id);
+  effects.ioCallbacks.at(-1)([
+    { target: ghostOf(50), isIntersecting: true },
+    { target: ghostOf(60), isIntersecting: true },
+  ]);
+  await flushTimers(timers);
+  assert.deepEqual(calls.items, [[50, 60]], "the intersecting stubs hydrate in one batched fetch");
+  assert.equal(app.state.chats.find(c => c.id === 50).name, "chat 50", "the stub became the full item");
+  assert.ok(list.children.some(el => el.tagName === "VELTA-CHAT-ITEM" && el.chat?.id === 50), "the ghost mounted as a real row");
+  assert.ok(list.children.some(el => el.tagName === "VELTA-CHAT-ITEM" && el.chat?.id === 60));
+});
+
+test("windowed: resume reconciles entries and the hydrated window — never all items (#682)", async t => {
+  const { app, core, timers } = setup(t);
+  const ids = manyIds(100);
+  const { calls } = incrementalCore(core, ids);
+  await app.refreshChatList();
+  await flushTimers(timers);
+  calls.entries.length = 0; calls.items.length = 0;
+  app.scheduleChatListUpdate({ order: true, visible: true }); // refreshAfterBackground's call
+  await flushTimers(timers);
+  assert.deepEqual(calls.entries, ["main", "archived"]);
+  assert.deepEqual(calls.items, [ids.slice(0, 40)], "only the hydrated rows are refetched, not all 100");
+});
+
+test("windowed: a row leaving the viewport downgrades to a ghost and drops out of the resume refetch (#682)", async t => {
+  const { app, core, timers, node, effects } = setup(t);
+  const ids = manyIds(100);
+  const { calls } = incrementalCore(core, ids);
+  await app.refreshChatList();
+  await flushTimers(timers);
+  const list = node("chat-list");
+  const ghostOf = id => list.children.find(el => el.classList?.contains("chat-item-ghost") && Number(el.getAttribute("chat-id")) === id);
+  // Hydrate a far row, then scroll it back out of the viewport.
+  effects.ioCallbacks.at(-1)([{ target: ghostOf(50), isIntersecting: true }]);
+  await flushTimers(timers);
+  const row = list.children.find(el => el.tagName === "VELTA-CHAT-ITEM" && el.chat?.id === 50);
+  assert.ok(row, "hydrated and mounted");
+  effects.ioCallbacks.at(-1)([{ target: row, isIntersecting: false }]);
+  assert.ok(!list.children.includes(row), "the row left the DOM");
+  assert.ok(ghostOf(50), "a placeholder took its place");
+  calls.items.length = 0;
+  app.scheduleChatListUpdate({ order: true, visible: true });
+  await flushTimers(timers);
+  assert.deepEqual(calls.items, [ids.slice(0, 40)], "the downgraded row is not refetched");
+});
+
+test("windowed: surfaces that need every chat upgrade the list on demand (#682)", async t => {
+  const { app, core, timers } = setup(t);
+  const ids = manyIds(100);
+  const { calls } = incrementalCore(core, ids);
+  await app.refreshChatList();
+  await flushTimers(timers);
+  calls.items.length = 0;
+  await app.ensureFullChatList();
+  assert.deepEqual(calls.items, [ids.slice(40)], "the missing items arrive in one call");
+  assert.equal(app.state.chats.filter(c => c.ghost).length, 0);
+  calls.items.length = 0;
+  await app.ensureFullChatList();
+  assert.deepEqual(calls.items, [], "already full: no refetch");
 });
 
 test("refreshChatHeadPresence diffs the head contact before replacing it (#678)", async t => {
