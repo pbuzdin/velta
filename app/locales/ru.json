@@ -1841,5 +1841,7 @@
   "Sent from Velta": "Отправлено из Velta",
   "Tell contacts I use Velta": "Сообщать контактам, что я в Velta",
   "Your encrypted messages carry a small note that they came from Velta, so contacts on Velta see a Velta logo next to the time. Turn off to stop sending it.": "Зашифрованные сообщения несут небольшую пометку, что они отправлены из Velta, и контакты в Velta видят логотип Velta рядом со временем. Выключите, чтобы не отправлять её.",
-  "Options": "Параметры"
+  "Options": "Параметры",
+  "Sync latest messages first": "Сначала синхронизировать свежие сообщения",
+  "While your chats are still syncing, the newest messages arrive first and older ones fill in behind them. Turn off to sync oldest first.": "Пока чаты ещё синхронизируются, сначала приходят самые новые сообщения, а старые догружаются следом. Выключите, чтобы синхронизировать с самых старых."
 }

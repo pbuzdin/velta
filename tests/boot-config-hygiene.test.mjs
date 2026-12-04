@@ -28,12 +28,13 @@ function fixture(initial = {}) {
   return { core, store, calls, count };
 }
 
-// The four keys rebuildDrawer syncs on every boot / drawer rebuild.
+// The keys rebuildDrawer syncs on every boot / drawer rebuild.
 const BOOT_KEYS = [
   ["media_quality", "0"],
   ["download_limit", "204800"],
   ["mdns_enabled", "1"],
   ["ui.velta.client_marker", "1"],
+  ["ui.velta.fetch_newest_first", "1"],
 ];
 
 async function bootSync(core) {
@@ -133,7 +134,7 @@ test("mock core carries the getConfigOnce/syncConfig counterparts (AGENTS.md KEE
 test("app.js boot sync is write-elided and non-critical boot RPCs are deferred", () => {
   const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
   // The four managed keys go through syncConfig, not raw setConfig chains.
-  for (const k of ["media_quality", "download_limit", "mdns_enabled", "ui.velta.client_marker"]) {
+  for (const k of ["media_quality", "download_limit", "mdns_enabled", "ui.velta.client_marker", "ui.velta.fetch_newest_first"]) {
     assert.match(app, new RegExp(`core\\.syncConfig\\?\\.\\("${k.replace(/\\/g, "\\\\").replace(/\./g, "\\.")}"`));
   }
   assert.doesNotMatch(app, /core\.setConfig\?\.\("media_quality", savedMq\)/);
