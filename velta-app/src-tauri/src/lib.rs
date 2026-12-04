@@ -1325,9 +1325,9 @@ fn safe_base_name(base: &str) -> String {
 #[tauri::command]
 fn list_folder_files(app: tauri::AppHandle, path: String) -> Result<Vec<serde_json::Value>, String> {
     use walkdir::WalkDir;
-    let root = crate::scoped_accounts_path(&app, &path)?;
     crate::picked::check(&app, std::path::Path::new(&path))
         .map_err(|_| "folder was not picked by the user".to_string())?;
+    let root = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for entry in WalkDir::new(&root)
         .max_depth(12)
@@ -1406,11 +1406,6 @@ fn webxdc_end(account: u32, msg: u32) {
 /// word is not enough: picked::check requires Rust-side evidence (the
 /// dialog plugin already scoped the path, the OS handed it to us, or it is
 /// inside Velta's own data dirs) before the path is added to the scope.
-///
-/// #609: the check now canonicalizes (symlink/hardlink escapes and ".."
-/// traversal collapse) and requires the *resolved* path to sit under a
-/// user-consent root — Velta's own data dirs or the standard user document
-/// dirs — not merely anywhere under the app data dir.
 #[tauri::command]
 fn allow_picked_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
     use tauri_plugin_fs::FsExt;
@@ -1421,58 +1416,175 @@ fn allow_picked_path(app: tauri::AppHandle, path: String) -> Result<(), String> 
         .map_err(|e| e.to_string())
 }
 
-/// #609: canonicalize a caller-supplied path and require the resolved form
-/// to live under a user-consent root (Velta's own data dirs or the standard
-/// user document dirs). Rejects non-existent paths, traversal, symlink
-/// escapes and device paths — the canonical form must match, not the
-/// lexical one. Errors are deliberately generic (no path echo).
-pub(crate) fn canonical_user_path(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, String> {
-    let p = match std::fs::canonicalize(path) {
-        Ok(p) => p,
-        Err(e) => return Err(format!("path not usable: {e}")),
-    };
-    let mut roots: Vec<PathBuf> = vec![accounts_dir(app)];
-    for base in [
-        tauri::path::BaseDirectory::AppLocalData,
-        tauri::path::BaseDirectory::AppData,
-        tauri::path::BaseDirectory::Document,
-        tauri::path::BaseDirectory::Download,
-        tauri::path::BaseDirectory::Picture,
-        tauri::path::BaseDirectory::Video,
-        tauri::path::BaseDirectory::Audio,
-    ] {
-        if let Ok(d) = app.path().resolve(".", base) {
-            if let Ok(c) = std::fs::canonicalize(d) {
-                if !roots.contains(&c) {
-                    roots.push(c);
-                }
-            }
-        }
-    }
-    if !path_contained(&roots, &p) {
-        return Err("path outside allowed scope".to_string());
-    }
-    Ok(p)
+/// #609: the app-data subtrees the renderer's media/xfer commands may reach
+/// without a user pick: `accounts/` (core blobs), `uploads/` (staged
+/// attachments, a sibling of `accounts/`) and `accounts/xfer-in/` (received
+/// xfer files; already inside `accounts/`, listed so the intent is explicit).
+/// Everything else under the app data dir (Loop identity, key wraps outside
+/// accounts/, p2p state, logs) is out of scope.
+pub(crate) fn media_scope_roots(local_data: &Path, accounts: &Path) -> Vec<PathBuf> {
+    vec![accounts.to_path_buf(), local_data.join("uploads"), accounts.join("xfer-in")]
 }
 
-/// #609 (pure): true when `p` — already a canonical path — is equal to or
-/// under one of the consent roots.
+/// #609 (pure): true when the canonical path `p` equals or sits under one of
+/// `roots`. Compared without the Windows `\\?\` prefix on both sides.
 pub(crate) fn path_contained(roots: &[PathBuf], p: &Path) -> bool {
-    roots.iter().any(|r| p.starts_with(r))
+    let p = without_verbatim(p);
+    roots.iter().any(|r| p.starts_with(without_verbatim(r)))
+}
+
+/// #609 (pure): may `canon` go through xfer_offer / xfer_file_size?
+/// Yes when it is inside the media scope (accounts/, uploads/, xfer-in/);
+/// no when it is anywhere else in Velta's own data dirs (the fs plugin scope
+/// covers all of AppLocalData, so "the dialog scope allows it" is no evidence
+/// there); otherwise only when `is_pick` has Rust-side evidence that the user
+/// picked it (dialog scope or an OS "open with").
+pub(crate) fn xfer_path_allowed(
+    canon: &Path,
+    scope: &[PathBuf],
+    own_data: &[PathBuf],
+    is_pick: impl Fn(&Path) -> bool,
+) -> bool {
+    if path_contained(scope, canon) {
+        return true;
+    }
+    if path_contained(own_data, canon) {
+        return false;
+    }
+    is_pick(canon)
+}
+
+fn canonical_dir(p: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&p).unwrap_or(p)
+}
+
+/// The accounts/ + uploads/ + xfer-in/ roots, canonicalized.
+fn media_roots(app: &tauri::AppHandle) -> Result<Vec<PathBuf>, String> {
+    let local = app
+        .path()
+        .resolve(".", tauri::path::BaseDirectory::AppLocalData)
+        .map_err(|e| e.to_string())?;
+    Ok(media_scope_roots(&canonical_dir(local.clone()), &canonical_dir(accounts_dir(app)))
+        .into_iter()
+        .map(|r| if r.exists() { canonical_dir(r) } else { r })
+        .collect())
+}
+
+/// Resolve a caller path: a relative one is a core path, relative to the
+/// accounts root (the process CWD is the install dir).
+fn absolute_core_path(app: &tauri::AppHandle, path: &str) -> PathBuf {
+    let p = Path::new(path);
+    if p.is_relative() {
+        accounts_root(app).join(p)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+/// #609: canonicalize a caller-supplied xfer path and require it to be inside
+/// the media scope or a user pick (see `xfer_path_allowed`). Rejects
+/// non-existent paths, ".." traversal and symlink escapes — the canonical form
+/// is checked, not the lexical one. Errors are generic (no path echo).
+pub(crate) fn canonical_user_path(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, String> {
+    let canon = std::fs::canonicalize(absolute_core_path(app, path)).map_err(|e| format!("path not usable: {e}"))?;
+    let scope = media_roots(app)?;
+    let mut own: Vec<PathBuf> = Vec::new();
+    for base in [tauri::path::BaseDirectory::AppLocalData, tauri::path::BaseDirectory::AppData] {
+        if let Ok(d) = app.path().resolve(".", base) {
+            own.push(canonical_dir(d));
+        }
+    }
+    if xfer_path_allowed(&canon, &scope, &own, |p| picked::user_pick(app, p)) {
+        Ok(canon)
+    } else {
+        Err("path outside allowed scope".to_string())
+    }
 }
 
 #[cfg(test)]
 mod path_contained_tests {
     use super::*;
 
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("velta-xferscope-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::canonicalize(&d).unwrap()
+    }
+
     #[test]
-    fn path_contained_scope() {
-        let roots = vec![PathBuf::from("/data/app")];
+    fn media_scope_is_accounts_uploads_xfer_in_only() {
+        let local = PathBuf::from("/data/app");
+        let accounts = local.join("accounts");
+        let roots = media_scope_roots(&local, &accounts);
+        assert!(path_contained(&roots, Path::new("/data/app/accounts/accounts/u1/dc.db-blobs/a.jpg")));
         assert!(path_contained(&roots, Path::new("/data/app/uploads/x.png")));
-        assert!(path_contained(&roots, Path::new("/data/app")));
-        assert!(!path_contained(&roots, Path::new("/data/other/x.png")));
-        // component-wise match: a name prefix must not count as containment
-        assert!(!path_contained(&roots, Path::new("/data/app2/x")));
+        assert!(path_contained(&roots, Path::new("/data/app/accounts/xfer-in/r.bin")));
+        // the rest of the app data dir is not media
+        assert!(!path_contained(&roots, Path::new("/data/app/loop/identity.key")));
+        assert!(!path_contained(&roots, Path::new("/data/app/p2p/state")));
+        assert!(!path_contained(&roots, Path::new("/data/app/velta.log")));
+        // component-wise: a name prefix is not containment
+        assert!(!path_contained(&roots, Path::new("/data/app/uploads2/x")));
+        assert!(!path_contained(&roots, Path::new("/data/app/accounts-old/x")));
+    }
+
+    #[test]
+    fn picked_file_outside_scope_is_accepted_but_unpicked_is_rejected() {
+        let home = tmp("home");
+        let local = home.join("appdata");
+        let accounts = local.join("accounts");
+        std::fs::create_dir_all(&accounts).unwrap();
+        let docs = home.join("Documents");
+        let desk = home.join("Desktop");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&desk).unwrap();
+        let picked = desk.join("clip.mp4");
+        let unpicked = docs.join("secret.txt");
+        std::fs::write(&picked, b"x").unwrap();
+        std::fs::write(&unpicked, b"x").unwrap();
+        let scope = media_scope_roots(&local, &accounts);
+        let own = vec![local.clone()];
+        let pick_set = vec![std::fs::canonicalize(&picked).unwrap()];
+        let is_pick = |p: &Path| pick_set.iter().any(|x| x == p);
+        // a pick from Desktop/USB works
+        assert!(xfer_path_allowed(&std::fs::canonicalize(&picked).unwrap(), &scope, &own, is_pick));
+        // a file in ~/Documents the user never picked does not
+        assert!(!xfer_path_allowed(&std::fs::canonicalize(&unpicked).unwrap(), &scope, &own, is_pick));
+        // a ".." detour to it canonicalizes to the same unpicked file
+        let detour = desk.join("..").join("Documents").join("secret.txt");
+        assert!(!xfer_path_allowed(&std::fs::canonicalize(&detour).unwrap(), &scope, &own, is_pick));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn app_data_outside_the_scope_is_never_a_pick() {
+        let local = PathBuf::from("/data/app");
+        let accounts = local.join("accounts");
+        let scope = media_scope_roots(&local, &accounts);
+        let own = vec![local.clone()];
+        // even when the fs scope says "allowed" (it covers all of AppLocalData)
+        let always = |_: &Path| true;
+        assert!(!xfer_path_allowed(Path::new("/data/app/loop/identity.key"), &scope, &own, always));
+        assert!(xfer_path_allowed(Path::new("/data/app/uploads/a.bin"), &scope, &own, |_| false));
+        assert!(xfer_path_allowed(Path::new("/usb/x.bin"), &scope, &own, always));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escape_is_judged_by_its_target() {
+        let home = tmp("sym");
+        let local = home.join("appdata");
+        let uploads = local.join("uploads");
+        std::fs::create_dir_all(&uploads).unwrap();
+        std::fs::create_dir_all(local.join("loop")).unwrap();
+        let key = local.join("loop").join("identity.key");
+        std::fs::write(&key, b"k").unwrap();
+        std::os::unix::fs::symlink(&key, uploads.join("link.bin")).unwrap();
+        let scope = media_scope_roots(&local, &local.join("accounts"));
+        let canon = std::fs::canonicalize(uploads.join("link.bin")).unwrap();
+        assert!(!xfer_path_allowed(&canon, &scope, &[local.clone()], |_| true));
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
 
@@ -2099,51 +2211,16 @@ fn scoped_accounts_path(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, S
     // The core returns paths RELATIVE to the accounts dir (e.g.
     // accounts\\<uuid>\\dc.db-blobs\\<hash>.mp4) while the process CWD is the
     // install dir - resolve before canonicalizing or every access fails with
-    // os error 3.
-    let p = std::path::Path::new(path);
-    let absolute = if p.is_relative() {
-        // the core nests uuid dirs under a literal 'accounts' subdir of
-        // accounts_dir (observed on disk: accounts/accounts/<uuid>); resolve
-        // against the real accounts root so both layouts resolve
-        accounts_root(app).join(p)
-    } else {
-        p.to_path_buf()
-    };
-    let canon = std::fs::canonicalize(&absolute).map_err(|e| e.to_string())?;
-    // Canonicalize both sides: Windows canonical paths carry a \\?\ prefix
-    // while the base dirs don't. Scope = the whole AppLocalData root, not
-    // just the accounts subdir: uploads/ (resolve_upload_path) is a SIBLING
-    // of accounts/ and legitimately holds picked attachments pre-send —
-    // read_media_bytes must reach them too.
-    use tauri::path::BaseDirectory;
-    let mut roots: Vec<std::path::PathBuf> = Vec::new();
-    let base = app
-        .path()
-        .resolve(".", BaseDirectory::AppLocalData)
-        .map_err(|e| e.to_string())?;
-    let base_canon = std::fs::canonicalize(&base).unwrap_or(base);
-    roots.push(base_canon);
-    // #609: also scope the standard user document dirs (picker + xfer paths
-    // come from dialogs outside the app data dir), and resolve AppData too —
-    // the canonical form must sit under a consent root, not the lexical one.
-    for base_dir in [
-        BaseDirectory::AppData,
-        BaseDirectory::Document,
-        BaseDirectory::Download,
-        BaseDirectory::Picture,
-        BaseDirectory::Video,
-        BaseDirectory::Audio,
-    ] {
-        if let Ok(d) = app.path().resolve(".", base_dir) {
-            if let Ok(c) = std::fs::canonicalize(d) {
-                if !roots.contains(&c) {
-                    roots.push(c);
-                }
-            }
-        }
-    }
-    if !roots.iter().any(|r| canon.starts_with(r)) {
-        return Err("path outside allowed scope".into());
+    // os error 3. The core nests uuid dirs under a literal 'accounts' subdir
+    // of accounts_dir on some profiles, so resolve against the real root.
+    let canon = std::fs::canonicalize(absolute_core_path(app, path)).map_err(|e| e.to_string())?;
+    // #609: scope = accounts/ + uploads/ + xfer-in/, not the whole AppLocalData
+    // root (which also holds the Loop identity, p2p state, logs). uploads/ is a
+    // SIBLING of accounts/ and holds picked attachments pre-send, so
+    // read_media_bytes must reach it. Canonical on both sides: Windows paths
+    // carry a \\?\ prefix the base dirs don't (path_contained strips it).
+    if !path_contained(&media_roots(app)?, &canon) {
+        return Err("path outside the media directories".into());
     }
     // Strip the \\?\ prefix before returning: paths handed to the frontend
     // go through convertFileSrc, which percent-encodes it into asset URLs
