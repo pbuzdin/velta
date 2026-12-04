@@ -399,6 +399,12 @@ impl Smtp {
                         context,
                         "Failed to connect to SMTP transport {transport_id}: {err:#}."
                     );
+                    // Velta patch (#391): a connect-dead pin must survive a
+                    // restart — record_failure persists smtp_failure rows,
+                    // and sorted transports already rank failures last
+                    // (IFNULL(smtp_failure.id,0) ASC). In-memory
+                    // velta_connect_failed keeps the per-burst backoff.
+                    let _ = record_failure(context, transport_id).await;
                     self.velta_connect_failed
                         .insert(transport_id, tools::Time::now());
                 }
