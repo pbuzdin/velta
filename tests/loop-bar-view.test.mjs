@@ -67,7 +67,7 @@ test("#727 a successful pair refreshes the open loop list", () => {
   const app = strip(read("app/js/app.js"));
   const p2p = strip(read("app/js/p2p.js"));
   const between = (src, start, end) => src.slice(src.indexOf(start), src.indexOf(end, src.indexOf(start) + start.length));
-  assert.match(app, /addEventListener\("velta-p2p-paired", \(\) => \{ renderLocalChatCard\(\); \}\)/);
+  assert.match(app, /addEventListener\?\.\("velta-p2p-paired", \(\) => \{ renderLocalChatCard\(\); \}\)/);
   assert.match(between(app, "async function renderLocalChatCard", "async function renderLoopView"), /if \(listView === "loop"\) await renderLoopView\(\)/);
   assert.match(between(p2p, "function notifyPaired", "function openPairingModal"), /new CustomEvent\("velta-p2p-paired"\)/);
   assert.match(between(p2p, 'ev.kind === "pairing"', 'ev.kind === "error"'), /notifyPaired\(\)/);

@@ -2089,7 +2089,7 @@ async function renderLocalChatCard() {
   if (listView === "loop") await renderLoopView();
 }
 
-window.addEventListener("velta-p2p-paired", () => { renderLocalChatCard(); });
+window.addEventListener?.("velta-p2p-paired", () => { renderLocalChatCard(); });
 
 // The Loop bar view: the old hub card, lifted into the side-view shell.
 // Same model (hubModel), same actions, re-rendered on the same events.
