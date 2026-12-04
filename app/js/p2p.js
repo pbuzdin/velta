@@ -80,7 +80,10 @@ function ensureListener() {
 async function handleEvent(ev) {
   if (!ev?.kind) return;
   if (ev.kind === "pair-request") showPairRequest(ev.peerId, ev.name).catch(() => {});
-  if (ev.kind === "pairing") toast(ev.name ? t("Paired with {name}", { name: ev.name }) : t("Paired"));
+  if (ev.kind === "pairing") {
+    toast(ev.name ? t("Paired with {name}", { name: ev.name }) : t("Paired"));
+    notifyPaired();
+  }
   if (ev.kind === "error") {
     // Engine-side errors (connect timeouts on background retries) land in the
     // Diagnostics chat, not toasts: several queued connects can fail at once
@@ -114,8 +117,12 @@ async function showPairRequest(peerId, name) {
       deny.addEventListener("click", () => { resolve(false); close(); });
       ok.addEventListener("click", () => { resolve(true); close(); });
     });
-    await tauriInvoke()("p2p_approve_pair", { nodeId: peerId, accept: accepted })
-      .catch(err => toast(String(err?.message || err)));
+    try {
+      await tauriInvoke()("p2p_approve_pair", { nodeId: peerId, accept: accepted });
+      if (accepted) notifyPaired();
+    } catch (err) {
+      toast(String(err?.message || err));
+    }
   } finally {
     pairRequestOpen = false;
   }
@@ -135,6 +142,7 @@ export async function pairNearbyFlow(invoke, id) {
   }
   close();
   toast(peer?.name ? t("Paired with {name}", { name: peer.name }) : t("Paired"));
+  notifyPaired();
 }
 
 function shortId(nodeId) {
@@ -196,6 +204,11 @@ export async function addContact(invoke) {
   clearInterval(creep);
   close();
   toast(peer?.name ? t("Paired with {name}", { name: peer.name }) : t("Paired"));
+  notifyPaired();
+}
+
+function notifyPaired() {
+  window.dispatchEvent(new CustomEvent("velta-p2p-paired"));
 }
 
 function openPairingModal() {
