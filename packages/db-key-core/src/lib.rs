@@ -261,29 +261,46 @@ pub fn bak_superseded(
 ) -> Result<(), String> {
     let plain = open_with(bak, bak_key)?;
     let enc = open_with(db, Some(key_hex))?;
-    let addr = |c: &Connection| -> Option<String> {
-        c.query_row("SELECT value FROM config WHERE keyname='addr'", [], |r| r.get(0))
-            .ok()
+    // Only "no row" and "no such table/column" (SQLITE_ERROR) mean "this
+    // database holds no identity". Any other failure (not a database, wrong
+    // key, busy, I/O, corrupt) means the file could not be READ, which proves
+    // nothing: keep the backup instead of deleting it as identityless.
+    fn absent<T: Default>(r: rusqlite::Result<T>) -> Result<T, String> {
+        match r {
+            Ok(v) => Ok(v),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(T::default()),
+            // Prepare errors (no such table/column) arrive as SqlInputError.
+            Err(rusqlite::Error::SqliteFailure(e, _))
+            | Err(rusqlite::Error::SqlInputError { error: e, .. })
+                if e.code == rusqlite::ErrorCode::Unknown =>
+            {
+                Ok(T::default())
+            }
+            Err(e) => Err(format!("cannot read identity: {e}")),
+        }
+    }
+    let addr = |c: &Connection| -> Result<Option<String>, String> {
+        absent(c.query_row("SELECT value FROM config WHERE keyname='addr'", [], |r| {
+            r.get::<_, Option<String>>(0)
+        }))
     };
-    let keys = |c: &Connection| -> String {
-        c.query_row(
+    let keys = |c: &Connection| -> Result<String, String> {
+        absent(c.query_row(
             "SELECT coalesce(group_concat(hex(public_key)), '') FROM \
              (SELECT public_key FROM keypairs ORDER BY id)",
             [],
             |r| r.get::<_, Option<String>>(0),
-        )
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+        ))
+        .map(Option::unwrap_or_default)
     };
-    let (bak_addr, bak_keys) = (addr(&plain), keys(&plain));
+    let (bak_addr, bak_keys) = (addr(&plain)?, keys(&plain)?);
     if bak_addr.is_none() && bak_keys.is_empty() {
         return Ok(());
     }
-    if bak_addr != addr(&enc) {
+    if bak_addr != addr(&enc)? {
         return Err("identity (addr) differs from backup".to_string());
     }
-    if bak_keys != keys(&enc) {
+    if bak_keys != keys(&enc)? {
         return Err("key material differs from backup".to_string());
     }
     Ok(())
@@ -812,5 +829,38 @@ mod tests {
         // Clearing a leftover `rekeying` marker is the HOST's job (the shim's
         // `prepare` owns rekeys; `prepare_dbs` here only knows the `migrating`
         // marker) — covered by the shim's own rekey tests, not here.
+    }
+
+    /// A backup that cannot be READ (not a database, or opened with the wrong
+    /// key) proves nothing and must be kept, never dropped as "identityless".
+    #[test]
+    fn unreadable_backup_is_kept() {
+        let dir = tmpdir("bak-unreadable");
+        let db = dir.join("dc.db");
+        {
+            let c = Connection::open(&db).unwrap();
+            c.pragma_update(None, "key", format!("x'{KEY}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 INSERT INTO config (keyname, value) VALUES ('addr', 'me@example.org');",
+            )
+            .unwrap();
+        }
+        // Garbage where the backup should be.
+        let junk = dir.join("junk.bak");
+        fs::write(&junk, vec![0xA5u8; 8192]).unwrap();
+        assert!(bak_superseded(&db, &junk, None, KEY).is_err(), "garbage backup must be kept");
+        // An encrypted backup opened with the wrong key.
+        let enc_bak = dir.join("enc.bak");
+        {
+            let c = Connection::open(&enc_bak).unwrap();
+            c.pragma_update(None, "key", format!("x'{OTHER}'")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 INSERT INTO config (keyname, value) VALUES ('addr', 'me@example.org');",
+            )
+            .unwrap();
+        }
+        assert!(bak_superseded(&db, &enc_bak, Some(KEY), KEY).is_err(), "wrong-key backup must be kept");
     }
 }
