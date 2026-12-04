@@ -120,6 +120,21 @@ class LoopRulesTest {
     }
 
     @Test
+    fun fileProgressReportsOnlyFailuresAndCompletion() {
+        fun push(body: String) = parseLoopPush("""{"method":"p2p-event","params":{"kind":"file-progress","peerId":"p","id":"f",$body}}""")
+        val failed = push(""""dir":"send","failed":true,"reason":"peer went away"""") as LoopEvent.SendFailed
+        assertEquals("p2p:p", failed.chatId)
+        assertEquals("p", failed.peerId)
+        assertEquals("f", failed.id)
+        assertEquals("peer went away", failed.reason)
+        // The user's own cancel and a failed receive are not a send failure.
+        assertTrue(push(""""dir":"send","failed":true,"cancelled":true""") is LoopEvent.Refresh)
+        assertTrue(push(""""dir":"recv","failed":true,"reason":"x"""") is LoopEvent.Refresh)
+        assertTrue(push(""""dir":"send","done":true""") is LoopEvent.Refresh)
+        assertEquals(LoopEvent.Ignore, push(""""dir":"send","got":10,"size":100"""))
+    }
+
+    @Test
     fun menuTypingAndUnpairText() {
         assertTrue(loopTypingWanted(null))
         assertFalse(loopTypingWanted("0"))

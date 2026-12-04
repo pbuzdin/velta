@@ -268,6 +268,8 @@ sealed interface LoopEvent {
     data class Typing(val chatId: String, val sender: String, val on: Boolean) : LoopEvent
     data class PairRequest(val peerId: String, val name: String) : LoopEvent
     data class Refresh(val chatId: String?) : LoopEvent
+    /** A 1:1 file send ended without arriving. [peerId] and [id] feed resume and cancel. */
+    data class SendFailed(val chatId: String, val peerId: String, val id: String, val reason: String) : LoopEvent
     data object Ignore : LoopEvent
 }
 
@@ -292,6 +294,14 @@ fun parseLoopPush(line: String): LoopEvent {
                 else -> null
             }
             LoopEvent.Refresh(chat)
+        }
+        // Progress ticks are noise; the engine reports a send failing only here.
+        // A cancel is the user's own doing, so it stays quiet.
+        "file-progress" -> when {
+            p.str("dir") == "send" && p.bool("failed") && !p.bool("cancelled") ->
+                LoopEvent.SendFailed(loopPeerChatId(p.str("peerId")), p.str("peerId"), p.str("id"), p.str("reason"))
+            p.bool("done") || p.bool("failed") -> LoopEvent.Refresh(p.str("peerId").takeIf { it.isNotEmpty() }?.let(::loopPeerChatId))
+            else -> LoopEvent.Ignore
         }
         else -> LoopEvent.Ignore
     }
@@ -376,6 +386,15 @@ class VeltaLoop(private val client: RpcClient) : AutoCloseable {
             "p2p_send_file",
             RpcClient.params(RpcClient.param(peer), RpcClient.param(path), RpcClient.param(name), RpcClient.param(caption)),
         )
+    }
+
+    /** Retries an interrupted 1:1 send from what the receiver already holds. Throws when nothing is parked. */
+    suspend fun resumeFile(peer: String, id: String) {
+        client.call("p2p_resume_file", RpcClient.params(RpcClient.param(peer), RpcClient.param(id)))
+    }
+
+    suspend fun cancelFile(peer: String, id: String) {
+        client.call("p2p_cancel_file", RpcClient.params(RpcClient.param(peer), RpcClient.param(id)))
     }
 
     suspend fun sendGroupFile(gid: String, path: String, name: String, caption: String) {

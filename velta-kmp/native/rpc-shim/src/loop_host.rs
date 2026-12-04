@@ -255,6 +255,25 @@ async fn call(engine: &Arc<P2p>, method: &str, params: &Value) -> Result<Value> 
             .map_err(|e| anyhow!("{e}"))??;
             Ok(json!({ "id": id, "path": path.to_string_lossy() }))
         }
+        // #454: Retry / Cancel of a 1:1 transfer, as the desktop shell exposes them.
+        "p2p_resume_file" => {
+            let engine = engine.clone();
+            let peer = arg(params, 0);
+            let id = arg(params, 1);
+            tokio::task::spawn_blocking(move || engine.resume_file(&peer, &id))
+                .await
+                .map_err(|e| anyhow!("{e}"))??;
+            Ok(Value::Null)
+        }
+        "p2p_cancel_file" => {
+            let engine = engine.clone();
+            let peer = arg(params, 0);
+            let id = arg(params, 1);
+            tokio::task::spawn_blocking(move || engine.cancel_file(&peer, &id))
+                .await
+                .map_err(|e| anyhow!("{e}"))??;
+            Ok(Value::Null)
+        }
         "p2p_group_send_file" => {
             let engine = engine.clone();
             let gid = arg(params, 0);
