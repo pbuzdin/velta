@@ -201,6 +201,17 @@ pub async fn p2p_set_enabled(
 ) -> Result<(), String> {
     *state.enabled.lock().unwrap() = enabled;
     if enabled {
+        // The page asks on load, usually before the desktop boot has read the
+        // database key. An engine started now would run keyless (plaintext
+        // state files, no sealed vault) and the boot's own start would then
+        // find the slot taken. Wait until the key is in place.
+        #[cfg(not(target_os = "android"))]
+        {
+            use tauri::Manager;
+            if let Some(boot) = app.try_state::<crate::RpcState>() {
+                boot.wait_for_boot().await;
+            }
+        }
         let dir = state
             .dir
             .lock()

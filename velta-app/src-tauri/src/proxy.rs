@@ -211,6 +211,7 @@ mod imp {
     }
 
     /// Called once the core is up: point the profiles at the selected proxy.
+    #[cfg(target_os = "android")]
     pub fn boot(app: &crate::Host) {
         *HOST.lock().unwrap() = Some(app.clone());
         // Always run the proxy keeper, selected proxy or not: a profile
@@ -220,6 +221,15 @@ mod imp {
         // updates it.
         start_applier(app.clone());
         tauri::async_runtime::spawn(apply_proxy());
+    }
+
+    /// [`boot`], awaited: the profiles carry the selected proxy (or have a
+    /// stale one cleared) when this returns, so IO can start behind it.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub async fn boot_now(app: &crate::Host) {
+        *HOST.lock().unwrap() = Some(app.clone());
+        start_applier(app.clone());
+        apply_proxy().await;
     }
 
     /// The WebSocket transport's proxy: stored here and written by the same
@@ -379,7 +389,10 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "android")]
 pub use imp::boot;
+#[cfg_attr(target_os = "android", allow(unused_imports))]
+pub use imp::boot_now;
 // The WS transport's app module is the only consumer (android + windows);
 // macOS denies dead code, so these stay off that target.
 #[cfg(any(target_os = "android", windows))]

@@ -31,8 +31,8 @@ test("#197 desktop: db key heartbeat before sidecar; transports after proxy/ws b
   const spawn = sidecar.slice(sidecar.indexOf("fn spawn_sidecar"), sidecar.indexOf("fn resolve_web_line"));
   const spawned = spawn.indexOf('log("boot: sidecar spawned")');
   const rpc = spawn.indexOf('log("boot: rpc session ready")');
-  const proxy = spawn.indexOf("proxy::boot(");
-  const ws = spawn.indexOf("ws_transport::boot(");
+  const proxy = spawn.indexOf("proxy::boot_now(");
+  const ws = spawn.indexOf("ws_transport::boot_now(");
   const transports = spawn.indexOf('log("boot: transports booted")');
   assert.ok(spawned > 0 && rpc > spawned, "sidecar then rpc");
   assert.ok(proxy > rpc && ws > proxy && transports > ws, "transports after proxy/ws boot");
@@ -59,10 +59,12 @@ test("#197 android: headless init emits the stages it reaches", () => {
 
 test("desktop boot gate: Ready only after the transports, no timeout, send_replace", () => {
   // The page's rpc() is released AFTER proxy::boot / ws_transport::boot ran.
-  const proxy = sidecar.indexOf("crate::proxy::boot(");
-  const ws = sidecar.indexOf("crate::ws_transport::boot(");
+  const proxy = sidecar.indexOf("crate::proxy::boot_now(");
+  const ws = sidecar.indexOf("crate::ws_transport::boot_now(");
   const ready = sidecar.indexOf("st.mark_boot_ready()");
   assert.ok(proxy > 0 && ws > proxy && ready > ws, "mark_boot_ready after proxy + ws_transport boot");
+  // the boots are awaited, and the reader thread runs before them
+  assert.ok(sidecar.indexOf("sidecar reader thread started") < proxy, "reader thread before the awaited boots");
   // replace_stdin only moves Starting/Failed -> Spawned; it must not signal Ready.
   const rs = lib.slice(lib.indexOf("pub(crate) fn replace_stdin"), lib.indexOf("pub(crate) fn mark_boot_ready"));
   assert.doesNotMatch(rs, /DesktopBoot::Ready/);

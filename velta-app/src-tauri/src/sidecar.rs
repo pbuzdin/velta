@@ -64,6 +64,10 @@ use std::sync::Mutex;
 /// the process env, so re-keying means a new process).
 #[cfg(not(target_os = "android"))]
 static SIDECAR_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
+/// Serializes [`spawn_sidecar`] (boot spawn vs PIN/Hello unlock respawns).
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+/// Upper bound for applying the proxy / WebSocket transport at boot.
+const TRANSPORT_BOOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -112,6 +116,10 @@ fn find_sidecar(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
 /// `first` runs the one-time proxy boots. `probe_db_lock` is the caller's job.
 #[cfg(not(target_os = "android"))]
 pub(crate) fn spawn_sidecar(app: &tauri::AppHandle, key: Option<String>, first: bool) {
+    // One spawn at a time: a PIN/Hello unlock racing the boot spawn (or a
+    // second unlock) would otherwise kill each other's child between
+    // `take()` and the new `spawn`, or swap stdin twice.
+    let spawn_guard = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     set_attachment_db_key(key.as_deref());
     if let Some(mut child) = SIDECAR_CHILD.lock().unwrap().take() {
         crate::log("stopping the previous sidecar");
@@ -183,19 +191,6 @@ pub(crate) fn spawn_sidecar(app: &tauri::AppHandle, key: Option<String>, first: 
             crate::log("boot: sidecar spawned");
             crate::log("boot: rpc session ready");
             set_sidecar_status(app, serde_json::json!({"running": true, "stage": "ready"}));
-            if first {
-                // Re-apply the selected SOCKS5 proxy before the page can start IO.
-                crate::proxy::boot(&Host::from_app(app));
-                crate::ws_transport::boot(&Host::from_app(app));
-                crate::log("boot: transports booted");
-            }
-            // Only now may the page's rpc() start IO: stdin was swapped in above
-            // (shell-internal callers were released then), the transports are
-            // applied. Also lifts a `Failed` left by an earlier failed spawn.
-            if let Some(st) = app.try_state::<RpcState>() {
-                st.mark_boot_ready();
-            }
-
             let app_handle = app.clone();
             std::thread::spawn(move || {
                 crate::log("sidecar reader thread started");
@@ -236,6 +231,40 @@ pub(crate) fn spawn_sidecar(app: &tauri::AppHandle, key: Option<String>, first: 
             // reports "stopped" when stdout closes, and the next spawn's
             // kill()+wait() reaps it. Taking it here would make every
             // respawn (lock/unlock) leak the previous keyed core.
+            drop(spawn_guard);
+
+            // The reader thread above must already run here: the proxy keeper
+            // and the WebSocket transport talk to the core (`sidecar_call`),
+            // and their answers arrive through it.
+            if first {
+                // Apply the selected SOCKS5 proxy / WebSocket transport and
+                // WAIT for it: the page may start IO as soon as the boot is
+                // `Ready`, and IO started earlier would reach the relay
+                // directly (or a dead local port). Bounded, so a hung
+                // transport cannot hold the page back forever.
+                tauri::async_runtime::block_on(async {
+                    let host = Host::from_app(app);
+                    let boots = async {
+                        crate::proxy::boot_now(&host).await;
+                        crate::ws_transport::boot_now(&host).await;
+                        // The WebSocket transport publishes its local proxy
+                        // while it boots; write it into the profiles too.
+                        #[cfg(windows)]
+                        crate::proxy::boot_now(&host).await;
+                    };
+                    if tokio::time::timeout(TRANSPORT_BOOT_TIMEOUT, boots).await.is_err() {
+                        crate::log("boot: transports not applied within the bound; continuing");
+                    }
+                });
+                crate::log("boot: transports booted");
+            }
+            // Only now may the page's rpc() start IO: stdin was swapped in
+            // above (shell-internal callers were released then), the
+            // transports are applied. Also lifts a `Failed` left by an
+            // earlier failed spawn.
+            if let Some(st) = app.try_state::<RpcState>() {
+                st.mark_boot_ready();
+            }
         }
         Err(e) => {
             crate::log(&format!("failed to start sidecar: {e}"));

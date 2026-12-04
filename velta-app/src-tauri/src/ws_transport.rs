@@ -927,24 +927,13 @@ mod app {
 #[cfg(any(target_os = "android", windows))]
 pub use app::deactivate_for_proxy;
 
-#[cfg(any(target_os = "android", windows))]
-#[cfg_attr(target_os = "android", allow(dead_code))]
-pub fn boot(app: &crate::Host) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move { app::boot(&app).await });
-}
-#[cfg(not(any(target_os = "android", windows)))]
-pub fn boot(_app: &crate::Host) {}
-
 /// boot, awaited: the server listens (and the profiles' proxy is set) when
 /// this returns, so IO can start behind it.
 #[cfg(any(target_os = "android", windows))]
-#[cfg_attr(windows, allow(dead_code))]
 pub async fn boot_now(app: &crate::Host) {
     app::boot(app).await;
 }
 #[cfg(not(any(target_os = "android", windows)))]
-#[allow(dead_code)]
 pub async fn boot_now(_app: &crate::Host) {}
 
 #[cfg(any(target_os = "android", windows))]
