@@ -68,6 +68,11 @@ pub(crate) struct Smtp {
     /// on success). A pinned send transport that failed within
     /// `VELTA_PIN_BACKOFF` is tried second, not first.
     pub(crate) velta_connect_failed: std::collections::BTreeMap<u32, tools::Time>,
+
+    /// Velta patch (#391): consecutive connect failures per transport (cleared
+    /// on a successful connect). A transport is demoted persistently only
+    /// after `VELTA_CONNECT_DEMOTE_AFTER` in a row.
+    pub(crate) velta_connect_streak: std::collections::BTreeMap<u32, u32>,
 }
 
 /// Velta patch (#11, re-apply on core upgrades): ui config key holding the
@@ -107,6 +112,31 @@ pub(crate) async fn velta_pinned_transport(context: &Context) -> Result<Option<u
         .sql
         .query_get_value("SELECT id FROM transports WHERE addr=?", (addr,))
         .await
+}
+
+/// Velta patch (#391): how many connect failures in a row (no successful
+/// connect between) it takes to forget a transport's last success and persist
+/// an `smtp_failure` row. One flaky connect must not make core forget a
+/// working relay: the row survives restarts and, with a pin, backs it off for
+/// `VELTA_PIN_BACKOFF` after every restart.
+pub(crate) const VELTA_CONNECT_DEMOTE_AFTER: u32 = 3;
+
+/// Velta patch (#391): count a failed connect to `transport_id`. Returns
+/// whether the transport was demoted: only the `VELTA_CONNECT_DEMOTE_AFTER`-th
+/// consecutive failure (and later ones) calls `record_failure`; earlier ones
+/// leave `smtp_success` / `smtp_failure` untouched.
+async fn velta_note_connect_failure(
+    context: &Context,
+    streak: &mut std::collections::BTreeMap<u32, u32>,
+    transport_id: u32,
+) -> Result<bool> {
+    let count = streak.entry(transport_id).or_insert(0);
+    *count = count.saturating_add(1);
+    if *count < VELTA_CONNECT_DEMOTE_AFTER {
+        return Ok(false);
+    }
+    record_failure(context, transport_id).await?;
+    Ok(true)
 }
 
 /// Velta patch (#11): whether the pin is backing off after a recent connect
@@ -392,6 +422,7 @@ impl Smtp {
                     self.sending_transport
                         .store(transport_id, std::sync::atomic::Ordering::SeqCst);
                     self.velta_connect_failed.remove(&transport_id);
+                    self.velta_connect_streak.remove(&transport_id);
                     return Ok(());
                 }
                 Err(err) => {
@@ -399,12 +430,24 @@ impl Smtp {
                         context,
                         "Failed to connect to SMTP transport {transport_id}: {err:#}."
                     );
-                    // Velta patch (#391): a connect-dead pin must survive a
-                    // restart — record_failure persists smtp_failure rows,
-                    // and sorted transports already rank failures last
-                    // (IFNULL(smtp_failure.id,0) ASC). In-memory
-                    // velta_connect_failed keeps the per-burst backoff.
-                    let _ = record_failure(context, transport_id).await;
+                    // Velta patch (#391): a connect-dead relay must stay
+                    // deprioritized across restarts, but one flaky connect
+                    // must not make core forget a working one: persist the
+                    // failure (smtp_failure row, smtp_success dropped) only
+                    // after VELTA_CONNECT_DEMOTE_AFTER failures in a row.
+                    // The in-memory backoff below covers the current burst.
+                    if let Err(err) = velta_note_connect_failure(
+                        context,
+                        &mut self.velta_connect_streak,
+                        transport_id,
+                    )
+                    .await
+                    {
+                        warn!(
+                            context,
+                            "Failed to record connect failure for {transport_id}: {err:#}."
+                        );
+                    }
                     self.velta_connect_failed
                         .insert(transport_id, tools::Time::now());
                 }

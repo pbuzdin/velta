@@ -155,6 +155,84 @@ async fn test_velta_pin_backoff() -> Result<()> {
     Ok(())
 }
 
+async fn rows(t: &TestContext, table: &str, id: u32) -> Result<usize> {
+    t.sql
+        .count(
+            &format!("SELECT COUNT(*) FROM {table} WHERE transport_id=?"),
+            (id,),
+        )
+        .await
+}
+
+// Velta patch (#391): one flaky connect must not make core forget a working
+// relay. Failures below VELTA_CONNECT_DEMOTE_AFTER in a row leave the
+// persisted order alone; the N-th demotes (success dropped, failure row);
+// a successful connect resets the count, and a send success clears the row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_connect_failure_demotes_after_streak() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let t = &tcm.unconfigured().await;
+
+    transport::add_pseudo_transport(t, "foo@example.net").await?;
+    transport::add_pseudo_transport(t, "bar@example.net").await?;
+    let transports = super::upstream_sorted_transports(t).await?;
+    let [(id_foo, _), (id_bar, _)] = transports[..] else {
+        panic!("Unexpected number of transports");
+    };
+    let ids = |v: Vec<(u32, crate::transport::ConfiguredLoginParam)>| {
+        v.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+
+    // bar is the working relay.
+    super::record_success(t, id_bar).await?;
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_bar, id_foo]
+    );
+
+    // Failures below the threshold change nothing persistent.
+    let mut streak = std::collections::BTreeMap::new();
+    for _ in 1..super::VELTA_CONNECT_DEMOTE_AFTER {
+        assert!(!super::velta_note_connect_failure(t, &mut streak, id_bar).await?);
+        assert_eq!(rows(t, "smtp_success", id_bar).await?, 1);
+        assert_eq!(rows(t, "smtp_failure", id_bar).await?, 0);
+        assert_eq!(
+            ids(super::upstream_sorted_transports(t).await?),
+            [id_bar, id_foo]
+        );
+    }
+    // Nothing for the pin to seed after a "restart" either.
+    let mut fresh = std::collections::BTreeMap::new();
+    super::velta_seed_send_failure(t, Some(id_bar), &mut fresh).await?;
+    assert!(fresh.is_empty());
+
+    // A successful connect resets the count: the next failure starts over.
+    streak.remove(&id_bar);
+    assert!(!super::velta_note_connect_failure(t, &mut streak, id_bar).await?);
+    assert_eq!(rows(t, "smtp_failure", id_bar).await?, 0);
+
+    // N in a row: the relay is demoted persistently.
+    for _ in 1..super::VELTA_CONNECT_DEMOTE_AFTER - 1 {
+        assert!(!super::velta_note_connect_failure(t, &mut streak, id_bar).await?);
+    }
+    assert!(super::velta_note_connect_failure(t, &mut streak, id_bar).await?);
+    assert_eq!(rows(t, "smtp_success", id_bar).await?, 0);
+    assert_eq!(rows(t, "smtp_failure", id_bar).await?, 1);
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_foo, id_bar]
+    );
+
+    // A later successful send restores it.
+    super::record_success(t, id_bar).await?;
+    assert_eq!(rows(t, "smtp_failure", id_bar).await?, 0);
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_bar, id_foo]
+    );
+    Ok(())
+}
+
 // Velta patch (#11, core 2.64+): when the pinned transport rejects a send,
 // upstream's smtp_failure fallback wins; the pin is retried after the
 // backoff expires, and a successful send clears the failure for good.
