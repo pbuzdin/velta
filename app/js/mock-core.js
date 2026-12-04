@@ -350,6 +350,7 @@ export class MockCore extends EventTarget {
       const from = [2, 4, 6][Math.floor(Math.random() * 3)];
       const m = this._mkMsg(chat, { from, text: LOREM[Math.floor(Math.random() * LOREM.length)], ts: Date.now(), state: "received" });
       chat.messages.push(m);
+      this._msgIndex = null;
       m.unread = true;
       chat.unread++;
       this._emit("incoming-msg", { chatId: chat.id, msg: this._decorate(m) });
@@ -403,10 +404,8 @@ export class MockCore extends EventTarget {
   // Call state for demo call messages (viewtype "call"): completed with the
   // stored duration.
   async callState(msgId) {
-    for (const chat of this.chats) {
-      const m = chat.messages.find(x => x.id === msgId && x.viewtype === "call");
-      if (m) return { kind: "Completed", duration: m.callDuration || 0 };
-    }
+    const m = this._msgById().get(msgId);
+    if (m && m.viewtype === "call") return { kind: "Completed", duration: m.callDuration || 0 };
     throw new Error("not a call message");
   }
 
@@ -813,6 +812,7 @@ export class MockCore extends EventTarget {
     const chat = this.chats.find(c => c.kind === "device");
     const m = this._mkMsg(chat, { from: 0, text, fromDevice: true });
     chat.messages.push(m);
+    this._msgIndex = null;
     return m.id;
   }
 
@@ -858,9 +858,10 @@ export class MockCore extends EventTarget {
 
   async getMessagesByIds(ids = []) {
     const out = [];
+    const index = this._msgById();
     for (const id of ids) {
-      const m = await this.getMessage(id);
-      if (m) out.push(m);
+      const m = index.get(id);
+      if (m) out.push(this._decorate(m));
     }
     return out;
   }
@@ -882,12 +883,16 @@ export class MockCore extends EventTarget {
   }
 
   // Velta #14 reply-thread queries, mirrored over the mock store (quote.id).
+  // Single pass (#682): the old per-message `messages.some()` made this
+  // O(n²) and dominated a 50k-message mock chat open.
   async getReplyCounts(chatId) {
     const chat = this.chats.find(c => c.id === chatId);
     const out = {};
-    for (const m of chat?.messages || []) {
+    if (!chat) return out;
+    const ids = new Set(chat.messages.map(m => m.id));
+    for (const m of chat.messages) {
       const q = Number(m.quote?.id || 0);
-      if (q && chat.messages.some(x => x.id === q)) out[q] = (out[q] || 0) + 1;
+      if (q && ids.has(q)) out[q] = (out[q] || 0) + 1;
     }
     return out;
   }
@@ -897,12 +902,26 @@ export class MockCore extends EventTarget {
     return (chat?.messages || []).filter(m => Number(m.quote?.id || 0) === messageId).sort((a, b) => a.ts - b.ts || a.id - b.id).map(m => m.id);
   }
 
-  async getMessage(msgId) {
-    for (const chat of this.chats) {
-      const m = chat.messages.find(x => x.id === msgId);
-      if (m) return this._decorate(m);
+  // msgId → message, built on first lookup and dropped on every structural
+  // change (push/delete below), so per-id lookups stay O(1) instead of
+  // scanning every chat's history (#682 — the UI calls getMessage per
+  // message in the pinned bar and the thread panel). First insert wins,
+  // matching the old chats-in-order find().
+  _msgById() {
+    if (!this._msgIndex) {
+      this._msgIndex = new Map();
+      for (const chat of this.chats) {
+        for (const m of chat.messages) {
+          if (!this._msgIndex.has(m.id)) this._msgIndex.set(m.id, m);
+        }
+      }
     }
-    return null;
+    return this._msgIndex;
+  }
+
+  async getMessage(msgId) {
+    const m = this._msgById().get(msgId);
+    return m ? this._decorate(m) : null;
   }
 
   // Demo twin of rpc-core.searchMessages: substring filter over stored texts,
@@ -965,6 +984,7 @@ export class MockCore extends EventTarget {
     if (file) { over.filePath = file; over.downloadState = "Done"; }
     const m = this._mkMsg(c, over);
     c.messages.push(m);
+    this._msgIndex = null;
     this._emit("msg-sent", { chatId, msg: this._decorate(m) });
     // simulate network -> delivered. The double tick needs a recipient's
     // MDN (#53): in single chats the peer's client fetches mail a few
@@ -999,6 +1019,7 @@ export class MockCore extends EventTarget {
       const replyTimer = setTimeout(() => {
         const reply = this._mkMsg(c, { from: c.contactId, text: LOREM[Math.floor(Math.random() * LOREM.length)], ts: Date.now() });
         c.messages.push(reply);
+        this._msgIndex = null;
         reply.unread = true;
         c.unread++;
         this._emit("incoming-msg", { chatId, msg: this._decorate(reply) });
@@ -1025,6 +1046,7 @@ export class MockCore extends EventTarget {
     const c = this.chats.find(x => x.id === chatId);
     if (!c) return;
     c.messages = c.messages.filter(m => !ids.includes(m.id));
+    this._msgIndex = null;
     this._emit("msgs-deleted", { chatId, ids });
     this._emit("chat-updated", { chatId });
   }
@@ -1043,6 +1065,7 @@ export class MockCore extends EventTarget {
     const idx = this.chats.findIndex(x => x.id === chatId);
     if (idx < 0) return;
     this.chats.splice(idx, 1);
+    this._msgIndex = null;
     this._emit("chat-updated", { chatId });
   }
 
@@ -1056,6 +1079,7 @@ export class MockCore extends EventTarget {
         m.starred = true;
         const copy = this._mkMsg(saved, { ...structuredClone(m), id: undefined, originalMsgId: m.id, fwdFrom: m.from === 1 ? "You" : this._decorate(m).fromContact.name, ts: Date.now() });
         saved.messages.push(copy);
+        this._msgIndex = null;
       }
     }
     this._emit("chat-updated", { chatId: fromChatId });
@@ -1071,6 +1095,7 @@ export class MockCore extends EventTarget {
       if (m) {
         const copy = this._mkMsg(dst, { ...structuredClone(m), id: undefined, from: 1, fwdFrom: m.from === 1 ? "You" : this._decorate(m).fromContact.name, ts: Date.now(), state: "sent", quote: null, reactions: null });
         dst.messages.push(copy);
+        this._msgIndex = null;
       }
     }
     this._emit("chat-updated", { chatId: toChatId });
@@ -1145,6 +1170,7 @@ export class MockCore extends EventTarget {
       messages: [this._mkMsg({ id }, { kind: "service", text: kind === "group" ? `Group "${name}" created` : kind === "channel" ? `Channel "${name}" created` : "Messages are end-to-end encrypted.", ts: Date.now() })],
     };
     this.chats.push(chat);
+    this._msgIndex = null;
     if (kind === "group") this._extraMembers[id] = [...(contactIds || [])];
     this._emit("chat-updated", { chatId: id });
     return id;
