@@ -1759,13 +1759,81 @@ fn app_local_data_dir(app: &tauri::AppHandle) -> PathBuf {
         .unwrap_or_else(|_| log_dir().join(".."))
 }
 
-// Files the blobfile/media servers may serve: anything under the app-local
-// data root -- account blobs AND uploads/ (staged composer attachments live
-// there, a SIBLING of accounts/, which is why scoping to accounts_dir alone
-// 404'd every #504 video preview; read_media_bytes already scopes this wide).
-// Never anything outside the root.
+// Files the blobfile/media servers may serve (#609). Both gates take the
+// canonical path (symlinks and `..` already resolved), so this is a pure
+// prefix check:
+//  - uploads/ (staged composer attachments, a sibling of accounts/),
+//  - accounts/xfer-in/ (Velta Dash downloads),
+//  - anything inside a `*-blobs` dir under accounts/ (core `dc.db-blobs`,
+//    Loop `p2p-blobs`, which also holds received folder zips),
+//  - outside the app-local data root: only what the user picked or opened
+//    with Velta (`MEDIA_PICK`, i.e. `picked::user_pick`; a picked folder
+//    covers its children).
+// Everything else under the root (accounts.toml, dc.db, key wraps, the p2p
+// vault, thumbs/, velta.log) is refused.
 fn media_scope_allows(root_canon: &Path, fpath_canon: &Path) -> bool {
-    fpath_canon.starts_with(root_canon)
+    media_serve_allowed(fpath_canon, root_canon, &|p: &Path| MEDIA_PICK.get().is_some_and(|f| f(p)))
+}
+
+type MediaPickFn = Box<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// Set once at startup. Unset (unit tests): nothing counts as picked.
+static MEDIA_PICK: std::sync::OnceLock<MediaPickFn> = std::sync::OnceLock::new();
+
+fn media_serve_allowed(canon: &Path, local_data: &Path, is_pick: &dyn Fn(&Path) -> bool) -> bool {
+    let canon = without_verbatim(canon);
+    let root = without_verbatim(local_data);
+    match canon.strip_prefix(&root) {
+        Ok(rel) => media_rel_allowed(rel),
+        Err(_) => is_pick(&canon),
+    }
+}
+
+/// `rel` is relative to the app-local data root.
+fn media_rel_allowed(rel: &Path) -> bool {
+    use std::path::Component;
+    let mut names: Vec<&str> = Vec::new();
+    for c in rel.components() {
+        match c {
+            Component::Normal(n) => match n.to_str() {
+                Some(n) => names.push(n),
+                None => return false,
+            },
+            // `..`, `.`, a drive or a root: never inside the app root.
+            _ => return false,
+        }
+    }
+    // Needs a directory and a file name.
+    let Some((_file, dirs)) = names.split_last() else { return false };
+    match dirs.split_first() {
+        Some((&"uploads", _)) => true,
+        Some((&"accounts", sub)) => sub
+            .iter()
+            .enumerate()
+            .any(|(i, d)| d.ends_with("-blobs") || (i == 0 && *d == "xfer-in")),
+        _ => false,
+    }
+}
+
+/// Whether the user picked or opened `canon` (outside Velta's own dirs).
+/// `fs:default` puts every app dir (config, data, local data, cache, log)
+/// in the static fs scope, so those are excluded first.
+fn media_pick_evidence(app: &tauri::AppHandle, canon: &Path) -> bool {
+    use tauri::path::BaseDirectory;
+    for base in [
+        BaseDirectory::AppLocalData,
+        BaseDirectory::AppData,
+        BaseDirectory::AppConfig,
+        BaseDirectory::AppCache,
+        BaseDirectory::AppLog,
+    ] {
+        if let Ok(dir) = app.path().resolve(".", base) {
+            if canon.starts_with(without_verbatim(&canonical_dir(dir))) {
+                return false;
+            }
+        }
+    }
+    picked::user_pick(app, canon)
 }
 
 // "bytes=a-b" | "bytes=a-" | "bytes=-n" → inclusive (start, end)
@@ -6752,6 +6820,8 @@ pub fn run() {
                 };
                 // The serve root is the app-local data dir, not accounts_dir:
                 // staged composer attachments live in uploads/, a sibling.
+                let pick_app = app.handle().clone();
+                let _ = MEDIA_PICK.set(Box::new(move |p: &Path| media_pick_evidence(&pick_app, p)));
                 start_media_server(app_local_data_dir(app.handle()));
             }
 
@@ -7008,8 +7078,11 @@ mod media_tests {
     }
 
     fn temp_media_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("velta-media-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        // The serve root is the app-local data dir; test files go in its
+        // uploads/ (#609), so return that and let the server take the parent.
+        let root = std::env::temp_dir().join(format!("velta-media-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("uploads");
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -7023,7 +7096,8 @@ mod media_tests {
         path
     }
 
-    fn start_test_server(accounts: PathBuf) -> u16 {
+    fn start_test_server(uploads: PathBuf) -> u16 {
+        let accounts = uploads.parent().unwrap().to_path_buf();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -7342,7 +7416,7 @@ mod media_tests {
         let _g = media_test_guard();
         *super::MEDIA_TOKEN.lock().unwrap() = "cap-token".into();
         let path = make_media_file(&dir, "clip.mp4", 64);
-        super::start_media_server(dir);
+        super::start_media_server(dir.parent().unwrap().to_path_buf());
         let started = std::time::Instant::now();
         let port = loop {
             let p = super::MEDIA_PORT.load(std::sync::atomic::Ordering::Relaxed);
@@ -7790,24 +7864,194 @@ mod link_preview_proxy_tests {
 
 #[cfg(test)]
 mod media_scope_tests {
-    use super::media_scope_allows;
+    use super::{media_scope_allows, media_serve_allowed};
+    use std::path::{Path, PathBuf};
+
+    fn p(s: &str) -> &Path {
+        Path::new(s)
+    }
 
     #[test]
     fn serves_uploads_sibling_of_accounts() {
         // uploads/ is a SIBLING of accounts/ under the app-local root; the
         // #504 video preview broke because the gates scoped to accounts only.
-        let root = std::path::Path::new("C:/appdata");
-        assert!(media_scope_allows(root, std::path::Path::new("C:/appdata/accounts/x/dc.db-blobs/v.mp4")));
-        assert!(media_scope_allows(root, std::path::Path::new("C:/appdata/uploads/123-clip.mp4")));
+        let root = p("C:/appdata");
+        assert!(media_scope_allows(root, p("C:/appdata/accounts/x/dc.db-blobs/v.mp4")));
+        assert!(media_scope_allows(root, p("C:/appdata/uploads/123-clip.mp4")));
+    }
+
+    #[test]
+    fn serves_every_media_dir() {
+        let root = p("/d");
+        for ok in [
+            "/d/uploads/a.mp4",
+            "/d/uploads/sub/a.mp4",
+            "/d/accounts/xfer-in/a.mp4",
+            "/d/accounts/xfer-in/dir/a.mp4",
+            // core blobs, flat and nested (accounts/accounts/<uuid>)
+            "/d/accounts/u1/dc.db-blobs/a.jpg",
+            "/d/accounts/accounts/u1/dc.db-blobs/stickers/pack/a.png",
+            // Loop: self, peer and group blob dirs, incl. received folder zips
+            "/d/accounts/p2p-blobs/self/a.mp4",
+            "/d/accounts/p2p-blobs/abcd/a.zip",
+            "/d/accounts/p2p-blobs/g-7/a.jpg",
+        ] {
+            assert!(media_scope_allows(root, p(ok)), "{ok}");
+        }
+    }
+
+    #[test]
+    fn rejects_other_app_data() {
+        let root = p("/d");
+        for bad in [
+            "/d/accounts.toml",
+            "/d/accounts/accounts.toml",
+            "/d/accounts/u1/dc.db",
+            "/d/accounts/u1/dc.db-wal",
+            "/d/accounts/u1/keywrap.bin",
+            "/d/accounts/u1/key.wrap",
+            "/d/accounts/key.wrap",
+            "/d/accounts/xfer-in-other/a.mp4",
+            "/d/accounts/u1/xfer-in/a.mp4",
+            "/d/accounts/u1/blobs-not/a.mp4",
+            "/d/p2p/identity.key",
+            "/d/p2p/vault/x.mp4",
+            "/d/thumbs/a.jpg",
+            "/d/velta.log",
+            "/d/uploads", // the dir itself
+            "/d/uploads-x/a.mp4",
+            "/d/open-docs/a.mp4",
+            "/d",
+        ] {
+            assert!(!media_scope_allows(root, p(bad)), "{bad}");
+        }
     }
 
     #[test]
     fn rejects_outside_root() {
-        let root = std::path::Path::new("C:/appdata");
-        assert!(!media_scope_allows(root, std::path::Path::new("C:/other/file.mp4")));
-        assert!(!media_scope_allows(root, std::path::Path::new("C:/appdata-other/file.mp4")));
-        // ../ escapes are resolved by the canonicalize() that runs before
-        // this gate; starts_with() is purely lexical.
+        let root = p("C:/appdata");
+        assert!(!media_scope_allows(root, p("C:/other/file.mp4")));
+        assert!(!media_scope_allows(root, p("C:/appdata-other/file.mp4")));
+    }
+
+    #[test]
+    fn dotdot_never_counts_as_inside() {
+        // Callers canonicalize first; this is the second line of defence.
+        let root = p("/d");
+        assert!(!media_scope_allows(root, p("/d/uploads/../accounts.toml")));
+        assert!(!media_scope_allows(root, p("/d/accounts/u1/dc.db-blobs/../dc.db")));
+        assert!(!media_scope_allows(root, p("/d/accounts/p2p-blobs/../../p2p/identity.key")));
+    }
+
+    #[test]
+    fn picked_paths_only_outside_the_root() {
+        let root = p("/d");
+        let picked_dir = p("/home/u/Videos/trip");
+        let is_pick = |c: &Path| c.starts_with(picked_dir);
+        // a picked folder's child, and a file picked on its own
+        assert!(media_serve_allowed(p("/home/u/Videos/trip/a.mp4"), root, &is_pick));
+        assert!(media_serve_allowed(p("/home/u/Videos/trip/day1/b.mp4"), root, &is_pick));
+        // not picked
+        assert!(!media_serve_allowed(p("/home/u/.ssh/id_ed25519"), root, &is_pick));
+        assert!(!media_serve_allowed(p("/home/u/Videos/trip-other/a.mp4"), root, &is_pick));
+        // inside the root the pick hook is never asked
+        let yes = |_: &Path| true;
+        assert!(!media_serve_allowed(p("/d/accounts.toml"), root, &yes));
+        assert!(!media_serve_allowed(p("/d/accounts/u1/dc.db"), root, &yes));
+        assert!(media_serve_allowed(p("/d/uploads/a.mp4"), root, &yes));
+    }
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+
+    // What the real gates do: canonicalize both sides, then ask.
+    fn gate(root: &Path, file: &Path, is_pick: &dyn Fn(&Path) -> bool) -> bool {
+        let Ok(canon) = std::fs::canonicalize(file) else { return false };
+        let root = std::fs::canonicalize(root).unwrap();
+        media_serve_allowed(&canon, &root, is_pick)
+    }
+
+    #[test]
+    fn real_files_through_the_gate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root: PathBuf = tmp.path().join("appdata");
+        let picked_dir = tmp.path().join("picked");
+        let elsewhere = tmp.path().join("elsewhere");
+        touch(&root.join("accounts/xfer-in/recv/clip.mp4"));
+        touch(&root.join("accounts/p2p-blobs/self/clip.mp4"));
+        touch(&root.join("accounts/u1/dc.db-blobs/pic.jpg"));
+        touch(&root.join("accounts/u1/dc.db"));
+        touch(&root.join("accounts/u1/key.wrap"));
+        touch(&root.join("p2p/identity.key"));
+        touch(&root.join("uploads/1-a.mp4"));
+        touch(&picked_dir.join("sub/b.mp4"));
+        touch(&elsewhere.join("secret.txt"));
+        let pc = std::fs::canonicalize(&picked_dir).unwrap();
+        let is_pick = move |c: &Path| c.starts_with(&pc);
+
+        assert!(gate(&root, &root.join("accounts/xfer-in/recv/clip.mp4"), &is_pick));
+        assert!(gate(&root, &root.join("accounts/p2p-blobs/self/clip.mp4"), &is_pick));
+        assert!(gate(&root, &root.join("accounts/u1/dc.db-blobs/pic.jpg"), &is_pick));
+        assert!(gate(&root, &root.join("uploads/1-a.mp4"), &is_pick));
+        assert!(gate(&root, &picked_dir.join("sub/b.mp4"), &is_pick));
+
+        assert!(!gate(&root, &root.join("accounts/u1/dc.db"), &is_pick));
+        assert!(!gate(&root, &root.join("accounts/u1/key.wrap"), &is_pick));
+        assert!(!gate(&root, &root.join("p2p/identity.key"), &is_pick));
+        assert!(!gate(&root, &elsewhere.join("secret.txt"), &is_pick));
+
+        // `..` out of a media dir resolves to the real file and is refused
+        assert!(!gate(&root, &root.join("uploads/../accounts/u1/dc.db"), &is_pick));
+        assert!(!gate(&root, &root.join("accounts/p2p-blobs/self/../../../p2p/identity.key"), &is_pick));
+        assert!(!gate(&root, &picked_dir.join("sub/../../elsewhere/secret.txt"), &is_pick));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escapes_are_refused() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root: PathBuf = tmp.path().join("appdata");
+        let picked_dir = tmp.path().join("picked");
+        let elsewhere = tmp.path().join("elsewhere");
+        touch(&root.join("accounts/u1/dc.db"));
+        touch(&root.join("p2p/identity.key"));
+        touch(&root.join("uploads/ok.mp4"));
+        touch(&picked_dir.join("real.mp4"));
+        touch(&elsewhere.join("secret.txt"));
+        std::fs::create_dir_all(root.join("accounts/xfer-in")).unwrap();
+        std::fs::create_dir_all(root.join("accounts/p2p-blobs/self")).unwrap();
+        let pc = std::fs::canonicalize(&picked_dir).unwrap();
+        let is_pick = move |c: &Path| c.starts_with(&pc);
+
+        // file links out of media dirs
+        symlink(root.join("accounts/u1/dc.db"), root.join("uploads/db-link.mp4")).unwrap();
+        symlink(root.join("p2p/identity.key"), root.join("accounts/xfer-in/id-link.png")).unwrap();
+        symlink(&elsewhere.join("secret.txt"), root.join("accounts/p2p-blobs/self/out.jpg")).unwrap();
+        // a received folder whose entry is a link to the db dir
+        symlink(root.join("accounts/u1"), root.join("accounts/xfer-in/dir-link")).unwrap();
+        // links out of a picked folder
+        symlink(&elsewhere.join("secret.txt"), picked_dir.join("leak.mp4")).unwrap();
+        symlink(&elsewhere, picked_dir.join("dir-leak")).unwrap();
+        symlink(root.join("accounts/u1/dc.db"), picked_dir.join("db.mp4")).unwrap();
+        // a link INTO a media dir from outside is fine: the target is what counts
+        symlink(root.join("uploads/ok.mp4"), elsewhere.join("to-upload.mp4")).unwrap();
+
+        for bad in [
+            root.join("uploads/db-link.mp4"),
+            root.join("accounts/xfer-in/id-link.png"),
+            root.join("accounts/p2p-blobs/self/out.jpg"),
+            root.join("accounts/xfer-in/dir-link/dc.db"),
+            picked_dir.join("leak.mp4"),
+            picked_dir.join("dir-leak/secret.txt"),
+            picked_dir.join("db.mp4"),
+        ] {
+            assert!(!gate(&root, &bad, &is_pick), "{}", bad.display());
+        }
+        assert!(gate(&root, &picked_dir.join("real.mp4"), &is_pick));
+        assert!(gate(&root, &elsewhere.join("to-upload.mp4"), &is_pick));
     }
 }
 
