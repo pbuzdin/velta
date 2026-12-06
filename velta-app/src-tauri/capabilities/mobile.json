@@ -20,9 +20,11 @@
     },
     "dialog:allow-open",
     "dialog:allow-save",
-    "fs:default",
+    "fs:deny-default",
     "fs:allow-read-file",
-    "fs:allow-write-file",
-    "fs:scope-applocaldata-recursive"
+    {
+      "identifier": "fs:allow-write-file",
+      "allow": [{ "path": "$APPLOCALDATA/uploads/*" }]
+    }
   ]
 }

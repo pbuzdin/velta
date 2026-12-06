@@ -1403,14 +1403,18 @@ fn webxdc_end(account: u32, msg: u32) {
 /// V-07/#65: fs plugin file access is scoped — there is no fs:read-all
 /// capability any more. The only legitimate arbitrary-path reads are files
 /// the user picked in a native dialog or opened Velta with. The renderer's
-/// word is not enough: picked::check requires Rust-side evidence (the
-/// dialog plugin already scoped the path, the OS handed it to us, or it is
-/// inside Velta's own data dirs) before the path is added to the scope.
+/// word is not enough: picked::user_pick requires Rust-side evidence (the
+/// dialog plugin already scoped the path, or the OS handed it to us) before
+/// the path is added to the scope. Velta's own data dirs do NOT qualify here:
+/// the capability files scope fs writes to `uploads/` only and give fs reads
+/// no static scope, so this must not reopen the account DBs or key wraps.
 #[tauri::command]
 fn allow_picked_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
     use tauri_plugin_fs::FsExt;
     let p = std::path::PathBuf::from(&path);
-    picked::check(&app, &p)?;
+    if p.as_os_str().is_empty() || !picked::user_pick(&app, &p) {
+        return Err("path was not picked by the user".into());
+    }
     app.fs_scope()
         .allow_file(&p)
         .map_err(|e| e.to_string())
