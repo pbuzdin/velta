@@ -348,6 +348,33 @@ fn require_space(dir: &std::path::Path, bytes: u64) -> Result<()> {
     }
     Ok(())
 }
+
+/// Removes `partial-*` files left in the blobs tree by a crash (a kill while
+/// a transfer was mid-flight; an in-transfer abandon removes its own partial
+/// via [`FileRx::discard`], but that never runs after a hard exit). At
+/// startup no transfer can be live, so every partial on disk is trash.
+/// Finished blobs are named `<id>_<name>` and are never touched.
+fn sweep_orphan_partials(blobs_dir: &std::path::Path) {
+    fn sweep(dir: &std::path::Path) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("partial-"))
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    sweep(blobs_dir);
+    for entry in std::fs::read_dir(blobs_dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            sweep(&path);
+        }
+    }
+}
 // V-10/#67: a peer must not pin memory/fds with many parallel inbound
 // transfers on top of the per-file 2 GB cap. Global bound across peers
 // keeps the whole engine bounded too.
@@ -1012,6 +1039,7 @@ impl P2p {
     ) -> Result<Arc<P2p>> {
         std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         std::fs::create_dir_all(&blobs_dir).with_context(|| format!("create {}", blobs_dir.display()))?;
+        sweep_orphan_partials(&blobs_dir);
 
         // Seal (or refuse, when locked) the engine's own files before reading any.
         vault::begin(&dir, engine_key())?;
@@ -8186,6 +8214,29 @@ mod tests {
         assert!(require_space(&d, 1).is_ok());
         let err = require_space(&d, u64::MAX / 2).unwrap_err().to_string();
         assert!(err.contains("not enough free space"), "{err}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_crash_orphaned_partial_is_swept_at_start() {
+        // #606: only an in-transfer abandon removes a partial
+        // (FileRx::discard); a kill mid-transfer leaves the file on disk
+        // forever. Startup sweeps the blobs tree. (temp_dir wipes its dir, so
+        // the junk goes in via the non-wiping temp_dir_path before start.)
+        let tag = "sweep-partials";
+        let blobs = temp_dir_path(&format!("{tag}-blobs"));
+        let peer_dir = blobs.join("deadbeef");
+        std::fs::create_dir_all(&peer_dir).unwrap();
+        std::fs::write(peer_dir.join("partial-crash"), b"junk").unwrap();
+        std::fs::write(peer_dir.join("partial-deadbeef-crash"), b"junk").unwrap();
+        std::fs::write(blobs.join("partial-root"), b"junk").unwrap();
+        std::fs::write(peer_dir.join("1234_kept.bin"), b"keep").unwrap();
+        let (tx, _rx) = std_mpsc::channel();
+        let a = P2p::start(temp_dir(tag), blobs.clone(), Sink::Test(tx)).await.unwrap();
+        assert!(!peer_dir.join("partial-crash").exists(), "1:1 orphan partial swept");
+        assert!(!peer_dir.join("partial-deadbeef-crash").exists(), "group orphan partial swept");
+        assert!(!blobs.join("partial-root").exists(), "root-level stray swept");
+        assert_eq!(std::fs::read(peer_dir.join("1234_kept.bin")).unwrap(), b"keep", "finished blob survives");
+        a.close().await;
     }
 
 
