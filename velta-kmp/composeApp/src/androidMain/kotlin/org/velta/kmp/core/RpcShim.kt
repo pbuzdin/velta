@@ -40,6 +40,13 @@ object RpcShim {
     /** One Loop request line. 0 = queued, -1 = engine is not up. */
     external fun sendLoopLine(line: String): Int
 
+    /**
+     * Plaintext bytes of a blob. Core seals attachments at rest under the
+     * session key, so image decoders cannot read the file directly; legacy
+     * plaintext passes through. Null when unreadable or over 32 MiB.
+     */
+    external fun readBlob(path: String): ByteArray?
+
     @Volatile
     private var running = false
 

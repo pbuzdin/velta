@@ -5,4 +5,5 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 
 actual fun decodeImage(path: String): ImageBitmap? =
-    BitmapFactory.decodeFile(path)?.asImageBitmap()
+    (unsealedBytes(path)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } ?: BitmapFactory.decodeFile(path))
+        ?.asImageBitmap()
