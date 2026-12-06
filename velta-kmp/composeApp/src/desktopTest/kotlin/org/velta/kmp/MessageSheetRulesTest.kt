@@ -247,13 +247,14 @@ class MessageSheetRulesTest {
 
     @Test fun selectionFragmentReadsTheSelectedSpan() {
         // chat-view _selectionText: rendered-text span, whitespace collapsed.
-        assertEquals("hello world", selectionFragment("hello\n  world", 0, 12))
+        val hello = "hello\n  world"
+        assertEquals("hello world", selectionFragment(hello, 0, hello.length))
         assertEquals("middle", selectionFragment("a middle b", 2, 8))
         assertNull(selectionFragment("abc", 2, 2), "collapsed selection is nothing")
         assertNull(selectionFragment("abc", 4, 9), "out-of-range span clamps to nothing")
         // _replyToSelection caps the quote at 800 chars.
         val long = "ab ".repeat(600)
-        assertEquals(800, selectionFragment(long, 0, long.length)?.length)
+        assertEquals(800, selectionFragment(long, 0, long.length, cap = 800)?.length)
         assertEquals("one", selectionFragment("  one\t\ntwo  ", 0, 12, cap = 3), "cap applies after collapsing")
         assertNull(selectionFragment("   \n\t ", 0, 6), "whitespace-only selection quotes nothing")
     }

@@ -126,12 +126,16 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
@@ -5470,87 +5474,133 @@ private fun MessageBubble(
                         val textLocale = remember(message.text, model.lang) {
                             LocaleList(Locale(detectTextLang(message.text, hyphenFallback(model.lang))))
                         }
-                        // #344: in the select session the text is a real
-                        // selection (SelectionContainer reports the char
-                        // range); outside it the sheet's long-press owns the
-                        // bubble, as web keeps user-select:none until
-                        // .text-selecting.
-                        val bubbleText: @Composable () -> Unit = {
-                            Text(
-                            annotated,
-                            fontSize = fontPx.sp,
-                            lineHeight = (fontPx * VeltaType.msgLineHeight).sp,
-                            maxLines = if (expanded) Int.MAX_VALUE else READ_MORE_LINES,
-                            overflow = TextOverflow.Ellipsis,
-                            style = TextStyle(
-                                hyphens = if (model.hyphensOn) Hyphens.Auto else Hyphens.None,
-                                localeList = textLocale,
-                            ),
-                            onTextLayout = { layout ->
-                                textLayout = layout
-                                if (!expanded && layout.hasVisualOverflow) overLines = true
-                            },
-                            modifier = Modifier.pointerInput(annotated) {
-                                // #161: the link under the finger at touch-down
-                                // targets the long-press sheet (web pressHref).
-                                awaitEachGesture {
-                                    val d = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                    val layout = textLayout ?: return@awaitEachGesture
-                                    val pos = layout.getOffsetForPosition(d.position)
-                                    val hit = annotated.getStringAnnotations(ANN_URL, pos, pos).firstOrNull()
-                                        ?: annotated.getStringAnnotations(ANN_INVITE, pos, pos).firstOrNull()
-                                    if (hit != null) pressHref[0] = hit.item
+                        // #344: in the select session the text is selectable
+                        // and reports its char range; outside it the sheet's
+                        // long-press owns the bubble, as web keeps
+                        // user-select:none until .text-selecting.
+                        // CMP 1.9's SelectionContainer(selection, onSelectionChange)
+                        // and Selection are internal (they broke the Android
+                        // compile after #738). TextFieldValue.selection is the
+                        // public API that still gives the range, including
+                        // after handle drags.
+                        val onBubbleTextLayout: (TextLayoutResult) -> Unit = { layout ->
+                            textLayout = layout
+                            if (!expanded && layout.hasVisualOverflow) overLines = true
+                        }
+                        val bubbleTextStyle = TextStyle(
+                            hyphens = if (model.hyphensOn) Hyphens.Auto else Hyphens.None,
+                            localeList = textLocale,
+                        )
+                        val bubbleTextMod = Modifier.pointerInput(annotated) {
+                            // #161: the link under the finger at touch-down
+                            // targets the long-press sheet (web pressHref).
+                            awaitEachGesture {
+                                val d = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                val layout = textLayout ?: return@awaitEachGesture
+                                val pos = layout.getOffsetForPosition(d.position)
+                                val hit = annotated.getStringAnnotations(ANN_URL, pos, pos).firstOrNull()
+                                    ?: annotated.getStringAnnotations(ANN_INVITE, pos, pos).firstOrNull()
+                                if (hit != null) pressHref[0] = hit.item
+                            }
+                        }.pointerInput(annotated) {
+                            detectTapGestures { offset ->
+                                // Web semantics: code = click-to-copy,
+                                // links open, invites route to Join.
+                                val layout = textLayout ?: return@detectTapGestures
+                                val pos = layout.getOffsetForPosition(offset)
+                                for (a in annotated.getStringAnnotations(ANN_CODE, pos, pos)) {
+                                    clipboard.setText(AnnotatedString(a.item))
+                                    return@detectTapGestures
                                 }
-                            }.pointerInput(annotated) {
-                                detectTapGestures { offset ->
-                                    // Web semantics: code = click-to-copy,
-                                    // links open, invites route to Join.
-                                    val layout = textLayout ?: return@detectTapGestures
-                                    val pos = layout.getOffsetForPosition(offset)
-                                    for (a in annotated.getStringAnnotations(ANN_CODE, pos, pos)) {
-                                        clipboard.setText(AnnotatedString(a.item))
-                                        return@detectTapGestures
-                                    }
-                                    for (a in annotated.getStringAnnotations(ANN_INVITE, pos, pos)) {
-                                        model.openInviteLink(a.item)
-                                        return@detectTapGestures
-                                    }
-                                    for (a in annotated.getStringAnnotations(ANN_HASHTAG, pos, pos)) {
-                                        model.openChatSearch(a.item)
-                                        return@detectTapGestures
-                                    }
-                                    for (a in annotated.getStringAnnotations(ANN_URL, pos, pos)) {
-                                        // bindInviteInterception: an anchor
-                                        // whose href parses as an invite
-                                        // joins instead of opening the
-                                        // browser (md-link invites stay
-                                        // anchors — web's invite-card rule).
-                                        // A deltachat.id short link expands
-                                        // first, then joins.
-                                        if (isShortInviteLink(a.item)) {
-                                            model.expandShortInvite(a.item, thenJoin = true)
-                                            return@detectTapGestures
-                                        }
-                                        val invite = parseInviteLink(a.item)
-                                        if (invite != null) model.openInviteLink(invite)
-                                        else model.openHttp?.invoke(a.item) ?: runCatching { uriHandler.openUri(a.item) }
-                                        return@detectTapGestures
-                                    }
+                                for (a in annotated.getStringAnnotations(ANN_INVITE, pos, pos)) {
+                                    model.openInviteLink(a.item)
+                                    return@detectTapGestures
                                 }
-                            },
-                            )
+                                for (a in annotated.getStringAnnotations(ANN_HASHTAG, pos, pos)) {
+                                    model.openChatSearch(a.item)
+                                    return@detectTapGestures
+                                }
+                                for (a in annotated.getStringAnnotations(ANN_URL, pos, pos)) {
+                                    // bindInviteInterception: an anchor
+                                    // whose href parses as an invite
+                                    // joins instead of opening the
+                                    // browser (md-link invites stay
+                                    // anchors — web's invite-card rule).
+                                    // A deltachat.id short link expands
+                                    // first, then joins.
+                                    if (isShortInviteLink(a.item)) {
+                                        model.expandShortInvite(a.item, thenJoin = true)
+                                        return@detectTapGestures
+                                    }
+                                    val invite = parseInviteLink(a.item)
+                                    if (invite != null) model.openInviteLink(invite)
+                                    else model.openHttp?.invoke(a.item) ?: runCatching { uriHandler.openUri(a.item) }
+                                    return@detectTapGestures
+                                }
+                            }
                         }
                         if (selectSession) {
                             Box(Modifier.onGloballyPositioned { selectTextRect = it.boundsInWindow() }) {
-                                SelectionContainer(
-                                    selection = null,
-                                    onSelectionChange = { sel -> selRange = sel?.toTextRange() },
-                                ) {
-                                    bubbleText()
+                                var fieldValue by remember(message.id, annotated) {
+                                    mutableStateOf(TextFieldValue(annotated))
+                                }
+                                // Hide the system copy toolbar; the in-bubble
+                                // bar (Reply / Copy / Close) is the chrome.
+                                val hiddenToolbar = remember {
+                                    object : TextToolbar {
+                                        override val status = TextToolbarStatus.Hidden
+                                        override fun hide() {}
+                                        override fun showMenu(
+                                            rect: androidx.compose.ui.geometry.Rect,
+                                            onCopyRequested: (() -> Unit)?,
+                                            onPasteRequested: (() -> Unit)?,
+                                            onCutRequested: (() -> Unit)?,
+                                            onSelectAllRequested: (() -> Unit)?,
+                                        ) {}
+                                    }
+                                }
+                                CompositionLocalProvider(LocalTextToolbar provides hiddenToolbar) {
+                                    BasicTextField(
+                                        value = fieldValue,
+                                        onValueChange = { next ->
+                                            val kept = TextFieldValue(
+                                                annotated,
+                                                next.selection,
+                                                next.composition,
+                                            )
+                                            fieldValue = kept
+                                            selRange = kept.selection.takeUnless { it.collapsed }
+                                        },
+                                        readOnly = true,
+                                        textStyle = bubbleTextStyle.merge(
+                                            TextStyle(
+                                                color = LocalContentColor.current,
+                                                fontSize = fontPx.sp,
+                                                lineHeight = (fontPx * VeltaType.msgLineHeight).sp,
+                                            ),
+                                        ),
+                                        keyboardOptions = KeyboardOptions(showKeyboardOnFocus = false),
+                                        // Show the full text so any span can
+                                        // be selected; BasicTextField has no
+                                        // ellipsis overflow like Text.
+                                        maxLines = Int.MAX_VALUE,
+                                        cursorBrush = SolidColor(Color.Transparent),
+                                        onTextLayout = onBubbleTextLayout,
+                                        modifier = bubbleTextMod,
+                                    )
                                 }
                             }
                         } else {
-                            bubbleText()
+                            Text(
+                                annotated,
+                                fontSize = fontPx.sp,
+                                lineHeight = (fontPx * VeltaType.msgLineHeight).sp,
+                                maxLines = if (expanded) Int.MAX_VALUE else READ_MORE_LINES,
+                                overflow = TextOverflow.Ellipsis,
+                                style = bubbleTextStyle,
+                                onTextLayout = onBubbleTextLayout,
+                                modifier = bubbleTextMod,
+                            )
                         }
                         if (overLines) {
                             Text(
