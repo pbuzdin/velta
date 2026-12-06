@@ -323,3 +323,13 @@ fun messageInfoStateKeys(m: MessageObject): Pair<String, String> {
     val seen = if (m.fromId == 1L) m.state == 28 else !isUnreadState(m.state)
     return (if (seen) "Seen" else "Not seen") to (if (m.showPadlock) "Encrypted" else "Not encrypted")
 }
+
+/** chat-view.js `_selectionText` via the in-bubble select bar (#344): the
+ *  selected span of the RENDERED text (web reads `getSelection().toString()`),
+ *  whitespace collapsed. [cap] mirrors `_replyToSelection`'s 800-char quote
+ *  cap; Copy passes [Int.MAX_VALUE]. Null when nothing is selected. */
+internal fun selectionFragment(text: String, start: Int, end: Int, cap: Int = Int.MAX_VALUE): String? {
+    if (start >= end) return null
+    val raw = text.substring(start.coerceAtLeast(0), end.coerceAtMost(text.length))
+    return raw.replace(Regex("\\s+"), " ").trim().take(cap).takeIf { it.isNotEmpty() }
+}

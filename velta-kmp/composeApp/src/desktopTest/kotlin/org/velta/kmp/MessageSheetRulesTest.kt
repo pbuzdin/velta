@@ -3,6 +3,7 @@ package org.velta.kmp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import org.velta.kmp.core.MessageObject
@@ -16,6 +17,7 @@ import org.velta.kmp.ui.SheetContext
 import org.velta.kmp.ui.canDeleteForAll
 import org.velta.kmp.ui.canEditMsg
 import org.velta.kmp.ui.deleteConfirmChoices
+import org.velta.kmp.ui.selectionFragment
 import org.velta.kmp.ui.deletedMessageActions
 import org.velta.kmp.ui.formatServerUrl
 import org.velta.kmp.ui.messageInfoStateKeys
@@ -241,5 +243,18 @@ class MessageSheetRulesTest {
         val labels = SheetAction.entries.map { it.label }
         assertEquals(labels.toSet().size, labels.size)
         assertTrue(labels.all { it.isNotBlank() })
+    }
+
+    @Test fun selectionFragmentReadsTheSelectedSpan() {
+        // chat-view _selectionText: rendered-text span, whitespace collapsed.
+        assertEquals("hello world", selectionFragment("hello\n  world", 0, 12))
+        assertEquals("middle", selectionFragment("a middle b", 2, 8))
+        assertNull(selectionFragment("abc", 2, 2), "collapsed selection is nothing")
+        assertNull(selectionFragment("abc", 4, 9), "out-of-range span clamps to nothing")
+        // _replyToSelection caps the quote at 800 chars.
+        val long = "ab ".repeat(600)
+        assertEquals(800, selectionFragment(long, 0, long.length)?.length)
+        assertEquals("one", selectionFragment("  one\t\ntwo  ", 0, 12, cap = 3), "cap applies after collapsing")
+        assertNull(selectionFragment("   \n\t ", 0, 6), "whitespace-only selection quotes nothing")
     }
 }

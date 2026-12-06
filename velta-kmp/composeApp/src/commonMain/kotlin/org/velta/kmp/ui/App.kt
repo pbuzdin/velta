@@ -125,10 +125,13 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
@@ -3439,6 +3442,11 @@ private fun ChatScreen(
     val gestureInsets = WindowInsets.systemGestures
     val layoutDir = LocalLayoutDirection.current
     var listLeftPx by remember { mutableStateOf(0f) }
+    // #344: the in-bubble select session's text+bar box (window coords); a
+    // press anywhere else in the history ends the session (web exit).
+    var selectBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var listWindow by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(model.selectTextFor) { if (model.selectTextFor == null) selectBounds = null }
     val lens = model.glassComposer && glassComposerAvailable() &&
         model.replyTo == null && model.editingMsg == null && model.pendingAttachment == null
     GlassHost(
@@ -3463,7 +3471,23 @@ private fun ChatScreen(
                 // is --bg-sidebar, and incoming bubbles share that color in
                 // light (#f4f4f4) and nearly share it in dark (#181820 vs #1c1c26).
                 .background(Velta.tokens.bgChat)
-                .onGloballyPositioned { listLeftPx = it.positionInWindow().x - back.value }
+                .onGloballyPositioned {
+                    val win = it.positionInWindow()
+                    listWindow = win
+                    listLeftPx = win.x - back.value
+                }
+                .pointerInput(Unit) {
+                    // #344: a press outside the in-bubble select text+bar
+                    // ends the session (web's document pointerdown exit).
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (model.selectTextFor != null) {
+                            val b = selectBounds
+                            val at = Offset(listWindow.x + down.position.x, listWindow.y + down.position.y)
+                            if (b == null || !b.contains(at)) model.selectTextFor = null
+                        }
+                    }
+                }
                 .pointerInput(Unit) {
                     if (!touchGesturesEnabled) return@pointerInput
                     val engage = SwipeSpec.ENGAGE_DP.dp.toPx()
@@ -3568,6 +3592,7 @@ private fun ChatScreen(
                             },
                             members = chatMembers,
                             model = model,
+                            onSelectBounds = { selectBounds = it },
                         )
                     }
                 }
@@ -3741,7 +3766,6 @@ private fun ChatScreen(
         ContactLikeChatRow(item, subSize = 14.sp, identityFpr = model.identities[item.id], onClick = onClick)
     }
     MessageInfoDialog(model) { id -> model.senderNames[id]?.name }
-    SelectTextDialog(model)
     DeleteMessagesDialog(model)
 }
 
@@ -5013,6 +5037,7 @@ private fun Modifier.tapOpens(onTap: () -> Unit): Modifier = composed {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
     message: MessageObject,
@@ -5020,6 +5045,9 @@ private fun MessageBubble(
     members: List<MentionMember>,
     model: AppModel,
     inThread: Boolean = false,
+    // #344: the in-bubble select session reports its text+bar bounds so the
+    // history container can end the session on a press outside (web exit).
+    onSelectBounds: ((androidx.compose.ui.geometry.Rect?) -> Unit)? = null,
 ) {
     val outgoing = message.fromId == 1L // ContactId.SELF
     val replyN = if (inThread) 0 else model.replyCount(message.id)
@@ -5066,6 +5094,38 @@ private fun MessageBubble(
     // Web .msg-meta: 11.5px in --text-meta-in/--text-meta-out; ticks read
     // --ticks-read, failures --danger, everything else rides the meta color.
     val metaColor = if (outgoing) tokens.textMetaOut else tokens.textMetaIn
+    // #344: the rendered bubble text, hoisted above the Surface so the
+    // in-bubble select session (bar at the top of the bubble) and the text
+    // share one annotated instance.
+    val annotated = remember(message.text, outgoing, quoteName, quoteBg, tokens, members) {
+        markdownAnnotated(
+            message.text,
+            accent = if (outgoing) quoteName else tokens.accent,
+            codeBackground = quoteBg,
+            textColor = tokens.text,
+            members = members,
+            quoteBar = if (outgoing) tokens.quoteNameOut else tokens.accent,
+            quoteInk = if (outgoing) tokens.outLink else tokens.textDim,
+        )
+    }
+    // The session's no-exit region: the bar and the selectable text (web
+    // _pointerInTextSelect). Reported to the history container as one box.
+    var selectBarRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var selectTextRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    LaunchedEffect(selectBarRect, selectTextRect) {
+        val a = selectBarRect
+        val b = selectTextRect
+        onSelectBounds?.invoke(
+            when {
+                a == null -> b
+                b == null -> a
+                else -> androidx.compose.ui.geometry.Rect(
+                    minOf(a.left, b.left), minOf(a.top, b.top),
+                    maxOf(a.right, b.right), maxOf(a.bottom, b.bottom),
+                )
+            },
+        )
+    }
     // #334 step 5 — stable row gestures (chat-view.js:3053-3130): a 500 ms
     // long-press opens the message sheet (the link under the finger rides
     // along); a rightward drag is swipe-to-reply; in selection mode a tap
@@ -5074,6 +5134,13 @@ private fun MessageBubble(
     val selected = message.id in model.selection
     val held = message.id in model.deleteHolds
     val tomb = message.id in model.tombstones
+    // #344: the in-bubble select session (web .text-selecting) — while it is
+    // open on THIS message, the text is selectable and long-press belongs to
+    // the selection, not the message sheet.
+    val selectSession = model.selectTextFor?.id == message.id
+    val liveSelectSession by rememberUpdatedState(selectSession)
+    var selRange by remember(message.id) { mutableStateOf<TextRange?>(null) }
+    LaunchedEffect(selectSession, message.id) { if (selectSession) selRange = null }
     val pressHref = remember(message.id) { arrayOf("") }
     var bubbleH by remember(message.id) { mutableIntStateOf(0) }
     val density = LocalDensity.current
@@ -5093,7 +5160,7 @@ private fun MessageBubble(
             val base = reply.value
             reply.stop()
             var lastUptime = down.uptimeMillis
-            var swipeOk = touchGesturesEnabled && !liveSelection && !liveHeld && !model.sheetChat.readOnly
+            var swipeOk = touchGesturesEnabled && !liveSelection && !liveHeld && !liveSelectSession && !model.sheetChat.readOnly
             var engaged = false
             var moved = false
             var longPressed = false
@@ -5113,6 +5180,13 @@ private fun MessageBubble(
                     awaitPointerEvent(PointerEventPass.Initial)
                 }
                 if (event == null) {
+                    if (liveSelectSession) {
+                        // The select session owns long-press: the selection
+                        // handles start at the Main pass, so nothing here may
+                        // open the sheet or consume the press.
+                        moved = true
+                        continue
+                    }
                     longPressed = true
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     model.openMessageSheet(message, pressHref[0])
@@ -5276,6 +5350,21 @@ private fun MessageBubble(
                         else PaddingValues(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 6.dp),
                     ),
                 ) {
+                    // #344: web .msg-select-bar rides as the first child of
+                    // the bubble; its wrapper reports the session bounds.
+                    if (selectSession && message.text.isNotBlank()) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { selectBarRect = it.boundsInWindow() },
+                        ) {
+                            SelectTextBar(
+                                model,
+                                message,
+                                fragment = { selRange?.let { r -> selectionFragment(annotated.text, r.min, r.max) } },
+                            )
+                        }
+                    }
                     if (sender != null) {
                         // Web .msg-sender: 13.5px, semibold, person color —
                         // lives INSIDE the bubble (stickers included; the
@@ -5373,17 +5462,6 @@ private fun MessageBubble(
                         else -> {}
                     }
                     if (message.text.isNotBlank()) {
-                        val annotated = remember(message.text, outgoing, quoteName, quoteBg, tokens, members) {
-                            markdownAnnotated(
-                                message.text,
-                                accent = if (outgoing) quoteName else tokens.accent,
-                                codeBackground = quoteBg,
-                                textColor = tokens.text,
-                                members = members,
-                                quoteBar = if (outgoing) tokens.quoteNameOut else tokens.accent,
-                                quoteInk = if (outgoing) tokens.outLink else tokens.textDim,
-                            )
-                        }
                         var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                         var expanded by remember(message.id, message.text) { mutableStateOf(false) }
                         // Latch while collapsed: once open, hasVisualOverflow goes false.
@@ -5392,7 +5470,13 @@ private fun MessageBubble(
                         val textLocale = remember(message.text, model.lang) {
                             LocaleList(Locale(detectTextLang(message.text, hyphenFallback(model.lang))))
                         }
-                        Text(
+                        // #344: in the select session the text is a real
+                        // selection (SelectionContainer reports the char
+                        // range); outside it the sheet's long-press owns the
+                        // bubble, as web keeps user-select:none until
+                        // .text-selecting.
+                        val bubbleText: @Composable () -> Unit = {
+                            Text(
                             annotated,
                             fontSize = fontPx.sp,
                             lineHeight = (fontPx * VeltaType.msgLineHeight).sp,
@@ -5454,7 +5538,20 @@ private fun MessageBubble(
                                     }
                                 }
                             },
-                        )
+                            )
+                        }
+                        if (selectSession) {
+                            Box(Modifier.onGloballyPositioned { selectTextRect = it.boundsInWindow() }) {
+                                SelectionContainer(
+                                    selection = null,
+                                    onSelectionChange = { sel -> selRange = sel?.toTextRange() },
+                                ) {
+                                    bubbleText()
+                                }
+                            }
+                        } else {
+                            bubbleText()
+                        }
                         if (overLines) {
                             Text(
                                 if (expanded) L.t("Show less") else L.t("Read more"),

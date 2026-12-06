@@ -162,7 +162,7 @@ private fun ReplyRow(model: AppModel, m: MessageObject) {
                 )
             }
             Text(
-                replySnippet(m) { L.t(it) },
+                replyPreviewLine(model.replyFragment, replySnippet(m) { L.t(it) }),
                 color = tokens.textDim, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }

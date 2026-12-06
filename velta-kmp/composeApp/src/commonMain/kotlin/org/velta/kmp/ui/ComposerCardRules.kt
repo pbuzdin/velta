@@ -49,6 +49,11 @@ fun replySnippet(m: MessageObject, t: (String) -> String = { it }): String {
     return mediaLabelKey(m.viewType)?.let(t) ?: t("Message")
 }
 
+/** chat-view.js _renderReplyPreview: a quote fragment from "Select text"
+ *  replaces the snippet, curly-quoted (web: "“" + fragment + "”"). */
+fun replyPreviewLine(fragment: String?, snippet: String): String =
+    fragment?.let { "“$it”" } ?: snippet
+
 /** Attachment kind for the staged file, from its name (share rules). */
 fun stagedKind(name: String): String = when (shareViewtype(name)) {
     "image" -> "image"

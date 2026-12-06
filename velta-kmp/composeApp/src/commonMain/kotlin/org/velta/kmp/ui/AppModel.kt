@@ -861,7 +861,19 @@ class AppModel(
 
     // ---- Composer (P3) ----
     var composerText by mutableStateOf("")
-    var replyTo by mutableStateOf<MessageObject?>(null)
+    private var replyToState by mutableStateOf<MessageObject?>(null)
+    /** Reply draft target. Every assignment drops the quote fragment: the
+     *  fragment belongs to that draft (chat-view clears it with the draft),
+     *  and every other replyTo path — thread open, quoted-restore, send —
+     *  must start fresh (chat-view.js _setReplyFragment vs the rest). */
+    var replyTo: MessageObject?
+        get() = replyToState
+        set(value) {
+            replyToState = value
+            replyFragment = null
+        }
+    /** chat-view.js replyFragment: "Select text" quotes the selected span. */
+    var replyFragment by mutableStateOf<String?>(null)
 
     /** Open thread panel: the parent message. Null = chat history. */
     var threadParentId by mutableStateOf<Long?>(null)
@@ -4643,6 +4655,14 @@ class AppModel(
         editingMsg = null
         replyTo = message
         messageSheet = null
+    }
+
+    /** chat-view.js _setReplyFragment: the in-bubble select bar's Reply
+     *  quotes the selected span (800-char cap) instead of the full text. */
+    fun replyWithFragment(message: MessageObject, fragment: String?) {
+        val frag = fragment?.takeIf { it.isNotBlank() } ?: return
+        startReply(message)
+        replyFragment = frag.take(800)
     }
 
     /** stable _setEdit: the composer takes the text; Send edits instead. */
