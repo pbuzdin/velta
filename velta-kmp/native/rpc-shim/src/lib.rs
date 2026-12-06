@@ -516,12 +516,14 @@ pub extern "system" fn Java_org_velta_kmp_core_RpcShim_sendLine(
 
 /// Largest blob [read_blob] decrypts into memory (the Tauri blobfile
 /// full-GET cap). Bigger files are not pictures the UI decodes.
+#[cfg(any(target_os = "android", test))]
 const MAX_READ_BLOB_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Plaintext of a blob: core seals attachments at rest under the session
 /// key (VLTA), so the UI cannot hand the raw file to an image decoder.
 /// Legacy plaintext files pass through. None when unreadable, sealed under
 /// another key, or over the cap. `db_key` is the session's `VELTA_DB_KEY`.
+#[cfg(any(target_os = "android", test))]
 fn read_blob(path: &std::path::Path, db_key: Option<&str>) -> Option<Vec<u8>> {
     let key = db_key.and_then(|raw| velta_attachment::AttachmentKey::from_db_key(raw).ok().flatten());
     let reader = velta_attachment::AttachmentReader::open(path, key.as_ref()).ok()?;
