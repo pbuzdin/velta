@@ -514,9 +514,68 @@ pub extern "system" fn Java_org_velta_kmp_core_RpcShim_sendLine(
     send_line(line)
 }
 
+/// Largest blob [read_blob] decrypts into memory (the Tauri blobfile
+/// full-GET cap). Bigger files are not pictures the UI decodes.
+const MAX_READ_BLOB_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Plaintext of a blob: core seals attachments at rest under the session
+/// key (VLTA), so the UI cannot hand the raw file to an image decoder.
+/// Legacy plaintext files pass through. None when unreadable, sealed under
+/// another key, or over the cap. `db_key` is the session's `VELTA_DB_KEY`.
+fn read_blob(path: &std::path::Path, db_key: Option<&str>) -> Option<Vec<u8>> {
+    let key = db_key.and_then(|raw| velta_attachment::AttachmentKey::from_db_key(raw).ok().flatten());
+    let reader = velta_attachment::AttachmentReader::open(path, key.as_ref()).ok()?;
+    if reader.len() > MAX_READ_BLOB_BYTES {
+        return None;
+    }
+    reader.read_all().ok()
+}
+
+/// JNI: `RpcShim.readBlob(path) -> ByteArray?` — see [read_blob].
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_kmp_core_RpcShim_readBlob<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> jni::sys::jbyteArray {
+    let path: String = match env.get_string(&path) {
+        Ok(s) => s.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let db_key = std::env::var("VELTA_DB_KEY").ok();
+    match read_blob(std::path::Path::new(&path), db_key.as_deref()).and_then(|b| env.byte_array_from_slice(&b).ok()) {
+        Some(arr) => arr.into_raw(),
+        None => std::ptr::null_mut(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sealed images must come back as plaintext, or the UI shows only the
+    /// placeholder; plaintext legacy blobs pass through unchanged.
+    #[test]
+    fn read_blob_unseals_with_session_key() {
+        let dir = std::env::temp_dir().join(format!("velta-shim-readblob-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let hex = "b".repeat(64);
+        let key = velta_attachment::AttachmentKey::from_db_key(&format!("x'{hex}'")).unwrap().unwrap();
+        let data = b"\x89PNG fake image bytes".to_vec();
+        let sealed = dir.join("sealed.png");
+        let mut f = std::fs::File::create(&sealed).expect("create");
+        velta_attachment::encrypt(&key, &mut &data[..], data.len() as u64, &mut f).expect("seal");
+        drop(f);
+        let plain = dir.join("plain.png");
+        std::fs::write(&plain, &data).expect("write");
+
+        let env_key = format!("x'{hex}'");
+        assert_eq!(read_blob(&sealed, Some(&env_key)).as_deref(), Some(&data[..]));
+        assert_eq!(read_blob(&plain, Some(&env_key)).as_deref(), Some(&data[..]));
+        assert_eq!(read_blob(&sealed, None), None, "sealed blob must fail closed without the key");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// #259 step 2: a plaintext account database migrates to SQLCipher, the
     /// encrypted copy verifies, the backup drops on the confirming second

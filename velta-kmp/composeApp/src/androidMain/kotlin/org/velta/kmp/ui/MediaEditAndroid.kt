@@ -8,6 +8,7 @@ import android.media.MediaMetadataRetriever
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import org.velta.kmp.core.RpcShim
 import java.io.File
 
 /** App-private scratch for edited pictures; set by VeltaApplication (cacheDir/edits). */
@@ -22,16 +23,39 @@ private fun scaledDown(bmp: Bitmap, maxSide: Int): Bitmap {
     return Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * k).toInt()), maxOf(1, (bmp.height * k).toInt()), true)
 }
 
+/**
+ * Plaintext of a sealed blob, or null for a plain file. Core seals blobs at
+ * rest (VLTA header) whenever the profile has a DB key, which on Android is
+ * always; BitmapFactory on the sealed file returns null and the bubble kept
+ * its placeholder forever.
+ */
+internal fun unsealedBytes(path: String): ByteArray? {
+    val head = ByteArray(4)
+    val n = runCatching { File(path).inputStream().use { it.read(head) } }.getOrDefault(0)
+    if (n < 4 || !head.contentEquals("VLTA".toByteArray())) return null
+    if (!RpcShim.available) return null
+    return try {
+        RpcShim.readBlob(path)
+    } catch (_: UnsatisfiedLinkError) {
+        null
+    }
+}
+
+private fun decodeBounds(path: String, bytes: ByteArray?, opts: BitmapFactory.Options): Bitmap? =
+    if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) else BitmapFactory.decodeFile(path, opts)
+
 actual fun decodeImageScaled(path: String, maxSide: Int): ImageBitmap? = runCatching {
+    val bytes = unsealedBytes(path)
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(path, bounds)
+    decodeBounds(path, bytes, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
-    val raw = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    val raw = decodeBounds(path, bytes, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
     // Camera JPEGs carry their rotation in EXIF; BitmapFactory ignores it.
     val degrees = runCatching {
-        when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+        val exif = if (bytes != null) ExifInterface(bytes.inputStream()) else ExifInterface(path)
+        when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
             ExifInterface.ORIENTATION_ROTATE_90 -> 90f
             ExifInterface.ORIENTATION_ROTATE_180 -> 180f
             ExifInterface.ORIENTATION_ROTATE_270 -> 270f
