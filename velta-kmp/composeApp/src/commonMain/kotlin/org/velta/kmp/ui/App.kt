@@ -5542,7 +5542,10 @@ private fun MessageBubble(
                         }
                         if (selectSession) {
                             Box(Modifier.onGloballyPositioned { selectTextRect = it.boundsInWindow() }) {
-                                SelectionContainer(onSelectionChange = { sel -> selRange = sel?.toTextRange() }) {
+                                SelectionContainer(
+                                    selection = null,
+                                    onSelectionChange = { sel -> selRange = sel?.toTextRange() },
+                                ) {
                                     bubbleText()
                                 }
                             }

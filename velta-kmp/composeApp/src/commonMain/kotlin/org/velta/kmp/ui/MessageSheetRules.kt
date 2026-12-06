@@ -331,5 +331,5 @@ fun messageInfoStateKeys(m: MessageObject): Pair<String, String> {
 internal fun selectionFragment(text: String, start: Int, end: Int, cap: Int = Int.MAX_VALUE): String? {
     if (start >= end) return null
     val raw = text.substring(start.coerceAtLeast(0), end.coerceAtMost(text.length))
-    return raw.replace(Regex("\s+"), " ").trim().take(cap).takeIf { it.isNotEmpty() }
+    return raw.replace(Regex("\\s+"), " ").trim().take(cap).takeIf { it.isNotEmpty() }
 }
