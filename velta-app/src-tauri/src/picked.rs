@@ -11,7 +11,8 @@
 //   3. anything inside Velta's own app-data / temp-backup dirs (copies made
 //      by resolve_content_uri for Android content URIs, uploads/, built-in
 //      xdc files, prep_backup output) is ours already.
-// allow_picked_path, lufi_open_file and prep_backup accept only these.
+// lufi_open_file and prep_backup accept only these; allow_picked_path (which
+// widens the renderer's fs scope) accepts only 1 and 2.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -89,8 +90,9 @@ pub fn check<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: &Path) -> Resul
 
 /// Rust-side evidence that the USER picked `path`: the OS opened Velta with
 /// it, or a dialog pick put it in the fs plugin's runtime scope. Says nothing
-/// about Velta's own dirs — the static fs scope covers all of AppLocalData, so
-/// callers that must exclude those (xfer, #609) filter them out first.
+/// about Velta's own dirs (the runtime fs scope starts empty; capability
+/// scopes are not in it). allow_picked_path relies on that so the renderer
+/// cannot add the account DBs to the fs scope.
 pub fn user_pick<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: &Path) -> bool {
     use tauri_plugin_fs::FsExt;
     was_opened(path) || app.try_fs_scope().is_some_and(|s| s.is_allowed(path))

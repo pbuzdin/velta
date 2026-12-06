@@ -14,7 +14,7 @@ test("webxdc frame close clears the server gate before the next open (audit 5)",
 
 test("V-07: picked-path commands go through the Rust-side gate (audit 2)", () => {
   const lib = src("velta-app/src-tauri/src/lib.rs");
-  assert.match(lib, /fn allow_picked_path[\s\S]{0,200}picked::check\(&app, &p\)\?/);
+  assert.match(lib, /fn allow_picked_path[\s\S]{0,250}!picked::user_pick\(&app, &p\)/);
   assert.match(lib, /async fn prep_backup\(app[\s\S]{0,120}picked::check/);
   assert.match(src("velta-app/src-tauri/src/lufi.rs"), /lufi_open_file\(app[\s\S]{0,250}picked::check/);
 });
