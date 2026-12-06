@@ -305,10 +305,12 @@ export function createTransport({ email, iroh, relay = async () => null, enabled
       const ticket = await iroh.offer(file.path, await relay(), file.name, file.size);
       const tk = decodeTicket(ticket);
       if (!tk) throw new Error("bad ticket");
-      pending.set(tk.hash, { chatId, name: file.name, size: file.size, exp: tk.exp, path: file.path });
+      let path = file.path;
+      try { path = (await iroh.status?.([tk.hash]))?.[tk.hash]?.path || path; } catch {}
+      pending.set(tk.hash, { chatId, name: file.name, size: file.size, exp: tk.exp, path });
       save();
       await email.sendText(chatId, fileCardText({ name: file.name, size: file.size, ticket }));
-      return { route: "iroh", hash: tk.hash };
+      return { route: "iroh", hash: tk.hash, path };
     } catch (error) {
       // Could not offer: mail it right away — unless the relay would bounce
       // it. Then nothing is sent (no dead card for the receiver) and the
@@ -399,6 +401,7 @@ export function createTransport({ email, iroh, relay = async () => null, enabled
       const ev = (action) => out.push({ hash, name: p.name, chatId: p.chatId, action });
       if (s === undefined) continue; // not asked / not answered: try later
       if (s === null) { await drop(hash); ev("missing"); continue; }
+      if (s.path && p.path !== s.path) { p.path = s.path; save(); }
       if (s.delivered && !p.deliveredAt) { p.deliveredAt = t; save(); }
       const expired = Number(p.exp) * 1000 <= t;
       if (p.deliveredAt && (expired || t - p.deliveredAt >= DELIVERED_GRACE_MS)) { await drop(hash); ev("withdrawn"); continue; }

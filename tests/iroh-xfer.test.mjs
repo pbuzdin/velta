@@ -138,8 +138,10 @@ test("pending offers survive a restart; resend honoured only from the chat or Sa
   };
   const email = { sendFile: async (c, f) => log.push(["file", c, f.path, f.name]), sendText: async () => {} };
   const a = createTransport({ email, iroh, store, enabled: () => true });
-  await a.send({ chatId: 7, file: { name: "film.mkv", size: tk.size, path: "/uploads/u1" }, oneToOne: true, peerIsVelta: true });
+  const sent = await a.send({ chatId: 7, file: { name: "film.mkv", size: tk.size, path: "/uploads/u1" }, oneToOne: true, peerIsVelta: true });
   assert.ok(store.peek()[tk.hash], "persisted on offer");
+  assert.equal(sent.path, `/xfer/out/${tk.hash}`, "the offer returns its durable stored copy");
+  assert.equal(store.peek()[tk.hash].path, sent.path, "restart state never points at the sweepable upload");
 
   const b = createTransport({ email, iroh, store, enabled: () => true }); // app restarted
   assert.ok(b.pending.has(tk.hash));
@@ -226,7 +228,7 @@ test("ui glue (Tauri): capability announce, proven peers only, events, own-devic
       calls.push(cmd);
       if (cmd === "xfer_offer") return offerOf({ hash: H2("cd"), name: args.name });
       if (cmd === "xfer_fetch") return fetches[decodeTicket(args.ticket).hash];
-      if (cmd === "xfer_status") return {};
+      if (cmd === "xfer_status") return { [H2("cd")]: { path: "/acc/xfer/out/stored.bin", size: tk.size, exp: tk.exp, delivered: false } };
       return null;
     },
     sendText: async (chatId, text) => { texts.push({ chatId, text }); return { id: texts.length }; },
@@ -256,7 +258,7 @@ test("ui glue (Tauri): capability announce, proven peers only, events, own-devic
   assert.equal(out.handled, true);
   assert.match(texts[0].text, /^VXFER1:/m);
   const stored = JSON.parse(localStorage.getItem("velta-xfer-cards:1") || "{}");
-  assert.equal(stored[H2("cd")]?.path, "/dl/big.bin", "the sender's staged path persists for the outgoing preview");
+  assert.equal(stored[H2("cd")]?.path, "/acc/xfer/out/stored.bin", "the outgoing preview uses the durable Dash copy");
   ui.noteCard(6, texts[0].text, true);
   assert.match(ui.xferCardHtml(texts[0].text), /Sent with Velta Dash/);
   assert.match(ui.xferCardHtml(texts[0].text), /class="xfer-route" data-route="dash"/, "card badge: the path taken");
@@ -350,13 +352,13 @@ test("ui glue (Tauri): capability announce, proven peers only, events, own-devic
   // (its own other device, an outgoing message there) mails it there.
   core.msg(3, resendRequestText(H2("cd")), true);
   await tick();
-  assert.deepEqual(files, [{ chatId: 3, path: "/dl/big.bin", name: "big.bin" }]);
+  assert.deepEqual(files, [{ chatId: 3, path: "/acc/xfer/out/stored.bin", name: "big.bin" }]);
   core.msg(77, resendRequestText(H2("cd")));
   await tick();
   assert.equal(files.length, 1, "another chat's request is ignored");
   core.msg(6, resendRequestText(H2("cd")));
   await tick();
-  assert.deepEqual(files.at(-1), { chatId: 6, path: "/dl/big.bin", name: "big.bin" }, "the peer's request mails it to the chat");
+  assert.deepEqual(files.at(-1), { chatId: 6, path: "/acc/xfer/out/stored.bin", name: "big.bin" }, "the peer's request mails it to the chat");
   assert.ok(calls.includes("xfer_withdraw"));
 });
 
@@ -848,6 +850,31 @@ test("outgoing card: a stale staged path is dropped without a fetch", async () =
   const stored = JSON.parse(localStorage.getItem("velta-xfer-cards:56") || "{}");
   assert.equal(stored[H]?.path, undefined, "the dead preview path is dropped");
   assert.match(ui.xferCardHtml(card), /Sent with Velta Dash/, "the card still reads as sent");
+});
+
+test("outgoing card migrates an old uploads path to the durable Dash copy on sweep (#724)", async () => {
+  globalThis.window = Object.assign(new EventTarget(), { __veltaDiagnostics: { append: () => {} } });
+  globalThis.localStorage = { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); } };
+  const ui = await import("../app/js/iroh-xfer-ui.js?durableout");
+  const core = fakeCore();
+  core.accountId = 59;
+  const H = "d7".repeat(32);
+  localStorage.setItem("velta-xfer-cards:59", JSON.stringify({ [H]: { chatId: 9, path: "/old/uploads/staged.bin", done: true, outgoing: true, size: tk.size, name: "staged.bin" } }));
+  localStorage.setItem("velta-xfer-pending:59", JSON.stringify({ [H]: { chatId: 9, path: "/old/uploads/staged.bin", exp: tk.exp, size: tk.size, name: "staged.bin" } }));
+  ui.initXferUi({
+    core,
+    invoke: async (cmd) => cmd === "xfer_status"
+      ? { [H]: { path: "/acc/xfer/out/stored.bin", size: tk.size, exp: tk.exp, delivered: false } }
+      : null,
+    sendText: async () => ({}), sendFile: async () => {},
+    metadata: async () => null,
+    listen: async () => {},
+  });
+  await tick(); await tick();
+  const cards = JSON.parse(localStorage.getItem("velta-xfer-cards:59") || "{}");
+  const pending = JSON.parse(localStorage.getItem("velta-xfer-pending:59") || "{}");
+  assert.equal(cards[H].path, "/acc/xfer/out/stored.bin");
+  assert.equal(pending[H].path, "/acc/xfer/out/stored.bin");
 });
 
 test("receiver card: a same-content resend flips a dead outgoing state to a fresh fetch", async () => {

@@ -1422,12 +1422,12 @@ fn allow_picked_path(app: tauri::AppHandle, path: String) -> Result<(), String> 
 
 /// #609: the app-data subtrees the renderer's media/xfer commands may reach
 /// without a user pick: `accounts/` (core blobs), `uploads/` (staged
-/// attachments, a sibling of `accounts/`) and `accounts/xfer-in/` (received
-/// xfer files; already inside `accounts/`, listed so the intent is explicit).
+/// attachments), `xfer/out/` (sender copies held for Dash retries) and
+/// `accounts/xfer-in/` (received xfer files).
 /// Everything else under the app data dir (Loop identity, key wraps outside
 /// accounts/, p2p state, logs) is out of scope.
 pub(crate) fn media_scope_roots(local_data: &Path, accounts: &Path) -> Vec<PathBuf> {
-    vec![accounts.to_path_buf(), local_data.join("uploads"), accounts.join("xfer-in")]
+    vec![accounts.to_path_buf(), local_data.join("uploads"), local_data.join("xfer/out"), accounts.join("xfer-in")]
 }
 
 /// #609 (pure): true when the canonical path `p` equals or sits under one of
@@ -1462,7 +1462,7 @@ fn canonical_dir(p: PathBuf) -> PathBuf {
     std::fs::canonicalize(&p).unwrap_or(p)
 }
 
-/// The accounts/ + uploads/ + xfer-in/ roots, canonicalized.
+/// The accounts/, uploads/, xfer/out/ and xfer-in/ roots, canonicalized.
 fn media_roots(app: &tauri::AppHandle) -> Result<Vec<PathBuf>, String> {
     let local = app
         .path()
@@ -1517,12 +1517,13 @@ mod path_contained_tests {
     }
 
     #[test]
-    fn media_scope_is_accounts_uploads_xfer_in_only() {
+    fn media_scope_is_accounts_uploads_and_xfer_dirs_only() {
         let local = PathBuf::from("/data/app");
         let accounts = local.join("accounts");
         let roots = media_scope_roots(&local, &accounts);
         assert!(path_contained(&roots, Path::new("/data/app/accounts/accounts/u1/dc.db-blobs/a.jpg")));
         assert!(path_contained(&roots, Path::new("/data/app/uploads/x.png")));
+        assert!(path_contained(&roots, Path::new("/data/app/xfer/out/abc")));
         assert!(path_contained(&roots, Path::new("/data/app/accounts/xfer-in/r.bin")));
         // the rest of the app data dir is not media
         assert!(!path_contained(&roots, Path::new("/data/app/loop/identity.key")));

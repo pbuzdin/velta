@@ -25,7 +25,7 @@
       "csp": "default-src 'self'; script-src 'self' 'sha256-8g+JKwDwKdYL2n4VrSU5f2pYq799ckvbz9HvJpfpNF8='; connect-src 'self' wss: ipc: http://ipc.localhost http://127.0.0.1:* http://blobfile.localhost blobfile:; frame-src 'self' https: http://webxdc.localhost webxdc: http://127.0.0.1:* http://blobfile.localhost blobfile:; img-src 'self' data: blob: file: asset: blobfile: http://blobfile.localhost http://asset.localhost http://127.0.0.1:* http://webxdc.localhost; media-src 'self' blob: asset: blobfile: http://blobfile.localhost http://asset.localhost http://127.0.0.1:*; style-src 'self' 'unsafe-inline'",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPLOCALDATA/uploads/**", "$APPLOCALDATA/accounts/xfer-in/**", "$APPLOCALDATA/accounts/**/*-blobs/**"]
+        "scope": ["$APPLOCALDATA/uploads/**", "$APPLOCALDATA/xfer/out/**", "$APPLOCALDATA/accounts/xfer-in/**", "$APPLOCALDATA/accounts/**/*-blobs/**"]
       }
     }
   },
