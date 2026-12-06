@@ -6,6 +6,7 @@ import kotlin.test.assertNull
 import org.velta.kmp.core.MessageObject
 import org.velta.kmp.ui.CardRow
 import org.velta.kmp.ui.composerCardRows
+import org.velta.kmp.ui.replyPreviewLine
 import org.velta.kmp.ui.replySnippet
 import org.velta.kmp.ui.replyThumbKind
 import org.velta.kmp.ui.stagedDetail
@@ -47,5 +48,12 @@ class ComposerCardRulesTest {
         assertEquals("Video · 0:42", stagedDetail("video", 42_000))
         assertEquals("Video", stagedDetail("video", 0))
         assertEquals("File", stagedDetail("file", 0))
+    }
+
+    @Test fun replyPreviewLineQuotesTheFragment() {
+        // chat-view _renderReplyPreview: the select-text fragment replaces the
+        // snippet, curly-quoted.
+        assertEquals("“picked span”", replyPreviewLine("picked span", "full text"))
+        assertEquals("full text", replyPreviewLine(null, "full text"))
     }
 }

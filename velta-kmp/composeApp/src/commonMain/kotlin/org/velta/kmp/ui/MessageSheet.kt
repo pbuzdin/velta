@@ -738,29 +738,34 @@ private fun InfoRow(k: String, v: String, wrap: Boolean = false) {
     }
 }
 
-/** Select text (stable in-bubble selection + Reply / Copy / Close): the
- *  message text in a native selection container. */
+/** Select text (#344): the in-bubble select bar (web .msg-select-bar, first
+ *  child of the bubble) — Reply quotes the selected span, Copy copies it,
+ *  Close ends the session. [fragment] reads the live selection on tap; web
+ *  no-ops and keeps the session when nothing is selected, so only Close
+ *  always closes. */
 @Composable
-internal fun SelectTextDialog(model: AppModel) {
-    val m = model.selectTextFor ?: return
+internal fun SelectTextBar(model: AppModel, message: MessageObject, fragment: () -> String?) {
     val tokens = Velta.tokens
     val clipboard = LocalClipboardManager.current
     val close = { model.selectTextFor = null }
-    val copied = L.t("Copied")
     PlatformBackHandler { close() }
-    SheetModal(
-        title = L.t("Select text"),
-        onClose = close,
-        compact = true,
-        foot = {
-            if (!model.sheetChat.readOnly) TextButton(onClick = { close(); model.startReply(m) }) { Text(L.t("Reply"), color = tokens.accentText) }
-            TextButton(onClick = { clipboard.setText(AnnotatedString(xferVisibleText(m.text) { L.t(it) })); model.showToast(copied); close() }) { Text(L.t("Copy"), color = tokens.accentText) }
-            TextButton(onClick = close) { Text(L.t("Close"), color = tokens.accentText) }
-        },
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            SelectionContainer { Text(m.text, fontSize = 15.5.sp, lineHeight = (15.5f * 1.36f).sp, color = tokens.text) }
+        if (!model.sheetChat.readOnly) {
+            TextButton(onClick = { val frag = fragment() ?: return@TextButton; model.replyWithFragment(message, frag); close() }) {
+                Text(L.t("Reply"), color = tokens.accentText)
+            }
         }
+        TextButton(onClick = {
+            val frag = fragment() ?: return@TextButton
+            clipboard.setText(AnnotatedString(frag))
+            model.showToast(L.t("Copied"))
+            close()
+        }) { Text(L.t("Copy"), color = tokens.accentText) }
+        TextButton(onClick = close) { Text(L.t("Close"), color = tokens.accentText) }
     }
 }
 
