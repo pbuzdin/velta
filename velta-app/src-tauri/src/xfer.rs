@@ -51,6 +51,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use velta_attachment::{AttachmentKey, AttachmentReader};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 
 /// Attachments strictly larger than this go over iroh (6 MB).
 pub const THRESHOLD: u64 = 6 * 1024 * 1024;
@@ -66,6 +68,7 @@ pub const DEFAULT_TTL: Duration = Duration::from_secs(24 * 3600);
 /// A fetch gives up when no bytes arrive for this long (resumable).
 pub const READ_IDLE: Duration = Duration::from_secs(30);
 pub const PART_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 3600);
+const MAX_PROVIDER_CONNECTIONS: usize = 8;
 /// Offers expired longer than this are forgotten by [`Xfer::sweep`] (the UI
 /// mails or withdraws them well before).
 const OFFER_KEEP: u64 = 7 * 24 * 3600;
@@ -636,6 +639,10 @@ pub struct Xfer {
     read_idle_ms: AtomicU64,
     #[cfg(test)]
     serve_chunk_delay_ms: AtomicU64,
+    #[cfg(test)]
+    active_provider_connections: AtomicUsize,
+    #[cfg(test)]
+    max_provider_connections: AtomicUsize,
 }
 
 impl Xfer {
@@ -673,9 +680,15 @@ impl Xfer {
             read_idle_ms: AtomicU64::new(READ_IDLE.as_millis() as u64),
             #[cfg(test)]
             serve_chunk_delay_ms: AtomicU64::new(0),
+            #[cfg(test)]
+            active_provider_connections: AtomicUsize::new(0),
+            #[cfg(test)]
+            max_provider_connections: AtomicUsize::new(0),
         });
         let me = x.clone();
-        tokio::spawn(async move { me.accept_loop().await });
+        tokio::spawn(async move {
+            me.accept_loop(Arc::new(tokio::sync::Semaphore::new(MAX_PROVIDER_CONNECTIONS))).await
+        });
         Ok(x)
     }
 
@@ -693,6 +706,11 @@ impl Xfer {
     #[cfg(test)]
     pub fn set_serve_chunk_delay(&self, d: Duration) {
         self.serve_chunk_delay_ms.store(d.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn max_provider_connections(&self) -> usize {
+        self.max_provider_connections.load(Ordering::Relaxed)
     }
 
     fn read_idle(&self) -> Duration {
@@ -788,13 +806,26 @@ impl Xfer {
         dropped.len()
     }
 
-    async fn accept_loop(self: Arc<Self>) {
+    async fn accept_loop(self: Arc<Self>, slots: Arc<tokio::sync::Semaphore>) {
         while let Some(incoming) = self.endpoint.accept().await {
+            let Ok(permit) = slots.clone().acquire_owned().await else { break };
             let me = self.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 let Ok(connecting) = incoming.accept() else { return };
                 if let Ok(conn) = connecting.await {
+                    #[cfg(test)]
+                    let active = {
+                        let active = me.active_provider_connections.fetch_add(1, Ordering::Relaxed) + 1;
+                        me.max_provider_connections.fetch_max(active, Ordering::Relaxed);
+                        active
+                    };
                     let _ = me.serve(conn).await;
+                    #[cfg(test)]
+                    {
+                        let _ = active;
+                        me.active_provider_connections.fetch_sub(1, Ordering::Relaxed);
+                    }
                 }
             });
         }
@@ -805,8 +836,14 @@ impl Xfer {
     /// like an unknown file.
     async fn serve(&self, conn: Connection) -> Result<()> {
         loop {
-            let Ok((mut send, mut recv)) = conn.accept_bi().await else { return Ok(()) };
-            let req: Request = serde_json::from_slice(&read_frame(&mut recv).await?)?;
+            let (mut send, mut recv) = match tokio::time::timeout(self.read_idle(), conn.accept_bi()).await {
+                Ok(Ok(stream)) => stream,
+                _ => return Ok(()),
+            };
+            let req: Request = match tokio::time::timeout(self.read_idle(), read_frame(&mut recv)).await {
+                Ok(frame) => serde_json::from_slice(&frame?)?,
+                Err(_) => return Ok(()),
+            };
             let offer = {
                 let o = self.offers.lock().unwrap();
                 o.get(&req.hash).filter(|o| ct_eq(o.sec.as_bytes(), req.sec.as_bytes())).cloned()
@@ -817,7 +854,10 @@ impl Xfer {
                 Some(o) if req.offset > o.size => Response { ok: false, err: "range".into(), size: o.size },
                 Some(o) => Response { ok: true, err: String::new(), size: o.size },
             };
-            write_frame(&mut send, &serde_json::to_vec(&resp)?).await?;
+            match tokio::time::timeout(self.read_idle(), write_frame(&mut send, &serde_json::to_vec(&resp)?)).await {
+                Ok(result) => result?,
+                Err(_) => return Ok(()),
+            }
             if resp.ok {
                 let o = offer.unwrap();
                 let mut rx = spawn_reader(o.path.clone(), self.key.clone(), req.offset);
@@ -831,7 +871,10 @@ impl Xfer {
                             tokio::time::sleep(Duration::from_millis(delay)).await;
                         }
                     }
-                    send.write_all(&chunk).await?;
+                    match tokio::time::timeout(self.read_idle(), send.write_all(&chunk)).await {
+                        Ok(result) => result?,
+                        Err(_) => return Ok(()),
+                    }
                     sent += chunk.len() as u64;
                     self.served.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 }
@@ -1116,6 +1159,13 @@ impl XferState {
     pub async fn running(&self) -> Option<Arc<Xfer>> {
         let g = self.inner.lock().await;
         g.clone()
+    }
+
+    pub async fn close(&self) {
+        let old = self.inner.lock().await.take();
+        if let Some(x) = old {
+            let _ = tokio::time::timeout(Duration::from_secs(3), x.close()).await;
+        }
     }
 
     /// The running endpoint for `relay`, (re)bound with its state in `dir`.
@@ -1734,6 +1784,64 @@ mod tests {
         assert_eq!(first, retry, "retry reuses the completed fetch");
         assert_eq!(std::fs::read(first).unwrap(), bytes);
         a.close().await;
+        b.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn provider_caps_concurrent_connections() {
+        let (a, b) = pair("t-provider-cap").await;
+        a.set_serve_chunk_delay(Duration::from_millis(100));
+        let src = tmp("src-provider-cap");
+        let dst = tmp("dst-provider-cap");
+        let mut tickets = Vec::new();
+        for i in 0..(MAX_PROVIDER_CONNECTIONS + 4) {
+            let path = src.join(format!("file-{i}.bin"));
+            std::fs::write(&path, data(512 * 1024 + i, i as u8)).unwrap();
+            tickets.push(a.offer(&path, None, DEFAULT_TTL).await.unwrap());
+        }
+
+        let mut tasks = tokio::task::JoinSet::new();
+        for t in tickets {
+            let b = b.clone();
+            let dst = dst.clone();
+            tasks.spawn(async move { b.fetch(&t, &dst, |_, _| {}).await });
+        }
+        while let Some(result) = tasks.join_next().await {
+            result.unwrap().unwrap();
+        }
+        assert!(a.max_provider_connections() <= MAX_PROVIDER_CONNECTIONS);
+        assert!(a.max_provider_connections() > 1);
+        a.close().await;
+        b.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn provider_drops_a_connection_that_never_sends_a_request() {
+        let (a, b) = pair("t-provider-idle").await;
+        a.set_read_idle(Duration::from_millis(30));
+        let addr = a.endpoint.node_addr().await.unwrap();
+        let conn = b.endpoint.connect(addr, ALPN).await.unwrap();
+        let (_send, mut recv) = conn.open_bi().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let result = tokio::time::timeout(Duration::from_millis(100), read_frame(&mut recv)).await;
+        assert!(result.is_err() || result.unwrap().is_err(), "idle request stream stays closed");
+        a.close().await;
+        b.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn xfer_state_close_stops_the_provider() {
+        let (a, b) = pair("t-provider-close").await;
+        let state = XferState::default();
+        *state.inner.lock().await = Some(a.clone());
+        let addr = a.endpoint.node_addr().await.unwrap();
+        state.close().await;
+        assert!(state.running().await.is_none());
+        let result = tokio::time::timeout(
+            Duration::from_millis(100),
+            b.endpoint.connect(addr, ALPN),
+        ).await;
+        assert!(result.is_err() || result.unwrap().is_err());
         b.close().await;
     }
 
