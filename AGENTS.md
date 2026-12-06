@@ -234,7 +234,7 @@ A prebuilt set of command-line RPC servers for Windows and Android is kept in
 │   ├── icons/                # PWA/Tauri icons, including source asset
 │   ├── locales/              # #129 UI packs (fr.json, ru.json): key is the English source; blank keeps English
 │   ├── js/                   # application logic
-│   │   ├── app.js            # bootstrap, chat list, navigation, account switcher, relay status line, multi-relay manager, modals, PWA lifecycle; cold settings surfaces (identity-backup) lazy-loaded (#207)
+│   │   ├── app.js            # bootstrap, chat list, navigation, account switcher, relay status line, multi-relay manager, modals, PWA lifecycle; cold settings surfaces (identity-backup, Android push-settings, PWA web-push) lazy-loaded (#207)
 │   │   ├── avatar.js         # contact avatars: fingerprint color-grid identity tiles
 │   │   ├── boot-net.js       # pre-app.js error/unhandledrejection net: Diagnostics sink once app.js lives, #boot-error banner before
 │   │   ├── chat-view.js      # message history, composer, selection actions, webxdc cards, bot command chips
@@ -2845,7 +2845,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 268 files, 1786 tests as of 2026-12-04 (6 skip without
+whole set — 270 files, 1802 tests as of 2026-12-07 (6 skip without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
 present but older than vendored core fails that pin instead of skipping.

@@ -81,8 +81,19 @@ function sizeComposer(input) {
 // W×H once seen; the next render reserves the exact box up front.
 // ponytail: flat localStorage map, oldest-trimmed at 800 — a core that
 // returns dimensions for everything makes this dead weight, delete then.
+// Writes are coalesced (one per second at most, flushed when the page hides)
+// so a screen of decoding images does not re-serialize the map per image.
 const DIMS_KEY = "velta-media-dims";
 let _mediaDims = null;
+let _dimsTimer = null;
+function flushMediaDims() {
+  if (!_dimsTimer) return;
+  clearTimeout(_dimsTimer);
+  _dimsTimer = null;
+  try { localStorage.setItem(DIMS_KEY, JSON.stringify(Object.fromEntries(_mediaDims))); } catch { /* full */ }
+}
+globalThis.addEventListener?.("pagehide", flushMediaDims);
+globalThis.document?.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushMediaDims(); });
 function mediaDims(accountId, msgId) {
   if (!_mediaDims) {
     try { _mediaDims = new Map(Object.entries(JSON.parse(localStorage.getItem(DIMS_KEY) || "{}"))); }
@@ -91,10 +102,11 @@ function mediaDims(accountId, msgId) {
   return _mediaDims.get(`${accountId}:${msgId}`) || null;
 }
 function rememberMediaDims(accountId, msgId, w, h) {
-  mediaDims(accountId, msgId); // ensure loaded
+  const old = mediaDims(accountId, msgId); // also ensures loaded
+  if (old && old[0] === w && old[1] === h) return;
   _mediaDims.set(`${accountId}:${msgId}`, [w, h]);
   while (_mediaDims.size > 800) _mediaDims.delete(_mediaDims.keys().next().value);
-  try { localStorage.setItem(DIMS_KEY, JSON.stringify(Object.fromEntries(_mediaDims))); } catch { /* full */ }
+  _dimsTimer ||= setTimeout(flushMediaDims, 1000);
 }
 
 // app.js installs the avatar-profile opener (avoids a circular import);

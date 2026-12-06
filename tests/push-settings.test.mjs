@@ -86,7 +86,7 @@ test("drawer section is a native <details>, Android-only, wired in app.js; shell
   assert.match(ui, /const androidApp = IS_ANDROID && inTauri/);
   assert.match(ui, /androidApp && onPushSection \? `<details class="drawer-details" data-push-section>/);
   const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
-  assert.match(app, /onPushSection: \(el\) => wirePushSection\(/);
+  assert.match(app, /onPushSection: \(el\) => loadPushSettings\(\)\.then\(\(\{ wirePushSection \}\) => wirePushSection\(/);
   const lib = readFileSync(new URL("../velta-app/src-tauri/src/lib.rs", import.meta.url), "utf8");
   for (const c of ["push_status", "push_select", "push_off"]) assert.match(lib, new RegExp(`\\b${c}\\b.*share_text`));
   const svc = readFileSync(new URL("../velta-app/src-tauri/gen/android/app/src/main/java/org/velta/UnifiedPushService.kt", import.meta.url), "utf8");
