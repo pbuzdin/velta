@@ -472,6 +472,9 @@ never run Gradle on the Windows side.
   fileBytes/duration/dimensionsWidth/Height); reactions live INSIDE the
   bubble as bgReply chips (accent border on the own reaction); isInfo
   messages render as .service-msg mono pills, day chips as .day-chip.
+  Select text (#344) = web `.text-selecting`: no dialog, the bubble
+  itself mounts a `SelectionContainer` with an in-bubble Reply/Copy/Close
+  bar (rules: `MessageSheetRules.kt`); links/code/Read-more stay live.
   Quote block = .msg-quote (2.5dp accent bar, single-line ellipsis, tap
   fetch-then-jumps beyond the loaded window — `jumpPlan` caps at 50×40
   messages, toasts when gone or too far, #327); quote text inks are

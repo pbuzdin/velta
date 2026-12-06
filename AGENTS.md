@@ -61,7 +61,7 @@ User-facing notes are `.github/release-notes/v1.5.11.md`.
 | PWA: placebo switches hidden | #458 (`f6789350`) | The Diagnostics Logging / DevTools switches are shell-only (`velta.log`, `set_devtools`) — in the PWA they were placebo; the rows hide when `tauriInvoke()` is null. Markup + handlers stay so shell builds keep them. The blobfile boot probe is skipped in the PWA too (a guaranteed-failing http element on an https page — mixed-content console noise). |
 
 | KMP perf + CI split | #506/#507 (`721dd6a3`, `1f63c497`, `eaacac38`) | Android unit tests moved to their own job on AGP's `androidUnitTest` classpath (JUnit 4 — JUnit 5 annotations silently ran zero tests); image memory cache + recomposition quick wins; `baselineprofile` module with stability conf. Core edits stay quilt ops. |
-| Media scope: uploads served | #508 (`15480e86`, `942da2a1`, `bd3ac33c`) | blobfile + the loopback media server scoped their gate to `accounts/` only while staged composer attachments live in `AppLocalData/uploads/` (a SIBLING) — every #504 composer video preview 404'd both URLs on Android AND desktop (PWA fine: blob: URLs). Both gates now serve the app-local data root (`media_scope_allows`); CORS origin gate unchanged, thumb cache stays `<root>/thumbs`. Lesson: velta-app does not compile locally (openssl-sys Configure fails even with the perl PATH recipe) — CI is the only compiler; hand-audit diffs for borrow errors. |
+| Media scope: uploads served | #508 (`15480e86`, `942da2a1`, `bd3ac33c`) | blobfile + the loopback media server scoped their gate to `accounts/` only while staged composer attachments live in `AppLocalData/uploads/` (a SIBLING) — every #504 composer video preview 404'd both URLs on Android AND desktop (PWA fine: blob: URLs). Both gates then served the whole app-local data root (`media_scope_allows`); #733/#736 narrowed that to `uploads/`, `accounts/xfer-in/`, `*-blobs` dirs under `accounts/`, and user picks; CORS origin gate unchanged, thumb cache stays `<root>/thumbs`. Lesson: velta-app does not compile locally (openssl-sys Configure fails even with the perl PATH recipe) — CI is the only compiler; hand-audit diffs for borrow errors. |
 | Photos: 2k resize + WebP split | #509 (`af69c97f`) | "Resize photos to 2k" (`velta-resize-photos`, default on) caps the longest side at 2048 px on send, independent of "Compress photos" (WebP). WebP off + resize on = single JPEG q0.92 re-encode (alpha PNG/GIF untouched; decode-only-HEIC reports `heic-needs-webp`). While the cap shrinks the picture the WebP acceptance bar drops from 10% saving to "smaller". Off = byte-exact old behavior. String wired en/ru/fr; design docs + README pin regenerate on ANY bump (suite enforces). |
 | Attachment seal persist | #510 (`43e49b11`, `39103015`) | The plaintext handle is closed before persisting a sealed upload — the Windows rename-over-live-file path left the plaintext temp behind alongside the VLTA ciphertext. |
 | Dash card previews | #517/#518 wave (`f018c897`, `f171e9d9`, `ea80598e`, `27e0b5b1`) | A fetched Dash card leads with the real image/video preview (video via `#t=0.001` first-frame seek) that opens the image/player lightbox — never a browser window; desktop adds Show in folder (reveals the decrypted copy; NOT `open_document` — the sealed `accounts/xfer-in/` path would hand the OS ciphertext). A media ticket with no local bytes shows a "Preview unavailable" tile instead of an empty frame. The sender's staged path persists at offer time (saveCards only ran on fetch/ask events — a restart dropped it and killed the outgoing preview). Placeholder ink = `--text` (dim failed AA on the composited tile). |
@@ -945,7 +945,7 @@ validates each capability's permissions against the plugin manifests of the
 target being built — `updater:default`/`process:allow-restart` live in
 desktop-only dependency crates, so the Android build died with
 "Permission updater:default not found" (cost the first v1.4.20 release run).
-**fs plugin access is scope-gated (V-07/#65, narrowed in fix/tauri-fs-scope):**
+**fs plugin access is scope-gated (V-07/#65, narrowed in #745):**
 the capability files carry `fs:deny-default` + `fs:allow-read-file` (no
 static scope) + `fs:allow-write-file` scoped to `$APPLOCALDATA/uploads/*` —
 NO `fs:default` (it grants recursive reads of every app dir), NO
@@ -2854,7 +2854,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 270 files, 1802 tests as of 2026-12-07 (6 skip without
+whole set — 271 files, 1804 tests as of 2026-12-07 (6 skip without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
 present but older than vendored core fails that pin instead of skipping.

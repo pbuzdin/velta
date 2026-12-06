@@ -171,6 +171,8 @@ Research: https://github.com/pbuzdin/velta/issues/31#issuecomment-5887003522.
   KEEP (1.4.28): peer-supplied **transfer ids** go through
   `is_safe_transfer_id` before joining the `partial-{id}` path — the id is
   also peer input; only short `[A-Za-z0-9_-]` tokens pass.
+  Crash-orphaned `partial-*` files (1:1 and group) are swept at `P2p::start`:
+  resume state lives only in memory, so no partial survives a restart (#737).
 - Transfer and queue states ARE rendered: `file-progress` events drive a
   bubble progress bar (engine emits on a percent change; the row patches the
   bar in place, UI steps of 2%). The sender shows 100% once FileEnd is
