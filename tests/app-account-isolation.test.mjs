@@ -739,6 +739,22 @@ test("chat list mounts the first rows and ghosts the rest, upgrading on approach
   assert.equal(node("chat-list").children.filter(el => el.classList?.contains("chat-item-ghost")).length, 19);
 });
 
+test("chat list scans visible IDs once while reconciling existing rows (#739)", async t => {
+  const { app } = setup(t);
+  const mk = id => ({ id, kind: "single", name: `chat ${id}`, avatarColor: "#123456", lastMsg: "x", lastTs: 1, unread: 0, pinned: false, muted: false, archived: false, encrypted: true, draft: null, lastFrom: 0, lastState: 0 });
+  app.state.chats = [mk(1), mk(2), mk(3)];
+  app.listView = "chats";
+  app.renderChatList();
+
+  let scans = 0;
+  app.state.chats.some = function (predicate, thisArg) {
+    scans++;
+    return Array.prototype.some.call(this, predicate, thisArg);
+  };
+  app.renderChatList();
+  assert.equal(scans, 1, "renderSyncBar may scan once; row membership must use an ID set");
+});
+
 /* ---- windowed chat list (issue #682) ---- */
 
 const manyIds = n => Array.from({ length: 100 }, (_, i) => i + 1).slice(0, n);

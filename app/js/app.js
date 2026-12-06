@@ -2778,6 +2778,7 @@ function renderChatList() {
   syncChatCategoryBar();
   const list = $("chat-list");
   const chats = visibleChats(); // #57: category-filtered, source stays state.chats
+  const visibleIds = new Set(chats.map(chat => chat.id));
   // Reuse row elements only while their display data is unchanged; recreate
   // an element when its data or active state changes. This started as a
   // workaround for the vendored Elena library's unsafe re-render diff; Elena
@@ -2790,13 +2791,13 @@ function renderChatList() {
   for (const child of [...list.children]) {
     if (child.tagName === "VELTA-CHAT-ITEM") {
       const id = Number(child.getAttribute("chat-id"));
-      if (chats.some(c => c.id === id)) existing.set(id, child);
+      if (visibleIds.has(id)) existing.set(id, child);
       else child.remove();
     } else if (child.id === "archived-link") {
       // kept; syncArchivedLink re-appends it last
     } else if (child.classList?.contains?.("chat-item-ghost")) {
       const id = Number(child.getAttribute("chat-id"));
-      if (chats.some(c => c.id === id)) ghosts.set(id, child);
+      if (visibleIds.has(id)) ghosts.set(id, child);
       else child.remove();
     } else {
       child.remove(); // stale empty-state placeholder
