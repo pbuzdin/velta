@@ -628,10 +628,14 @@ pub struct Xfer {
     dir: PathBuf,
     key: Option<AttachmentKey>,
     offers: Mutex<HashMap<String, Offer>>,
+    fetch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    completed_fetches: Mutex<HashMap<(String, PathBuf), PathBuf>>,
     /// Bytes streamed out by the provider (tests check resume with it).
     pub served: AtomicU64,
     connect_timeout_ms: AtomicU64,
     read_idle_ms: AtomicU64,
+    #[cfg(test)]
+    serve_chunk_delay_ms: AtomicU64,
 }
 
 impl Xfer {
@@ -662,9 +666,13 @@ impl Xfer {
             dir,
             key,
             offers: Mutex::new(offers),
+            fetch_locks: Mutex::new(HashMap::new()),
+            completed_fetches: Mutex::new(HashMap::new()),
             served: AtomicU64::new(0),
             connect_timeout_ms: AtomicU64::new(20_000),
             read_idle_ms: AtomicU64::new(READ_IDLE.as_millis() as u64),
+            #[cfg(test)]
+            serve_chunk_delay_ms: AtomicU64::new(0),
         });
         let me = x.clone();
         tokio::spawn(async move { me.accept_loop().await });
@@ -680,6 +688,11 @@ impl Xfer {
     /// giving up (resumable). Tests shorten it.
     pub fn set_read_idle(&self, d: Duration) {
         self.read_idle_ms.store(d.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn set_serve_chunk_delay(&self, d: Duration) {
+        self.serve_chunk_delay_ms.store(d.as_millis() as u64, Ordering::Relaxed);
     }
 
     fn read_idle(&self) -> Duration {
@@ -811,6 +824,13 @@ impl Xfer {
                 let mut sent = req.offset;
                 while let Some(chunk) = rx.recv().await {
                     let chunk = chunk?;
+                    #[cfg(test)]
+                    {
+                        let delay = self.serve_chunk_delay_ms.load(Ordering::Relaxed);
+                        if delay > 0 {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                        }
+                    }
                     send.write_all(&chunk).await?;
                     sent += chunk.len() as u64;
                     self.served.fetch_add(chunk.len() as u64, Ordering::Relaxed);
@@ -859,6 +879,22 @@ impl Xfer {
         }
         if ticket.size > MAX_FILE {
             return Err(FetchError::TooLarge);
+        }
+        let fetch_lock = {
+            let mut locks = self.fetch_locks.lock().unwrap();
+            locks.entry(ticket.hash.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _fetch_guard = fetch_lock.lock().await;
+        let completed_key = (ticket.hash.clone(), out_dir.to_path_buf());
+        let completed = self.completed_fetches.lock().unwrap().get(&completed_key).cloned();
+        if let Some(path) = completed {
+            if path.is_file() {
+                progress(ticket.size, ticket.size);
+                return Ok(path);
+            }
+            self.completed_fetches.lock().unwrap().remove(&completed_key);
         }
         let io = |e: anyhow::Error| FetchError::Io(format!("{e:#}"));
         let part_dir = self.dir.join("part");
@@ -965,10 +1001,12 @@ impl Xfer {
             return Err(FetchError::HashMismatch);
         }
         let (part2, out_dir2, name, key) = (part.clone(), out_dir.to_path_buf(), ticket.name.clone(), self.key.clone());
-        tokio::task::spawn_blocking(move || finish_received(&part2, &out_dir2, &name, key.as_ref()))
+        let out = tokio::task::spawn_blocking(move || finish_received(&part2, &out_dir2, &name, key.as_ref()))
             .await
             .map_err(|e| FetchError::Io(e.to_string()))?
-            .map_err(io)
+            .map_err(io)?;
+        self.completed_fetches.lock().unwrap().insert(completed_key, out.clone());
+        Ok(out)
     }
 
     pub async fn close(&self) {
@@ -1673,6 +1711,28 @@ mod tests {
         let out = b.fetch(&t, &dst, |_, _| {}).await.unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), bytes);
         assert_eq!(a.served.load(Ordering::Relaxed), (bytes.len() - have) as u64, "only the rest was sent");
+        a.close().await;
+        b.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn retry_waits_for_an_in_flight_hash_fetch() {
+        let (a, b) = pair("t-fetch-lock").await;
+        a.set_serve_chunk_delay(Duration::from_millis(20));
+        let src = tmp("src-fetch-lock");
+        let bytes = data(4 * 1024 * 1024 + 123, 23);
+        std::fs::write(src.join("same.bin"), &bytes).unwrap();
+        let t = a.offer(&src.join("same.bin"), None, DEFAULT_TTL).await.unwrap();
+        let dst = tmp("dst-fetch-lock");
+
+        let (first, retry) = tokio::join!(
+            b.fetch(&t, &dst, |_, _| {}),
+            b.fetch(&t, &dst, |_, _| {}),
+        );
+        let first = first.unwrap();
+        let retry = retry.unwrap();
+        assert_eq!(first, retry, "retry reuses the completed fetch");
+        assert_eq!(std::fs::read(first).unwrap(), bytes);
         a.close().await;
         b.close().await;
     }
