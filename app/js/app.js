@@ -44,6 +44,9 @@ const loadSettingsTransfer = () => import("./settings-transfer.js");
 const loadWsRelaysModal = () => import("./ws-relays-modal.js");
 const loadScheduledUi = () => import("./scheduled-ui.js");
 const loadIdentityBackup = () => import("./identity-backup.js");
+// Android-only drawer section / PWA-only Web Push: never needed at boot on Tauri.
+const loadPushSettings = () => import("./push-settings.js");
+const loadWebPush = () => import("./web-push.js");
 const showWsRelaysModal = () => loadWsRelaysModal().then((m) => m.showWsRelaysModal());
 // Boot parse/eval marks stay cheap when debug is off; measures log only
 // with VELTA_DEBUG (localStorage velta-debug=1 or ?debug). Phase times are
@@ -127,8 +130,6 @@ import { parseSharePayload, shareTextIfUnconsumed, sharePlan, createShareInbox, 
 import { linkPreviewMode, setLinkPreviewMode, LINK_PREVIEW_LABELS, setLinkPreviewProxySource, activeProxyUrl, shellProxy } from "./link-preview.js";
 import { clearReveals, textOnlyMode, setTextOnlyMode, TEXT_ONLY_LABELS } from "./text-only-mode.js";
 import { shouldAskRoaming, dismissRoamingHintForever } from "./roaming-hint.js";
-import { wirePushSection } from "./push-settings.js";
-import { wireWebPushSection, refreshWebPush } from "./web-push.js";
 import { extractProxyLink, acceptProxyLink, makeChooser, openProxySettings, refreshProxyStatus, proxyOffered, proxyStatus, describeProxy, initProxyDiagnostics } from "./proxy.js";
 import { isAndroid, isTauri, tauriInvoke, rustLog } from "./tauri.js";
 import { ScheduledRunner, localStore, tauriStore } from "./scheduled.js";
@@ -5687,7 +5688,7 @@ if (navigator.serviceWorker) {
   navigator.serviceWorker.addEventListener("message", (ev) => {
     const d = ev.data;
     if (d?.type === "velta-push-subscription-changed" && core?.backend?.kind === "worker-wasm") {
-      refreshWebPush(core, { log: (lvl, m) => diagnostics.append(lvl, m) }).catch(() => {});
+      loadWebPush().then(({ refreshWebPush }) => refreshWebPush(core, { log: (lvl, m) => diagnostics.append(lvl, m) })).catch(() => {});
       return;
     }
     if (d?.type === "velta-notification-click" && Number(d.chatId) > 0) {
@@ -6896,7 +6897,7 @@ function rebuildDrawer() {
       }
       : null,
     wsTransportLabel: wsDrawerLabel(wsTransportStatus()),
-    onPushSection: (el) => wirePushSection(el, {
+    onPushSection: (el) => loadPushSettings().then(({ wirePushSection }) => wirePushSection(el, {
       invoke: tauriInvoke(),
       getRelayAddrs: async () => {
         let t = [];
@@ -6906,9 +6907,9 @@ function rebuildDrawer() {
       },
       openUrl: (url) => openInAppBrowser(url),
       toast, errToast,
-    }),
+    })).catch(errToast),
     onWebPushSection: (core?.backend?.kind === "worker-wasm" && typeof core.transport?.setPushDeviceToken === "function")
-      ? (el) => wireWebPushSection(el, { core, toast, errToast })
+      ? (el) => loadWebPush().then(({ wireWebPushSection }) => wireWebPushSection(el, { core, toast, errToast })).catch(errToast)
       : null,
     onOpenChat: async kind => {
       if (state.accountChanging) return;
@@ -8455,7 +8456,7 @@ async function boot() {
     // Web Push (PWA): the core keeps the device token in memory only, so
     // hand it over again on every boot (docs/agents/web-push.md).
     if (core.backend?.kind === "worker-wasm") {
-      refreshWebPush(core, { log: (lvl, m) => diagnostics.append(lvl, m) }).catch(() => {});
+      loadWebPush().then(({ refreshWebPush }) => refreshWebPush(core, { log: (lvl, m) => diagnostics.append(lvl, m) })).catch(() => {});
     }
 
     // PWA relay auto-switch resume: the create-account gate reloaded the
