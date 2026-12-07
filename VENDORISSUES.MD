@@ -988,6 +988,17 @@ walk's expected ids across seen/noticed/fresh/outgoing mixes.
 
 **Status: patched locally (quilt op "#22 attachment encryption (core/src/blob.rs, hunk 10)" extended, same tracker).** `migrate_plaintext_blobs` runs on every account open (#178 routes the keyed open through the deprecated `Context::open`), sealing legacy plaintext blobs by rename-over-original. Windows refuses the rename while any handle holds the file — antivirus scans, the search indexer, a media preview streaming the just-received image — so a busy profile logged one `Cannot encrypt attachment … Access is denied (os error 5)` WARNING per locked blob on every boot, burying the diagnostics chat (observed live, 2026-12-02). No data loss: the rename is atomic, a failed persist leaves the plaintext original, and the next open retried. The op now retries the persist on lock-shaped raw os errors (Windows 5/32, unix EBUSY/ETXTBSY 16/26) with 150/300/450 ms backoff, demotes per-file detail to `info!`, and emits one summary warning per pass (`N blob(s) stayed plaintext; next open retries`). No upstream candidate: the whole migration is Velta's (#178).
 
+## #91 — generated bindings do not emit an OpenRPC file
+
+**Status: patched locally (quilt op "#91 OpenRPC binding export
+(deltachat-jsonrpc-bindings/build.rs)", 1 op, 1 file).** The JSON-RPC crate
+already derives schemas and exposes `CommandApi::openrpc_specification()`,
+but the bindings build script only wrote TypeScript and Qt output. The build
+now writes `typescript/generated/openrpc.json` in the same pass and creates
+both generated directories when absent. The artifact contains 189 methods on
+core 2.69.0 and remains generated, not checked in. Upstream candidate: the
+`fs::write` addition is runtime-neutral and can live upstream.
+
 ## #741 — periodic live refresh transfers every message ID
 
 **Status: patched locally (quilt ops "#741 …", 3 ops, 3 files).** The
