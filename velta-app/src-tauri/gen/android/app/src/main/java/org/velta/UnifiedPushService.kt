@@ -41,8 +41,10 @@ class UnifiedPushService : PushService() {
             .putLong(UnifiedPushBridge.KEY_LAST_ENDPOINT, System.currentTimeMillis())
             .putString(UnifiedPushBridge.KEY_REG_FAILED, "")
             .apply()
+        VeltaCore.syncPushState(this)
+        CoreService.sync(this)
         val token = "webpush:${endpoint.url}|${key.pubKey}|${key.auth}"
-        VeltaCore.ensureStarted(this)
+        VeltaCore.ensureStarted(this, UnifiedPushBridge.pushWakeEnabled(this))
         try {
             pushEndpointReceived(token)
         } catch (e: UnsatisfiedLinkError) {
@@ -52,12 +54,18 @@ class UnifiedPushService : PushService() {
 
     override fun onMessage(message: PushMessage, instance: String) {
         Log.d(TAG, "push received - waking the core")
+        if (!UnifiedPushBridge.pushWakeEnabled(this)) {
+            Log.w(TAG, "push received without a configured distributor - ignoring")
+            return
+        }
         // #140: last push time for Settings → Push notifications.
         UnifiedPushBridge.prefs(this).edit()
             .putLong(UnifiedPushBridge.KEY_LAST_PUSH, System.currentTimeMillis()).apply()
+        VeltaCore.syncPushState(this)
         // Cold process: start the core first, the wake-up waits for it.
-        if (!VeltaCore.ensureStarted(this)) {
-            Log.w(TAG, "push received but the core is not running (background connection off?)")
+        CoreService.sync(this)
+        if (!VeltaCore.ensureStarted(this, UnifiedPushBridge.pushWakeEnabled(this))) {
+            Log.w(TAG, "push received but the core is not running")
         }
         try {
             pushWakeup()
@@ -71,14 +79,22 @@ class UnifiedPushService : PushService() {
         UnifiedPushBridge.prefs(this).edit()
             .putString(UnifiedPushBridge.KEY_REG_FAILED, reason.name)
             .apply()
+        VeltaCore.syncPushState(this)
+        CoreService.sync(this)
     }
 
     override fun onUnregistered(instance: String) {
         Log.w(TAG, "UnifiedPush unregistered")
+        UnifiedPushBridge.prefs(this).edit()
+            .putLong(UnifiedPushBridge.KEY_LAST_ENDPOINT, 0L)
+            .putLong(UnifiedPushBridge.KEY_LAST_PUSH, 0L)
+            .apply()
         try {
             pushUnregistered()
         } catch (_: UnsatisfiedLinkError) {
         }
+        VeltaCore.syncPushState(this)
+        CoreService.sync(this)
     }
 
     companion object {

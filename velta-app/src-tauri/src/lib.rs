@@ -2895,7 +2895,7 @@ fn set_notify_prefs(app: tauri::AppHandle, prefs: NotifyPrefs) -> Result<(), Str
     // file above is written first: the service re-reads it on start).
     #[cfg(target_os = "android")]
     if was_bg != prefs.use_bg_connection {
-        android_core_service(prefs.use_bg_connection);
+        android_core_service();
     }
     Ok(())
 }
@@ -2929,16 +2929,15 @@ async fn transfer_notify(permille: i32, title: String, text: String) -> Result<(
 }
 
 #[cfg(target_os = "android")]
-fn android_core_service(run: bool) {
-    let method = if run { "start" } else { "stop" };
+fn android_core_service() {
     let r = with_android_class(&APP_CORE_SERVICE_CLASS, "CoreService", |env, context, class_ref| {
-        env.call_static_method(class_ref, method, "(Landroid/content/Context;)V", &[(&context).into()])
+        env.call_static_method(class_ref, "sync", "(Landroid/content/Context;)V", &[(&context).into()])
             .map_err(|e| e.to_string())?;
         Ok(())
     });
     match r {
-        Ok(()) => log(&format!("background connection {}: CoreService {method}", if run { "on" } else { "off" })),
-        Err(e) => log(&format!("CoreService {method} failed: {e}")),
+        Ok(()) => log("background connection mode synced"),
+        Err(e) => log(&format!("background connection mode sync failed: {e}")),
     }
 }
 
@@ -3930,11 +3929,12 @@ const BG_FETCH_TIMEOUT_SECS: f64 = 15.0;
 /// reports the fetch finished (the JSON-RPC call resolves after
 /// AccountsBackgroundFetchDone), or Err when it could not run.
 #[cfg(target_os = "android")]
-pub(crate) async fn background_fetch_once() -> Result<(), String> {
-    // Drawer "Use background connection" OFF: the scheduled fetch and any
-    // non-push wake are skipped entirely (push distributor wakes still
-    // arrive but the gates below decide what they may post).
-    if !notify_prefs_snapshot().use_bg_connection {
+pub(crate) async fn background_fetch_once(
+    allow_without_background_connection: bool,
+) -> Result<(), String> {
+    // UnifiedPush delivery is independent from the persistent/periodic
+    // fallback controlled by "Use background connection".
+    if !notify_prefs_snapshot().use_bg_connection && !allow_without_background_connection {
         println!("push wakeup: skipped (background connection off)");
         log("push wakeup: skipped (background connection off)");
         return Err("background connection off".into());
@@ -3991,7 +3991,7 @@ pub extern "system" fn Java_org_velta_BackgroundFetchJob_fetchBlocking(
 ) -> jni::sys::jboolean {
     let max = std::time::Duration::from_secs(max_secs.max(1) as u64);
     let done = tauri::async_runtime::block_on(async move {
-        match tokio::time::timeout(max, background_fetch_once()).await {
+        match tokio::time::timeout(max, background_fetch_once(false)).await {
             Ok(Ok(())) => {
                 tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                 true
@@ -5517,8 +5517,8 @@ async fn android_core_tx(max: std::time::Duration) -> Option<(&'static RpcState,
 // BackgroundFetchJob, ScheduledAlarmReceiver): start the core without the
 // activity. dataDir = Context.getDataDir() (Tauri's app_local_data_dir),
 // extDir = getExternalFilesDir(null) for the adb-readable log mirror (may be
-// empty). Returns false when "Use background connection" is off and the
-// core is not already running; true when it runs or is starting.
+// empty). Callers can explicitly allow push and scheduled-message work when
+// the periodic background connection is off.
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_org_velta_VeltaCore_startHeadless(
@@ -5526,6 +5526,7 @@ pub extern "system" fn Java_org_velta_VeltaCore_startHeadless(
     _this: jni::objects::JObject,
     data_dir: jni::objects::JString,
     ext_dir: jni::objects::JString,
+    allow_without_background_connection: jni::sys::jboolean,
 ) -> jni::sys::jboolean {
     if android_core().is_some() {
         return 1;
@@ -5547,7 +5548,7 @@ pub extern "system" fn Java_org_velta_VeltaCore_startHeadless(
     if NOTIFY_PREFS.lock().unwrap().is_none() {
         notify_prefs_load_path(&data.join("notify-prefs.json"));
     }
-    if !notify_prefs_snapshot().use_bg_connection {
+    if !notify_prefs_snapshot().use_bg_connection && allow_without_background_connection == 0 {
         log("headless start: skipped (background connection off)");
         return 0;
     }
@@ -6185,6 +6186,9 @@ static LAST_MAYBE_NETWORK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::
 #[cfg(target_os = "android")]
 fn kick_maybe_network(force: bool) {
     if !force {
+        if !bg_kick_due_now() {
+            return;
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -6234,6 +6238,9 @@ pub(crate) fn unix_secs() -> u64 {
 
 #[cfg(target_os = "android")]
 fn bg_kick_due_now() -> bool {
+    if !notify_prefs_snapshot().use_bg_connection {
+        return false;
+    }
     let last = push::LAST_PUSH_SECS.load(std::sync::atomic::Ordering::SeqCst);
     let age = (last != 0).then(|| unix_secs().saturating_sub(last));
     bg_events::bg_kick_due(

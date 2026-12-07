@@ -18,7 +18,12 @@ object VeltaCore {
     private var loaded = false
 
     private external fun setContext(context: Context)
-    private external fun startHeadless(dataDir: String, extDir: String): Boolean
+    private external fun startHeadless(
+        dataDir: String,
+        extDir: String,
+        allowWithoutBackgroundConnection: Boolean,
+    ): Boolean
+    private external fun setPushState(pushRegistered: Boolean, pushFreshMs: Long)
     private external fun isRunning(): Boolean
     private external fun provideDek(dekHex: String): Boolean
     private external fun verifyAppPin(pin: String): String
@@ -77,16 +82,34 @@ object VeltaCore {
 
     /**
      * Starts the core if it is not running yet. false: the library is
-     * missing or "Use background connection" is off (and no core runs).
+     * missing or the caller cannot run while the periodic fallback is off.
      */
     @JvmStatic
-    fun ensureStarted(context: Context): Boolean {
+    fun ensureStarted(context: Context, allowWithoutBackgroundConnection: Boolean = false): Boolean {
         if (!load(context)) return false
+        syncPushState(context)
         return try {
-            startHeadless(AppFiles.dataDir(context).absolutePath, context.getExternalFilesDir(null)?.absolutePath ?: "")
+            startHeadless(
+                AppFiles.dataDir(context).absolutePath,
+                context.getExternalFilesDir(null)?.absolutePath ?: "",
+                allowWithoutBackgroundConnection,
+            )
         } catch (e: Throwable) {
             Log.e(TAG, "headless start failed", e)
             false
+        }
+    }
+
+    @JvmStatic
+    fun syncPushState(context: Context) {
+        if (!load(context)) return
+        try {
+            setPushState(
+                UnifiedPushBridge.registered(context),
+                UnifiedPushBridge.pushFreshSince(context),
+            )
+        } catch (e: Throwable) {
+            Log.e(TAG, "push state sync failed", e)
         }
     }
 

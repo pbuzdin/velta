@@ -51,9 +51,10 @@ its system-browser convention — `open_in_app_browser` is
 
 ## Background sync
 
-`CoreService` is a `remoteMessaging` foreground service started from
-`MainActivity.onCreate`; it keeps the process — and the in-process core —
-alive after the app is backgrounded. Its persistent notification is tappable (#82):
+`CoreService` is the periodic fallback's `remoteMessaging` foreground
+service. `CoreService.sync` starts it only when "Use background connection"
+is on and UnifiedPush is missing, failed, or stale; healthy push uses neither
+the persistent service nor the periodic job. Its persistent notification is tappable (#82):
 a MAIN/LAUNCHER `PendingIntent` (immutable) aimed at the `singleTask`
 `MainActivity`, with no data or extras so the `velta://chat` deep-link path of
 message notifications (#20) is never entered (pinned by
@@ -76,8 +77,11 @@ the JNI `networkAvailable(available)` bridge; there is no
 `maybe_network_lost` method. A background `maybe_network` kick runs every
 600 seconds (10 minutes), while the UI is hidden and recent UnifiedPush
 traffic has not made the nudge redundant, to interrupt a half-open IDLE.
-The page asks for the battery-optimization exemption once and remembers the
-answer because Doze can still suspend networking.
+The network callback and reconnect kicker run only in fallback mode; healthy
+push does not duplicate those checks. A one-shot job watches the six-hour
+push-freshness deadline, then restores periodic fallback when delivery goes
+stale. The page asks for the battery-optimization exemption once and
+remembers the answer because Doze can still suspend networking.
 
 Notification titles: `bg_notify_incoming` defaults the title to "Velta" and
 replaces it with the chat name via `get_basic_chat_info` — the RPC surface
@@ -293,8 +297,9 @@ struct persisted to `notify-prefs.json` in app local data, plus a copy in
 
 - `bg_notify_incoming` gates on enabled / mentions_only ("Replies only")
   / show_content / system_new_msgs.
-- `push_wakeup_impl` skips the scheduled fetch when `use_bg_connection`
-  is off; `BackgroundFetchJob` checks the same file.
+- `BackgroundFetchJob` owns only the periodic fallback and is disabled with
+  `use_bg_connection`. An explicit, configured UnifiedPush wake bypasses
+  that preference; scheduled-message alarms use the same independent path.
 - Since 1.4.85 (#175) a scheduled/push fetch is skipped while the app is
   in the foreground (the live IO loop already fetches; a fetch there could
   restart IO under a send and block chat switching), and the core's

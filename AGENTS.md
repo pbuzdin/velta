@@ -3369,8 +3369,10 @@ taps above). The vestigial-SW caveat below applies only to plain `app/`.
   permanent PARTIAL_WAKE_LOCK kept the CPU up all day; the IDLE socket wakes
   the CPU on incoming data, as in upstream's KeepAliveService).
   A `maybe_network` kick every 10 min (`bg_events::BG_KICK_INTERVAL_SECS`,
-  was 90 s) while the activity is stopped interrupts a half-open IDLE; it is
-  skipped while UnifiedPush delivers (endpoint set and a push within 6 h).
+  was 90 s) while the activity is stopped interrupts a half-open IDLE; all
+  non-forced reconnect kicks share the same health gate and are skipped
+  while UnifiedPush delivers (registered endpoint and fresh activity within
+  6 h).
   The page asks for the battery-optimization exemption ONCE
   (`app/js/battery-prompt.js`, localStorage `velta-battery-opt-dismissed`
   remembers any answer), with a link to the dontkillmyapp.com page for the
@@ -3458,7 +3460,7 @@ talks to Google.
 - **Scheduled-fetch fallback (#52 L3, `BackgroundFetchJob.kt`)** — a
   periodic (15 min, persisted) JobScheduler job that calls the same wake
   path as a push (`Java_org_velta_BackgroundFetchJob_pushWakeup` →
-  `push_wakeup_impl`), covering devices without a UnifiedPush distributor
+  `background_fetch_once(false)`), covering devices without a UnifiedPush distributor
   and OEM freezers that cut a backgrounded process's sockets — a job
   unfreezes the process for its duration (the official client delivers
   through the same pattern). `onStartJob` runs JNI `fetchBlocking` on a
@@ -3467,7 +3469,11 @@ talks to Google.
   1.5 s for the poller to notify, then `jobFinished(reschedule=false)`.
   `onStopJob` calls JNI `stopFetch` (`Accounts::stop_background_fetch`),
   skips the late jobFinished and returns true (reschedule). Scheduled
-  idempotently from `MainActivity.onCreate`.
+  idempotently from `CoreService.sync`. A healthy selected + registered
+  UnifiedPush endpoint cancels the periodic job and the persistent
+  `CoreService`; one persisted one-shot job waits at the six-hour freshness
+  boundary so failed/stale push restores both fallbacks. Missing push or
+  registration failure keeps the periodic path from the start.
 - **Wake vs dead IDLE (#42/#25 P8, core quilt op #12)** — `Context::
   background_fetch` now bounds its `wait_for_work_done` at 10 s: if the
   post-interrupt fetch has not finished (a half-open IDLE socket read can
@@ -3485,8 +3491,10 @@ talks to Google.
   `ScheduledAlarmReceiver` (alarm; boot/update also start CoreService when
   "Use background connection" is on) — calls `VeltaCore.ensureStarted`,
   i.e. JNI `startHeadless` (lib.rs): loads notify prefs from
-  `dataDir/notify-prefs.json`, refuses when background connection is off,
-  then `ensure_android_core` creates THE single core (`ANDROID_CORE`
+  `dataDir/notify-prefs.json`, refuses ordinary fallback work when
+  background connection is off, while explicitly selected UnifiedPush and
+  scheduled-message wake paths may opt in, then `ensure_android_core`
+  creates THE single core (`ANDROID_CORE`
   OnceLock: RpcState + runtime) and, when no MainActivity ran in this
   process (`ACTIVITY_LAUNCHED`), starts IO for all accounts itself. Like
   jsonrpc patch #21, it clones the contexts under a short read lock and starts
@@ -3505,9 +3513,7 @@ talks to Google.
   headless start_io runs. Health checks every minute restart a proxy whose
   local listener stopped answering (the shared proxy keeper and
   `ws_transport` health checks).
-- ** ceilings:** (1) `CoreService` is NOT stopped when push registers —
-  a push-only mode is possible now that a push can cold-start the core,
-  but not built. A headless start ignores the page's "sync only the
+- ** ceilings:** (1) A headless start ignores the page's "sync only the
   active account" (localStorage) and starts every account. (2) The VAPID
   key is `BuildConfig.VAPID_KEY` from Gradle `veltaVapidKey` /
   `VELTA_VAPID_KEY` (`app/build.gradle.kts`, #203) — default is the

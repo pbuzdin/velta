@@ -1,0 +1,48 @@
+package org.velta
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BackgroundPolicyTest {
+    private val now = 1_800_000_000_000L
+
+    @Test
+    fun healthyPushSuppressesFallback() {
+        assertFalse(
+            BackgroundPolicy.fallbackEnabled(
+                backgroundConnection = true,
+                selectedDistributor = "org.example.push",
+                optedOut = false,
+                lastEndpoint = now - 60_000,
+                lastPush = 0,
+                registrationFailed = false,
+                now = now,
+            )
+        )
+    }
+
+    @Test
+    fun fallbackReturnsForMissingFailedOrStalePush() {
+        assertTrue(BackgroundPolicy.fallbackEnabled(true, null, false, 0, 0, false, now))
+        assertTrue(BackgroundPolicy.fallbackEnabled(true, "push", false, now, now, true, now))
+        assertTrue(
+            BackgroundPolicy.fallbackEnabled(
+                true,
+                "push",
+                false,
+                now - BackgroundPolicy.PUSH_FRESH_MS,
+                now - BackgroundPolicy.PUSH_FRESH_MS,
+                false,
+                now,
+            )
+        )
+    }
+
+    @Test
+    fun selectedPushStillAllowsWakeWhenFallbackIsOff() {
+        assertTrue(BackgroundPolicy.pushWakeEnabled("push", false))
+        assertFalse(BackgroundPolicy.pushWakeEnabled("push", true))
+        assertFalse(BackgroundPolicy.fallbackEnabled(false, null, false, 0, 0, false, now))
+    }
+}

@@ -6,14 +6,11 @@ import android.app.job.JobService
 import android.content.Context
 import android.util.Log
 
-// Scheduled-fetch fallback (#52 Layer 3): runs a bounded background fetch
-// while the app is hidden even without a UnifiedPush distributor, and covers
-// OEM freezers that cut the IDLE socket of a backgrounded process — a
-// JobScheduler job unfreezes the process for its duration (the official
-// Delta Chat client delivers through the same pattern). The wake itself is
-// the push path reused: JNI into the Rust core, which runs one bounded
-// background_fetch whose events surface through the background poller and
-// go out as notifications (pushWakeup in lib.rs).
+// Scheduled-fetch fallback (#52 Layer 3): runs only when periodic fallback is
+// enabled and UnifiedPush is not healthy. Healthy push receives one one-shot
+// health check at the freshness boundary; fallback returns if pushes go
+// stale. JNI runs one bounded background_fetch whose events surface through
+// the existing background poller.
 //
 // The job holds its slot until the core reports the fetch finished
 // (fetchBlocking on a worker thread), then finishes. jobFinished with
@@ -26,17 +23,21 @@ class BackgroundFetchJob : JobService() {
     private external fun fetchBlocking(maxSecs: Int): Boolean
     private external fun stopFetch()
 
-    // Drawer "Use background connection" (BgPrefs). OFF: this scheduled job
-    // is the background connection — finish immediately without waking the core.
-    private fun backgroundConnectionEnabled(): Boolean = BgPrefs.backgroundConnectionEnabled(this)
-
     // Jobs whose slot the system took back (onStopJob): their worker must
     // not call jobFinished any more.
     private val stopped = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Int, Boolean>())
 
     override fun onStartJob(params: JobParameters?): Boolean {
-        if (!backgroundConnectionEnabled()) {
-            Log.d(TAG, "scheduled fetch: skipped (background connection off)")
+        if (params?.jobId == PUSH_HEALTH_CHECK_JOB_ID) {
+            sync(this)
+            if (UnifiedPushBridge.fallbackEnabled(this)) {
+                CoreService.sync(this)
+            }
+            return false
+        }
+        if (!UnifiedPushBridge.fallbackEnabled(this)) {
+            Log.d(TAG, "scheduled fetch: skipped (fallback disabled)")
+            sync(this)
             return false
         }
         Log.d(TAG, "scheduled fetch: waking the core")
@@ -88,9 +89,41 @@ class BackgroundFetchJob : JobService() {
         // so the schedule survives reboots.
         const val JOB_ID = 0x564C // "VL"
         const val PERIODIC_MS = 15 * 60 * 1000L
+        private const val PUSH_HEALTH_CHECK_JOB_ID = 0x564D
 
-        fun schedule(context: Context) {
+        fun sync(context: Context) {
+            if (!BgPrefs.backgroundConnectionEnabled(context)) {
+                cancel(context)
+                return
+            }
             val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
+            if (UnifiedPushBridge.healthy(context)) {
+                scheduler.cancel(JOB_ID)
+                val delay = (UnifiedPushBridge.healthyUntil(context) - System.currentTimeMillis())
+                    .coerceAtLeast(1_000L)
+                val check = android.app.job.JobInfo.Builder(
+                    PUSH_HEALTH_CHECK_JOB_ID,
+                    android.content.ComponentName(context, BackgroundFetchJob::class.java),
+                )
+                    .setRequiredNetworkType(android.app.job.JobInfo.NETWORK_TYPE_ANY)
+                    .setMinimumLatency(delay)
+                    .setOverrideDeadline(delay + PERIODIC_MS)
+                    .setPersisted(true)
+                    .build()
+                scheduler.schedule(check)
+                return
+            }
+            scheduler.cancel(PUSH_HEALTH_CHECK_JOB_ID)
+            schedulePeriodic(context, scheduler)
+        }
+
+        fun cancel(context: Context) {
+            val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
+            scheduler.cancel(JOB_ID)
+            scheduler.cancel(PUSH_HEALTH_CHECK_JOB_ID)
+        }
+
+        private fun schedulePeriodic(context: Context, scheduler: JobScheduler) {
             // Idempotent: re-scheduling an existing periodic job keeps it.
             val info = android.app.job.JobInfo.Builder(
                 JOB_ID,
