@@ -154,9 +154,14 @@ function setup(t) {
     // #44: captures the chat-list ghost observer; instances land in
     // effects.ioCallbacks, observed targets in effects.ioObserved.
     IntersectionObserver: class {
-      constructor(callback) { effects.ioCallbacks.push(callback); }
-      observe(target) { effects.ioObserved.push(target); }
-      unobserve() {} disconnect() {}
+      constructor(callback) {
+        this.targets = new Set();
+        effects.ioCallbacks.push(callback);
+        effects.intersect = entries => callback(entries.filter(entry => this.targets.has(entry.target)));
+      }
+      observe(target) { this.targets.add(target); effects.ioObserved.push(target); }
+      unobserve(target) { this.targets.delete(target); }
+      disconnect() { this.targets.clear(); }
     },
     history: {
       state: null,
@@ -761,6 +766,31 @@ test("chat list scans visible IDs once while reconciling existing rows (#739)", 
 /* ---- windowed chat list (issue #682) ---- */
 
 const manyIds = n => Array.from({ length: 100 }, (_, i) => i + 1).slice(0, n);
+
+for (const count of [60, 100]) {
+  test(`chat list restores rows across repeated scroll-away/return cycles (${count} chats)`, async t => {
+    const { app, core, timers, node, effects } = setup(t);
+    incrementalCore(core, manyIds(count));
+    await app.refreshChatList();
+    await flushTimers(timers);
+    const list = node("chat-list");
+    const rowOf = id => list.children.find(el => Number(el.getAttribute("chat-id")) === id);
+
+    for (const id of [1, 50]) {
+      effects.intersect([{ target: rowOf(id), isIntersecting: true }]);
+      await flushTimers(timers);
+      assert.equal(rowOf(id).tagName, "VELTA-CHAT-ITEM", `chat ${id} mounts on approach`);
+      for (let cycle = 0; cycle < 3; cycle++) {
+        effects.intersect([{ target: rowOf(id), isIntersecting: false }]);
+        assert.ok(rowOf(id).classList.contains("chat-item-ghost"), `chat ${id} releases its off-screen DOM`);
+        effects.intersect([{ target: rowOf(id), isIntersecting: true }]);
+        await flushTimers(timers);
+        assert.equal(rowOf(id).tagName, "VELTA-CHAT-ITEM", `chat ${id} returns on cycle ${cycle}`);
+        assert.equal(rowOf(id).chat.name, `chat ${id}`);
+      }
+    }
+  });
+}
 
 test("windowed: boot fetches items for the first screen only; the rest are id-only stubs (#682)", async t => {
   const { app, core, timers, node } = setup(t);
