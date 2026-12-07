@@ -670,6 +670,315 @@ async fn test_velta_pin_yields_to_send_failure() -> Result<()> {
 """,
     ),
 
+    # ---- #225 UnifiedPush clear and lifecycle sync ----
+    dict(
+        id="#225 explicit push subscriber state (push.rs)",
+        file="core/src/push.rs",
+        applied="struct PushSubscriberState",
+        anchor="""#[derive(Debug, Clone, Default)]
+pub struct PushSubscriber {
+    device_token: Arc<parking_lot::RwLock<Option<String>>>,
+}
+""",
+        where="replace",
+        text="""#[derive(Debug, Clone, Default)]
+pub struct PushSubscriber {
+    state: Arc<parking_lot::RwLock<PushSubscriberState>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PushSubscriberState {
+    device_token: Option<String>,
+    revision: u64,
+    clear_requested: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PushDeviceTokenUpdate {
+    pub(crate) device_token: Option<String>,
+    pub(crate) revision: u64,
+    pub(crate) clear_requested: bool,
+}
+""",
+    ),
+    dict(
+        id="#225 explicit push subscriber clear (push.rs)",
+        file="core/src/push.rs",
+        applied="state.clear_requested = true;",
+        anchor="""    pub(crate) fn set_device_token(&self, token: &str) {
+        *self.device_token.write() = Some(token.to_string());
+    }
+
+    /// Retrieves device token.
+""",
+        where="replace",
+        text="""    pub(crate) fn set_device_token(&self, token: &str) {
+        let mut state = self.state.write();
+        state.device_token = Some(token.to_string());
+        state.revision = state.revision.saturating_add(1);
+        state.clear_requested = false;
+    }
+
+    /// Clears the in-memory token and asks active IMAP sessions to delete the
+    /// server-side metadata entry.
+    pub(crate) fn clear_device_token(&self) {
+        let mut state = self.state.write();
+        state.device_token = None;
+        state.revision = state.revision.saturating_add(1);
+        state.clear_requested = true;
+    }
+
+    /// Retrieves device token.
+""",
+    ),
+    dict(
+        id="#225 push subscriber update snapshot (push.rs)",
+        file="core/src/push.rs",
+        applied="pub(crate) fn update(&self) -> PushDeviceTokenUpdate",
+        anchor="""    pub(crate) fn device_token(&self) -> Option<String> {
+        self.device_token.read().clone()
+    }
+""",
+        where="replace",
+        text="""    pub(crate) fn device_token(&self) -> Option<String> {
+        self.state.read().device_token.clone()
+    }
+
+    pub(crate) fn update(&self) -> PushDeviceTokenUpdate {
+        let state = self.state.read();
+        PushDeviceTokenUpdate {
+            device_token: state.device_token.clone(),
+            revision: state.revision,
+            clear_requested: state.clear_requested,
+        }
+    }
+""",
+    ),
+    dict(
+        id="#225 push subscriber clear test (push.rs)",
+        file="core/src/push.rs",
+        applied="fn test_clear_device_token_does_not_publish_an_empty_token()",
+        anchor="""        assert_eq!(device_token, "some-token");
+    }
+
+    #[test]
+    fn test_pad_device_token() {
+""",
+        where="replace",
+        text="""        assert_eq!(device_token, "some-token");
+    }
+
+    #[test]
+    fn test_clear_device_token_does_not_publish_an_empty_token() {
+        let push_subscriber = PushSubscriber::new();
+        push_subscriber.set_device_token("some-token");
+        push_subscriber.clear_device_token();
+
+        assert_eq!(push_subscriber.device_token(), None);
+        let update = push_subscriber.update();
+        assert_eq!(update.device_token, None);
+        assert!(update.clear_requested);
+    }
+
+    #[test]
+    fn test_pad_device_token() {
+""",
+    ),
+    dict(
+        id="#225 push token revision (session.rs)",
+        file="core/src/imap/session.rs",
+        applied="pub(crate) push_token_revision: Option<u64>,",
+        anchor="""    /// True if storing the device token on the relay
+    /// was already attempted on this connection.
+    pub(crate) push_token_registered: bool,
+""",
+        where="replace",
+        text="""    /// Last push-token update attempted on this connection.
+    pub(crate) push_token_revision: Option<u64>,
+""",
+    ),
+    dict(
+        id="#225 push token revision initialization (session.rs)",
+        file="core/src/imap/session.rs",
+        applied="push_token_revision: None,",
+        anchor="            push_token_registered: false,\n",
+        where="replace",
+        text="            push_token_revision: None,\n",
+    ),
+    dict(
+        id="#225 accounts clear push token (accounts.rs)",
+        file="core/src/accounts.rs",
+        applied="cannot clear push device token: no accounts configured",
+        anchor="""    /// Sets notification token for Apple Push Notification service.
+    pub fn set_push_device_token(&self, token: &str) -> Result<()> {
+        self.push_subscriber.set_device_token(token);
+        Ok(())
+    }
+""",
+        where="replace",
+        text="""    /// Sets notification token for Apple Push Notification service.
+    pub fn set_push_device_token(&self, token: &str) -> Result<()> {
+        ensure!(!token.is_empty(), "push device token must not be empty");
+        self.push_subscriber.set_device_token(token);
+        Ok(())
+    }
+
+    /// Clears the notification token and asks running IMAP sessions to remove
+    /// `/private/devicetoken` metadata.
+    pub async fn clear_push_device_token(&self) -> Result<bool> {
+        ensure!(
+            !self.accounts.is_empty(),
+            "cannot clear push device token: no accounts configured"
+        );
+
+        let mut had_token = self.push_subscriber.device_token().is_some();
+        for account in self.accounts.values() {
+            if account
+                .get_config(crate::config::Config::DeviceToken)
+                .await?
+                .is_some()
+                || account
+                    .get_config(crate::config::Config::EncryptedDeviceToken)
+                    .await?
+                    .is_some()
+            {
+                had_token = true;
+            }
+            account
+                .set_config_internal(crate::config::Config::DeviceToken, None)
+                .await?;
+            account
+                .set_config_internal(crate::config::Config::EncryptedDeviceToken, None)
+                .await?;
+        }
+        if had_token {
+            self.push_subscriber.clear_device_token();
+            for account in self.accounts.values() {
+                account.restart_io_if_running().await;
+            }
+        }
+        Ok(had_token)
+    }
+""",
+    ),
+    dict(
+        id="#225 accounts clear push token tests (accounts.rs)",
+        file="core/src/accounts.rs",
+        applied="test_clear_push_device_token_requires_an_account",
+        anchor="""    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_account_new_empty_existing_dir() {
+""",
+        where="before",
+        text="""    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_clear_push_device_token_requires_an_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = Accounts::new(dir.path().join("accounts"), true)
+            .await
+            .unwrap();
+
+        let err = accounts.clear_push_device_token().await.unwrap_err();
+        assert!(err.to_string().contains("no accounts configured"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_clear_push_device_token_removes_in_memory_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut accounts = Accounts::new(dir.path().join("accounts"), true)
+            .await
+            .unwrap();
+        accounts.add_account().await.unwrap();
+        accounts.set_push_device_token("webpush:token").unwrap();
+
+        assert!(accounts.clear_push_device_token().await.unwrap());
+        assert_eq!(accounts.push_subscriber.device_token(), None);
+    }
+
+""",
+    ),
+    dict(
+        id="#225 delete relay push metadata (imap.rs)",
+        file="core/src/imap.rs",
+        applied='let command = "SETMETADATA \\"INBOX\\" (/private/devicetoken NIL)";',
+        anchor="""        // `update_metadata` ran before and computed `supports_push`.
+        if self.push_token_registered
+            || !context
+                .metadata
+                .read()
+                .await
+                .get(&self.transport_id())
+                .is_some_and(|metadata| metadata.supports_push)
+        {
+            return Ok(());
+        }
+
+        let Some(device_token) = context.push_subscriber.device_token() else {
+            return Ok(());
+        };
+
+        let transport_id = self.transport_id();
+""",
+        where="replace",
+        text="""        let update = context.push_subscriber.update();
+        if self.push_token_revision == Some(update.revision) {
+            return Ok(());
+        }
+
+        let transport_id = self.transport_id();
+        if update.clear_requested {
+            if !self.capabilities.can_metadata {
+                warn!(
+                    context,
+                    "Transport {transport_id}: Cannot delete push device token: server does not support IMAP METADATA."
+                );
+                self.push_token_revision = Some(update.revision);
+                return Ok(());
+            }
+
+            self.push_token_revision = Some(update.revision);
+            let command = "SETMETADATA \\"INBOX\\" (/private/devicetoken NIL)";
+            if let Err(err) = self.run_command_and_check_ok(command).await {
+                warn!(
+                    context,
+                    "Transport {transport_id}: Failed to delete device token: {err:#}."
+                );
+            } else {
+                info!(
+                    context,
+                    "Transport {transport_id}: Push device token deleted."
+                );
+            }
+            return Ok(());
+        }
+
+        let Some(device_token) = update.device_token else {
+            return Ok(());
+        };
+        // `update_metadata` ran before and computed `supports_push`.
+        if !context
+            .metadata
+            .read()
+            .await
+            .get(&self.transport_id())
+            .is_some_and(|metadata| metadata.supports_push)
+        {
+            return Ok(());
+        }
+""",
+    ),
+    dict(
+        id="#225 mark push token update attempted (imap.rs)",
+        file="core/src/imap.rs",
+        applied="Velta #225: do not retry this push update on this connection.",
+        anchor="""        // If the token cannot be stored we must not retry
+        // on every IMAP loop iteration / register_token invocation.
+        self.push_token_registered = true;
+""",
+        where="replace",
+        text="""        // Velta #225: do not retry this push update on this connection.
+        self.push_token_revision = Some(update.revision);
+""",
+    ),
+
     # ---- VENDORISSUES #13 (UnifiedPush diagnostics): push-token events ----
     # Originally f133237; silently dropped by the 2.63.0 re-vendor (2aac743).
     # app.js's Diagnostics chat matches these Info/Warning texts.
@@ -949,6 +1258,12 @@ impl Context {
     /// Formerly a `velta_set_push_device_token` shim intercept (#225).
     async fn set_push_device_token(&self, token: String) -> Result<()> {
         self.accounts.read().await.set_push_device_token(&token)
+    }
+
+    /// Velta: explicitly clear the device token and remove relay metadata on
+    /// connected IMAP sessions. Empty strings are never sent or encrypted.
+    async fn clear_push_device_token(&self) -> Result<bool> {
+        self.accounts.read().await.clear_push_device_token().await
     }
 """,
     ),

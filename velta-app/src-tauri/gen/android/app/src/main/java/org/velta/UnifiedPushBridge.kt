@@ -20,6 +20,7 @@ object UnifiedPushBridge {
     const val KEY_LAST_PUSH = "last_push_ms"
     const val KEY_LAST_ENDPOINT = "last_endpoint_ms"
     const val KEY_REG_FAILED = "reg_failed"
+    const val KEY_DEVICE_TOKEN = "device_token"
 
     fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -73,6 +74,31 @@ object UnifiedPushBridge {
 
     fun healthyUntil(context: Context): Long =
         pushFreshSince(context) + BackgroundPolicy.PUSH_FRESH_MS
+
+    /** Native process state restored without exposing the endpoint in the UI status. */
+    @JvmStatic
+    fun restoreState(context: Context): String {
+        val p = prefs(context)
+        val active = !optedOut(context) &&
+            p.getString(KEY_REG_FAILED, "").isNullOrEmpty() &&
+            p.getLong(KEY_LAST_ENDPOINT, 0L) > 0L &&
+            p.getString(KEY_DEVICE_TOKEN, "").isNullOrEmpty().not()
+        return JSONObject()
+            .put("active", active)
+            .put("token", if (active) p.getString(KEY_DEVICE_TOKEN, "") else "")
+            .put("lastPushMs", p.getLong(KEY_LAST_PUSH, 0L))
+            .put("clearRequested", p.getString(KEY_DEVICE_TOKEN, "").isNullOrEmpty())
+            .toString()
+    }
+
+    @JvmStatic
+    fun clearPersistedEndpoint(context: Context) {
+        prefs(context).edit()
+            .remove(KEY_DEVICE_TOKEN)
+            .remove(KEY_LAST_ENDPOINT)
+            .remove(KEY_LAST_PUSH)
+            .apply()
+    }
 
     private fun label(context: Context, pkg: String): String = try {
         val pm = context.packageManager
@@ -138,9 +164,10 @@ object UnifiedPushBridge {
     fun off(context: Context) {
         prefs(context).edit()
             .putBoolean(KEY_OPTED_OUT, true)
-            .putLong(KEY_LAST_ENDPOINT, 0L)
+            .remove(KEY_DEVICE_TOKEN)
+            .remove(KEY_LAST_ENDPOINT)
+            .remove(KEY_REG_FAILED)
             .putLong(KEY_LAST_PUSH, 0L)
-            .putString(KEY_REG_FAILED, "")
             .apply()
         try { UnifiedPush.unregister(context, INSTANCE_DEFAULT) } catch (e: Throwable) { Log.w(TAG, "unregister failed", e) }
         try { UnifiedPush.removeDistributor(context) } catch (e: Throwable) { Log.w(TAG, "removeDistributor failed", e) }

@@ -3732,6 +3732,10 @@ class AppModel(
      * it to the notifier key and registers via IMAP METADATA on next io).
      */
     fun onPushEndpoint(token: String) {
+        if (token.isEmpty()) {
+            println("velta-kmp: ignored empty push endpoint")
+            return
+        }
         scope.launch {
             try {
                 ensureConnected()
@@ -3826,6 +3830,7 @@ class AppModel(
         try {
             if (value == PUSH_OFF_VALUE) {
                 bridge.off()
+                onPushUnregistered()
                 showToast(L.t("Push notifications off"))
             } else {
                 bridge.select(value)
@@ -3876,7 +3881,18 @@ class AppModel(
     }
 
     fun onPushUnregistered() {
-        println("velta-kmp: push unregistered — re-register on next start")
+        scope.launch {
+            try {
+                ensureConnected()
+                val cleared = core?.clearPushDeviceToken() ?: false
+                println(
+                    if (cleared) "velta-kmp: push token cleared"
+                    else "velta-kmp: push token already clear"
+                )
+            } catch (t: Throwable) {
+                println("velta-kmp: push token clear failed or unsupported: $t")
+            }
+        }
     }
 
     // ---- App lock (P4, phase 4 port) — the UI side ----

@@ -29,11 +29,13 @@ class VeltaPushService : PushService() {
             Log.e(TAG, "endpoint without key set - ignoring")
             return
         }
+        val token = "webpush:${endpoint.url}|${key.pubKey}|${key.auth}"
         AndroidPushBridge.prefs(this).edit()
             .putLong(AndroidPushBridge.KEY_LAST_ENDPOINT, System.currentTimeMillis())
             .putString(AndroidPushBridge.KEY_REG_FAILED, "")
+            .putString(AndroidPushBridge.KEY_DEVICE_TOKEN, token)
+            .putBoolean(AndroidPushBridge.KEY_CLEAR_PENDING, false)
             .apply()
-        val token = "webpush:${endpoint.url}|${key.pubKey}|${key.auth}"
         AppHolder.obtain(applicationContext).onPushEndpoint(token)
     }
 
@@ -51,6 +53,11 @@ class VeltaPushService : PushService() {
 
     override fun onUnregistered(instance: String) {
         Log.w(TAG, "UnifiedPush unregistered")
+        AndroidPushBridge.prefs(this).edit()
+            .remove(AndroidPushBridge.KEY_DEVICE_TOKEN)
+            .remove(AndroidPushBridge.KEY_LAST_ENDPOINT)
+            .putBoolean(AndroidPushBridge.KEY_CLEAR_PENDING, true)
+            .apply()
         AppHolder.obtain(applicationContext).onPushUnregistered()
     }
 

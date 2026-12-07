@@ -219,6 +219,12 @@ impl CommandApi {
         self.accounts.read().await.set_push_device_token(&token)
     }
 
+    /// Velta: explicitly clear the device token and remove relay metadata on
+    /// connected IMAP sessions. Empty strings are never sent or encrypted.
+    async fn clear_push_device_token(&self) -> Result<bool> {
+        self.accounts.read().await.clear_push_device_token().await
+    }
+
     /// Imports/migrated an existing account from a database path into this account manager.
     /// Returns the ID of new account.
     async fn migrate_account(&self, path_to_db: String) -> Result<u32> {

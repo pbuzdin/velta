@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 
@@ -310,6 +311,12 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
             RpcClient.params(RpcClient.param(token)),
         )
     }
+
+    suspend fun clearPushDeviceToken(): Boolean =
+        (client.call(
+            "clear_push_device_token",
+            RpcClient.params(),
+        ) as JsonPrimitive).boolean
 
     /** Push-triggered fetch: pulls new mail; results surface as events. */
     suspend fun backgroundFetch(timeoutSeconds: Double) {

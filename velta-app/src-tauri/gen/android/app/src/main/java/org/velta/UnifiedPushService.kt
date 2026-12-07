@@ -25,6 +25,7 @@ class UnifiedPushService : PushService() {
     // UnsatisfiedLinkError.
     private external fun pushEndpointReceived(token: String)
     private external fun pushWakeup()
+    private external fun pushRegistrationFailed()
     private external fun pushUnregistered()
 
     override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
@@ -37,13 +38,14 @@ class UnifiedPushService : PushService() {
         // chatmail push relay parses (same format as the upstream Delta Chat
         // UnifiedPush client); the core treats the token as opaque and
         // registers it with the relay itself (core push.rs / imap.rs).
+        val token = "webpush:${endpoint.url}|${key.pubKey}|${key.auth}"
         UnifiedPushBridge.prefs(this).edit()
             .putLong(UnifiedPushBridge.KEY_LAST_ENDPOINT, System.currentTimeMillis())
             .putString(UnifiedPushBridge.KEY_REG_FAILED, "")
+            .putString(UnifiedPushBridge.KEY_DEVICE_TOKEN, token)
             .apply()
         VeltaCore.syncPushState(this)
         CoreService.sync(this)
-        val token = "webpush:${endpoint.url}|${key.pubKey}|${key.auth}"
         VeltaCore.ensureStarted(this, UnifiedPushBridge.pushWakeEnabled(this))
         try {
             pushEndpointReceived(token)
@@ -81,14 +83,15 @@ class UnifiedPushService : PushService() {
             .apply()
         VeltaCore.syncPushState(this)
         CoreService.sync(this)
+        try {
+            pushRegistrationFailed()
+        } catch (_: UnsatisfiedLinkError) {
+        }
     }
 
     override fun onUnregistered(instance: String) {
         Log.w(TAG, "UnifiedPush unregistered")
-        UnifiedPushBridge.prefs(this).edit()
-            .putLong(UnifiedPushBridge.KEY_LAST_ENDPOINT, 0L)
-            .putLong(UnifiedPushBridge.KEY_LAST_PUSH, 0L)
-            .apply()
+        UnifiedPushBridge.clearPersistedEndpoint(this)
         try {
             pushUnregistered()
         } catch (_: UnsatisfiedLinkError) {

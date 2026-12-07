@@ -3837,6 +3837,7 @@ fn store_app_context(env: &mut jni::JNIEnv, context: &jni::objects::JObject) {
         }
     }
     log("application context stored for Rust commands");
+    push::restore_persisted_state();
 }
 
 // Activity lifecycle. Home freezes the WebView without clearing
@@ -5966,6 +5967,12 @@ async fn init_android_core(
             log("parked push endpoint applied to the accounts manager");
             log("boot: push registered");
             Host::current().emit("velta-push", serde_json::json!({"stage": "endpoint"}));
+        }
+    } else if push::PERSISTED_PUSH_CLEAR_PENDING.load(std::sync::atomic::Ordering::SeqCst) {
+        match accounts.read().await.clear_push_device_token().await {
+            Ok(true) => log("boot: persisted push token cleared and relay deletion requested"),
+            Ok(false) => log("boot: no persisted push token to clear"),
+            Err(err) => log(&format!("boot: push token clear failed: {err:#}")),
         }
     }
     android_core_status(serde_json::json!({"running": true, "stage": "configuring"}));

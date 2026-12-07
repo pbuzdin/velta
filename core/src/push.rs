@@ -26,7 +26,21 @@ use crate::key::DcKey;
 /// from this structure and give it to the email server.
 #[derive(Debug, Clone, Default)]
 pub struct PushSubscriber {
-    device_token: Arc<parking_lot::RwLock<Option<String>>>,
+    state: Arc<parking_lot::RwLock<PushSubscriberState>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PushSubscriberState {
+    device_token: Option<String>,
+    revision: u64,
+    clear_requested: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PushDeviceTokenUpdate {
+    pub(crate) device_token: Option<String>,
+    pub(crate) revision: u64,
+    pub(crate) clear_requested: bool,
 }
 
 /// The key was generated with
@@ -97,7 +111,19 @@ impl PushSubscriber {
     /// Sets device token for Apple Push Notification service
     /// or Firebase Cloud Messaging.
     pub(crate) fn set_device_token(&self, token: &str) {
-        *self.device_token.write() = Some(token.to_string());
+        let mut state = self.state.write();
+        state.device_token = Some(token.to_string());
+        state.revision = state.revision.saturating_add(1);
+        state.clear_requested = false;
+    }
+
+    /// Clears the in-memory token and asks active IMAP sessions to delete the
+    /// server-side metadata entry.
+    pub(crate) fn clear_device_token(&self) {
+        let mut state = self.state.write();
+        state.device_token = None;
+        state.revision = state.revision.saturating_add(1);
+        state.clear_requested = true;
     }
 
     /// Retrieves device token.
@@ -111,7 +137,16 @@ impl PushSubscriber {
     /// IMAP loop should periodically check if device token is available
     /// and send the token to the email server if it supports push notifications.
     pub(crate) fn device_token(&self) -> Option<String> {
-        self.device_token.read().clone()
+        self.state.read().device_token.clone()
+    }
+
+    pub(crate) fn update(&self) -> PushDeviceTokenUpdate {
+        let state = self.state.read();
+        PushDeviceTokenUpdate {
+            device_token: state.device_token.clone(),
+            revision: state.revision,
+            clear_requested: state.clear_requested,
+        }
     }
 }
 
@@ -127,6 +162,18 @@ mod tests {
         push_subscriber.set_device_token("some-token");
         let device_token = push_subscriber.device_token().unwrap();
         assert_eq!(device_token, "some-token");
+    }
+
+    #[test]
+    fn test_clear_device_token_does_not_publish_an_empty_token() {
+        let push_subscriber = PushSubscriber::new();
+        push_subscriber.set_device_token("some-token");
+        push_subscriber.clear_device_token();
+
+        assert_eq!(push_subscriber.device_token(), None);
+        let update = push_subscriber.update();
+        assert_eq!(update.device_token, None);
+        assert!(update.clear_requested);
     }
 
     #[test]
