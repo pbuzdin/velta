@@ -551,7 +551,9 @@ default), `sec` (random per-ticket secret).
 - Fetches are serialized per hash and completed results are reused, so a UI
   timeout followed by Retry cannot append two streams to one `.part`. The
   per-hash lock entry is dropped when its fetch ends, and at most 128 finished
-  fetches are remembered (oldest first).
+  fetches are remembered (oldest first). Lock cleanup takes the map mutex
+  before checking the reference count and identity, so a waiter cannot clone
+  an entry between the check and removal and leave two locks for one hash.
 - Provider connections are capped at eight, and one that sends three requests
   for an offer we do not have (unknown hash or wrong secret) is closed after
   the third answer, so strangers cannot park on the slots. The 30 s bound now covers request

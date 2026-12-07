@@ -12,14 +12,12 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 ---
 
-## Shipped in v1.5.11
+## Shipped in v1.5.12
 
-`v1.5.11` is the last numbered tag (`v1.5.11`, 2026-12-05). It is everything
-on master after `v1.5.10` (2026-12-03). The v1.5.10 rows below carry forward;
-their user notes stay in `.github/release-notes/v1.5.10.md`.
-README's "What's in 1.5.11" section matches the tag.
+`v1.5.12` is the current release (2026-12-07). It is everything on master
+after `v1.5.11` (2026-12-05). The older rows below carry forward.
 
-User-facing notes are `.github/release-notes/v1.5.11.md`.
+User-facing notes are `.github/release-notes/v1.5.12.md`.
 
 | Area | Issue / change | Landed solution and regression constraint |
 |---|---|---|
@@ -86,6 +84,18 @@ User-facing notes are `.github/release-notes/v1.5.11.md`.
 | Loop 1:1 transfers finish | desktop `p2p.rs`, `local-chat.js` | A sealed upload's on-disk length is ciphertext. `send_file` must announce the `open_plain` plaintext length; announcing `metadata().len()` made `total != size` bail before `FileEnd`, so the bar stuck at 98% or 99% while a folder zip (already plaintext-sized) finished. Current peers negotiate ALPN `/velta/p2p/3`, then v2, then v1. v3 1:1 chunks are raw length-prefixed blobs, 192 KiB, not base64 JSON; v1/v2 and every group chunk stay 96 KiB base64. `GROUP_FILE_CREDITS` is 8. The session reader and writer are separate tasks; `FileEnd` is queued before the local seal; a dead writer keeps the read half and closes the credit semaphore. Progress events fire when the integer percent changes, and the row patches the bar in place. `ack_sweep` does not resend a file row as text. A message event clears the receive bar only when it carries `file`. Retry calls `p2p_resume_file` and falls back to a fresh send. A Loop tap on a bubble with no local path toasts and does not call core `downloadFullMessage`. The KMP shim was not changed. Group frame schema was not changed. |
 
 ---
+
+### v1.5.12
+
+| Area | PR / change | Landed solution and regression constraint |
+|---|---|---|
+| File scope + selection | #736, #738, #744, #745 | Blobfile and the media server accept only `uploads/`, `accounts/xfer-in/`, `*-blobs` under `accounts/`, and `xfer/out/`; canonical targets block symlink escapes. KMP selection uses the platform `SelectionContainer` and VLTA blobs decode through the RPC shim. |
+| Chat-list + history | #739, #740, #741, #742, #746, #747, #748, #755 | Visible-row reconciliation, deletion filtering, and ghost hydration use one index per batch. The 100-second safety poll merges the indexed 256-message tail before falling back to a full ID load. |
+| Dash durability | #737, #750, #751, #752, #758 | Partial files are swept, same-hash fetches serialize, completed outputs reuse a bounded FIFO, and provider probes close after three unknown-offer requests. Durable outgoing previews live under `xfer/out/`; the per-hash lock disappears under the same map lock that installs it, so waiter handoff cannot create two live locks. |
+| Calls | #754, #758 | Calls have an `off` / `known` / `everyone` policy. A failed or stalled chat lookup rings after 400 ms; a late denial ends the call even if acceptance started. Sequence guards stop stale async media and peer work from reviving or mutating a declined call. |
+| UI + KMP | #743, #749, #753 | Push settings and media dimensions load lazily, in-bubble KMP text selection is public-API based, encrypted KMP images decode correctly, and sticker geometry stays inside a stable 175 px cap. |
+| CI | #757 | Relevant KMP and shared-crate path changes run the full Build KMP workflow on PRs; superseded PR runs cancel, while push and manual runs remain uncancelled. |
+| CodeQL Rust | 2026-12-07 | Rust leaves GitHub's default PR setup because source-only analysis took hours. A dedicated full scan runs weekly, on manual dispatch, and on Rust changes after they reach master, preserving coverage without blocking PRs or releases. |
 
 ### v1.5.11
 
@@ -2862,7 +2872,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 272 files, 1815 tests as of 2026-12-07 (7 skip without
+whole set — 272 files, 1821 tests as of 2026-12-07 (7 skip without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
 present but older than vendored core fails that pin instead of skipping.

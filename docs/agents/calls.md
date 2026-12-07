@@ -25,6 +25,13 @@ decline and no permission prompt, overlay or notification is created. Policy
 changes hide future call affordances; an already-active call remains until
 the user ends it. Velta Circle group calls are separate and unchanged.
 
+`callAllowedForChatId` is fail-open after lookup failure: `off` returns false
+without an RPC; an unresolved chat is allowed. `CallManager` waits at most
+400 ms before showing an incoming call. A later explicit denial still ends
+the call, including after acceptance begins or completes. Per-call sequence
+guards cancel stale peer, microphone, camera, WebRTC, and signaling work so a
+late denial cannot revive a torn-down call or mutate the next one.
+
 ## Media flow (#141 root cause)
 
 The core carries the signaling (offer SDP in `place_outgoing_call`, answer in

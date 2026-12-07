@@ -20,17 +20,6 @@ Velta shares one web frontend (`app/`) between:
 
 The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.69.0`, vendored in `core/` and carried with Velta's patch series: 223 quilt operations across 43 files, in patches #10–#30 (relay controls, admin groups, encryption at rest, reply-thread and stall fixes), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
 
-## What's in 1.5.11
-
-Notes: [.github/release-notes/v1.5.11.md](.github/release-notes/v1.5.11.md).
-
-- Reply with quote from a selection: select text inside a bubble, hover it, and the Reply pill becomes "Reply with quote".
-- The chat list loads a window, not everything: only the first screen of chats fetches full data at boot, rows hydrate as you scroll, and off-screen rows drop back to placeholders. Boot and resume are much faster on large accounts.
-- Sending is much faster in large chats (a new database index), and fast history scrolling re-styles about a third less.
-- Files over 32 MiB open and preview again through a streaming fallback, and the media server answers HEAD requests correctly.
-- Desktop boot no longer races the backend: the network transports are awaited before Ready, and the UI handshake waits for the boot.
-- Second-device setup transfers the account database without media blobs, so linking finishes quickly and media catches up lazily.
-- Fixes: reopened 1:1 chats show the right presence, the Loop view keeps refreshing, Android reports a failed Loop file send, and vault, migration-backup and blob-sealing writes are safer under failures.
 ## Screenshots
 
 Captured from the responsive PWA running in demo mode (mock core), dark theme.
