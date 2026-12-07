@@ -952,6 +952,7 @@
   "Scan or paste the code shown on the other device (DCBACKUP2:…). A copy of that profile is created here; the other device stays signed in.": "Scannez ou collez le code affiché sur l'autre appareil (DCBACKUP2:…). Une copie de ce profil est créée ici ; l'autre appareil reste connecté.",
   "That doesn't look like a second-device code": "Ça ne ressemble pas à un code de second appareil",
   "Preparing this device…": "Préparation de cet appareil…",
+  "Encrypting profile… {done} of {total}": "Chiffrement du profil… {done} sur {total}",
   "Profile received — signing in": "Profil reçu — connexion",
   "Profile received": "Profil reçu",
   "Receiving profile… {n}%": "Réception du profil… {n} %",

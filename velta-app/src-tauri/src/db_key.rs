@@ -24,7 +24,9 @@ use std::time::Instant;
 
 // The shared migration core (12-02 audit finding 5: the shell and the shim
 // carried two drifting copies of this code — one implementation now).
-use velta_dbkey::{opens, prepare_dbs, sync_dir};
+use velta_dbkey::{opens, prepare_dbs_with_progress, sync_dir};
+#[cfg(any(target_os = "android", test))]
+use velta_dbkey::prepare_dbs;
 
 /// Install `VELTA_DB_KEY` for this process. This is the only writer of that
 /// variable in the crate.
@@ -271,16 +273,38 @@ fn listed_account_dbs(root: &Path) -> Vec<PathBuf> {
 /// `prepare` over every candidate root (core accounts only), results summed.
 #[cfg(not(target_os = "android"))]
 pub fn prepare_all(data_dir: &Path, key_hex: Option<&str>) -> Prepare {
+    prepare_all_with_progress(data_dir, key_hex, &|_, _| {})
+}
+
+/// [`prepare_all`] with one event per database checked or migrated.
+#[cfg(not(target_os = "android"))]
+pub fn prepare_all_with_progress(
+    data_dir: &Path,
+    key_hex: Option<&str>,
+    progress: &dyn Fn(usize, usize),
+) -> Prepare {
     let mut total = Prepare { use_key: false, migrated: 0, already: 0, locked: 0 };
     let mut any_key = false;
     let mut any_db = false;
-    for r in core_roots(data_dir) {
-        let dbs = listed_account_dbs(&r);
+    let roots = core_roots(data_dir)
+        .into_iter()
+        .map(|r| {
+            let dbs = listed_account_dbs(&r);
+            (r, dbs)
+        })
+        .collect::<Vec<_>>();
+    let db_count = roots.iter().map(|(_, dbs)| dbs.len()).sum();
+    let mut previous = 0;
+    for (_root, dbs) in roots {
         if dbs.is_empty() {
             continue;
         }
+        let root_count = dbs.len();
         any_db = true;
-        let p = prepare_dbs(dbs, key_hex, &log);
+        let p = prepare_dbs_with_progress(dbs, key_hex, &log, &|done, _| {
+            progress(previous + done, db_count);
+        });
+        previous += root_count;
         any_key |= p.use_key;
         total.migrated += p.migrated;
         total.already += p.already;
@@ -316,8 +340,13 @@ fn startup_decision(
 /// session without encryption. The third element is true when a PIN wrap or
 /// a Windows Hello wrap is the key root: the session starts LOCKED (keyless
 /// sidecar) until `pin_unlock` or `hello_unlock`.
+/// Desktop startup with one callback per checked or migrated database.
 #[cfg(not(target_os = "android"))]
-pub fn startup(accounts_data_dir: &Path, identity: &str) -> (Option<String>, Option<KeyIssue>, bool) {
+pub fn startup_with_progress(
+    accounts_data_dir: &Path,
+    identity: &str,
+    progress: &dyn Fn(usize, usize),
+) -> (Option<String>, Option<KeyIssue>, bool) {
     let t0 = Instant::now();
     // A wrap is the key root (the keychain item was removed when it was
     // set): no keychain read at all, no new key ever.
@@ -351,7 +380,7 @@ pub fn startup(accounts_data_dir: &Path, identity: &str) -> (Option<String>, Opt
     if let Some(i) = issue {
         log(&format!("key issue: {i:?}"));
     }
-    let report = prepare_all(accounts_data_dir, hex.as_deref());
+    let report = prepare_all_with_progress(accounts_data_dir, hex.as_deref(), progress);
     log(&format!(
         "prepare: {} newly encrypted, {} already encrypted, {} locked, key {} ({} ms)",
         report.migrated,
@@ -365,6 +394,11 @@ pub fn startup(accounts_data_dir: &Path, identity: &str) -> (Option<String>, Opt
     } else {
         (None, issue, false)
     }
+}
+
+#[cfg(all(not(target_os = "android"), test))]
+fn startup(accounts_data_dir: &Path, identity: &str) -> (Option<String>, Option<KeyIssue>, bool) {
+    startup_with_progress(accounts_data_dir, identity, &|_, _| {})
 }
 
 /// Android startup entry point (#178 phase 2): the DEK comes from the
