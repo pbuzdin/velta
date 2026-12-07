@@ -452,11 +452,26 @@ export async function showAttachmentInFolder(path, name = null, { onError = (t) 
 
 // The generic attachment chip (.msg-file): open when downloaded, else download.
 // Also the fallback for an AVIF photo the WebView can't decode.
+function attachmentRingHtml(label) {
+  return `<span class="msg-attachment-ring" role="img" aria-label="${escapeHtml(label)}"></span>`;
+}
+
+const ATTACHMENT_VIEWTYPES = new Set(["image", "gif", "sticker", "video", "audio", "voice", "webxdc", "file", "vcard"]);
+export function attachmentProgressHtml(m, out = false) {
+  const busy = out
+    ? m.state === "pending" && ATTACHMENT_VIEWTYPES.has(m.viewtype) && !m.transfer
+    : m.downloadState === "InProgress";
+  if (!busy) return "";
+  const label = t(out ? "Sending…" : "Receiving…");
+  return `<div class="msg-attachment-progress" role="status" aria-live="polite" aria-label="${escapeHtml(label)}">${attachmentRingHtml(label)}<span>${escapeHtml(label)}</span></div>`;
+}
+
 export function fileChipHtml(m, inProgress = "") {
   const isDownloaded = m.downloadState === "Done";
-  const sub = m.downloadState === "InProgress" ? inProgress : (m.fileSize ? formatBytes(m.fileSize) : t("Tap to download"));
-  return `<div class="msg-file${isDownloaded ? "" : " download-btn"}" role="button" data-act="${isDownloaded ? "open" : "download"}">
-        <div class="file-ico">${ICO.download}</div>
+  const busy = m.downloadState === "InProgress";
+  const sub = busy ? (inProgress || t("Receiving…")) : (m.fileSize ? formatBytes(m.fileSize) : t("Tap to download"));
+  return `<div class="msg-file${isDownloaded ? "" : " download-btn"}"${busy ? ' aria-busy="true"' : ""} role="button" data-act="${isDownloaded ? "open" : "download"}">
+        <div class="file-ico">${busy ? attachmentRingHtml(t("Receiving…")) : ICO.download}</div>
         <div><div class="file-name">${escapeHtml(m.fileName || t("File"))}</div><div class="file-size">${escapeHtml(sub)}</div></div>
       </div>`;
 }
@@ -2881,8 +2896,9 @@ export class ChatView {
         bubble += `<div class="msg-image"><div class="img-wrap${wrapCls}"${box}><div class="img-ph"><div class="img-ph-ico">${ICO.photo}</div></div><img data-src="image" decoding="async" alt=""></div></div>`;
       } else {
         const size = m.fileSize ? formatBytes(m.fileSize) : "";
-        bubble += `<div class="msg-file download-btn" role="button" data-act="download">
-          <div class="file-ico">${ICO.download}</div>
+        const busy = m.downloadState === "InProgress";
+        bubble += `<div class="msg-file download-btn"${busy ? ' aria-busy="true"' : ""} role="button" data-act="download">
+          <div class="file-ico">${busy ? attachmentRingHtml(t("Receiving…")) : ICO.download}</div>
           <div><div class="file-name">${escapeHtml(m.fileName || t("Photo"))}</div><div class="file-size">${escapeHtml(m.downloadState === "InProgress" ? this._inProgressLabel(m) : size || t("Tap to download"))}</div></div>
         </div>`;
       }
@@ -2902,8 +2918,9 @@ export class ChatView {
         bubble += `<div class="msg-video"${vBox}><velta-video src="${escapeAttr(fileUrl(m.filePath))}" file="${escapeAttr(m.filePath)}" size="${escapeAttr(size)}" duration="${m.duration || ""}" name="${escapeHtml(m.fileName || t("Video"))}"></velta-video></div>`;
       } else {
         const size = m.fileSize ? formatBytes(m.fileSize) : "";
-        bubble += `<div class="msg-file download-btn" role="button" data-act="download">
-          <div class="file-ico">${ICO.download}</div>
+        const busy = m.downloadState === "InProgress";
+        bubble += `<div class="msg-file download-btn"${busy ? ' aria-busy="true"' : ""} role="button" data-act="download">
+          <div class="file-ico">${busy ? attachmentRingHtml(t("Receiving…")) : ICO.download}</div>
           <div><div class="file-name">${escapeHtml(m.fileName || t("Video"))}</div><div class="file-size">${escapeHtml(m.downloadState === "InProgress" ? this._inProgressLabel(m) : size || t("Tap to download"))}</div></div>
         </div>`;
       }
@@ -2914,8 +2931,9 @@ export class ChatView {
         bubble += `<div class="msg-audio">${audioPlayerHtml({ label: m.viewtype === "voice" ? "Voice message" : "Audio", duration: m.duration })}<audio data-src="audio" preload="metadata" hidden></audio></div>`;
       } else {
         const label = m.viewtype === "voice" ? t("Voice message") : t("Audio");
-        bubble += `<div class="msg-file download-btn" role="button" data-act="download">
-          <div class="file-ico">${ICO.download}</div>
+        const busy = m.downloadState === "InProgress";
+        bubble += `<div class="msg-file download-btn"${busy ? ' aria-busy="true"' : ""} role="button" data-act="download">
+          <div class="file-ico">${busy ? attachmentRingHtml(t("Receiving…")) : ICO.download}</div>
           <div><div class="file-name">${escapeHtml(m.fileName || label)}</div><div class="file-size">${escapeHtml(m.downloadState === "InProgress" ? this._inProgressLabel(m) : t("Tap to download"))}</div></div>
         </div>`;
       }
@@ -2946,6 +2964,7 @@ export class ChatView {
       `</span>`;
     }
 
+    bubble += attachmentProgressHtml(m, out);
     if (m.text) {
       // "Show Full Message…" (the official client's label): the core stores
       // the original body whenever the mail simplifier touched the message
