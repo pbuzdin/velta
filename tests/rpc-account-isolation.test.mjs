@@ -155,6 +155,47 @@ test("current history still caches and paginates normally", async () => {
   assert.equal(tail.hasMore, true);
   assert.deepEqual(head.messages.map(m => m.id), [20]);
   assert.equal(head.hasMore, false);
+});
+
+test("periodic fresh history reconciles only the bounded tail", async () => {
+  const ids = Array.from({ length: 1000 }, (_, i) => i + 1);
+  const { core, calls } = fixture({
+    get_last_message_ids: () => ids.slice(-256).concat(1001),
+    get_messages: (_, page) => Object.fromEntries(page.map(id => [id, message(id)])),
+  });
+  core.msgIdCache.set(CHAT, ids);
+  const result = await core.getMessages(CHAT, { fresh: true, limit: 2 });
+  assert.deepEqual(result.messages.map(m => m.id), [1000, 1001]);
+  assert.equal(core.msgIdCache.get(CHAT).length, 1001);
+  assert.equal(calls.filter(([method]) => method === "get_message_ids").length, 0);
+  assert.deepEqual(calls.filter(([method]) => method === "get_last_message_ids"), [
+    ["get_last_message_ids", A, CHAT, 256],
+  ]);
+});
+
+test("fresh tail refresh falls back to the full ID list when no overlap remains", async () => {
+  const full = Array.from({ length: 400 }, (_, i) => i + 1000);
+  const { core, calls } = fixture({
+    get_last_message_ids: () => Array.from({ length: 256 }, (_, i) => i + 2000),
+    get_message_ids: () => full,
+    get_messages: (_, page) => Object.fromEntries(page.map(id => [id, message(id)])),
+  });
+  core.msgIdCache.set(CHAT, Array.from({ length: 400 }, (_, i) => i + 1));
+  await core.getMessages(CHAT, { fresh: true });
+  assert.equal(calls.filter(([method]) => method === "get_message_ids").length, 1);
+  assert.deepEqual(core.msgIdCache.get(CHAT), full);
+});
+
+test("a stale ID page falls back once to a rebuilt list", async () => {
+  const { core, calls } = fixture({
+    get_message_ids: () => [20, 21],
+    get_messages: (_, page) => Object.fromEntries(page.filter(id => id !== 19).map(id => [id, message(id)])),
+  });
+  core.msgIdCache.set(CHAT, [19, 20, 21]);
+  const result = await core.getMessages(CHAT, { beforeId: 21, limit: 2 });
+  assert.deepEqual(result.messages.map(m => m.id), [20]);
+  assert.equal(calls.filter(([method]) => method === "get_message_ids").length, 1);
+  assert.equal(calls.filter(([method]) => method === "get_messages").length, 2);
   assert.equal(calls.filter(([method]) => method === "get_message_ids").length, 1);
 });
 

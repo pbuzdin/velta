@@ -1781,6 +1781,32 @@ export class JsonRpcCore extends EventTarget {
     return ids;
   }
 
+  async _refreshMessageIdTail(chatId, limit = 256) {
+    const cached = this.msgIdCache.get(chatId);
+    if (!cached?.length) {
+      this.msgIdCache.delete(chatId);
+      return this.getMessageIds(chatId);
+    }
+    const { accountId, accountEpoch } = this;
+    const gen = this._msgIdGen;
+    const tail = await this._call("get_last_message_ids", accountId, chatId, limit);
+    let ids;
+    if (tail.length < limit) {
+      ids = tail;
+    } else {
+      const suffixStart = Math.max(0, cached.length - limit);
+      const suffix = new Map(cached.slice(suffixStart).map((id, index) => [id, suffixStart + index]));
+      const overlap = tail.findIndex(id => suffix.has(id));
+      if (overlap < 0) {
+        ids = await this._call("get_message_ids", accountId, chatId, false, false);
+      } else {
+        ids = [...cached.slice(0, suffix.get(tail[overlap])), ...tail.slice(overlap)];
+      }
+    }
+    if (this._isCurrentAccount(accountEpoch) && gen === this._msgIdGen) this.msgIdCache.set(chatId, ids);
+    return ids;
+  }
+
   // One page of a chat's history. Default: the newest `limit` messages;
   // beforeId: the page before it (paging up); afterId: the page after it
   // (paging down a window that does not reach the tail yet); aroundId: a
@@ -1790,12 +1816,22 @@ export class JsonRpcCore extends EventTarget {
   // hasNewer = newer messages exist.
   async getMessages(chatId, { beforeId = null, afterId = null, aroundId = null, before = 10, limit = 40, fresh = false } = {}) {
     const { accountId, accountEpoch } = this;
-    if (fresh && this._isCurrentAccount(accountEpoch)) this.msgIdCache.delete(chatId);
-    const ids = await this.getMessageIds(chatId);
-    const { start, end } = pageBounds(ids, { beforeId, afterId, aroundId, before, limit });
-    const page = ids.slice(start, end);
+    let ids = fresh && this._isCurrentAccount(accountEpoch)
+      ? await this._refreshMessageIdTail(chatId)
+      : await this.getMessageIds(chatId);
+    let { start, end } = pageBounds(ids, { beforeId, afterId, aroundId, before, limit });
+    let page = ids.slice(start, end);
     if (!page.length) return { messages: [], hasMore: start > 0, hasNewer: end < ids.length };
-    const messages = this._mapLoaded(await this._call("get_messages", accountId, page), page);
+    let messages = this._mapLoaded(await this._call("get_messages", accountId, page), page);
+    if (messages.length !== page.length && this._isCurrentAccount(accountEpoch)) {
+      this.msgIdCache.delete(chatId);
+      ids = await this.getMessageIds(chatId);
+      ({ start, end } = pageBounds(ids, { beforeId, afterId, aroundId, before, limit }));
+      page = ids.slice(start, end);
+      messages = page.length
+        ? this._mapLoaded(await this._call("get_messages", accountId, page), page)
+        : [];
+    }
     await this._hydrateServicePeople(messages, accountId);
     return { messages, hasMore: start > 0, hasNewer: end < ids.length };
   }

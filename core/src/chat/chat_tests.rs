@@ -7241,6 +7241,33 @@ async fn test_long_html_message() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_last_message_ids_are_bounded_and_keep_chat_order() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+
+    for n in 0..4 {
+        let sent = alice.send_text(chat_id, &format!("tail {n}")).await;
+        let _ = bob.recv_msg(&sent).await;
+    }
+
+    let all = get_chat_msgs(&alice, chat_id).await?;
+    let expected: Vec<MsgId> = all
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .filter_map(|item| match item {
+            ChatItem::Message { msg_id } => Some(*msg_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(get_last_message_ids(&alice, chat_id, 2).await?, expected);
+    Ok(())
+}
+
 /// Velta #684 (#682): get_first_unread_msg_id() answers in one SQL query
 /// what the jsonrpc layer used to walk message by message. The explicit
 /// expectations below encode the old walk's results: newest-to-oldest,
