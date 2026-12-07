@@ -44,13 +44,14 @@ jobs:
   bump-cask:
     runs-on: ubuntu-latest
     env:
-      HAS_KEY: ${{ secrets.VELTARUS_PRIVATE_KEY != '' }}
-      HAS_PAT: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+      HAS_KEY: ${{ github.event_name != 'pull_request' && secrets.VELTARUS_PRIVATE_KEY != '' }}
+      HAS_PAT: ${{ github.event_name != 'pull_request' && secrets.HOMEBREW_TAP_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           sparse-checkout: tools/bump-homebrew-cask.sh
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       # PR dry runs use the latest published release.
       - name: Resolve tag
@@ -95,7 +96,7 @@ jobs:
 
       - name: Veltarus token for the tap
         id: app
-        if: env.HAS_KEY == 'true'
+        if: github.event_name != 'pull_request' && env.HAS_KEY == 'true'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -114,7 +115,16 @@ jobs:
           elif [ "$HAS_PAT" = true ]; then echo "via=pat" >> "$GITHUB_OUTPUT"
           else echo "via=none" >> "$GITHUB_OUTPUT"; fi
 
-      - name: Check out the tap
+      - name: Check out the public tap for PR dry run
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: pbuzdin/homebrew-velta
+          path: tap
+          persist-credentials: false
+
+      - name: Check out the tap for publishing
+        if: github.event_name != 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: pbuzdin/homebrew-velta
@@ -135,7 +145,7 @@ jobs:
           [ "$OUT" = unchanged ] && echo "changed=false" >> "$GITHUB_OUTPUT" || echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Push the cask
-        if: steps.bump.outputs.changed == 'true' && steps.tag.outputs.dry == 'false'
+        if: github.event_name != 'pull_request' && steps.bump.outputs.changed == 'true' && steps.tag.outputs.dry == 'false'
         env:
           VIA: ${{ steps.auth.outputs.via }}
           VER: ${{ steps.tag.outputs.version }}

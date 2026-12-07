@@ -14,8 +14,42 @@ env:
 permissions:
   contents: read
 
+concurrency:
+  group: build-windows-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      required: ${{ steps.paths.outputs.required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect Windows build inputs
+        id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed.txt"
+          cat "$RUNNER_TEMP/changed.txt"
+          if grep -Eq '^(app/|core/|packages/(attachment-crypto|db-key-core|velta-p2p)/|scripts/build-tauri-frontend\.mjs$|velta-app/|velta-kmp/native/rpc-shim/|\.github/workflows/build-windows\.yml$)' "$RUNNER_TEMP/changed.txt"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build-windows:
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.required == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -36,7 +70,7 @@ jobs:
       # The prebuilt npm CLI is the same tauri v2 orchestrator that
       # `cargo tauri build` would use — without the 10-minute compile.
       - name: Install tauri-cli (prebuilt)
-        run: npm install -g @tauri-apps/cli@^2
+        run: npm install -g @tauri-apps/cli@2.13.0
 
       # vendored OpenSSL (via rusqlite/async-native-tls) needs Perl + NASM on Windows.
       - name: Install Strawberry Perl
@@ -58,7 +92,7 @@ jobs:
       - name: Record bundle cache key
         id: bundle-key
         shell: bash
-        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'velta-app/package.json', 'velta-app/package-lock.json', 'scripts/build-tauri-frontend.mjs', 'app/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-windows.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'velta-app/package.json', 'velta-app/package-lock.json', 'scripts/build-tauri-frontend.mjs', 'app/**', 'core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-windows.yml') }}" >> "$GITHUB_OUTPUT"
 
       # Hash sidecar inputs BEFORE rust-cache restores core/target/, which
       # would change hashFiles('core/**'). Restore the exe AFTER rust-cache
@@ -68,7 +102,7 @@ jobs:
       - name: Record sidecar cache key
         id: sidecar-key
         shell: bash
-        run: echo "hash=${{ hashFiles('core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-windows.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-windows.yml') }}" >> "$GITHUB_OUTPUT"
 
       # One cache for BOTH Rust workspaces: two rust-cache steps in one job
       # overwrite each other's restored ~/.cargo state and defeat the cache.

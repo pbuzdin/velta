@@ -64,9 +64,11 @@ jobs:
             # ever reach velta.cc/web, and the checkout must be the run's
             # own commit (#260). The input rides env, never straight into
             # the shell.
-            meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID_INPUT" --jq '{branch: .head_branch, event: .event, sha: .head_sha}')
+            meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID_INPUT" --jq '{workflow: .path, branch: .head_branch, event: .event, conclusion: .conclusion, sha: .head_sha}')
+            echo "$meta" | grep -q '"workflow":".github/workflows/wasm-core-opt-in.yml"' || { echo "::error::run $RUN_ID_INPUT is not wasm-core (opt-in)"; exit 1; }
             echo "$meta" | grep -q '"branch":"master"' || { echo "::error::run $RUN_ID_INPUT is not a master run"; exit 1; }
             echo "$meta" | grep -Eq '"event":"(push|workflow_dispatch)"' || { echo "::error::run $RUN_ID_INPUT is neither a push nor a master dispatch"; exit 1; }
+            echo "$meta" | grep -q '"conclusion":"success"' || { echo "::error::run $RUN_ID_INPUT did not succeed"; exit 1; }
             echo "id=$RUN_ID_INPUT" >> "$GITHUB_OUTPUT"
             echo "sha=$(echo "$meta" | grep -o '"sha":"[^"]*"' | cut -d'"' -f4)" >> "$GITHUB_OUTPUT"
           else
@@ -93,6 +95,12 @@ jobs:
           run-id: ${{ steps.run.outputs.id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/dist-pwa-ci
+
+      - name: Verify downloaded PWA artifact
+        working-directory: ${{ runner.temp }}/dist-pwa-ci
+        run: |
+          test -s SHA256SUMS || { echo "::error::dist-pwa is missing SHA256SUMS"; exit 1; }
+          sha256sum -c SHA256SUMS
 
       - name: Build velta.cc/web variant
         env:
