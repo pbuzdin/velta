@@ -1181,7 +1181,7 @@ export class ChatView {
       this.close();
       throw err;
     } finally {
-      this._loadBar(false);
+      if (this._openGen === openGen) this._loadBar(false);
     }
   }
 
