@@ -426,6 +426,9 @@ async fn lock_now(app: tauri::AppHandle) -> Result<(), String> {
     purge_open_docs(&app);
     // Loop first: its files are sealed under the key that spawn_sidecar drops.
     p2p::app_locked(&app);
+    if let Some(state) = app.try_state::<xfer::XferState>() {
+        state.close().await;
+    }
     sidecar::spawn_sidecar(&app, None, false);
     app.emit("velta-db-locked", status).ok();
     Ok(())
