@@ -74,6 +74,9 @@ function clean(s) {
 
 /** Strict velta://ws invite → card model or null (a token must decode). */
 export function parseProxyInvite(raw) {
+  // #682: cheap shape gate — this runs for every link a message renders,
+  // and the strict parser throws on anything that is not a ws link.
+  if (!/^velta:\/\/ws/i.test(String(raw ?? "").trim())) return null;
   let p;
   try { p = parseWsLink(raw); } catch { return null; }
   const meta = p.token ? decodeWsTokenPayload(p.token) : null;
@@ -90,6 +93,8 @@ export function parseProxyInvite(raw) {
 
 /** Strict velta://proxy link → card model or null. */
 export function parseSocks5Invite(raw) {
+  // #682: cheap shape gate — see parseProxyInvite.
+  if (!/^velta:\/\/proxy/i.test(String(raw ?? "").trim())) return null;
   try {
     const p = parseProxyLink(raw);
     return {

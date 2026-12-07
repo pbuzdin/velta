@@ -100,8 +100,23 @@
   /* icon ladder: --ico-1 inline/meta · --ico-2 small ui · --ico-3 rows/buttons · --ico-4 bars · --ico-5 composer.
      The global svg fallback stays 24px; display graphics (30/56/168/280) are deliberately not tokens. */
   --ico-1: 14px; --ico-2: 16px; --ico-3: 20px; --ico-4: 22px; --ico-5: 26px;
+  /* Motion (View Transitions + the phone chat slide). Durations: short for
+     crossfades, medium for slides and the media morph (the .22s chat slide).
+     --ease-out/--ease-in equal the CSS keywords; --ease-standard is the
+     Material 3 standard curve for shared-element moves. */
+  --motion-short: 160ms; --motion-medium: 220ms;
+  --ease-standard: cubic-bezier(.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0, 0, .58, 1);
+  --ease-in: cubic-bezier(.42, 0, 1, 1);
   --head-h: 56px; /* shared height of the sidebar and chat header bars */
   --list-bar-h: calc(64px + env(safe-area-inset-bottom)); /* 46px buttons + 18px padding + safe area */
+  --sheet-max-w: 480px; /* touch message sheet on tablets / wide screens */
+  --msg-react-size: 52px; /* quick-reaction circle in the wide sheet */
+  --msg-pop-w: 280px; /* tablet message popover width */
+  --msg-pop-react-size: 36px; /* quick-reaction circle in the tablet popover */
+  --menu-row-h: 40px; /* compact menu row (icon + label) */
+  --pop-gap: 6px; /* anchored menu to its anchor (bubble, button) */
+  --pop-edge: 8px; /* anchored menu to the edge of its clamp area */
   color-scheme: dark;
 }
 /* Pure black (AMOLED, #277): an opt-in exception to the "no pure black"
@@ -202,13 +217,16 @@ svg { width: 24px; height: 24px; display: block; }
   box-sizing: border-box;
   height: calc(var(--head-h) + env(safe-area-inset-top));
 }
-/* Brand mark centered between the menu and search buttons. The V glyph
-   covers only ~57% of the SVG viewBox, so the img is oversized to make the
-   visible mark ~22px, matching the 40px icon buttons beside it. */
+/* Brand mark centered between the menu and search buttons. The site asset
+   (velta.cc/v-logo.svg) is cropped tight — the V fills its viewBox — so the
+   img height IS the visible mark (~22px), matching the 40px icon buttons
+   beside it. (The old glossy asset had ~57% coverage and was oversized to
+   compensate; keep that ratio in mind if the asset ever changes.) */
 .sidebar-logo {
   position: absolute; left: 50%; top: calc(50% + 5px + env(safe-area-inset-top) / 2);
   transform: translate(-50%, -50%);
-  height: 38px; width: auto; opacity: .9;
+  /* 624×590 asset. Pin width too: width:auto can keep the 624px attribute. */
+  height: 22px; width: 23px; object-fit: contain; opacity: .9;
   pointer-events: none;
 }
 #btn-search { margin-left: auto; }
@@ -773,13 +791,25 @@ html[data-theme="light"] .msg-show-in-chat {
    leaves with the bubble. The track stays pointer-events: none so text
    selection still hits the bubble; the button opts back in on row hover.
    Hidden on touch, in selection mode, and in read-only chats. The 4px
-   right overhang matches the old pill and stays inside the row padding. */
+   right overhang matches the old pill and stays inside the row padding.
+   .reply-gutter (set on hover when the bubble is narrower than the pill)
+   parks the track in the open gutter so a one-word bubble stays readable.
+   Saved-copy chevron and the thread disc already occupy the first 44px
+   of that gutter, so those rows start one slot further out. */
 .msg-hover-reply-track {
   position: absolute; top: 0; bottom: 0; right: -4px;
   width: max-content; z-index: 3;
   pointer-events: none;
   display: flex; align-items: flex-start;
 }
+.msg-row.reply-gutter:not(.out) .msg-hover-reply-track { right: auto; left: calc(100% + 4px); }
+.msg-row.reply-gutter.out .msg-hover-reply-track { right: calc(100% + 4px); }
+.msg-row.reply-gutter.has-original:not(.out) .msg-hover-reply-track,
+.msg-row.reply-gutter.has-thread:not(.out) .msg-hover-reply-track { left: calc(100% + 48px); }
+.msg-row.reply-gutter.has-original.out .msg-hover-reply-track,
+.msg-row.reply-gutter.has-thread.out .msg-hover-reply-track { right: calc(100% + 48px); }
+.msg-row.reply-gutter.has-original.has-thread:not(.out) .msg-hover-reply-track { left: calc(100% + 92px); }
+.msg-row.reply-gutter.has-original.has-thread.out .msg-hover-reply-track { right: calc(100% + 92px); }
 .msg-hover-reply {
   position: sticky; top: 8px; height: 24px;
   display: flex; width: max-content; align-items: center; gap: 4px;
@@ -807,10 +837,9 @@ html[data-theme="light"] .msg-show-in-chat {
    bar covers the ⋮ and clicks land on the bar instead. */
 .msg-row.bar-open .msg-hover-reply-track { display: none; }
 /* Read-only chats (device chats, channels without posting rights): no
-   composer exists to reply into — hide the hover pill, the selection-quote
-   chip and the selection bar's Reply button (flag set by chat-view.js). */
+   composer exists to reply into — hide the hover pill and the selection
+   bar's Reply button (flag set by chat-view.js). */
 body.chat-read-only .msg-hover-reply,
-body.chat-read-only #sel-quote-chip,
 body.chat-read-only [data-sel="reply"] { display: none; }
 /* Read-only chats (channels without posting rights, device chats) hide the
    composer with [hidden] - without extra bottom space the last message row
@@ -1143,14 +1172,6 @@ html[data-theme="light"] .msg-row.out .msg-text blockquote {
   color: #4d5a68;
 }
 
-/* Floating "Reply" chip when text is selected inside a bubble (fragment quote) */
-#sel-quote-chip {
-  position: fixed; z-index: 860;
-  border: 0; border-radius: 16px; padding: 6px 14px;
-  background: var(--accent); color: var(--on-accent);
-  font-size: 13px; font-weight: 600;
-  box-shadow: var(--shadow); cursor: pointer;
-}
 .msg-text li { margin: 4px 0; display: list-item; }
 .msg-text li:first-child { margin-top: 0; }
 .msg-text li:last-child { margin-bottom: 0; }
@@ -1385,16 +1406,19 @@ html .invite-card.invite-pending .invite-sub { color: color-mix(in srgb, var(--t
    travels the whole scroll range) whose outward shadow fills the visible
    history. It is the scroller's LAST child, so it paints above the bubbles;
    an inset shadow would paint beneath them. */
-#chat-view:has(#thread-panel:not([hidden])) #history-scroll::after {
+/* .thread-open on #chat-view mirrors #thread-panel's visibility — set by
+   chat-view.js _openThread/_closeThread (#682: an ancestor :has() here cost
+   style recalc on every history page). */
+#chat-view.thread-open #history-scroll::after {
   content: ""; position: sticky; bottom: 0; display: block; height: 0;
   box-shadow: 0 0 0 100vmax rgba(16,16,16,.22);
   pointer-events: none;
 }
-html[data-theme="light"] #chat-view:has(#thread-panel:not([hidden])) #history-scroll::after {
+html[data-theme="light"] #chat-view.thread-open #history-scroll::after {
   box-shadow: 0 0 0 100vmax rgba(16,16,16,.12);
 }
 /* The go-down pill would float over the sheet header. */
-#chat-view:has(#thread-panel:not([hidden])) #btn-go-down { display: none; }
+#chat-view.thread-open #btn-go-down { display: none; }
 .thread-head {
   display: flex; align-items: center; gap: 8px;
   padding: 10px 8px 10px 16px;
@@ -1475,6 +1499,12 @@ html[data-theme="light"] #chat-view:has(#thread-panel:not([hidden])) #history-sc
    carries the reason badge + retry/remove). Also used in the chat list. */
 .ticks.failed, .ci-ticks.failed { color: var(--danger); }
 .msg-meta .star-ico { width: var(--ico-1); height: var(--ico-1); }
+/* #659 "sent from Velta" hint: inherits the timestamp color (no opacity, so
+   it keeps the meta text's AA ratio). The V is cropped tight, so a 14px
+   (--ico-1) box is the whole mark and towers over the 11.5px time.
+   0.7em is the digit height. */
+.msg-meta .velta-mark { display: inline-flex; align-items: center; cursor: default; }
+.msg-meta .velta-mark svg { width: calc(0.7em * 624 / 590); height: 0.7em; }
 
 /* In-flight send: dotted ring from ticksSvg("pending") spins in place. */
 .msg-meta .ticks-spin { animation: ticks-spin .9s linear infinite; }
@@ -1526,10 +1556,14 @@ html[data-theme="brutal"] .msg-fail-badge { color: #3d3405; background: rgba(229
    both themes since it sits where the chat background shows through. Two
    rules out-specificity `.msg-row.out .bubble` (341) and the brutal theme
    override (1619); the transparent background must beat both. */
-.msg-row .bubble.sticker { background: transparent; box-shadow: none; padding: 0; }
+.msg-row .bubble.sticker {
+  width: fit-content; max-width: min(175px, 90%);
+  background: transparent; box-shadow: none; padding: 0;
+}
 .msg-row.out .bubble.sticker { background: transparent; }
 .bubble.sticker .msg-image { margin: 0; background: none; overflow: visible; }
 .bubble.sticker .img-wrap { border-radius: 0; background: none; }
+.bubble.sticker .img-wrap.no-dims { width: 175px; aspect-ratio: 1; }
 /* Transparent sticker PNGs must letterbox, never crop (photo img uses cover
    to fill the reserved box). */
 .bubble.sticker .img-wrap img { object-fit: contain; }
@@ -1560,7 +1594,7 @@ html[data-theme="brutal"] .msg-fail-badge { color: #3d3405; background: rgba(229
    min() collapses its shrink-to-fit bubble (#27). The bubble width is set
    first so 100% is a real length. For a 960×376 photo this is
    min(960px, 100%, 2.5532 * min(450px, 45vh)). */
-html[data-engine="chromium"] .bubble:has(.img-wrap.is-land) { width: min(480px, 100%); }
+html[data-engine="chromium"] .bubble:not(.sticker):has(.img-wrap.is-land) { width: min(480px, 100%); }
 html[data-engine="chromium"] .img-wrap.is-land.ready {
   width: min(var(--img-w, 480px), 100%, calc(min(var(--img-cap, 450px), calc(var(--vh) * .45)) * var(--img-r, 1))) !important;
 }
@@ -1766,14 +1800,19 @@ button.reaction-chip { font: inherit; color: inherit; }
 /* Lens plate. The list scrolls underneath; at rest the last row sits
    above it (padding), and a drag carries bubbles through the curve.
    Skipped while a strip sits between the list and the field, and while
-   the thread sheet is open — those already fill the backdrop. */
-#chat-view:not(:has(#reply-preview:not([hidden]))):not(:has(#media-preview:not([hidden]))):not(:has(#link-preview-draft:not([hidden]))):not(:has(#voice-rec:not([hidden]))):not(:has(#thread-panel:not([hidden]))) #main-composer.glass-on:not([hidden]) {
+   the thread sheet is open — those already fill the backdrop.
+   #682: both states are explicit classes on #chat-view instead of ancestor
+   :has() chains (which re-styled the whole view on every history page):
+   `glass-clear` = composer visible with no reply/media/link/voice strip and
+   no thread sheet (chat-view.js syncChatViewState), `glass-on` = the glass
+   pref is active on the composer (glass-composer.js). */
+#chat-view.glass-clear.glass-on #main-composer {
   margin-top: calc(var(--composer-glass, 0px) * -1);
 }
-#chat-view:not(:has(#reply-preview:not([hidden]))):not(:has(#media-preview:not([hidden]))):not(:has(#link-preview-draft:not([hidden]))):not(:has(#voice-rec:not([hidden]))):not(:has(#thread-panel:not([hidden]))):has(#main-composer.glass-on:not([hidden])) #history-scroll {
+#chat-view.glass-clear.glass-on #history-scroll {
   padding-bottom: var(--composer-glass, 0px);
 }
-#chat-view:not(:has(#reply-preview:not([hidden]))):not(:has(#media-preview:not([hidden]))):not(:has(#link-preview-draft:not([hidden]))):not(:has(#voice-rec:not([hidden]))):not(:has(#thread-panel:not([hidden]))):has(#main-composer.glass-on:not([hidden])) #btn-go-down {
+#chat-view.glass-clear.glass-on #btn-go-down {
   bottom: calc(var(--composer-glass, 0px) + 12px);
 }
 #main-composer.glass-on {
@@ -1803,7 +1842,13 @@ button.reaction-chip { font: inherit; color: inherit; }
     inset 0 -8px 12px rgba(255, 255, 255, .05),
     inset 0 0 0 1px rgba(255, 255, 255, .22);
 }
-#main-composer.glass-on > * { position: relative; z-index: 1; }
+/* Lift the row above the plate. The "/" and "@" listboxes are appended to
+   #main-composer too; they must stay absolute (bottom: 100%) or they join
+   the flex row, stretch the bar to their height and the plate with it. */
+#main-composer.glass-on > :not(.recent-commands-pop) { position: relative; z-index: 1; }
+#main-composer.glass-on > .recent-commands-pop {
+  left: var(--glass-gap); right: calc(var(--glass-gap) + var(--glass-thumb));
+}
 #main-composer.glass-on .composer-input-wrap {
   background: transparent;
   border-color: transparent;
@@ -2066,6 +2111,21 @@ velta-chat-item { display: block; }
    height (48px avatar + 2×10px padding); the IntersectionObserver swaps in
    the real element before it scrolls into view. */
 .chat-item-ghost { height: 68px; margin: 0 6px; }
+/* Boot skeleton: the same fixed-height rows, shimmering, painted while the
+   first chatlist RPC is in flight and removed by the first real render. */
+.chat-item-skeleton {
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--bg-hover) 25%, var(--bg-active) 50%, var(--bg-hover) 75%);
+  background-size: 200% 100%;
+  animation: chat-item-skeleton 1.2s linear infinite;
+}
+@keyframes chat-item-skeleton {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-item-skeleton { animation: none; background: var(--bg-hover); }
+}
 /* "Archived chats (N)" row at the bottom of the chat list. */
 .archived-link {
   display: flex; align-items: center; gap: 10px; width: calc(100% - 12px);
@@ -2145,6 +2205,15 @@ velta-chat-head.prism-head .cht-name,
 velta-chat-head.prism-head .cht-name-text { color: #f4f4f4; }
 velta-chat-head.prism-head .cht-status { color: rgba(244, 244, 244, .95); }
 velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
+/* Hue wash: 15% of the contact hue over the sidebar. A second background
+   layer, so the name, status and icons keep the theme ink. */
+.chat-head.wash-bar {
+  background:
+    linear-gradient(135deg,
+      color-mix(in srgb, hsl(var(--prism-h, 215) 55% 46%) 15%, transparent),
+      color-mix(in srgb, hsl(calc(var(--prism-h, 215) + 40) 40% 52%) 15%, transparent)),
+    var(--bg-sidebar);
+}
 
 /* ---------- Popups / menus / modals ---------- */
 .pop-overlay {
@@ -2188,6 +2257,74 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   margin-left: auto; flex: none;
   width: 16px; height: 16px;
   accent-color: var(--accent);
+}
+/* Loop settings live in the Loop side view (#456 follow-up): the state
+   word sits right before the checkbox, the label never changes. The
+   drawer's Loop row is navigation and shows the same trailing state. */
+.ctx-state, .loop-state {
+  margin-left: auto; flex: none;
+  color: var(--text-dim); font-size: 12.5px;
+}
+/* Switch rows carry a state word AND a checkbox (#676): only one auto
+   margin may stay in the row. The state's auto pins the pair to the row's
+   end; the checkbox's own auto would split the free space with it and
+   strand the state word mid-row, up to ~84px off its checkbox. */
+.ctx-item .ctx-state + input[type="checkbox"],
+.ctx-item .loop-state + input[type="checkbox"] { margin-left: 0; }
+.loop-sets {
+  margin-top: 10px; padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+/* Collapsed options: the summary rides the drawer-details anatomy, with the
+   same border chevron so the expand affordance is visible. */
+.loop-sets summary {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; padding: 8px 6px; cursor: pointer; user-select: none; list-style: none;
+  color: var(--text-dim); font-size: 13px;
+}
+.loop-sets summary::-webkit-details-marker { display: none; }
+.loop-sets summary::after {
+  content: ""; width: 8px; height: 8px; margin-left: auto; flex: none;
+  border-right: 2px solid var(--text-dim); border-bottom: 2px solid var(--text-dim);
+  transform: rotate(-45deg); transition: transform .15s;
+}
+.loop-sets[open] summary::after { transform: rotate(45deg); }
+@media (hover: hover) and (pointer: fine) {
+  .loop-sets summary:hover { color: var(--text); }
+}
+.loop-sets .ctx-item { width: 100%; }
+/* Off state: the explainer up top, the Velta Loop switch pinned to the
+   bottom of the visible list area. The stretch is scoped through :has so
+   the other side views keep their natural content height — a viewport
+   fraction (the old --dvh * .6) floats the bottom control mid-air on tall
+   windows and overflows on short ones, because the measure is the wrong
+   box: the view lives inside #chat-list, not the viewport. */
+.side-view:has(.loop-off), .side-view:has(.loop-bottom) { min-height: 100%; display: flex; flex-direction: column; }
+.side-view:has(.loop-off) .side-view-rows, .side-view:has(.loop-bottom) .side-view-rows { flex: 1; }
+.loop-off { display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.loop-off .ctx-item { margin-top: auto; }
+/* The master switch is the screen's primary action: a button-like accent
+   card, distinct from the plain option rows above it. It stays a real
+   switch (role=switch, native label toggle) — only the look is a button. */
+.loop-bottom .ctx-item, .loop-off .ctx-item {
+  background: color-mix(in srgb, var(--accent-tint) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  font-weight: 500;
+  cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  .loop-bottom .ctx-item:hover, .loop-off .ctx-item:hover {
+    background: color-mix(in srgb, var(--accent-tint) 24%, transparent);
+  }
+}
+/* On state: Options + the switch ride a sticky bottom block — chat items
+   scroll under it (solid sidebar background) instead of mixing with the
+   options, and the switch keeps its bottom position in both states. */
+.loop-bottom {
+  position: sticky; bottom: 0;
+  margin-top: auto; /* few peers: still sits at the bottom of the view */
+  padding: 6px 0 2px;
+  background: var(--bg-sidebar);
 }
 
 /* Drawer spoiler with interface-scale radios */
@@ -2317,6 +2454,53 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
 @media (prefers-reduced-motion: reduce) { .msg-del-confirm { animation: none; } }
 .msg-sheet-grab:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .ctx-menu.msg-sheet .msg-reacts { touch-action: none; } /* top strip drags the sheet */
+/* Tablets / wide touch screens: a full-width sheet blew the 1fr reaction
+   circles up to ~160px and the tiles to the full width. Cap the sheet,
+   centre it and give the circles a fixed size. Phones (<600px) unchanged. */
+@media (min-width: 600px) {
+  .ctx-menu.msg-sheet { max-width: var(--sheet-max-w); margin-inline: auto; }
+  .ctx-menu.msg-sheet .msg-reacts {
+    grid-template-columns: repeat(6, var(--msg-react-size));
+    justify-content: space-between;
+  }
+}
+/* Tablet popover (ui.js wantsMessagePop): anchored to the bubble by JS
+   (left/top), clamped inside the chat pane; no scrim. One row of compact
+   reactions, then icon + label rows; Delete last, under a hairline. */
+.ctx-menu.msg-sheet.msg-pop {
+  top: auto; right: auto; bottom: auto; left: auto;
+  width: var(--msg-pop-w); max-width: calc(var(--vw) - 16px); margin: 0;
+  max-height: calc(var(--vh) - 16px);
+  border-radius: 12px; border-bottom: 1px solid var(--border);
+  padding: 6px;
+  animation: menuIn .12s ease-out;
+}
+.ctx-menu.msg-sheet.msg-pop .msg-reacts {
+  display: flex; justify-content: space-between; gap: 2px;
+  margin: 0 0 6px; padding: 0 2px; touch-action: manipulation;
+}
+.ctx-menu.msg-sheet.msg-pop .msg-react {
+  width: var(--msg-pop-react-size); height: var(--msg-pop-react-size);
+  aspect-ratio: auto; flex: none; font-size: var(--ico-4);
+}
+.ctx-menu.msg-sheet.msg-pop .msg-react svg { width: var(--ico-3); height: var(--ico-3); }
+.msg-pop .msg-actions { gap: 0; }
+.msg-pop-list { display: flex; flex-direction: column; }
+.ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item {
+  flex-direction: row; justify-content: flex-start; text-align: left;
+  min-height: var(--menu-row-h); padding: 0 12px; gap: 12px;
+  background: none; box-shadow: none; border-radius: 8px; font-size: 14.5px;
+}
+.ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item:active { background: var(--bg-hover); }
+.ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item svg { width: var(--ico-3); height: var(--ico-3); flex: none; }
+.msg-pop .msg-row-full { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
+.msg-pop .msg-del-confirm .ctx-item { min-height: var(--menu-row-h); }
+.msg-pop .msg-links { margin-top: 4px; }
+@media (hover: hover) and (pointer: fine) {
+  .ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item:hover { background: var(--bg-hover); }
+}
+@media (prefers-reduced-motion: reduce) { .ctx-menu.msg-sheet.msg-pop { animation: none; } }
 @media (prefers-reduced-motion: reduce) { .ctx-menu.msg-sheet { animation: none; } }
 .msg-reacts {
   display: grid; grid-template-columns: repeat(6, 1fr);
@@ -2442,8 +2626,9 @@ fieldset.eph-set { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
   .modal:not(.modal-compact) .modal-foot { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
   /* Chat-list context: stop above the bottom action bar (same offset as the
      drawer overlay) — the bar stays visible, dimmed under the scrim, and a
-     tap there dismisses the modal. In a chat (search modal) stay full-screen. */
-  body:not(:has(.app.chat-open)) .modal:not(.modal-compact) {
+     tap there dismisses the modal. In a chat (search modal) stay full-screen.
+     body.chat-open mirrors .app.chat-open (app.js; #682 — no ancestor :has). */
+  body:not(.chat-open) .modal:not(.modal-compact) {
     height: calc(var(--dvh) - var(--list-bar-h));
     align-self: start;
   }
@@ -2796,6 +2981,94 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
    sideways when the bar appears. */
 .attach-pop { min-width: 190px; max-width: 280px; max-height: calc(var(--dvh) * .70); }
 .ctx-menu.attach-pop[popover] { overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
+
+/* ---------- Anchor positioning (anchor-pos.js) ----------
+   Where CSS anchor positioning exists the browser places these menus and
+   flips them; JS adds .anchored and skips its measure-and-place pass.
+   Without it (WebKitGTK, older WebViews) nothing here applies and the JS
+   placement runs unchanged. Static anchors: the chat pane, its message
+   list and the composer; the long-pressed bubble and the menu button get a
+   moving class (setMenuAnchor). */
+@supports (anchor-name: --a) {
+  #chat-view { anchor-name: --velta-chat-pane; }
+  #history-scroll { anchor-name: --velta-history; }
+  #main-composer { anchor-name: --velta-composer; }
+  .msg-pop-anchor { anchor-name: --velta-msg-pop; }
+  .menu-anchor { anchor-name: --velta-menu; }
+
+  /* Tablet message popover: same rules as placeMessagePop (ui.js). Clamp
+     area = the chat pane's visible list: right of the chat list, under the
+     header, above the composer (a hidden composer is no anchor, so the
+     list bottom wins). Received bubbles left-align, own ones right-align,
+     both clamped inside the area. Below the bubble when it fits, else above,
+     else pinned to the roomier side, else the whole area (scrolls). */
+  .ctx-menu.msg-sheet.msg-pop.anchored {
+    --pop-w: min(var(--msg-pop-w), calc(var(--vw) - 16px));
+    --pop-t: calc(anchor(--velta-history top) + var(--pop-edge));
+    --pop-b: calc(max(anchor(--velta-history bottom), anchor(--velta-composer top, 0px)) + var(--pop-edge));
+    --pop-l: calc(max(anchor(--velta-history left), anchor(--velta-chat-pane left, 0px)) + var(--pop-edge));
+    --pop-r: calc(min(anchor(--velta-history right), anchor(--velta-chat-pane right, var(--vw))) - var(--pop-edge) - var(--pop-w));
+    position: fixed; position-anchor: --velta-msg-pop;
+    width: var(--pop-w); max-height: none;
+    left: clamp(var(--pop-l), anchor(left), var(--pop-r));
+    right: auto;
+    top: max(var(--pop-t), calc(anchor(bottom) + var(--pop-gap)));
+    bottom: var(--pop-b);
+    align-self: start;
+    position-try-fallbacks: --msg-pop-above, --msg-pop-pin-end, --msg-pop-pin-start, --msg-pop-fill;
+  }
+  .ctx-menu.msg-sheet.msg-pop.anchored.own {
+    left: clamp(var(--pop-l), calc(anchor(right) - var(--pop-w)), var(--pop-r));
+  }
+
+  /* Neither the composer "/" nor "@" list ever flips: it sits on the
+     composer, edge to edge with the field (glass: the plate), and is
+     capped at the old max-height or the room under the chat header. */
+  .recent-commands-pop.anchored {
+    position: fixed; position-anchor: --velta-composer;
+    left: calc(anchor(left) + 14px); right: calc(anchor(right) + 14px);
+    bottom: anchor(top);
+    top: max(calc(anchor(--velta-history top, 0px) + var(--pop-edge)), calc(anchor(top) - 4px - min(calc(var(--vh) * .50), 340px)));
+    align-self: end;
+    max-height: -webkit-fill-available; max-height: stretch;
+  }
+  #main-composer.glass-on > .recent-commands-pop.anchored {
+    left: calc(anchor(left) + var(--glass-gap));
+    right: calc(anchor(right) + var(--glass-gap) + var(--glass-thumb));
+  }
+
+  /* Header overflow menu: under the button, right edges aligned. */
+  .ctx-menu.anchored-below-end {
+    position-anchor: --velta-menu;
+    inset: auto; position-area: block-end span-inline-start;
+    margin: var(--pop-gap) 0 0;
+    position-try-fallbacks: flip-block, flip-inline;
+  }
+  /* Attach menu: over the button, left edges aligned, capped at the room
+     above (it scrolls inside). */
+  .ctx-menu.anchored-above-start {
+    position-anchor: --velta-menu;
+    inset: auto; position-area: block-start span-inline-end;
+    margin: 2px 0 10px;
+    position-try-fallbacks: flip-inline;
+  }
+  .ctx-menu.attach-pop.anchored-above-start { max-height: -webkit-fill-available; max-height: stretch; }
+}
+@position-try --msg-pop-above {
+  top: var(--pop-t);
+  bottom: max(var(--pop-b), calc(anchor(top) + var(--pop-gap)));
+  align-self: end;
+}
+/* Roomier below (bubble centre at or above the area's centre): pinned to
+   the bottom edge. The top inset grows with (above - below) x 1000, so the
+   option overflows (and is skipped) whenever above is roomier. */
+@position-try --msg-pop-pin-end {
+  top: calc(var(--pop-t) + max(0px, (anchor(top) + anchor(bottom) - anchor(--velta-history top) - min(anchor(--velta-history bottom), anchor(--velta-composer top, 100000px))) * 1000));
+  bottom: var(--pop-b);
+  align-self: end;
+}
+@position-try --msg-pop-pin-start { top: var(--pop-t); bottom: var(--pop-b); align-self: start; }
+@position-try --msg-pop-fill { top: var(--pop-t); bottom: var(--pop-b); align-self: stretch; }
 .attach-sub { min-width: 0; }
 .attach-sub .ctx-item { min-width: 0; }
 .attach-sub .ctx-item span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2837,12 +3110,14 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
 /* Desktop two-pane: the bar spans the ACTIVE context column only, not the
    whole window — list context keeps it inside the sidebar pane (the column
    desktop modals fill), a chat keeps it over the chat area above the
-   composer. #toasts sits outside #app in the DOM, hence :has.
+   composer. #toasts sits outside #app in the DOM, so the context rides on
+   body classes (chat-open / list-collapsed mirror .app's — #682; ancestor
+   :has() here re-styled on every history page).
    Phones (<=820px, one pane) keep the full-width bar. */
 @media (min-width: 821px) {
   .toasts { right: calc(100% - clamp(300px, calc(var(--vw) * .33), 420px)); }
-  body:has(.app.chat-open) .toasts { left: clamp(300px, calc(var(--vw) * .33), 420px); right: 0; }
-  body:has(.app.list-collapsed) .toasts { left: 0; right: 0; }
+  body.chat-open .toasts { left: clamp(300px, calc(var(--vw) * .33), 420px); right: 0; }
+  body.list-collapsed .toasts { left: 0; right: 0; }
 }
 .toast {
   pointer-events: auto;
@@ -2903,7 +3178,7 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
   justify-content: safe center;
   text-align: center; padding: 32px 24px 12px;
 }
-.splash-logo { width: 132px; height: 132px; margin-bottom: 18px; }
+.splash-logo { width: 76px; height: 76px; margin-bottom: 18px; }
 /* Version line (#127): its own flex:none row of the .splash column, between
    the scrolling .splash-main and the App log bar, so it stays pinned just
    above the bar and never overlaps the buttons (they scroll above it).
@@ -2987,43 +3262,21 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
 .only-mobile { display: none; }
 
 /* ---------- Responsive ---------- */
-/* #282: collapsible chat list (two-pane only). The toggle floats above the
-   list bar's Menu button; collapsed, the sidebar slides out and the chevron
-   flips. Narrow layouts never render it. */
-.list-toggle {
-  position: fixed; z-index: 6;
-  left: calc(clamp(300px, calc(var(--vw) * .33), 420px) - 52px);
-  bottom: calc(46px + 24px + env(safe-area-inset-bottom, 0px));
-  width: 40px; height: 40px; border-radius: 50%;
-  display: grid; place-items: center;
-  background: var(--bg-sidebar); color: var(--text);
-  border: 1px solid var(--border); box-shadow: var(--shadow);
-  cursor: pointer;
-  transition: left .22s ease-out, background .15s;
-}
+/* #282: collapsible chat list (two-pane only). The toggle is the leftmost
+   chat-header button. Narrow layouts never render it. */
+.list-toggle { position: relative; flex: none; }
 .list-toggle[hidden] { display: none; }
-.list-toggle svg { width: var(--ico-3, 20px); height: var(--ico-3, 20px); transition: transform .22s ease-out; }
-@media (hover: hover) and (pointer: fine) { .list-toggle:hover { background: var(--bg-hover); } }
-.list-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.list-toggle-badge { position: absolute; top: -6px; right: -8px; min-width: 20px; height: 20px; font-size: 11.5px; padding: 0 5px; }
+.list-toggle-badge { position: absolute; top: 2px; right: 0; min-width: 16px; height: 16px; font-size: 10px; padding: 0 3px; }
 .sidebar { transition: margin-left .22s ease-out; }
 .app.list-collapsed .sidebar { margin-left: calc(-1 * clamp(300px, calc(var(--vw) * .33), 420px)); }
-.app.list-collapsed .list-toggle { left: 12px; }
-.app.list-collapsed .list-toggle svg { transform: rotate(180deg); }
 @media (max-width: 820px) { .list-toggle { display: none; } }
 
-/* #456: the + left the bottom bar — a floating chip under the list-collapse
-   chevron (two-pane) / above the bar (narrow), visible only on the chats
-   view while the sidebar is expanded. */
+/* #456: the + left the bottom bar. Wide: syncPlusChip centers it on
+   #bar-menu, 24px above the bar. Narrow: the FAB at the screen edge. */
 .list-new {
   position: fixed; z-index: 6;
-  /* Anchored to --list-bar-h (the bar's REAL height incl. safe area), not a
-     hand-sum — the hand sum 46+16+inset sat 2px INSIDE the 64px+ bar and
-     the chip overlapped it (owner screenshot). */
-  left: calc(clamp(300px, calc(var(--vw) * .33), 420px) - 52px);
-  bottom: calc(var(--list-bar-h) + 24px + 40px + 12px + env(safe-area-inset-bottom, 0px));
-  /* Desktop two-pane: 44px circle stacking with the 40px circular chevron
-     (house 44px touch-target audit; also WCAG 2.5.5). */
+  bottom: calc(var(--list-bar-h) + 24px);
+  /* 44px circle: house touch target. Wide left comes from syncPlusChip. */
   width: 44px; height: 44px; border-radius: 50%;
   display: grid; place-items: center;
   background: var(--accent); color: var(--on-accent);
@@ -3050,12 +3303,12 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
 }
 @media (prefers-reduced-motion: reduce) { .list-new { transition: none; } .list-new:active { transform: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .sidebar, .list-toggle, .list-toggle svg { transition: none; }
+  .sidebar { transition: none; }
 }
 @media (max-width: 820px) {
   .sidebar { width: 100%; min-width: 0; max-width: none; border-right: 0; }
   .drawer { width: 100%; }
-  .main { position: fixed; inset: 0; transform: translateX(100%); transition: transform .22s ease-out; z-index: 10; }
+  .main { position: fixed; inset: 0; transform: translateX(100%); transition: transform var(--motion-medium) var(--ease-out); z-index: 10; }
   .app.chat-open .main { transform: none; }
   .app.chat-open .sidebar { visibility: hidden; }
   /* Swipe-back (#35) reveals the list under the sliding column. */
@@ -3177,6 +3430,63 @@ html[data-theme="light"] .acct-pop .ctx-item {
   position: relative; z-index: 1;
   background: linear-gradient(rgba(0, 0, 0, .55), transparent);
 }
+
+/* ---------- View Transitions (view-transitions.js) ---------- */
+/* Names exist only while html[data-vt] is set (one transition), so nothing
+   else ever joins a snapshot. Without the API the attribute is never set;
+   with reduced motion the JS never starts one. */
+html[data-vt]::view-transition-group(*) {
+  animation-duration: var(--motion-medium);
+  animation-timing-function: var(--ease-standard);
+}
+/* Chat navigation: the page itself swaps instantly; only the named panes move. */
+html[data-vt^="chat"]::view-transition-old(root) { display: none; }
+html[data-vt^="chat"]::view-transition-new(root) { animation: none; }
+/* Two-pane: a short crossfade of the chat pane when a new history paints. */
+html[data-vt="chat-swap"] .main { view-transition-name: vt-chat; }
+html[data-vt="chat-swap"]::view-transition-group(vt-chat) { animation-duration: var(--motion-short); }
+html[data-vt="chat-swap"]::view-transition-old(vt-chat),
+html[data-vt="chat-swap"]::view-transition-new(vt-chat) { animation-duration: var(--motion-short); animation-timing-function: var(--ease-out); }
+/* Category chips: the list crossfades between filters. */
+html[data-vt="chat-cats"]::view-transition-old(root) { display: none; }
+html[data-vt="chat-cats"]::view-transition-new(root) { animation: none; }
+html[data-vt="chat-cats"] .chat-list { view-transition-name: vt-list; }
+html[data-vt="chat-cats"]::view-transition-group(vt-list),
+html[data-vt="chat-cats"]::view-transition-old(vt-list),
+html[data-vt="chat-cats"]::view-transition-new(vt-list) { animation-duration: var(--motion-short); animation-timing-function: var(--ease-out); }
+@media (max-width: 820px) {
+  /* Phone: the chat column slides over the list, which drifts a quarter
+     left and dims (and back). The group carries the .main offset, so the
+     slide is the group's own move; the stylesheet slide is off meanwhile. */
+  html[data-vt^="chat-"] .main { transition: none; }
+  html[data-vt="chat-open"] .main, html[data-vt="chat-back"] .main { view-transition-name: vt-chat; }
+  html[data-vt="chat-open"] .sidebar, html[data-vt="chat-back"] .sidebar { view-transition-name: vt-list; }
+  html[data-vt="chat-open"]::view-transition-group(vt-chat) { animation-timing-function: var(--ease-out); }
+  html[data-vt="chat-back"]::view-transition-group(vt-chat) { animation-timing-function: var(--ease-in); }
+  html[data-vt="chat-open"]::view-transition-old(vt-chat),
+  html[data-vt="chat-back"]::view-transition-new(vt-chat) { display: none; }
+  html[data-vt="chat-open"]::view-transition-new(vt-chat),
+  html[data-vt="chat-back"]::view-transition-old(vt-chat) { animation: none; }
+  html[data-vt="chat-open"]::view-transition-new(vt-list),
+  html[data-vt="chat-back"]::view-transition-old(vt-list) { display: none; }
+  html[data-vt="chat-open"]::view-transition-group(vt-list),
+  html[data-vt="chat-back"]::view-transition-group(vt-list) { animation: none; }
+  html[data-vt="chat-open"]::view-transition-old(vt-list) {
+    animation: vt-list-away var(--motion-medium) var(--ease-out) both;
+  }
+  html[data-vt="chat-back"]::view-transition-new(vt-list) {
+    animation: vt-list-away var(--motion-medium) var(--ease-in) reverse both;
+  }
+  html[data-vt^="chat-"]::view-transition-group(vt-chat) { z-index: 1; }
+}
+@keyframes vt-list-away { to { transform: translateX(-25%); opacity: .6; } }
+/* Media viewer: the overlay fades over the page while the picture morphs
+   between the bubble and the viewer (one named element, see morphMedia). */
+html[data-vt^="media"]::view-transition-old(root),
+html[data-vt^="media"]::view-transition-new(root) { animation-duration: var(--motion-short); animation-timing-function: var(--ease-out); }
+html[data-vt^="media"]::view-transition-old(vt-media),
+html[data-vt^="media"]::view-transition-new(vt-media) { height: 100%; object-fit: cover; }
+html[data-vt^="media"]::view-transition-group(vt-media) { overflow: clip; border-radius: var(--radius-media); }
 
 /* ---------- failed media placeholder ---------- */
 /* In-bubble meta pair, same as .msg-meta. --text-dim is the canvas pair:
@@ -3591,7 +3901,8 @@ html[data-theme="light"] .webxdc-frame { color-scheme: light; background: var(--
 .lc-card.open .lc-card-body { display: block; }
 .lc-device { font-size: 13px; color: var(--text); }
 .lc-device b { color: var(--text); font-weight: 600; }
-.lc-actions { display: flex; gap: 8px; margin-top: 8px; }
+.lc-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: nowrap; }
+.lc-actions .btn-text { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 4px; padding-right: 4px; }
 .lc-sec { font-size: 12px; color: var(--text-dim); margin-top: 10px; opacity: .8; }
 .lc-row { display: flex; align-items: center; gap: 10px; padding: 8px 6px; border-radius: 10px; cursor: pointer; }
 @media (hover: hover) and (pointer: fine) {

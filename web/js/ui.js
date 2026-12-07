@@ -1,7 +1,7 @@
 // ui.js — popup/menu/modal/drawer/toast helpers (plain DOM, no framework)
-import { escapeHtml, escapeAttr, ticksSvg } from "./components.js";
+import { escapeHtml, escapeAttr, ticksSvg, HEADER_KEY, HEADER_STYLES, headerStyle } from "./components.js";
 import { shouldNotifyIncoming } from "./notify-policy.js";
-import { fileUrl } from "./media.js";
+import { fileUrl, mediaFallbackForUrl } from "./media.js";
 import { linkPreviewMode, setLinkPreviewMode, LINK_PREVIEW_LABELS, LINK_PREVIEW_IP_WARNING } from "./link-preview.js";
 import { textOnlyMode, setTextOnlyMode, TEXT_ONLY_LABELS } from "./text-only-mode.js";
 import { trackingStripEnabled, setTrackingStripEnabled } from "./trackers.js";
@@ -9,6 +9,7 @@ import { APP_VERSION } from "./version.gen.js";
 import { formatSplashVersion } from "./format.js";
 import { searchEmoji } from "./emoji.js";
 import { isAndroid, isTauri, tauriInvoke } from "./tauri.js";
+import { canViewTransition, morphMedia, decodeSoon, fitBox } from "./view-transitions.js";
 import { shellProxy } from "./shell-proxy.js";
 import { collectDeviceInfo, formatDeviceInfo, measureSafeArea } from "./device-info.js";
 import { parseColor, rgbToHsl, nameColor } from "./name-color.js";
@@ -18,13 +19,19 @@ import { videoPosKey, videoResumeSeconds, rememberVideoPos } from "./video-pos.j
 import { t, currentLang, setLang, LANGS, translateTree } from "./i18n.js";
 import { glassComposerAvailable } from "./glass-composer.js";
 import { markLangCardDone } from "./lang-cards.js";
-import { DASH_SVG, ICON, LOOP_SVG, P, svg } from "./icons.js";
+import { DASH_SVG, ICON, LOOP_SVG, P, VELTA_MARK_SVG, svg } from "./icons.js";
 import { mountInviteDomains } from "./invite-domains.js";
+import { anchorPositioningSupported, setMenuAnchor } from "./anchor-pos.js";
+import { CALL_POLICIES, callPolicy, setCallPolicy } from "./call-policy.js";
 
 const popups = () => document.getElementById("popups");
 
 // Popover API: Chromium 114+ and Safari 17+. macOS 10.15/11 stay on the overlay.
 // "Name: on/off" row text for drawer toggles; the state words are keys too.
+// #659: drawer hint under "Tell contacts I use Velta" (also the row title).
+// #479: drawer hint under "Sync latest messages first" (also the row title).
+export const NEWEST_FIRST_HINT = "While your chats are still syncing, the newest messages arrive first and older ones fill in behind them. Turn off to sync oldest first.";
+export const CLIENT_MARKER_HINT = "Your encrypted messages carry a small note that they came from Velta, so contacts on Velta see a Velta logo next to the time. Turn off to stop sending it.";
 function toggleText(label, state) {
   return t("{label}: {state}", { label: t(label), state: state === "…" ? "…" : t(state) });
 }
@@ -128,10 +135,15 @@ export function bindMenuToggle(btn, open, { closeLabel = "Close menu" } = {}) {
 // Monochrome smiley that expands the quick-reaction row into the tray.
 const SMILEY_SVG = ICON.smiley;
 
-export function showContextMenu(items, x, y) {
+// `anchorEl` + `area` ("below-end": under the element, right edges aligned;
+// "above-start": over it, left edges aligned): with CSS anchor positioning
+// the browser places and flips the menu (main.css .ctx-menu.anchored); else
+// x/y are used as before.
+export function showContextMenu(items, x, y, { anchorEl = null, area = "below-end" } = {}) {
   closeAllPopups();
   const menu = document.createElement("div");
-  menu.className = "ctx-menu";
+  const anchored = !!anchorEl && anchorPositioningSupported();
+  menu.className = "ctx-menu" + (anchored ? " anchored anchored-" + area : "");
   for (const it of items) {
     if (it === "-") {
       const sep = document.createElement("div");
@@ -149,8 +161,9 @@ export function showContextMenu(items, x, y) {
     b.addEventListener("click", () => { closeAllPopups(); it.onClick?.(); });
     menu.appendChild(b);
   }
+  if (anchored) setMenuAnchor(anchorEl, "menu-anchor");
   openLightDismiss(menu);
-  placeMenu(menu, x, y);
+  if (!anchored) placeMenu(menu, x, y);
   return menu;
 }
 
@@ -546,26 +559,72 @@ export function sheetEscapeAction(picking) {
   return picking ? "back" : "close";
 }
 
-export function showMessageSheet({ reactions = [], selected = null, onReact, items, links = [], onOpenLink }) {
+// Wide touch screens (tablets, >= 600px): the sheet becomes a popover
+// anchored to the long-pressed bubble, kept inside the chat pane (right of
+// the chat list, above the composer), so both stay visible.
+export const MESSAGE_POP_MIN_WIDTH = 600;
+export function wantsMessagePop(anchor, bounds) {
+  if (!anchor || !bounds) return false;
+  return wideMessagePop();
+}
+function wideMessagePop() {
+  return !!globalThis.matchMedia?.(`(min-width: ${MESSAGE_POP_MIN_WIDTH}px)`)?.matches;
+}
+
+// JS fallback (no CSS anchor positioning): popover placement against the
+// bubble rect, clamped to `bounds` (the chat
+// pane's visible list area, viewport px). Own bubbles right-align to their
+// edge, received ones left-align. Below the bubble when it fits, else above
+// when that fits, else the roomier side, pinned inside the bounds. A menu
+// taller than the bounds gets maxHeight and scrolls.
+export function placeMessagePop(anchor, size, bounds, own = false, gap = 6, margin = 8) {
+  const minL = bounds.left + margin, maxL = Math.max(minL, bounds.right - size.width - margin);
+  let left = own ? anchor.right - size.width : anchor.left;
+  left = Math.max(minL, Math.min(left, maxL));
+  const minT = bounds.top + margin, maxB = bounds.bottom - margin;
+  const room = Math.max(0, maxB - minT);
+  const h = Math.min(size.height, room);
+  const below = maxB - (anchor.bottom + gap);
+  const above = (anchor.top - gap) - minT;
+  let top, side;
+  if (below >= h) { top = anchor.bottom + gap; side = "below"; }
+  else if (above >= h) { top = anchor.top - gap - h; side = "above"; }
+  else if (below >= above) { top = maxB - h; side = "below"; }
+  else { top = minT; side = "above"; }
+  top = Math.max(minT, Math.min(top, maxB - h));
+  return { left: Math.round(left), top: Math.round(top), maxHeight: size.height > room ? Math.floor(room) : null, side };
+}
+
+// Popover: one row of quick reactions (6 + the smiley), then a list.
+export const POP_QUICK_REACTIONS = 6;
+
+// `anchorEl` (the bubble) is the CSS anchor-positioning path: the popover is
+// placed by main.css (.msg-pop.anchored) against the bubble and the chat
+// pane, no measuring. `anchor` + `bounds` (rects) are the JS fallback.
+export function showMessageSheet({ reactions = [], selected = null, onReact, items, links = [], onOpenLink, anchor = null, bounds = null, own = false, anchorEl = null }) {
   closeAllPopups();
+  const cssAnchor = !!anchorEl && anchorPositioningSupported();
+  const pop = cssAnchor ? wideMessagePop() : wantsMessagePop(anchor, bounds);
   const menu = document.createElement("div");
-  menu.className = "ctx-menu msg-sheet";
+  menu.className = "ctx-menu msg-sheet" + (pop ? " msg-pop" : "") + (pop && cssAnchor ? " anchored" + (own ? " own" : "") : "");
   menu.setAttribute("role", "dialog");
   menu.setAttribute("aria-label", t("Message actions"));
-  const grab = document.createElement("button");
-  grab.type = "button";
-  grab.className = "msg-sheet-grab";
-  grab.setAttribute("aria-label", t("Close menu"));
-  grab.addEventListener("click", () => closeAllPopups());
-  menu.append(grab);
-  bindSheetDrag(menu, grab, closeAllPopups);
+  if (!pop) {
+    const grab = document.createElement("button");
+    grab.type = "button";
+    grab.className = "msg-sheet-grab";
+    grab.setAttribute("aria-label", t("Close menu"));
+    grab.addEventListener("click", () => closeAllPopups());
+    menu.append(grab);
+    bindSheetDrag(menu, grab, closeAllPopups);
+  }
 
   // Phone sheet: exactly two rows of quick reactions (11 + the smiley).
   // The smiley swaps the whole sheet body for the picker at the sheet's
   // current height (no resize, no modal); Back / Escape return to the menu.
   let picker = null;
   if (reactions.length) {
-    const quick = reactions.slice(0, SHEET_QUICK_REACTIONS);
+    const quick = reactions.slice(0, pop ? POP_QUICK_REACTIONS : SHEET_QUICK_REACTIONS);
     const { reacts, tray } = buildReactionRow({
       reactions: quick, selected, onReact,
       onMore: (tr) => openSheetPicker(menu, tr),
@@ -578,7 +637,29 @@ export function showMessageSheet({ reactions = [], selected = null, onReact, ite
   const actions = document.createElement("div");
   actions.className = "msg-actions";
   const { tiles, danger } = messageSheetRows(items);
-  if (tiles.length) {
+  if (tiles.length && pop) {
+    // Compact list: icon + label rows; Up/Down/Home/End walk it.
+    const list = document.createElement("div");
+    list.className = "msg-pop-list";
+    list.setAttribute("role", "group");
+    list.setAttribute("aria-label", t("Message actions"));
+    const buttons = tiles.map(it => {
+      const b = sheetAction(it);
+      b.classList.add("msg-pop-row");
+      return b;
+    });
+    list.append(...buttons);
+    list.addEventListener("keydown", (e) => {
+      const i = buttons.indexOf(document.activeElement);
+      if (i < 0) return;
+      const j = gridNeighbor(i, buttons.length, 1, e.key === "ArrowLeft" || e.key === "ArrowRight" ? "" : e.key);
+      if (j !== i || e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        buttons[j].focus();
+      }
+    });
+    actions.append(list);
+  } else if (tiles.length) {
     const grid = document.createElement("div");
     grid.className = "msg-grid";
     grid.setAttribute("role", "group");
@@ -644,10 +725,25 @@ export function showMessageSheet({ reactions = [], selected = null, onReact, ite
   }
 
   const overlay = document.createElement("div");
-  overlay.className = "pop-overlay";
+  // Popover: no scrim, so the chat list and composer stay visible; the
+  // transparent overlay still turns any outside tap into a close.
+  overlay.className = "pop-overlay" + (pop ? " transparent" : "");
   overlay.addEventListener("pointerdown", closeAllPopups);
   overlay.addEventListener("contextmenu", e => { e.preventDefault(); closeAllPopups(); });
+  if (pop && cssAnchor) setMenuAnchor(anchorEl, "msg-pop-anchor");
   popups().append(overlay, menu);
+  if (pop && !cssAnchor) {
+    const z = uiZoom();
+    // Layout size, not getBoundingClientRect: the menuIn scale(.94) entry
+    // animation would under-measure and let the popover overlap the composer.
+    const r = menu.getBoundingClientRect();
+    const w = (menu.offsetWidth || r.width / z) * z, h = (menu.offsetHeight || r.height / z) * z;
+    const p = placeMessagePop(anchor, { width: w, height: h }, bounds, own);
+    menu.style.left = p.left / z + "px";
+    menu.style.top = p.top / z + "px";
+    if (p.maxHeight != null) menu.style.maxHeight = p.maxHeight / z + "px";
+    menu.dataset.side = p.side;
+  }
   if (picker) {
     // buildEmojiTray's onBack restores the inline row; in the sheet the
     // whole body comes back instead.
@@ -1373,7 +1469,7 @@ function notifyChecked(storageKey) {
 
 const IS_ANDROID = isAndroid();
 
-export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = null, onSetTheme, onOpenChat, onInvite, onProfile, onEditProfile, onInviteDomains, onWsRelays, p2pAvailable = false, p2pOn = false, onP2pToggle, onRelays, accounts = [], currentAccountId = null, onAccountTap, theme, barHidden = [], onBarToggle, catsHidden = [], onCatToggle, mediaQuality = "0", onMediaQuality, downloadLimit = "0", onDownloadLimit, onReadReceipts, onLowBatteryToggle, multiDeviceState = "loading", multiDeviceReenabled = false, onMultiDevice, onMultiDeviceKeep, onDrawerOpen, identityBackupAvailable = false, onIdentityBackup, onProxy = null, proxyLabel = "", onWsTransport = null, wsTransportLabel = "", onDiagnostics = null, onPushSection = null, onWebPushSection = null, backendKind = null, onExportSettings = null, onScheduled = null }) {
+export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = null, onSetTheme, onOpenChat, onInvite, onProfile, onEditProfile, onInviteDomains, onWsRelays, p2pAvailable = false, p2pOn = false, onLoop, onP2pToggle, onRelays, accounts = [], currentAccountId = null, onAccountTap, theme, barHidden = [], onBarToggle, catsHidden = [], onCatToggle, mediaQuality = "0", onMediaQuality, downloadLimit = "0", onDownloadLimit, onReadReceipts, onClientMarker, onNewestFirst, onLowBatteryToggle, multiDeviceState = "loading", multiDeviceReenabled = false, onMultiDevice, onMultiDeviceKeep, onDrawerOpen, identityBackupAvailable = false, onIdentityBackup, onProxy = null, proxyLabel = "", onWsTransport = null, wsTransportLabel = "", onDiagnostics = null, onPushSection = null, onWebPushSection = null, backendKind = null, onExportSettings = null, onScheduled = null }) {
   const inTauri = isTauri();
   const androidApp = IS_ANDROID && inTauri;
   const drawer = document.createElement("div");
@@ -1401,10 +1497,8 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
       <button type="button" class="ctx-item" data-act="saved">${ICON.bookmark}<span>${t("Saved Messages")}</span></button>
       <button type="button" class="ctx-item" data-act="invite">${ICON.invite}<span>${t("Invite friends (QR)")}</span></button>
       ${onPrivacySecurity ? `<button type="button" class="ctx-item" data-act="privacy-security">${ICON.shieldCheck}<span>${t("Privacy & security…")}</span></button>` : ""}
-      ${p2pAvailable || p2pOn ? `<label class="ctx-item">${LOOP_SVG}<span class="ctx-stack"><span data-lbl>${escapeHtml(toggleText("Velta Loop", p2pOn ? "on" : "off"))}</span><span class="ctx-sub">${t("Local chat on the same network")}</span></span><input type="checkbox" role="switch" data-toggle="p2p"${p2pOn ? " checked" : ""}></label>` : ""}
-      ${p2pAvailable && p2pOn ? `<label class="ctx-item" title="${escapeHtml(t("Show when someone in a local chat is typing, and let them see when you are. Hints are live only and never stored."))}">${ICON.typing}<span>${escapeHtml(toggleText("Typing indicator", localStorage.getItem("velta-p2p-typing") !== "0" ? "on" : "off"))}</span><input type="checkbox" role="switch" data-toggle="p2p-typing"${localStorage.getItem("velta-p2p-typing") !== "0" ? " checked" : ""}></label>` : ""}
-      ${p2pAvailable && p2pOn ? `<label class="ctx-item">${ICON.lock}<span class="ctx-stack"><span data-lbl>${escapeHtml(toggleText("Encrypt stored media", localStorage.getItem("velta-p2p-seal") !== "0" ? "on" : "off"))}</span><span class="ctx-sub">${escapeHtml(t("Stored on this device only. Transfers stay end-to-end encrypted either way."))}</span></span><input type="checkbox" role="switch" data-toggle="p2p-seal"${localStorage.getItem("velta-p2p-seal") !== "0" ? " checked" : ""}></label>` : ""}
-      ${tauriInvoke() ? `<label class="ctx-item" data-setting="dash">${DASH_SVG}<span class="ctx-stack"><span data-lbl>${escapeHtml(toggleText("Velta Dash", localStorage.getItem("velta-iroh-xfer") !== "0" ? "on" : "off"))}</span><span class="ctx-sub">${escapeHtml(t("Fast transfer for files over 6 MB, directly between devices. It starts with a Velta contact after you both exchange a message; email is the fallback."))}</span></span><input type="checkbox" role="switch" data-toggle="iroh-xfer"${localStorage.getItem("velta-iroh-xfer") !== "0" ? " checked" : ""}></label>` : ""}
+      ${p2pAvailable || p2pOn ? `<div class="ctx-item" data-act="loop" role="button" tabindex="0">${LOOP_SVG}<span class="ctx-stack"><span>Velta Loop</span><span class="ctx-sub">${t("Local chat on the same network")}</span></span><span class="ctx-state">${t(p2pOn ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="p2p" aria-label="${escapeAttr(t("Velta Loop"))}"${p2pOn ? " checked" : ""}></div>` : ""}
+      ${tauriInvoke() ? `<label class="ctx-item" data-setting="dash">${DASH_SVG}<span class="ctx-stack"><span>${t("Velta Dash")}</span><span class="ctx-sub">${escapeHtml(t("Fast transfer for files over 6 MB, directly between devices. It starts with a Velta contact after you both exchange a message; email is the fallback."))}</span></span><span class="ctx-state">${t(localStorage.getItem("velta-iroh-xfer") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="iroh-xfer"${localStorage.getItem("velta-iroh-xfer") !== "0" ? " checked" : ""}></label>` : ""}
       <div class="drawer-sec">${t("Settings")}</div>
       <details class="drawer-details">
         <summary>${ICON.palette}<span data-theme-summary>${t("{label}: {state}", { label: t("Theme"), state: t(THEME_LABELS[theme] || "Auto") })}</span></summary>
@@ -1413,6 +1507,14 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
           ${Object.entries(THEME_LABELS).map(([v, label]) => `<label class="scale-opt"><input type="radio" name="app-theme" value="${v}"${v === theme ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
         </fieldset>
         <label class="scale-opt" data-amoled-opt${document.documentElement.dataset.theme === "dark" ? "" : " hidden"}><input type="checkbox" role="switch" data-toggle-amoled${localStorage.getItem("velta-amoled") === "1" ? " checked" : ""}><span>${escapeHtml(t("Pure black (AMOLED)"))}</span></label>
+      </details>
+      <details class="drawer-details">
+        <summary>${ICON.palette}<span data-header-summary>${t("{label}: {state}", { label: t("Chat header"), state: t(HEADER_STYLES.find(([id]) => id === headerStyle())?.[1] || "Gradient") })}</span></summary>
+        <fieldset class="scale-opts" data-header-opts>
+          <legend class="vh">${t("Chat header")}</legend>
+          ${HEADER_STYLES.map(([v, label]) => `<label class="scale-opt"><input type="radio" name="header-style" value="${v}"${v === headerStyle() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+        </fieldset>
+        <div class="bar-opts-hint">${t("1:1 chats. Hue wash is 15% of the contact color over the header.")}</div>
       </details>
       <details class="drawer-details">
         <summary>${ICON.language}<span data-lang-summary>${t("{label}: {state}", { label: t("Language"), state: (LANGS.find(([v]) => v === currentLang()) || LANGS[0])[1] })}</span></summary>
@@ -1467,6 +1569,14 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
         </fieldset>
         <div class="bar-opts-hint">${t("Per-chat muting lives in each chat's info sheet.")}</div>
       </details>
+      <details class="drawer-details">
+        <summary>${ICON.phone}<span data-call-policy-summary>${t("{label}: {state}", { label: t("Calls"), state: t(CALL_POLICIES.find(([mode]) => mode === callPolicy())?.[1] || "Everyone") })}</span></summary>
+        <fieldset class="scale-opts" data-call-policy-opts>
+          <legend class="vh">${t("Calls")}</legend>
+          ${CALL_POLICIES.map(([mode, label]) => `<label class="scale-opt"><input type="radio" name="call-policy" data-call-policy="${mode}"${mode === callPolicy() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+        </fieldset>
+        <div class="bar-opts-hint">${t("Applies to outgoing and incoming audio and video calls. Group calls are unchanged.")}</div>
+      </details>
       ${androidApp && onPushSection ? `<details class="drawer-details" data-push-section>
         <summary>${ICON.downloadTray}<span data-push-summary>${t("Push notifications")}</span></summary>
         <div data-push-body><div class="bar-opts-hint">${t("Loading…")}</div></div>
@@ -1518,15 +1628,19 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
         </fieldset>
         <div class="bar-opts-hint">${t("Don't load attachments or link previews unless you choose to show them. Text and links stay visible.")}</div>
       </details>
-      <label class="ctx-item" title="${escapeHtml(t("Drops utm and click-id parameters when you paste or open a link. Undo brings them back."))}">${ICON.cleanLink}<span>${escapeHtml(toggleText("Strip tracking from links", trackingStripEnabled() ? "on" : "off"))}</span><input type="checkbox" role="switch" data-toggle="strip-trackers"${trackingStripEnabled() ? " checked" : ""}></label>
-      <label class="ctx-item">${ICON.enterKey}<span>${escapeHtml(toggleText("Send on Enter", localStorage.getItem("velta-send-enter") === "0" ? "off" : "on"))}</span><input type="checkbox" role="switch" data-toggle="send-enter"${localStorage.getItem("velta-send-enter") === "0" ? "" : " checked"}></label>
-      <label class="ctx-item" title="${escapeHtml(t("Off also stops seen-status sync between your own devices"))}">${ICON.tick2}<span>${escapeHtml(toggleText("Show and send read receipts", localStorage.getItem("velta-mdns") === "0" ? "off" : "on"))}</span><input type="checkbox" role="switch" data-toggle="read-receipts"${localStorage.getItem("velta-mdns") === "0" ? "" : " checked"}></label>
-      <label class="ctx-item" title="${escapeHtml(t("Copies messages you send to your other devices and syncs state between them"))}">${ICON.devices}<span>${escapeHtml(toggleText("Multi-device", mdLabel(multiDeviceState)))}</span><input type="checkbox" role="switch" data-toggle="multidevice"${multiDeviceState === "on" ? " checked" : ""}${multiDeviceState === "on" || multiDeviceState === "off" ? "" : ' aria-checked="mixed"'}></label>
+      <label class="ctx-item" title="${escapeHtml(t("Drops utm and click-id parameters when you paste or open a link. Undo brings them back."))}">${ICON.cleanLink}<span>${t("Strip tracking from links")}</span><span class="ctx-state">${t(trackingStripEnabled() ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="strip-trackers"${trackingStripEnabled() ? " checked" : ""}></label>
+      <label class="ctx-item">${ICON.enterKey}<span>${t("Send on Enter")}</span><span class="ctx-state">${t(localStorage.getItem("velta-send-enter") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="send-enter"${localStorage.getItem("velta-send-enter") === "0" ? "" : " checked"}></label>
+      <label class="ctx-item" title="${escapeHtml(t("Off also stops seen-status sync between your own devices"))}">${ICON.tick2}<span>${t("Show and send read receipts")}</span><span class="ctx-state">${t(localStorage.getItem("velta-mdns") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="read-receipts"${localStorage.getItem("velta-mdns") === "0" ? "" : " checked"}></label>
+      <label class="ctx-item" title="${escapeHtml(t(CLIENT_MARKER_HINT))}">${VELTA_MARK_SVG}<span>${t("Tell contacts I use Velta")}</span><span class="ctx-state">${t(localStorage.getItem("velta-client-marker") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="client-marker"${localStorage.getItem("velta-client-marker") === "0" ? "" : " checked"}></label>
+      <div class="bar-opts-hint ctx-hint">${escapeHtml(t(CLIENT_MARKER_HINT))}</div>
+      <label class="ctx-item" title="${escapeHtml(t(NEWEST_FIRST_HINT))}">${ICON.download}<span>${t("Sync latest messages first")}</span><span class="ctx-state">${t(localStorage.getItem("velta-newest-first") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="newest-first"${localStorage.getItem("velta-newest-first") === "0" ? "" : " checked"}></label>
+      <div class="bar-opts-hint ctx-hint">${escapeHtml(t(NEWEST_FIRST_HINT))}</div>
+      <label class="ctx-item" title="${escapeHtml(t("Copies messages you send to your other devices and syncs state between them"))}">${ICON.devices}<span>${t("Multi-device")}</span><span class="ctx-state" data-md-state>${escapeHtml(mdLabel(multiDeviceState))}</span><input type="checkbox" role="switch" data-toggle="multidevice"${multiDeviceState === "on" ? " checked" : ""}${multiDeviceState === "on" || multiDeviceState === "off" ? "" : ' aria-checked="mixed"'}></label>
       <div class="bar-opts-hint ctx-hint" data-md-hint>${escapeHtml(t(MD_HINT))}</div>
       <div class="bar-opts-hint ctx-hint md-note" data-md-note${multiDeviceReenabled ? "" : " hidden"}><span>${escapeHtml(t(MD_REENABLED_NOTE))}</span> <span class="md-note-acts"><button type="button" class="btn-text" data-md-off>${t("Turn off again")}</button><button type="button" class="btn-text" data-md-keep>${t("Keep on")}</button></span></div>
-      ${androidApp ? `<label class="ctx-item" title="${escapeHtml(t("While the phone is under 10% and off the charger, your latest message in each chat gets a 🪫 reaction so the other side knows replies may stop. Recipients see it as a normal reaction; other clients show the emoji only."))}">${ICON.battery}<span>${escapeHtml(toggleText("Low-battery marker", localStorage.getItem("velta-low-battery-react") === "1" ? "on" : "off"))}</span><input type="checkbox" role="switch" data-toggle="low-battery"${localStorage.getItem("velta-low-battery-react") === "1" ? " checked" : ""}></label>` : ""}
-      <label class="ctx-item">${ICON.download}<span>${escapeHtml(toggleText("Remember scroll position in chats", localStorage.getItem("velta-remember-scroll") === "0" ? "off" : "on"))}</span><input type="checkbox" role="switch" data-toggle="remember-scroll"${localStorage.getItem("velta-remember-scroll") === "0" ? "" : " checked"}></label>
-      <label class="ctx-item">${ICON.demo}<span>${escapeHtml(toggleText("Demo mode", localStorage.getItem("velta-mock") === "1" ? "on" : "off"))}</span><input type="checkbox" role="switch" data-toggle="demo"${localStorage.getItem("velta-mock") === "1" ? " checked" : ""}></label>
+      ${androidApp ? `<label class="ctx-item" title="${escapeHtml(t("While the phone is under 10% and off the charger, your latest message in each chat gets a 🪫 reaction so the other side knows replies may stop. Recipients see it as a normal reaction; other clients show the emoji only."))}">${ICON.battery}<span>${t("Low-battery marker")}</span><span class="ctx-state">${t(localStorage.getItem("velta-low-battery-react") === "1" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="low-battery"${localStorage.getItem("velta-low-battery-react") === "1" ? " checked" : ""}></label>` : ""}
+      <label class="ctx-item">${ICON.download}<span>${t("Remember scroll position in chats")}</span><span class="ctx-state">${t(localStorage.getItem("velta-remember-scroll") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="remember-scroll"${localStorage.getItem("velta-remember-scroll") === "0" ? "" : " checked"}></label>
+      <label class="ctx-item">${ICON.demo}<span>${t("Demo mode")}</span><span class="ctx-state">${t(localStorage.getItem("velta-mock") === "1" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="demo"${localStorage.getItem("velta-mock") === "1" ? " checked" : ""}></label>
       ${onExportSettings ? `<button type="button" class="ctx-item" data-act="export-settings" title="${escapeHtml(t("Sends your Velta preferences as one text message to Saved Messages, so another device can apply them. No relays, keys or addresses."))}">${ICON.bookmarkExport}<span>${t("Export settings to Saved Messages")}</span></button>` : ""}
       ${onScheduled ? `<button type="button" class="ctx-item" data-act="scheduled">${ICON.clock}<span>${t("Scheduled messages")}</span></button>` : ""}
       <button type="button" class="ctx-item" data-act="about">${ICON.info}<span>${t("About Velta")}</span></button>
@@ -1698,6 +1812,16 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     };
     invoke?.("set_notify_prefs", { prefs })?.catch?.(() => {});
   });
+  drawer.querySelector("[data-call-policy-opts]")?.addEventListener("change", e => {
+    const mode = e.target?.dataset?.callPolicy;
+    if (!mode) return;
+    const next = setCallPolicy(mode);
+    const label = CALL_POLICIES.find(([value]) => value === next)?.[1] || "Everyone";
+    const summary = drawer.querySelector("[data-call-policy-summary]");
+    if (summary) summary.textContent = t("{label}: {state}", { label: t("Calls"), state: t(label) });
+    window.dispatchEvent(new CustomEvent("velta-call-policy-changed", { detail: { mode: next } }));
+    toast(t("Calls: {state}", { state: t(label) }));
+  });
   drawer.querySelector("[data-compress-photos]")?.addEventListener("change", e => {
     const on = e.target.checked;
     if (on) localStorage.removeItem("velta-compress-photos");
@@ -1709,11 +1833,27 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     if (!value || !onMediaQuality) return;
     onMediaQuality(value);
   });
+  drawer.querySelector('[data-toggle="client-marker"]')?.addEventListener("change", e => {
+    const on = e.target.checked;
+    if (on) localStorage.removeItem("velta-client-marker");
+    else localStorage.setItem("velta-client-marker", "0");
+    setToggleUi("client-marker", on);
+    onClientMarker?.(on);
+    toast(toggleText("Tell contacts I use Velta", on ? "on" : "off"));
+  });
+  drawer.querySelector('[data-toggle="newest-first"]')?.addEventListener("change", e => {
+    const on = e.target.checked;
+    if (on) localStorage.removeItem("velta-newest-first");
+    else localStorage.setItem("velta-newest-first", "0");
+    setToggleUi("newest-first", on);
+    onNewestFirst?.(on);
+    toast(toggleText("Sync latest messages first", on ? "on" : "off"));
+  });
   drawer.querySelector('[data-toggle="read-receipts"]')?.addEventListener("change", e => {
     const on = e.target.checked;
     if (on) localStorage.removeItem("velta-mdns");
     else localStorage.setItem("velta-mdns", "0");
-    setToggleUi("read-receipts", "Show and send read receipts", on);
+    setToggleUi("read-receipts", on);
     onReadReceipts?.(on);
     toast(toggleText("Read receipts", on ? "on" : "off"));
   });
@@ -1725,16 +1865,16 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     const on = e.target.checked;
     e.target.indeterminate = false;
     e.target.removeAttribute("aria-checked");
-    setToggleUi("multidevice", "Multi-device", on);
+    setToggleUi("multidevice", on);
     const ok = await onMultiDevice?.(on);
-    if (ok === false && e.target.isConnected) setToggleUi("multidevice", "Multi-device", !on);
+    if (ok === false && e.target.isConnected) setToggleUi("multidevice", !on);
     else if (ok !== false) toast(toggleText("Multi-device", on ? "on" : "off"));
   });
   drawer.querySelector("[data-md-off]")?.addEventListener("click", async e => {
     e.preventDefault();
     const ok = await onMultiDevice?.(false, { quick: true });
     if (ok !== false) {
-      setToggleUi("multidevice", "Multi-device", false);
+      setToggleUi("multidevice", false);
       toast(t("Multi-device off"));
     }
   });
@@ -1745,7 +1885,7 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
   drawer.querySelector('[data-toggle="low-battery"]')?.addEventListener("change", e => {
     const on = e.target.checked;
     localStorage.setItem("velta-low-battery-react", on ? "1" : "0");
-    setToggleUi("low-battery", "Low-battery marker", on);
+    setToggleUi("low-battery", on);
     onLowBatteryToggle?.(on);
     toast(toggleText("Low-battery marker", on ? "on" : "off"));
   });
@@ -1770,6 +1910,16 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     const summary = drawer.querySelector("[data-theme-summary]");
     if (summary) summary.textContent = `${t("{label}: {state}", { label: t("Theme"), state: t(THEME_LABELS[v]) })}`;
     toast(`${t("{label}: {state}", { label: t("Theme"), state: t(THEME_LABELS[v]) })}`);
+  });
+  drawer.querySelector("[data-header-opts]")?.addEventListener("change", e => {
+    const v = e.target?.value;
+    const label = HEADER_STYLES.find(([id]) => id === v)?.[1];
+    if (!label) return;
+    try { if (v === "gradient") localStorage.removeItem(HEADER_KEY); else localStorage.setItem(HEADER_KEY, v); } catch {}
+    const summary = drawer.querySelector("[data-header-summary]");
+    if (summary) summary.textContent = t("{label}: {state}", { label: t("Chat header"), state: t(label) });
+    window.dispatchEvent(new Event("velta-header-style"));
+    toast(t("{label}: {state}", { label: t("Chat header"), state: t(label) }));
   });
 
   // Outside tap closes the drawer. Capture phase, so it wins over whatever
@@ -1805,39 +1955,26 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
   // Send on Enter / Remember scroll position / Demo mode): the checkbox is the state indicator, the span keeps the
   // human-readable "Name: on/off" form. The rows are labels, not data-act
   // buttons — a click must only flip the checkbox, never close the drawer.
-  const setToggleUi = (key, label, on) => {
+  // The label is static; only the trailing state word updates.
+  const setToggleUi = (key, on) => {
     const row = drawer.querySelector(`[data-toggle="${key}"]`);
     if (row) row.checked = on;
-    const span = drawer.querySelector(`[data-toggle="${key}"]`)?.closest(".ctx-item")?.querySelector("[data-lbl], span");
-    if (span) span.textContent = toggleText(label, on ? "on" : "off");
+    const state = row?.closest(".ctx-item")?.querySelector(".ctx-state");
+    if (state) state.textContent = t(on ? "on" : "off");
   };
 
   drawer.querySelector('[data-toggle="p2p"]')?.addEventListener("change", e => {
-    setToggleUi("p2p", "Velta Loop", e.target.checked);
-    onP2pToggle?.(); // flips the real state and rebuilds the drawer
+    setToggleUi("p2p", e.target.checked);
+    onP2pToggle?.(e.target.checked); // flips the real state; rebuilds the drawer
   });
-  drawer.querySelector('[data-toggle="p2p-typing"]')?.addEventListener("change", e => {
-    const on = e.target.checked;
-    if (on) localStorage.removeItem("velta-p2p-typing");
-    else localStorage.setItem("velta-p2p-typing", "0");
-    setToggleUi("p2p-typing", "Typing indicator", on);
-    toast(toggleText("Typing indicator", on ? "on" : "off"));
-  });
-  drawer.querySelector('[data-toggle="p2p-seal"]')?.addEventListener("change", e => {
-    const on = e.target.checked;
-    if (on) localStorage.removeItem("velta-p2p-seal");
-    else localStorage.setItem("velta-p2p-seal", "0");
-    setToggleUi("p2p-seal", "Encrypt stored media", on);
-    window.dispatchEvent(new CustomEvent("velta-p2p-seal", { detail: on }));
-    toast(toggleText("Encrypt stored media", on ? "on" : "off"));
-  });
+
   // #470 Velta Dash: the transfer reads this pref live (iroh-xfer.js); the
   // event re-announces the capability and refreshes the chat header badge.
   drawer.querySelector('[data-toggle="iroh-xfer"]')?.addEventListener("change", e => {
     const on = e.target.checked;
     if (on) localStorage.removeItem("velta-iroh-xfer");
     else localStorage.setItem("velta-iroh-xfer", "0");
-    setToggleUi("iroh-xfer", "Velta Dash", on);
+    setToggleUi("iroh-xfer", on);
     toast(toggleText("Velta Dash", on ? "on" : "off"));
     window.dispatchEvent(new CustomEvent("velta-dash", { detail: on }));
   });
@@ -1863,14 +2000,14 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
   drawer.querySelector('[data-toggle="strip-trackers"]')?.addEventListener("change", e => {
     const on = e.target.checked;
     setTrackingStripEnabled(on);
-    setToggleUi("strip-trackers", "Strip tracking from links", on);
+    setToggleUi("strip-trackers", on);
     toast(toggleText("Strip tracking from links", on ? "on" : "off"));
   });
   drawer.querySelector('[data-toggle="send-enter"]')?.addEventListener("change", e => {
     const on = e.target.checked;
     if (on) localStorage.removeItem("velta-send-enter");
     else localStorage.setItem("velta-send-enter", "0");
-    setToggleUi("send-enter", "Send on Enter", on);
+    setToggleUi("send-enter", on);
     const composer = document.getElementById("composer-input");
     if (composer) composer.enterKeyHint = on ? "send" : "enter";
     toast(toggleText("Send on Enter", on ? "on" : "off"));
@@ -1881,18 +2018,32 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     const on = e.target.checked;
     if (on) localStorage.removeItem("velta-remember-scroll");
     else localStorage.setItem("velta-remember-scroll", "0");
-    setToggleUi("remember-scroll", "Remember scroll position in chats", on);
+    setToggleUi("remember-scroll", on);
     toast(toggleText("Remember scroll position in chats", on ? "on" : "off"));
   });
   drawer.querySelector('[data-toggle="demo"]')?.addEventListener("change", e => {
     const on = e.target.checked;
     localStorage.setItem("velta-mock", on ? "1" : "0");
-    setToggleUi("demo", "Demo mode", on);
+    setToggleUi("demo", on);
     toast(toggleText("Demo mode", on ? "on" : "off") + " — " + t("reloading"));
     setTimeout(() => location.reload(), 600);
   });
 
+  // The Loop row is a div (it hosts a real switch), so keyboard activation
+  // is explicit: Enter/Space on the row navigates, the switch stays native.
+  drawer.querySelector('[data-act="loop"]')?.addEventListener("keydown", e => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      close();
+      onLoop?.();
+    }
+  });
+
   drawer.addEventListener("click", e => {
+    // A switch inside a navigable row (Velta Loop) toggles only — it must
+    // not also trigger the row's action.
+    if (e.target.closest("input, select, textarea")) return;
     const btn = e.target.closest("[data-act]");
     if (!btn) return;
     const act = btn.dataset.act;
@@ -1907,6 +2058,7 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     if (act === "privacy-security") onPrivacySecurity?.();
     if (act === "account") onAccountTap?.(btn.dataset.account);
     if (act === "relays") onRelays?.();
+    if (act === "loop") onLoop?.();
     if (act === "ws-relays") onWsRelays?.();
     if (act === "ws-transport") onWsTransport?.();
     if (act === "invite-domains") onInviteDomains?.();
@@ -2093,7 +2245,7 @@ async function showAbout({ onDiagnostics = null, backendKind = null } = {}) {
       <div class="info-row"><span class="k">${escapeHtml(t("Core"))}</span><span class="v">deltachat-core-rust ${CORE_VERSION}</span></div>
       <div class="info-row"><span class="k">${escapeHtml(t("Transport"))}</span><span class="v">${escapeHtml(t("chatmail relays (IMAP/SMTP)"))}</span></div>
       <div class="info-row"><span class="k">${escapeHtml(t("Encryption"))}</span><span class="v">${escapeHtml(t("OpenPGP, end-to-end"))}</span></div>
-      <div class="info-row"><span class="k">${escapeHtml(t("UI stack"))}</span><span class="v">${escapeHtml(t("Elena progressive web components"))}</span></div>
+      <div class="info-row"><span class="k">${escapeHtml(t("UI stack"))}</span><span class="v">${escapeHtml(t("Progressive web components"))}</span></div>
       ${tauri ? `<label class="info-row" data-file-logging>
         <span class="k">${escapeHtml(t("File logging"))}</span>
         <span class="v"><input type="checkbox" data-file-logging-sw></span>
@@ -2188,23 +2340,61 @@ let lightboxEl = null, lightboxOnKey = null;
 // video preview button) instead of the page body.
 let lightboxReturn = null;
 
-function teardownLightbox(consumeEntry) {
+// The element the open viewer morphs back into on close (the tapped bubble
+// thumbnail), or null.
+let lightboxFrom = null;
+
+// animate: the user closed it (✕, Esc, tap, BACK) — morph the picture back
+// into its thumbnail (view-transitions.js; instant without the API or with
+// reduced motion). Replacing the viewer on reopen tears down at once.
+function teardownLightbox(consumeEntry, animate = false) {
   if (!lightboxEl) return;
   const el = lightboxEl;
   lightboxEl = null;
   document.removeEventListener("keydown", lightboxOnKey, true);
   lightboxOnKey = null;
-  el.remove();
+  const from = lightboxFrom;
+  lightboxFrom = null;
   const back = lightboxReturn;
   lightboxReturn = null;
-  if (back?.isConnected && typeof back.focus === "function") { try { back.focus({ preventScroll: true }); } catch {} }
+  const remove = () => {
+    el.remove();
+    if (back?.isConnected && typeof back.focus === "function") { try { back.focus({ preventScroll: true }); } catch {} }
+  };
+  if (animate && canViewTransition()) {
+    morphMedia("media-close", { from, to: el.querySelector(".lightbox-img, video.lightbox-video"), update: remove }).catch(() => {});
+  } else {
+    remove();
+  }
   if (consumeEntry && history.state?.velta === "lightbox") history.back();
 }
 
-window.addEventListener("popstate", () => teardownLightbox(false));
+// A browser-drawn back animation (hasUAVisualTransition) already moved the
+// page; that pop closes instantly.
+window.addEventListener("popstate", (e) => teardownLightbox(false, !e?.hasUAVisualTransition));
 
-export function openImageLightbox(src, caption = "") {
+// `from`: the bubble element tapped to open it — the picture morphs out of
+// it and back into it on close (view-transition-name on that one element
+// only, for the length of the transition).
+export function openImageLightbox(src, caption = "", { from = null } = {}) {
   closeAllPopups();
+  teardownLightbox(false);
+  if (!canViewTransition()) { buildImageLightbox(src, caption, from); return; }
+  morphMedia("media-open", {
+    from,
+    update: async () => {
+      const img = buildImageLightbox(src, caption, from);
+      await decodeSoon(img);
+      return img;
+    },
+  }).catch(() => {});
+}
+
+function buildImageLightbox(src, caption, from) {
+  // With a view transition the open callback runs a frame after
+  // openImageLightbox tore the old viewer down. A second open in that window
+  // runs both callbacks (a skipped transition still runs its update), so each
+  // build replaces whatever viewer is up, or the first overlay is orphaned.
   teardownLightbox(false);
   const overlay = document.createElement("div");
   overlay.className = "lightbox";
@@ -2221,8 +2411,18 @@ export function openImageLightbox(src, caption = "") {
   overlay.querySelector(".lightbox-cap").textContent = caption;
   const img = overlay.querySelector(".lightbox-img");
   const stage = overlay.querySelector(".lightbox-stage");
+  // blobfile refuses an un-ranged read of a very large file (413): one swap
+  // to the streaming media server before the picture is left blank.
+  img.addEventListener("error", () => {
+    if (img.dataset.fallback === "1") return;
+    const fb = mediaFallbackForUrl(img.getAttribute("src") || "");
+    if (!fb) return;
+    img.dataset.fallback = "1";
+    img.src = fb;
+  });
   img.src = src;
   lightboxEl = overlay;
+  lightboxFrom = from;
   if (history.state?.velta !== "lightbox") history.pushState({ velta: "lightbox" }, "");
 
   let scale = 1, tx = 0, ty = 0;
@@ -2232,7 +2432,7 @@ export function openImageLightbox(src, caption = "") {
   const apply = () => { img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`; };
   const reset = () => { scale = 1; tx = 0; ty = 0; apply(); };
 
-  const close = () => teardownLightbox(true);
+  const close = () => teardownLightbox(true, true);
   lightboxOnKey = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
   document.addEventListener("keydown", lightboxOnKey, true);
   overlay.querySelector(".lightbox-close").addEventListener("click", close);
@@ -2296,6 +2496,7 @@ export function openImageLightbox(src, caption = "") {
   stage.addEventListener("click", e => {
     if (scale <= 1.02 && !e.isTrusted === false && e.detail === 1) close();
   });
+  return img;
 }
 
 const VIDEO_POS_KEY = "velta-video-pos";
@@ -2332,10 +2533,18 @@ function savedVideoRate() {
 // (it toggles play/pause natively); close = button/Esc/BACK.
 // Stretch fills the screen (cover, aspect kept). Speed is the last choice.
 // Position is saved per file and restored on the next open.
-export function openVideoLightbox(src, caption = "") {
+export function openVideoLightbox(src, caption = "", { from = null } = {}) {
   closeAllPopups();
   teardownLightbox(false);
-  lightboxReturn = document.activeElement;
+  if (!canViewTransition()) { buildVideoLightbox(src, caption, from); return; }
+  const ret = document.activeElement;
+  morphMedia("media-open", { from, update: () => buildVideoLightbox(src, caption, from, ret) }).catch(() => {});
+}
+
+function buildVideoLightbox(src, caption, from, ret = document.activeElement) {
+  // Same as buildImageLightbox: a build that runs after another one replaces it.
+  teardownLightbox(false);
+  lightboxReturn = ret;
   const rate = savedVideoRate();
   const overlay = document.createElement("div");
   overlay.className = "lightbox lightbox-video";
@@ -2358,6 +2567,20 @@ export function openVideoLightbox(src, caption = "") {
   video.playbackRate = rate;
   video.src = src;
   lightboxEl = overlay;
+  lightboxFrom = from;
+  // Until metadata loads a bare <video> is 300×150: box it to the
+  // thumbnail's aspect so the open morph lands on the final size.
+  const fr = from?.isConnected ? from.getBoundingClientRect() : null;
+  const sr = overlay.querySelector(".lightbox-stage").getBoundingClientRect();
+  const box = fr?.height > 0 ? fitBox(fr.width / fr.height, sr.width, sr.height) : null;
+  if (box) {
+    video.style.width = `${box.width}px`;
+    video.style.height = `${box.height}px`;
+    const unbox = () => { video.style.width = ""; video.style.height = ""; };
+    video.addEventListener("loadedmetadata", unbox, { once: true });
+    video.addEventListener("error", unbox, { once: true });
+    overlay.querySelector(".lightbox-stretch").addEventListener("click", unbox, { once: true });
+  }
   try { video.focus({ preventScroll: true }); } catch {}
   if (history.state?.velta !== "lightbox") history.pushState({ velta: "lightbox" }, "");
 
@@ -2383,7 +2606,7 @@ export function openVideoLightbox(src, caption = "") {
   });
   video.addEventListener("pause", commit);
 
-  const close = () => teardownLightbox(true);
+  const close = () => teardownLightbox(true, true);
   lightboxOnKey = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
   document.addEventListener("keydown", lightboxOnKey, true);
   overlay.querySelector(".lightbox-close").addEventListener("click", close);
@@ -2399,6 +2622,7 @@ export function openVideoLightbox(src, caption = "") {
   });
   // the video's own clicks toggle play/pause - never bubble into stage close
   video.addEventListener("click", e => e.stopPropagation());
+  return video;
 }
 
 /* ---------- incoming-message notifications ---------- */

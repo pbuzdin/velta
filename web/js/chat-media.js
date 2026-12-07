@@ -4,8 +4,8 @@
 // message bodies load lazily, in batches, the first time a section opens and
 // then only for the rows/tiles in the scroll window.
 //
-// Plain DOM on purpose: no custom elements inside, so no Elena host re-render
-// can strip a nested element's children (the empty-avatar bug of e7ecf79).
+// Plain DOM on purpose: no custom elements inside, so no host re-render can
+// strip a nested element's children (the empty-avatar bug of e7ecf79).
 // Rows are rebuilt from data whenever they enter the window.
 //
 // Thumbnails use fileUrl() (blobfile / media server / asset / wasm SW URLs —

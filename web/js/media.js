@@ -144,3 +144,18 @@ export function mediaFallbackUrl(path) {
   }
   return path;
 }
+
+// The legacy-chain URL for a URL fileUrl() produced: `blobfile` answers 413
+// to an un-ranged GET of a file over 32 MiB (it would buffer it whole), and an
+// <img> or a document open cannot ask for a Range, so consumers without a
+// path at hand swap to the streaming media server through this. "" when
+// there is nothing different to try.
+export function mediaFallbackForUrl(url) {
+  try {
+    const prefix = `${blobfileBase()}/`;
+    if (typeof url !== "string" || !url.startsWith(prefix)) return "";
+    const enc = url.slice(prefix.length).split("?")[0];
+    const fb = mediaFallbackUrl(decodeURIComponent(enc));
+    return fb && fb !== url ? fb : "";
+  } catch { return ""; }
+}

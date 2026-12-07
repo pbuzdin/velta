@@ -98,7 +98,7 @@ const sameAddr = (a, b) => String(a || "").toLowerCase() === String(b || "").toL
 const isUnknownConfigKey = err => /unknown key/i.test(String(err?.message || err));
 
 import { debugLog, reportCheckpoint } from "./diagnostics.js";
-import { pageBounds, channelAuthorId } from "./format.js";
+import { pageBounds, channelAuthorId, isAvifAttachment } from "./format.js";
 import { LruCache } from "./lru.js";
 import { reencodeCoreQrSvg, brandCoreQrSvg } from "./qr-encode.js";
 import { rustLog, tauriInvoke } from "./tauri.js";
@@ -150,7 +150,27 @@ export class JsonRpcCore extends EventTarget {
     this.slowRpcMs = 2000;                // "rpc slow:" log threshold
     this._timedOut = new Map();           // id -> {method, started} after a timeout
     this.eventHandlerStallMs = 2000;      // max time one slow handler holds the queue
+    // Per-method RPC latency histogram (bench harness, #0): count/total/max
+    // per method, recorded in _callWithTimeout's done(). Bounded by the number
+    // of distinct RPC methods; the long-parked event poll is excluded.
+    this._perf = new Map();
     this._onLine = this._onLine.bind(this);
+  }
+
+  _perfRecord(method, ms) {
+    if (method === this._eventPollMethod) return;
+    let e = this._perf.get(method);
+    if (!e) this._perf.set(method, (e = { count: 0, total: 0, max: 0 }));
+    e.count++;
+    e.total += ms;
+    if (ms > e.max) e.max = ms;
+  }
+
+  // Sorted slowest-first: [{method, count, total, max, avg}].
+  perfSummary() {
+    return [...this._perf.entries()]
+      .map(([method, e]) => ({ method, count: e.count, total: e.total, max: e.max, avg: e.total / e.count }))
+      .sort((a, b) => b.total - a.total);
   }
 
   _emit(name, detail) { this.dispatchEvent(new CustomEvent(name, { detail })); }
@@ -462,6 +482,7 @@ export class JsonRpcCore extends EventTarget {
       // stalled core) — no late line means the answer was lost.
       const done = () => {
         const ms = Date.now() - started;
+        this._perfRecord(method, ms);
         if (ms >= this.slowRpcMs) this._rpcLog(`rpc slow: ${method} took ${ms} ms`);
       };
       const resolve = v => { done(); resolve0(v); };
@@ -487,6 +508,7 @@ export class JsonRpcCore extends EventTarget {
         if (this.pending.has(id)) {
           this.pending.delete(id);
           this._timedOut.set(id, { method, started });
+          this._perfRecord(method, Date.now() - started);
           if (this._timedOut.size > 200) this._timedOut.delete(this._timedOut.keys().next().value);
           this._rpcLog(`rpc timeout: ${method} after ${Date.now() - started} ms (${this.pending.size} still pending${this._inFlightSummary()})`);
           reject0(new Error("rpc timeout: " + method));
@@ -981,7 +1003,7 @@ export class JsonRpcCore extends EventTarget {
     if (suffix) msg.text = (msg.text || "").slice(0, suffix.index);
     const ext = String(msg.fileName || "").split(".").pop().toLowerCase();
     const byExt = {
-      png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image", bmp: "image", heic: "image", heif: "image",
+      png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image", bmp: "image", heic: "image", heif: "image", avif: "image",
       mp4: "video", mov: "video", mkv: "video", avi: "video", webm: "video",
       mp3: "audio", m4a: "audio", wav: "audio", flac: "audio", aac: "audio",
     }[ext];
@@ -1031,7 +1053,9 @@ export class JsonRpcCore extends EventTarget {
     }
     const out = m.fromId === 1; // ContactId::SELF
     const sender = m.sender || {};
-    const vt = this._mapViewtype(m.viewType);
+    let vt = this._mapViewtype(m.viewType);
+    // AVIF arrives as a File (see isAvifAttachment): draw it as a photo.
+    if (vt === "file" && isAvifAttachment({ fileMime: m.fileMime, fileName: m.fileName, filePath: m.file })) vt = "image";
     const msg = {
       id: m.id,
       chatId: m.chatId,
@@ -1068,12 +1092,18 @@ export class JsonRpcCore extends EventTarget {
       dimensionsWidth: m.dimensionsWidth > 0 ? m.dimensionsWidth : null,
       dimensionsHeight: m.dimensionsHeight > 0 ? m.dimensionsHeight : null,
       encrypted: m.showPadlock !== false, // padlock true = e2e-encrypted
+      // #659: core patch flag from the encrypted Chat-Velta-Client header.
+      // A hint (any client can set it), shown only on incoming bubbles.
+      fromVelta: !out && !!m.isFromVelta,
       pinned: !!m.isPinned,
       img: null, // real blobs need blob-dir serving; placeholder for now
       duration: m.duration ? Math.round(m.duration / 1000) : undefined,
+      // A bot or mailing list can set a per-message sender (core
+      // overrideSenderName). That name replaces the contact name on this
+      // bubble. The bot flag and avatar stay the contact's.
       fromContact: out
         ? { id: 1, name: "You", color: "#5aa2e6" }
-        : this._mapContact(sender),
+        : Object.assign(this._mapContact(sender), m.overrideSenderName ? { name: m.overrideSenderName } : null),
     };
     if (vt === "voice" && msg.duration) {
       msg.wave = Array.from({ length: 32 }, () => 4 + Math.floor(Math.random() * 22));
@@ -1751,6 +1781,32 @@ export class JsonRpcCore extends EventTarget {
     return ids;
   }
 
+  async _refreshMessageIdTail(chatId, limit = 256) {
+    const cached = this.msgIdCache.get(chatId);
+    if (!cached?.length) {
+      this.msgIdCache.delete(chatId);
+      return this.getMessageIds(chatId);
+    }
+    const { accountId, accountEpoch } = this;
+    const gen = this._msgIdGen;
+    const tail = await this._call("get_last_message_ids", accountId, chatId, limit);
+    let ids;
+    if (tail.length < limit) {
+      ids = tail;
+    } else {
+      const suffixStart = Math.max(0, cached.length - limit);
+      const suffix = new Map(cached.slice(suffixStart).map((id, index) => [id, suffixStart + index]));
+      const overlap = tail.findIndex(id => suffix.has(id));
+      if (overlap < 0) {
+        ids = await this._call("get_message_ids", accountId, chatId, false, false);
+      } else {
+        ids = [...cached.slice(0, suffix.get(tail[overlap])), ...tail.slice(overlap)];
+      }
+    }
+    if (this._isCurrentAccount(accountEpoch) && gen === this._msgIdGen) this.msgIdCache.set(chatId, ids);
+    return ids;
+  }
+
   // One page of a chat's history. Default: the newest `limit` messages;
   // beforeId: the page before it (paging up); afterId: the page after it
   // (paging down a window that does not reach the tail yet); aroundId: a
@@ -1760,12 +1816,22 @@ export class JsonRpcCore extends EventTarget {
   // hasNewer = newer messages exist.
   async getMessages(chatId, { beforeId = null, afterId = null, aroundId = null, before = 10, limit = 40, fresh = false } = {}) {
     const { accountId, accountEpoch } = this;
-    if (fresh && this._isCurrentAccount(accountEpoch)) this.msgIdCache.delete(chatId);
-    const ids = await this.getMessageIds(chatId);
-    const { start, end } = pageBounds(ids, { beforeId, afterId, aroundId, before, limit });
-    const page = ids.slice(start, end);
+    let ids = fresh && this._isCurrentAccount(accountEpoch)
+      ? await this._refreshMessageIdTail(chatId)
+      : await this.getMessageIds(chatId);
+    let { start, end } = pageBounds(ids, { beforeId, afterId, aroundId, before, limit });
+    let page = ids.slice(start, end);
     if (!page.length) return { messages: [], hasMore: start > 0, hasNewer: end < ids.length };
-    const messages = this._mapLoaded(await this._call("get_messages", accountId, page), page);
+    let messages = this._mapLoaded(await this._call("get_messages", accountId, page), page);
+    if (messages.length !== page.length && this._isCurrentAccount(accountEpoch)) {
+      this.msgIdCache.delete(chatId);
+      ids = await this.getMessageIds(chatId);
+      ({ start, end } = pageBounds(ids, { beforeId, afterId, aroundId, before, limit }));
+      page = ids.slice(start, end);
+      messages = page.length
+        ? this._mapLoaded(await this._call("get_messages", accountId, page), page)
+        : [];
+    }
     await this._hydrateServicePeople(messages, accountId);
     return { messages, hasMore: start > 0, hasNewer: end < ids.length };
   }
@@ -2227,6 +2293,42 @@ export class JsonRpcCore extends EventTarget {
 
   async setConfig(key, value) {
     await this._call("set_config", this.accountId, key, value === null ? null : String(value));
+    // Keep the once-per-boot read cache honest for later readers.
+    if (this._cfgOnce?.scope === this._cfgScope()) {
+      this._cfgOnce.map.set(key, value === null ? null : String(value));
+    }
+  }
+
+  // #682 boot hygiene: per-account read cache for config keys the boot path
+  // touches more than once (drawer sync runs on every rebuildDrawer). One
+  // get_config per key per account epoch; concurrent readers share the
+  // in-flight promise. Only for keys written through setConfig — a core-side
+  // writer (imex flipping bcc_self, proxy.rs rewriting proxy_url) would
+  // leave the cache stale.
+  _cfgScope() { return `${this.accountId}:${this.accountEpoch}`; }
+
+  async getConfigOnce(key) {
+    const scope = this._cfgScope();
+    if (this._cfgOnce?.scope !== scope) this._cfgOnce = { scope, map: new Map() };
+    const map = this._cfgOnce.map;
+    if (!map.has(key)) {
+      map.set(key, this.getConfig(key).catch(err => {
+        map.delete(key); // a failed read must not pin
+        throw err;
+      }));
+    }
+    return map.get(key);
+  }
+
+  // Write-eliding config sync (#682): reads the current value once and calls
+  // set_config only when it actually differs — on a phone every set_config
+  // is an fsync, and the boot sync used to write every key on every boot and
+  // every drawer rebuild. Returns true when a write happened.
+  async syncConfig(key, value) {
+    const v = value === null ? null : String(value);
+    if (await this.getConfigOnce(key) === v) return false;
+    await this.setConfig(key, value);
+    return true;
   }
 
   // VENDORISSUES #23: profiles configured before the opt-in flip carry
@@ -2241,7 +2343,7 @@ export class JsonRpcCore extends EventTarget {
     if (markers[this.accountId]) return false;
     let flipped = false;
     try {
-      if (String(await this.getConfig("autorelay")) === "1") {
+      if (String(await this.getConfigOnce("autorelay")) === "1") {
         await this.setConfig("autorelay", "0");
         flipped = true;
       }

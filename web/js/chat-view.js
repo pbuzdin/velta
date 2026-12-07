@@ -1,12 +1,13 @@
 // chat-view.js — virtualized message history (virtual-scroller) + composer
 import { canEditMsg } from "./msg-edit.js";
 import { prepareBuiltinXdc } from "./builtin-xdc.js";
-import { formatTime, formatDay, formatDateTime, formatServerUrl, messageInfoState, messageInfoReactions, formatBytes, timeTag, stampTime, formatDuration, serviceChipsHtml } from "./format.js";
+import { formatTime, formatDay, formatDateTime, formatServerUrl, messageInfoState, messageInfoReactions, formatBytes, timeTag, stampTime, formatDuration, serviceChipsHtml, isAvifAttachment } from "./format.js";
 import { withTimeout } from "./load-retry.js";
 import { escapeHtml, escapeAttr, ticksSvg, setVideoLightboxOpener, noteGestureSwipe, hapticTick } from "./components.js";
 import { bindMenuToggle, showActionBar, showContextMenu, showMessageSheet, showModal, showStickerPicker, closeAllPopups, confirmDeleteMessagesModal, confirmModal, toast, openImageLightbox, openVideoLightbox, CLOSE_SVG, uiZoom } from "./ui.js";
 import { DIAGNOSTICS_CHAT_ID, diagnosticRow, wireDiagCopy } from "./diagnostics.js";
 import { attachRecentCommands, recordCommand, recentCommands } from "./recent-commands.js";
+import { anchorPositioningSupported } from "./anchor-pos.js";
 import { recentApps, recordApp, appendAttachLists, openAppBrowser } from "./app-browser.js";
 import { audioPlayerHtml, mountAudioPlayer, decodeAudioDuration } from "./audio-player.js";
 import { openWebxdc, appIconUrl, loadInfoWithRetry, builtinAppCard, isWebxdcInfoMsg, infoFor, GROUP_CALL_FILE_RE, isGroupCallApp, joinGroupCallFor, announceGroupCall } from "./webxdc-manager.js";
@@ -46,6 +47,22 @@ function syncComposerState(input) {
   bar.classList.toggle("armed",
     hasText || media?.hidden === false || voice?.hidden === false);
 }
+// #682: explicit state classes on #chat-view replacing the ancestor :has()
+// chains in main.css (those re-styled the whole view on every history page).
+// `thread-open` mirrors #thread-panel visibility; `glass-clear` means the
+// composer sits directly on the history — visible, with no reply/media/link/
+// voice strip and no thread sheet between the list and the field. Call at
+// every point one of those elements' `hidden` flips (a missing element
+// counts as hidden, exactly like the :has() it replaces).
+export function syncChatViewState() {
+  const view = document.getElementById("chat-view");
+  if (!view) return;
+  const hidden = id => document.getElementById(id)?.hidden !== false;
+  view.classList.toggle("thread-open", !hidden("thread-panel"));
+  view.classList.toggle("glass-clear",
+    !hidden("main-composer") && hidden("reply-preview") && hidden("media-preview")
+    && hidden("link-preview-draft") && hidden("voice-rec") && hidden("thread-panel"));
+}
 function sizeComposer(input) {
   if (!input) return;
   syncComposerState(input);
@@ -64,8 +81,19 @@ function sizeComposer(input) {
 // W×H once seen; the next render reserves the exact box up front.
 // ponytail: flat localStorage map, oldest-trimmed at 800 — a core that
 // returns dimensions for everything makes this dead weight, delete then.
+// Writes are coalesced (one per second at most, flushed when the page hides)
+// so a screen of decoding images does not re-serialize the map per image.
 const DIMS_KEY = "velta-media-dims";
 let _mediaDims = null;
+let _dimsTimer = null;
+function flushMediaDims() {
+  if (!_dimsTimer) return;
+  clearTimeout(_dimsTimer);
+  _dimsTimer = null;
+  try { localStorage.setItem(DIMS_KEY, JSON.stringify(Object.fromEntries(_mediaDims))); } catch { /* full */ }
+}
+globalThis.addEventListener?.("pagehide", flushMediaDims);
+globalThis.document?.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushMediaDims(); });
 function mediaDims(accountId, msgId) {
   if (!_mediaDims) {
     try { _mediaDims = new Map(Object.entries(JSON.parse(localStorage.getItem(DIMS_KEY) || "{}"))); }
@@ -74,10 +102,11 @@ function mediaDims(accountId, msgId) {
   return _mediaDims.get(`${accountId}:${msgId}`) || null;
 }
 function rememberMediaDims(accountId, msgId, w, h) {
-  mediaDims(accountId, msgId); // ensure loaded
+  const old = mediaDims(accountId, msgId); // also ensures loaded
+  if (old && old[0] === w && old[1] === h) return;
   _mediaDims.set(`${accountId}:${msgId}`, [w, h]);
   while (_mediaDims.size > 800) _mediaDims.delete(_mediaDims.keys().next().value);
-  try { localStorage.setItem(DIMS_KEY, JSON.stringify(Object.fromEntries(_mediaDims))); } catch { /* full */ }
+  _dimsTimer ||= setTimeout(flushMediaDims, 1000);
 }
 
 // app.js installs the avatar-profile opener (avoids a circular import);
@@ -99,7 +128,7 @@ export function setAvatarProfileOpener(fn) { avatarProfileOpener = fn; }
 
 // Video playback routes through the fullscreen lightbox (ui.js) - injected
 // here so <velta-video> (components.js) never imports ui.js directly.
-setVideoLightboxOpener((src, name) => openVideoLightbox(src, name));
+setVideoLightboxOpener((src, name, from) => openVideoLightbox(src, name, { from }));
 
 import { diagnosticsSink, debugLog } from "./diagnostics.js";
 import { LruCache } from "./lru.js";
@@ -123,6 +152,18 @@ export function wireRowDelegation(container) {
     container.addEventListener(type, routeRowEvent, type === "touchmove" ? { passive: false } : type === "touchstart" ? { passive: true } : undefined);
   }
 }
+// Memoized card RPC: one promise per key, shared while in flight (a fast
+// scroll cannot double-fire), evicted on rejection so a failed parse still
+// retries on the next render — the old fire-and-forget failure behavior.
+function memoCardRpc(cache, key, fn) {
+  let p = cache.get(key);
+  if (!p) {
+    p = Promise.resolve().then(fn);
+    cache.set(key, p);
+    p.catch(() => { if (cache.peek(key) === p) cache.delete(key); });
+  }
+  return p;
+}
 import { fileUrl, mediaFallbackUrl, redactMediaUrl } from "./media.js";
 import { parkMedia, unparkMedia } from "./media-park.js";
 import { renderMarkdown, extractBotCommands } from "./markdown.js";
@@ -132,7 +173,7 @@ import { prepareHtmlView } from "./html-view.js";
 import { executableKind } from "./exec-types.js";
 import { fingerprintFor, cachedFingerprintIsDerived } from "./avatar.js";
 import { detectTextLang, uiLang } from "./text-lang.js";
-import { lcRetryTransfer, lcCancelTransfer, lcSendFolder, lcSendTree, lcSendContentUri } from "./local-chat.js";
+import { lcRetryTransfer, lcCancelTransfer, lcSendFolder, lcSendTree, lcSendContentUri, loopSendMs } from "./local-chat.js";
 import { TypingSender } from "./typing.js";
 import { linkPreview, linkPreviewCardHtml, linkPreviewMode, firstLink as firstLinkOf, senderPreviewUrl, receiveFetchesPreview, renderPreviewImage, LINK_PREVIEW_IP_WARNING } from "./link-preview.js";
 import { coversMessage, senderPreviewBlocked, itemKey, isItemRevealed, revealItem } from "./text-only-mode.js";
@@ -141,9 +182,19 @@ import { getReadMarker, clearReadMarker } from "./read-markers.js";
 import { shareDropsLinkIcon, shareImageSize, shareStageKind, shareViewtype } from "./share-in.js";
 import { initXferUi, maybeSend as xferMaybeSend, noteCard as xferNoteCard, planSend as xferPlanSend, setXferLightboxOpener, paintXferIn } from "./iroh-xfer-ui.js";
 import { THRESHOLD as XFER_THRESHOLD, fileKind, xferVisibleText } from "./iroh-xfer.js";
+import { planVideoCompression, webCodecsSupported, compressVideo } from "./video-compress.js";
 import { probeVideo, playLabel } from "./composer-video.js";
 import { reactionToggle, myReaction } from "./reactions.js";
 import { senderColorVars } from "./name-color.js";
+
+// Why the strip offers no video compression (planVideoCompression reasons →
+// strip note). A silent no-offer reads as broken; photos explain, videos too.
+const VIDEO_SKIP_NOTE = {
+  "small": "Under 6 MB — sends as is",
+  "unsupported": "Video compression unavailable here — sends as is",
+  "too-long": "Too long to fit email even compressed — sends as is",
+  "no-duration": "Duration unknown — sends as is",
+};
 // Fix 5: image compression and large-file/Lufi upload (with sjcl) load on
 // first use; largeFileAvailable() is just "running in the Tauri shell".
 // The strip's WebP/2k chips (#509) only need the keys' literals — the module
@@ -189,7 +240,7 @@ import { lufiUploadFor } from "./lufi-store.js";
 import { parseCryptexLink, cryptexUploadFor } from "./cryptex.js";
 import { isAndroid, rustLog, tauriInvoke } from "./tauri.js";
 import { canShareLink, copyLink, shareLink } from "./qr-actions.js";
-import { ICON, P, svg, labelled } from "./icons.js";
+import { ICON, P, svg, labelled, VELTA_MARK_SVG } from "./icons.js";
 import { t, setLang } from "./i18n.js";
 import { langCardCode, langCardHtml, stripLangLink, markLangCardDone } from "./lang-cards.js";
 import { adminCaps, isAdminGroup, adminChipHtml } from "./admin-group.js";
@@ -397,6 +448,17 @@ export async function showAttachmentInFolder(path, name = null, { onError = (t) 
     onError(t("Couldn't show in folder: ") + (err?.message || err));
     return false;
   }
+}
+
+// The generic attachment chip (.msg-file): open when downloaded, else download.
+// Also the fallback for an AVIF photo the WebView can't decode.
+export function fileChipHtml(m, inProgress = "") {
+  const isDownloaded = m.downloadState === "Done";
+  const sub = m.downloadState === "InProgress" ? inProgress : (m.fileSize ? formatBytes(m.fileSize) : t("Tap to download"));
+  return `<div class="msg-file${isDownloaded ? "" : " download-btn"}" role="button" data-act="${isDownloaded ? "open" : "download"}">
+        <div class="file-ico">${ICO.download}</div>
+        <div><div class="file-name">${escapeHtml(m.fileName || t("File"))}</div><div class="file-size">${escapeHtml(sub)}</div></div>
+      </div>`;
 }
 
 // Image extensions the lightbox can show when native opening is unavailable
@@ -793,6 +855,12 @@ export class ChatView {
     // those orphans go first, a signature of a cached row is never evicted.
     this._rowSigCache = new LruCache({ maxItems: ROW_CACHE_MAX, maxBytes: Infinity, sizeOf: () => 0,
       canEvict: (_sig, key) => !this._rowCache.has(key) });  // item.key → render signature of the cached row
+    // Card RPC memos: a vcard/call row scrolled out of the virtual window
+    // and back re-mounted and re-paid parseVcard/callState. Keyed
+    // `accountId:msgId`, and cleared with the row cache on account switch
+    // (ids are per-account).
+    this._vcardMemo = new LruCache({ maxItems: ROW_CACHE_MAX, maxBytes: Infinity, sizeOf: () => 0 });  // accountId:msgId → parseVcard promise
+    this._callMemo = new LruCache({ maxItems: ROW_CACHE_MAX, maxBytes: Infinity, sizeOf: () => 0 });   // accountId:msgId → callState promise
     this.hasMore = false;
     this.loadingMore = false;
     // Read tracking (see _checkSeen): the loaded window may stop short of
@@ -836,6 +904,9 @@ export class ChatView {
     this.replyTo = null;
     this.replyFragment = null;
     this.editingMsg = null;
+    // In-bubble text selection tracked for the quote-aware hover Reply pill
+    // ({ msgId, fragment } | null) — maintained by _bindQuoteSelection.
+    this._quoteSel = null;
     this.pendingMedia = null; // attachment awaiting send: {kind, blob?, url, corePath, name}
     this._lpPreview = null;   // {url, preview} card the next send will bake
     this._lpDismissed = null; // exact URL the user crossed out
@@ -898,7 +969,7 @@ export class ChatView {
     this._newWhileAway = 0;
 
     this._bindComposer();
-    this._bindSelectionQuote();
+    this._bindQuoteSelection();
     this._bindScroll();
     this._bindHistorySwipe();
     this._bindSelectionBar();
@@ -909,7 +980,7 @@ export class ChatView {
 
   // Read-only chat (device chats, channels the member cannot post in):
   // there is no composer to reply into, so every reply affordance hides —
-  // hover pill and selection-quote chip via the body class, context menu /
+  // the hover pill via the body class, context menu /
   // selection bar here, and _setReply as the backstop. app.js derives this
   // from the chat kind and the core's can_send rights check.
   get readOnly() { return this._readOnly; }
@@ -942,6 +1013,8 @@ export class ChatView {
       for (const el of this._rowCache.values()) parkMedia(el);
       this._rowCache.clear();
       this._rowSigCache.clear();
+      this._vcardMemo.clear();
+      this._callMemo.clear();
       this._rowCacheAccount = this.core.accountId;
     }
     // Not installed yet: the chat on screen keeps its session until the page
@@ -1019,38 +1092,58 @@ export class ChatView {
       ]);
       step("members");
       if (this._openGen !== openGen || !this._isCurrent(session)) return false;
-      this._clearHistory();
-      if (this._openGen !== openGen || !this._isCurrent(session)) return false;
-      for (const id of this._tombstones) { this._rowCache.delete("m" + id); this._rowSigCache.delete("m" + id); }
-      this._tombstones.clear(); // reopen: the core no longer lists them
-      const { messages, hasMore, hasNewer = false } = page;
-      if (anchorId != null && !messages.some(m => m.id === anchorId)) anchorId = null;
-      this.chat = chat;
-      this._tracked = tracked;
-      this.hasMore = hasMore;
-      this.hasNewer = !!hasNewer;
-      this.readMarkerId = marker;
-      this._userAway = !!restore; // a restored position is the user's own
-      this._openedWithUnread = (chat.unread || 0) > 0;
-      this._firstUnreadId = firstUnread ?? (tracked ? messages.find(m => m.unread)?.id ?? null : null);
-      const draft = this._drafts.get(session.draftKey);
-      const input = document.getElementById("composer-input");
-      input.value = draft?.text || "";
-      input.disabled = false;
-      input.enterKeyHint = localStorage?.getItem("velta-send-enter") !== "0" ? "send" : "enter";
-      sizeComposer(input);
-      this.replyTo = draft?.replyTo || null;
-      this.replyFragment = draft?.replyFragment || null;
-      this._renderReplyPreview();
-      this.renderScheduledChip();
-      this._scheduleLinkPreview();
-      stepAt = Date.now();
-      this._rebuildItems(messages);
-      this._createScroller();
-      step("render");
-      stats.rows = messages.length;
-      requestAnimationFrame(() => { stats.firstPaintMs = Math.round(performance.now() - stats.t0); });
-      this._refreshPinnedBar();
+      // Two-pane layouts crossfade the chat pane from the old history to
+      // this one (view-transitions.js; instant without the API or with
+      // reduced motion). The swap below stays one synchronous turn.
+      let painted = false;
+      const paint = () => {
+        if (this._openGen !== openGen || !this._isCurrent(session)) return;
+        this._clearHistory();
+        if (this._openGen !== openGen || !this._isCurrent(session)) return;
+        for (const id of this._tombstones) { this._rowCache.delete("m" + id); this._rowSigCache.delete("m" + id); }
+        this._tombstones.clear(); // reopen: the core no longer lists them
+        const { messages, hasMore, hasNewer = false } = page;
+        if (anchorId != null && !messages.some(m => m.id === anchorId)) anchorId = null;
+        this.chat = chat;
+        this._tracked = tracked;
+        this.hasMore = hasMore;
+        this.hasNewer = !!hasNewer;
+        this.readMarkerId = marker;
+        this._userAway = !!restore; // a restored position is the user's own
+        this._openedWithUnread = (chat.unread || 0) > 0;
+        this._firstUnreadId = firstUnread ?? (tracked ? messages.find(m => m.unread)?.id ?? null : null);
+        const draft = this._drafts.get(session.draftKey);
+        const input = document.getElementById("composer-input");
+        input.value = draft?.text || "";
+        input.disabled = false;
+        input.enterKeyHint = localStorage?.getItem("velta-send-enter") !== "0" ? "send" : "enter";
+        sizeComposer(input);
+        this.replyTo = draft?.replyTo || null;
+        this.replyFragment = draft?.replyFragment || null;
+        this._renderReplyPreview();
+        this.renderScheduledChip();
+        this._scheduleLinkPreview();
+        stepAt = Date.now();
+        this._rebuildItems(messages);
+        // A fully read chat opens at the bottom: hand the scroller the target
+        // scroll position up front (applied once on start; the DOM clamps the
+        // overshoot — the vendor's own snapToEnd uses scrollToY(1e9)) so the
+        // first mount already renders the tail window. Without it the scroller
+        // mounts window 0 at scrollTop 0, the settling pin then drags it down
+        // and every intermediate frame mounts a different row slice.
+        this._createScroller({ initialScrollPosition: anchorId == null && !restore ? 1e9 : undefined });
+        step("render");
+        stats.rows = messages.length;
+        requestAnimationFrame(() => { stats.firstPaintMs = Math.round(performance.now() - stats.t0); });
+        this._refreshPinnedBar();
+        painted = true;
+      };
+      // paintTransition (app.js) returns a promise when it runs the swap
+      // inside a transition, null when the swap should just happen now.
+      const swap = this.paintTransition?.(paint);
+      if (swap) await swap;
+      else paint();
+      if (!painted || this._openGen !== openGen || !this._isCurrent(session)) return false;
       if (!tracked) {
         await this.core.markRead(chatId);
         step("mark read");
@@ -1381,6 +1474,7 @@ export class ChatView {
     this.externalSurface = false;
     this._hideGoDown();
     this._leaveTextSelection();
+    this._quoteSel = null;
     this._cancelHistorySwipe?.();
   }
 
@@ -1961,11 +2055,11 @@ export class ChatView {
   onMsgsDeleted(chatId, ids) {
     this._releaseHolds(ids);
     // Our own committed deletes stay as compact tombstones until reopen.
-    ids = ids.filter(id => !this._tombstones.has(id));
-    if (!ids.length) return;
+    const deletedIds = new Set(ids.filter(id => !this._tombstones.has(id)));
+    if (!deletedIds.size) return;
     if (!this._isCurrent() || !this.chat || chatId !== this.chat.id) return;
-    this.items = this.items.filter(it => !(it.type === "msg" && ids.includes(it.msg.id)));
-    for (const id of ids) {
+    this.items = this.items.filter(it => !(it.type === "msg" && deletedIds.has(it.msg.id)));
+    for (const id of deletedIds) {
       this.msgIndex.delete(id);
       this._unreadIds.delete(id);
       this._rowCache.delete("m" + id);
@@ -1973,9 +2067,9 @@ export class ChatView {
     }
     this._recountReplies(); // a deleted reply must drop off the counter
     if (this.thread) {
-      if (ids.includes(this.thread.parentId)) this._closeThread();
+      if (deletedIds.has(this.thread.parentId)) this._closeThread();
       else {
-        for (const id of ids) this.threadReplies.querySelector(`[data-msgid="${id}"]`)?.remove();
+        for (const id of deletedIds) this.threadReplies.querySelector(`[data-msgid="${id}"]`)?.remove();
         this._updateThreadCount();
       }
     }
@@ -2093,6 +2187,7 @@ export class ChatView {
     }
     this.thread = { parentId };
     this.threadPanel.hidden = false;
+    syncChatViewState();
     this._renderThreadPanel();
     // Android BACK returns to the chat: the sheet rides a history entry
     // (same contract as modals — showModal in ui.js). LIFO with modal
@@ -2205,6 +2300,7 @@ export class ChatView {
     this.replyFragment = null;
     this._renderReplyPreview();
     this.threadPanel.hidden = true;
+    syncChatViewState();
     this.threadPanel.innerHTML = "";
     // Consume the sheet's history entry — unless the BACK that fired this
     // close already popped it (fromPop).
@@ -2347,11 +2443,14 @@ export class ChatView {
 
   /* ================= virtual scroller ================= */
 
-  _createScroller() {
+  _createScroller({ initialScrollPosition } = {}) {
     this.vs = new VirtualScroller(this.listEl, this.items, (item) => this._renderItem(item), {
       getScrollableContainer: () => this.scrollEl,
       getItemId: (item) => item.key,
       getEstimatedItemHeight: () => 48,
+      // Bottom opens: start at the tail instead of mounting window 0 and
+      // dragging the pin down (see the _createScroller call in open()).
+      ...(initialScrollPosition != null ? { initialScrollPosition } : {}),
       // Default 1 prerenders one viewport of rows (~10 messages) past the
       // visible area; 3 gives ~30 for smoother fast-scroll reach-back.
       getPrerenderMarginRatio: () => 3,
@@ -2361,9 +2460,25 @@ export class ChatView {
     });
     // Media components (velta-video poster reservation) report row height
     // changes that happened after mount — keep the scroller's math fresh.
-    // Delegated: Elena re-renders replace the inner elements.
+    // Delegated: component re-renders swap innerHTML, replacing the inner elements.
     if (!this._rowResizedBound) {
       this._rowResizedBound = true;
+      // First hover on a row builds its hover track (Reply + ⋮) lazily via
+      // _ensureHoverTrack — freshly rendered rows carry no per-bubble
+      // buttons. The same pass measures the track for the reply-gutter
+      // narrow-bubble rule: a one-word bubble is narrower than Reply + ⋮,
+      // and the track grows left from the right edge, so the hover covers
+      // the text. Park it in the gutter only then; a wide bubble keeps the
+      // corner (the leftover 10% is not enough for the pill, and the text
+      // is still readable).
+      this.listEl.addEventListener("pointerover", (e) => {
+        const row = e.target?.closest?.(".msg-row");
+        if (!row || row.contains(e.relatedTarget)) return;
+        const bubble = row.querySelector(".bubble");
+        const track = this._ensureHoverTrack(row);
+        if (!bubble || !track) return;
+        row.classList.toggle("reply-gutter", bubble.clientWidth < track.offsetWidth + 32);
+      });
       this.listEl.addEventListener("velta-row-resized", e => {
         const row = e.target?.closest?.(".msg-row");
         const item = row && this.msgIndex.get(Number(row.dataset.msgid));
@@ -2742,8 +2857,10 @@ export class ChatView {
         // Stickers stay compact (official Android DC renders stickers inside
         // a 175dp square — media_bubble_sticker_dimens) instead of the
         // 45vh/450px photo cap.
-        const capPx = m.viewtype === "sticker" ? 175 : 450;
-        const cap = m.viewtype === "sticker" ? "175px" : "45vh, 450px";
+        const sticker = m.viewtype === "sticker";
+        const capPx = sticker ? 175 : 450;
+        const cap = sticker ? "175px" : "45vh, 450px";
+        const maxWidthPx = sticker ? 175 : 480;
         // Core dimensions win; else the remembered decode shape (below).
         const dims = (dw && dh) ? [dw, dh] : mediaDims(this.core.accountId, m.id);
         // Width-first box (#27): a px-only width — never a % term, Safari
@@ -2757,7 +2874,7 @@ export class ChatView {
         // 480px cap for 100% once the bubble width is definite. Safari does
         // not use them.
         const box = dims && dims[0] && dims[1]
-          ? ` style="--img-w:${dims[0]}px;--img-r:${(dims[0] / dims[1]).toFixed(4)};--img-cap:${capPx}px;width:min(${dims[0]}px, 480px, calc(min(${cap}) * ${(dims[0] / dims[1]).toFixed(4)})); aspect-ratio:${dims[0]} / ${dims[1]}; max-width:100%"`
+          ? ` style="--img-w:${Math.min(dims[0], maxWidthPx)}px;--img-r:${(dims[0] / dims[1]).toFixed(4)};--img-cap:${capPx}px;width:min(${dims[0]}px, ${maxWidthPx}px, calc(min(${cap}) * ${(dims[0] / dims[1]).toFixed(4)})); aspect-ratio:${dims[0]} / ${dims[1]}; max-width:100%"`
           : "";
         const land = dims && dims[0] > dims[1] ? " is-land" : "";
         const wrapCls = `${m.viewtype === "sticker" ? " sticker" : ""}${box ? "" : " no-dims"}${land}`;
@@ -2813,11 +2930,7 @@ export class ChatView {
         <button type="button" class="webxdc-start" data-act="open-webxdc">${escapeHtml(t("Start"))}</button>
       </div>`;
     } else if (m.viewtype === "file") {
-      const isDownloaded = m.downloadState === "Done";
-      bubble += `<div class="msg-file${isDownloaded ? "" : " download-btn"}" role="button" data-act="${isDownloaded ? "open" : "download"}">
-        <div class="file-ico">${ICO.download}</div>
-        <div><div class="file-name">${escapeHtml(m.fileName || t("File"))}</div><div class="file-size">${escapeHtml(m.downloadState === "InProgress" ? this._inProgressLabel(m) : (m.fileSize ? formatBytes(m.fileSize) : t("Tap to download")))}</div></div>
-      </div>`;
+      bubble += fileChipHtml(m, m.downloadState === "InProgress" ? this._inProgressLabel(m) : "");
     } else if (m.viewtype === "vcard") {
       // Shared contact card, styled like the invite cards: avatar on the
       // left, name/address hydrate async from the vCard attachment
@@ -2871,7 +2984,7 @@ export class ChatView {
       }
       // Plain text with a link only. A baked sender preview is an image, and
       // fetching its caption would put the recipient's IP on that site (#88).
-      if (receiveFetchesPreview(m.viewtype) && firstLinkOf(m.text)) bubble += `<div class="msg-link-preview" data-lp hidden></div>`;
+      if (receiveFetchesPreview(m.viewtype, m.text) && firstLinkOf(m.text)) bubble += `<div class="msg-link-preview" data-lp hidden></div>`;
     } else if (m.viewtype === "call") {
       // Issue #8: call messages render as a Velta call card — direction,
       // state and duration come from core call_info (hydrated below); the
@@ -2889,6 +3002,11 @@ export class ChatView {
     // #177: admin chip on the group admin's messages (own ones too), after the bot chip.
     const adminChip = m.kind === "msg" && m.viewtype !== "sticker" && isAdminGroup(this.chat) && m.from === this.chat.groupAdminId
       ? adminChipHtml() : "";
+    // #659: "sent from Velta" hint before the timestamp, incoming only. The
+    // core sets it from the encrypted Chat-Velta-Client header; a hint, not a
+    // verified badge, so it takes the timestamp's color and no chip frame.
+    const veltaMark = m.kind === "msg" && !out && m.viewtype !== "sticker" && m.fromVelta
+      ? `<span class="velta-mark" title="${escapeAttr(t("Sent from Velta"))}">${labelled(VELTA_MARK_SVG, t("Sent from Velta"))}</span>` : "";
     const star = m.starred ? labelled(svg(P.star, "star-ico"), t("Starred")).replace("<path ", '<path fill="currentColor" ') : "";
     const ticks = out ? `<span class="ticks-slot">${ticksSvg(m.state, "ticks")}</span>` : "";
     // Failed sends: a small red reason badge in the meta row (floats left,
@@ -2920,7 +3038,7 @@ export class ChatView {
     // A Dash card (#519) carries its own foot row: the status sentence sits
     // beside the timestamp, so the meta fills the card's slot instead of
     // floating at the bubble's end. Every other message keeps the float.
-    const metaInner = `${edited}${star}${botChip}${adminChip}${timeTag(m.ts, formatTime(m.ts))}${ticks}${repliesChip}`;
+    const metaInner = `${edited}${star}${botChip}${adminChip}${veltaMark}${timeTag(m.ts, formatTime(m.ts))}${ticks}${repliesChip}`;
     if (bubble.includes("xfer-meta-slot")) {
       bubble = bubble.replace('<span class="xfer-meta-slot"></span>', `<span class="msg-meta">${metaInner}</span>`);
       bubble += `${failBadge}</div>`;
@@ -2954,48 +3072,11 @@ export class ChatView {
       };
     }
 
-    // One-click reply (desktop hover): the pill sits on a full-height track
-    // so it sticks for the whole bubble (issue #26). Same _setReply the
-    // context menu uses, plus composer focus. Read-only chats (no composer)
-    // get no pill; the body class also hides any already-mounted ones.
-    // The ⋮ chip rides the same track in every chat (read-only included):
-    // it toggles the bubble action bar, the only mouse/keyboard path to the
-    // message menu (right-click needs a mouse).
-    const track = document.createElement("div");
-    track.className = "msg-hover-reply-track";
-    let onHoverReply = null;
-    if (!this.readOnly) {
-      const hoverReply = document.createElement("button");
-      hoverReply.type = "button";
-      hoverReply.className = "msg-hover-reply";
-      hoverReply.title = t("Reply");
-      hoverReply.innerHTML = `${ICO.reply}<span>${escapeHtml(t("Reply"))}</span>`;
-      hoverReply.dataset.hoverAct = "reply"; // delegated: see the row click handler
-      onHoverReply = () => {
-        const it = liveItem();
-        if (!it) return;
-        this._setReply(it);
-        document.getElementById("composer-input")?.focus();
-      };
-      track.appendChild(hoverReply);
-    }
-    const hoverMore = document.createElement("button");
-    hoverMore.type = "button";
-    hoverMore.className = "msg-hover-reply msg-hover-more";
-    hoverMore.title = t("Message actions");
-    hoverMore.setAttribute("aria-label", t("Message actions"));
-    hoverMore.innerHTML = ICO.dots;
-    hoverMore.dataset.hoverAct = "more"; // delegated: see the row click handler
-    const onHoverMore = () => {
-      const it = liveItem();
-      if (!it || this._textSelect) return;
-      // Already open for this message: the bar anchors right over this chip,
-      // so a click here means the user missed it — do nothing, not flicker.
-      if (this._barFor === it.msg.id && this._barCleanup) return;
-      this._msgContextMenu(it, 0, 0, "");
-    };
-    track.appendChild(hoverMore);
-    row.querySelector(".bubble")?.appendChild(track);
+    // One-click reply (desktop hover, issue #26) and the ⋮ action chip are
+    // NOT built here: _ensureHoverTrack creates the track lazily on the
+    // row's first pointerover (delegated listener in _createScroller), so a
+    // freshly rendered list carries no per-bubble buttons. Clicks resolve
+    // through the row delegation in ev.click below.
 
     // Wire up real local file URLs for images / video / audio. When media
     // can't load, show a clear placeholder instead of a broken element.
@@ -3184,7 +3265,7 @@ export class ChatView {
           return;
         }
         // Original, not the bubble thumbnail: full-screen shows full resolution.
-        if (mediaImg.naturalWidth) openImageLightbox(fileUrl(m.filePath), m.fileName || "photo");
+        if (mediaImg.naturalWidth) openImageLightbox(fileUrl(m.filePath), m.fileName || "photo", { from: mediaImg });
       });
       const onImgError = () => {
         if (!alive()) return;
@@ -3199,6 +3280,15 @@ export class ChatView {
         }
         diagnosticsSink.append("error", `img ${m.id} failed to load`);
         const box = mediaImg.closest(".msg-image");
+        // AVIF is a File to the core: a WebView that can't decode it shows
+        // the plain file chip (open/save with another app), not a broken photo.
+        if (box && isAvifAttachment(m)) {
+          const holder = document.createElement("div");
+          holder.innerHTML = fileChipHtml(m);
+          box.replaceWith(holder.firstElementChild);
+          notifyHeight();
+          return;
+        }
         if (box && !box.dataset.failed) {
           box.dataset.failed = "1";
           box.innerHTML = `<div class="media-fail"><div class="media-fail-ico">${ICO.photo}</div><div>${escapeHtml(t("Couldn't load image"))}</div></div>`;
@@ -3346,12 +3436,27 @@ export class ChatView {
     ev.touchcancel = () => endReplySwipe(false);
     ev.click = e => {
       // Formerly own listeners on the avatar and hover chips, which stopped
-      // propagation before the row saw the click.
-      const hoverAct = e.target.closest?.(".msg-hover-reply")?.dataset?.hoverAct;
-      if (hoverAct) {
+      // propagation before the row saw the click. The hover track is built
+      // lazily (_ensureHoverTrack), so the item resolves here from the row.
+      const hoverBtn = e.target.closest?.(".msg-hover-reply");
+      if (hoverBtn) {
         e.stopPropagation();
-        if (hoverAct === "more") onHoverMore();
-        else onHoverReply?.();
+        const it = liveItem();
+        if (!it) return;
+        if (hoverBtn.dataset.hoverAct === "more") {
+          if (this._textSelect) return;
+          // Already open for this message: the bar anchors right over this
+          // chip, so a click here means the user missed it — do nothing,
+          // not flicker.
+          if (this._barFor === it.msg.id && this._barCleanup) return;
+          this._msgContextMenu(it, 0, 0, "");
+        } else if (this._quoteSel?.msgId === m.id) {
+          // A live selection inside this bubble turns the pill into a
+          // fragment quote (it reads "Reply with quote" — _ensureHoverTrack).
+          this._setReplyFragment(m.id, this._quoteSel.fragment);
+        } else {
+          this._setReply(it);
+        }
         return;
       }
       if (onAvatar && e.target.closest?.("velta-avatar")) { e.stopPropagation(); onAvatar(); return; }
@@ -3497,7 +3602,7 @@ export class ChatView {
   async _hydrateCallCard(row, m) {
     let state = null;
     try {
-      state = await this.core.callState?.(m.id) ?? null;
+      state = await memoCardRpc(this._callMemo, `${this.core.accountId}:${m.id}`, () => this.core.callState?.(m.id) ?? null) ?? null;
     } catch { return; } // not a call / backend without calls — keep fallback text
     if (!state || !row.isConnected) return;
     const card = row.querySelector(".call-card");
@@ -3655,9 +3760,9 @@ export class ChatView {
     }
   }
 
-  // Desktop already selects with the mouse and the floating Reply chip.
-  // Same gate as the touch user-select:none rule. A missing matchMedia
-  // (the node tests) still offers the item.
+  // Desktop already selects with the mouse and quotes through the hover
+  // Reply pill. Same gate as the touch user-select:none rule. A missing
+  // matchMedia (the node tests) still offers the item.
   _offerSelectText() {
     try {
       return !matchMedia("(hover: hover) and (pointer: fine)").matches;
@@ -3705,7 +3810,6 @@ export class ChatView {
       this._leaveTextSelection();
     };
     this._textSelect = { row, target, bar, exit };
-    if (this._selChip) this._selChip.hidden = true;
     try {
       const sel = window.getSelection();
       const range = document.createRange();
@@ -3723,7 +3827,7 @@ export class ChatView {
   // Guarded at continuation time against account epoch and chat identity —
   // rows are cached across chat switches, so build-time sessions go stale.
   _hydrateVcardCard(row, m) {
-    this.core.parseVcard(m.filePath).then(([c]) => {
+    memoCardRpc(this._vcardMemo, `${this.core.accountId}:${m.id}`, () => this.core.parseVcard(m.filePath)).then(([c]) => {
       if (!this._isCurrent() || this.chat?.id !== m.chatId || !c) return;
       const card = row.querySelector(".vcard-card");
       const nameEl = row.querySelector("[data-vcard-name]");
@@ -3820,7 +3924,7 @@ export class ChatView {
         onDelete: () => this._commitDelete(heldKey),
       }).map(action => ({ ...action, onClick: () => { if (this._isCurrent(session)) return action.onClick(); } }));
       if (!touch) { this._showActionBar(item, "", held, false, session); return; }
-      showMessageSheet({ reactions: [], items: held });
+      showMessageSheet({ reactions: [], items: held, ...this._sheetAnchor(m.id) });
       return;
     }
     const items = [];
@@ -3998,7 +4102,34 @@ export class ChatView {
       items: [...SHEET_PAIRS.flatMap(k => buckets.get(k)), ...tail],
       links: links.length && !(links.length === 1 && links[0] === pressedClean) ? links : [],
       onOpenLink: (url) => openHttp(url),
+      ...this._sheetAnchor(m.id),
     });
+  }
+
+  // Tablet popover anchor (ui.js wantsMessagePop): the bubble rect and the
+  // chat pane's visible list area — right of the chat list, under the header,
+  // above the composer (the glass composer overlaps the list, so its top wins).
+  // With CSS anchor positioning only the bubble is passed: main.css anchors
+  // the popover to it and clamps to #chat-view / #history-scroll /
+  // #main-composer by anchor name, so nothing is measured here.
+  _sheetAnchor(msgId) {
+    const rowEl = this.listEl?.querySelector?.(`[data-msgid="${msgId}"]`);
+    const bubble = rowEl?.querySelector?.(".bubble");
+    if (bubble && this.scrollEl && anchorPositioningSupported()) {
+      return { anchorEl: bubble, own: rowEl.classList?.contains?.("out") || false };
+    }
+    const anchor = bubble?.getBoundingClientRect?.() || null;
+    const list = this.scrollEl?.getBoundingClientRect?.();
+    if (!anchor || !list) return {};
+    const pane = document.getElementById("chat-view")?.getBoundingClientRect?.() || list;
+    const comp = document.getElementById("main-composer");
+    const compTop = comp && !comp.hidden ? comp.getBoundingClientRect?.()?.top : null;
+    const bottom = compTop > list.top ? Math.min(list.bottom, compTop) : list.bottom;
+    return {
+      anchor,
+      bounds: { left: Math.max(pane.left, list.left), right: Math.min(pane.right, list.right), top: list.top, bottom },
+      own: rowEl.classList?.contains?.("out") || false,
+    };
   }
 
   // Desktop message menu as the bubble action bar: chips anchored above the
@@ -4463,8 +4594,9 @@ export class ChatView {
 
   _renderReplyPreview() {
     const bar = document.getElementById("reply-preview");
-    if (!this.replyTo && !this.editingMsg) { bar.hidden = true; return; }
+    if (!this.replyTo && !this.editingMsg) { bar.hidden = true; syncChatViewState(); return; }
     bar.hidden = false;
+    syncChatViewState();
     // Thread mode locks the composer: the quote-bar X hides (the exit is the
     // panel's "Back to chat", which clears the quote with it).
     document.getElementById("btn-reply-close").hidden = !!this.thread;
@@ -4479,61 +4611,100 @@ export class ChatView {
       : xferVisibleText(this.replyTo.text || this.replyTo.viewtype);
   }
 
-  // Selection → floating "Reply" chip: watches text selections anchored in a
-  // bubble's text and offers quoting just that fragment. Desktop-only
-  // (#113): touch reaches the same action through the in-bubble "Select
-  // text" bar (whose Reply button quotes the fragment), and the floating
-  // chip would only fight the system selection menu for space.
-  _bindSelectionQuote() {
-    try {
-      if (!matchMedia("(hover: hover) and (pointer: fine)").matches) return;
-    } catch { /* no matchMedia (node tests): bind, desktop-assumed */ }
-    const chip = document.createElement("button");
-    chip.id = "sel-quote-chip";
-    chip.type = "button";
-    chip.hidden = true;
-    chip.textContent = t("Reply");
-    chip.addEventListener("pointerdown", e => e.preventDefault()); // keep the selection alive
-    chip.addEventListener("click", () => {
-      const sel = this._pendingQuoteSel;
-      chip.hidden = true;
-      if (sel) this._setReplyFragment(sel.msgId, sel.fragment);
-    });
-    document.body.appendChild(chip);
-    this._selChip = chip;
+  // The hover track (Reply pill + ⋮ action chip) is built lazily on a row's
+  // first pointerover (delegated listener in _createScroller) instead of at
+  // render: a freshly rendered list carries no per-bubble buttons. Once
+  // mounted, the track stays with the (virtual-scroller managed, LRU-cached)
+  // row. Clicks are delegated through the row's ev.click.
+  _ensureHoverTrack(row) {
+    const bubble = row?.querySelector?.(".bubble");
+    if (!bubble) return null;
+    const mounted = bubble.querySelector(".msg-hover-reply-track");
+    if (mounted) return mounted;
+    // Selection mode and Select-text mode own the bubble — no hover chrome
+    // (the .selectable / chat-read-only CSS rules stay as the fallback for
+    // tracks mounted before the mode started).
+    if (this.selection.size || this._textSelect) return null;
+    const track = document.createElement("div");
+    track.className = "msg-hover-reply-track";
+    if (!this.readOnly) {
+      // The pill sits on a full-height track so it sticks for the whole
+      // bubble (issue #26). A live selection inside this bubble turns it
+      // into a fragment quote ("Reply with quote", _setReplyFragment).
+      const hoverReply = document.createElement("button");
+      hoverReply.type = "button";
+      hoverReply.className = "msg-hover-reply";
+      const label = this._quoteSel?.msgId === Number(row.dataset.msgid) ? t("Reply with quote") : t("Reply");
+      hoverReply.title = label;
+      hoverReply.innerHTML = `${ICO.reply}<span>${escapeHtml(label)}</span>`;
+      hoverReply.dataset.hoverAct = "reply"; // delegated: see the row click handler
+      track.appendChild(hoverReply);
+    }
+    // The ⋮ chip rides the same track in every chat (read-only included):
+    // it toggles the bubble action bar, the only mouse/keyboard path to the
+    // message menu (right-click needs a mouse).
+    const hoverMore = document.createElement("button");
+    hoverMore.type = "button";
+    hoverMore.className = "msg-hover-reply msg-hover-more";
+    hoverMore.title = t("Message actions");
+    hoverMore.setAttribute("aria-label", t("Message actions"));
+    hoverMore.innerHTML = ICO.dots;
+    hoverMore.dataset.hoverAct = "more"; // delegated: see the row click handler
+    track.appendChild(hoverMore);
+    bubble.appendChild(track);
+    return track;
+  }
 
+  // Flip a mounted Reply pill between plain Reply and "Reply with quote" as
+  // the in-bubble selection comes and goes.
+  _refreshHoverReply(row) {
+    const btn = row?.querySelector?.(".msg-hover-reply");
+    if (!btn || btn.dataset?.hoverAct !== "reply") return;
+    const label = this._quoteSel?.msgId === Number(row.dataset.msgid) ? t("Reply with quote") : t("Reply");
+    if (btn.title === label) return;
+    btn.title = label;
+    const span = btn.querySelector("span");
+    if (span) span.textContent = label;
+  }
+
+  // Selection → quote-aware hover Reply: watches text selections anchored in
+  // a bubble's text and remembers the selected fragment, so that bubble's
+  // hover Reply pill quotes just that span (_setReplyFragment). The pill is
+  // the only desktop affordance — touch quotes through the in-bubble "Select
+  // text" bar instead (whose Reply button does the same).
+  _bindQuoteSelection() {
     let raf = 0;
-    const schedule = () => {
+    document.addEventListener("selectionchange", () => {
       if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
-        try { this._updateSelChip(); }
-        catch (e) { (window.__chipErr = window.__chipErr || []).push(e.message + " | " + e.stack.split("\n")[1]); }
+        this._updateQuoteSel();
       });
-    };
-    document.addEventListener("selectionchange", schedule);
-    this.scrollEl.addEventListener("scroll", () => { chip.hidden = true; }, { passive: true });
+    });
   }
 
-  _updateSelChip() {
-    const chip = this._selChip;
-    // The in-bubble bar already has Reply. A second floating chip would
-    // sit on top of the same selection.
-    if (this._textSelect) { chip.hidden = true; return; }
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) { chip.hidden = true; return; }
-    const range = sel.getRangeAt(0);
-    const startNode = range.startContainer.nodeType === 3 ? range.startContainer.parentElement : range.startContainer;
-    const row = startNode?.closest?.(".msg-text")?.closest(".msg-row");
-    if (!row || !this.listEl.contains(row) || !row.dataset.msgid) { chip.hidden = true; return; }
-    const fragment = sel.toString().replace(/\s+/g, " ").trim().slice(0, 800);
-    const rect = range.getBoundingClientRect();
-    if (!fragment || !rect || (!rect.width && !rect.height)) { chip.hidden = true; return; }
-    this._pendingQuoteSel = { msgId: Number(row.dataset.msgid), fragment, rect };
-    chip.hidden = false;
-    const z = uiZoom();
-    chip.style.left = Math.max(8, Math.min(rect.left + rect.width / 2 - 36, innerWidth - 84)) / z + "px";
-    chip.style.top = Math.max(8, rect.top - 42) / z + "px";
+  _updateQuoteSel() {
+    let next = null;
+    const sel = window.getSelection?.();
+    // The in-bubble Select-text bar already has its own Reply — a selection
+    // inside it must not also arm the hover pill.
+    if (!this._textSelect && sel && !sel.isCollapsed && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      const startNode = range.startContainer?.nodeType === 3 ? range.startContainer.parentElement : range.startContainer;
+      const row = startNode?.closest?.(".msg-text")?.closest(".msg-row");
+      const fragment = sel.toString().replace(/\s+/g, " ").trim().slice(0, 800);
+      if (row && this.listEl.contains?.(row) && row.dataset.msgid && fragment) {
+        next = { msgId: Number(row.dataset.msgid), fragment };
+      }
+    }
+    const prev = this._quoteSel;
+    if (prev?.msgId === next?.msgId && prev?.fragment === next?.fragment) return;
+    this._quoteSel = next;
+    // Repaint the pill of the row losing the selection and of the row
+    // gaining it (usually the same row, or none while nothing is mounted).
+    const ids = new Set([prev?.msgId, next?.msgId]);
+    ids.delete(undefined);
+    for (const id of ids) this._refreshHoverReply(this.listEl.querySelector?.(`[data-msgid="${id}"]`));
   }
 
   /* ================= composer ================= */
@@ -4663,6 +4834,16 @@ export class ChatView {
         });
       });
     }
+    // Video chip: this attachment only (the default follows the route —
+    // video-compress.js). Cancel stops a running compression; the video
+    // stays staged with the chip off, so the next Send sends the original.
+    document.getElementById("btn-media-shrink").addEventListener("click", () => {
+      const pm = this.pendingMedia;
+      if (!pm || pm.kind !== "video" || pm.stage === "compress") return;
+      pm.shrink = !this._videoPlan(pm).on;
+      this._renderMediaPreview();
+    });
+    document.getElementById("btn-media-stop").addEventListener("click", () => this.pendingMedia?.compressAbort?.abort());
     document.getElementById("btn-media-crop").addEventListener("click", async () => {
       const pm = this.pendingMedia;
       if (!pm || pm.kind !== "image" || !pm.blob) return;
@@ -4678,6 +4859,7 @@ export class ChatView {
       this._lpSeq++;
       const bar = document.getElementById("link-preview-draft");
       if (bar) bar.hidden = true;
+      syncChatViewState();
     });
     bindMenuToggle(document.getElementById("btn-attach"), e => {
       const session = this._session;
@@ -4729,7 +4911,8 @@ export class ChatView {
       if (!this.chat?.isP2p && this.scheduled && sendLaterEnabled()) {
         attachItems.push({ label: "Send later", icon: ICO.clock, onClick: () => this._sendLater() });
       }
-      const menu = showContextMenu(attachItems.map(action => ({ ...action, onClick: () => { if (this._isCurrent(session)) return action.onClick(); } })), x, 8);
+      const menu = showContextMenu(attachItems.map(action => ({ ...action, onClick: () => { if (this._isCurrent(session)) return action.onClick(); } })), x, 8,
+        { anchorEl: anchor, area: "above-start" });
       appendAttachLists(menu, {
         apps: recentApps(this.core.accountId),
         commands: recentCommands(this.core.accountId, session.chatId),
@@ -4750,6 +4933,9 @@ export class ChatView {
         }),
       });
       menu.classList.add("attach-pop");
+      // Anchored (CSS anchor positioning): main.css places it above the
+      // button and caps it at the room above; no measuring.
+      if (menu.classList.contains("anchored")) return menu;
       menu.style.top = "auto";
       menu.style.bottom = (window.innerHeight - r.top + 10) / uiZoom() + "px";
       menu.style.left = x / uiZoom() + "px";
@@ -4833,6 +5019,7 @@ export class ChatView {
         pm.staging = null;
         this._renderMediaPreview();
       }
+      if (pm.kind === "video") pm.vcSupported = await webCodecsSupported();
       pm.photoNote = await this._photoSkipNote(pm);
       if (this.pendingMedia === pm) this._renderMediaRoute();
       await this._planPendingRoute(pm);
@@ -4844,6 +5031,7 @@ export class ChatView {
 
   _clearPendingMedia() {
     this.pendingMedia?.probe?.cancel();
+    this.pendingMedia?.compressAbort?.abort();
     if (this.pendingMedia?.blob && this.pendingMedia.url) URL.revokeObjectURL(this.pendingMedia.url);
     this.pendingMedia = null;
     this._renderMediaPreview();
@@ -4858,8 +5046,18 @@ export class ChatView {
     const replace = document.getElementById("btn-media-replace");
     const webpChip = document.getElementById("btn-media-webp");
     const k2Chip = document.getElementById("btn-media-2k");
+    const shrinkChip = document.getElementById("btn-media-shrink");
+    const stopBtn = document.getElementById("btn-media-stop");
     const pm = this.pendingMedia;
     this._renderMediaRoute();
+    const vp = pm?.kind === "video" ? this._videoPlan(pm) : null;
+    const compressing = pm?.stage === "compress";
+    shrinkChip.hidden = !vp?.offer || compressing;
+    if (!shrinkChip.hidden) {
+      shrinkChip.textContent = vp.chip;
+      shrinkChip.setAttribute("aria-pressed", String(vp.on));
+    }
+    stopBtn.hidden = !compressing;
     thumb.classList.remove("ph-word", "is-video");
     if (pm?.staging) thumb.setAttribute("aria-busy", "true"); else thumb.removeAttribute("aria-busy");
     if (!pm) { bar.hidden = true; thumb.replaceChildren(); name.textContent = ""; crop.hidden = true; replace.hidden = true; webpChip.hidden = true; k2Chip.hidden = true; }
@@ -4898,7 +5096,7 @@ export class ChatView {
     }
     name.textContent = pm.name || (pm.kind === "video" ? t("Video") : pm.kind === "file" ? t("File") : t("Photo"));
     crop.hidden = pm.kind !== "image";
-    replace.hidden = false;
+    replace.hidden = pm.stage === "compress";
     // The photo chips only mean something for an image attachment; the
     // pressed state mirrors the send path (image-compress policy keys).
     webpChip.hidden = k2Chip.hidden = pm.kind !== "image";
@@ -4910,6 +5108,7 @@ export class ChatView {
     // A staged file arms the arrow even with an empty caption (a file with
     // a blank caption already sends on tap).
     syncComposerState(document.getElementById("composer-input"));
+    syncChatViewState();
   }
 
   // Staged video: a button that plays it in Velta's own lightbox player,
@@ -4940,8 +5139,13 @@ export class ChatView {
       pm.probe = probeVideo(urls);
     }
     pm.probe.promise.then((r) => {
-      if (this.pendingMedia !== pm || !card.isConnected) return;
+      if (this.pendingMedia !== pm) return;
+      const hadDuration = pm.duration > 0;
+      if (r.duration > 0) pm.duration = r.duration;
+      if (!card.isConnected) return;
       pm.playUrl = r.src;
+      // The duration feeds the compression estimate (chip + route line).
+      if (!hadDuration && pm.duration > 0) queueMicrotask(() => { if (this.pendingMedia === pm) this._renderMediaPreview(); });
       card.setAttribute("aria-busy", "false");
       card.classList.add("ready");
       if (r.poster) {
@@ -4979,6 +5183,7 @@ export class ChatView {
       const info = ic.sniffImage(bytes);
       const { maxBytes } = ic.coreLimits(mediaQualitySetting());
       if (info.animated || info.format === "gif") return t("Animated — sends as is");
+      if (info.format === "avif") return ""; // always converted to WebP
       if (!info.format) return t("Unsupported format — sends as is");
       if (bytes.length <= Math.min(ic.MIN_BYTES, maxBytes)) return t("Under 256 KB — sends as is");
       if (bytes.length > ic.MAX_INPUT_BYTES) return t("Over 64 MB — sends as is");
@@ -4997,6 +5202,69 @@ export class ChatView {
       if (info.format === "png" && bytes.length <= maxBytes) return t("Lossless PNG — sends as is");
       return "";
     } catch { return ""; }
+  }
+
+  // The compression verdict for a staged video (pure policy + this chip).
+  _videoPlan(pm) {
+    return planVideoCompression({
+      kind: pm?.kind, size: pm?.size, duration: pm?.duration, route: pm?.plan?.route,
+      isP2p: !!this.chat?.isP2p, supported: !!pm?.vcSupported, choice: pm?.shrink ?? null,
+      quality: mediaQualitySetting(),
+    });
+  }
+
+  // Re-encode the staged video in a worker; the strip shows the progress and
+  // a Cancel button. "ok" leaves pm.compressed = { path, name, size } and a
+  // fresh route plan for the new size; "failed" leaves the original staged
+  // (toast + Diagnostics row); "canceled" keeps it staged with the chip off.
+  async _compressPendingVideo(pm, vp) {
+    const abort = pm.compressAbort = new AbortController();
+    pm.stage = "compress";
+    pm.compressPct = 0;
+    this._renderMediaPreview();
+    let r;
+    try {
+      r = await compressVideo({
+        blob: pm.blob || null,
+        urls: pm.blob ? [] : [pm.playUrl, pm.url, pm.corePath ? mediaFallbackUrl(pm.corePath) : null],
+        plan: vp, signal: abort.signal,
+        onProgress: (p) => {
+          if (this.pendingMedia !== pm) return;
+          pm.compressPct = p;
+          this._renderMediaRoute();
+        },
+      });
+    } catch (e) { r = { ok: false, reason: e?.message || String(e) }; }
+    pm.compressAbort = null;
+    pm.stage = null;
+    if (this.pendingMedia !== pm) return "canceled";
+    if (!r.ok && r.reason === "canceled") {
+      pm.shrink = false;
+      diagnosticsSink.append("info", "media: video compression canceled");
+      this._renderMediaPreview();
+      return "canceled";
+    }
+    if (!r.ok) {
+      diagnosticsSink.append("warning", `media: video sent as is (${r.reason})`);
+      toast(t("Couldn't compress the video, so the original is sent"), 5000);
+      this._renderMediaPreview();
+      return "failed";
+    }
+    try {
+      const base = String(pm.name || "").replace(/\.[^.]*$/, "") || "video";
+      const path = await this._writeBlobForSend(`video-${Date.now()}.mp4`, new Uint8Array(await r.blob.arrayBuffer()));
+      pm.compressed = { path, name: `${base}.mp4`, size: r.to };
+      pm.size = r.to;
+      diagnosticsSink.append("info", `media: video compressed ${r.from} → ${r.to} bytes, ${r.width}x${r.height}, ${r.ms} ms`);
+    } catch (e) {
+      diagnosticsSink.append("warning", `media: compressed video not written (${e?.message || e}), sending the original`);
+      this._renderMediaPreview();
+      return "failed";
+    }
+    pm.plan = undefined;
+    this._renderMediaPreview();
+    await this._planPendingRoute(pm); // the new size picks its own route
+    return "ok";
   }
 
   async _planPendingRoute(pm) {
@@ -5038,8 +5306,20 @@ export class ChatView {
     // Size unknown yet (xfer_file_size still reading a sealed upload): the
     // check is running all the same, so say so.
     const checking = pm?.checking && (pm.size == null || Number(pm.size) > XFER_THRESHOLD);
-    const stage = pm?.staging ? t("Preparing file…") : pm?.stage === "dash" ? t("Preparing for Velta Dash…") : "";
-    el.textContent = [pm?.size != null ? formatBytes(pm.size) : "", stage || plan?.text || (checking ? t("Checking how to send…") : ""), pm?.photoNote || ""]
+    const stage = pm?.staging ? t("Preparing file…") : pm?.stage === "dash" ? t("Preparing for Velta Dash…")
+      : pm?.stage === "compress" ? t("Compressing video… {percent}%", { percent: Math.round((pm.compressPct || 0) * 100) }) : "";
+    // A video the chip will shrink: the estimate, and "fits email" in place
+    // of the too-big-for-email verdict when the shrink makes it deliverable.
+    const vp = pm?.kind === "video" && !pm.compressed ? this._videoPlan(pm) : null;
+    const fits = vp?.on && plan?.route === "blocked" && vp.fitsEmail;
+    const routeText = fits ? "" : plan?.text;
+    const vNote = vp?.on && vp.estimate && !stage
+      ? t(fits ? "About {size} after compression, fits email" : "About {size} after compression", { size: formatBytes(vp.estimate) }) : "";
+    // A video the plan refuses outright says why in the strip (photos already
+    // do via photoNote) — a silent no-offer reads as broken (#655 follow-up).
+    const vSkip = vp && !vp.offer && VIDEO_SKIP_NOTE[vp.reason]
+      ? t(VIDEO_SKIP_NOTE[vp.reason]) : "";
+    el.textContent = [pm?.size != null ? formatBytes(pm.size) : "", stage || routeText || (checking ? t("Checking how to send…") : ""), vNote, vSkip, pm?.photoNote || ""]
       .filter(Boolean).join(" · ");
     el.dataset.route = plan?.route || "";
     el.classList.toggle("is-busy", !!(stage || (checking && !plan)));
@@ -5094,9 +5374,18 @@ export class ChatView {
   async _sendPendingMediaNow(session, pm) {
     if (pm?.planning) await pm.planning;
     if (!this._isCurrent(session) || this.pendingMedia !== pm) return;
+    const input = document.getElementById("composer-input");
+    // WebCodecs compression (video-compress.js) before anything else: it can
+    // turn a blocked (too big for email) video into one email delivers, and
+    // the smaller file then takes the normal route. Failure sends the original.
+    const vp = pm.kind === "video" && !pm.compressed ? this._videoPlan(pm) : null;
+    if (vp?.on && !(pm.plan?.route === "blocked" && !vp.fitsEmail)) {
+      input.readOnly = true;
+      const r = await this._compressPendingVideo(pm, vp);
+      if (r === "canceled" || !this._isCurrent(session) || this.pendingMedia !== pm) return;
+    }
     // Too big for email and Dash cannot deliver: keep it staged, say why.
     if (pm.plan?.route === "blocked") { errToast(pm.plan.text); return; }
-    const input = document.getElementById("composer-input");
     const text = input.value.trim();
     // A Dash send keeps the strip, with "Preparing for Velta Dash…" and the
     // busy ring, until the offer is ready: copying and hashing a big file
@@ -5116,10 +5405,12 @@ export class ChatView {
       // bytes/path on any skip or failure; a transcoded blob has no core path,
       // so it takes the write-to-uploads branch below.
       let sendBlob = pm.blob;
+      let sendViewtype = pm.viewtype || (pm.kind === "file" ? "file" : pm.kind);
       const ic = pm.kind === "image" && pm.blob ? await import("./image-compress.js") : null; // lazy (fix 5)
       // WebP (Compress photos) and the 2k resize are separate settings; the
       // step runs when either is on, so a resize can happen with WebP off.
-      if (ic && (ic.compressEnabled() || ic.resizeEnabled())) {
+      // AVIF always runs it: the photo goes out as WebP (see image-compress).
+      if (ic) {
         const r = await ic.compressImage(pm.blob, {
           name: pm.name, quality: mediaQualitySetting(),
           webp: ic.compressEnabled(), resize: ic.resizeEnabled(),
@@ -5128,8 +5419,14 @@ export class ChatView {
           ? `media: photo transcoded ${r.from} → ${r.to} bytes`
           : `media: photo sent as is (${r.reason})`);
         if (r.transcoded) { sendBlob = r.blob; filePath = null; pm.size = sendBlob.size; }
+        // An AVIF that stayed AVIF (animated, no decoder) is a File: the core
+        // cannot decode it and must not be asked to recode it as an Image.
+        else if (r.format === "avif") sendViewtype = "file";
       }
-      if (filePath) {
+      if (pm.compressed) {
+        filePath = pm.compressed.path;
+        filename = pm.compressed.name;
+      } else if (filePath) {
         filename = filePath.replace(/\\/g, "/").split("/").pop();
       } else {
         if (!sendBlob) throw new Error(t("Nothing to send"));
@@ -5178,7 +5475,7 @@ export class ChatView {
         }
       }
       if (dash) unstage(); // policy says email after all
-      const msg = await this._sendArchivedAware(session.chatId, { text: prefix + text, viewtype: pm.viewtype || (pm.kind === "file" ? "file" : pm.kind), file: filePath, filename, quoteId, quoteText });
+      const msg = await this._sendArchivedAware(session.chatId, { text: prefix + text, viewtype: sendViewtype, file: filePath, filename, quoteId, quoteText });
       if (!this._isCurrent(session)) return;
       this.appendOutgoing(msg);
       this.onChatsChanged();
@@ -5228,6 +5525,7 @@ export class ChatView {
     this._lpDismissed = null;
     const bar = document.getElementById("link-preview-draft");
     if (bar) bar.hidden = true;
+    syncChatViewState();
   }
 
   async _refreshLinkPreview() {
@@ -5242,6 +5540,7 @@ export class ChatView {
     if (!url || !bar) {
       this._lpPreview = null;
       if (bar) bar.hidden = true;
+      syncChatViewState();
       return;
     }
     if (this._lpPreview?.url === url && !bar.hidden) return;
@@ -5257,12 +5556,14 @@ export class ChatView {
       if (urlNow !== url) return;
       this._lpPreview = null;
       bar.hidden = true;
+      syncChatViewState();
       return;
     }
     this._lpPreview = { url, preview };
     const body = bar.querySelector("[data-lp-body]");
     if (body) body.innerHTML = linkPreviewCardHtml(preview, url, { link: false });
     bar.hidden = false;
+    syncChatViewState();
   }
 
   // Bake the composer card to WebP (JPEG if the webview won't) and send it.
@@ -5391,6 +5692,7 @@ export class ChatView {
       if (label) label.textContent = t("Recording 0:00");
     }
     syncComposerState(document.getElementById("composer-input"));
+    syncChatViewState();
   }
 
   // Record, then send the blob as a Voice message with a real file. A voice
@@ -5514,27 +5816,51 @@ export class ChatView {
     const invoke = tauriInvoke();
     let quote = null;
     let sent = 0;
+    const loop = String(session.chatId || "").startsWith("p2p:") || String(session.chatId || "").startsWith("p2pg:");
     for (let i = 0; i < paths.length; i++) {
       if (!this._isCurrent(session)) return;
       const picked = paths[i];
       let resolved;
-      if (/^content:\/\//.test(picked)) {
-        resolved = await invoke("resolve_content_uri", { uri: picked, filename: `${Date.now()}-${i}`, encrypt: true });
-      } else {
-        await invoke("allow_picked_path", { path: picked }).catch(e => rustLog(`allow_picked_path: ${e}`));
-        resolved = await resolveAttachmentPath(picked, picked.replace(/\\/g, "/").split("/").pop());
+      try {
+        if (/^content:\/\//.test(picked)) {
+          resolved = await invoke("resolve_content_uri", { uri: picked, filename: `${Date.now()}-${i}`, encrypt: true });
+        } else {
+          await invoke("allow_picked_path", { path: picked }).catch(e => rustLog(`allow_picked_path: ${e}`));
+          resolved = await resolveAttachmentPath(picked, picked.replace(/\\/g, "/").split("/").pop());
+        }
+        if (!this._isCurrent(session)) return;
+        if (!resolved) throw new Error("unresolved");
+        if (!quote) quote = this._takeQuote();
+        const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
+        resolved = (await this._heicToPhoto(resolved, picked)) || resolved;
+        if (!this._isCurrent(session)) return;
+        const picked1 = await this._avifPhotoForSend(resolved, String(resolved).replace(/\\/g, "/").split("/").pop() || "image");
+        if (!this._isCurrent(session)) return;
+        const msg = await this._sendArchivedAware(session.chatId, {
+          text: q.prefix, viewtype: picked1.viewtype, file: picked1.path, filename: picked1.name,
+          quoteId: q.quoteId, quoteText: q.quoteText,
+        });
+        if (!this._isCurrent(session)) return;
+        this.appendOutgoing(msg);
+        sent++;
+      } catch (err) {
+        if (!this._isCurrent(session)) return;
+        if (!loop) {
+          errToast(t("Could not send image: ") + (err?.message || err));
+          continue;
+        }
+        if (!quote) quote = this._takeQuote();
+        const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
+        const name = String(resolved || picked).replace(/\\/g, "/").split("/").pop() || "image";
+        const msg = await this._sendArchivedAware(session.chatId, {
+          text: q.prefix, viewtype: "image", file: resolved || picked, filename: name,
+          quoteId: q.quoteId, quoteText: q.quoteText,
+          sendError: String(err?.message || err),
+        }).catch(() => null);
+        if (!this._isCurrent(session)) return;
+        if (msg) this.appendOutgoing(msg);
+        sent++;
       }
-      if (!this._isCurrent(session) || !resolved) return;
-      if (!quote) quote = this._takeQuote();
-      const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
-      const name = String(resolved).replace(/\\/g, "/").split("/").pop() || "image";
-      const msg = await this._sendArchivedAware(session.chatId, {
-        text: q.prefix, viewtype: "image", file: resolved, filename: name,
-        quoteId: q.quoteId, quoteText: q.quoteText,
-      });
-      if (!this._isCurrent(session)) return;
-      this.appendOutgoing(msg);
-      sent++;
     }
     if (sent) this.onChatsChanged();
   }
@@ -5551,10 +5877,12 @@ export class ChatView {
         const ext = String(name.split(".").pop() || "png").toLowerCase().replace(/[^a-z0-9]/g, "") || "png";
         const bytes = new Uint8Array(await file.arrayBuffer());
         const path = await this._writeBlobForSend(`image-${Date.now()}-${sent}.${ext}`, bytes);
+        const one = await this._avifPhotoForSend(path, name, bytes, file.type);
+        if (!this._isCurrent(session)) return;
         if (!quote) quote = this._takeQuote();
         const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
         const msg = await this._sendArchivedAware(session.chatId, {
-          text: q.prefix, viewtype: "image", file: path, filename: name,
+          text: q.prefix, viewtype: one.viewtype, file: one.path, filename: one.name,
           quoteId: q.quoteId, quoteText: q.quoteText,
         });
         if (!this._isCurrent(session)) return;
@@ -5564,6 +5892,31 @@ export class ChatView {
       if (sent) this.onChatsChanged();
     } catch (err) {
       if (this._isCurrent(session)) errToast(t("Could not send image: ") + (err?.message || err));
+    }
+  }
+
+  // One photo of a multi-pick (#120) that skips the composer strip. AVIF goes
+  // through the same conversion as a staged photo: WebP (a real Image for
+  // every client), or the original as a File when it stays AVIF. Anything
+  // else is returned unchanged as an Image.
+  async _avifPhotoForSend(path, name, bytes = null, mime = "") {
+    const same = { path, name, viewtype: "image" };
+    if (!isAvifAttachment({ fileMime: mime, fileName: name, filePath: path })) return same;
+    try {
+      const ic = await import("./image-compress.js"); // lazy (fix 5)
+      const src = bytes || await attachmentBytes(this.core, path);
+      const r = await ic.compressImage(new Blob([src], { type: "image/avif" }), {
+        name, quality: mediaQualitySetting(), webp: ic.compressEnabled(), resize: ic.resizeEnabled(),
+      });
+      diagnosticsSink.append("info", r.transcoded
+        ? `media: avif photo transcoded ${r.from} → ${r.to} bytes`
+        : `media: avif photo sent as a file (${r.reason})`);
+      if (!r.transcoded) return { path, name, viewtype: "file" };
+      const out = new Uint8Array(await r.blob.arrayBuffer());
+      return { path: await this._writeBlobForSend(`image-${Date.now()}.webp`, out), name: r.name, viewtype: "image" };
+    } catch (err) {
+      diagnosticsSink.append("warning", `media: avif convert failed: ${err?.message || err}`);
+      return { path, name, viewtype: "file" };
     }
   }
 
@@ -5795,7 +6148,7 @@ export class ChatView {
 
     let filters;
     if (kind === "image") {
-      filters = [{ name: t("Images"), extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"] }];
+      filters = [{ name: t("Images"), extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"] }];
     } else if (kind === "video") {
       filters = [{ name: t("Videos"), extensions: ["mp4", "mov", "mkv", "avi", "webm"] }];
     } else {
@@ -5869,7 +6222,7 @@ export class ChatView {
       // after the copy+seal pass. Images stay synchronous (small), content://
       // URIs already stream in Rust, and a small file still sends at once.
       const pickedNameEarly = String(picked).replace(/\\/g, "/").split("/").pop() || "";
-      const imageExt = kind !== "video" && ["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(extOf(pickedNameEarly).toLowerCase());
+      const imageExt = kind !== "video" && ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"].includes(extOf(pickedNameEarly).toLowerCase());
       if (!imageExt && !/^content:\/\//.test(picked) && (kind === "video" || (kind === "file" && !this.chat?.isP2p))) {
         const pickedName = pickedNameEarly || "attachment";
         const pickedExt = extOf(pickedName).toLowerCase();
@@ -5914,7 +6267,7 @@ export class ChatView {
       // Images and videos go through the pending-attachment strip (caption =
       // composer text); other files send immediately as before. A HEIC that
       // stayed HEIC is a photo only where this WebView can show it.
-      const exts = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" };
+      const exts = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif" };
       const lower = extOf(resolved).toLowerCase();
       const heic = lower === "heic" || lower === "heif";
       const isImage = Object.keys(exts).includes(lower) || (heic && await this._imageDecodes(resolved));
@@ -5988,7 +6341,7 @@ export class ChatView {
         diagnosticsSink.append("info", `drop: staged ${name}`);
         return;
       }
-      const images = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" };
+      const images = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif" };
       if (!images[ext] && !this.chat?.isP2p) {
         const s = await invoke("xfer_file_size", { path: picked }).catch(() => null);
         if (!this._isCurrent(session)) return;
@@ -6030,12 +6383,12 @@ export class ChatView {
     const invoke = tauriInvoke();
     if (!invoke || !(await import("./image-compress.js")).compressEnabled()) return null;
     try {
-      const photo = await invoke("convert_heic_photo", { uri: contentUri, filename: name });
+      const photo = await withTimeout(invoke("convert_heic_photo", { uri: contentUri, filename: name }), loopSendMs.wait, "convert_heic_photo");
       if (photo) diagnosticsSink.append("info", `HEIC photo converted for sending: ${String(photo).replace(/\\/g, "/").split("/").pop()}`);
       return photo || null;
     } catch (err) {
       diagnosticsSink.append("warning", `HEIC convert failed: ${err?.message || err}`);
-      return null;
+      throw err;
     }
   }
 
@@ -6121,7 +6474,7 @@ export class ChatView {
     if (kind !== "send") {
       if (kind === "staged") { /* staged above */ } else if (kind === "image") {
         const path = resolved[0];
-        const exts = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" };
+        const exts = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif" };
         const bytes = await attachmentBytes(this.core, path);
         if (!this._isCurrent(session)) return null;
         const name = path.replace(/\\/g, "/").split("/").pop() || "image";
@@ -6363,11 +6716,14 @@ export class ChatView {
       // Remembered position gate: only a genuine user scroll (input within
       // the last 1.5 s, which covers touch momentum) moves off the bottom —
       // programmatic settles and seeks never fabricate an anchor.
+      // One layout read per scroll event (#682): _nearBottom() forces style
+      // + layout, and nothing between the two checks mutates the scroller.
+      const nearBottom = this._nearBottom();
       if (!this._settling) {
-        if (this._nearBottom()) this._userAway = false;
+        if (nearBottom) this._userAway = false;
         else if (Date.now() - this._userScrollAt < 1500) this._userAway = true;
       }
-      if (this._nearBottom()) {
+      if (nearBottom) {
         if (this.hasNewer) this._loadNewer();
         else this._hideGoDown();
       } else if (this.goDownBtn.hidden) {

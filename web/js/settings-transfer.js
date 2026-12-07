@@ -108,6 +108,7 @@ const fmtNum = n => String(n);
 
 export const SETTINGS = [
   oneOf("theme", "Theme", "dw-theme", [["auto", "auto"], ["dark", "dark"], ["light", "light"], ["brutal", "brutal"]], "auto"),
+  oneOf("chat-header", "Chat header", "velta-header", [["gradient", "gradient"], ["wash", "wash"], ["off", "off"]], "gradient", { removeAt: "gradient" }),
   oneOf("language", "Language", "velta-lang", [["english", "en"], ["french", "fr"], ["russian", "ru"]], "en", { removeAt: "en" }),
   offByDefault("amoled", "Pure black (AMOLED)", "velta-amoled"),
   oneOf("interface-scale", "Interface scale", "velta-ui-scale", SCALES, "1", { removeAt: "1" }),
@@ -140,6 +141,7 @@ export const SETTINGS = [
   onByDefault("notify-vibration", "Vibration (Android)", "velta-notify-vibration"),
   onByDefault("notify-sounds", "In-chat sounds (Android)", "velta-notify-sounds"),
   onByDefault("notify-calls", "Call notifications", "velta-notify-calls"),
+  oneOf("call-policy", "Calls", "velta-call-policy", [["off", "off"], ["known", "known"], ["everyone", "everyone"]], "everyone", { removeAt: "everyone" }),
   oneOf("image-quality", "Image quality", "velta-media-quality", [["standard", "0"], ["compact", "1"]], "0"),
   onByDefault("compress-photos", "Compress photos", "velta-compress-photos"),
   onByDefault("resize-photos", "Resize photos to 2k", "velta-resize-photos"),
@@ -162,6 +164,8 @@ export const SETTINGS = [
   offByDefault("glass-composer", "Liquid glass composer", "velta-glass-composer"),
   onByDefault("send-later", "Send later", "velta-send-later"),
   onByDefault("read-receipts", "Read receipts", "velta-mdns"),
+  onByDefault("client-marker", "Tell contacts I use Velta", "velta-client-marker"),
+  onByDefault("newest-first", "Sync latest messages first", "velta-newest-first"),
   onByDefault("remember-scroll", "Remember scroll position", "velta-remember-scroll"),
   onByDefault("local-chat-typing", "Local chat typing hints", "velta-p2p-typing"),
   onByDefault("loop-seal-media", "Encrypt stored media", "velta-p2p-seal"),

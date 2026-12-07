@@ -11,6 +11,7 @@
 // back to the account-wide (global) list. Storage failures degrade to
 // "no history", never an error.
 import { t } from "./i18n.js";
+import { anchorPositioningSupported } from "./anchor-pos.js";
 
 export const KEY = "velta-recent-commands";
 export const MAX = 10;
@@ -110,7 +111,7 @@ export function attachRecentCommands(input, anchor, getCtx) {
     if (!pop) {
       pop = doc.createElement("ul");
       pop.id = "recent-commands";
-      pop.className = "recent-commands-pop";
+      pop.className = "recent-commands-pop" + (anchorPositioningSupported() ? " anchored" : "");
       pop.setAttribute("role", "listbox");
       pop.setAttribute("aria-label", t("Recent commands"));
       // pointerdown + preventDefault: keep focus (and the Android soft

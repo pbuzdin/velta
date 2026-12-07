@@ -18,9 +18,10 @@ import { adminCaps, adminBadgeHtml, adminInfoText, canRemoveMember } from "./adm
 import { mentionsMe, fprCode } from "./mentions.js";
 import { mutedChatAllows, mentionInMutedOn } from "./notify-policy.js";
 import { buildAvatarSvg, setFingerprintSource, fingerprintFor, fingerprintFromVcard, fingerprintGroups, cachedFingerprintIsDerived, relayAddresses } from "./avatar.js";
-import { ChatView, setAvatarProfileOpener, saveAttachmentFile, openAttachmentFile } from "./chat-view.js";
+import { ChatView, setAvatarProfileOpener, saveAttachmentFile, openAttachmentFile, syncChatViewState } from "./chat-view.js";
 import { mediaSectionsHtml, mountChatMedia } from "./chat-media.js";
 import { initCalls } from "./calls.js";
+import { callAllowedForChat, callAllowedForChatId } from "./call-policy.js";
 import { initWebxdc, openWebxdc, prefetchInfo, appIconUrl } from "./webxdc-manager.js";
 import { initGroupCallUi } from "./group-call-ui.js";
 import { notePushDiagnostic, relaySupportsPush } from "./relay-push.js";
@@ -44,11 +45,17 @@ const loadSettingsTransfer = () => import("./settings-transfer.js");
 const loadWsRelaysModal = () => import("./ws-relays-modal.js");
 const loadScheduledUi = () => import("./scheduled-ui.js");
 const loadIdentityBackup = () => import("./identity-backup.js");
+// Android-only drawer section / PWA-only Web Push: never needed at boot on Tauri.
+const loadPushSettings = () => import("./push-settings.js");
+const loadWebPush = () => import("./web-push.js");
 const showWsRelaysModal = () => loadWsRelaysModal().then((m) => m.showWsRelaysModal());
 // Boot parse/eval marks stay cheap when debug is off; measures log only
-// with VELTA_DEBUG (localStorage velta-debug=1 or ?debug).
+// with VELTA_DEBUG (localStorage velta-debug=1 or ?debug). Phase times are
+// ALSO kept in bootTimes (plain Map) — the User Timing buffer is not trusted
+// for __veltaPerf: WebViews drop or clear entries on long sessions.
+const bootTimes = new Map();
 function bootMark(name) {
-  try { performance.mark(name); } catch {}
+  try { bootTimes.set(name, performance.now()); performance.mark(name); } catch {}
 }
 function bootMeasure() {
   if (!VELTA_DEBUG) return;
@@ -69,6 +76,35 @@ function bootMeasure() {
     log("velta-boot:core-to-ui");
   } catch {}
 }
+// Bench harness (#0): one surface for the boot phases above and the per-method
+// RPC latency histogram recorded in rpc-core.js. From any dev console:
+// __veltaPerf.dump() prints boot phases + the 20 hottest RPCs; e2e rigs can
+// read the returned object instead of scraping the console.
+window.__veltaPerf = {
+  boot() {
+    const at = (n) => bootTimes.get(n) ?? null;
+    const imports = at("velta-boot:imports"), core = at("velta-boot:core"), ui = at("velta-boot:ui");
+    const account = at("velta-boot:account"), drawer = at("velta-boot:drawer"), chatview = at("velta-boot:chatview");
+    const diff = (a, b) => a != null && b != null ? +(b - a).toFixed(1) : null;
+    return {
+      "to-imports": imports,
+      "imports-to-core": diff(imports, core),
+      "core-to-ui": diff(core, ui),
+      "core-to-account": diff(core, account),
+      "account-to-drawer": diff(account, drawer),
+      "drawer-to-chatview": diff(drawer, chatview),
+      "chatview-to-ui": diff(chatview, ui),
+    };
+  },
+  rpc() { return core?.perfSummary ? core.perfSummary() : []; },
+  dump({ top = 20 } = {}) {
+    const boot = this.boot();
+    const rpc = this.rpc().slice(0, top);
+    const rows = rpc.map((e) => `${e.method}  n=${e.count}  total=${e.total}ms  avg=${e.avg.toFixed(1)}ms  max=${e.max}ms`);
+    console.log(`[velta-perf] boot ${JSON.stringify(boot)}\n[velta-perf] top RPCs:\n${rows.join("\n")}`);
+    return { boot, rpc };
+  },
+};
 const acquireCode = async (opts) => (await loadQrScan()).acquireCode(opts);
 // Same handle as qr-scan.js mountScanner; calls made before the module
 // arrives are replayed (start) or cancel the mount (destroy).
@@ -95,8 +131,6 @@ import { parseSharePayload, shareTextIfUnconsumed, sharePlan, createShareInbox, 
 import { linkPreviewMode, setLinkPreviewMode, LINK_PREVIEW_LABELS, setLinkPreviewProxySource, activeProxyUrl, shellProxy } from "./link-preview.js";
 import { clearReveals, textOnlyMode, setTextOnlyMode, TEXT_ONLY_LABELS } from "./text-only-mode.js";
 import { shouldAskRoaming, dismissRoamingHintForever } from "./roaming-hint.js";
-import { wirePushSection } from "./push-settings.js";
-import { wireWebPushSection, refreshWebPush } from "./web-push.js";
 import { extractProxyLink, acceptProxyLink, makeChooser, openProxySettings, refreshProxyStatus, proxyOffered, proxyStatus, describeProxy, initProxyDiagnostics } from "./proxy.js";
 import { isAndroid, isTauri, tauriInvoke, rustLog } from "./tauri.js";
 import { ScheduledRunner, localStore, tauriStore } from "./scheduled.js";
@@ -108,6 +142,7 @@ import { DASH_SVG, ICON, LOOP_SVG, P, svg } from "./icons.js";
 import { dashState, dashExplainer, irohXferEnabled, peerCapabilityKey, xferVisibleText } from "./iroh-xfer.js";
 import { startCoreWatchdog } from "./core-watchdog.js";
 import { createMediaCatchup } from "./media-catchup.js";
+import { runViewTransition, canViewTransition } from "./view-transitions.js";
 
 // #286: module-top so boot-time relay status refreshes never hit a TDZ.
 const relayFailoverLog = createFailoverLog();
@@ -166,8 +201,18 @@ let chatListInFlight = null;
 // Incremental chat list (issue #25): what changed since the last refresh,
 // fed by the core's ChatlistChanged / ChatlistItemChanged events, and the
 // mapped items of the last refresh (per account epoch).
-let chatListDirty = { all: true, order: false, ids: new Set() };
-let chatItemCache = null; // { epoch, ids: number[], byId: Map<id, chat|null> }
+// `visible` asks the next partial refresh to also refetch every hydrated
+// item (resume / 5-minute tick — #682), so rows on screen stay fresh without
+// an O(#chats) item fetch.
+let chatListDirty = { all: true, order: false, visible: false, ids: new Set() };
+// byId holds items only for hydrated rows when `windowed` is set (#682):
+// boot and full refreshes fetch the first screen of items, the rest are
+// id-only stubs ({ id, ghost: true }) until they approach the viewport.
+let chatItemCache = null; // { epoch, ids: number[], byId: Map<id, chat|null>, windowed: boolean }
+// Set when a refresh was requested while the chats view was not on screen:
+// the render is gated anyway, so the fetch is deferred until the user
+// returns to the chats view (issue #678 finding 3).
+let chatListHiddenDirty = false;
 let diagnosticsRowTimer = null;
 let chatNavigation = 0;
 let drawer = null;
@@ -436,6 +481,7 @@ function openDiagnosticsChat() {
   $("no-chat").hidden = true;
   $("chat-view").hidden = false;
   document.querySelector(".app").classList.add("chat-open");
+  document.body.classList.add("chat-open"); // #682: body mirror for the CSS state class
   const head = document.createElement("velta-chat-head");
   head.setData(diagnostics.getChat());
   $("chat-head-info").replaceChildren(head);
@@ -443,6 +489,7 @@ function openDiagnosticsChat() {
   $("main-composer").hidden = true;
   $("diagnostic-actions").hidden = false;
   $("reply-preview").hidden = true;
+  syncChatViewState();
   // Logging / DevTools switches reflect their runtime state on every open —
   // the persisted flag is the source of truth, the checkbox follows. Both
   // are shell-only (#458): the PWA has no velta.log file and no DevTools
@@ -739,7 +786,7 @@ if (window.__TAURI__) {
   // knows this device is NOT storing the database encrypted, or why
   // encrypted profiles cannot open. Dismissible for the session only.
   try {
-    invoke("get_db_key_issue").then((issue) => {
+    const showDbKeyIssue = (issue) => {
       if (!issue || document.getElementById("db-key-notice")) return;
       const missing = issue === "key-missing";
       const el = document.createElement("div");
@@ -757,7 +804,9 @@ if (window.__TAURI__) {
       close.setAttribute("aria-label", t("Dismiss"));
       close.addEventListener("click", () => el.remove());
       document.body.appendChild(el);
-    }).catch(() => {});
+    };
+    listen("velta-db-key-issue", ev => showDbKeyIssue(ev.payload));
+    invoke("get_db_key_issue").then(showDbKeyIssue).catch(() => {});
   } catch (e) {
     console.warn("[velta] db-key notice setup failed:", e);
   }
@@ -1018,9 +1067,13 @@ function wireFingerprints() {
       addrOf: async (contactId) => (await core.getContact(contactId))?.addr || "",
       // get_contact_encryption_info throws for contact 1; make_vcard carries
       // the public key, whose OpenPGP fingerprint is the real identity.
-      selfFingerprint: async () => core.makeVcard
-        ? fingerprintFromVcard(await core.makeVcard([1]))
-        : null,
+      // #682: the first chat-list rows ask for this during first paint —
+      // wait for an idle slot before paying the make_vcard RPC.
+      selfFingerprint: async () => {
+        if (!core.makeVcard) return null;
+        await idlePromise();
+        return fingerprintFromVcard(await core.makeVcard([1]));
+      },
     },
   );
 }
@@ -1031,7 +1084,7 @@ core.addEventListener("account-changing", () => {
   chatListRefreshTimer = null;
   chatListInFlight = null;
   chatItemCache = null;
-  chatListDirty = { all: true, order: false, ids: new Set() };
+  chatListDirty = { all: true, order: false, visible: false, ids: new Set() };
   state.chats = [];
   state.chatListError = null;
   state.contactBotsError = null;
@@ -1201,6 +1254,17 @@ function parseConnectivityHtml(html) {
   const smtpVia = (html.match(/<span class="smtp-via">([^<]+)<\/span>/) || [])[1] || null;
   return { segs: out, smtpState, smtpVia };
 }
+
+// #682 boot hygiene: non-critical boot RPCs (relay HTML, system info,
+// contact sweep, self vCard) wait for an idle slot so they never compete
+// with the first chat-list paint. requestIdleCallback fires after the first
+// render; the setTimeout fallback (WebViews without rIC) still lands behind
+// boot's awaited work. Function declarations: boot code runs before this line.
+function deferIdle(fn) {
+  if (typeof window !== "undefined" && window.requestIdleCallback) window.requestIdleCallback(fn);
+  else setTimeout(fn, 0);
+}
+function idlePromise() { return new Promise(res => deferIdle(res)); }
 
 // Relay-status refresh coalescing. refreshRelayStatus is driven by
 // connectivity-changed, but its own get_connectivity RPCs make the core
@@ -1505,7 +1569,9 @@ core.addEventListener?.("smtp-message-sent", () => {
   if (relaySendErrorState.clear()) renderRelayLine();
 });
 renderRelayLine();
-refreshRelayStatus();
+// #682: the boot relay refresh (get_connectivity + get_connectivity_html)
+// is status chrome — keep it off the first-paint critical path.
+deferIdle(() => refreshRelayStatus());
 
 /* ---------------- theme ---------------- */
 // theme: "auto" (follow the system, default) | "dark" | "light".
@@ -1592,8 +1658,10 @@ function refreshAfterSettingsApply(keys) {
   // Strings are baked at render. Boot reapplies theme, scale and core copies.
   if (has("language")) { location.reload(); return; }
   if (has("theme") || has("amoled")) { state.theme = localStorage.getItem("dw-theme") || "auto"; applyTheme(); }
+  if (has("chat-header") && state.activeChatHead?.chat) replaceChatHead(state.activeChatHead.chat);
   if (has("loop-seal-media")) applyP2pSeal(p2pSealOn());
   if (has("glass-composer")) window.dispatchEvent(new Event("velta-glass-pref"));
+  if (has("call-policy")) window.dispatchEvent(new Event("velta-call-policy-changed"));
   if (has("interface-scale")) applyUiScale();
   if (["message-text-size", "message-corners", "accent-color", "hyphenation"].some(has)) {
     globalThis.VeltaChatAppearance?.apply();
@@ -1609,15 +1677,30 @@ function refreshAfterSettingsApply(keys) {
     renderChatList();
   }
   // Per-account core mirrors (same calls as the drawer handlers).
-  const cfg = [["image-quality", "media_quality", "velta-media-quality", "0"], ["auto-download-limit", "download_limit", "velta-download-limit", "204800"], ["read-receipts", "mdns_enabled", "velta-mdns", null]];
+  const cfg = [["image-quality", "media_quality", "velta-media-quality", "0"], ["auto-download-limit", "download_limit", "velta-download-limit", "204800"], ["read-receipts", "mdns_enabled", "velta-mdns", null], ["client-marker", "ui.velta.client_marker", "velta-client-marker", null], ["newest-first", "ui.velta.fetch_newest_first", "velta-newest-first", null]];
   for (const [k, coreKey, lsKey, dflt] of cfg) {
     if (!has(k)) continue;
-    const v = lsKey === "velta-mdns" ? (localStorage.getItem(lsKey) === "0" ? "0" : "1") : (localStorage.getItem(lsKey) || dflt);
+    const v = lsKey === "velta-mdns" ? (localStorage.getItem(lsKey) === "0" ? "0" : "1")
+      : lsKey === "velta-client-marker" ? clientMarkerValue()
+      : lsKey === "velta-newest-first" ? newestFirstValue()
+      : (localStorage.getItem(lsKey) || dflt);
     core.setConfig?.(coreKey, v).catch(err => errToast(t("Couldn't save {key}: {why}", { key: k, why: err?.message || err })));
   }
   // Drawer labels/radios/switches read storage at build time.
   rebuildDrawer();
 }
+
+// #659: "Tell contacts I use Velta". Core reads ui.velta.client_marker; "0"
+// stops the encrypted Chat-Velta-Client header. localStorage
+// velta-client-marker ("0" = off) is the device-wide source of truth.
+// Function declarations (hoisted): boot code may run before this line.
+function clientMarkerValue() { return localStorage.getItem("velta-client-marker") === "0" ? "0" : "1"; }
+
+// #479: "Sync latest messages first". Core reads ui.velta.fetch_newest_first;
+// "0" fetches a backlog oldest-first like upstream, anything else walks it
+// newest-first. localStorage velta-newest-first ("0" = off) is the
+// device-wide source of truth, copied into every account like the switches above.
+function newestFirstValue() { return localStorage.getItem("velta-newest-first") === "0" ? "0" : "1"; }
 
 /* ---------------- chat list ---------------- */
 // Event-driven refresh. refreshChatList() refetches the list from the core and
@@ -1639,7 +1722,20 @@ function queueIncomingNotify(msg) {
 async function flushIncomingNotify(groups, epoch) {
   for (const [chatId, msgs] of groups) {
     if (epoch !== core.accountEpoch || notifyThrottled()) return;
-    const chat = state.chats.find(c => c.id === chatId);
+    let chat = state.chats.find(c => c.id === chatId);
+    if (chat?.ghost) {
+      // #682: the row is beyond the hydrated window — fetch its item so the
+      // mute gate and the chat name work for far chats too.
+      const fetched = await core.getChatListItems?.([chatId]).catch(() => null);
+      if (epoch !== core.accountEpoch) return;
+      const item = fetched?.get?.(chatId);
+      if (item) {
+        chatItemCache?.byId?.set(chatId, item);
+        const i = state.chats.findIndex(c => c.id === chatId);
+        if (i >= 0 && state.chats[i].ghost) state.chats[i] = item;
+        chat = item;
+      }
+    }
     let msg = msgs[msgs.length - 1];
     // Muted chats stay quiet unless a message @mentions me (setting,
     // default on; docs/mentions.md). Android posts from Rust instead.
@@ -1676,11 +1772,12 @@ function scheduleChatListRefresh(delay = 400) {
 // (order: true) is stale. Falls back to a full refresh on cores that don't
 // emit the fine-grained chat-list events, and while local chat is on (its
 // peers are merged in by the getChatList proxy only).
-function scheduleChatListUpdate({ chatId = 0, order = false } = {}, delay = 400) {
+function scheduleChatListUpdate({ chatId = 0, order = false, visible = false } = {}, delay = 400) {
   if (!incrementalChatList()) { scheduleChatListRefresh(delay); return; }
   if (order) chatListDirty.order = true;
   else if (chatId) chatListDirty.ids.add(chatId);
   else chatListDirty.all = true; // ChatlistItemChanged without a chat: every item
+  if (visible) chatListDirty.visible = true;
   scheduleChatListWork(delay);
 }
 
@@ -1722,7 +1819,11 @@ function refreshAfterBackground() {
   // invalidated the per-chat id lists — drop them so the refetches below
   // (and every chat opened next) see what arrived (#411).
   core.invalidateAllChats?.();
-  scheduleChatListRefresh();
+  // #682: reconcile the entry list plus the hydrated rows instead of a full
+  // item fetch — O(visible + changed), not O(#chats). Ghost rows refetch
+  // their item when they next approach the viewport.
+  if (incrementalChatList()) scheduleChatListUpdate({ order: true, visible: true });
+  else scheduleChatListRefresh();
   // Delivery events the background poller consumed while hidden never
   // reached the JS side — reconcile the sending-dash bookkeeping too.
   core.reconcileSending?.();
@@ -1841,6 +1942,18 @@ function toggleLcQueuePop(chatId) {
 // dirty items — when the core emits fine-grained chat-list events (#25).
 async function refreshChatList({ fromDirty = false } = {}) {
   if (state.accountChanging) return;
+  // The list only renders on the chats view (renderChatList gates), so a
+  // refresh requested while the user sits in the Loop/Contacts/Search view
+  // — or while a transfer pings events from there — spends its RPCs on a
+  // render that is thrown away. Mark dirty instead; setListView flushes it
+  // on the way back to the chats view (#678 finding 3).
+  if (listView !== "chats") {
+    chatListHiddenDirty = true;
+    // The Loop view is event-driven (peers, presence, transfers) and renders
+    // from the engine, not from this list: keep it live while it is open.
+    if (listView === "loop") renderLocalChatCard();
+    return;
+  }
   const epoch = core.accountEpoch, query = state.query;
   if (chatListInFlight?.epoch === epoch && chatListInFlight?.query === query) {
     // Event-driven: the dirty flags are still pending — retry after it.
@@ -1848,7 +1961,7 @@ async function refreshChatList({ fromDirty = false } = {}) {
     return chatListInFlight.promise;
   }
   const dirty = chatListDirty;
-  chatListDirty = { all: false, order: false, ids: new Set() };
+  chatListDirty = { all: false, order: false, visible: false, ids: new Set() };
   const incremental = incrementalChatList() && !query;
   const partial = incremental && fromDirty && !dirty.all && chatItemCache?.epoch === epoch;
   const request = { epoch, query };
@@ -1860,7 +1973,12 @@ async function refreshChatList({ fromDirty = false } = {}) {
       const cache = chatItemCache;
       const ids = dirty.order ? await core.getChatListIds({}) : cache.ids;
       if (!accountIsCurrent(epoch) || chatListInFlight !== request) return;
-      const need = ids.filter(id => dirty.ids.has(id) || !cache.byId.has(id));
+      // #682: a windowed cache holds items only for hydrated rows — fetch the
+      // dirty ids, the hydrated rows asked to stay fresh (resume / tick) and
+      // the first screen (always mounted); the rest hydrate on approach.
+      const need = ids.filter((id, i) => dirty.ids.has(id)
+        || (dirty.visible && cache.byId.has(id))
+        || (!cache.byId.has(id) && (!cache.windowed || i < CHAT_ITEM_FULL_ROWS)));
       const fetched = need.length ? await core.getChatListItems(need) : new Map();
       if (!accountIsCurrent(epoch) || query !== state.query || chatListInFlight !== request) return;
       for (const [id, chat] of fetched) cache.byId.set(id, chat);
@@ -1869,13 +1987,25 @@ async function refreshChatList({ fromDirty = false } = {}) {
         for (const id of cache.byId.keys()) if (!listed.has(id)) cache.byId.delete(id);
       }
       cache.ids = ids;
-      chats = ids.map(id => cache.byId.get(id)).filter(Boolean);
+      chats = chatRowsFrom(ids, cache.byId, cache.windowed);
     } else if (incremental) {
       const ids = await core.getChatListIds({});
-      const byId = ids.length ? await core.getChatListItems(ids) : new Map();
+      // #682 windowed chat list: at boot and on full refreshes fetch full
+      // items only for the first screen plus the rows hydrated so far —
+      // get_chatlist_entries carries every id (search / archived count /
+      // ghosts) at ~15 ms per 1000 chats, while full items cost ~250 ms.
+      // Small lists, searches, non-"all" categories and ensureFullChatList
+      // keep the full fetch.
+      const prev = chatItemCache?.epoch === epoch ? chatItemCache.byId : null;
+      const windowed = state.chatCategory === "all"
+        && typeof IntersectionObserver === "function" && ids.length > CHAT_LIST_WINDOW_MIN;
+      const want = windowed
+        ? ids.filter((id, i) => i < CHAT_ITEM_FULL_ROWS || prev?.has(id))
+        : ids;
+      const byId = want.length ? await core.getChatListItems(want) : new Map();
       if (!accountIsCurrent(epoch) || query !== state.query || chatListInFlight !== request) return;
-      chatItemCache = { epoch, ids, byId };
-      chats = ids.map(id => byId.get(id)).filter(Boolean);
+      chatItemCache = { epoch, ids, byId, windowed };
+      chats = chatRowsFrom(ids, byId, windowed);
     } else {
       chats = await core.getChatList({ query });
       if (!accountIsCurrent(epoch) || query !== state.query || chatListInFlight !== request) return;
@@ -1922,6 +2052,41 @@ async function refreshChatList({ fromDirty = false } = {}) {
   return request.promise;
 }
 
+// Rows for the chat list from the entry order + the item cache (#682). In a
+// windowed cache an id without an item becomes an id-only stub — renderChatList
+// shows it as a ghost row and the IntersectionObserver hydrates it on
+// approach. Fetched-but-failed items (null) drop out, as before.
+function chatRowsFrom(ids, byId, windowed) {
+  return ids
+    .map(id => byId.has(id) ? byId.get(id) : (windowed ? { id, ghost: true } : null))
+    .filter(Boolean);
+}
+
+// #682: a windowed list holds id-only stubs beyond the hydrated window.
+// Surfaces that need EVERY chat's data (category chips, chat search,
+// contacts/forward/share pickers) upgrade the cache to a full item list on
+// demand — a user action, never the boot path. Works from any view
+// (refreshChatList defers its fetch while another view owns the list).
+async function ensureFullChatList() {
+  for (let tries = 0; tries < 2; tries++) {
+    const cache = chatItemCache;
+    if (!cache?.windowed) return;
+    const epoch = core.accountEpoch;
+    const missing = cache.ids.filter(id => !cache.byId.has(id));
+    let fetched;
+    try { fetched = missing.length ? await core.getChatListItems(missing) : new Map(); }
+    catch { return; } // stay windowed; the caller renders what it has
+    if (!accountIsCurrent(epoch)) return;
+    if (chatItemCache !== cache) continue; // a refresh replaced it — re-check
+    for (const [id, chat] of fetched) cache.byId.set(id, chat);
+    cache.windowed = false;
+    state.chats = [diagnostics.getChat(), ...chatRowsFrom(cache.ids, cache.byId, false)];
+    applyCachedBotNames();
+    renderChatList();
+    return;
+  }
+}
+
 // Local chat hub card: lives at the top of the chat list while local chat
 // is on. Replaces the old hub modal — pairing/invite stay as small modals.
 let lcCardSeq = 0; // render epoch for the Loop view (superseded-render guard)
@@ -1934,9 +2099,47 @@ async function renderLocalChatCard() {
   if (listView === "loop") await renderLoopView();
 }
 
+window.addEventListener?.("velta-p2p-paired", () => { renderLocalChatCard(); });
+
 // The Loop bar view: the old hub card, lifted into the side-view shell.
 // Same model (hubModel), same actions, re-rendered on the same events.
+// The on/off switch (and the typing/seal settings) live HERE, not in the
+// drawer — KMP parity (its Loop screen owns the enable switch).
+let loopStartRetries = 0;
+async function applyP2pEnabled(enable) {
+  try {
+    await setP2pEnabled(enable);
+    toast(enable ? t("Local chat enabled") : t("Local chat disabled"));
+    if (!enable) {
+      const id = String(state.activeChatId || "");
+      if (id.startsWith("p2p:") || id.startsWith("p2pg:")) closeChatUI();
+      refreshChatList();
+      // The browser can enter local chat from the splash and has no
+      // engine. Turning it off must bring setup back on an unconfigured
+      // profile, or the preview is the only screen left.
+      if (state.account?.configured === false && !document.getElementById("splash")) {
+        splashSession = showSplash();
+        splashSession?.showActions();
+      }
+    }
+  } catch (error) {
+    diagnostics.append("error", `Local chat toggle failed: ${error?.message || error}`);
+    errToast(t("Local chat toggle failed: {why}", { why: error?.message || error }), 5000);
+  }
+  rebuildDrawer();
+  renderLoopView(); // no-op unless the Loop view is open
+}
+
 async function renderLoopView() {
+  // Static off screen: once it is up, core events have nothing to update
+  // here — skip the hubModel() round trip and the wholesale innerHTML
+  // rebuild they used to trigger (the side view lives in #chat-list, so
+  // every event showed as the chat list rerendering). A toggle re-renders
+  // through applyP2pEnabled, which re-enters with the pref flipped.
+  if (listView === "loop" && !p2pEnabled() && !loopStartRetries) {
+    const rows = document.querySelector(".side-view-rows");
+    if (rows?.dataset.loopOff === "1") return;
+  }
   const seq = ++lcCardSeq;
   const model = await hubModel().catch(() => null);
   if (seq !== lcCardSeq) return; // superseded by a newer render
@@ -1945,17 +2148,37 @@ async function renderLoopView() {
     // explains itself and offers the switch, instead of an empty shell.
     if (listView === "loop" && !model) {
       const rows = sideViewShell(t("Velta Loop"), t("Local chat on the same network"));
-      rows.innerHTML = `<div class="side-view-sub">${escapeHtml(t("Local chat is off. Turn it on to pair nearby devices and use local groups — everything stays on your network."))}</div>
-        <button type="button" class="chat-item side-option" data-loop-on><span class="side-option-label">${escapeHtml(t("Turn on local chat"))}</span>${svg(P.chevronRight, "side-option-arrow")}</button>`;
-      rows.querySelector("[data-loop-on]").addEventListener("click", async () => {
-        await setP2pEnabled(true);
-        toast(t("Velta Loop is on — local chat on the same network"));
-        rebuildDrawer();
-        renderLoopView();
-      });
+      if (p2pEnabled() && loopStartRetries < 20) {
+        // The pref is on but the engine is still binding (iroh endpoint,
+        // vault) — hubModel() fails until it is up. Say so and poll, instead
+        // of showing the off state under a Turn-on button that looks dead
+        // (the "very long delay" report).
+        loopStartRetries++;
+        rows.innerHTML = `<div class="loop-off"><div class="side-view-sub">${escapeHtml(t("Starting local chat…"))}</div></div>`;
+        setTimeout(() => { if (listView === "loop") renderLoopView(); }, 750);
+      } else {
+        loopStartRetries = 0;
+        rows.dataset.loopOff = "1";
+        // Same switch row the on state carries, pinned to the bottom: one
+        // control for the feature in both states, same place.
+        rows.innerHTML = `<div class="loop-off"><div class="side-view-sub">${escapeHtml(t("Local chat is off. Turn it on to pair nearby devices and use local groups — everything stays on your network."))}</div>
+          <label class="ctx-item">${LOOP_SVG}<span>${t("Velta Loop")}</span><span class="loop-state">${t("off")}</span><input type="checkbox" role="switch" data-loop-set="p2p"></label></div>`;
+        rows.querySelector('[data-loop-set="p2p"]').addEventListener("change", e => {
+          const input = e.target;
+          if (!input.checked) return;
+          input.disabled = true;
+          const state = input.closest(".ctx-item")?.querySelector(".loop-state");
+          if (state) state.textContent = t("Starting local chat…");
+          applyP2pEnabled(true);
+        });
+      }
     }
     return;
   }
+  loopStartRetries = 0;
+  // The Options details is user state — an event-driven re-render of the
+  // view must not collapse it under the user's cursor.
+  const optionsWasOpen = document.querySelector(".loop-sets")?.open ?? false;
   const rows = sideViewShell(t("Velta Loop"), t("Local chat on the same network"));
   const short = (model.device.nodeId || "").slice(0, 8);
   rows.innerHTML = `
@@ -1985,7 +2208,16 @@ async function renderLoopView() {
       <span class="lc-row-name">${escapeHtml(g.name)}</span>
       <span class="lc-row-queued">${escapeHtml(g.removed ? t("closed") : t("{members} members · {online} online", { members: g.members, online: g.online }))}</span>
       <button type="button" class="btn-text lc-chat" data-chat="${escapeAttr(g.id)}" title="${escapeHtml(t("Open group"))}" aria-label="${escapeAttr(t("Open group {name}", { name: g.name }))}">${escapeHtml(t("Chat"))}</button>
-    </div>`).join("")}`;
+    </div>`).join("")}
+    <div class="loop-bottom">
+    <details class="loop-sets"><summary>${t("Options")}</summary>
+    <label class="ctx-item" title="${escapeHtml(t("Show when someone in a local chat is typing, and let them see when you are. Hints are live only and never stored."))}">${ICON.typing}<span>${t("Typing indicator")}</span><span class="loop-state">${t(localStorage.getItem("velta-p2p-typing") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-loop-set="p2p-typing"${localStorage.getItem("velta-p2p-typing") !== "0" ? " checked" : ""}></label>
+      <label class="ctx-item" title="${escapeHtml(t("Stored on this device only. Transfers stay end-to-end encrypted either way."))}">${ICON.lock}<span>${t("Encrypt stored media")}</span><span class="loop-state">${t(localStorage.getItem("velta-p2p-seal") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-loop-set="p2p-seal"${localStorage.getItem("velta-p2p-seal") !== "0" ? " checked" : ""}></label>
+    </details>
+    <label class="ctx-item">${LOOP_SVG}<span>${t("Velta Loop")}</span><span class="loop-state">${t("on")}</span><input type="checkbox" role="switch" data-loop-set="p2p" checked></label>
+    </div>`;
+  const details = rows.querySelector(".loop-sets");
+  if (details && optionsWasOpen) details.open = true;
   const invoke = tauriInvoke();
   const renderQr = text => core.createQrSvg(text);
   rows.querySelector("[data-invite]").addEventListener("click", () => {
@@ -2029,6 +2261,31 @@ async function renderLoopView() {
   }));
   rows.querySelectorAll("[data-open]").forEach(row => row.addEventListener("click", () =>
     openChat(row.dataset.open)));
+  // The three Loop switches: the state word sits right before the checkbox
+  // and updates in place; the label never changes.
+  const setLoopState = (input, on) => {
+    const state = input.closest(".ctx-item")?.querySelector(".loop-state");
+    if (state) state.textContent = t(on ? "on" : "off");
+  };
+  rows.querySelector('[data-loop-set="p2p"]').addEventListener("change", e => {
+    setLoopState(e.target, e.target.checked);
+    applyP2pEnabled(e.target.checked);
+  });
+  rows.querySelector('[data-loop-set="p2p-typing"]').addEventListener("change", e => {
+    const on = e.target.checked;
+    if (on) localStorage.removeItem("velta-p2p-typing");
+    else localStorage.setItem("velta-p2p-typing", "0");
+    setLoopState(e.target, on);
+    toast(t("{label}: {state}", { label: t("Typing indicator"), state: t(on ? "on" : "off") }));
+  });
+  rows.querySelector('[data-loop-set="p2p-seal"]').addEventListener("change", e => {
+    const on = e.target.checked;
+    if (on) localStorage.removeItem("velta-p2p-seal");
+    else localStorage.setItem("velta-p2p-seal", "0");
+    setLoopState(e.target, on);
+    window.dispatchEvent(new CustomEvent("velta-p2p-seal", { detail: on }));
+    toast(t("{label}: {state}", { label: t("Encrypt stored media"), state: t(on ? "on" : "off") }));
+  });
 }
 
 // "New group" for local (P2P) chat: name + up to 4 paired devices, then open
@@ -2070,6 +2327,7 @@ function applyBarVisibility() {
   // Menu button can't be hidden; with everything else hidden the bar loses
   // its background and becomes a floating menu button.
   bar.classList.toggle("bar-bare", !any);
+  syncPlusChip();
 }
 
 function recordCallEnded(chatId) {
@@ -2102,7 +2360,15 @@ function setListView(view) {
   }
   syncHeaderButtons();
   syncChatCategoryBar();
-  if (listView === "chats") { renderChatList(); renderLocalChatCard(); syncPlusChip(); return; }
+  if (listView === "chats") {
+    // Flush a refresh that was deferred while another view owned the list
+    // (refreshChatList's hidden-view gate). Coalesced like any other.
+    if (chatListHiddenDirty) {
+      chatListHiddenDirty = false;
+      scheduleChatListRefresh();
+    }
+    renderChatList(); renderLocalChatCard(); syncPlusChip(); return;
+  }
   if (listView === "contacts") { renderContactsView(); syncPlusChip(); return; }
   if (listView === "calls") { renderCallsView(); syncPlusChip(); return; }
   if (listView === "qr") { renderQrView(); syncPlusChip(); return; }
@@ -2111,19 +2377,31 @@ function setListView(view) {
   if (listView === "loop") { renderLoopView(); syncPlusChip(); return; }
 }
 
-// #456: the + left the bar — it is a floating chip beside the chat list,
-// visible only while a list-replacing view is NOT hiding the list... i.e.
-// only on the chats view (the list IS the chats there). Hidden on every
-// other view and whenever the two-pane sidebar is collapsed.
+// #456: the + left the bar. Wide: centered on #bar-menu, 24px above the bar.
+// Phone: the FAB. Hidden on every list view except chats and Start something,
+// and whenever the two-pane sidebar is collapsed. Start something stays
+// closable — syncHeaderButtons turns the same button into the cross.
 function syncPlusChip() {
   const plus = document.getElementById("btn-new-chat");
   if (!plus) return;
+  const menu = document.getElementById("bar-menu");
+  const wide = window.matchMedia("(min-width: 821px)").matches;
+  if (wide && menu) {
+    const r = menu.getBoundingClientRect();
+    const z = uiZoom();
+    const size = 44 * z;
+    plus.style.right = "auto";
+    plus.style.left = (r.left + (r.width - size) / 2) / z + "px";
+  } else {
+    plus.style.left = "";
+    plus.style.right = "";
+  }
   const collapsed = document.getElementById("app")?.classList.contains("list-collapsed");
-  plus.hidden = listView !== "chats" || collapsed;
+  plus.hidden = (listView !== "chats" && listView !== "new") || collapsed;
 }
 
-// The header search button doubles as the search view toggle: magnifier
-// opens it, the cross closes. "+" highlights while the new-chat view shows.
+// Search: magnifier opens, cross closes. The new-chat chip: plus opens
+// Start something, cross closes it. The chip is not hidden on that view.
 function syncHeaderButtons() {
   const searchOn = listView === "search";
   const btn = document.getElementById("btn-search");
@@ -2133,8 +2411,17 @@ function syncHeaderButtons() {
       : ICON.search;
     btn.title = searchOn ? t("Close search") : t("Search chats");
   }
+  const creating = listView === "new";
   const plus = document.getElementById("btn-new-chat");
-  plus?.classList.toggle("active", listView === "new");
+  if (plus) {
+    plus.innerHTML = creating ? ICON.close : ICON.plus;
+    const label = creating ? "Close" : "New chat, group, or channel";
+    plus.setAttribute("data-i18n-label", label);
+    const text = t(label);
+    plus.title = text;
+    plus.setAttribute("aria-label", text);
+    plus.classList.toggle("active", creating);
+  }
 }
 
 function sideViewShell(title, subtitle) {
@@ -2153,6 +2440,9 @@ async function renderContactsView() {
   // #169: the toggle lives above the scroller's host — the VirtualScroller
   // owns rows' children, so the label must be a sibling, not a child.
   rows.before(knownContactsToggleRow(() => renderContactsView()));
+  // #682: the known-contacts filter needs every 1:1 row — hydrate a windowed
+  // list first (no-op otherwise).
+  await ensureFullChatList();
   let contacts = [];
   try { contacts = await core.getContacts(); } catch { /* demo mode */ }
   if (listView !== "contacts") return; // user switched away mid-fetch
@@ -2219,6 +2509,9 @@ async function renderArchivedTab(rows) {
 
 function renderCallsView() {
   const rows = sideViewShell(t("Calls"), t("Calls you ended on this device (kept locally — the core stores no call log)"));
+  // #682: names come from state.chats — hydrate a windowed list, then
+  // re-render so far chats don't read "Unknown chat".
+  if (chatItemCache?.windowed) ensureFullChatList().then(() => { if (listView === "calls") renderCallsView(); });
   let log = [];
   try { log = JSON.parse(localStorage.getItem(CALL_LOG_KEY)) || []; } catch { }
   if (!log.length) {
@@ -2418,6 +2711,12 @@ function applyLiveBotName(contactId, name) {
   }
   return changed;
 }
+// A bot message's sender object. Its `name` can be the bot's per-message
+// overrideSenderName (a relayed user on a bridge bot), which is not the bot's
+// own name; only the contact's authname is.
+function applyBotNameFromSender(from) {
+  return !!(from?.bot && from.authName && applyLiveBotName(from.id, from.authName));
+}
 function applyCachedBotNames() {
   let changed = false;
   if (core?._botNames) for (const [id, name] of core._botNames) if (applyLiveBotName(id, name)) changed = true;
@@ -2428,8 +2727,9 @@ function visibleChats() {
   const cat = state.chatCategory;
   // #77 / #641: bot flags and a frozen bot display_name. The plain list and
   // Unread need the fetch too — it used to sit below the returns, so All
-  // never loaded it. A failed fetch waits for Retry.
-  if ((!state.contactBots || state.contactBotsAcct !== core?.accountId) && state.contactBotsError?.acct !== core?.accountId) ensureContactBots();
+  // never loaded it. A failed fetch waits for Retry. #682: deferred to idle
+  // so the get_contacts sweep never competes with the first chat-list paint.
+  if ((!state.contactBots || state.contactBotsAcct !== core?.accountId) && state.contactBotsError?.acct !== core?.accountId) deferIdle(() => ensureContactBots());
   if (cat === "all") return state.chats;
   // Unread cuts across the kind chips — a group and a person can both be
   // unread, so this is an intersection, not a chatCategoryOf bucket.
@@ -2439,10 +2739,19 @@ function visibleChats() {
 // One entry point for every category change (chip click, swipe): renderChatList
 // re-syncs the chip active states via syncChatCategoryBar.
 function setChatCategory(cat) {
-  state.chatCategory = cat;
-  localStorage.setItem("velta-chat-category", cat);
-  if (cat === "people" || cat === "bots") ensureContactBots(true);
-  renderChatList();
+  const apply = () => {
+    state.chatCategory = cat;
+    localStorage.setItem("velta-chat-category", cat);
+    if (cat === "people" || cat === "bots") ensureContactBots(true);
+    renderChatList();
+    // #682: kind/unread filters need every chat's data — a windowed list
+    // (id-only stubs beyond the hydrated rows) upgrades to a full fetch.
+    if (cat !== "all") ensureFullChatList();
+  };
+  // A real switch crossfades the list (view-transitions.js); same chip,
+  // no API or reduced motion: instant, as before.
+  if (cat !== state.chatCategory && canViewTransition()) runViewTransition("chat-cats", apply).catch(() => {});
+  else apply();
 }
 if (chatCatsEl) {
   chatCatsEl.addEventListener("click", e => {
@@ -2472,13 +2781,12 @@ function renderChatList() {
   syncChatCategoryBar();
   const list = $("chat-list");
   const chats = visibleChats(); // #57: category-filtered, source stays state.chats
+  const visibleIds = new Set(chats.map(chat => chat.id));
   // Reuse row elements only while their display data is unchanged; recreate
-  // an element when its data or active state changes. Recreating runs the
-  // Elena first-render path (safe); updating data on a hydrated element is
-  // NOT safe: Elena's re-render diff compares live children against a fresh
-  // template clone, and custom elements like <velta-avatar> exist only in the
-  // live tree (innerHTML templates contain the bare, unhydrated tag), so the
-  // diff deletes the avatar's rendered children — blank avatars. With
+  // an element when its data or active state changes. This started as a
+  // workaround for the vendored Elena library's unsafe re-render diff; Elena
+  // is gone (components.js now renders via a full innerHTML swap on a local
+  // base class), but the policy stays as a deliberate perf choice: with
   // change-gated recreation, an idle list does zero DOM work and a burst
   // touches only the chats whose data actually changed.
   const existing = new Map();
@@ -2486,13 +2794,13 @@ function renderChatList() {
   for (const child of [...list.children]) {
     if (child.tagName === "VELTA-CHAT-ITEM") {
       const id = Number(child.getAttribute("chat-id"));
-      if (chats.some(c => c.id === id)) existing.set(id, child);
+      if (visibleIds.has(id)) existing.set(id, child);
       else child.remove();
     } else if (child.id === "archived-link") {
       // kept; syncArchivedLink re-appends it last
     } else if (child.classList?.contains?.("chat-item-ghost")) {
       const id = Number(child.getAttribute("chat-id"));
-      if (chats.some(c => c.id === id)) ghosts.set(id, child);
+      if (visibleIds.has(id)) ghosts.set(id, child);
       else child.remove();
     } else {
       child.remove(); // stale empty-state placeholder
@@ -2503,32 +2811,55 @@ function renderChatList() {
   // measured ~85 ms / 210 KiB for 301 chats against ~8 ms for one screen.
   // The first CHAT_ITEM_FULL_ROWS mount fully (the list opens at the top);
   // the rest stay as fixed-height placeholder divs that the Intersection-
-  // Observer upgrades as they approach the viewport. Item DATA for every
-  // row is already in state.chats (one bulk RPC), so an upgrade is pure
-  // DOM work. Environments without IntersectionObserver (headless harness)
-  // keep mounting everything, as before.
+  // Observer upgrades as they approach the viewport — and downgrades back
+  // once they leave it (#682), so a 1000-chat list keeps ~a screen of DOM,
+  // not ~25k nodes. In a windowed list (#682) rows past the hydrated set
+  // are id-only stubs ({ id, ghost: true }): they render as ghosts and the
+  // observer fetches their items in batches. Environments without
+  // IntersectionObserver (headless harness) keep mounting everything.
   for (const [index, chat] of chats.entries()) {
     const active = chat.id === (state.pendingChatId ?? state.activeChatId);
     let item = existing.get(chat.id);
-    if (item) {
+    if (chat.ghost) {
+      // No item data yet: keep (or drop back to) a placeholder — the
+      // observer hydrates and mounts it on approach.
+      item = ghosts.get(chat.id) || createChatItemGhost(chat);
+      existing.get(chat.id)?.replaceWith(item);
+    } else if (item) {
       if (!chatItemUpToDate(item, chat, active)) {
         const fresh = createChatItem(chat, active);
         item?.replaceWith(fresh);
         item = fresh;
       }
-    } else if (index < CHAT_ITEM_FULL_ROWS || typeof IntersectionObserver !== "function") {
+    } else if ((index < CHAT_ITEM_FULL_ROWS && !ghosts.has(chat.id)) || typeof IntersectionObserver !== "function") {
+      // A ghost element already at this position means the row was
+      // downgraded while off screen — keep it a ghost (the observer
+      // re-upgrades it if visible) instead of remounting on every render.
       item = createChatItem(chat, active);
     } else {
       item = ghosts.get(chat.id) || createChatItemGhost(chat);
     }
     items.push(item);
   }
-  // Only touch the DOM when the row set/order actually changed; moving
-  // existing nodes preserves them (no custom-element re-init).
+  // Only touch the DOM when the row set/order actually changed, and commit
+  // row-by-row: one displaced row (a chat reordering after a new message)
+  // used to fail the sameOrder check and re-append EVERY row via
+  // replaceChildren — detaching and re-attaching the whole list, which
+  // showed as the chat list rerendering on any activity anywhere.
   const link = document.getElementById("archived-link");
-  const sameOrder = items.length === list.children.length - (link?.parentNode === list ? 1 : 0) &&
+  const anchor = link?.parentNode === list ? link : null;
+  const sameOrder = items.length === list.children.length - (anchor ? 1 : 0) &&
     items.every((el, i) => list.children[i] === el);
-  if (!sameOrder) list.replaceChildren(...items);
+  if (!sameOrder) {
+    anchor?.remove(); // syncArchivedLink() re-appends it last
+    let ref = list.firstChild;
+    for (const el of items) {
+      if (el === ref) { ref = ref.nextSibling; continue; }
+      list.insertBefore(el, ref); // move a displaced row or insert a fresh one
+    }
+    while (ref) { const next = ref.nextSibling; ref.remove(); ref = next; }
+    if (anchor) list.appendChild(anchor);
+  }
   if (!chats.length && !(archivedCount && state.chatCategory === "all" && !state.query)) {
     const empty = document.createElement("div");
     empty.style.cssText = "text-align:center;color:var(--text-dim);padding:30px 16px;font-size:14.5px";
@@ -2603,6 +2934,27 @@ function syncArchivedLink() {
   if (list.lastElementChild !== link) list.appendChild(link);
 }
 
+// Boot skeleton: shimmer stand-ins painted while the first chatlist RPC is
+// in flight, so a returning user's boot shows list structure immediately
+// instead of a blank pane for the RPC's ~200 ms. Rows carry no chat-id the
+// real list could match, so the first renderChatList() pass removes them
+// (the ghost branch drops unknown ids). Skipped in demo mode (mock resolves
+// instantly — the flash would be pure noise) and for unconfigured profiles
+// (the splash covers the pane anyway).
+function paintChatListSkeleton() {
+  const list = $("chat-list");
+  if (!list || list.children.length) return;
+  if (core?.backend?.kind === "mock" || state.account?.configured === false) return;
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < CHAT_ITEM_FULL_ROWS; i++) {
+    const el = document.createElement("div");
+    el.classList.add("chat-item-ghost", "chat-item-skeleton");
+    el.setAttribute("aria-hidden", "true");
+    frag.appendChild(el);
+  }
+  list.appendChild(frag);
+}
+
 // Fixed-height stand-in for an off-screen chat row: matches one real row
 // (48px avatar + 2×9px padding). Ceiling: a future two-line row layout
 // would need this height (or an IO-driven resize) to keep up.
@@ -2614,39 +2966,125 @@ function createChatItemGhost(chat) {
   return el;
 }
 
-// Upgrades ghost rows to full <velta-chat-item>s once they come within
-// 600px of the viewport. Never downgrades again — scrolling back shows the
-// already-mounted row (cheap enough at chat-list sizes).
+// Watches the chat-list rows: a ghost approaching the viewport (600px
+// margin) upgrades to a full <velta-chat-item> — synchronously when its item
+// is cached, via a batched item fetch when the list is windowed (#682) — and
+// a full row that leaves the margin downgrades back to a ghost, so a
+// 1000-chat list keeps about a screen of DOM mounted instead of ~25k nodes.
 let chatItemGhostIO = null;
 function watchChatItemGhosts(list) {
   if (typeof IntersectionObserver !== "function") return;
   chatItemGhostIO?.disconnect();
-  const ghosts = list.querySelectorAll?.(".chat-item-ghost");
-  if (!ghosts?.length) return;
+  const targets = [...(list.children || [])].filter(el =>
+    (el.tagName === "VELTA-CHAT-ITEM" || el.classList?.contains?.("chat-item-ghost"))
+    && el.getAttribute?.("chat-id") != null);
+  if (!targets.length) return;
   chatItemGhostIO = new IntersectionObserver(entries => {
+    const needItems = [];
+    const chatById = new Map(state.chats.map(chat => [chat.id, chat]));
     for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      const ghost = entry.target;
-      chatItemGhostIO.unobserve(ghost);
-      const chat = state.chats.find(c => c.id === Number(ghost.getAttribute("chat-id")));
-      if (!chat) { ghost.remove(); continue; }
-      ghost.replaceWith(createChatItem(chat, chat.id === state.activeChatId));
+      const el = entry.target;
+      if (entry.isIntersecting) {
+        if (!el.classList?.contains?.("chat-item-ghost")) continue;
+        chatItemGhostIO.unobserve(el);
+        const chat = chatById.get(Number(el.getAttribute("chat-id")));
+        if (!chat) { el.remove(); continue; }
+        if (chat.ghost) { needItems.push(chat.id); continue; } // #682: fetch, then mount
+        el.replaceWith(createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId)));
+      } else if (el.tagName === "VELTA-CHAT-ITEM") {
+        // Downgrade a far-off-screen row back to a placeholder. Skipped
+        // while the list is not on screen (a hidden view/tab reports every
+        // row as non-intersecting) and for the open chat's row.
+        if (listView !== "chats" || document.hidden) continue;
+        const id = Number(el.getAttribute("chat-id"));
+        if (id === (state.pendingChatId ?? state.activeChatId)) continue;
+        chatItemGhostIO.unobserve(el);
+        el.replaceWith(createChatItemGhost({ id }));
+        // Windowed lists also drop the item data, so resume / tick refreshes
+        // stay O(visible): the ghost refetches on its next approach.
+        if (chatItemCache?.windowed) chatItemCache.byId.delete(id);
+      }
     }
+    if (needItems.length) hydrateChatItems(needItems);
   }, { rootMargin: "600px 0px" });
-  for (const ghost of ghosts) chatItemGhostIO.observe(ghost);
+  for (const el of targets) chatItemGhostIO.observe(el);
 }
 const CHAT_ITEM_FULL_ROWS = 40;
+// Above this many chats a full refresh fetches items for the first screen
+// only (windowed mode, #682); below it the behavior is the pre-#682 full
+// fetch, so small lists are untouched.
+const CHAT_LIST_WINDOW_MIN = 80;
+
+// Batched item fetch for windowed ghost rows (#682): the ids an
+// IntersectionObserver pass collected go out as one get_chatlist_items
+// call; results land in the item cache, replace the state.chats stubs and
+// upgrade the still-mounted ghosts in place.
+const chatHydrateQueue = new Set();
+let chatHydrateRunning = false;
+function hydrateChatItems(ids) {
+  for (const id of ids) chatHydrateQueue.add(id);
+  if (chatHydrateRunning) return;
+  chatHydrateRunning = true;
+  (async () => {
+    while (chatHydrateQueue.size) {
+      const epoch = core.accountEpoch;
+      const cache = chatItemCache;
+      const batch = [...chatHydrateQueue].filter(id => cache && !cache.byId.has(id));
+      chatHydrateQueue.clear();
+      if (!cache || !batch.length) continue;
+      let fetched;
+      try { fetched = await core.getChatListItems(batch); }
+      catch { continue; } // ghosts stay; a later render re-observes and retries
+      if (!accountIsCurrent(epoch)) return;
+      if (chatItemCache !== cache) continue; // a refresh replaced it; ghosts re-observe
+      for (const [id, chat] of fetched) {
+        cache.byId.set(id, chat);
+        if (!chat) continue;
+        const i = state.chats.findIndex(c => c.id === id);
+        if (i >= 0 && state.chats[i].ghost) state.chats[i] = chat;
+      }
+      if (listView !== "chats") continue;
+      const list = $("chat-list");
+      let upgraded = false;
+      for (const ghost of [...(list?.querySelectorAll?.(".chat-item-ghost") || [])]) {
+        const chat = fetched.get(Number(ghost.getAttribute("chat-id")));
+        if (chat) { ghost.replaceWith(createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId))); upgraded = true; }
+      }
+      // The fresh rows are not observed yet — re-arm so they downgrade again
+      // once they leave the viewport.
+      if (upgraded) watchChatItemGhosts(list);
+    }
+  })().finally(() => { chatHydrateRunning = false; });
+}
+
+// Chat-list rows carry no listeners of their own (the wireRowDelegation
+// shape from chat-view.js): one click + one contextmenu on the container,
+// the row resolved from the event target. Guards match the old per-row
+// handlers exactly — Alt+right-click stays the WebView devtools menu, and
+// the context menu preventDefault fires even when the chat is gone.
+function wireChatListDelegation(list) {
+  if (!list?.addEventListener) return;
+  const rowOf = e => e.target?.closest?.("velta-chat-item");
+  list.addEventListener("click", e => {
+    const item = rowOf(e);
+    if (item) openChat(Number(item.getAttribute("chat-id")));
+  });
+  list.addEventListener("contextmenu", e => {
+    if (e.altKey) return; // Alt+right-click → WebView devtools menu
+    const item = rowOf(e);
+    if (!item) return;
+    e.preventDefault();
+    const current = state.chats.find(c => c.id === Number(item.getAttribute("chat-id")));
+    // #682: a stub in state.chats carries no flags — the mounted row's own
+    // data is the fresh one then.
+    chatContextMenu(current && !current.ghost ? current : item.chat, e.clientX, e.clientY);
+  });
+}
+wireChatListDelegation($("chat-list"));
 
 function createChatItem(chat, active) {
   const chatId = chat.id;
   const item = document.createElement("velta-chat-item");
-  item.addEventListener("click", () => openChat(chatId));
-  item.addEventListener("contextmenu", e => {
-    if (e.altKey) return; // Alt+right-click → WebView devtools menu
-    e.preventDefault();
-    const current = state.chats.find(c => c.id === chatId);
-    if (current) chatContextMenu(current, e.clientX, e.clientY);
-  });
   item._veltaActive = active;
   item.setData(chat); // sets item.chat — used by chatItemUpToDate
   if (active) item.setAttribute("active", "");
@@ -2865,6 +3303,7 @@ async function leaveLocalGroupFlow(chat, epoch) {
     if (state.activeChatId === chat.id) {
       chat.readOnly = true;
       $("main-composer").hidden = true;
+      syncChatViewState();
       chatView.readOnly = true;
       refreshActiveChatHeader(chat.id);
     }
@@ -2900,8 +3339,10 @@ async function deleteLocalGroupChat(chat, epoch) {
 }
 
 // Fresh <velta-chat-head> for the open chat. Always build a new element instead
-// of setData() on an existing one: Elena's re-render diff strips the hydrated
-// children of the nested <velta-avatar> (see renderChatList).
+// of setData() on an existing one — a deliberate perf choice that predates the
+// local base class (it was mandatory under Elena's unsafe re-render diff; a
+// head re-render is a full innerHTML swap that rebuilds the nested avatar
+// anyway, so reusing the element buys nothing).
 function renderChatHead(chat) {
   const head = document.createElement("velta-chat-head");
   head.setData(chat);
@@ -2920,19 +3361,37 @@ function replaceChatHead(chat) {
 // incoming messages) and re-render the active chat head subtitle. The chat
 // object from getChatList lacks the contact — hydrated here on open, on
 // chat-updated for the active chat, and on the 30s list refresh tick.
+// The fields the head actually renders (statusLine: bot/online/lastSeen,
+// plus name and the avatar inputs) — everything else on the contact object
+// is invisible to it.
+const CHAT_HEAD_CONTACT_FIELDS = ["name", "online", "lastSeen", "avatar", "bot", "color"];
 async function refreshChatHeadPresence(chatId) {
-  const chat = state.chats.find(c => c.id === chatId) || state.activeChatHead?.chat;
+  const found = state.chats.find(c => c.id === chatId);
+  // #682: an id-only stub has no kind/contact — the open head's chat does.
+  const chat = (found && !found.ghost ? found : null) || state.activeChatHead?.chat;
   if (!chat || chat.kind !== "single" || !chat.contactId || !core.getContact) return;
   try {
     const contact = await core.getContact(chat.contactId);
     if (state.activeChatId !== chat.id) return;
+    const next = { ...contact, name: contact.name || chat.name, contactId: chat.contactId };
+    // Diff before swapping: this runs on every chat-updated for the active
+    // chat and on the 30s tick, and a swap re-renders the whole avatar
+    // subtree (full innerHTML swap) while killing header hover/focus. The
+    // group header already refreshes this way (refreshLocalGroupHeader).
+    // Compare against the contact the rendered header was built from. The
+    // state.chats row keeps the contact of an earlier open, while a reopen
+    // renders a fresh getChat result with no contact at all.
+    const rendered = state.activeChatHead?.chat?.id === chat.id ? state.activeChatHead.chat : chat;
+    const same = rendered.contact && CHAT_HEAD_CONTACT_FIELDS
+      .every(k => (rendered.contact[k] ?? null) === (next[k] ?? null));
+    if (same) return;
     // The header paints chat.name. Presence used to refresh the subtitle
     // only, so a bot rename never reached the open 1:1 title.
     if (contact.bot && contact.name && contact.name !== chat.name) {
       chat.name = contact.name;
       renderChatList();
     }
-    chat.contact = { ...contact, name: contact.name || chat.name, contactId };
+    chat.contact = next;
     if (state.activeChatHead) {
       replaceChatHead(chat);
     }
@@ -2997,56 +3456,70 @@ async function openChat(chatId) {
     }
     return;
   }
-  state.activeChatId = chatId;
-  // List clicks skip closeChatUI, so the diagnostics bar and its #history writer would stick.
-  diagnosticsOpen = false;
-  $("diagnostic-actions").hidden = true;
-  chatView.externalSurface = false;
-  $("no-chat").hidden = true;
-  $("chat-view").hidden = false;
-  document.querySelector(".app").classList.add("chat-open");
-  const head = document.createElement("velta-chat-head");
-  head.setData(chat);
-  $("chat-head-info").replaceChildren(head);
-  state.activeChatHead = head;
-  head.addEventListener("click", () => showChatInfo(chat));
-  const callBtn = $("btn-call");
-  // Local (P2P) chats have no call signaling — the p2p engine carries no call
-  // frames, so the dial button would only end in "Call failed".
-  callBtn.hidden = chat.kind !== "single" || chat.isP2p;
-  callBtn.onclick = chat.kind === "single" && !chat.isP2p ? () => startCallIfMicOk(chat) : null;
-  // Video call next to the audio call, like Delta Chat's chat header.
-  const videoBtn = $("btn-video-call");
-  videoBtn.hidden = callBtn.hidden;
-  videoBtn.onclick = callBtn.onclick ? () => startCallIfMicOk(chat, { video: true }) : null;
-  refreshChannelAuthorButton(chat, current);
-  refreshDashBadge(chat, current);
-  refreshLoopBadge(chat);
-  // Device messages are read-only system posts — no composer. Every open
-  // sets it explicitly (closeChatUI restores it to visible). Channels need a
-  // rights check: members without posting rights get no composer either.
-  $("main-composer").hidden = chat.kind === "device" || !!chat.readOnly;
-  // Read-only chats hide every reply affordance too. Channels start assumed
-  // read-only until the rights check resolves; the pill is re-added by row
-  // re-renders / CSS on flip.
-  chatView.readOnly = chat.kind === "device" || chat.kind === "channel" || !!chat.readOnly;
-  if (chat.kind === "channel" && core.canSend) {
-    core.canSend(chatId).then(can => {
-      if (!current() || state.activeChatId !== chatId) return;
-      $("main-composer").hidden = !can;
-      chatView.readOnly = !can;
-    }).catch(() => {});
-  }
-  refreshChatHeadPresence(chatId);
-  // Real member count for groups (the chatlist item doesn't carry it)
-  // (local P2P groups carry memberCount/onlineCount on the chat itself)
-  if ((chat.kind === "group" || chat.kind === "channel") && !chat.isP2pGroup && core.getChatMembers) {
-    core.getChatMembers(chatId).then(members => {
-      if (!current() || state.activeChatId !== chatId) return;
-      chat.memberCount = members.length;
-      replaceChatHead(chat);
-    }).catch(() => {});
-  }
+  // Phones slide the chat column in over the list (view-transitions.js;
+  // the stylesheet's .main slide when the API is missing). The DOM flip
+  // below is one synchronous block either way.
+  const slide = phoneChatSlide();
+  const flip = () => {
+    if (!current()) return false;
+    state.activeChatId = chatId;
+    // List clicks skip closeChatUI, so the diagnostics bar and its #history writer would stick.
+    diagnosticsOpen = false;
+    $("diagnostic-actions").hidden = true;
+    chatView.externalSurface = false;
+    $("no-chat").hidden = true;
+    $("chat-view").hidden = false;
+    document.querySelector(".app").classList.add("chat-open");
+    document.body.classList.add("chat-open"); // #682: body mirror for the CSS state class
+    const head = document.createElement("velta-chat-head");
+    head.setData(chat);
+    $("chat-head-info").replaceChildren(head);
+    state.activeChatHead = head;
+    head.addEventListener("click", () => showChatInfo(chat));
+    const callBtn = $("btn-call");
+    // Local (P2P) chats have no call signaling — the p2p engine carries no call
+    // frames, so the dial button would only end in "Call failed".
+    const callsAllowed = callAllowedForChat(chat);
+    callBtn.hidden = !callsAllowed;
+    callBtn.onclick = callsAllowed ? () => startCallIfMicOk(chat) : null;
+    // Video call next to the audio call, like Delta Chat's chat header.
+    const videoBtn = $("btn-video-call");
+    videoBtn.hidden = !callsAllowed;
+    videoBtn.onclick = callBtn.onclick ? () => startCallIfMicOk(chat, { video: true }) : null;
+    refreshChannelAuthorButton(chat, current);
+    refreshDashBadge(chat, current);
+    refreshLoopBadge(chat);
+    // Device messages are read-only system posts — no composer. Every open
+    // sets it explicitly (closeChatUI restores it to visible). Channels need a
+    // rights check: members without posting rights get no composer either.
+    $("main-composer").hidden = chat.kind === "device" || !!chat.readOnly;
+    syncChatViewState();
+    // Read-only chats hide every reply affordance too. Channels start assumed
+    // read-only until the rights check resolves; the pill is re-added by row
+    // re-renders / CSS on flip.
+    chatView.readOnly = chat.kind === "device" || chat.kind === "channel" || !!chat.readOnly;
+    if (chat.kind === "channel" && core.canSend) {
+      core.canSend(chatId).then(can => {
+        if (!current() || state.activeChatId !== chatId) return;
+        $("main-composer").hidden = !can;
+        syncChatViewState();
+        chatView.readOnly = !can;
+      }).catch(() => {});
+    }
+    refreshChatHeadPresence(chatId);
+    // Real member count for groups (the chatlist item doesn't carry it)
+    // (local P2P groups carry memberCount/onlineCount on the chat itself)
+    if ((chat.kind === "group" || chat.kind === "channel") && !chat.isP2pGroup && core.getChatMembers) {
+      core.getChatMembers(chatId).then(members => {
+        if (!current() || state.activeChatId !== chatId) return;
+        chat.memberCount = members.length;
+        replaceChatHead(chat);
+      }).catch(() => {});
+    }
+    return true;
+  };
+  const flipped = slide ? await runViewTransition("chat-open", flip) : flip();
+  if (!flipped || !current()) return;
   // Hand over the chat fetched above: the view used to fetch it again.
   stepStarted = Date.now();
   const opened = await chatView.open(chatId, chat);
@@ -3069,10 +3542,27 @@ async function openChat(chatId) {
   }
 }
 
-function closeChat() {
+// Back button / swipe-back. The swipe already animated the column away, so
+// it passes { animate: false }; the header button gets a click event.
+function closeChat(opts) {
   const popHistory = history.state?.velta === "chat";
-  closeChatUI();
-  if (popHistory) history.back();
+  const close = () => {
+    closeChatUI();
+    if (popHistory) history.back();
+  };
+  if (opts?.animate !== false && phoneChatSlide({ back: true })) runViewTransition("chat-back", close).catch(() => {});
+  else close();
+}
+
+// The phone list <-> chat slide runs only while the layout is one column,
+// the chat column is actually moving (opening from the list, or closing an
+// open chat) and no swipe-back is dragging it.
+function phoneChatSlide({ back = false } = {}) {
+  const app = document.querySelector(".app");
+  if (!app || !canViewTransition()) return false;
+  if (!matchMedia?.("(max-width: 820px)")?.matches) return false;
+  if (app.classList.contains("swipe-back") || chatView?._backSwipe) return false;
+  return back ? app.classList.contains("chat-open") : !app.classList.contains("chat-open");
 }
 
 function closeChatUI() {
@@ -3089,8 +3579,10 @@ function closeChatUI() {
   $("chat-view").hidden = true;
   $("no-chat").hidden = false;
   document.querySelector(".app").classList.remove("chat-open");
+  document.body.classList.remove("chat-open"); // #682: body mirror for the CSS state class
   $("diagnostic-actions").hidden = true;
   $("main-composer").hidden = false;
+  syncChatViewState();
   if (chatView) chatView.readOnly = false;
   $("chat-head-actions").style.visibility = "";
   hideDashBadge();
@@ -3195,8 +3687,12 @@ async function openDirectChat(contactId) {
 
 // Android BACK / gesture pops the entry pushed by openChat; this performs
 // the actual teardown. Diagnostics chat uses the same entry shape.
+// The browser's own back animation (hasUAVisualTransition, e.g. Safari's
+// edge swipe) already moved the page, so that pop closes instantly.
 window.addEventListener("popstate", (e) => {
-  if (e.state?.velta !== "chat") closeChatUI();
+  if (e.state?.velta === "chat") return;
+  if (!e.hasUAVisualTransition && phoneChatSlide({ back: true })) runViewTransition("chat-back", closeChatUI).catch(() => {});
+  else closeChatUI();
 });
 
 // The header paints before the async member fetch resolves, and group
@@ -3233,6 +3729,7 @@ async function refreshLocalGroupHeader(chat, navigation, epoch) {
     if (!changed) return;
     Object.assign(chat, { name: fresh.name, memberCount: fresh.memberCount, onlineCount: fresh.onlineCount, readOnly: fresh.readOnly, canManage: fresh.canManage, typingText: fresh.typingText });
     $("main-composer").hidden = !!chat.readOnly;
+    syncChatViewState();
     chatView.readOnly = !!chat.readOnly;
     replaceChatHead(chat);
   } catch { /* keep the last known state */ }
@@ -3885,9 +4382,12 @@ async function showChatInfo(chat) {
     const countEl = commonDetails.querySelector("[data-common-count]");
     if (countEl) countEl.textContent = "…";
     let started = false;
-    commonDetails.addEventListener("toggle", () => {
+    commonDetails.addEventListener("toggle", async () => {
       if (!commonDetails.open || started) return;
       started = true;
+      // #682: the membership walk needs every chat, not the hydrated window.
+      await ensureFullChatList();
+      if (!commonDetails.isConnected || !accountIsCurrent(epoch)) return;
       const list = commonDetails.querySelector("[data-common-list]");
       const idsOf = (id) => typeof id === "number"
         ? core.getChatContactIds(id)
@@ -4065,7 +4565,11 @@ async function showMediaInChat(m) {
 function activeChat() {
   const id = state.activeChatId;
   if (id == null) return null;
-  return state.chats.find(c => c.id === id) || (chatView?.chat?.id === id ? chatView.chat : null);
+  const found = state.chats.find(c => c.id === id);
+  // #682: prefer real data over an id-only stub from a windowed list; the
+  // stub stays the last resort, and a chat outside the list is still null.
+  if (found && !found.ghost) return found;
+  return (chatView?.chat?.id === id ? chatView.chat : null) || found || null;
 }
 function bindChatHeadMenu() {
   bindMenuToggle($("btn-chat-menu"), e => {
@@ -4109,6 +4613,7 @@ function bindChatHeadMenu() {
             // channels; reopening shows the history until the user leaves it
             // out of the list themselves.
             $("main-composer").hidden = true;
+            syncChatViewState();
             chatView.readOnly = true;
           } catch (err) {
             errToast(t("Couldn't leave: ") + (err.message || err));
@@ -4126,7 +4631,7 @@ function bindChatHeadMenu() {
         }
       } },
       ]),
-    ], r.right - 220, r.bottom + 6);
+    ], r.right - 220, r.bottom + 6, { anchorEl: e.currentTarget, area: "below-end" });
   });
   $("btn-back").addEventListener("click", closeChat);
   $("btn-chat-search").addEventListener("click", () => openChatSearch());
@@ -4143,6 +4648,9 @@ function bindChatHeadMenu() {
   // Text-only mode (#300) changed in the drawer: the drawer handler already
   // cleared the session's revealed items; re-render the open chat so covered
   // bubbles swap to placeholders (and back) without a reload.
+  window.addEventListener("velta-header-style", () => {
+    if (state.activeChatHead?.chat) replaceChatHead(state.activeChatHead.chat);
+  });
   window.addEventListener("velta-text-only-changed", () => {
     const id = chatView?.chat?.id;
     if (id != null) { chatView.close(); openChat(id); }
@@ -4252,6 +4760,9 @@ async function pickContactModal(title, multi = false) {
   if (state.accountChanging) return null;
   const epoch = core.accountEpoch;
   const contacts = await core.getContacts();
+  // #682: the known-contacts filter reads 1:1 rows from state.chats — a
+  // windowed list hydrates fully so far contacts are not hidden.
+  await ensureFullChatList();
   if (!accountIsCurrent(epoch)) return null;
   return new Promise(resolve => {
     const list = document.createElement("div");
@@ -4435,6 +4946,9 @@ function renderSearchView() {
   };
   input.addEventListener("input", render);
   render();
+  // #682: name search covers every chat — a windowed list hydrates fully,
+  // then the results re-render (render bails if the view moved on).
+  if (chatItemCache?.windowed) ensureFullChatList().then(render);
   setTimeout(() => input.focus(), 60);
 }
 
@@ -5179,7 +5693,7 @@ if (navigator.serviceWorker) {
   navigator.serviceWorker.addEventListener("message", (ev) => {
     const d = ev.data;
     if (d?.type === "velta-push-subscription-changed" && core?.backend?.kind === "worker-wasm") {
-      refreshWebPush(core, { log: (lvl, m) => diagnostics.append(lvl, m) }).catch(() => {});
+      loadWebPush().then(({ refreshWebPush }) => refreshWebPush(core, { log: (lvl, m) => diagnostics.append(lvl, m) })).catch(() => {});
       return;
     }
     if (d?.type === "velta-notification-click" && Number(d.chatId) > 0) {
@@ -5363,13 +5877,16 @@ function extractRelayInviteJoin(rawUrl = location.href) {
   return host && token ? { host, token } : null;
 }
 
+// Claimed relay credentials parked in memory only (never Web Storage: the
+// password must not sit in cleartext on disk/profile storage).
+let parkedInviteCreds = null;
+
 async function claimAndConfigure(host, token) {
-  const parkKey = "velta-invite-creds";
+  // Drop anything older builds parked in sessionStorage.
+  try { sessionStorage.removeItem("velta-invite-creds"); } catch {}
   let creds = null;
-  try {
-    const parked = JSON.parse(sessionStorage.getItem(parkKey) || "null");
-    if (parked?.host === host && parked?.token === token && parked.exp > Date.now()) creds = parked.creds;
-  } catch {}
+  const parked = parkedInviteCreds;
+  if (parked?.host === host && parked?.token === token && parked.exp > Date.now()) creds = parked.creds;
   if (!creds) {
     toast(t("Claiming invite…"));
     const invoke = tauriInvoke();
@@ -5400,7 +5917,7 @@ async function claimAndConfigure(host, token) {
     creds = relayClaimResult(status, body);
     // The invite is consumed at claim time — park the credentials so a
     // configure failure can retry without burning a second invite.
-    sessionStorage.setItem(parkKey, JSON.stringify({ host, token, creds, exp: Date.now() + 10 * 60_000 }));
+    parkedInviteCreds = { host, token, creds, exp: Date.now() + 10 * 60_000 };
   }
   toast(t("Setting up your profile…"));
   if (tauriInvoke() && core.addAccountWithCredentials) {
@@ -5410,7 +5927,7 @@ async function claimAndConfigure(host, token) {
     await core.configureWithCredentials(creds.email, creds.password);
     if (core.startIo) await core.startIo();
   }
-  sessionStorage.removeItem(parkKey);
+  parkedInviteCreds = null;
   const epoch = core.accountEpoch;
   await accountRefreshPromise;
   if (accountIsCurrent(epoch)) await askNotificationPermission();
@@ -5718,15 +6235,17 @@ async function shareAccountSettled(ms = 20000) {
 }
 
 // The full chat list of the current profile. state.chats is it unless the
-// chat-list search narrowed it or it has not loaded (only the diagnostics
-// row) — then ask the core directly.
+// chat-list search narrowed it, it has not loaded (only the diagnostics
+// row), or it is windowed (#682: id-only stubs beyond the hydrated rows) —
+// then hydrate / ask the core directly.
 async function shareChatList(epoch) {
   const loaded = state.chats.filter(c => c.id !== DIAGNOSTICS_CHAT_ID);
-  if (loaded.length && !state.query) return state.chats;
+  if (loaded.length && !state.query && !chatItemCache?.windowed) return state.chats;
   try {
     if (!state.query) {
-      await refreshChatList();
-      if (state.chats.some(c => c.id !== DIAGNOSTICS_CHAT_ID)) return state.chats;
+      if (chatItemCache?.windowed) await ensureFullChatList();
+      else await refreshChatList();
+      if (state.chats.some(c => c.id !== DIAGNOSTICS_CHAT_ID) && !chatItemCache?.windowed) return state.chats;
     }
     const chats = await core.getChatList({});
     return accountIsCurrent(epoch) ? chats : [];
@@ -5832,6 +6351,9 @@ function scheduleDrainOpened() {
 async function forwardFlow(msgIds) {
   if (state.accountChanging) return;
   const epoch = core.accountEpoch, fromChatId = state.activeChatId, navigation = chatNavigation;
+  // #682: the picker lists every chat — a windowed list hydrates fully first.
+  await ensureFullChatList();
+  if (!accountIsCurrent(epoch)) return;
   const wrap = document.createElement("div");
   // Search above the chat list (#158) — same matching as the search screen.
   const search = document.createElement("input");
@@ -5856,13 +6378,15 @@ async function forwardFlow(msgIds) {
   empty.className = "p2p-hint"; empty.style.opacity = ".6";
   empty.textContent = t("No chats match.");
   empty.hidden = true;
-  wrap.append(knownContactsToggleRow(applyFilter), search, cats.el, list, empty);
-  const targets = state.chats.filter(c => !["deaddrop", "device"].includes(c.kind) && !c.isP2pGroup);
+  const knownRow = knownContactsToggleRow(applyFilter);
+  wrap.append(knownRow, search, cats.el, list, empty);
+  const targets = state.chats.filter(c => c.chatType !== "InBroadcast" && !["deaddrop", "device"].includes(c.kind) && !c.isP2pGroup);
   const items = [];
   for (const chat of targets) {
     const item = document.createElement("velta-chat-item");
     item.setData(chat);
     item.addEventListener("click", async () => {
+      if (core.canSend && !(await core.canSend(chat.id))) return;
       close();
       if (!accountIsCurrent(epoch)) return;
       await core.forwardMessages(fromChatId, msgIds, chat.id);
@@ -5877,12 +6401,14 @@ async function forwardFlow(msgIds) {
   // #158 search × #169 known-contacts × #294 categories: one filter.
   function applyFilter() {
     const q = search.value.trim().toLowerCase();
+    knownRow.hidden = cat !== "all" && cat !== "people";
+    const knownOnly = !knownRow.hidden && knownContactsOnly();
     let shown = 0;
     for (const [chat, item] of items) {
       const inCat = cat === "all"
         || (cat === "saved" ? chat.kind === "saved" : chatCategoryOf(chat, chatIsBot) === cat);
       const hit = inCat
-        && (!knownContactsOnly() || chat.kind === "single")
+        && (!knownOnly || chat.kind === "single")
         && (!q || (chat.name || "").toLowerCase().includes(q));
       item.hidden = !hit;
       shown += hit;
@@ -6132,8 +6658,8 @@ function paintMultiDevice() {
     box.checked = multiDeviceState === "on";
     box.indeterminate = !known;
     if (known) box.removeAttribute("aria-checked"); else box.setAttribute("aria-checked", "mixed");
-    const span = box.closest(".ctx-item")?.querySelector("span");
-    if (span) span.textContent = t("Multi-device: {state}", { state: mdLabel(multiDeviceState) === "…" ? "…" : t(mdLabel(multiDeviceState)) });
+    const state = box.closest(".ctx-item")?.querySelector(".ctx-state");
+    if (state) state.textContent = mdLabel(multiDeviceState) === "…" ? "…" : t(mdLabel(multiDeviceState));
   }
   const note = root?.querySelector("[data-md-note]");
   if (note) note.hidden = !multiDeviceReenabled;
@@ -6257,10 +6783,16 @@ function rebuildDrawer() {
   // multi-device-sync it, so this one value is copied into the open account.
   const savedDl = savedDownloadLimit();
   const savedMdns = localStorage.getItem("velta-mdns") ?? "1";
-  core.setConfig?.("media_quality", savedMq)
-    .then(() => core.setConfig?.("download_limit", savedDl))
-    .then(() => core.setConfig?.("mdns_enabled", savedMdns))
-    .catch(err => diagnostics.append("warning", `settings boot sync failed: ${err?.message || err}`));
+  // #682: write-elided sync — one get_config per key per account, set_config
+  // only when the value actually differs (every write is an fsync on a
+  // phone, and rebuildDrawer re-runs this sync on every drawer rebuild).
+  Promise.all([
+    core.syncConfig?.("media_quality", savedMq),
+    core.syncConfig?.("download_limit", savedDl),
+    core.syncConfig?.("mdns_enabled", savedMdns),
+    core.syncConfig?.("ui.velta.client_marker", clientMarkerValue()),
+    core.syncConfig?.("ui.velta.fetch_newest_first", newestFirstValue()),
+  ]).catch(err => diagnostics.append("warning", `settings boot sync failed: ${err?.message || err}`));
   drawer = buildDrawer({
     account: state.account,
     theme: state.theme,
@@ -6296,6 +6828,19 @@ function rebuildDrawer() {
         errToast(t("Couldn't save download limit: ") + (err?.message || err)));
       toast(value === "0" ? t("Auto-download limit: none") : t("Auto-download limit set"));
     },
+    onClientMarker: (on) => {
+      // #659: device-wide switch (velta-client-marker), copied into every
+      // account's core ui config on boot/switch like read receipts.
+      core.setConfig?.("ui.velta.client_marker", on ? "1" : "0").catch(err =>
+        errToast(t("Couldn't save {key}: {why}", { key: t("Tell contacts I use Velta"), why: err?.message || err })));
+    },
+    onNewestFirst: (on) => {
+      // #479: device-wide switch (velta-newest-first), copied into every
+      // account's core ui config on boot/switch. Takes effect on the next
+      // fetch batch; nothing is lost either way.
+      core.setConfig?.("ui.velta.fetch_newest_first", on ? "1" : "0").catch(err =>
+        errToast(t("Couldn't save {key}: {why}", { key: t("Sync latest messages first"), why: err?.message || err })));
+    },
     onReadReceipts: (on) => {
       // localStorage mirror + per-account core config (same pattern as
       // media quality); pushed from rebuildDrawer on boot/account switch.
@@ -6324,29 +6869,8 @@ function rebuildDrawer() {
     },
     p2pAvailable: p2pAvailable(),
     p2pOn: p2pEnabled(),
-    onP2pToggle: async () => {
-      const enable = !p2pEnabled();
-      try {
-        await setP2pEnabled(enable);
-        toast(enable ? t("Local chat enabled") : t("Local chat disabled"));
-        if (!enable) {
-          const id = String(state.activeChatId || "");
-          if (id.startsWith("p2p:") || id.startsWith("p2pg:")) closeChatUI();
-          refreshChatList();
-          // The browser can enter local chat from the splash and has no
-          // engine. Turning it off must bring setup back on an unconfigured
-          // profile, or the preview is the only screen left.
-          if (state.account?.configured === false && !document.getElementById("splash")) {
-            splashSession = showSplash();
-            splashSession?.showActions();
-          }
-        }
-      } catch (error) {
-        diagnostics.append("error", `Local chat toggle failed: ${error?.message || error}`);
-        errToast(t("Local chat toggle failed: {why}", { why: error?.message || error }), 5000);
-      }
-      rebuildDrawer();
-    },
+    onLoop: () => setListView("loop"),
+    onP2pToggle: (enable) => applyP2pEnabled(enable),
     accounts: state.accounts,
     currentAccountId: core.accountId,
     onAccountTap: accountTapFlow,
@@ -6378,7 +6902,7 @@ function rebuildDrawer() {
       }
       : null,
     wsTransportLabel: wsDrawerLabel(wsTransportStatus()),
-    onPushSection: (el) => wirePushSection(el, {
+    onPushSection: (el) => loadPushSettings().then(({ wirePushSection }) => wirePushSection(el, {
       invoke: tauriInvoke(),
       getRelayAddrs: async () => {
         let t = [];
@@ -6388,9 +6912,9 @@ function rebuildDrawer() {
       },
       openUrl: (url) => openInAppBrowser(url),
       toast, errToast,
-    }),
+    })).catch(errToast),
     onWebPushSection: (core?.backend?.kind === "worker-wasm" && typeof core.transport?.setPushDeviceToken === "function")
-      ? (el) => wireWebPushSection(el, { core, toast, errToast })
+      ? (el) => loadWebPush().then(({ wireWebPushSection }) => wireWebPushSection(el, { core, toast, errToast })).catch(errToast)
       : null,
     onOpenChat: async kind => {
       if (state.accountChanging) return;
@@ -7821,22 +8345,58 @@ async function callPeerInfo(chatId) {
   };
 }
 
+// An unresolvable chat is allowed (the offer rings); see callAllowedForChatId.
+function callAllowed(chatId) {
+  return callAllowedForChatId(chatId, {
+    loaded: id => state.chats.find(item => item.id === id),
+    lookup: id => core.getChat?.(id),
+  });
+}
+
 async function boot() {
+  let checkBatteryAfterPaint = false;
   try {
     // Calls first: the incoming-call listener must exist as early as the
     // event stream is available, or a call arriving during boot is missed.
-    calls = initCalls(core, { notify: (msg) => toast(msg, 4500), peerInfo: callPeerInfo });
+    calls = initCalls(core, { notify: (msg) => toast(msg, 4500), peerInfo: callPeerInfo, canCall: callAllowed });
+    window.addEventListener("velta-call-policy-changed", () => {
+      if (state.activeChatId != null) {
+        const chat = state.chats.find(item => item.id === state.activeChatId);
+        if (chat) {
+          const allowed = callAllowedForChat(chat);
+          $("btn-call").hidden = !allowed;
+          $("btn-call").onclick = allowed ? () => startCallIfMicOk(chat) : null;
+          $("btn-video-call").hidden = !allowed;
+          $("btn-video-call").onclick = allowed ? () => startCallIfMicOk(chat, { video: true }) : null;
+        }
+      }
+    });
     initWebxdc(core);
     // Group calls: in-call bar + "open the call" from it (group-call-ui.js).
     initGroupCallUi({ open: (msgId) => openWebxdc(msgId, "Velta Circle") });
     window.addEventListener("velta-open-chat", (e) => { if (e.detail?.chatId) openChat(e.detail.chatId); });
     reportUiVisible(); // visibilitychange won't fire for the initial load
 
+    // Kick off media_base_url right away in parallel with getAccount(): it is
+    // pure local Tauri IPC (no core dependency) and finishes well before the
+    // drawer needs window.veltaMediaBase.
+    const mediaBasePromise = (async () => {
+      try {
+        const tauri = window.__TAURI__;
+        const mediaInvoke = tauri?.core?.invoke || tauri?.invoke;
+        if (mediaInvoke) window.veltaMediaBase = await mediaInvoke("media_base_url");
+        appLog(`media base: ${redactMediaUrl(window.veltaMediaBase)}`);
+      } catch (e) {
+        appLog(`media base unavailable: ${e?.message || e}`);
+      }
+    })();
+
     // Live core version for the drawer footer / about modal — the running
     // core (sidecar or in-process) is the source of truth, not the constant.
-    core.getSystemInfo?.().then((info) => {
+    // #682: footer chrome only — off the first-paint critical path.
+    deferIdle(() => core.getSystemInfo?.().then((info) => {
       if (info?.deltachat_core_version) setCoreVersionDisplay(info.deltachat_core_version);
-    }).catch(() => {});
+    }).catch(() => {}));
 
     appLog("boot: getAccount");
     // Flush anything the pre-app.js safety net (boot-net.js) caught while
@@ -7873,6 +8433,16 @@ async function boot() {
     }
     state.account = account;
     appLog(`boot: account ${state.account.addr} configured=${state.account.configured}`);
+    bootMark("velta-boot:account");
+
+    // Warm the chat list in parallel with the rest of boot: the first
+    // entries+items RPC pair is the slowest single boot stage (~100-200 ms),
+    // and everything between here and the refreshChatList await below is
+    // sync UI work (splash, drawer, ChatView). refreshChatList coalesces
+    // same-epoch calls, so the later await returns this same in-flight work.
+    const chatListWarm = refreshChatList().catch((err) => {
+      diagnostics.append("error", `boot: early chat list load failed: ${err?.message || err}`);
+    });
 
     // Splash: setup screen only when there is no configured profile —
     // returning users never see it. Local-chat-only users skip it too: they
@@ -7897,19 +8467,21 @@ async function boot() {
 
     // Notifications: asked once, right after the user finishes creating or
     // restoring an account (those flows set the flag) — never at plain boot.
+    // Battery exemption check is deferred past first paint so Android JNI IPC
+    // (and any prompt modal) never stalls the drawer/chat-list render.
     try {
       if (localStorage.getItem("velta-ask-notifications") === "1") {
         localStorage.removeItem("velta-ask-notifications");
         await askNotificationPermission();
       } else if (state.account?.configured) {
-        await askBatteryExemption();
+        checkBatteryAfterPaint = true;
       }
     } catch {}
 
     // Web Push (PWA): the core keeps the device token in memory only, so
     // hand it over again on every boot (docs/agents/web-push.md).
     if (core.backend?.kind === "worker-wasm") {
-      refreshWebPush(core, { log: (lvl, m) => diagnostics.append(lvl, m) }).catch(() => {});
+      loadWebPush().then(({ refreshWebPush }) => refreshWebPush(core, { log: (lvl, m) => diagnostics.append(lvl, m) })).catch(() => {});
     }
 
     // PWA relay auto-switch resume: the create-account gate reloaded the
@@ -7928,14 +8500,7 @@ async function boot() {
       if (pendingInvite?.host && pendingInvite?.token) createAccountFromRelayInvite(pendingInvite.host, pendingInvite.token);
     }
 
-    try {
-      const tauri = window.__TAURI__;
-      const mediaInvoke = tauri?.core?.invoke || tauri?.invoke;
-      if (mediaInvoke) window.veltaMediaBase = await mediaInvoke("media_base_url");
-      appLog(`media base: ${redactMediaUrl(window.veltaMediaBase)}`);
-    } catch (e) {
-      appLog(`media base unavailable: ${e?.message || e}`);
-    }
+    await mediaBasePromise;
 
     // Drawer + menu first: the profile/account recovery paths must stay
     // usable even when a later boot stage fails. uiLive marks the point
@@ -7955,6 +8520,8 @@ async function boot() {
       rebuildDrawer();
       refreshAccounts(state.account); // no second getAccount on the startup chain (#46)
       uiLive = true;
+      paintChatListSkeleton();
+      bootMark("velta-boot:drawer");
     } catch (err) {
       diagnostics.append("error", `boot: drawer failed: ${err?.message || err}`);
     }
@@ -7970,8 +8537,12 @@ async function boot() {
         onChatsChanged: refreshChatList,
         onForward: forwardFlow,
         onOpenChat: id => openChat(Number(id)),
-        onBack: () => closeChat(),
+        onBack: () => closeChat({ animate: false }),
       });
+      // Two-pane layouts crossfade the chat pane when a new history paints.
+      chatView.paintTransition = (paint) =>
+        canViewTransition() && !matchMedia?.("(max-width: 820px)")?.matches ? runViewTransition("chat-swap", paint) : null;
+      bootMark("velta-boot:chatview");
     } catch (err) {
       diagnostics.append("error", `boot: ChatView failed: ${err?.message || err}`);
     }
@@ -7985,7 +8556,7 @@ async function boot() {
     if (chatView) {
       appLog("boot: refreshChatList");
       try {
-        await refreshChatList();
+        await chatListWarm; // started right after getAccount; coalesced in-flight work
       } catch (err) {
         diagnostics.append("error", `boot: chat list failed: ${err?.message || err}`);
       }
@@ -8003,6 +8574,7 @@ async function boot() {
       // #456: the + chip hides while the two-pane sidebar is collapsed.
       document.getElementById("app")?.addEventListener("transitionend", () => syncPlusChip());
       document.getElementById("app")?.addEventListener("velta-list-collapse", () => syncPlusChip());
+      window.addEventListener("resize", () => syncPlusChip());
       $("bar-menu").addEventListener("click", () => {
         if (drawer?.el?.classList.contains("open")) drawer.close();
         else drawer?.open();
@@ -8077,7 +8649,7 @@ async function boot() {
       // rename often emits no ContactsChanged, and the open header ignores
       // chatlist refreshes — stamp the name here.
       const from = msg?.fromContact;
-      if (from?.bot && from.name && applyLiveBotName(from.id, from.name)) renderChatList();
+      if (applyBotNameFromSender(from)) renderChatList();
       // A message from the open 1:1 contact may have just proved Velta Dash.
       if (dashBadgeChat && msg?.chatId === dashBadgeChat.id && $("btn-dash")?.hidden) refreshDashBadge(dashBadgeChat);
       // Toasts are throttled to one per 4 s: skip the per-message work
@@ -8120,14 +8692,14 @@ async function boot() {
     // round trips, so don't run it more often than needed.
     // Incremental cores (#25): each tick only re-reads the entry list (new
     // chats / contact requests show up, ids only); every 10th tick (5 min)
-    // is a full item refresh in case a chat-list event was ever missed.
+    // also refetches the hydrated rows in case a chat-list event was missed
+    // — O(visible), not O(#chats) (#682); ghosts refetch on approach.
     let safetyTick = 0;
     setInterval(() => {
-      if (incrementalChatList() && ++safetyTick % 10) scheduleChatListUpdate({ order: true });
+      if (incrementalChatList()) scheduleChatListUpdate(++safetyTick % 10 ? { order: true } : { order: true, visible: true });
       else scheduleChatListRefresh();
-      const activeId = state.activeChatId;
-      const activeChat = activeId != null ? state.chats.find(c => c.id === activeId) : null;
-      if (activeChat?.kind === "single") refreshChatHeadPresence(activeId);
+      const openChatEntry = activeChat();
+      if (openChatEntry?.kind === "single") refreshChatHeadPresence(openChatEntry.id);
     }, 30000);
 
     // Auto-reconnect: the service APK can restart or drop its loopback socket
@@ -8232,6 +8804,7 @@ async function boot() {
   } finally {
     bootMark("velta-boot:ui");
     bootMeasure();
+    if (checkBatteryAfterPaint) askBatteryExemption().catch(() => {});
   }
 }
 
@@ -8245,7 +8818,7 @@ const schedBrowserOnly = () => !tauriInvoke();
 function scheduledChatName(it) {
   if (it.accountId === core?.accountId) {
     const c = state.chats.find(x => x.id === it.chatId);
-    if (c) return c.name;
+    if (c?.name) return c.name; // #682: an id-only stub has no name
   }
   const acc = (state.accounts || []).find(a => a.id === it.accountId);
   return `${acc?.displayName || acc?.addr || t("Profile")} · #${it.chatId}`;

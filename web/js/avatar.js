@@ -301,9 +301,10 @@ const GLYPH_LIGHT = "#f4f4f4"; // soft white — never pure
 // it would be a no-op, and a cached string reused across many DOM insertions
 // must not carry an id (duplicate-id clip-path references break when the
 // first row owning the id unmounts).
-// 🐴 ceiling: Elena's unsafeHTML still parses the cached string into DOM on
-// every render; upgrade path if profiling shows that parse matters: return
-// template-content clones instead of strings.
+// 🐴 ceiling: the cached string is still parsed into DOM on every render
+// (the local base class swaps innerHTML wholesale); upgrade path if
+// profiling shows that parse matters: return template-content clones
+// instead of strings.
 // Bounded (lru.js): 100 strings / 2 MB; a miss just rebuilds the string.
 const svgCache = new LruCache({ maxItems: 100, maxBytes: 2 * 1024 * 1024 }); // cacheKey → svg string
 
@@ -352,9 +353,10 @@ export function buildAvatarSvg({ groups, size = 120, radius = 26, withCaptions =
 let clipSeq = 0;
 
 // Identity tiles as CSS backgrounds instead of inline SVG subtrees: a
-// percent-encoded data URL costs zero child nodes per tile and skips
-// Elena's per-render DOM parse entirely; the browser decodes and caches
-// one image per unique fingerprint. Still vector — sharp at any size/DPR.
+// percent-encoded data URL costs zero child nodes per tile and skips the
+// per-render DOM parse of an inline SVG entirely; the browser decodes and
+// caches one image per unique fingerprint. Still vector — sharp at any
+// size/DPR.
 // Only the node-less grid/badge variants (no captions, no clipPath id).
 // Bounded (lru.js): 100 data URLs / 2 MB (size = length*2).
 const bgCache = new LruCache({ maxItems: 100, maxBytes: 2 * 1024 * 1024 }); // fingerprint+variant → data URL
@@ -389,12 +391,35 @@ let addrOf = null;
 // () => OpenPGP fingerprint hex for contact 1. get_contact_encryption_info
 // throws for SELF, so the real key comes from make_vcard (or a test stub).
 let selfFingerprint = null;
+// Account-global memo of that self key for the multi-key disambiguation in
+// fingerprintFor: it used to be fetched per contact parse (core 2.66+ prints
+// no addresses, so every parse asked for it — a cold contacts sweep cost one
+// make_vcard RPC per contact). Cached only when truthy: an unconfigured
+// profile keeps re-asking and self-heals after configure without a re-wire,
+// and setFingerprintSource (account switch) resets it.
+let selfFprHit = null;
+// Bumped by every re-wiring: a lookup that started under an older wiring
+// (another account) must not store its answer in the memo of the new one.
+let selfFprGen = 0;
+function selfFpr() {
+  if (selfFprHit) return selfFprHit;
+  const gen = selfFprGen, source = selfFingerprint;
+  return Promise.resolve()
+    .then(() => source())
+    .then((f) => {
+      if (f && gen === selfFprGen) selfFprHit = Promise.resolve(f);
+      return f || null;
+    })
+    .catch(() => null);
+}
 
 export function setFingerprintSource(fn, accountId = null, extras = null) {
   fingerprintSource = fn;
   fingerprintAccountId = accountId;
   addrOf = typeof extras?.addrOf === "function" ? extras.addrOf : null;
   selfFingerprint = typeof extras?.selfFingerprint === "function" ? extras.selfFingerprint : null;
+  selfFprHit = null;
+  selfFprGen++;
   // Greyscale stand-ins are not final: the profile may have been configured
   // or the contact's key may have arrived since. Ask again.
   for (const [k, p] of fprCache) if (p.derived) fprCache.delete(k);
@@ -426,7 +451,7 @@ export function fingerprintFor(contactId, addr) {
     // Core 2.66+ no longer prints addresses; our own key disambiguates.
     let own = null;
     if (contactId !== 1 && selfFingerprint && encrInfo && !String(encrInfo).includes(`(${who}`)) {
-      own = await Promise.resolve().then(() => selfFingerprint()).catch(() => null);
+      own = await selfFpr();
     }
     const parsed = parseFingerprint(encrInfo, who, own);
     if (parsed) return parsed;

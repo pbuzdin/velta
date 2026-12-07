@@ -10,7 +10,7 @@
 import { JsonRpcCore } from "./rpc-core.js";
 import { WorkerWasmTransport } from "./transport-worker-wasm.js";
 import { wsProxyDevice, wsProxyToken, wsProxyUrl } from "./ws-relays.js";
-import { rustLog, tauriInvoke } from "./tauri.js";
+import { invoke as shellInvoke, rustLog, tauriInvoke } from "./tauri.js";
 
 
 // Architecture C (PWA): opt-in wasm core hosted in a worker. Enabled by
@@ -131,6 +131,16 @@ export async function createCore({ onDiagnostic = () => {}, dbKey = null, unlock
       dbKey,
       unlockSrc,
     }));
+  }
+
+  // Desktop shell: the sidecar boots in the background (keychain, SQLCipher
+  // migration, process spawn) and rpc() queues behind it. Wait for the boot
+  // to END before the handshake timers below start: a boot slower than the
+  // 10 s call timeout plus the 20 s deadline used to land in the demo core.
+  // An older shell without the command rejects at once; ignore that.
+  if (window.__TAURI__) {
+    diagnostic("info", "Waiting for the shell's boot to finish");
+    await shellInvoke("wait_for_boot").catch(() => {});
   }
 
   // Global timeout: if no backend connects within 20s, bail to mock immediately.
