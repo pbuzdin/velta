@@ -57,25 +57,27 @@ alive after the app is backgrounded. Its persistent notification is tappable (#8
 a MAIN/LAUNCHER `PendingIntent` (immutable) aimed at the `singleTask`
 `MainActivity`, with no data or extras so the `velta://chat` deep-link path of
 message notifications (#20) is never entered (pinned by
-tests/android-core-service-notification.test.mjs). While the UI is hidden, Rust's
-`start_bg_event_poller` (lib.rs) drains `get_next_event_batch` itself (ids
-prefixed `bg-`, routed via `RpcState.bg_pending` like the `wxdc-`
-round-trips) and posts native notifications for IncomingMsg events. The
-frontend reports page visibility via `set_ui_visible`. `MainActivity`
-onStart/onStop sets a second flag: Home often leaves `document.hidden`
-false and freezes the WebView, so the poller used to sleep while the
-page's parked poll held IncomingMsg until the next open. The poller runs
-when the page is hidden or the activity is stopped, and a page-poll
-response that arrives in that state is notified as well (still forwarded
-to the WebView). The page does not post its own notification. KEEP: the
-poller paused while both flags say the UI is
-up — ungated it steals events from the frontend's own polling. `onStart`
-calls `maybe_network` and emits `velta-foreground` so the page refetches.
-`CoreService` holds a partial wake lock and a default-network callback
-(`maybe_network` / `maybe_network_lost`). A 90s kick while the activity
-is stopped interrupts a half-open IDLE. Doze ignores the wake lock; the
-page asks for the battery-optimization exemption once per cold start
-until it is granted.
+tests/android-core-service-notification.test.mjs). Rust's
+`start_bg_event_poller` (lib.rs) is the single reader of
+`get_next_event_batch` (ids prefixed `bg-ev-`, routed via
+`RpcState.bg_pending`). The WebView does not run a competing long-poll on
+Android. The poller stays active with the UI up and routes visible batches
+to the WebView as `velta_core_events`; while the UI is hidden it posts
+native notifications for IncomingMsg events. The frontend reports page
+visibility via `set_ui_visible`, and `MainActivity.onStart/onStop` supplies
+an activity flag because Home can leave `document.hidden` false while
+freezing the WebView. The listener-ready handshake prevents forwarding
+before the page subscription exists. The page does not post its own Android
+notification.
+
+`onStart` calls `maybe_network` and emits `velta-foreground` so the page
+refetches. `CoreService` has no wake lock. Its default-network callback calls
+the JNI `networkAvailable(available)` bridge; there is no
+`maybe_network_lost` method. A background `maybe_network` kick runs every
+600 seconds (10 minutes), while the UI is hidden and recent UnifiedPush
+traffic has not made the nudge redundant, to interrupt a half-open IDLE.
+The page asks for the battery-optimization exemption once and remembers the
+answer because Doze can still suspend networking.
 
 Notification titles: `bg_notify_incoming` defaults the title to "Velta" and
 replaces it with the chat name via `get_basic_chat_info` — the RPC surface

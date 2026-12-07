@@ -3408,7 +3408,7 @@ taps above). The vestigial-SW caveat below applies only to plain `app/`.
 
 Removed from the tree. The page does not probe `ws://127.0.0.1:20808`.
 
-### 9.4 UnifiedPush (Android, 1.4.27+ groundwork)
+### 9.4 UnifiedPush (Android, 1.4.27+)
 
 Push notification registration via [UnifiedPush](https://unifiedpush.org/) —
 the user picks a distributor app (ntfy, NextPush, self-hosted); Velta never
