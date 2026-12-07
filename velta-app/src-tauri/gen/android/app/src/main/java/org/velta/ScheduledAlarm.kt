@@ -134,6 +134,9 @@ class ScheduledAlarmReceiver : BroadcastReceiver() {
                     try { CoreService.start(context) } catch (e: Exception) { Log.w("ScheduledAlarm", "CoreService at boot: $e") }
                 }
             }
+            if (intent.action == Intent.ACTION_TIME_CHANGED || intent.action == Intent.ACTION_TIMEZONE_CHANGED) {
+                CoreService.sync(context)
+            }
             return
         }
         // Try the foreground service too (keeps the connection afterwards).

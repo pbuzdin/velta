@@ -6238,6 +6238,9 @@ pub(crate) fn unix_secs() -> u64 {
 
 #[cfg(target_os = "android")]
 fn bg_kick_due_now() -> bool {
+    if !notify_prefs_snapshot().use_bg_connection {
+        return false;
+    }
     let last = push::LAST_PUSH_SECS.load(std::sync::atomic::Ordering::SeqCst);
     let age = (last != 0).then(|| unix_secs().saturating_sub(last));
     bg_events::bg_kick_due(

@@ -67,7 +67,9 @@ test("explicit UnifiedPush wakes do not depend on periodic fallback preference",
   assert.match(headless, /allow_without_background_connection == 0/);
   assert.match(rs("push.rs"), /background_fetch_once\(true\)/);
   assert.match(lib, /background_fetch_once\(false\)/);
+  assert.match(lib, /fn bg_kick_due_now\(\)[\s\S]*!notify_prefs_snapshot\(\)\.use_bg_connection/);
   assert.match(read("BackgroundFetchJob.kt"), /BgPrefs\.backgroundConnectionEnabled\(context\)/);
+  assert.match(read("ScheduledAlarm.kt"), /ACTION_TIME_CHANGED[\s\S]*CoreService\.sync\(context\)/);
   assert.match(read("VeltaCore.kt"), /allowWithoutBackgroundConnection: Boolean = false/);
 });
 
