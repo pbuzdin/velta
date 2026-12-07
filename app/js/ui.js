@@ -22,6 +22,7 @@ import { markLangCardDone } from "./lang-cards.js";
 import { DASH_SVG, ICON, LOOP_SVG, P, VELTA_MARK_SVG, svg } from "./icons.js";
 import { mountInviteDomains } from "./invite-domains.js";
 import { anchorPositioningSupported, setMenuAnchor } from "./anchor-pos.js";
+import { CALL_POLICIES, callPolicy, setCallPolicy } from "./call-policy.js";
 
 const popups = () => document.getElementById("popups");
 
@@ -1568,6 +1569,14 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
         </fieldset>
         <div class="bar-opts-hint">${t("Per-chat muting lives in each chat's info sheet.")}</div>
       </details>
+      <details class="drawer-details">
+        <summary>${ICON.phone}<span data-call-policy-summary>${t("{label}: {state}", { label: t("Calls"), state: t(CALL_POLICIES.find(([mode]) => mode === callPolicy())?.[1] || "Everyone") })}</span></summary>
+        <fieldset class="scale-opts" data-call-policy-opts>
+          <legend class="vh">${t("Calls")}</legend>
+          ${CALL_POLICIES.map(([mode, label]) => `<label class="scale-opt"><input type="radio" name="call-policy" data-call-policy="${mode}"${mode === callPolicy() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+        </fieldset>
+        <div class="bar-opts-hint">${t("Applies to outgoing and incoming audio and video calls. Group calls are unchanged.")}</div>
+      </details>
       ${androidApp && onPushSection ? `<details class="drawer-details" data-push-section>
         <summary>${ICON.downloadTray}<span data-push-summary>${t("Push notifications")}</span></summary>
         <div data-push-body><div class="bar-opts-hint">${t("Loading…")}</div></div>
@@ -1802,6 +1811,16 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
       force_bg_connection: localStorage.getItem("velta-notify-bgforce") === "1",
     };
     invoke?.("set_notify_prefs", { prefs })?.catch?.(() => {});
+  });
+  drawer.querySelector("[data-call-policy-opts]")?.addEventListener("change", e => {
+    const mode = e.target?.dataset?.callPolicy;
+    if (!mode) return;
+    const next = setCallPolicy(mode);
+    const label = CALL_POLICIES.find(([value]) => value === next)?.[1] || "Everyone";
+    const summary = drawer.querySelector("[data-call-policy-summary]");
+    if (summary) summary.textContent = t("{label}: {state}", { label: t("Calls"), state: t(label) });
+    window.dispatchEvent(new CustomEvent("velta-call-policy-changed", { detail: { mode: next } }));
+    toast(t("Calls: {state}", { state: t(label) }));
   });
   drawer.querySelector("[data-compress-photos]")?.addEventListener("change", e => {
     const on = e.target.checked;

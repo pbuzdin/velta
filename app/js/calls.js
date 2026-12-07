@@ -195,6 +195,7 @@ export class CallManager extends EventTarget {
     this._notify = notify || (() => {});
     this._route = audioRoute || shellAudioRoute();
     this._permission = extra.permission || ((kind) => ensureMediaPermission(kind));
+    this._canCall = extra.canCall || (async () => true);
     this._log = log || callDebugLog;
     this._routeOps = Promise.resolve(); // shell route calls run in order
     this.reset();
@@ -258,6 +259,10 @@ export class CallManager extends EventTarget {
 
   async startOutgoing(chatId, chatName, { video = false } = {}) {
     if (this.state !== "idle") return false;
+    if (!await this._canCall(chatId)) {
+      this._notify(t("Calls are disabled for this contact"));
+      return false;
+    }
     this.state = "outgoing";
     this.phase = "calling";
     this.chatId = chatId;
@@ -313,9 +318,17 @@ export class CallManager extends EventTarget {
   async onIncomingCall(d) {
     if (this.state !== "idle") return;
     this.state = "incoming";
-    this.phase = "";
     this.callMsgId = Number(d.msgId);
     this.chatId = Number(d.chatId);
+    if (!await this._canCall(this.chatId)) {
+      if (this.state === "incoming" && this.callMsgId === Number(d.msgId)) {
+        if (d.msgId) this.core.endCall(Number(d.msgId)).catch(() => {});
+        this.teardown(true);
+      }
+      return;
+    }
+    if (this.state !== "incoming" || this.callMsgId !== Number(d.msgId)) return;
+    this.phase = "";
     this.hasVideo = !!d.hasVideo;
     this.chatName = t("Incoming call");
     this.render();
