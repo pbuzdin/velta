@@ -187,7 +187,7 @@ PATCHES = [
                 .query_row(
                     "SELECT addr FROM transports WHERE id=?",
                     (sending_transport_id,),
-                    |row| Ok(row.get(0)?),
+                    |row| row.get(0),
                 )
                 .await
                 .ok();
@@ -4972,7 +4972,7 @@ pub async fn get_last_message_ids(
               ORDER BY timestamp DESC, id DESC
               LIMIT ?;",
             (chat_id, limit),
-            |row| row.get(0),
+            |row| Ok(row.get(0)?),
         )
         .await?;
     ids.reverse();
