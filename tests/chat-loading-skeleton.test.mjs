@@ -28,4 +28,5 @@ test("skeleton only overlays an empty first history and clears with the load bar
   assert.match(method, /history-skeleton/);
   assert.match(method, /!this\.chat/);
   assert.match(method, /aria-busy/);
+  assert.match(source, /finally \{\n\s*if \(this\._openGen === openGen\) this\._loadBar\(false\);/);
 });
