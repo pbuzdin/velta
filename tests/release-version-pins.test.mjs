@@ -27,6 +27,25 @@ function coreVersion() {
   return m[1];
 }
 
+function lockedPackageVersion(name) {
+  const lock = read("velta-app/src-tauri/Cargo.lock");
+  const match = lock.match(new RegExp(`name = "${re(name)}"\\nversion = "([^"]+)"`));
+  assert.ok(match, `${name} entry in Cargo.lock`);
+  return match[1];
+}
+
+function assertVersionAtLeast(actual, minimum, label) {
+  const parse = (value) => value.split(".").map(Number);
+  const a = parse(actual);
+  const m = parse(minimum);
+  assert.ok(
+    a.length === 3 && m.length === 3 &&
+      (a[0] > m[0] ||
+        (a[0] === m[0] && (a[1] > m[1] || (a[1] === m[1] && a[2] >= m[2])))),
+    `${label} ${actual} is older than ${minimum}`,
+  );
+}
+
 function hostTriple() {
   const r = spawnSync("rustc", ["-vV"], { encoding: "utf8" });
   const m = (r.status === 0 ? r.stdout : "").match(/^host:\s+(\S+)/m);
@@ -60,6 +79,28 @@ test("velta-app README pins the tauri.conf and core Cargo.toml versions", () => 
   assert.match(readme, new RegExp(`deltachat-core-rust ${re(core)}`));
   assert.match(readme, /tauri\.conf\.json/);
   assert.match(readme, /core\/Cargo\.toml/);
+});
+
+test("Tauri desktop shell keeps the 2.13-era ecosystem floor", () => {
+  const manifest = read("velta-app/src-tauri/Cargo.toml");
+  const rustVersion = manifest.match(/^rust-version = "([^"]+)"/m)?.[1];
+  assert.ok(rustVersion, "velta-app rust-version");
+  assertVersionAtLeast(`${rustVersion}.0`, "1.92.0", "velta-app MSRV");
+  const minimums = {
+    tauri: "2.13.0",
+    "tauri-build": "2.8.0",
+    "tauri-plugin-deep-link": "2.6.3",
+    "tauri-plugin-dialog": "2.9.0",
+    "tauri-plugin-fs": "2.8.0",
+    "tauri-plugin-notification": "2.8.1",
+    "tauri-plugin-opener": "2.7.3",
+    "tauri-plugin-process": "2.4.0",
+    "tauri-plugin-single-instance": "2.5.5",
+    "tauri-plugin-updater": "2.14.1",
+  };
+  for (const [name, minimum] of Object.entries(minimums)) {
+    assertVersionAtLeast(lockedPackageVersion(name), minimum, name);
+  }
 });
 
 const sidecar = sidecarPath();
