@@ -44,7 +44,7 @@ User-facing notes are `.github/release-notes/v1.5.12.md`.
 | Bot sender | #648, 0537c55d | A per-message `overrideSenderName` replaces the account name on that group bubble. The bot chip and the contact avatar stay. The chat list already used that name. |
 | 1:1 header | #647, b53bb02a | A 1:1 header is a gradient (default), a 15% hue wash of the contact hue over the sidebar, or off. Wash keeps the theme ink. Groups, channels, saved messages, device chat, and deaddrop stay plain. The choice is `velta-header` and exports as `chat-header`. Absent means gradient. |
 | Diagnostics copy | #642, 62634165 | The copy button is only on diagnostics rows, injected on hover at the row's right edge. |
-| Security and CI | #639, #577, #627, #637, #638, #570 | Tag-strip sanitizer, unbiased recovery code, tighter workflow permissions. PR builds are unsigned. Updater signing and the PWA deploy run only on master and tags. Actions are pinned to commit SHAs. pwa-web accepts a master workflow_dispatch wasm run. Updater plugin is 2.14.1. |
+| Security and CI | #639, #577, #627, #637, #638, #570 | Tag-strip sanitizer, unbiased recovery code, tighter workflow permissions. PR builds are unsigned. Windows PR runs are path-filtered to desktop compile inputs; pure `src-tauri/gen/android/` edits are ignored, while mixed shared/Android PRs still build. Updater signing and the PWA deploy run only on master and tags. Actions are pinned to commit SHAs. pwa-web accepts a master workflow_dispatch wasm run. Updater plugin is 2.14.1. |
 
 | Area | Issue / change | Landed solution and regression constraint |
 |---|---|---|
