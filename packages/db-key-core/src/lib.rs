@@ -328,7 +328,18 @@ pub struct CorePrepare {
 /// a migration just failed, run keyless and retry next start; with
 /// something already encrypted the key must go over (those databases
 /// cannot open without it), and failed plaintext ones surface as locked.
-pub fn prepare_dbs(mut dbs: Vec<PathBuf>, key_hex: Option<&str>, log: &dyn Fn(&str)) -> CorePrepare {
+pub fn prepare_dbs(dbs: Vec<PathBuf>, key_hex: Option<&str>, log: &dyn Fn(&str)) -> CorePrepare {
+    prepare_dbs_with_progress(dbs, key_hex, log, &|_, _| {})
+}
+
+/// [`prepare_dbs`] with one progress event per database in the first scan.
+/// A long SQLCipher export remains indeterminate while `done` is unchanged.
+pub fn prepare_dbs_with_progress(
+    mut dbs: Vec<PathBuf>,
+    key_hex: Option<&str>,
+    log: &dyn Fn(&str),
+    progress: &dyn Fn(usize, usize),
+) -> CorePrepare {
     let mut state = CorePrepare::default();
 
     // Crash between the two swap renames: dc.db gone, plaintext backup
@@ -347,9 +358,13 @@ pub fn prepare_dbs(mut dbs: Vec<PathBuf>, key_hex: Option<&str>, log: &dyn Fn(&s
 
     // Classify (and migrate) each database. A `true` result means "restore
     // path reclassified this one" — it is re-examined on a second pass.
-    for _ in 0..2 {
+    for pass in 0..2 {
         let mut redo = Vec::new();
-        for db in &dbs {
+        let total = dbs.len();
+        for (index, db) in dbs.iter().enumerate() {
+            if pass == 0 {
+                progress(index + 1, total);
+            }
             let recount = match classify(db, key_hex) {
                 Kind::Plain => {
                     let Some(k) = key_hex else { continue };
@@ -548,6 +563,22 @@ mod tests {
         assert_eq!((p.migrated, p.already, p.use_key), (0, 1, true));
         assert!(!bak.exists());
         assert_eq!(keyed_count(&db, KEY, "SELECT count(*) FROM msgs"), 3);
+    }
+
+    #[test]
+    fn migration_progress_reports_each_database_once() {
+        let dir = tmpdir("progress");
+        let db1 = plant_plain_db(&dir.join("acc1"), 2);
+        let db2 = plant_plain_db(&dir.join("acc2"), 3);
+        let events = std::cell::RefCell::new(Vec::new());
+        let p = prepare_dbs_with_progress(
+            vec![db1.clone(), db2.clone()],
+            Some(KEY),
+            &log_noop,
+            &|done, total| events.borrow_mut().push((done, total)),
+        );
+        assert_eq!((p.migrated, p.use_key), (2, true));
+        assert_eq!(*events.borrow(), vec![(1, 2), (2, 2)]);
     }
 
     #[test]

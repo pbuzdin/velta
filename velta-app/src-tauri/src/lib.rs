@@ -6929,7 +6929,21 @@ pub fn run() {
                     // files must be untouched while sqlcipher_export runs. An
                     // app-lock PIN/Hello wrap starts the session LOCKED: the
                     // sidecar spawns keyless and unlock respawns it keyed.
-                    let (db_key, key_issue, app_locked) = db_key::startup(&accounts, identifier.as_str());
+                    let (db_key, key_issue, app_locked) = db_key::startup_with_progress(
+                        &accounts,
+                        identifier.as_str(),
+                        &|done, total| {
+                            set_sidecar_status(
+                                &app_handle,
+                                serde_json::json!({
+                                    "running": true,
+                                    "stage": "db-migration",
+                                    "done": done,
+                                    "total": total,
+                                }),
+                            );
+                        },
+                    );
                     set_db_key_issue(key_issue);
                     if let Some(issue) = get_db_key_issue() {
                         app_handle.emit("velta-db-key-issue", issue).ok();
