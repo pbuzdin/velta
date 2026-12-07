@@ -2,7 +2,6 @@ package org.velta
 
 import android.content.Context
 import android.content.Intent
-import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -93,16 +92,6 @@ class MainActivity : TauriActivity() {
     // set_notify_prefs). Healthy push keeps the service and periodic
     // fallback off and watches only for push staleness.
     CoreService.sync(this)
-    // Local chat (p2p.rs) discovers peers on the LAN via iroh's mDNS
-    // (swarm-discovery); Android silently drops multicast packets unless a
-    // MulticastLock is held for the process lifetime.
-    try {
-      val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-      val lock = wifi?.createMulticastLock("velta-p2p-mdns")
-      lock?.setReferenceCounted(false)
-      lock?.acquire()
-    } catch (_: Exception) {
-    }
     applyTextZoomFix()
   }
 

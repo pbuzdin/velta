@@ -3726,6 +3726,8 @@ static APP_CORE_SERVICE_CLASS: Mutex<Option<jni::objects::GlobalRef>> = Mutex::n
 pub(crate) static APP_LOOP_FILES_CLASS: Mutex<Option<jni::objects::GlobalRef>> = Mutex::new(None);
 #[cfg(target_os = "android")]
 pub(crate) static APP_LOOP_SERVICE_CLASS: Mutex<Option<jni::objects::GlobalRef>> = Mutex::new(None);
+#[cfg(target_os = "android")]
+pub(crate) static APP_P2P_MULTICAST_CLASS: Mutex<Option<jni::objects::GlobalRef>> = Mutex::new(None);
 
 // Outgoing HEIC/HEIF photos: org.velta.HeicPhotos (platform decoder).
 #[cfg(target_os = "android")]
@@ -3805,7 +3807,7 @@ fn store_app_context(env: &mut jni::JNIEnv, context: &jni::objects::JObject) {
     *APP_CONTEXT.lock().unwrap() = Some(global);
     // Global refs to the app's helper classes for later Rust commands
     // (network, media, notifications and other native helpers).
-    let classes: [(&str, &Mutex<Option<jni::objects::GlobalRef>>); 17] = [
+    let classes: [(&str, &Mutex<Option<jni::objects::GlobalRef>>); 18] = [
         ("InAppBrowser", &APP_INAPP_BROWSER_CLASS),
         ("Notifications", &APP_NOTIFICATIONS_CLASS),
         ("Battery", &APP_BATTERY_CLASS),
@@ -3822,6 +3824,7 @@ fn store_app_context(env: &mut jni::JNIEnv, context: &jni::objects::JObject) {
         ("VeltaLock", &APP_LOCK_CLASS),
         ("LoopFiles", &APP_LOOP_FILES_CLASS),
         ("LoopTransferService", &APP_LOOP_SERVICE_CLASS),
+        ("P2pMulticastLock", &APP_P2P_MULTICAST_CLASS),
         ("HeicPhotos", &APP_HEIC_PHOTOS_CLASS),
     ];
     for (name, slot) in classes {

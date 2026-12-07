@@ -93,6 +93,34 @@ fn event_sink(app: tauri::AppHandle) -> Sink {
     }))
 }
 
+#[cfg(target_os = "android")]
+fn set_multicast_lock(held: bool) {
+    let result = crate::with_android_class(
+        &crate::APP_P2P_MULTICAST_CLASS,
+        "P2pMulticastLock",
+        |env, context, class| {
+            if held {
+                env.call_static_method(
+                    class,
+                    "acquire",
+                    "(Landroid/content/Context;)V",
+                    &[context.into()],
+                )
+            } else {
+                env.call_static_method(class, "release", "()V", &[])
+            }
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        },
+    );
+    if let Err(e) = result {
+        crate::log(&format!("p2p multicast lock update failed: {e}"));
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn set_multicast_lock(_held: bool) {}
+
 /// Starts the engine on Tauri's async runtime and publishes it into `slot`,
 /// unless the engine was disabled (the flag is re-checked after `P2p::start`
 /// so a disable request racing the spawn still wins).
@@ -103,34 +131,50 @@ pub fn spawn_startup(
     dir: PathBuf,
     blobs_dir: PathBuf,
 ) {
-    if !*enabled.lock().unwrap() {
+    let enabled_guard = enabled.lock().unwrap();
+    if !*enabled_guard {
         crate::log("p2p chat engine disabled — not starting");
         return;
     }
+    if APP_LOCKED.load(Ordering::SeqCst) {
+        crate::log("p2p chat engine not started: the app is locked");
+        return;
+    }
+    set_multicast_lock(true);
     // One start at a time, and none over a running engine (the page asks
     // again after every reload and the unlock hook asks too).
     if slot.lock().unwrap().is_some() || STARTING.swap(true, Ordering::SeqCst) {
         return;
     }
+    drop(enabled_guard);
     tauri::async_runtime::spawn(async move {
         let started = P2p::start(dir, blobs_dir, event_sink(app.clone())).await;
-        STARTING.store(false, Ordering::SeqCst);
         match started {
             Ok(engine) => {
-                if !*enabled.lock().unwrap() {
+                let publish = {
+                    let enabled_guard = enabled.lock().unwrap();
+                    let publish = *enabled_guard && !APP_LOCKED.load(Ordering::SeqCst);
+                    if publish {
+                        *slot.lock().unwrap() = Some(engine.clone());
+                    } else {
+                        set_multicast_lock(false);
+                    }
+                    STARTING.store(false, Ordering::SeqCst);
+                    publish
+                };
+                if !publish {
                     engine.close().await;
-                    crate::log("p2p chat engine disabled — not starting");
+                    crate::log("p2p chat engine not started: disabled or app locked meanwhile");
                     return;
                 }
-                if APP_LOCKED.load(Ordering::SeqCst) {
-                    engine.close().await;
-                    crate::log("p2p chat engine not started: the app was locked meanwhile");
-                    return;
-                }
-                *slot.lock().unwrap() = Some(engine);
                 crate::log("p2p chat engine started");
             }
-            Err(e) => crate::log(&format!("p2p chat engine failed to start: {e:#}")),
+            Err(e) => {
+                let _enabled_guard = enabled.lock().unwrap();
+                set_multicast_lock(false);
+                STARTING.store(false, Ordering::SeqCst);
+                crate::log(&format!("p2p chat engine failed to start: {e:#}"));
+            }
         }
     });
 }
@@ -146,9 +190,14 @@ pub fn app_locked(app: &tauri::AppHandle) {
     use tauri::Manager;
     APP_LOCKED.store(true, Ordering::SeqCst);
     let Some(state) = app.try_state::<P2pState>() else {
+        set_multicast_lock(false);
         return;
     };
-    let running = state.engine.lock().unwrap().take();
+    let running = {
+        let _enabled_guard = state.enabled.lock().unwrap();
+        set_multicast_lock(false);
+        state.engine.lock().unwrap().take()
+    };
     if let Some(engine) = running {
         velta_p2p::vault::lock(engine.dir());
         tauri::async_runtime::spawn(async move {
@@ -162,10 +211,13 @@ pub fn app_locked(app: &tauri::AppHandle) {
 /// is on. Migrates plaintext state files on the first keyed start.
 pub fn app_unlocked(app: &tauri::AppHandle) {
     use tauri::Manager;
-    APP_LOCKED.store(false, Ordering::SeqCst);
     let Some(state) = app.try_state::<P2pState>() else {
+        APP_LOCKED.store(false, Ordering::SeqCst);
         return;
     };
+    let _enabled_guard = state.enabled.lock().unwrap();
+    APP_LOCKED.store(false, Ordering::SeqCst);
+    drop(_enabled_guard);
     let (Some(dir), Some(blobs)) = (state.dir.lock().unwrap().clone(), state.blobs()) else {
         return;
     };
@@ -174,7 +226,14 @@ pub fn app_unlocked(app: &tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         // An engine that started on the lock screen ran without the key:
         // restart it so its plaintext files are sealed now.
-        let running = slot.lock().unwrap().take();
+        let running = {
+            let _enabled_guard = enabled.lock().unwrap();
+            let running = slot.lock().unwrap().take();
+            if running.is_some() {
+                set_multicast_lock(false);
+            }
+            running
+        };
         if let Some(engine) = running {
             engine.close().await;
         }
@@ -199,8 +258,8 @@ pub async fn p2p_set_enabled(
     app: tauri::AppHandle,
     enabled: bool,
 ) -> Result<(), String> {
-    *state.enabled.lock().unwrap() = enabled;
     if enabled {
+        *state.enabled.lock().unwrap() = true;
         // The page asks on load, usually before the desktop boot has read the
         // database key. An engine started now would run keyless (plaintext
         // state files, no sealed vault) and the boot's own start would then
@@ -223,7 +282,12 @@ pub async fn p2p_set_enabled(
         };
         spawn_startup(app, state.slot(), state.enabled_flag(), dir, blobs);
     } else {
-        let running = state.engine.lock().unwrap().take();
+        let running = {
+            let mut enabled_guard = state.enabled.lock().unwrap();
+            *enabled_guard = false;
+            set_multicast_lock(false);
+            state.engine.lock().unwrap().take()
+        };
         if let Some(engine) = running {
             engine.close().await;
             crate::log("p2p chat engine stopped");
