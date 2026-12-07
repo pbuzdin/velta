@@ -163,6 +163,10 @@ Full steps: [docs/pwa-self-host.md](docs/pwa-self-host.md).
   resend. While a peer is offline, smaller
   files fall back to email. Turn the capability on per chat in the drawer
   ("Velta Dash"); the chat header shows a Dash badge when both sides are on.
+  Outgoing cards and pending email fallbacks keep a private copy in the Dash
+  store, so the seven-day sweep of staged uploads cannot break later previews
+  or retries. Same-hash retries share one fetch instead of appending twice to
+  the same partial file, and provider connections are capped and bounded.
 - **@mentions** — type `@` in a group to pick a member; the message carries
   plain text `@Name (C0FE)` (first fingerprint group), so Delta Chat shows it
   as typed. Velta highlights mentions, mentions of you stronger, and a muted
@@ -201,7 +205,9 @@ Full steps: [docs/pwa-self-host.md](docs/pwa-self-host.md).
 - **Speed** — incoming messages are batched per frame, notification and
   chat-list work is coalesced, message-row gestures use one delegated
   listener, and the QR scanner, large-file upload and image compression
-  load on demand. On a busy account the longest UI freeze dropped from
+  load on demand. Large-chat safety polls reconcile only the newest 256
+  message IDs; a one-time full rebuild remains when the lists no longer
+  overlap or an older page proves stale. On a busy account the longest UI freeze dropped from
   about 600 ms to under 50 ms, and opening a chat from about 140 ms to 114 ms.
 - **Archived chats row** — when you have archived chats, an **Archived (n)**
   row sits at the bottom of the chat list; archived chats keep their menu
@@ -393,6 +399,10 @@ hands the app the relay's STUN/TURN servers, while the audio itself flows
 over a WebRTC peer connection inside the app's WebView.
 
 - The call button appears in single chats; groups use **Velta Circle** (below).
+- Drawer → **Calls** controls who can call you and whom you can call:
+  **Off**, **Known contacts only**, or **Everyone**. The setting covers audio
+  and video; blocked incoming calls are declined before microphone or camera
+  access starts. Velta Circle group calls are unchanged.
 - Before the microphone or camera is used (accepting, accepting with video,
   turning the camera on, flipping it), Velta checks the permission and asks
   for it first, so a call no longer fails silently on a denied camera.
@@ -1122,7 +1132,9 @@ flight. P2P local chats retry through their own engine instead.
 
 Stickers (Delta Chat's <code>Sticker</code> view type) render the way the
 official clients show them: floating on the chat background without a bubble
-around them, at a compact size. They open from the attach menu
+around them, capped to the compact 175px box. Transparent or missing-dimension
+stickers letterbox instead of cropping, and the bubble never widens to a
+photo's 480px landscape box. They open from the attach menu
 (Attach → Stickers), which shows a picker fed by the account's sticker
 folder (the same mechanism as Delta Chat desktop — collections are folders
 under the account's <code>stickers/</code> directory, shared with a desktop

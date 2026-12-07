@@ -4,11 +4,26 @@ Code: `app/js/calls.js` (CallManager: signaling state machine + media),
 `velta-app/src-tauri/gen/android/app/src/main/java/org/velta/CallAudio.kt`
 (Android audio route), `call_audio_*` commands in `velta-app/src-tauri/src/lib.rs`.
 Tests: `tests/call-state-machine.test.mjs`, `tests/call-audio-route.test.mjs`,
-`tests/call-permission.test.mjs`,
+`tests/call-permission.test.mjs`, `tests/call-policy.test.mjs`,
 `scripts/e2e-call-audio.mjs` (two Velta pages over real WebRTC in headless
 Chromium with a fake mic + camera: audio both ways, video frames both ways,
 camera off/on mid-call hides/shows the remote video via mutedState, buttons
 at 320px; `--shots DIR` writes the call screens).
+
+## Privacy policy
+
+`app/js/call-policy.js` owns the device-wide `velta-call-policy` value:
+`off`, `known`, or `everyone` (absent = everyone for backward compatibility).
+The drawer exports/imports it with other settings. `callAllowedForChat`
+accepts real 1:1 contacts in `known`; `everyone` additionally permits incoming
+contact-request calls. Saved Messages, groups and Loop chats stay ineligible.
+
+The gate is enforced twice: `app.js` removes the audio/video buttons, and
+`CallManager` checks again before outgoing media setup or incoming UI setup.
+A blocked incoming offer is ended through the core, so the peer sees a
+decline and no permission prompt, overlay or notification is created. Policy
+changes hide future call affordances; an already-active call remains until
+the user ends it. Velta Circle group calls are separate and unchanged.
 
 ## Media flow (#141 root cause)
 

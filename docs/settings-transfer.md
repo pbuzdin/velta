@@ -42,6 +42,7 @@ notify-system: on
 notify-vibration: on
 notify-sounds: on
 notify-calls: on
+call-policy: everyone
 image-quality: standard
 compress-photos: on
 auto-download-limit: none
@@ -83,6 +84,7 @@ local-chat-typing: on
 | `notify-vibration` | on/off | `velta-notify-vibration` |
 | `notify-sounds` | on/off | `velta-notify-sounds` |
 | `notify-calls` | on/off | `velta-notify-calls` |
+| `call-policy` | `off`, `known`, `everyone` | `velta-call-policy` |
 | `image-quality` | `standard`, `compact` | `velta-media-quality` (+ core `media_quality`) |
 | `compress-photos` | on/off | `velta-compress-photos` |
 | `auto-download-limit` | `none`, `1MB`, `5MB`, `25MB` (`640KB` applies as `1MB`) | `velta-download-limit` (+ core `download_limit`) |
