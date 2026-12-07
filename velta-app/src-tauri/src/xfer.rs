@@ -658,8 +658,12 @@ impl Drop for FetchSlot<'_> {
         drop(self.guard.take());
         let mut m = self.locks.lock().unwrap();
         // The map's own reference and ours; anything more is a waiter that
-        // will do the cleanup after its turn.
-        if Arc::strong_count(&self.lock) <= 2 {
+        // will do the cleanup after its turn. Check while holding the map
+        // lock, otherwise a new waiter can clone an entry between the count
+        // and removal while a later fetch installs a second lock.
+        if Arc::strong_count(&self.lock) <= 2 &&
+            m.get(&self.hash).is_some_and(|lock| Arc::ptr_eq(lock, &self.lock))
+        {
             m.remove(&self.hash);
         }
     }

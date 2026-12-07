@@ -198,3 +198,16 @@ test("an outgoing call still starts when the policy lookup fails", async (t) => 
   assert.equal(await mgr.startOutgoing(7, "Alice"), true);
   assert.equal(calls.placed.length, 1);
 });
+
+test("a late policy rejection hangs up a call accepted during the lookup", async (t) => {
+  let release;
+  const { mgr, emit, calls, flush } = makeManager(t, { canCall: () => new Promise(r => { release = r; }) });
+  mgr.policyWaitMs = 5;
+  emit("incoming-call", { msgId: 64, chatId: 3, hasVideo: false });
+  await new Promise(r => setTimeout(r, 30));
+  await mgr.acceptIncoming();
+  release(false);
+  await flush();
+  assert.equal(mgr.state, "idle");
+  assert.deepEqual(calls.ended, [64]);
+});

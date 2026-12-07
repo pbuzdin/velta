@@ -203,6 +203,7 @@ export class CallManager extends EventTarget {
   }
 
   reset() {
+    this.callSequence = (this.callSequence || 0) + 1;
     this.state = "idle"; // idle|incoming|outgoing|active|ended
     this.phase = ""; // status detail: calling|ringing|connecting|reconnecting
     this.endLabel = "";
@@ -245,13 +246,16 @@ export class CallManager extends EventTarget {
     this.core.addEventListener("account-changing", () => this.teardown(true));
   }
 
-  async loadPeer(chatId, fallbackName) {
+  async loadPeer(chatId, fallbackName, current = () => true) {
+    let peer;
     try {
       const p = (await this._peerInfo(chatId)) || {};
-      this.peer = { name: p.name || fallbackName || "", addr: p.addr || "", color: p.color || "", avatarUrl: p.avatarUrl || "" };
+      peer = { name: p.name || fallbackName || "", addr: p.addr || "", color: p.color || "", avatarUrl: p.avatarUrl || "" };
     } catch {
-      this.peer = { name: fallbackName || "", addr: "", color: "", avatarUrl: "" };
+      peer = { name: fallbackName || "", addr: "", color: "", avatarUrl: "" };
     }
+    if (!current()) return;
+    this.peer = peer;
     if (this.peer.name) this.chatName = this.peer.name;
     if (this.state !== "idle") this.render();
   }
@@ -322,9 +326,11 @@ export class CallManager extends EventTarget {
     this.callMsgId = Number(d.msgId);
     this.chatId = Number(d.chatId);
     const msgId = this.callMsgId;
-    const stillRinging = () => this.state === "incoming" && this.callMsgId === msgId;
+    const callSequence = this.callSequence;
+    const current = () => this.callSequence === callSequence && this.callMsgId === msgId &&
+      ["incoming", "accepting", "active"].includes(this.state);
     const decline = () => {
-      if (!stillRinging()) return;
+      if (!current()) return;
       if (d.msgId) this.core.endCall(msgId).catch(() => {});
       this.teardown(true);
     };
@@ -341,12 +347,13 @@ export class CallManager extends EventTarget {
     clearTimeout(waitTimer);
     if (early === false) return decline();
     if (early === "pending") verdict.then(ok => { if (ok === false) decline(); });
-    if (!stillRinging()) return;
+    if (!current()) return;
     this.phase = "";
     this.hasVideo = !!d.hasVideo;
     this.chatName = t("Incoming call");
     this.render();
-    await this.loadPeer(this.chatId, "");
+    await this.loadPeer(this.chatId, "", current);
+    if (!current()) return;
     if (!this.peer.name) this.chatName = t("Incoming call");
     this.render();
     this._notify(t(this.hasVideo ? "Incoming video call — {name}" : "Incoming call — {name}", { name: this.chatName }));
@@ -356,6 +363,8 @@ export class CallManager extends EventTarget {
   async acceptIncoming(withVideo) {
     if (this.state !== "incoming") return;
     const msgId = this.callMsgId;
+    const callSequence = this.callSequence;
+    const current = () => this.callSequence === callSequence && this.callMsgId === msgId;
     const video = withVideo === undefined ? this.hasVideo : !!withVideo;
     // Mic first (the OS dialog may come up): a blocked mic keeps the call
     // ringing so it can still be declined, or accepted after allowing it.
@@ -363,7 +372,7 @@ export class CallManager extends EventTarget {
     this._acceptBusy = true;
     let mic;
     try { mic = await this._permission("microphone"); } finally { this._acceptBusy = false; }
-    if (this.state !== "incoming" || this.callMsgId !== msgId) return;
+    if (!current() || this.state !== "incoming") return;
     if (mic === "denied") {
       this._notify(t(MIC_DENIED_MSG));
       return;
@@ -373,34 +382,53 @@ export class CallManager extends EventTarget {
     this.state = "accepting";
     this.render();
     try {
-      this.localStream = await this.openMic();
+      const localStream = await this.openMic();
+      if (!current()) {
+        try { for (const track of localStream?.getTracks() || []) track.stop(); } catch {}
+        return;
+      }
+      this.localStream = localStream;
       wakeLockAcquire(); // the screen must not sleep mid-call
       const info = await this.core.callInfo(msgId);
+      if (!current()) return;
       const offerHasVideo = sdpHasVideo(info.sdpOffer);
-      if (video && offerHasVideo) await this.openCamera();
+      if (video && offerHasVideo) {
+        await this.openCamera(this.facing, "", false, current);
+        if (!current()) return;
+      }
       this.startRoute();
       const cfg = { iceServers: await this.safeIceServers(), bundlePolicy: "max-bundle" };
+      if (!current()) return;
       this.pc = this._rtcpFactory(cfg);
       this.openDataChannels();
       this.attachMedia();
       this._log(`remote offer audio=${sdpDirection(info.sdpOffer, "audio")} video=${sdpDirection(info.sdpOffer, "video")} hasVideo=${!!info.hasVideo}`);
       await this.pc.setRemoteDescription({ type: "offer", sdp: info.sdpOffer });
+      if (!current()) return;
       // After the remote offer, so the offer's transceivers are reused (the
       // Delta Chat webapp does the same); before createAnswer, or the
       // answer is recvonly and the peer hears nothing.
       this.addLocalTracks();
       const answer = await this.pc.createAnswer();
+      if (!current()) return;
       await this.pc.setLocalDescription(answer);
+      if (!current()) return;
       await gatherComplete(this.pc);
+      if (!current()) return;
       const sdp = this.pc.localDescription.sdp;
       this._log(`answer audio=${sdpDirection(sdp, "audio")} video=${sdpDirection(sdp, "video")}`);
       await this.core.acceptIncomingCall(msgId, sdp);
+      if (!current()) {
+        try { await this.core.endCall(msgId); } catch {}
+        return;
+      }
       this.sdpSent = true;
       this.flushIce();
       this.state = "active";
       this.startTimer();
       this.render();
     } catch (err) {
+      if (!current()) return;
       this._notify(t("Call failed: ") + (err?.message || err));
       try { if (msgId) await this.core.endCall(msgId); } catch {}
       this.finish(t("Call failed"));
@@ -598,7 +626,7 @@ export class CallManager extends EventTarget {
 
   // Opens the camera into this.camTrack; false (and a toast unless quiet)
   // when it fails — the call goes on audio-only.
-  async openCamera(facing = this.facing, deviceId = "", quiet = false) {
+  async openCamera(facing = this.facing, deviceId = "", quiet = false, current = () => true) {
     // Check / ask the camera permission first (Android runtime CAMERA).
     // Denied: no getUserMedia, audio-only, camera button stays off.
     if ((await this._permission("camera")) === "denied") {
@@ -606,10 +634,15 @@ export class CallManager extends EventTarget {
       if (!quiet) this._notify(t(CAMERA_DENIED_MSG));
       return false;
     }
+    if (!current()) return false;
     try {
       const s = await this._getUserMedia(cameraConstraints(facing, deviceId));
       const t = s?.getVideoTracks?.()[0];
       if (!t) throw new Error("no camera track");
+      if (!current()) {
+        try { for (const track of s?.getTracks?.() || []) track.stop(); } catch {}
+        return false;
+      }
       this.camTrack = t;
       const f = t.getSettings?.().facingMode;
       this.facing = f === "environment" || f === "user" ? f : facing;
@@ -618,6 +651,7 @@ export class CallManager extends EventTarget {
       this._log(`camera: [${t.label || "?"} facing=${this.facing} state=${t.readyState}]`);
       if (!this.cameraCount) {
         const devs = await this._enumerateDevices().catch(() => []);
+        if (!current()) return false;
         this.cameraCount = (devs || []).filter((d) => d.kind === "videoinput").length;
       }
       this.showLocalVideo();
