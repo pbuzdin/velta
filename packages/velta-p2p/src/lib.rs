@@ -101,6 +101,9 @@ const BEACON_PORT: u16 = 53717;
 const BEACON_INTERVAL: Duration = Duration::from_secs(2);
 /// Domain separator for the signed LAN presence payload.
 const BEACON_DOMAIN: &[u8] = b"velta-loop-beacon-v2\0";
+/// Bound replay of a captured signed beacon.
+const BEACON_MAX_AGE_SECS: u64 = 60;
+const BEACON_FUTURE_SKEW_SECS: u64 = 30;
 /// A neighbor heard this long ago is considered gone.
 const NEIGHBOR_TTL: Duration = Duration::from_secs(10);
 /// #544: an outbound text unacked this long is re-sent. A frame accepted by
@@ -124,6 +127,7 @@ struct BeaconPayload {
     name: String,
     node_id: String,
     addrs: Vec<String>,
+    issued_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,6 +156,13 @@ impl BeaconPayload {
         out.extend_from_slice(&serde_json::to_vec(self)?);
         Ok(out)
     }
+}
+
+fn beacon_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// Chat frame exchanged on an established session (newline-delimited JSON).
@@ -3442,11 +3453,16 @@ impl P2p {
     }
 
     fn beacon_json(&self, addrs: Vec<String>) -> Value {
+        self.beacon_json_at(addrs, beacon_now_secs())
+    }
+
+    fn beacon_json_at(&self, addrs: Vec<String>, issued_at: u64) -> Value {
         let payload = BeaconPayload {
             v: 2,
             name: self.inner.lock().unwrap().name.clone(),
             node_id: self.node_id().to_string(),
             addrs,
+            issued_at,
         };
         let sig = HEXLOWER.encode(
             &self.secret
@@ -3465,6 +3481,12 @@ impl P2p {
         let raw = HEXLOWER.decode(signed.sig.as_bytes()).ok()?;
         let signature = raw.as_slice().try_into().ok()?;
         if node.verify(&signed.payload.sign_bytes().ok()?, &signature).is_err() {
+            return None;
+        }
+        let now = beacon_now_secs();
+        if signed.payload.issued_at > now.saturating_add(BEACON_FUTURE_SKEW_SECS)
+            || now.saturating_sub(signed.payload.issued_at) > BEACON_MAX_AGE_SECS
+        {
             return None;
         }
         Some((node, signed.payload))
@@ -8005,6 +8027,25 @@ mod tests {
         beacon["name"] = json!("forged-name");
         bob.hear_beacon(&beacon, from);
         assert_eq!(bob.inner.lock().unwrap().nearby[&alice.node_id()].name, "alice-beacon-auth");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nearby_beacons_reject_an_expired_signed_payload() {
+        let (alice, _alice_rx) = start("alice-beacon-old").await;
+        let (bob, _bob_rx) = start("bob-beacon-old").await;
+        let stale = alice.beacon_json_at(
+            vec!["127.0.0.1:4444".into()],
+            beacon_now_secs().saturating_sub(BEACON_MAX_AGE_SECS + 1),
+        );
+        bob.hear_beacon(&stale, "127.0.0.1:1".parse().unwrap());
+        assert!(!bob.inner.lock().unwrap().nearby.contains_key(&alice.node_id()));
+
+        let future = alice.beacon_json_at(
+            vec!["127.0.0.1:4444".into()],
+            beacon_now_secs().saturating_add(BEACON_FUTURE_SKEW_SECS + 1),
+        );
+        bob.hear_beacon(&future, "127.0.0.1:1".parse().unwrap());
+        assert!(!bob.inner.lock().unwrap().nearby.contains_key(&alice.node_id()));
     }
 
     /// A tokenless beacon tap must not pair by itself: the receiving device
