@@ -127,6 +127,7 @@ function mount(items) {
   }, {
     getScrollableContainer: () => scroll,
     getItemId: (item) => item.key,
+    updateItemElement: (_node, item, previousItem) => item === previousItem,
     getEstimatedItemHeight: () => 40,
     onItemUnmount: (node) => unmounted.push(node.key),
   });
@@ -232,9 +233,12 @@ test("replacing one item object with same key swaps only that row", () => {
   vs.stop();
 });
 
-// Source pin: the keyed path must survive vendor upgrades.
-test("keyed reconcile patch present (Velta patch)", () => {
+// Source pin: the keyed path must come from the upstream release, not a Velta patch.
+test("keyed reconcile comes from virtual-scroller 1.16.5+", () => {
   const src = readFileSync(new URL("../app/vendor/virtual-scroller.js", import.meta.url), "utf8");
-  assert.ok(src.includes("__vsKeyed"), "vendor upgraded? re-review the keyed reconcile patch");
-  assert.ok(src.includes("this._getItemId=o.getItemId"), "Pt must capture getItemId for the keyed path");
+  assert.ok(!src.includes("__vsKeyed"), "drop the local keyed reconcile patch after upgrading the vendor");
+  assert.match(src, /this\._getItemId=[a-zA-Z]/, "DOM adapter must capture getItemId for the keyed path");
+  assert.match(src, /this\._updateItemElement=[a-zA-Z]/, "DOM adapter must capture updateItemElement for the keyed path");
+  assert.ok(src.includes("_updateItemElement"), "upstream must own the update-or-create path");
+  assert.ok(!src.includes("@@@@@@@"), "upstream 1.16.5 debug logging must be removed");
 });

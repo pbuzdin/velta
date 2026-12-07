@@ -115,8 +115,10 @@ failure box. Tests: `tests/virtual-scroller-tail.test.mjs`,
 
 ### 32. `setItems` rerenders the DOM list from scratch whenever the items array reference changes
 
-**Status: patched locally (`__vsKeyed` block in the DOM adapter's
-`render()`) — re-apply when re-vendoring.**
+**Status: fixed upstream in 1.16.5 and vendored 2026-12-07. Velta's old
+`__vsKeyed` block is removed; callers provide `updateItemElement` with the
+item-identity contract. The remaining zoom/tail/debug-log patches still
+re-apply after vendor upgrades.**
 
 The DOM adapter decides between an incremental DOM diff and a full
 teardown with a reference check: `prevState.items === state.items`. Any
@@ -139,15 +141,13 @@ first even when the position is unchanged).
 **ACCEPTED UPSTREAM** — catamphetamine/virtual-scroller#24 merged
 2026-12-03 (`f526c409`) and shipped in npm `1.16.5` (published minutes
 after the merge). The maintainer rewrote the implementation in their own
-shape (`_getItemId` captured on the instance, an update-or-create split
-via `_updateItemElement` instead of our keyed-map walk) — same behavior
-class, different code. Consequence: on the next vendor upgrade, DROP the
-local `__vsKeyed` block (upstream carries the fix) and re-review the
-render behavior against `tests/virtual-scroller-keyed.test.mjs` — its
-element-identity budgets apply to any implementation. The `__vsKeyed`
-source pins below will fail on the upgraded file by design; that is the
-re-review trigger. 1.16.4 (the currently vendored build) predates the
-fix, so the local patch stays until that upgrade.
+shape (`_getItemId` and `_updateItemElement` captured on the instance,
+with an update-or-create split instead of our keyed-map walk). Velta
+passes `updateItemElement` that reuses the node only for the same item
+object; changed objects render a replacement. The element-identity
+budgets in `tests/virtual-scroller-keyed.test.mjs` guard both paths.
+The 1.16.5 npm bundle also contains temporary keyed-path `console.log`
+calls; the vendored copy removes that four-call debug block.
 
 **Local fix** (`__vsKeyed`): when `getItemId` is present, the previous
 window is non-empty and every current child maps 1:1 to a previous item
