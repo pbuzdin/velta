@@ -545,8 +545,46 @@ impl Accounts {
 
     /// Sets notification token for Apple Push Notification service.
     pub fn set_push_device_token(&self, token: &str) -> Result<()> {
+        ensure!(!token.is_empty(), "push device token must not be empty");
         self.push_subscriber.set_device_token(token);
         Ok(())
+    }
+
+    /// Clears the notification token and asks running IMAP sessions to remove
+    /// `/private/devicetoken` metadata.
+    pub async fn clear_push_device_token(&self) -> Result<bool> {
+        ensure!(
+            !self.accounts.is_empty(),
+            "cannot clear push device token: no accounts configured"
+        );
+
+        let mut had_token = self.push_subscriber.device_token().is_some();
+        for account in self.accounts.values() {
+            if account
+                .get_config(crate::config::Config::DeviceToken)
+                .await?
+                .is_some()
+                || account
+                    .get_config(crate::config::Config::EncryptedDeviceToken)
+                    .await?
+                    .is_some()
+            {
+                had_token = true;
+            }
+            account
+                .set_config_internal(crate::config::Config::DeviceToken, None)
+                .await?;
+            account
+                .set_config_internal(crate::config::Config::EncryptedDeviceToken, None)
+                .await?;
+        }
+        if had_token {
+            self.push_subscriber.clear_device_token();
+            for account in self.accounts.values() {
+                account.restart_io_if_running().await;
+            }
+        }
+        Ok(had_token)
     }
 
     /// Sets location for all accounts.
@@ -974,6 +1012,30 @@ mod tests {
             assert_eq!(accounts.accounts.len(), 1);
             assert_eq!(accounts.config.get_selected_account(), 1);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_clear_push_device_token_requires_an_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = Accounts::new(dir.path().join("accounts"), true)
+            .await
+            .unwrap();
+
+        let err = accounts.clear_push_device_token().await.unwrap_err();
+        assert!(err.to_string().contains("no accounts configured"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_clear_push_device_token_removes_in_memory_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut accounts = Accounts::new(dir.path().join("accounts"), true)
+            .await
+            .unwrap();
+        accounts.add_account().await.unwrap();
+        accounts.set_push_device_token("webpush:token").unwrap();
+
+        assert!(accounts.clear_push_device_token().await.unwrap());
+        assert_eq!(accounts.push_subscriber.device_token(), None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

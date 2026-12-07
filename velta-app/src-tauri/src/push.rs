@@ -68,6 +68,7 @@ pub fn push_off() -> Result<(), String> {
                 &[(&context).into()],
             )
             .map_err(|e| e.to_string())?;
+            clear_device_token();
             Ok(())
         },
     )
@@ -93,18 +94,88 @@ pub fn push_off() -> Result<(), String> {
 }
 
 #[cfg(target_os = "android")]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-#[cfg(target_os = "android")]
 use std::sync::Mutex;
+#[cfg(target_os = "android")]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(target_os = "android")]
 use tauri::Emitter;
 
 #[cfg(target_os = "android")]
 pub(crate) static PENDING_PUSH_TOKEN: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(target_os = "android")]
+pub(crate) static PERSISTED_PUSH_CLEAR_PENDING: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "android")]
 pub(crate) static PUSH_ENDPOINT_SET: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "android")]
 pub(crate) static LAST_PUSH_SECS: AtomicU64 = AtomicU64::new(0);
+
+/// Restore process-local push health from the Android prefs written by
+/// UnifiedPushBridge. The endpoint itself never enters the settings payload.
+#[cfg(target_os = "android")]
+pub(crate) fn restore_persisted_state() {
+    let restored = crate::with_android_class(
+        &crate::APP_UNIFIEDPUSH_CLASS,
+        "UnifiedPushBridge",
+        |env, context, class_ref| {
+            let out = env
+                .call_static_method(
+                    class_ref,
+                    "restoreState",
+                    "(Landroid/content/Context;)Ljava/lang/String;",
+                    &[(&context).into()],
+                )
+                .map_err(|e| e.to_string())?;
+            let jstr = jni::objects::JString::from(out.l().map_err(|e| e.to_string())?);
+            let s = env
+                .get_string(&jstr)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .into_owned();
+            serde_json::from_str::<serde_json::Value>(&s).map_err(|e| e.to_string())
+        },
+    );
+    let Ok(state) = restored else {
+        crate::log("push state restore failed");
+        return;
+    };
+    let active = state["active"].as_bool().unwrap_or(false);
+    let token = state["token"].as_str().unwrap_or("").to_string();
+    let last_push_secs = state["lastPushMs"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_div(1000);
+    PUSH_ENDPOINT_SET.store(active, Ordering::SeqCst);
+    PERSISTED_PUSH_CLEAR_PENDING.store(
+        state["clearRequested"].as_bool().unwrap_or(false),
+        Ordering::SeqCst,
+    );
+    LAST_PUSH_SECS.store(last_push_secs, Ordering::SeqCst);
+    *PENDING_PUSH_TOKEN.lock().unwrap() = (active && !token.is_empty()).then_some(token);
+    crate::log(&format!(
+        "push state restored (endpoint={active}, last_push={last_push_secs})"
+    ));
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn clear_device_token() {
+    PERSISTED_PUSH_CLEAR_PENDING.store(true, Ordering::SeqCst);
+    PUSH_ENDPOINT_SET.store(false, Ordering::SeqCst);
+    LAST_PUSH_SECS.store(0, Ordering::SeqCst);
+    *PENDING_PUSH_TOKEN.lock().unwrap() = None;
+    let Some(accounts) = crate::ANDROID_ACCOUNTS.lock().unwrap().clone() else {
+        crate::log(
+            "push token cleared from prefs; core is not running, relay deletion is deferred",
+        );
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        match accounts.read().await.clear_push_device_token().await {
+            Ok(true) => crate::log("push device token cleared; relay deletion requested"),
+            Ok(false) => crate::log("push device token already clear"),
+            Err(err) => crate::log(&format!("push device token clear failed: {err:#}")),
+        }
+    });
+}
 
 #[cfg(target_os = "android")]
 #[no_mangle]
@@ -141,6 +212,7 @@ pub extern "system" fn Java_org_velta_UnifiedPushService_pushEndpointReceived(
         return;
     };
     let token: String = jtoken.to_string_lossy().into_owned();
+    PERSISTED_PUSH_CLEAR_PENDING.store(false, Ordering::SeqCst);
     PUSH_ENDPOINT_SET.store(true, Ordering::SeqCst);
     LAST_PUSH_SECS.store(crate::unix_secs(), Ordering::SeqCst);
     // Log the scheme only — the endpoint URL is a capability URL.
@@ -180,6 +252,16 @@ pub extern "system" fn Java_org_velta_UnifiedPushService_pushWakeup(
     push_wakeup_impl();
 }
 
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_UnifiedPushService_pushRegistrationFailed(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+) {
+    PUSH_ENDPOINT_SET.store(false, Ordering::SeqCst);
+    *PENDING_PUSH_TOKEN.lock().unwrap() = None;
+}
+
 // onUnregistered (distributor removed, user picked Off): the reconnect
 // nudge is needed again.
 #[cfg(target_os = "android")]
@@ -188,6 +270,5 @@ pub extern "system" fn Java_org_velta_UnifiedPushService_pushUnregistered(
     _env: jni::JNIEnv,
     _class: jni::objects::JClass,
 ) {
-    PUSH_ENDPOINT_SET.store(false, Ordering::SeqCst);
-    LAST_PUSH_SECS.store(0, Ordering::SeqCst);
+    clear_device_token();
 }

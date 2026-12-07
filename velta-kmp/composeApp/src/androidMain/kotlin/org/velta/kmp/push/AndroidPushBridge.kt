@@ -48,7 +48,13 @@ class AndroidPushBridge(private val context: Context) : PushBridge {
     }
 
     override fun off() {
-        prefs(context).edit().putBoolean(KEY_OPTED_OUT, true).apply()
+        prefs(context).edit()
+            .putBoolean(KEY_OPTED_OUT, true)
+            .remove(KEY_DEVICE_TOKEN)
+            .remove(KEY_LAST_ENDPOINT)
+            .remove(KEY_REG_FAILED)
+            .putBoolean(KEY_CLEAR_PENDING, true)
+            .apply()
         try { UnifiedPush.unregister(context, INSTANCE_DEFAULT) } catch (e: Throwable) { Log.w(TAG, "unregister failed", e) }
         try { UnifiedPush.removeDistributor(context) } catch (e: Throwable) { Log.w(TAG, "removeDistributor failed", e) }
     }
@@ -67,9 +73,20 @@ class AndroidPushBridge(private val context: Context) : PushBridge {
         const val KEY_LAST_PUSH = "last_push_ms"
         const val KEY_LAST_ENDPOINT = "last_endpoint_ms"
         const val KEY_REG_FAILED = "reg_failed"
+        const val KEY_DEVICE_TOKEN = "device_token"
+        const val KEY_CLEAR_PENDING = "clear_pending"
 
         fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
         fun optedOut(context: Context) = prefs(context).getBoolean(KEY_OPTED_OUT, false)
+
+        fun persistedToken(context: Context): String? {
+            val p = prefs(context)
+            if (optedOut(context) || !p.getString(KEY_REG_FAILED, "").isNullOrEmpty()) return null
+            return p.getString(KEY_DEVICE_TOKEN, null)?.takeIf { it.isNotEmpty() }
+        }
+
+        fun needsTokenClear(context: Context) =
+            optedOut(context) || prefs(context).getBoolean(KEY_CLEAR_PENDING, false)
     }
 }

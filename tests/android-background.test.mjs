@@ -73,6 +73,47 @@ test("explicit UnifiedPush wakes do not depend on periodic fallback preference",
   assert.match(read("VeltaCore.kt"), /allowWithoutBackgroundConnection: Boolean = false/);
 });
 
+test("push endpoint and health survive process restarts from Android prefs", () => {
+  const bridge = read("UnifiedPushBridge.kt");
+  const service = read("UnifiedPushService.kt");
+  const rust = rs("push.rs");
+  assert.match(bridge, /KEY_DEVICE_TOKEN/);
+  assert.match(bridge, /restoreState\(/);
+  const endpoint = service.slice(service.indexOf("override fun onNewEndpoint"), service.indexOf("override fun onMessage"));
+  assert.match(endpoint, /KEY_DEVICE_TOKEN/);
+  assert.match(rust, /restore_persisted_state/);
+  assert.match(rust, /PUSH_ENDPOINT_SET\.store/);
+  assert.match(rust, /LAST_PUSH_SECS\.store/);
+  assert.match(rs("lib.rs"), /restore_persisted_state\(\)/);
+});
+
+test("push off and unregister clear the core token and relay metadata", () => {
+  const bridge = read("UnifiedPushBridge.kt");
+  const off = bridge.slice(bridge.indexOf("fun off("));
+  assert.match(off, /remove\(KEY_DEVICE_TOKEN\)/);
+  const service = read("UnifiedPushService.kt");
+  const unregistered = service.slice(service.indexOf("override fun onUnregistered"), service.indexOf("companion object"));
+  assert.match(unregistered, /clearPersistedEndpoint\(/);
+  assert.match(unregistered, /pushUnregistered\(\)/);
+  const rust = rs("push.rs");
+  assert.match(rust, /clear_push_device_token/);
+  assert.match(rs("lib.rs"), /clear_push_device_token/);
+  const core = strip(readFileSync(new URL("../core/src/push.rs", import.meta.url), "utf8"));
+  assert.match(core, /clear_device_token/);
+  const imap = strip(readFileSync(new URL("../core/src/imap.rs", import.meta.url), "utf8"));
+  assert.match(imap, /\/private\/devicetoken NIL/);
+  assert.doesNotMatch(imap, /encrypt_device_token\(""\)/);
+});
+
+test("KMP unregister uses the explicit clear RPC, never an empty token", () => {
+  const root = new URL("../velta-kmp/composeApp/src/", import.meta.url);
+  const model = strip(readFileSync(new URL("commonMain/kotlin/org/velta/kmp/ui/AppModel.kt", root), "utf8"));
+  const core = strip(readFileSync(new URL("commonMain/kotlin/org/velta/kmp/core/VeltaCore.kt", root), "utf8"));
+  assert.match(model, /onPushUnregistered[\s\S]{0,400}clearPushDeviceToken/);
+  assert.match(core, /clear_push_device_token/);
+  assert.doesNotMatch(model, /onPushUnregistered[\s\S]{0,400}setPushDeviceToken\(\s*""/);
+});
+
 test("no call to the non-existent maybe_network_lost JSON-RPC method", () => {
   assert.doesNotMatch(rs("lib.rs"), /spawn_core_rpc\("maybe_network_lost"/);
 });

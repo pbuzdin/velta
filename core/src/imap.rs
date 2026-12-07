@@ -1623,23 +1623,51 @@ impl Session {
 
     /// Stores device token into /private/devicetoken IMAP METADATA of the Inbox.
     pub(crate) async fn register_token(&mut self, context: &Context) -> Result<()> {
-        // `update_metadata` ran before and computed `supports_push`.
-        if self.push_token_registered
-            || !context
-                .metadata
-                .read()
-                .await
-                .get(&self.transport_id())
-                .is_some_and(|metadata| metadata.supports_push)
-        {
+        let update = context.push_subscriber.update();
+        if self.push_token_revision == Some(update.revision) {
             return Ok(());
         }
 
-        let Some(device_token) = context.push_subscriber.device_token() else {
+        let transport_id = self.transport_id();
+        if update.clear_requested {
+            if !self.capabilities.can_metadata {
+                warn!(
+                    context,
+                    "Transport {transport_id}: Cannot delete push device token: server does not support IMAP METADATA."
+                );
+                self.push_token_revision = Some(update.revision);
+                return Ok(());
+            }
+
+            self.push_token_revision = Some(update.revision);
+            let command = "SETMETADATA \"INBOX\" (/private/devicetoken NIL)";
+            if let Err(err) = self.run_command_and_check_ok(command).await {
+                warn!(
+                    context,
+                    "Transport {transport_id}: Failed to delete device token: {err:#}."
+                );
+            } else {
+                info!(
+                    context,
+                    "Transport {transport_id}: Push device token deleted."
+                );
+            }
+            return Ok(());
+        }
+
+        let Some(device_token) = update.device_token else {
             return Ok(());
         };
-
-        let transport_id = self.transport_id();
+        // `update_metadata` ran before and computed `supports_push`.
+        if !context
+            .metadata
+            .read()
+            .await
+            .get(&self.transport_id())
+            .is_some_and(|metadata| metadata.supports_push)
+        {
+            return Ok(());
+        }
 
         info!(
             context,
@@ -1673,9 +1701,8 @@ impl Session {
             }
         };
 
-        // If the token cannot be stored we must not retry
-        // on every IMAP loop iteration / register_token invocation.
-        self.push_token_registered = true;
+        // Velta #225: do not retry this push update on this connection.
+        self.push_token_revision = Some(update.revision);
 
         // The token is sent as an IMAP quoted string
         // (<https://www.rfc-editor.org/rfc/rfc3501#section-4.3>),

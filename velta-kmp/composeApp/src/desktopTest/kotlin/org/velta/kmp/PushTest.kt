@@ -104,4 +104,45 @@ class PushTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun unregisterClearsTokenThroughExplicitRpc() = runBlocking {
+        val transport = ScriptedRpcTransport(
+            mapOf(
+                "get_system_info" to """{"deltachat_core_version":"v2.66.0"}""",
+                "get_all_account_ids" to "[1]",
+                "get_selected_account_id" to "1",
+                "get_account_info" to """{"id":1,"addr":"a@example.org","isConfigured":true}""",
+                "select_account" to "null",
+                "start_io_for_all_accounts" to "null",
+                "get_chatlist_entries" to "[]",
+                "clear_push_device_token" to "true",
+            ),
+        )
+        val platform = object : CorePlatform {
+            override fun accountsDir(): String = "/tmp/velta-kmp-push-clear-test"
+            override fun spawnRpcServer(accountsDir: String): RpcTransport = transport
+        }
+        val scope = testScope()
+        val model = AppModel(platform, scope)
+        try {
+            model.connect()
+            withTimeout(10_000) {
+                while (model.screen != AppModel.Screen.ChatList) yield()
+            }
+
+            model.onPushUnregistered()
+            withTimeout(10_000) {
+                while (transport.requests.none { "\"clear_push_device_token\"" in it }) yield()
+            }
+            assertTrue(
+                transport.requests.none {
+                    "\"set_push_device_token\"" in it && "\"\"" in it
+                },
+                "clear must not send an empty device token",
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
 }

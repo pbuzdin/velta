@@ -48,6 +48,12 @@ object AppHolder {
                     org.velta.kmp.calls.CallNotifications.cancel(appContext)
                 }
                 created.callCameraPermission = { created.cameraPermissionHook?.invoke() ?: true }
+                val token = org.velta.kmp.push.AndroidPushBridge.persistedToken(appContext)
+                if (token != null) {
+                    created.onPushEndpoint(token)
+                } else if (org.velta.kmp.push.AndroidPushBridge.needsTokenClear(appContext)) {
+                    created.onPushUnregistered()
+                }
                 model = created
             }
         }
