@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta 1.5.13: healthier Android push, clearer boot, and a quieter fallback — Velta</title>
+  <meta name="description" content="Android push state survives restarts, healthy UnifiedPush suppresses fallback work, and the app makes boot and transfer progress visible.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+    <p><a href="/news">News</a></p>
+    <p class="kicker">Release</p>
+    <h1>Velta 1.5.13: healthier Android push, clearer boot, and a quieter fallback</h1>
+    <p><time datetime="2026-12-08">8 December 2026</time> · 3 min read</p>
+    <p>Android push state now survives restarts, healthy UnifiedPush suppresses unnecessary fallback work, and the app starts the core before wake and scheduled-send paths. Profile migration, first-history loading, and attachment transfers are clearer too.</p>
+    <div class="body">
+<p>1.5.13 is a background-reliability release. It removes several ways Android could keep stale push state, start the core twice, or run fallback work when a working push route already delivered the wake.</p>
+<h2>Push state survives the process</h2>
+<p>The Android bridge now restores the push endpoint, last-push time, and registration-failure state from shared preferences. Turning push off or receiving a clear-unregistered event removes that state, clears the core's device token, and stops stale relay metadata from surviving the next registration.</p>
+<p>Cold starts now share one core instance. App startup, foreground service startup, push messages, scheduled alarms, and background fetch jobs ensure the core is running before they issue work.</p>
+<h2>Fallback stays out of the way</h2>
+<p>Healthy UnifiedPush suppresses the persistent foreground service and periodic fallback fetches. If registration fails or push health expires, the fallback policy comes back automatically.</p>
+<p>Explicit UnifiedPush wakeups still run without periodic fallback preference. The reconnect kicker is also bounded to a 5–15 minute range, so a missed push can recover without a tight poll loop.</p>
+<h2>Visible progress</h2>
+<p>Cold boot can show profile-migration progress instead of an unexplained empty state. Opening a chat with no history renders an accessible four-row skeleton that clears with the load bar.</p>
+<p>Attachment cards now expose send and download progress. A transfer reaches a terminal state without a permanent busy ring, and the existing surface handles loading and failure states.</p>
+<h2>Stricter loops and cleaner CI</h2>
+<p>Signed LAN presence beacons expire, so stale payloads cannot remain valid indefinitely. The PWA onboarding envelope stays in the URL fragment.</p>
+<p>The Android P2P multicast lock stays attached to the engine lifecycle instead of outliving engine use. Tauri moves to a 2.13-era dependency floor, Velta's Rust MSRV becomes 1.94, and virtual-scroller moves to 1.16.5. PR verification is faster, and Windows builds skip Android-only changes.</p>
+<ul>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/v1.5.13">Release notes</a></li>
+<li><a href="https://github.com/pbuzdin/velta/compare/v1.5.12...v1.5.13">Compare 1.5.12 with 1.5.13</a></li>
+</ul>
+    </div>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Comparison</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>

@@ -192,11 +192,11 @@ for (const [name, ok] of cases) {
   assert.match(read("../news/page-2/index.html"), /<link rel="prev" href="https:\/\/velta\.cc\/news\/page-1\/">/);
   assert.match(p1, /aria-current="page" aria-label="Page 1">1</);
   assert.equal(np.listItems(tpl).length, 10, "/news/ shows the newest 10");
-  assert.equal(np.pageCountOf(tpl), 3);
+  assert.equal(np.pageCountOf(tpl), 4);
   // A hand-edited /news/ intro survives indexDoc (it was once hardcoded
   // and every CMS publish silently reverted it).
-  const custom = np.spliceBody(tpl, np.indexBody(np.listItems(tpl), 3, "Custom intro."));
-  assert.match(np.indexDoc(custom, np.listItems(custom), 3), /<p>Custom intro\.<\/p>/);
+  const custom = np.spliceBody(tpl, np.indexBody(np.listItems(tpl), 4, "Custom intro."));
+  assert.match(np.indexDoc(custom, np.listItems(custom), 4), /<p>Custom intro\.<\/p>/);
   // append to a non-full newest page: only that page + /news/
   let idx = np.indexDoc(tpl, [li(3), li(2), li(1)], 1);
   let page = np.pageDoc(tpl, 1, [li(3), li(2), li(1)]);
