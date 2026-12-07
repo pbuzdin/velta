@@ -5,6 +5,19 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [master]
+    paths:
+      - 'app/**'
+      - 'core/**'
+      - 'packages/attachment-crypto/**'
+      - 'packages/db-key-core/**'
+      - 'packages/velta-p2p/**'
+      - 'scripts/build-tauri-frontend.mjs'
+      - 'velta-app/package.json'
+      - 'velta-app/package-lock.json'
+      - 'velta-app/src-tauri/**'
+      - '!velta-app/src-tauri/gen/android/**'
+      - 'velta-kmp/native/rpc-shim/**'
+      - '.github/workflows/build-windows.yml'
 
 env:
   RUST_BACKTRACE: 1
@@ -41,7 +54,9 @@ jobs:
           fi
           git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed.txt"
           cat "$RUNNER_TEMP/changed.txt"
-          if grep -Eq '^(app/|core/|packages/(attachment-crypto|db-key-core|velta-p2p)/|scripts/build-tauri-frontend\.mjs$|velta-app/|velta-kmp/native/rpc-shim/|\.github/workflows/build-windows\.yml$)' "$RUNNER_TEMP/changed.txt"; then
+          if grep -Eq '^(app/|core/|packages/(attachment-crypto|db-key-core|velta-p2p)/|scripts/build-tauri-frontend\.mjs$|velta-app/package(-lock)?\.json$|velta-kmp/native/rpc-shim/|\.github/workflows/build-windows\.yml$)' "$RUNNER_TEMP/changed.txt" ||
+             grep -E '^velta-app/src-tauri/' "$RUNNER_TEMP/changed.txt" |
+               grep -Ev '^velta-app/src-tauri/gen/android/' > /dev/null; then
             echo "required=true" >> "$GITHUB_OUTPUT"
           else
             echo "required=false" >> "$GITHUB_OUTPUT"
