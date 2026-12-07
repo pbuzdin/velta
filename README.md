@@ -1155,14 +1155,13 @@ layout on both mobile platforms:
   avatar on the right; follow-up messages of one chat group into a single
   conversation instead of stacking cards. Built by the background event
   poller through a small Kotlin helper while the app is hidden. The page
-  does not post a second card. Pressing
-  Home often leaves the page marked visible and freezes it, so leaving the
-  activity also wakes that poller, and a message already waiting in the
-  frozen page is still notified. Since 1.4.50 the shell is the single
-  reader of core events: the page stops its own long-poll and the Rust
-  poller routes every batch itself — to the page while you are looking,
-  to the notification system while you are not — and muted chats are
-  skipped. A message sent while the app sits backgrounded therefore
+  does not post a second card. Pressing Home often leaves the page marked
+  visible and freezes it, so the Rust reader also uses the native activity
+  state when deciding where to route a batch. Since 1.4.50 the shell is the
+  single reader of core events: the page stops its own long-poll and the
+  Rust poller routes every batch itself — to the page while you are
+  looking, to the notification system while you are not — and muted chats
+  are skipped. A message sent while the app sits backgrounded therefore
   notifies within seconds of the OS unfreezing the process; a persisted
   15-minute scheduled fetch (`BackgroundFetchJob`) covers the frozen
   stretches even without a push distributor, and a push wake-up no longer
@@ -1187,7 +1186,7 @@ running or not) and on Windows (while the app is running). If the message
 belongs to another profile, Velta switches to it first; if the chat was
 deleted meanwhile, the app just comes to the front.
 
-**UnifiedPush (Android, groundwork):** if a UnifiedPush distributor app
+**UnifiedPush (Android):** if a UnifiedPush distributor app
 (ntfy, NextPush, self-hosted — your choice, no Google) is installed (only one, or one set as default), Velta registers with it
 automatically and uses the push channel to fetch messages the moment the
 server announces them. **Settings → Push notifications** shows the current
@@ -1196,8 +1195,9 @@ state, lets you pick among several installed push apps or turn push off
 push support and when the last push arrived, and links to ntfy when no
 push app is installed. The relay-side
 notifier must support `webpush:` push tokens (stock chatmail deployments
-with the notifier enabled do). The foreground service stays on for now, so
-this is currently an instant-fetch booster rather than a battery saver.
+with the notifier enabled do). In the shipped implementation the foreground
+service stays on, so UnifiedPush is an instant-fetch booster rather than a
+battery saver. A push-only mode that can stop that service is not implemented.
 
 **Web Push (browser PWA):** in the browser app, **Push notifications** in
 the drawer has a switch "Notify me when Velta is closed". Turning it on asks
