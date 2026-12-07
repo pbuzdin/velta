@@ -329,7 +329,9 @@ fun messageInfoStateKeys(m: MessageObject): Pair<String, String> {
  *  whitespace collapsed. [cap] mirrors `_replyToSelection`'s 800-char quote
  *  cap; Copy passes [Int.MAX_VALUE]. Null when nothing is selected. */
 internal fun selectionFragment(text: String, start: Int, end: Int, cap: Int = Int.MAX_VALUE): String? {
-    if (start >= end) return null
-    val raw = text.substring(start.coerceAtLeast(0), end.coerceAtMost(text.length))
+    val from = start.coerceAtLeast(0).coerceAtMost(text.length)
+    val to = end.coerceAtLeast(0).coerceAtMost(text.length)
+    if (from >= to) return null
+    val raw = text.substring(from, to)
     return raw.replace(Regex("\\s+"), " ").trim().take(cap).takeIf { it.isNotEmpty() }
 }
