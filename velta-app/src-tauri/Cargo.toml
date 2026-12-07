@@ -3,7 +3,7 @@ name = "velta-app"
 version = "1.5.12"
 description = "Velta — Delta Chat client"
 edition = "2021"
-rust-version = "1.92"
+rust-version = "1.94"
 # src/bin/p2p-hub.rs is a second binary (debug helper, see [[bin]] below);
 # without this key `cargo tauri dev` cannot decide what to run.
 default-run = "velta-app"

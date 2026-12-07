@@ -85,7 +85,7 @@ test("Tauri desktop shell keeps the 2.13-era ecosystem floor", () => {
   const manifest = read("velta-app/src-tauri/Cargo.toml");
   const rustVersion = manifest.match(/^rust-version = "([^"]+)"/m)?.[1];
   assert.ok(rustVersion, "velta-app rust-version");
-  assertVersionAtLeast(`${rustVersion}.0`, "1.92.0", "velta-app MSRV");
+  assertVersionAtLeast(`${rustVersion}.0`, "1.94.0", "velta-app MSRV");
   const minimums = {
     tauri: "2.13.0",
     "tauri-build": "2.8.0",
