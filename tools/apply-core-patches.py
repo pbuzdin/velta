@@ -187,7 +187,7 @@ PATCHES = [
                 .query_row(
                     "SELECT addr FROM transports WHERE id=?",
                     (sending_transport_id,),
-                    |row| row.get(0),
+                    |row| Ok(row.get(0)?),
                 )
                 .await
                 .ok();
@@ -4937,6 +4937,111 @@ async fn test_velta_first_unread_single_query() -> Result<()> {
     );
     Ok(())
 }
+""",
+    ),
+
+    # ---- #741: bounded tail IDs for the live-refresh safety net.
+    dict(
+        id="#741 last-message IDs (chat.rs)",
+        file="core/src/chat.rs",
+        applied="pub async fn get_last_message_ids(",
+        anchor="""    Ok(items)
+}
+
+/// Velta patch (#684, #682): the jsonrpc `get_first_unread_message_of_chat`
+""",
+        where="replace",
+        text="""    Ok(items)
+}
+
+/// Returns the newest visible message ids in chat order, bounded for polling
+/// clients that only need to reconcile the tail of a large history.
+pub async fn get_last_message_ids(
+    context: &Context,
+    chat_id: ChatId,
+    limit: u32,
+) -> Result<Vec<MsgId>> {
+    let limit = i64::from(limit.clamp(1, 1000));
+    let mut ids = context
+        .sql
+        .query_map_vec(
+            "SELECT id
+               FROM msgs
+              WHERE chat_id=?
+                AND hidden=0
+              ORDER BY timestamp DESC, id DESC
+              LIMIT ?;",
+            (chat_id, limit),
+            |row| row.get(0),
+        )
+        .await?;
+    ids.reverse();
+    Ok(ids)
+}
+
+/// Velta patch (#684, #682): the jsonrpc `get_first_unread_message_of_chat`
+""",
+    ),
+    dict(
+        id="#741 last-message IDs endpoint (jsonrpc api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="    async fn get_last_message_ids(",
+        anchor="""    /// Get all messages belonging to a chat.
+    ///
+    /// Similar to `get_message_ids` / `getMessageIds`,
+""",
+        where="before",
+        text="""    /// Newest visible message IDs for bounded tail reconciliation.
+    async fn get_last_message_ids(
+        &self,
+        account_id: u32,
+        chat_id: u32,
+        limit: u32,
+    ) -> Result<Vec<u32>> {
+        let ctx = self.get_context(account_id).await?;
+        Ok(chat::get_last_message_ids(&ctx, ChatId::new(chat_id), limit)
+            .await?
+            .into_iter()
+            .map(|id| id.to_u32())
+            .collect())
+    }
+
+""",
+    ),
+    dict(
+        id="#741 tail-order test (chat_tests.rs)",
+        file="core/src/chat/chat_tests.rs",
+        applied="async fn test_last_message_ids_are_bounded_and_keep_chat_order()",
+        anchor="""/// Velta #684 (#682): get_first_unread_msg_id() answers in one SQL query
+""",
+        where="before",
+        text="""#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_last_message_ids_are_bounded_and_keep_chat_order() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+
+    for n in 0..4 {
+        let sent = alice.send_text(chat_id, &format!("tail {n}")).await;
+        let _ = bob.recv_msg(&sent).await;
+    }
+
+    let all = get_chat_msgs(&alice, chat_id).await?;
+    let expected: Vec<MsgId> = all
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .filter_map(|item| match item {
+            ChatItem::Message { msg_id } => Some(*msg_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(get_last_message_ids(&alice, chat_id, 2).await?, expected);
+    Ok(())
+}
+
 """,
     ),
 ]

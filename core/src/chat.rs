@@ -3173,6 +3173,31 @@ pub async fn get_chat_msgs_ext(
     Ok(items)
 }
 
+/// Returns the newest visible message ids in chat order, bounded for polling
+/// clients that only need to reconcile the tail of a large history.
+pub async fn get_last_message_ids(
+    context: &Context,
+    chat_id: ChatId,
+    limit: u32,
+) -> Result<Vec<MsgId>> {
+    let limit = i64::from(limit.clamp(1, 1000));
+    let mut ids = context
+        .sql
+        .query_map_vec(
+            "SELECT id
+               FROM msgs
+              WHERE chat_id=?
+                AND hidden=0
+              ORDER BY timestamp DESC, id DESC
+              LIMIT ?;",
+            (chat_id, limit),
+            |row| Ok(row.get(0)?),
+        )
+        .await?;
+    ids.reverse();
+    Ok(ids)
+}
+
 /// Velta patch (#684, #682): the jsonrpc `get_first_unread_message_of_chat`
 /// walked `get_chat_msgs()` newest to oldest with one `get_state()` query
 /// per message (528 ms on a 50k-message chat). Same answer, one indexed

@@ -988,6 +988,19 @@ walk's expected ids across seen/noticed/fresh/outgoing mixes.
 
 **Status: patched locally (quilt op "#22 attachment encryption (core/src/blob.rs, hunk 10)" extended, same tracker).** `migrate_plaintext_blobs` runs on every account open (#178 routes the keyed open through the deprecated `Context::open`), sealing legacy plaintext blobs by rename-over-original. Windows refuses the rename while any handle holds the file — antivirus scans, the search indexer, a media preview streaming the just-received image — so a busy profile logged one `Cannot encrypt attachment … Access is denied (os error 5)` WARNING per locked blob on every boot, burying the diagnostics chat (observed live, 2026-12-02). No data loss: the rename is atomic, a failed persist leaves the plaintext original, and the next open retried. The op now retries the persist on lock-shaped raw os errors (Windows 5/32, unix EBUSY/ETXTBSY 16/26) with 150/300/450 ms backoff, demotes per-file detail to `info!`, and emits one summary warning per pass (`N blob(s) stayed plaintext; next open retries`). No upstream candidate: the whole migration is Velta's (#178).
 
+## #741 — periodic live refresh transfers every message ID
+
+**Status: patched locally (quilt ops "#741 …", 3 ops, 3 files).** The
+100-second safety refresh used `get_message_ids` even when the client only
+needed the newest page. Core now exposes one indexed
+`get_last_message_ids` query with a hard 1000-row ceiling. The client asks for
+256 rows, merges them into the cached suffix, and falls back to the full list
+only when the two lists do not overlap. A stale older page is also detected
+when requested IDs no longer load and performs one full rebuild. This keeps
+the dropped-event safety net while avoiding a full ID array on ordinary large
+chat polls. Test: `test_last_message_ids_are_bounded_and_keep_chat_order`;
+the JSON side is pinned by `rpc-account-isolation.test.mjs`.
+
 ## #683 — no (chat_id, timestamp) index on msgs: every send and chat-list summary is O(chat size)
 
 **Status: patched locally (quilt op "#683 msgs(chat_id,timestamp,id) index (migrations.rs)", 1 op, 1 file).** Perf review #682, plan item P2. The `msgs` table only had `msgs_index2 (chat_id)` (plus single-column indexes on timestamp/state/etc.), so the parent-message lookup on send (`chat::parent_query`, `core/src/chat.rs`: `WHERE chat_id=? … ORDER BY timestamp DESC, id DESC LIMIT 1`) built a temp B-tree over the whole chat on every send, and the chat-list summary paid the same per chat. A/B on a 50k-message chat DB with `CREATE INDEX … ON msgs(chat_id, timestamp, id)`: parent query 23.9 → 0.04 ms, `send_msg` 20.6 → 0.8 ms (26x), 40 chat-list items 24 → 7.8 ms; the index built in 30 ms on 55k rows.

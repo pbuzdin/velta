@@ -1514,6 +1514,21 @@ impl CommandApi {
         }
     }
 
+    /// Newest visible message IDs for bounded tail reconciliation.
+    async fn get_last_message_ids(
+        &self,
+        account_id: u32,
+        chat_id: u32,
+        limit: u32,
+    ) -> Result<Vec<u32>> {
+        let ctx = self.get_context(account_id).await?;
+        Ok(chat::get_last_message_ids(&ctx, ChatId::new(chat_id), limit)
+            .await?
+            .into_iter()
+            .map(|id| id.to_u32())
+            .collect())
+    }
+
     /// Get all messages belonging to a chat.
     ///
     /// Similar to `get_message_ids` / `getMessageIds`,
