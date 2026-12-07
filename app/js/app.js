@@ -2979,12 +2979,13 @@ function watchChatItemGhosts(list) {
   if (!targets.length) return;
   chatItemGhostIO = new IntersectionObserver(entries => {
     const needItems = [];
+    const chatById = new Map(state.chats.map(chat => [chat.id, chat]));
     for (const entry of entries) {
       const el = entry.target;
       if (entry.isIntersecting) {
         if (!el.classList?.contains?.("chat-item-ghost")) continue;
         chatItemGhostIO.unobserve(el);
-        const chat = state.chats.find(c => c.id === Number(el.getAttribute("chat-id")));
+        const chat = chatById.get(Number(el.getAttribute("chat-id")));
         if (!chat) { el.remove(); continue; }
         if (chat.ghost) { needItems.push(chat.id); continue; } // #682: fetch, then mount
         el.replaceWith(createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId)));

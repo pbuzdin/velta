@@ -733,6 +733,7 @@ test("chat list mounts the first rows and ghosts the rest, upgrading on approach
 
   // Scrolling a ghost near the viewport upgrades it to a full row.
   const [onIntersect] = effects.ioCallbacks;
+  app.state.chats.find = () => assert.fail("ghost hydration must use a chat ID index");
   onIntersect([{ target: ghostBefore, isIntersecting: true }]);
   const upgraded = node("chat-list").children.find(el => el.tagName === "VELTA-CHAT-ITEM" && el.chat?.id === 41);
   assert.ok(upgraded, "the ghost became a real row with its chat data");
