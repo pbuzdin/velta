@@ -230,12 +230,11 @@ export async function maybeSend({ chatId, path, name, size, oneToOne, contactId 
   }
   else if (r.via === "policy") sink("info", `sent ${name} (${fmtSize(size)}) by email: policy`);
   else if (r.route === "iroh") {
-    // The sender has the bytes: keep the staged path so the outgoing card
-    // previews (and opens in the lightbox) like the receiver's does — and
-    // persist it NOW: saveCards only runs on fetch/ask/resend events, and a
-    // restart before any of those would drop the path and kill the preview.
-    cardState.set(r.hash, { outgoing: true, mine: true, chatId, name, path, done: true });
-    validatedCopies.add(r.hash); // just staged: no need to re-check the copy
+    // The sender has the bytes: keep the xfer store copy so the outgoing
+    // card survives uploads/ housekeeping and previews like the receiver's
+    // card. Persist it now: saveCards otherwise waits for fetch/ask/resend.
+    cardState.set(r.hash, { outgoing: true, mine: true, chatId, name, path: r.path || path, done: true });
+    validatedCopies.add(r.hash); // owned copy: no need to re-check after offer
     saveCards();
     sink("info", `offered ${name} (${fmtSize(size)}) for direct fetch`);
   }
@@ -633,6 +632,14 @@ async function runSweep() {
   if (!transport) return;
   let evs = [];
   try { evs = await transport.sweep(); } catch (e) { sink("error", `sweep failed: ${e?.message || e}`); }
+  let pathsChanged = false;
+  for (const [hash, pending] of transport.pending) {
+    const st = cardState.get(hash);
+    if (st?.outgoing && pending.path && st.path !== pending.path) {
+      st.path = pending.path;
+      pathsChanged = true;
+    }
+  }
   for (const ev of evs) {
     const st = cardState.get(ev.hash) || { outgoing: true, mine: true, chatId: ev.chatId };
     if (ev.action === "mailed") { st.mailed = true; sink("info", `offer for ${ev.name} expired unfetched — mailed it`); }
@@ -641,7 +648,7 @@ async function runSweep() {
     cardState.set(ev.hash, st);
     refresh(ev.hash);
   }
-  if (evs.length) saveCards();
+  if (evs.length || pathsChanged) saveCards();
 }
 
 /** Paint one mounted (or detached) card element from cardState (#519).
