@@ -2990,7 +2990,9 @@ function watchChatItemGhosts(list) {
         const chat = chatById.get(Number(el.getAttribute("chat-id")));
         if (!chat) { el.remove(); continue; }
         if (chat.ghost) { needItems.push(chat.id); continue; } // #682: fetch, then mount
-        el.replaceWith(createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId)));
+        const row = createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId));
+        el.replaceWith(row);
+        chatItemGhostIO.observe(row);
       } else if (el.tagName === "VELTA-CHAT-ITEM") {
         // Downgrade a far-off-screen row back to a placeholder. Skipped
         // while the list is not on screen (a hidden view/tab reports every
@@ -2999,7 +3001,9 @@ function watchChatItemGhosts(list) {
         const id = Number(el.getAttribute("chat-id"));
         if (id === (state.pendingChatId ?? state.activeChatId)) continue;
         chatItemGhostIO.unobserve(el);
-        el.replaceWith(createChatItemGhost({ id }));
+        const ghost = createChatItemGhost({ id });
+        el.replaceWith(ghost);
+        chatItemGhostIO.observe(ghost);
         // Windowed lists also drop the item data, so resume / tick refreshes
         // stay O(visible): the ghost refetches on its next approach.
         if (chatItemCache?.windowed) chatItemCache.byId.delete(id);
