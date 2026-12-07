@@ -35,6 +35,27 @@ test("every color token in each theme block has a card", () => {
   }
 });
 
+test("checked-in design snapshot carries the generated cross-theme token fixes", () => {
+  const snapshot = readFileSync(new URL("../design/velta-design-system.html", import.meta.url), "utf8");
+  for (const [id, value] of [
+    ["--selection-bg", "#2b5278"],
+    ["--selection-bg-light", "#5aa2e6"],
+    ["--selection-bg-brutal", "#e0b52f"],
+    ["--focus-ring", "var(--accent)"],
+    ["--focus-ring-light", "#1a68b8"],
+    ["--focus-ring-brutal", "var(--accent-text)"],
+    ["--accent-tint-light", "#3390ec"],
+    ["--accent-tint-brutal", "#8f7ff0"],
+    ["--on-badge-muted", "#10131a"],
+    ["--on-badge-muted-light", "#f4f4f4"],
+  ]) {
+    const card = snapshot.match(new RegExp(`<div class="card" id="${id}">([\\s\\S]*?)</div>\\s*</div>`))?.[1];
+    assert.ok(card, `design snapshot missing ${id}`);
+    assert.ok(card.includes(value), `${id} does not carry ${value}`);
+  }
+  assert.match(snapshot, /--ico-1\.\.5.*14 \/ 16 \/ 20 \/ 22 \/ 26px/);
+});
+
 test("contrast numbers are computed, not hand-measured", () => {
   const gen = generateDesignTokens();
   assert.match(gen, /<tr><td>Light: --green on --bg<\/td><td class="mono">5\.51<\/td><td class="ok">AA<\/td><\/tr>/);
