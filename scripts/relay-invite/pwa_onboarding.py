@@ -10,7 +10,7 @@ import json
 import os
 import re
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlsplit
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -83,7 +83,7 @@ def mint_pwa_invite(token, proxy, relays, private_key, key_id, pwa_url):
     }
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     envelope = b64url(raw) + "." + b64url(private_key.sign(raw))
-    return pwa_url + "?" + urlencode({"invite": envelope})
+    return pwa_url + "#onboard=" + quote(envelope, safe=".")
 
 
 def load_private_key(path):

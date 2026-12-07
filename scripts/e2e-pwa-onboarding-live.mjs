@@ -13,9 +13,11 @@ for (const key of ['INVITE_FILE', 'TLS_KEY', 'TLS_CERT', 'EXPECTED_PROXY_URL', '
   if (!process.env[key]) throw new Error(`${key} is required`)
 }
 const inviteText = readFileSync(process.env.INVITE_FILE, 'utf8')
-const inviteUrl = inviteText.match(/https:\/\/velta\.cc\/web\?invite=[^\s]+/)?.[0]
+const inviteUrl = inviteText.match(/https:\/\/velta\.cc\/web(?:\?invite=|#onboard=)[^\s]+/)?.[0]
 if (!inviteUrl) throw new Error('No PWA invitation URL in INVITE_FILE')
-const token = new URL(inviteUrl).searchParams.get('invite')
+const invite = new URL(inviteUrl)
+const token = invite.searchParams.get('invite') ||
+  new URLSearchParams(invite.hash.slice(1)).get('onboard')
 const expectedProxyUrl = process.env.EXPECTED_PROXY_URL
 const expectedProxyHost = new URL(expectedProxyUrl).hostname
 if (new URL(expectedProxyUrl).protocol !== 'wss:') throw new Error('EXPECTED_PROXY_URL must use wss:')
@@ -73,7 +75,8 @@ page.on('console', m => {
 })
 try {
   await page.goto(inviteUrl, { waitUntil: 'domcontentloaded', timeout: 120_000 })
-  await page.waitForURL(url => !url.searchParams.has('invite') && !url.searchParams.has('r'), { timeout: 30_000 })
+  await page.waitForURL(url => !url.searchParams.has('invite') && !url.searchParams.has('r') &&
+    !url.hash.startsWith('#onboard='), { timeout: 30_000 })
   await page.waitForFunction(() => {
     const text = document.body.innerText
     return text.includes('Account ready:') || text.includes('Automatic setup failed:')
