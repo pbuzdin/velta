@@ -27,10 +27,11 @@ iroh (QUIC, `RelayMode::Disabled`, optional mDNS re-discovery via the
   `create_qr_svg`); joiner scans/pastes it, presents the token in a `hello`
   frame — token presentation is the out-of-band proof, so the inviter
   accepts automatically. The token is never broadcast: LAN beacons carry
-  only names and addresses, and a Nearby tap sends an empty-token request
-  that the other device must approve in the UI (`p2p_approve_pair`); wrong
-  tokens are rejected without a prompt. Unpaired NodeIds are otherwise
-  rejected.
+  the NodeId, name and signed address list, and a Nearby tap sends an empty-token
+  request that the other device must approve in the UI (`p2p_approve_pair`);
+  wrong tokens are rejected without a prompt. Current engines reject unsigned
+  beacons, while older receivers can still parse the signed superset during
+  rollout. Unpaired NodeIds are otherwise rejected.
 - Messaging: newline-delimited JSON frames (`msg`/`ack`/`ping`) over one
   bidirectional QUIC stream per session; sends to offline peers are queued
   and flushed on reconnect. Events reach the UI as Tauri `p2p-event`s;
@@ -193,8 +194,8 @@ Research: https://github.com/pbuzdin/velta/issues/31#issuecomment-5887003522.
   `ack` completes read. `send_file` still bails when the engine considers
   the peer offline — the frontend queues proactively on its own
   `online === false` before calling.
-- Beacons refresh a paired peer's stored addresses (DHCP/roam heals the
-  dial book within one beacon interval); tests in
+- Authenticated beacons refresh a paired peer's stored addresses (DHCP/roam heals
+  the dial book within one beacon interval); tests in
   `tests/local-chat-transfer-progress.test.mjs` pin the event contract.
 - Failed texts (since 1.4.2) render the same Retry card as failed
   transfers: mapMsg maps `failed` to state "failed" and the adapter's
