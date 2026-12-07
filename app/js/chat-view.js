@@ -2447,6 +2447,7 @@ export class ChatView {
     this.vs = new VirtualScroller(this.listEl, this.items, (item) => this._renderItem(item), {
       getScrollableContainer: () => this.scrollEl,
       getItemId: (item) => item.key,
+      updateItemElement: (_node, item, previousItem) => item === previousItem,
       getEstimatedItemHeight: () => 48,
       // Bottom opens: start at the tail instead of mounting window 0 and
       // dragging the pin down (see the _createScroller call in open()).
