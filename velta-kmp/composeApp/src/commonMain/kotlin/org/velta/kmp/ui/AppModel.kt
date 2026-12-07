@@ -5603,33 +5603,48 @@ class AppModel(
         jumpInFlight = true
         scope.launch {
             chatLoading = true
+            fun releaseJumpGuards() {
+                chatLoading = false
+                jumpInFlight = false
+            }
             try {
                 val ids = veltaCore.messageIds(id, chat.chatId).sorted()
                 if (!stillOn(id, chat.chatId)) return@launch
                 val loadedFrom = if (loadedForChatId == chat.chatId) loadedFromIdx else ids.size
                 when (val plan = jumpPlan(ids, loadedFrom, msgId)) {
-                    JumpPlan.Gone -> showToast(L.t("Message is no longer in this chat's history"))
-                    JumpPlan.TooFar -> showToast(L.t("Message is higher up in history — scroll up to load it"))
-                    JumpPlan.Loaded -> if (chatMessages.any { it.id == msgId }) landJump(msgId)
+                    JumpPlan.Gone -> {
+                        releaseJumpGuards()
+                        showToast(L.t("Message is no longer in this chat's history"))
+                    }
+                    JumpPlan.TooFar -> {
+                        releaseJumpGuards()
+                        showToast(L.t("Message is higher up in history — scroll up to load it"))
+                    }
+                    JumpPlan.Loaded -> if (chatMessages.any { it.id == msgId }) {
+                        releaseJumpGuards()
+                        landJump(msgId)
+                    }
                     is JumpPlan.LoadFrom -> {
                         val older = veltaCore.messages(id, ids.subList(plan.from, loadedFrom))
                         if (!stillOn(id, chat.chatId)) return@launch
-                        pendingPrependCount = older.size
+                        val merged = (older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages).distinctBy { it.id }
                         // The page sits entirely before the loaded window and
                         // both are time-ordered — sort the page, not the list (#507).
-                        chatMessages = (older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages).distinctBy { it.id }
                         loadedForChatId = chat.chatId
                         loadedFromIdx = plan.from
                         hasMoreMessages = plan.from > 0
+                        releaseJumpGuards()
+                        pendingPrependCount = older.size
+                        chatMessages = merged
                         if (chat.isGroup) loadSenderNames(veltaCore, id, older)
                         landJump(msgId)
                     }
                 }
             } catch (t: Throwable) {
+                releaseJumpGuards()
                 if (stillOn(id, chat.chatId)) showToast(L.t("Couldn't load history: ") + (t.message ?: t.toString()), 4000)
             } finally {
-                chatLoading = false
-                jumpInFlight = false
+                releaseJumpGuards()
             }
         }
     }
@@ -5939,9 +5954,10 @@ class AppModel(
                     unreadLineId = line
                     openScroll = if (anchor is OpenScroll.Unread && line != null) OpenScroll.Unread(line) else OpenScroll.Bottom
                 }
+                hasMoreMessages = from > 0
+                chatLoading = false
                 chatMessages = sorted
                 for (m in sorted) noteBotContact(m.sender)
-                hasMoreMessages = from > 0
                 if (followBottom && !opening && (screen as? Screen.Chat)?.chatId == chatId) {
                     openScroll = OpenScroll.Bottom
                 }
@@ -5972,11 +5988,12 @@ class AppModel(
                 if (listChanged || (screen as? Screen.Chat)?.chatId != current.chatId) return@launch
                 val from = (loadedFromIdx - MESSAGE_PAGE_SIZE).coerceAtLeast(0)
                 val older = veltaCore.messages(id, ids.subList(from, loadedFromIdx))
+                loadedFromIdx = from
+                hasMoreMessages = from > 0
+                loadingOlder = false
                 pendingPrependCount = older.size
                 // Page-before-window prepend: sort the page only (#507).
                 chatMessages = older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages
-                loadedFromIdx = from
-                hasMoreMessages = from > 0
                 if (current.isGroup) loadSenderNames(veltaCore, id, older)
             } catch (t: Throwable) {
                 println("velta-kmp: loadOlderMessages failed: $t")
