@@ -105,6 +105,11 @@ User-facing notes are `.github/release-notes/v1.5.11.md`.
 | Data safety | #701, #703, #712 | `vault::append` holds a global mutex around length check + header + write (concurrent first appends kept losing records). `bak_superseded` propagates errors other than no-row/no-such-table, so an unreadable migration backup is kept, never deleted. `ensure_encrypted` encrypts+fsyncs once, drops the plaintext handle, then retries only `persist` (Windows rename-over-open-handle). |
 | UI fixes wave | #714 | `refreshChatHeadPresence` diffs against the contact of the rendered header, not the stale `state.chats` row (reopened 1:1 chats showed old presence); the off-view gate keeps the Loop view rendering; both lightbox builders replace a viewer an earlier skipped transition already opened; the bot rename reads `authName`; `selfFpr()` ignores a late answer after a re-wire and KMP `refreshContacts` drops an answer for a switched-away account. |
 | KMP Loop sends | #715 | A failed 1:1 file send reaches the user (toast + chat refresh); `p2p_resume_file`/`p2p_cancel_file` are exposed (`VeltaLoop.resumeFile/cancelFile`); `parseLoopPush` handles `file-progress` (failure, completion, cancel, ticks told apart). Still open: a Retry/Cancel control on the failed bubble, and a failed state persisted in `StoredMsg`. |
+| Chat-list perf | #739/#740/#742 | Visible row reconciliation builds one ID `Set` instead of `chats.some()` per DOM child; deleted-history filtering builds one `Set` instead of `ids.includes()` per row; ghost hydration builds one `Map` per IntersectionObserver batch instead of `state.chats.find()` per approaching row. Pins live in the account-isolation and chat-view tests. |
+| Dash fetch durability | #604/#605/#724 | Fetches are serialized per ticket hash and a retry reuses the completed output; provider connections cap at 8 and share one read/write-idle bound, then close on app lock. Outgoing card + pending-offer state points at `xfer/out/<hash>`, not the seven-day-swept uploads copy; `xfer_status` migrates old records and the asset protocol scope admits only that xfer-out subtree. |
+| Sticker geometry | #753 | Sticker bubbles are `fit-content`, capped to 175px, and excluded from the landscape-photo rule that widened the transparent bubble to 480px. Unknown dimensions reserve a 175px square and still use `object-fit: contain`; known transparent stickers keep their aspect ratio inside that cap. |
+| 1:1 call policy | #754 | Drawer → Calls has `off` / `known` / `everyone`, stored as `velta-call-policy` and included in settings export/import. Header controls and `CallManager` share `callAllowedForChat`; blocked incoming offers end through core before overlay/media/permission work. `known` accepts established real 1:1 chats; `everyone` also permits contact requests. Velta Circle is unchanged. |
+| Message-ID tail refresh | #741 | The 100-second safety poll now calls indexed `get_last_message_ids(limit=256)` and merges that suffix with the cached full list. Fewer than 256 rows means the complete chat; no overlap falls back to one full `get_message_ids`; a requested page missing IDs triggers one full rebuild before paging. This preserves dropped-event/deletion recovery without transferring every ID for a large chat on each safety tick. Quilt: 3 ops in `chat.rs` / jsonrpc `api.rs` / `chat_tests.rs`. |
 
 ### v1.5.10
 
@@ -1687,9 +1692,12 @@ Both Python projects use `pyproject.toml`, require Python 3.10+, and configure
   Render rules: `bubble.sticker` drops the chrome (transparent bg must
   out-specificity `.msg-row.out .bubble` AND the brutal override — two
   rules); 175px cap (matches official Android DC's
-  `media_bubble_sticker_dimens` 175dp square) — BOTH in the reserved box AND
-  the decode `reveal()` (the photo's 450px cap made stickers render big and
-  jump); sticker images are `object-fit: contain` (photo img uses `cover` to
+  `media_bubble_sticker_dimens` 175dp square) on both bubble and reserved
+  image box. Missing dimensions use a stable 175px square; decoded dimensions
+  are remembered for the next render instead of resizing a mounted scroller
+  row. Known landscape dimensions no longer trigger the photo rule that
+  widened the transparent bubble to 480px. Sticker images use
+  `object-fit: contain` (photo img uses `cover` to
   fill the reserved box — cover CROPS transparent PNGs). Sticker bubbles load
   the ORIGINAL file (no 720px thumbnail): animated stickers play in-chat like
   official Android, and stickers are small enough that the static-JPEG
@@ -2854,7 +2862,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 271 files, 1804 tests as of 2026-12-07 (6 skip without
+whole set — 272 files, 1815 tests as of 2026-12-07 (7 skip without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
 present but older than vendored core fails that pin instead of skipping.

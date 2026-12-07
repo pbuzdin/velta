@@ -529,6 +529,10 @@ default), `sec` (random per-ticket secret).
   with the #465 at-rest key when the profile has one. The copy is read
   through `AttachmentReader`, so sealed composer uploads go out as plaintext.
   `offers.json` (sealed, or 0600 without a key) keeps them across restarts.
+  The UI card and `velta-xfer-pending` record point at this durable copy, not
+  the seven-day-swept `uploads/` staging path; boot sweep migrates old records
+  through `xfer_status`. `xfer/out/` is an explicit narrow media scope so
+  outgoing previews remain readable.
 - The fetch dials the ticket's relay only when it is our **own** advertised
   relay or the **sender's** chatmail relay: the app passes the sender
   contact's mail domains as `peers`, and `allowed_relay` accepts
@@ -542,6 +546,12 @@ default), `sec` (random per-ticket secret).
   request/response **handshake**: a peer that accepts the connection but
   never answers the request frame (backgrounded mid-handshake, wedged
   accept loop) stalls out instead of parking `xfer_fetch` forever.
+- Fetches are serialized per hash and completed results are reused, so a UI
+  timeout followed by Retry cannot append two streams to one `.part`.
+- Provider connections are capped at eight. The 30 s bound now covers request
+  reads and response/header/body writes too; a non-reading valid peer cannot
+  hold unlimited file-reader tasks. App lock closes the endpoint and it is
+  rebound on the next Dash use.
 - Belt and braces in JS: `startFetch` caps the WHOLE receive
   (`WAIT_MS.fetchMs` 5 min + `fetchPerMbMs` 500, a ~2 MB/s floor). A peer
   that trickles a byte per idle window passes every Rust bound; past the
