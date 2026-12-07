@@ -6,14 +6,34 @@ run-name: "Build KMP — ${{ github.event.pull_request.title || github.ref_name 
 
 on:
   # Unfrozen 2026-11-12: velta-kmp is back in active work (#192) — build
-  # on every master push that touches it.
+  # on every master push that touches it. Also on PRs so a KMP compile
+  # break cannot merge green the way #738 did.
   workflow_dispatch:
   push:
     branches: [master]
     paths:
       - "velta-kmp/**"
       - "core/**"
+      # Path deps of the rpc-shim (and, transitively, of core). A change
+      # here still has to rebuild the .so even if velta-kmp/ is untouched.
+      - "packages/attachment-crypto/**"
+      - "packages/velta-p2p/**"
+      - "packages/db-key-core/**"
       - ".github/workflows/build-kmp.yml"
+  pull_request:
+    paths:
+      - "velta-kmp/**"
+      - "core/**"
+      - "packages/attachment-crypto/**"
+      - "packages/velta-p2p/**"
+      - "packages/db-key-core/**"
+      - ".github/workflows/build-kmp.yml"
+
+# Cancel superseded PR runs only. Push and workflow_dispatch keep a
+# unique group per run so they are never cancelled (same as before).
+concurrency:
+  group: build-kmp-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -50,11 +70,12 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: jniLibs
-          # crate + vendored core + attachment-crypto (path dep of core) +
-          # this workflow (profile, targets, flags) + NDK + rustc.
+          # crate + vendored core + shim path deps (attachment-crypto,
+          # velta-p2p, db-key-core) + this workflow (profile, targets,
+          # flags) + NDK + rustc.
           # core/ is already the quilt-applied tree; apply-core-patches is
           # not run in this job.
-          key: kmp-shim-android-aarch64-x86_64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ hashFiles('velta-kmp/native/rpc-shim/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', '.github/workflows/build-kmp.yml') }}
+          key: kmp-shim-android-aarch64-x86_64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ hashFiles('velta-kmp/native/rpc-shim/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'packages/db-key-core/**', '.github/workflows/build-kmp.yml') }}
 
       - name: Rust android targets
         if: steps.shim.outputs.cache-hit != 'true'
@@ -250,8 +271,10 @@ jobs:
 
       # #507: a minified release APK for honest FPS testing — debug Compose
       # is far slower, so FPS on the debug APKs above is misleading. CI has
-      # no release keystore: the build falls back to the shared debug key
-      # (build.gradle.kts), so the APK stays installable.
+      # no release keystore (and PR runs must not need secrets): the build
+      # falls back to the shared debug key (build.gradle.kts), so the APK
+      # stays installable. Artifact uploads also use no secrets, so they
+      # stay on for PRs.
       - name: Build Android release APK (minified, debug-signed)
         working-directory: velta-kmp
         run: ./gradlew :composeApp:assembleRelease --no-daemon --stacktrace
