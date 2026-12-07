@@ -9,7 +9,7 @@
 | App version | `1.4.67` (`velta-app/src-tauri/Cargo.toml`, `velta-app/src-tauri/tauri.conf.json`, `app/js/version.gen.js`) |
 | Newest tag in this clone | `v1.4.65` (`d0214db`). `git describe` reports `v1.4.65-20-gcd59531`. Tags `v1.4.66` and `v1.4.67` are not present locally; the source version constant is already `1.4.67`. |
 | Vendored core | Delta Chat core `2.63.0` (`core/Cargo.toml`) |
-| Design system | `design/velta-design-system.html` (snapshot header says v1.4.57 / 2026-10-05; token values still match `app/css/main.css`) |
+| Design system | `design/velta-design-system.html` (generated token snapshot v1.5.11 / 2026-12-07; values come from `app/css/main.css`) |
 
 This document records the product that is in the tree at `cd59531` (app 1.4.67). It does not propose a new stack, a new mail protocol, or a rewrite. It schedules no implementation change. Chat behavior shipped after this snapshot — several gallery images, touch text selection, reaction names in message info, and the new-chat button's corners — is in AGENTS.md and the README. The no-Google-library constraint is not met: the Android release classpath still contains Material Components, and removing it requires a maintained fork of Tauri crates outside `gen/android`. That fork is not scheduled.
 
