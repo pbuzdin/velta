@@ -154,3 +154,47 @@ test("call policy blocks outgoing media setup and declines blocked incoming call
   assert.equal(mgr.state, "idle");
   assert.deepEqual(calls.ended, [58]);
 });
+
+test("an incoming call rings when the policy lookup fails (never declined in silence, #754)", async (t) => {
+  for (const canCall of [async () => { throw new Error("rpc timeout"); }, () => { throw new Error("sync boom"); }]) {
+    const { mgr, emit, calls, flush } = makeManager(t, { canCall });
+    emit("incoming-call", { msgId: 61, chatId: 3, hasVideo: false });
+    await flush();
+    assert.equal(mgr.state, "incoming");
+    assert.deepEqual(calls.ended, []);
+    mgr.teardown(true);
+  }
+});
+
+test("a slow policy lookup does not hold the ring back; a late 'no' declines it", async (t) => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const { mgr, emit, calls, flush } = makeManager(t, { canCall: () => gate });
+  mgr.policyWaitMs = 5;
+  emit("incoming-call", { msgId: 62, chatId: 3, hasVideo: false });
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(mgr.state, "incoming", "rings while the lookup is still pending");
+  assert.deepEqual(calls.ended, []);
+  release(false);
+  await flush();
+  assert.equal(mgr.state, "idle", "a late 'not allowed' hangs up");
+  assert.deepEqual(calls.ended, [62]);
+});
+
+test("a slow lookup that says yes leaves the ringing call alone", async (t) => {
+  let release;
+  const { mgr, emit, calls, flush } = makeManager(t, { canCall: () => new Promise(r => { release = r; }) });
+  mgr.policyWaitMs = 5;
+  emit("incoming-call", { msgId: 63, chatId: 3, hasVideo: false });
+  await new Promise(r => setTimeout(r, 30));
+  release(true);
+  await flush();
+  assert.equal(mgr.state, "incoming");
+  assert.deepEqual(calls.ended, []);
+});
+
+test("an outgoing call still starts when the policy lookup fails", async (t) => {
+  const { mgr, calls } = makeManager(t, { canCall: async () => { throw new Error("rpc timeout"); } });
+  assert.equal(await mgr.startOutgoing(7, "Alice"), true);
+  assert.equal(calls.placed.length, 1);
+});

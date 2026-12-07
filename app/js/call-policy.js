@@ -34,3 +34,22 @@ export function callAllowedForChat(chat, mode = callPolicy()) {
     !chat.isContactRequest && Number(chat.contactId) > 9;
 }
 
+/**
+ * Policy check by chat id, for the CallManager (incoming offers, outgoing
+ * start). `loaded(id)` is the already-loaded chat (or undefined); `lookup(id)`
+ * fetches it from the core. "off" blocks without a lookup. A chat that cannot
+ * be resolved (lookup rejects, resolves null, or the core is stalled) is
+ * ALLOWED: an offer from an unresolved chat must ring, not be declined in
+ * silence (#754). Only a chat we actually know is judged by the policy.
+ */
+export async function callAllowedForChatId(chatId, { loaded, lookup, mode = callPolicy() }) {
+  if (mode === "off") return false;
+  const id = Number(chatId);
+  let chat = loaded?.(id);
+  if (!chat) {
+    try { chat = await lookup?.(id); } catch { chat = null; }
+  }
+  if (!chat) return true;
+  return callAllowedForChat(chat, mode);
+}
+

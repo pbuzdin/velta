@@ -196,6 +196,7 @@ export class CallManager extends EventTarget {
     this._route = audioRoute || shellAudioRoute();
     this._permission = extra.permission || ((kind) => ensureMediaPermission(kind));
     this._canCall = extra.canCall || (async () => true);
+    this.policyWaitMs = 400; // how long an incoming offer waits for the policy lookup
     this._log = log || callDebugLog;
     this._routeOps = Promise.resolve(); // shell route calls run in order
     this.reset();
@@ -259,7 +260,7 @@ export class CallManager extends EventTarget {
 
   async startOutgoing(chatId, chatName, { video = false } = {}) {
     if (this.state !== "idle") return false;
-    if (!await this._canCall(chatId)) {
+    if (!await Promise.resolve().then(() => this._canCall(chatId)).catch(() => true)) {
       this._notify(t("Calls are disabled for this contact"));
       return false;
     }
@@ -320,14 +321,27 @@ export class CallManager extends EventTarget {
     this.state = "incoming";
     this.callMsgId = Number(d.msgId);
     this.chatId = Number(d.chatId);
-    if (!await this._canCall(this.chatId)) {
-      if (this.state === "incoming" && this.callMsgId === Number(d.msgId)) {
-        if (d.msgId) this.core.endCall(Number(d.msgId)).catch(() => {});
-        this.teardown(true);
-      }
-      return;
-    }
-    if (this.state !== "incoming" || this.callMsgId !== Number(d.msgId)) return;
+    const msgId = this.callMsgId;
+    const stillRinging = () => this.state === "incoming" && this.callMsgId === msgId;
+    const decline = () => {
+      if (!stillRinging()) return;
+      if (d.msgId) this.core.endCall(msgId).catch(() => {});
+      this.teardown(true);
+    };
+    // The policy lookup must not hold the ring back: a known verdict is
+    // applied before anything shows, but a lookup still pending after
+    // policyWaitMs lets the call ring and a late "no" declines it. A lookup
+    // that fails counts as "yes" (#754): never drop an offer in silence.
+    const verdict = Promise.resolve().then(() => this._canCall(this.chatId)).catch(() => true);
+    let waitTimer;
+    const early = await Promise.race([
+      verdict,
+      new Promise(resolve => { waitTimer = setTimeout(() => resolve("pending"), this.policyWaitMs); }),
+    ]);
+    clearTimeout(waitTimer);
+    if (early === false) return decline();
+    if (early === "pending") verdict.then(ok => { if (ok === false) decline(); });
+    if (!stillRinging()) return;
     this.phase = "";
     this.hasVideo = !!d.hasVideo;
     this.chatName = t("Incoming call");

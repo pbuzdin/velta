@@ -532,7 +532,9 @@ default), `sec` (random per-ticket secret).
   The UI card and `velta-xfer-pending` record point at this durable copy, not
   the seven-day-swept `uploads/` staging path; boot sweep migrates old records
   through `xfer_status`. `xfer/out/` is an explicit narrow media scope so
-  outgoing previews remain readable.
+  outgoing previews remain readable: both the xfer commands (`media_scope_roots`)
+  and blobfile / the loopback media server (`media_rel_allowed`) admit exactly
+  `xfer/out/<file>`, never `xfer/part/`, `offers.json` or `identity.key`.
 - The fetch dials the ticket's relay only when it is our **own** advertised
   relay or the **sender's** chatmail relay: the app passes the sender
   contact's mail domains as `peers`, and `allowed_relay` accepts
@@ -547,8 +549,12 @@ default), `sec` (random per-ticket secret).
   never answers the request frame (backgrounded mid-handshake, wedged
   accept loop) stalls out instead of parking `xfer_fetch` forever.
 - Fetches are serialized per hash and completed results are reused, so a UI
-  timeout followed by Retry cannot append two streams to one `.part`.
-- Provider connections are capped at eight. The 30 s bound now covers request
+  timeout followed by Retry cannot append two streams to one `.part`. The
+  per-hash lock entry is dropped when its fetch ends, and at most 128 finished
+  fetches are remembered (oldest first).
+- Provider connections are capped at eight, and one that sends three requests
+  for an offer we do not have (unknown hash or wrong secret) is closed after
+  the third answer, so strangers cannot park on the slots. The 30 s bound now covers request
   reads and response/header/body writes too; a non-reading valid peer cannot
   hold unlimited file-reader tasks. App lock closes the endpoint and it is
   rebound on the next Dash use.

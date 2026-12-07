@@ -21,7 +21,7 @@ import { buildAvatarSvg, setFingerprintSource, fingerprintFor, fingerprintFromVc
 import { ChatView, setAvatarProfileOpener, saveAttachmentFile, openAttachmentFile, syncChatViewState } from "./chat-view.js";
 import { mediaSectionsHtml, mountChatMedia } from "./chat-media.js";
 import { initCalls } from "./calls.js";
-import { callAllowedForChat } from "./call-policy.js";
+import { callAllowedForChat, callAllowedForChatId } from "./call-policy.js";
 import { initWebxdc, openWebxdc, prefetchInfo, appIconUrl } from "./webxdc-manager.js";
 import { initGroupCallUi } from "./group-call-ui.js";
 import { notePushDiagnostic, relaySupportsPush } from "./relay-push.js";
@@ -8345,9 +8345,12 @@ async function callPeerInfo(chatId) {
   };
 }
 
-async function callAllowed(chatId) {
-  const chat = state.chats.find(item => item.id === Number(chatId)) || await core.getChat?.(Number(chatId)).catch(() => null);
-  return callAllowedForChat(chat);
+// An unresolvable chat is allowed (the offer rings); see callAllowedForChatId.
+function callAllowed(chatId) {
+  return callAllowedForChatId(chatId, {
+    loaded: id => state.chats.find(item => item.id === id),
+    lookup: id => core.getChat?.(id),
+  });
 }
 
 async function boot() {
