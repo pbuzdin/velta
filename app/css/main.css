@@ -1556,10 +1556,14 @@ html[data-theme="brutal"] .msg-fail-badge { color: #3d3405; background: rgba(229
    both themes since it sits where the chat background shows through. Two
    rules out-specificity `.msg-row.out .bubble` (341) and the brutal theme
    override (1619); the transparent background must beat both. */
-.msg-row .bubble.sticker { background: transparent; box-shadow: none; padding: 0; }
+.msg-row .bubble.sticker {
+  width: fit-content; max-width: min(175px, 90%);
+  background: transparent; box-shadow: none; padding: 0;
+}
 .msg-row.out .bubble.sticker { background: transparent; }
 .bubble.sticker .msg-image { margin: 0; background: none; overflow: visible; }
 .bubble.sticker .img-wrap { border-radius: 0; background: none; }
+.bubble.sticker .img-wrap.no-dims { width: 175px; aspect-ratio: 1; }
 /* Transparent sticker PNGs must letterbox, never crop (photo img uses cover
    to fill the reserved box). */
 .bubble.sticker .img-wrap img { object-fit: contain; }
@@ -1590,7 +1594,7 @@ html[data-theme="brutal"] .msg-fail-badge { color: #3d3405; background: rgba(229
    min() collapses its shrink-to-fit bubble (#27). The bubble width is set
    first so 100% is a real length. For a 960×376 photo this is
    min(960px, 100%, 2.5532 * min(450px, 45vh)). */
-html[data-engine="chromium"] .bubble:has(.img-wrap.is-land) { width: min(480px, 100%); }
+html[data-engine="chromium"] .bubble:not(.sticker):has(.img-wrap.is-land) { width: min(480px, 100%); }
 html[data-engine="chromium"] .img-wrap.is-land.ready {
   width: min(var(--img-w, 480px), 100%, calc(min(var(--img-cap, 450px), calc(var(--vh) * .45)) * var(--img-r, 1))) !important;
 }

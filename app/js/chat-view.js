@@ -2857,8 +2857,10 @@ export class ChatView {
         // Stickers stay compact (official Android DC renders stickers inside
         // a 175dp square — media_bubble_sticker_dimens) instead of the
         // 45vh/450px photo cap.
-        const capPx = m.viewtype === "sticker" ? 175 : 450;
-        const cap = m.viewtype === "sticker" ? "175px" : "45vh, 450px";
+        const sticker = m.viewtype === "sticker";
+        const capPx = sticker ? 175 : 450;
+        const cap = sticker ? "175px" : "45vh, 450px";
+        const maxWidthPx = sticker ? 175 : 480;
         // Core dimensions win; else the remembered decode shape (below).
         const dims = (dw && dh) ? [dw, dh] : mediaDims(this.core.accountId, m.id);
         // Width-first box (#27): a px-only width — never a % term, Safari
@@ -2872,7 +2874,7 @@ export class ChatView {
         // 480px cap for 100% once the bubble width is definite. Safari does
         // not use them.
         const box = dims && dims[0] && dims[1]
-          ? ` style="--img-w:${dims[0]}px;--img-r:${(dims[0] / dims[1]).toFixed(4)};--img-cap:${capPx}px;width:min(${dims[0]}px, 480px, calc(min(${cap}) * ${(dims[0] / dims[1]).toFixed(4)})); aspect-ratio:${dims[0]} / ${dims[1]}; max-width:100%"`
+          ? ` style="--img-w:${Math.min(dims[0], maxWidthPx)}px;--img-r:${(dims[0] / dims[1]).toFixed(4)};--img-cap:${capPx}px;width:min(${dims[0]}px, ${maxWidthPx}px, calc(min(${cap}) * ${(dims[0] / dims[1]).toFixed(4)})); aspect-ratio:${dims[0]} / ${dims[1]}; max-width:100%"`
           : "";
         const land = dims && dims[0] > dims[1] ? " is-land" : "";
         const wrapCls = `${m.viewtype === "sticker" ? " sticker" : ""}${box ? "" : " no-dims"}${land}`;

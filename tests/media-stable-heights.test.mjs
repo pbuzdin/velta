@@ -22,6 +22,13 @@ test("unknown-size images keep the fixed 4/3 placeholder (contain, no resize)", 
   assert.doesNotMatch(reveal, /wrap\.style\.(width|aspectRatio)\s*=/);
 });
 
+test("stickers cap both the bubble and missing-dimension fallback at 175px", () => {
+  assert.match(CSS, /\.msg-row \.bubble\.sticker \{[^}]*width: fit-content; max-width: min\(175px, 90%\)/);
+  assert.match(CSS, /\.bubble\.sticker \.img-wrap\.no-dims \{ width: 175px; aspect-ratio: 1; \}/);
+  assert.match(CSS, /\.bubble:not\(\.sticker\):has\(\.img-wrap\.is-land\)/);
+  assert.match(CV, /const maxWidthPx = sticker \? 175 : 480/);
+});
+
 test("video box reserves aspect-ratio or the fixed band; metadata never reshapes it", () => {
   assert.match(CV, /aspect-ratio:\$\{dw\} \/ \$\{dh\}; max-width:100%/);
   assert.match(CSS, /\.msg-video:not\(\[style\]\) \{[^}]*height: 260px/);
