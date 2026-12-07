@@ -5,6 +5,7 @@ import { Script, createContext } from "node:vm";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import * as icons from "../app/js/icons.js";
 import { loadErrorBanner } from "../app/js/load-retry.js";
+import { callAllowedForChat } from "../app/js/call-policy.js";
 
 const source = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
 
@@ -137,6 +138,7 @@ function setup(t) {
   let timerId = 0;
   const context = createContext({
     ...icons,
+    callAllowedForChat,
     loadErrorBanner,
     // #470 Velta Dash header badge (iroh-xfer.js / tauri.js imports): no
     // shell here, so the badge stays hidden.

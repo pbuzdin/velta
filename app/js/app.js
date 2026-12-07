@@ -21,6 +21,7 @@ import { buildAvatarSvg, setFingerprintSource, fingerprintFor, fingerprintFromVc
 import { ChatView, setAvatarProfileOpener, saveAttachmentFile, openAttachmentFile, syncChatViewState } from "./chat-view.js";
 import { mediaSectionsHtml, mountChatMedia } from "./chat-media.js";
 import { initCalls } from "./calls.js";
+import { callAllowedForChat } from "./call-policy.js";
 import { initWebxdc, openWebxdc, prefetchInfo, appIconUrl } from "./webxdc-manager.js";
 import { initGroupCallUi } from "./group-call-ui.js";
 import { notePushDiagnostic, relaySupportsPush } from "./relay-push.js";
@@ -1660,6 +1661,7 @@ function refreshAfterSettingsApply(keys) {
   if (has("chat-header") && state.activeChatHead?.chat) replaceChatHead(state.activeChatHead.chat);
   if (has("loop-seal-media")) applyP2pSeal(p2pSealOn());
   if (has("glass-composer")) window.dispatchEvent(new Event("velta-glass-pref"));
+  if (has("call-policy")) window.dispatchEvent(new Event("velta-call-policy-changed"));
   if (has("interface-scale")) applyUiScale();
   if (["message-text-size", "message-corners", "accent-color", "hyphenation"].some(has)) {
     globalThis.VeltaChatAppearance?.apply();
@@ -3477,11 +3479,12 @@ async function openChat(chatId) {
     const callBtn = $("btn-call");
     // Local (P2P) chats have no call signaling — the p2p engine carries no call
     // frames, so the dial button would only end in "Call failed".
-    callBtn.hidden = chat.kind !== "single" || chat.isP2p;
-    callBtn.onclick = chat.kind === "single" && !chat.isP2p ? () => startCallIfMicOk(chat) : null;
+    const callsAllowed = callAllowedForChat(chat);
+    callBtn.hidden = !callsAllowed;
+    callBtn.onclick = callsAllowed ? () => startCallIfMicOk(chat) : null;
     // Video call next to the audio call, like Delta Chat's chat header.
     const videoBtn = $("btn-video-call");
-    videoBtn.hidden = callBtn.hidden;
+    videoBtn.hidden = !callsAllowed;
     videoBtn.onclick = callBtn.onclick ? () => startCallIfMicOk(chat, { video: true }) : null;
     refreshChannelAuthorButton(chat, current);
     refreshDashBadge(chat, current);
@@ -8342,12 +8345,29 @@ async function callPeerInfo(chatId) {
   };
 }
 
+async function callAllowed(chatId) {
+  const chat = state.chats.find(item => item.id === Number(chatId)) || await core.getChat?.(Number(chatId)).catch(() => null);
+  return callAllowedForChat(chat);
+}
+
 async function boot() {
   let checkBatteryAfterPaint = false;
   try {
     // Calls first: the incoming-call listener must exist as early as the
     // event stream is available, or a call arriving during boot is missed.
-    calls = initCalls(core, { notify: (msg) => toast(msg, 4500), peerInfo: callPeerInfo });
+    calls = initCalls(core, { notify: (msg) => toast(msg, 4500), peerInfo: callPeerInfo, canCall: callAllowed });
+    window.addEventListener("velta-call-policy-changed", () => {
+      if (state.activeChatId != null) {
+        const chat = state.chats.find(item => item.id === state.activeChatId);
+        if (chat) {
+          const allowed = callAllowedForChat(chat);
+          $("btn-call").hidden = !allowed;
+          $("btn-call").onclick = allowed ? () => startCallIfMicOk(chat) : null;
+          $("btn-video-call").hidden = !allowed;
+          $("btn-video-call").onclick = allowed ? () => startCallIfMicOk(chat, { video: true }) : null;
+        }
+      }
+    });
     initWebxdc(core);
     // Group calls: in-call bar + "open the call" from it (group-call-ui.js).
     initGroupCallUi({ open: (msgId) => openWebxdc(msgId, "Velta Circle") });

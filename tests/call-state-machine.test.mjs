@@ -33,7 +33,7 @@ class FakePC {
   close() { this.closed = true; }
 }
 
-const makeManager = (t) => {
+const makeManager = (t, extra = {}) => {
   const listeners = new Map();
   const core = new EventTarget();
   core.addEventListener = (name, fn) => {
@@ -58,7 +58,7 @@ const makeManager = (t) => {
   const mgr = new CallManager(core, (cfg) => new FakePC(cfg), async () => ({
     getAudioTracks: () => tracks,
     getTracks: () => tracks,
-  }), (msg) => { mgr.notes = mgr.notes || []; mgr.notes.push(msg); }, undefined, () => {});
+  }), (msg) => { mgr.notes = mgr.notes || []; mgr.notes.push(msg); }, undefined, () => {}, extra);
   mgr.endedVisibleMs = 5;
   mgr.bind();
   t.after(() => mgr.teardown(true)); // also stops the duration interval
@@ -138,4 +138,19 @@ test("a call-ended for another msgId does not touch the active call", async (t) 
   await Promise.resolve(); await Promise.resolve();
   emit("call-ended", { msgId: 999, chatId: 7 });
   assert.equal(mgr.state, "active");
+});
+
+test("call policy blocks outgoing media setup and declines blocked incoming calls", async (t) => {
+  const allowed = [];
+  const { mgr, emit, calls, flush } = makeManager(t, { canCall: async chatId => !allowed.includes(chatId) });
+  allowed.push(7, 3);
+
+  assert.equal(await mgr.startOutgoing(7, "Alice"), false);
+  assert.equal(mgr.state, "idle");
+  assert.deepEqual(calls.placed, []);
+
+  emit("incoming-call", { msgId: 58, chatId: 3, hasVideo: true });
+  await flush();
+  assert.equal(mgr.state, "idle");
+  assert.deepEqual(calls.ended, [58]);
 });

@@ -141,6 +141,7 @@ export const SETTINGS = [
   onByDefault("notify-vibration", "Vibration (Android)", "velta-notify-vibration"),
   onByDefault("notify-sounds", "In-chat sounds (Android)", "velta-notify-sounds"),
   onByDefault("notify-calls", "Call notifications", "velta-notify-calls"),
+  oneOf("call-policy", "Calls", "velta-call-policy", [["off", "off"], ["known", "known"], ["everyone", "everyone"]], "everyone", { removeAt: "everyone" }),
   oneOf("image-quality", "Image quality", "velta-media-quality", [["standard", "0"], ["compact", "1"]], "0"),
   onByDefault("compress-photos", "Compress photos", "velta-compress-photos"),
   onByDefault("resize-photos", "Resize photos to 2k", "velta-resize-photos"),
