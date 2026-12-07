@@ -99,6 +99,8 @@ const PAIR_APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 const BEACON_PORT: u16 = 53717;
 /// Beacon broadcast interval.
 const BEACON_INTERVAL: Duration = Duration::from_secs(2);
+/// Domain separator for the signed LAN presence payload.
+const BEACON_DOMAIN: &[u8] = b"velta-loop-beacon-v2\0";
 /// A neighbor heard this long ago is considered gone.
 const NEIGHBOR_TTL: Duration = Duration::from_secs(10);
 /// #544: an outbound text unacked this long is re-sent. A frame accepted by
@@ -115,6 +117,42 @@ const ACK_RESEND_MAX: u32 = 12;
 // ---------------------------------------------------------------------------
 // Wire types
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BeaconPayload {
+    v: u8,
+    name: String,
+    node_id: String,
+    addrs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SignedBeacon {
+    #[serde(flatten)]
+    payload: BeaconPayload,
+    sig: String,
+}
+
+impl BeaconPayload {
+    fn sign_bytes(&self) -> Result<Vec<u8>> {
+        if self.v != 2 {
+            bail!("unsupported beacon version");
+        }
+        if self.name.chars().count() > 64 {
+            bail!("beacon name is too long");
+        }
+        let node = NodeId::from_str(&self.node_id).context("bad beacon node id")?;
+        if node.to_string() != self.node_id {
+            bail!("beacon node id is not canonical");
+        }
+        if self.addrs.len() > 16 {
+            bail!("too many beacon addresses");
+        }
+        let mut out = BEACON_DOMAIN.to_vec();
+        out.extend_from_slice(&serde_json::to_vec(self)?);
+        Ok(out)
+    }
+}
 
 /// Chat frame exchanged on an established session (newline-delimited JSON).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3309,11 +3347,13 @@ impl P2p {
     }
 
     /// LAN presence beacons: every `BEACON_INTERVAL` this engine broadcasts
-    /// its display name, NodeId and direct addresses on `BEACON_PORT`, and
-    /// records every other engine it hears in `nearby`. The frontend lists
-    /// fresh entries as "Nearby devices" — tapping one sends a pairing
-    /// request that the other device must approve. Beacons never carry the
-    /// pairing token: discovery is not authorization.
+    /// its display name, NodeId and direct addresses, signed by the NodeId
+    /// key. Older receivers ignore the extra signature and still discover the
+    /// sender; this build deliberately rejects unsigned old beacons, so an
+    /// unsigned downgrade cannot replace a paired peer's addresses. The
+    /// frontend lists fresh entries as "Nearby devices" — tapping one sends a
+    /// pairing request that the other device must approve. Beacons never carry
+    /// the pairing token: discovery is not authorization.
     async fn beacon_loop(self: Arc<Self>) {
         // SO_REUSEADDR so a desktop app and a debug hub can coexist on one
         // machine (delivery to both is best-effort on Windows).
@@ -3344,7 +3384,7 @@ impl P2p {
             }
         };
 
-        let mut buf = [0u8; 1024];
+        let mut buf = [0u8; 4096];
         let mut next_send = tokio::time::Instant::now();
         loop {
             tokio::select! {
@@ -3376,11 +3416,7 @@ impl P2p {
                         }
                     }
                     targets.dedup();
-                    let payload = json!({
-                        "name": self.inner.lock().unwrap().name.clone(),
-                        "node_id": self.node_id().to_string(),
-                        "addrs": na.ip_addrs().map(|a| a.to_string()).collect::<Vec<_>>(),
-                    });
+                    let payload = self.beacon_json(na.ip_addrs().map(|a| a.to_string()).collect());
                     let data = payload.to_string();
                     for t in &targets {
                         let _ = socket.send_to(data.as_bytes(), *t).await;
@@ -3405,24 +3441,48 @@ impl P2p {
         Ok(())
     }
 
-    /// Records a heard beacon into the neighbor table (dedupes own beacons,
+    fn beacon_json(&self, addrs: Vec<String>) -> Value {
+        let payload = BeaconPayload {
+            v: 2,
+            name: self.inner.lock().unwrap().name.clone(),
+            node_id: self.node_id().to_string(),
+            addrs,
+        };
+        let sig = HEXLOWER.encode(
+            &self.secret
+                .sign(&payload.sign_bytes().expect("valid local beacon"))
+                .to_bytes(),
+        );
+        serde_json::to_value(SignedBeacon { payload, sig }).expect("beacon serializes")
+    }
+
+    fn verify_beacon(beacon: &Value) -> Option<(NodeId, BeaconPayload)> {
+        let signed: SignedBeacon = serde_json::from_value(beacon.clone()).ok()?;
+        let node = NodeId::from_str(&signed.payload.node_id).ok()?;
+        if node.to_string() != signed.payload.node_id {
+            return None;
+        }
+        let raw = HEXLOWER.decode(signed.sig.as_bytes()).ok()?;
+        let signature = raw.as_slice().try_into().ok()?;
+        if node.verify(&signed.payload.sign_bytes().ok()?, &signature).is_err() {
+            return None;
+        }
+        Some((node, signed.payload))
+    }
+
+    /// Records a verified heard beacon into the neighbor table (dedupes own beacons,
     /// refreshes last_seen for known ones, announces genuinely new ones).
-    fn hear_beacon(&self, beacon: &Value, from: SocketAddr) {
-        let node_id_str = beacon["node_id"].as_str().unwrap_or("");
-        let Ok(node_id) = NodeId::from_str(node_id_str) else {
+    fn hear_beacon(&self, beacon: &Value, _from: SocketAddr) {
+        let Some((node_id, beacon)) = Self::verify_beacon(beacon) else {
             return;
         };
         if node_id == self.node_id() {
             return; // our own broadcast bounced back
         }
-        let name = beacon["name"].as_str().unwrap_or("").to_string();
-        let mut addrs: Vec<SocketAddr> = beacon["addrs"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str().and_then(|s| s.parse().ok())).collect())
-            .unwrap_or_default();
-        if !addrs.contains(&from) {
-            addrs.push(from);
-        }
+        let name = beacon.name;
+        let addrs: Vec<SocketAddr> = beacon.addrs.iter()
+            .filter_map(|address| address.parse().ok())
+            .collect();
         let addrs_copy = addrs.clone(); // `addrs` moves into the nearby entry below
 
         let mut inner = self.inner.lock().unwrap();
@@ -7926,6 +7986,27 @@ mod tests {
         assert_eq!(parsed_legacy.token, "aabbccddeeff001122334455");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nearby_beacons_require_the_advertised_node_signature() {
+        let (alice, _alice_rx) = start("alice-beacon-auth").await;
+        let (bob, bob_rx) = start("bob-beacon-auth").await;
+        let mut beacon = alice.beacon_json(vec!["127.0.0.1:4444".into()]);
+        let from = "127.0.0.1:1".parse().unwrap();
+
+        let mut unsigned = beacon.clone();
+        unsigned.as_object_mut().unwrap().remove("sig");
+        bob.hear_beacon(&unsigned, from);
+        assert!(!bob.inner.lock().unwrap().nearby.contains_key(&alice.node_id()));
+
+        bob.hear_beacon(&beacon, from);
+        assert_eq!(bob.inner.lock().unwrap().nearby[&alice.node_id()].name, "alice-beacon-auth");
+        wait_for(&bob_rx, 5, |event| event["kind"] == "nearby");
+
+        beacon["name"] = json!("forged-name");
+        bob.hear_beacon(&beacon, from);
+        assert_eq!(bob.inner.lock().unwrap().nearby[&alice.node_id()].name, "alice-beacon-auth");
+    }
+
     /// A tokenless beacon tap must not pair by itself: the receiving device
     /// gets a `pair-request` and only pairs after explicit approval.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -7937,11 +8018,7 @@ mod tests {
 
         // Bob hears Alice's (tokenless) beacon and taps "Pair".
         let na = alice.endpoint.addr();
-        let beacon = json!({
-            "name": "alice3",
-            "node_id": alice_id,
-            "addrs": na.ip_addrs().map(|a| a.to_string()).collect::<Vec<_>>(),
-        });
+        let beacon = alice.beacon_json(na.ip_addrs().map(|a| a.to_string()).collect());
         bob.hear_beacon(&beacon, "127.0.0.1:1".parse().unwrap());
 
         let tap = |bob: Arc<P2p>, alice_id: String| {
