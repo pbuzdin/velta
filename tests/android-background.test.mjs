@@ -26,8 +26,49 @@ test("background reconnect nudge: ~10 min, skipped while push delivers", () => {
   assert.match(kicker, /bg_kick_due_now\(\)/);
   assert.doesNotMatch(kicker, /from_secs\(90\)/);
   assert.match(rs("push.rs"), /PUSH_ENDPOINT_SET\.store\(true/);
+  assert.match(rs("push.rs"), /Java_org_velta_VeltaCore_setPushState/);
+  assert.match(read("VeltaCore.kt"), /syncPushState\(context\)/);
   assert.match(rs("push.rs"), /Java_org_velta_UnifiedPushService_pushUnregistered/);
   assert.match(read("UnifiedPushService.kt"), /pushUnregistered\(\)/);
+});
+
+test("healthy push suppresses persistent service and periodic fallback", () => {
+  const policy = read("BackgroundPolicy.kt");
+  assert.match(policy, /backgroundConnection && !pushHealthy\(/);
+  assert.match(policy, /registrationFailed/);
+  assert.match(policy, /lastEndpoint <= 0/);
+  assert.match(policy, /PUSH_FRESH_MS/);
+
+  const bridge = read("UnifiedPushBridge.kt");
+  assert.match(bridge, /fun healthy\(context: Context/);
+  assert.match(bridge, /fun fallbackEnabled\(context: Context/);
+  assert.match(bridge, /KEY_LAST_PUSH/);
+  assert.match(bridge, /KEY_REG_FAILED/);
+
+  const service = read("CoreService.kt");
+  const sync = service.slice(service.indexOf("fun sync("), service.indexOf("const val TRANSFER_CHANNEL_ID"));
+  assert.match(sync, /BackgroundFetchJob\.sync\(context\)/);
+  assert.match(sync, /UnifiedPushBridge\.fallbackEnabled\(context\)/);
+  assert.match(sync, /stopService/);
+
+  const job = read("BackgroundFetchJob.kt");
+  assert.match(job, /UnifiedPushBridge\.fallbackEnabled\(this\)/);
+  assert.match(job, /UnifiedPushBridge\.healthy\(context\)/);
+  assert.match(job, /setPeriodic\(PERIODIC_MS\)/);
+  assert.match(job, /setMinimumLatency\(/);
+  assert.match(read("MainActivity.kt"), /CoreService\.sync\(this\)/);
+});
+
+test("explicit UnifiedPush wakes do not depend on periodic fallback preference", () => {
+  const lib = rs("lib.rs");
+  const fetch = lib.slice(lib.indexOf("async fn background_fetch_once"), lib.indexOf("fn Java_org_velta_BackgroundFetchJob_fetchBlocking"));
+  assert.match(fetch, /!notify_prefs_snapshot\(\)\.use_bg_connection && !allow_without_background_connection/);
+  const headless = lib.slice(lib.indexOf("fn Java_org_velta_VeltaCore_startHeadless"), lib.indexOf("fn Java_org_velta_VeltaCore_isRunning"));
+  assert.match(headless, /allow_without_background_connection == 0/);
+  assert.match(rs("push.rs"), /background_fetch_once\(true\)/);
+  assert.match(lib, /background_fetch_once\(false\)/);
+  assert.match(read("BackgroundFetchJob.kt"), /BgPrefs\.backgroundConnectionEnabled\(context\)/);
+  assert.match(read("VeltaCore.kt"), /allowWithoutBackgroundConnection: Boolean = false/);
 });
 
 test("no call to the non-existent maybe_network_lost JSON-RPC method", () => {
@@ -40,7 +81,7 @@ test("cold start: VeltaApp loads the library; every entry point starts the core"
   assert.match(read("VeltaApp.kt"), /VeltaCore\.load\(this\)/);
   const core = read("VeltaCore.kt");
   assert.match(core, /System\.loadLibrary\("velta_app"\)/);
-  assert.match(core, /external fun startHeadless\(dataDir: String, extDir: String\): Boolean/);
+  assert.match(core, /external fun startHeadless\([\s\S]*allowWithoutBackgroundConnection: Boolean/);
   assert.match(read("CoreService.kt"), /VeltaCore\.ensureStarted\(this\)/);
   const push = read("UnifiedPushService.kt");
   const onMessage = push.slice(push.indexOf("override fun onMessage"), push.indexOf("override fun onRegistrationFailed"));
@@ -49,6 +90,7 @@ test("cold start: VeltaApp loads the library; every entry point starts the core"
   const alarm = read("ScheduledAlarm.kt");
   const recv = alarm.slice(alarm.indexOf("class ScheduledAlarmReceiver"));
   assert.ok(recv.indexOf("VeltaCore.ensureStarted") < recv.lastIndexOf("scheduledRunBlocking("), "core before the send");
+  assert.match(recv, /allowWithoutBackgroundConnection = true/);
   assert.match(recv, /ACTION_BOOT_COMPLETED[\s\S]*CoreService\.start/);
 });
 
@@ -83,15 +125,15 @@ test("'Use background connection' off stops CoreService; on starts it", () => {
   const lib = rs("lib.rs");
   const fn = lib.slice(lib.indexOf("fn set_notify_prefs"), lib.indexOf("fn android_core_service"));
   assert.match(fn, /was_bg != prefs\.use_bg_connection/);
-  assert.match(fn, /android_core_service\(prefs\.use_bg_connection\)/);
+  assert.match(fn, /android_core_service\(\)/);
+  assert.match(lib, /call_static_method\(class_ref, "sync"/);
   assert.match(lib, /\("CoreService", &APP_CORE_SERVICE_CLASS\)/);
   const s = read("CoreService.kt");
-  assert.match(s, /@JvmStatic\s+fun stop\(context: Context\)[\s\S]*stopService/);
-  assert.match(s, /@JvmStatic\s+fun start\(context: Context\)/);
+  assert.match(s, /@JvmStatic\s+fun sync\(context: Context\)[\s\S]*stopService/);
   const cmd = s.slice(s.indexOf("override fun onStartCommand"), s.indexOf("private fun startForegroundCompat"));
-  assert.ok(cmd.indexOf("backgroundConnectionEnabled") < cmd.indexOf("ensureStarted"), "checked before starting the core");
+  assert.ok(cmd.indexOf("fallbackEnabled") < cmd.indexOf("ensureStarted"), "checked before starting the core");
   assert.match(cmd, /stopSelf\(\)[\s\S]*START_NOT_STICKY/);
-  assert.match(read("MainActivity.kt"), /if \(BgPrefs\.backgroundConnectionEnabled\(this\)\) \{\s*try \{\s*CoreService\.start\(this\)/);
+  assert.match(read("MainActivity.kt"), /CoreService\.sync\(this\)/);
 });
 
 test("background job finishes when the fetch is done and honours onStopJob", () => {

@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 
 // Foreground service that keeps the Velta process alive while the activity
@@ -118,7 +119,7 @@ class CoreService : Service() {
         // "Use background connection" off: no persistent notification, no
         // background core. startForeground first (a startForegroundService
         // must reach it), then go away.
-        if (!BgPrefs.backgroundConnectionEnabled(this)) {
+        if (!UnifiedPushBridge.fallbackEnabled(this)) {
             startForegroundCompat(buildNotification(false))
             stopForegroundCompat()
             stopSelf()
@@ -165,12 +166,25 @@ class CoreService : Service() {
         const val NOTIFICATION_ID = 1
         private const val CORE_CHECK_MS = 30_000L
 
-        // Static for JNI (lib.rs android_core_service). start() can throw
-        // ForegroundServiceStartNotAllowedException from the background on
-        // Android 12+; callers catch.
+        // Static mode entry point: scheduled alarms keep calling start(),
+        // while JNI and push callbacks use sync().
         @JvmStatic
         fun start(context: Context) {
-            androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, CoreService::class.java))
+            sync(context)
+        }
+
+        @JvmStatic
+        fun sync(context: Context) {
+            BackgroundFetchJob.sync(context)
+            if (!UnifiedPushBridge.fallbackEnabled(context)) {
+                context.stopService(Intent(context, CoreService::class.java))
+                return
+            }
+            try {
+                androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, CoreService::class.java))
+            } catch (e: Exception) {
+                Log.w("CoreService", "start failed: $e")
+            }
         }
 
         const val TRANSFER_CHANNEL_ID = "velta-transfer"
@@ -246,9 +260,5 @@ class CoreService : Service() {
             }
         }
 
-        @JvmStatic
-        fun stop(context: Context) {
-            context.stopService(Intent(context, CoreService::class.java))
-        }
     }
 }

@@ -144,7 +144,7 @@ class ScheduledAlarmReceiver : BroadcastReceiver() {
         try { CoreService.start(context) } catch (e: Exception) { Log.w("ScheduledAlarm", "CoreService: $e") }
         // Cold process (killed since the alarm was armed): start the core
         // here so the send does not depend on the activity.
-        VeltaCore.ensureStarted(context)
+        VeltaCore.ensureStarted(context, allowWithoutBackgroundConnection = true)
         val pending = goAsync()
         Thread({
             try {

@@ -73,10 +73,7 @@ class MainActivity : TauriActivity() {
     // endpoints and push wake-ups flow back into the Rust core via JNI
     // (UnifiedPushService.kt -> lib.rs). See AGENTS.md §9.4.
     UnifiedPushService.maybeRegister(this)
-    // Scheduled-fetch fallback (#52 L3): periodic JobScheduler job that
-    // wakes the core for a bounded fetch even without a push distributor
-    // or after the OS froze the backgrounded process.
-    BackgroundFetchJob.schedule(this)
+    VeltaCore.syncPushState(this)
     super.onCreate(savedInstanceState)
     // The second-WebView browser overlay (InAppBrowser.openWebView) needs the
     // Activity to add views and to own BACK priority over wry's history
@@ -92,13 +89,10 @@ class MainActivity : TauriActivity() {
     // low-importance notification. Background notifications are posted by
     // Rust's background event poller; see start_bg_event_poller in lib.rs.
     // Not when "Use background connection" is off (BgPrefs): the page
-    // turning it on later starts the service (lib.rs set_notify_prefs).
-    if (BgPrefs.backgroundConnectionEnabled(this)) {
-      try {
-        CoreService.start(this)
-      } catch (_: Exception) {
-      }
-    }
+    // turning it on later re-runs the same mode sync (lib.rs
+    // set_notify_prefs). Healthy push keeps the service and periodic
+    // fallback off and watches only for push staleness.
+    CoreService.sync(this)
     // Local chat (p2p.rs) discovers peers on the LAN via iroh's mDNS
     // (swarm-discovery); Android silently drops multicast packets unless a
     // MulticastLock is held for the process lifetime.

@@ -107,9 +107,21 @@ pub(crate) static PUSH_ENDPOINT_SET: AtomicBool = AtomicBool::new(false);
 pub(crate) static LAST_PUSH_SECS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_VeltaCore_setPushState(
+    _env: jni::JNIEnv,
+    _this: jni::objects::JObject,
+    registered: jni::sys::jboolean,
+    fresh_since_ms: jni::sys::jlong,
+) {
+    PUSH_ENDPOINT_SET.store(registered != 0, Ordering::SeqCst);
+    LAST_PUSH_SECS.store((fresh_since_ms.max(0) as u64) / 1_000, Ordering::SeqCst);
+}
+
+#[cfg(target_os = "android")]
 fn push_wakeup_impl() {
     tauri::async_runtime::spawn(async move {
-        let _ = crate::background_fetch_once().await;
+        let _ = crate::background_fetch_once(true).await;
     });
 }
 
@@ -130,6 +142,7 @@ pub extern "system" fn Java_org_velta_UnifiedPushService_pushEndpointReceived(
     };
     let token: String = jtoken.to_string_lossy().into_owned();
     PUSH_ENDPOINT_SET.store(true, Ordering::SeqCst);
+    LAST_PUSH_SECS.store(crate::unix_secs(), Ordering::SeqCst);
     // Log the scheme only — the endpoint URL is a capability URL.
     crate::log(&format!(
         "push endpoint received ({})",
@@ -161,7 +174,9 @@ pub extern "system" fn Java_org_velta_UnifiedPushService_pushWakeup(
     _env: jni::JNIEnv,
     _class: jni::objects::JClass,
 ) {
-    LAST_PUSH_SECS.store(crate::unix_secs(), Ordering::SeqCst);
+    let now = crate::unix_secs();
+    PUSH_ENDPOINT_SET.store(true, Ordering::SeqCst);
+    LAST_PUSH_SECS.store(now, Ordering::SeqCst);
     push_wakeup_impl();
 }
 

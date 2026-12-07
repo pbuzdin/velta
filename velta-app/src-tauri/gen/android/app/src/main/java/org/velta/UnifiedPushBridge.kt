@@ -25,6 +25,55 @@ object UnifiedPushBridge {
 
     fun optedOut(context: Context) = prefs(context).getBoolean(KEY_OPTED_OUT, false)
 
+    private fun savedDistributor(context: Context): String? =
+        try { UnifiedPush.getSavedDistributor(context) } catch (_: Throwable) { null }
+
+    fun pushWakeEnabled(context: Context): Boolean =
+        BackgroundPolicy.pushWakeEnabled(savedDistributor(context), optedOut(context))
+
+    fun healthy(context: Context, now: Long = System.currentTimeMillis()): Boolean {
+        val p = prefs(context)
+        return BackgroundPolicy.pushHealthy(
+            selectedDistributor = savedDistributor(context),
+            optedOut = optedOut(context),
+            lastEndpoint = p.getLong(KEY_LAST_ENDPOINT, 0L),
+            lastPush = p.getLong(KEY_LAST_PUSH, 0L),
+            registrationFailed = !p.getString(KEY_REG_FAILED, "").isNullOrEmpty(),
+            now = now,
+        )
+    }
+
+    fun fallbackEnabled(context: Context): Boolean {
+        val p = prefs(context)
+        return BackgroundPolicy.fallbackEnabled(
+            backgroundConnection = BgPrefs.backgroundConnectionEnabled(context),
+            selectedDistributor = savedDistributor(context),
+            optedOut = optedOut(context),
+            lastEndpoint = p.getLong(KEY_LAST_ENDPOINT, 0L),
+            lastPush = p.getLong(KEY_LAST_PUSH, 0L),
+            registrationFailed = !p.getString(KEY_REG_FAILED, "").isNullOrEmpty(),
+        )
+    }
+
+    fun registered(context: Context): Boolean {
+        val p = prefs(context)
+        return savedDistributor(context)?.isNotEmpty() == true &&
+            !optedOut(context) &&
+            p.getLong(KEY_LAST_ENDPOINT, 0L) > 0L &&
+            p.getString(KEY_REG_FAILED, "").isNullOrEmpty()
+    }
+
+    fun pushFreshSince(context: Context): Long {
+        val p = prefs(context)
+        return maxOf(
+            p.getLong(KEY_LAST_ENDPOINT, 0L),
+            p.getLong(KEY_LAST_PUSH, 0L),
+        )
+    }
+
+    fun healthyUntil(context: Context): Long =
+        pushFreshSince(context) + BackgroundPolicy.PUSH_FRESH_MS
+
     private fun label(context: Context, pkg: String): String = try {
         val pm = context.packageManager
         pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
@@ -46,7 +95,7 @@ object UnifiedPushBridge {
             Log.e(TAG, "getDistributors failed", e)
         }
         out.put("distributors", list)
-        val saved = try { UnifiedPush.getSavedDistributor(context) } catch (e: Throwable) { null }
+        val saved = savedDistributor(context)
         out.put("saved", saved ?: "")
         out.put("savedLabel", if (saved != null) label(context, saved) else "")
         out.put("optedOut", optedOut(context))
@@ -74,8 +123,12 @@ object UnifiedPushBridge {
         prefs(context).edit()
             .putBoolean(KEY_OPTED_OUT, false)
             .putString(KEY_REG_FAILED, "")
+            .putLong(KEY_LAST_ENDPOINT, 0L)
+            .putLong(KEY_LAST_PUSH, 0L)
             .apply()
         UnifiedPush.saveDistributor(context, pkg)
+        VeltaCore.syncPushState(context)
+        CoreService.sync(context)
         UnifiedPushService.register(context)
     }
 
@@ -83,8 +136,15 @@ object UnifiedPushBridge {
      * choice so maybeRegister on start does not re-enable push. */
     @JvmStatic
     fun off(context: Context) {
-        prefs(context).edit().putBoolean(KEY_OPTED_OUT, true).apply()
+        prefs(context).edit()
+            .putBoolean(KEY_OPTED_OUT, true)
+            .putLong(KEY_LAST_ENDPOINT, 0L)
+            .putLong(KEY_LAST_PUSH, 0L)
+            .putString(KEY_REG_FAILED, "")
+            .apply()
         try { UnifiedPush.unregister(context, INSTANCE_DEFAULT) } catch (e: Throwable) { Log.w(TAG, "unregister failed", e) }
         try { UnifiedPush.removeDistributor(context) } catch (e: Throwable) { Log.w(TAG, "removeDistributor failed", e) }
+        VeltaCore.syncPushState(context)
+        CoreService.sync(context)
     }
 }
