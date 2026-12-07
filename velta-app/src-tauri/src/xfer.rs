@@ -33,7 +33,7 @@
 //! is fetched direct-only. n0's public relays are never used.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{Read, Seek, SeekFrom, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -69,6 +69,12 @@ pub const DEFAULT_TTL: Duration = Duration::from_secs(24 * 3600);
 pub const READ_IDLE: Duration = Duration::from_secs(30);
 pub const PART_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 3600);
 const MAX_PROVIDER_CONNECTIONS: usize = 8;
+/// A provider connection that sends this many requests for offers we do not
+/// have (unknown hash or wrong secret) is closed, so a stranger cannot sit on
+/// one of the [`MAX_PROVIDER_CONNECTIONS`] slots by probing forever.
+const MAX_BAD_REQUESTS: u32 = 3;
+/// Finished fetches remembered so a retry reuses the output (oldest dropped).
+const MAX_COMPLETED_FETCHES: usize = 128;
 /// Offers expired longer than this are forgotten by [`Xfer::sweep`] (the UI
 /// mails or withdraws them well before).
 const OFFER_KEEP: u64 = 7 * 24 * 3600;
@@ -624,6 +630,45 @@ pub fn free_space(_dir: &Path) -> Option<u64> {
 }
 
 /// One transfer endpoint: offers files (provider) and fetches tickets.
+/// Per-hash fetch lock held for the whole of a fetch. The map entry is
+/// removed on drop once nobody else is waiting on it, so `fetch_locks` only
+/// holds hashes with a fetch in flight.
+struct FetchSlot<'a> {
+    locks: &'a Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    hash: String,
+    lock: Arc<tokio::sync::Mutex<()>>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl<'a> FetchSlot<'a> {
+    async fn acquire(locks: &'a Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>, hash: &str) -> FetchSlot<'a> {
+        let lock = locks
+            .lock()
+            .unwrap()
+            .entry(hash.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone();
+        let guard = lock.clone().lock_owned().await;
+        FetchSlot { locks, hash: hash.to_string(), lock, guard: Some(guard) }
+    }
+}
+
+impl Drop for FetchSlot<'_> {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let mut m = self.locks.lock().unwrap();
+        // The map's own reference and ours; anything more is a waiter that
+        // will do the cleanup after its turn. Check while holding the map
+        // lock, otherwise a new waiter can clone an entry between the count
+        // and removal while a later fetch installs a second lock.
+        if Arc::strong_count(&self.lock) <= 2 &&
+            m.get(&self.hash).is_some_and(|lock| Arc::ptr_eq(lock, &self.lock))
+        {
+            m.remove(&self.hash);
+        }
+    }
+}
+
 pub struct Xfer {
     endpoint: Endpoint,
     relay: Option<String>,
@@ -632,7 +677,7 @@ pub struct Xfer {
     key: Option<AttachmentKey>,
     offers: Mutex<HashMap<String, Offer>>,
     fetch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    completed_fetches: Mutex<HashMap<(String, PathBuf), PathBuf>>,
+    completed_fetches: Mutex<VecDeque<(String, PathBuf, PathBuf)>>,
     /// Bytes streamed out by the provider (tests check resume with it).
     pub served: AtomicU64,
     connect_timeout_ms: AtomicU64,
@@ -674,7 +719,7 @@ impl Xfer {
             key,
             offers: Mutex::new(offers),
             fetch_locks: Mutex::new(HashMap::new()),
-            completed_fetches: Mutex::new(HashMap::new()),
+            completed_fetches: Mutex::new(VecDeque::new()),
             served: AtomicU64::new(0),
             connect_timeout_ms: AtomicU64::new(20_000),
             read_idle_ms: AtomicU64::new(READ_IDLE.as_millis() as u64),
@@ -835,6 +880,7 @@ impl Xfer {
     /// header + the plaintext from `offset`. A wrong secret looks exactly
     /// like an unknown file.
     async fn serve(&self, conn: Connection) -> Result<()> {
+        let mut bad_requests = 0u32;
         loop {
             let (mut send, mut recv) = match tokio::time::timeout(self.read_idle(), conn.accept_bi()).await {
                 Ok(Ok(stream)) => stream,
@@ -854,9 +900,20 @@ impl Xfer {
                 Some(o) if req.offset > o.size => Response { ok: false, err: "range".into(), size: o.size },
                 Some(o) => Response { ok: true, err: String::new(), size: o.size },
             };
+            let unknown = offer.is_none();
             match tokio::time::timeout(self.read_idle(), write_frame(&mut send, &serde_json::to_vec(&resp)?)).await {
                 Ok(result) => result?,
                 Err(_) => return Ok(()),
+            }
+            if unknown {
+                bad_requests += 1;
+                if bad_requests >= MAX_BAD_REQUESTS {
+                    // Answer sent; drop the connection so the slot frees up.
+                    let _ = send.finish();
+                    let _ = tokio::time::timeout(Duration::from_secs(1), send.stopped()).await;
+                    conn.close(0u32.into(), b"too many unknown requests");
+                    return Ok(());
+                }
             }
             if resp.ok {
                 let o = offer.unwrap();
@@ -923,21 +980,11 @@ impl Xfer {
         if ticket.size > MAX_FILE {
             return Err(FetchError::TooLarge);
         }
-        let fetch_lock = {
-            let mut locks = self.fetch_locks.lock().unwrap();
-            locks.entry(ticket.hash.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone()
-        };
-        let _fetch_guard = fetch_lock.lock().await;
-        let completed_key = (ticket.hash.clone(), out_dir.to_path_buf());
-        let completed = self.completed_fetches.lock().unwrap().get(&completed_key).cloned();
+        let _fetch_guard = FetchSlot::acquire(&self.fetch_locks, &ticket.hash).await;
+        let completed = self.completed_fetch(&ticket.hash, out_dir);
         if let Some(path) = completed {
-            if path.is_file() {
-                progress(ticket.size, ticket.size);
-                return Ok(path);
-            }
-            self.completed_fetches.lock().unwrap().remove(&completed_key);
+            progress(ticket.size, ticket.size);
+            return Ok(path);
         }
         let io = |e: anyhow::Error| FetchError::Io(format!("{e:#}"));
         let part_dir = self.dir.join("part");
@@ -1048,8 +1095,31 @@ impl Xfer {
             .await
             .map_err(|e| FetchError::Io(e.to_string()))?
             .map_err(io)?;
-        self.completed_fetches.lock().unwrap().insert(completed_key, out.clone());
+        self.remember_completed(&ticket.hash, out_dir, &out);
         Ok(out)
+    }
+
+    /// The output of an earlier finished fetch of `hash` into `out_dir`, if
+    /// the file is still there (a stale entry is dropped).
+    fn completed_fetch(&self, hash: &str, out_dir: &Path) -> Option<PathBuf> {
+        let mut done = self.completed_fetches.lock().unwrap();
+        let i = done.iter().position(|(h, d, _)| h == hash && d == out_dir)?;
+        if done[i].2.is_file() {
+            return Some(done[i].2.clone());
+        }
+        let _ = done.remove(i);
+        None
+    }
+
+    /// Remembers a finished fetch; at most [`MAX_COMPLETED_FETCHES`] are kept
+    /// (entries whose file is gone go first, then the oldest).
+    fn remember_completed(&self, hash: &str, out_dir: &Path, out: &Path) {
+        let mut done = self.completed_fetches.lock().unwrap();
+        done.retain(|(h, d, p)| !(h == hash && d == out_dir) && p.is_file());
+        while done.len() >= MAX_COMPLETED_FETCHES {
+            done.pop_front();
+        }
+        done.push_back((hash.to_string(), out_dir.to_path_buf(), out.to_path_buf()));
     }
 
     pub async fn close(&self) {
@@ -1827,6 +1897,120 @@ mod tests {
         assert!(result.is_err() || result.unwrap().is_err(), "idle request stream stays closed");
         a.close().await;
         b.close().await;
+    }
+
+    /// One request for a hash the provider does not offer; returns its reply.
+    async fn probe_unknown(conn: &Connection) -> Result<Response> {
+        let (mut send, mut recv) = conn.open_bi().await?;
+        let req = Request { hash: "00".repeat(32), offset: 0, sec: "nope".into() };
+        write_frame(&mut send, &serde_json::to_vec(&req)?).await?;
+        let _ = send.finish();
+        let resp = serde_json::from_slice(&read_frame(&mut recv).await?)?;
+        Ok(resp)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn provider_drops_a_connection_after_repeated_unknown_requests() {
+        assert!(MAX_BAD_REQUESTS <= 5, "a probing peer gets only a handful of requests");
+        let (a, b) = pair("t-provider-bad").await;
+        let addr = a.endpoint.node_addr().await.unwrap();
+        let conn = b.endpoint.connect(addr, ALPN).await.unwrap();
+        for _ in 0..(MAX_BAD_REQUESTS - 1) {
+            let r = probe_unknown(&conn).await.unwrap();
+            assert!(!r.ok && r.err == "not-offered");
+        }
+        assert!(conn.close_reason().is_none(), "still open below the limit");
+        let last = probe_unknown(&conn).await.unwrap();
+        assert!(!last.ok, "the limit request still gets its answer");
+        tokio::time::timeout(Duration::from_secs(5), conn.closed())
+            .await
+            .expect("provider closes the connection at the limit");
+        a.close().await;
+        b.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn probing_peers_cannot_hold_every_provider_slot() {
+        assert!(MAX_BAD_REQUESTS <= 5);
+        let (a, b) = pair("t-provider-slots").await;
+        let addr = a.endpoint.node_addr().await.unwrap();
+        let mut conns = Vec::new();
+        for _ in 0..MAX_PROVIDER_CONNECTIONS {
+            let conn = b.endpoint.connect(addr.clone(), ALPN).await.unwrap();
+            for _ in 0..MAX_BAD_REQUESTS {
+                let _ = probe_unknown(&conn).await;
+            }
+            conns.push(conn);
+        }
+        for c in &conns {
+            tokio::time::timeout(Duration::from_secs(5), c.closed()).await.expect("probe connection dropped");
+        }
+        // every slot is free again: a real transfer goes through
+        let src = tmp("src-provider-slots");
+        std::fs::write(src.join("f.bin"), data(200_000, 5)).unwrap();
+        let t = a.offer(&src.join("f.bin"), None, DEFAULT_TTL).await.unwrap();
+        let dst = tmp("dst-provider-slots");
+        let out = tokio::time::timeout(Duration::from_secs(20), b.fetch(&t, &dst, |_, _| {}))
+            .await
+            .expect("fetch not starved")
+            .unwrap();
+        assert_eq!(std::fs::read(out).unwrap(), data(200_000, 5));
+        a.close().await;
+        b.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fetch_locks_do_not_outlive_their_fetches() {
+        let (a, b) = pair("t-fetch-lock-evict").await;
+        a.set_serve_chunk_delay(Duration::from_millis(10));
+        let src = tmp("src-fetch-lock-evict");
+        std::fs::write(src.join("a.bin"), data(1024 * 1024 + 7, 41)).unwrap();
+        let t = a.offer(&src.join("a.bin"), None, DEFAULT_TTL).await.unwrap();
+        let dst = tmp("dst-fetch-lock-evict");
+        let (x, y, z) = tokio::join!(b.fetch(&t, &dst, |_, _| {}), b.fetch(&t, &dst, |_, _| {}), b.fetch(&t, &dst, |_, _| {}));
+        x.unwrap();
+        y.unwrap();
+        z.unwrap();
+        assert!(b.fetch_locks.lock().unwrap().is_empty(), "no lock entry left after waiters finish");
+        // a failed fetch (nothing offered) cleans up too
+        let mut bad = t.clone();
+        bad.sec = "wrong".into();
+        let other = tmp("dst-fetch-lock-evict-2");
+        assert!(b.fetch(&bad, &other, |_, _| {}).await.is_err());
+        assert!(b.fetch_locks.lock().unwrap().is_empty(), "no lock entry left after a failed fetch");
+        a.close().await;
+        b.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn completed_fetches_are_bounded_oldest_first() {
+        let a = node("t-completed-bound", None).await;
+        let dir = tmp("completed-bound");
+        let out_dir = dir.join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let mk = |i: usize| {
+            let p = out_dir.join(format!("f{i}"));
+            std::fs::write(&p, b"x").unwrap();
+            p
+        };
+        for i in 0..(MAX_COMPLETED_FETCHES + 10) {
+            let p = mk(i);
+            a.remember_completed(&format!("h{i}"), &out_dir, &p);
+        }
+        assert_eq!(a.completed_fetches.lock().unwrap().len(), MAX_COMPLETED_FETCHES);
+        assert!(a.completed_fetch("h0", &out_dir).is_none(), "oldest evicted");
+        assert!(a.completed_fetch(&format!("h{}", MAX_COMPLETED_FETCHES + 9), &out_dir).is_some(), "newest kept");
+        // a deleted output is not reused and its entry goes away
+        let last = out_dir.join(format!("f{}", MAX_COMPLETED_FETCHES + 9));
+        std::fs::remove_file(&last).unwrap();
+        assert!(a.completed_fetch(&format!("h{}", MAX_COMPLETED_FETCHES + 9), &out_dir).is_none());
+        assert_eq!(a.completed_fetches.lock().unwrap().len(), MAX_COMPLETED_FETCHES - 1);
+        // the same hash into the same dir replaces, never duplicates
+        let p = mk(1000);
+        a.remember_completed("h50", &out_dir, &p);
+        a.remember_completed("h50", &out_dir, &p);
+        assert_eq!(a.completed_fetches.lock().unwrap().iter().filter(|(h, _, _)| h == "h50").count(), 1);
+        a.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

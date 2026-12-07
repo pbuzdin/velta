@@ -1772,6 +1772,8 @@ fn app_local_data_dir(app: &tauri::AppHandle) -> PathBuf {
 // prefix check:
 //  - uploads/ (staged composer attachments, a sibling of accounts/),
 //  - accounts/xfer-in/ (Velta Dash downloads),
+//  - xfer/out/ (Dash sender copies the outgoing cards preview and open; a
+//    sibling of accounts/, NOT xfer/part/ or the offer state),
 //  - anything inside a `*-blobs` dir under accounts/ (core `dc.db-blobs`,
 //    Loop `p2p-blobs`, which also holds received folder zips),
 //  - outside the app-local data root: only what the user picked or opened
@@ -1815,6 +1817,9 @@ fn media_rel_allowed(rel: &Path) -> bool {
     let Some((_file, dirs)) = names.split_last() else { return false };
     match dirs.split_first() {
         Some((&"uploads", _)) => true,
+        // xfer/out/<hash> only: xfer/part/ (in-flight downloads) and the
+        // offer state beside it stay private.
+        Some((&"xfer", sub)) => sub.first() == Some(&"out"),
         Some((&"accounts", sub)) => sub
             .iter()
             .enumerate()
@@ -1824,8 +1829,10 @@ fn media_rel_allowed(rel: &Path) -> bool {
 }
 
 /// Whether the user picked or opened `canon` (outside Velta's own dirs).
-/// `fs:default` puts every app dir (config, data, local data, cache, log)
-/// in the static fs scope, so those are excluded first.
+/// The runtime fs scope starts empty (#745 dropped `fs:default`), so a pick
+/// is evidence on its own; Velta's own app dirs (config, data, local data,
+/// cache, log) are still excluded first, so an app-data path can never
+/// count as a pick even if something added it to the scope.
 fn media_pick_evidence(app: &tauri::AppHandle, canon: &Path) -> bool {
     use tauri::path::BaseDirectory;
     for base in [
@@ -7896,6 +7903,9 @@ mod media_scope_tests {
             "/d/uploads/sub/a.mp4",
             "/d/accounts/xfer-in/a.mp4",
             "/d/accounts/xfer-in/dir/a.mp4",
+            // Dash sender copies (#752): the outgoing card previews these
+            "/d/xfer/out/0123abcd",
+            "/d/xfer/out/0123abcd.png",
             // core blobs, flat and nested (accounts/accounts/<uuid>)
             "/d/accounts/u1/dc.db-blobs/a.jpg",
             "/d/accounts/accounts/u1/dc.db-blobs/stickers/pack/a.png",
@@ -7933,6 +7943,61 @@ mod media_scope_tests {
         ] {
             assert!(!media_scope_allows(root, p(bad)), "{bad}");
         }
+    }
+
+    #[test]
+    fn xfer_out_is_served_but_not_its_lookalikes() {
+        // #752: outgoing Dash cards point at xfer/out/<hash>; blobfile and the
+        // loopback media server must serve it, nothing else under xfer/.
+        let root = p("/d");
+        let no_pick = |_: &Path| false;
+        assert!(media_serve_allowed(p("/d/xfer/out/ab12"), root, &no_pick));
+        for bad in [
+            "/d/xfer/out",               // the dir itself
+            "/d/xfer/part/ab12",         // in-flight downloads
+            "/d/xfer/offers.json",       // offer state
+            "/d/xfer/ab12",
+            "/d/xfer/outx/ab12",
+            "/d/xfer-out/ab12",
+            "/d/accounts/xfer/out/ab12", // only the app-root sibling counts
+            "/d/uploads/../xfer/part/ab12",
+            "/d/xfer/out/../part/ab12",
+            "/d/xfer/out/../../accounts.toml",
+            "/d/xfer",
+        ] {
+            assert!(!media_serve_allowed(p(bad), root, &no_pick), "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xfer_out_symlink_escape_is_judged_by_its_target() {
+        // Callers canonicalize before the gate: a link in xfer/out that
+        // points at the account DB resolves to a refused path, and a link
+        // from outside into xfer/out resolves to an allowed one.
+        use std::os::unix::fs::symlink;
+        let tmp = std::env::temp_dir().join(format!("velta-xferout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("root");
+        std::fs::create_dir_all(root.join("xfer/out")).unwrap();
+        std::fs::create_dir_all(root.join("xfer/part")).unwrap();
+        std::fs::create_dir_all(root.join("accounts/u1")).unwrap();
+        std::fs::write(root.join("accounts/u1/dc.db"), b"db").unwrap();
+        std::fs::write(root.join("xfer/part/p"), b"p").unwrap();
+        std::fs::write(root.join("xfer/out/ok"), b"ok").unwrap();
+        symlink(root.join("accounts/u1/dc.db"), root.join("xfer/out/db-link")).unwrap();
+        symlink(root.join("xfer/part/p"), root.join("xfer/out/part-link")).unwrap();
+        let outside = tmp.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(root.join("xfer/out/ok"), outside.join("to-ok")).unwrap();
+        let root_canon = std::fs::canonicalize(&root).unwrap();
+        let no_pick = |_: &Path| false;
+        let gate = |f: &Path| media_serve_allowed(&std::fs::canonicalize(f).unwrap(), &root_canon, &no_pick);
+        assert!(gate(&root.join("xfer/out/ok")));
+        assert!(gate(&outside.join("to-ok")));
+        assert!(!gate(&root.join("xfer/out/db-link")));
+        assert!(!gate(&root.join("xfer/out/part-link")));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CALL_POLICY_KEY, CALL_POLICIES, callPolicy, setCallPolicy, callAllowedForChat } from "../app/js/call-policy.js";
+import { CALL_POLICY_KEY, CALL_POLICIES, callPolicy, setCallPolicy, callAllowedForChat, callAllowedForChatId } from "../app/js/call-policy.js";
 import { readFileSync } from "node:fs";
 
 const store = new Map();
@@ -39,4 +39,24 @@ test("drawer exposes one policy and the app blocks stale call buttons and manage
   assert.match(ui, /velta-call-policy-changed/);
   assert.match(app, /callAllowedForChat\(chat\)/);
   assert.match(app, /canCall: callAllowed/);
+});
+
+test("callAllowedForChatId: unresolved chats ring; known chats follow the policy (#754)", async () => {
+  const accepted = { kind: "single", contactId: 12, isContactRequest: false, isP2p: false };
+  const group = { kind: "group", contactId: null };
+  const throws = async () => { throw new Error("rpc timeout"); };
+  // lookup fails / returns nothing: allowed, except when calls are off
+  assert.equal(await callAllowedForChatId(3, { lookup: throws, mode: "known" }), true);
+  assert.equal(await callAllowedForChatId(3, { lookup: async () => null, mode: "everyone" }), true);
+  assert.equal(await callAllowedForChatId(3, { mode: "known" }), true, "no lookup available");
+  assert.equal(await callAllowedForChatId(3, { lookup: throws, mode: "off" }), false, "off never rings");
+  // "off" does not even look the chat up
+  let looked = 0;
+  await callAllowedForChatId(3, { lookup: async () => { looked++; return accepted; }, mode: "off" });
+  assert.equal(looked, 0);
+  // a loaded chat wins over the lookup and is judged by the policy
+  assert.equal(await callAllowedForChatId(3, { loaded: () => accepted, lookup: throws, mode: "known" }), true);
+  assert.equal(await callAllowedForChatId(3, { loaded: () => group, lookup: throws, mode: "known" }), false);
+  assert.equal(await callAllowedForChatId(3, { lookup: async () => group, mode: "everyone" }), false);
+  assert.equal(await callAllowedForChatId("12", { loaded: id => (id === 12 ? accepted : undefined), mode: "known" }), true, "ids are numbers");
 });
