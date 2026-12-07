@@ -25,7 +25,12 @@ function readEnvelope(raw) {
 /** Null for SecureJoin; v1 proxy token or an unverified v2 envelope otherwise. */
 export function parsePwaOnboardingUrl(rawUrl) {
   const url = new URL(rawUrl);
-  const invites = url.searchParams.getAll("invite");
+  const fragment = new URLSearchParams(url.hash.startsWith("#") ? url.hash.slice(1) : "");
+  const fragmentInvites = fragment.getAll("onboard");
+  if (fragmentInvites.length && [...fragment.keys()].some(key => key !== "onboard")) {
+    throw new Error("This PWA invite is damaged");
+  }
+  const invites = [...fragmentInvites, ...url.searchParams.getAll("invite")];
   if (!invites.length) return null;
   if (invites.length !== 1) throw new Error("This PWA invite is damaged");
   const raw = invites[0];
@@ -108,6 +113,7 @@ function scrubInviteUrl() {
   const url = new URL(location.href);
   url.searchParams.delete("invite");
   url.searchParams.delete("r");
+  if (new URLSearchParams(url.hash.slice(1)).has("onboard")) url.hash = "";
   history.replaceState(null, "", url.pathname + url.search + url.hash);
 }
 

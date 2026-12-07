@@ -46,6 +46,20 @@ test("proxy invites are distinct from SecureJoin and validate relay ids", () => 
   assert.throws(() => m.parsePwaOnboardingUrl(`https://velta.cc/web?invite=${TOK}&invite=${TOK}`), /damaged/);
 });
 
+test("signed envelopes use the fragment and legacy query links still parse", () => {
+  const envelope = makeEnvelope();
+  assert.deepEqual(m.parsePwaOnboardingUrl(`https://velta.cc/web#onboard=${envelope}`), {
+    token: "", relay: "", envelope,
+  });
+  assert.deepEqual(m.parsePwaOnboardingUrl(`https://velta.cc/web?invite=${envelope}`), {
+    token: "", relay: "", envelope,
+  });
+  assert.throws(
+    () => m.parsePwaOnboardingUrl(`https://velta.cc/web?invite=${envelope}#onboard=${envelope}`),
+    /damaged/,
+  );
+});
+
 test("only a strict same-origin proxy and normalized registry hosts are accepted", () => {
   assert.deepEqual(m.normalizeOnboardingRegistry(registry), { proxy: "wss://proxy.example.org/vp-test", relays: { alpha: "mail.example.org", fast: "fast.example.org" } });
   for (const bad of [
@@ -119,7 +133,7 @@ test("v2 verifies a self-contained signed configuration without registry JSON", 
   let reloaded = 0;
   const noRegistryFetch = async () => { throw new Error("registry JSON must not be fetched"); };
   const first = await m.preparePwaOnboarding({
-    rawUrl: `https://velta.cc/web?invite=${envelope}`,
+    rawUrl: `https://velta.cc/web#onboard=${envelope}`,
     onboardingKeys: { test: PUBLIC_KEY },
     fetchImpl: noRegistryFetch,
     reload: () => reloaded++,
@@ -186,6 +200,9 @@ test("Veltar's Python helper produces envelopes accepted by the PWA", async () =
   ], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   const link = result.stdout.trim();
+  const url = new URL(link);
+  assert.equal(url.search, "");
+  assert.ok(url.hash.startsWith("#onboard="));
   const parsed = m.parsePwaOnboardingUrl(link);
   assert.ok(parsed.envelope);
   assert.deepEqual(await m.verifyOnboardingEnvelope(parsed.envelope), {

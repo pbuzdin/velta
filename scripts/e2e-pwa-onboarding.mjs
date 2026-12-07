@@ -120,8 +120,12 @@ MockCore.prototype.initTransports = async function(...args) {
   try {
     const invite = selfContained ? signedInvite(requested) : TOKEN
     const suffix = !selfContained && requested ? '&r=alpha' : ''
-    await page.goto(`${base}/?invite=${encodeURIComponent(invite)}${suffix}`, { waitUntil: 'commit' })
-    await page.waitForURL(url => !url.searchParams.has('invite') && !url.searchParams.has('r'))
+    const onboardUrl = selfContained
+      ? `${base}/#onboard=${encodeURIComponent(invite)}`
+      : `${base}/?invite=${encodeURIComponent(invite)}${suffix}`
+    await page.goto(onboardUrl, { waitUntil: 'commit' })
+    await page.waitForURL(url => !url.searchParams.has('invite') &&
+      !url.searchParams.has('r') && !url.hash.startsWith('#onboard='))
     if (!selfContained) {
       const captured = await page.evaluate(() => ({
         href: location.href,

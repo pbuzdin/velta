@@ -49,17 +49,18 @@ this into an unconditional boot splash.
 
 ## One-tap PWA invitations
 
-`app/js/pwa-onboarding.js` recognizes `?invite=` before the existing
+`app/js/pwa-onboarding.js` recognizes `#onboard=` before the existing
 SecureJoin handler, so ordinary Delta Chat contact/group invites keep their
-old meaning. Two formats are supported:
+old meaning. It also accepts legacy `?invite=` links. Two formats are supported:
 
 - **V2 (preferred): self-contained signed configuration.** The envelope payload
   is `{v:2,t,p,r,e,k}`: the existing HMAC proxy token, one full `wss://` proxy
   URL, approved `{short-id: chatmail-host}` relays, the same expiry as the HMAC
   token, and an Ed25519 key id. The URL-safe payload and detached signature are
   joined as `payload.signature`. `scripts/relay-invite/pwa_onboarding.py` is the
-  reference signer for Veltar. `r=<id>` query parameters are forbidden in v2:
-  relay selection configuration must be signed, not appended unsigned.
+  reference signer for Veltar. The new envelope rides the URL fragment so the
+  hosting server never receives it. `r=<id>` query parameters are forbidden in
+  v2: relay selection configuration must be signed, not appended unsigned.
 - **V1 (legacy): registry-based proxy token.** A bare HMAC token plus optional
   `r=<id>` still loads the same-origin `onboarding.json` registry. Keep this
   compatibility path for already issued links; new Veltar links should be v2.
