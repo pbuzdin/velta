@@ -12,10 +12,30 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 ---
 
-## Shipped in v1.5.12
+## Shipped in v1.5.13
 
-`v1.5.12` is the current release (2026-12-07). It is everything on master
-after `v1.5.11` (2026-12-05). The older rows below carry forward.
+`v1.5.13` is the current release (2026-12-08). It follows `v1.5.12`
+(2026-12-07).
+
+User-facing notes are `.github/release-notes/v1.5.13.md`.
+
+| Area | Issue / change | Landed solution and regression constraint |
+|---|---|---|
+| Android push lifecycle | #776 | Persist push endpoint, health, registration failure, and last-push state across process restarts. UnifiedPush disable and unregister clear core tokens and relay metadata. Cold-start entry points load and start the core before fetch or wake work. |
+| Android background fallback | #774 | Healthy push suppresses the persistent fallback service and periodic fetch. Registration failure or an expired push state restores the fallback. Explicit UnifiedPush wakeups stay independent of fallback preference. |
+| P2P multicast lock | #775 | Scope the Android multicast lock to P2P engine use. Add lifecycle and lock-state tests; do not leave a global lock held while the engine is idle. |
+| Boot and loading UI | #235, #237 | Show profile-migration progress during boot and an accessible skeleton for an empty first chat history. Skeletons clear when loading ends. |
+| Attachment progress | #231, #232 | Paint upload and download progress through existing chat-row surfaces. Keep progress updates observable and terminal states stable. |
+| LAN presence | #603 | Authenticate signed LAN presence beacons and expire stale payloads. Reject unsigned or expired replayed presence. |
+| PWA onboarding | #617 | Keep the onboarding envelope in the URL fragment instead of the query string. |
+| Desktop shell | #649 | Pin Tauri 2.13-era dependencies and Rust 1.94. Refresh Tauri schemas and locked packages. |
+| Virtual scroller | #681 | Upgrade `virtual-scroller` to 1.16.5. Preserve keyed row reconciliation across scroll cycles. |
+| CI | #769, #778 | Harden and accelerate PR verification. Windows builds are path-filtered to desktop inputs; Android-only PR changes do not start Windows jobs. |
+| Core bindings | #91 | Export OpenRPC from the Delta Chat JSON-RPC bindings. |
+
+## Earlier: v1.5.12
+
+`v1.5.12` shipped 2026-12-07. The older rows below carry forward.
 
 User-facing notes are `.github/release-notes/v1.5.12.md`.
 
@@ -2872,7 +2892,8 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 277 files, 1843 tests as of 2026-12-07 (7 skip without
+whole set — 278 files, 1846 tests as of 2026-12-08 (1839 pass, 7 skip)
+without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
 present but older than vendored core fails that pin instead of skipping.
