@@ -1240,6 +1240,12 @@ export class ChatView {
   // data. A new on cancels a pending off (no flicker between back-to-back
   // pages; a mid-flight chat switch re-runs open()'s own on).
   _loadBar(on) {
+    const skeleton = document.getElementById("history-skeleton");
+    const history = document.getElementById("history");
+    const showSkeleton = on && !this.chat;
+    if (skeleton) skeleton.hidden = !showSkeleton;
+    if (showSkeleton) history?.setAttribute("aria-busy", "true");
+    else history?.removeAttribute("aria-busy");
     const bar = document.getElementById("chat-load-bar");
     if (!bar) return;
     clearTimeout(this._loadBarOff);

@@ -522,6 +522,29 @@ progress.chat-load-bar::-moz-progress-bar { background: transparent; }
 @keyframes chat-load-sweep { from { transform: translateX(-100%); } to { transform: translateX(350%); } }
 @media (prefers-reduced-motion: reduce) { .chat-load-bar::before { animation: none; } }
 
+.history-skeleton {
+  position: absolute; inset: 0; z-index: 3;
+  max-width: 728px; margin: 0 auto; padding: 28px 12px 18px;
+  display: flex; flex-direction: column; gap: 16px; pointer-events: none;
+}
+.history-skeleton[hidden] { display: none; }
+.msg-skeleton-row { display: flex; }
+.msg-skeleton-row.outgoing { justify-content: flex-end; }
+.msg-skeleton-bubble {
+  display: block; height: 58px; border-radius: var(--radius-bubble);
+  background: var(--bg-hover); overflow: hidden; position: relative;
+}
+.msg-skeleton-bubble.long { width: min(72%, 430px); }
+.msg-skeleton-bubble.medium { width: min(58%, 350px); }
+.msg-skeleton-bubble.short { width: min(42%, 250px); }
+.msg-skeleton-bubble::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(100deg, transparent 20%, var(--bg-hover) 46%, transparent 72%);
+  animation: skeleton-sweep 1.4s ease-in-out infinite;
+}
+@keyframes skeleton-sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .msg-skeleton-bubble::after { animation: none; } }
+
 /* #233: first-sync strip on an empty chat list — "Fetching messages…" while
    the core brings the profile up, "Updating…" while it actively works
    (3000-3999). Gone once the list has chats or the core reaches 4000. */
