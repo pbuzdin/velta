@@ -31,5 +31,5 @@ test("collapse animates ~180ms, honors reduced motion, notifies the scroller onc
   const commit = src.slice(src.indexOf("async _commitDelete(key)"), src.indexOf("_forward(ids)"));
   assert.match(commit, /_collapseTombstones\(batch\.ids\)/);
   assert.doesNotMatch(commit, /this\.onMsgsDeleted\(/);
-  assert.match(src, /ids = ids\.filter\(id => !this\._tombstones\.has\(id\)\)/);
+  assert.match(src, /const deletedIds = new Set\(ids\.filter\(id => !this\._tombstones\.has\(id\)\)\)/);
 });

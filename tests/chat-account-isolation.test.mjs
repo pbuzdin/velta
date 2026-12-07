@@ -174,6 +174,20 @@ test("epoch alone invalidates async results and immediate actions", async t => {
   assert.deepEqual([...view.msgIndex.keys()], [10]);
 });
 
+test("deletion filters indexed IDs without array membership scans (#740)", async t => {
+  const { view } = setup(t);
+  await view.open(7);
+  const ids = [10];
+  ids.filter = function (predicate, thisArg) {
+    const filtered = Array.prototype.filter.call(this, predicate, thisArg);
+    filtered.includes = () => assert.fail("deleted IDs must use Set.has()");
+    return filtered;
+  };
+  view.onMsgsDeleted(7, ids);
+  assert.equal(view.msgIndex.has(10), false);
+  assert.equal(view.items.some(it => it.type === "msg" && it.msg.id === 10), false);
+});
+
 test("an older tail request cannot undo a newer tail", async t => {
   const { view, core } = setup(t);
   await view.open(7);

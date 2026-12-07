@@ -2055,11 +2055,11 @@ export class ChatView {
   onMsgsDeleted(chatId, ids) {
     this._releaseHolds(ids);
     // Our own committed deletes stay as compact tombstones until reopen.
-    ids = ids.filter(id => !this._tombstones.has(id));
-    if (!ids.length) return;
+    const deletedIds = new Set(ids.filter(id => !this._tombstones.has(id)));
+    if (!deletedIds.size) return;
     if (!this._isCurrent() || !this.chat || chatId !== this.chat.id) return;
-    this.items = this.items.filter(it => !(it.type === "msg" && ids.includes(it.msg.id)));
-    for (const id of ids) {
+    this.items = this.items.filter(it => !(it.type === "msg" && deletedIds.has(it.msg.id)));
+    for (const id of deletedIds) {
       this.msgIndex.delete(id);
       this._unreadIds.delete(id);
       this._rowCache.delete("m" + id);
@@ -2067,9 +2067,9 @@ export class ChatView {
     }
     this._recountReplies(); // a deleted reply must drop off the counter
     if (this.thread) {
-      if (ids.includes(this.thread.parentId)) this._closeThread();
+      if (deletedIds.has(this.thread.parentId)) this._closeThread();
       else {
-        for (const id of ids) this.threadReplies.querySelector(`[data-msgid="${id}"]`)?.remove();
+        for (const id of deletedIds) this.threadReplies.querySelector(`[data-msgid="${id}"]`)?.remove();
         this._updateThreadCount();
       }
     }
