@@ -235,9 +235,13 @@ jobs:
           name: velta-rpc-shim-so
           path: velta-kmp/composeApp/src/androidMain/jniLibs
 
-      - name: Build Android debug APK
+      # #507: build a minified release APK for honest FPS testing — debug
+      # Compose is far slower. One Gradle invocation configures once and
+      # shares outputs between debug and release; the release build falls
+      # back to the shared debug signing key, so both APKs stay installable.
+      - name: Build Android debug + release APKs
         working-directory: velta-kmp
-        run: ./gradlew :composeApp:assembleDebug --no-daemon --stacktrace
+        run: ./gradlew :composeApp:assembleDebug :composeApp:assembleRelease --no-daemon --stacktrace
 
       # Fail the run instead of shipping an APK without the core: every
       # split must carry its ABI's .so.
@@ -268,16 +272,6 @@ jobs:
           name: velta-kmp-x86_64-apk
           path: velta-kmp/composeApp/build/outputs/apk/debug/composeApp-x86_64-debug.apk
           if-no-files-found: error
-
-      # #507: a minified release APK for honest FPS testing — debug Compose
-      # is far slower, so FPS on the debug APKs above is misleading. CI has
-      # no release keystore (and PR runs must not need secrets): the build
-      # falls back to the shared debug key (build.gradle.kts), so the APK
-      # stays installable. Artifact uploads also use no secrets, so they
-      # stay on for PRs.
-      - name: Build Android release APK (minified, debug-signed)
-        working-directory: velta-kmp
-        run: ./gradlew :composeApp:assembleRelease --no-daemon --stacktrace
 
       - name: Verify the core is in the release APKs
         working-directory: velta-kmp/composeApp/build/outputs/apk/release

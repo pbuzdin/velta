@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  javascript-and-browser:
+  javascript:
     runs-on: ubuntu-24.04  # Playwright has no chromium build for ubuntu-latest (26.04) yet
     timeout-minutes: 15
     steps:
@@ -25,6 +25,8 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: velta-app/package-lock.json
       # ws-proxy-auth.test.mjs skips without websockets; pwa-onboarding.test.mjs
       # cross-checks Veltar's Ed25519 signer through cryptography.
       - name: Python test dependencies
@@ -36,14 +38,44 @@ jobs:
       # file and fails with MODULE_NOT_FOUND. Node expands ** itself.
       - name: JavaScript tests
         run: node --test 'tests/**/*.test.mjs'
+
+  browser:
+    name: Browser ${{ matrix.test }}
+    runs-on: ubuntu-24.04  # Playwright has no chromium build for ubuntu-latest (26.04) yet
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        test:
+          - e2e-smoke.mjs
+          - e2e-view-transitions.mjs
+          - e2e-webrtc-loop.mjs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: scripts/package-lock.json
       - name: Install browser test dependency
         working-directory: scripts
         run: npm ci --no-fund --no-audit
-      - name: Install Chromium
-        run: npx --prefix scripts playwright install --with-deps chromium
-      - name: Main UI browser smoke
-        run: node scripts/e2e-smoke.mjs
-      - name: View Transitions (chat slide, viewer morph, crossfades, reduced motion)
-        run: node scripts/e2e-view-transitions.mjs
-      - name: PWA Loop over WebRTC (#468)
-        run: node scripts/e2e-webrtc-loop.mjs
+      - name: Run browser test
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: node scripts/${{ matrix.test }}
+
+  # Preserve the existing required-check context after splitting browser
+  # coverage into parallel jobs. A PR stays blocked until all four jobs pass.
+  javascript-and-browser:
+    if: always()
+    needs: [javascript, browser]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require JavaScript and browser suites
+        env:
+          JAVASCRIPT: ${{ needs.javascript.result }}
+          BROWSER: ${{ needs.browser.result }}
+        run: |
+          [ "$JAVASCRIPT" = success ] || { echo "::error::JavaScript suite: $JAVASCRIPT"; exit 1; }
+          [ "$BROWSER" = success ] || { echo "::error::Browser matrix: $BROWSER"; exit 1; }

@@ -104,10 +104,10 @@ jobs:
         run: |
           cargo check --locked -p deltachat --lib --target wasm32-unknown-unknown --no-default-features
 
-      - name: Install wasm-pack + matched wasm-bindgen-cli
+      - name: Install pinned wasm-pack + matched wasm-bindgen-cli
         if: steps.wasm.outputs.cache-hit != 'true'
         run: |
-          cargo install wasm-pack --locked
+          cargo install wasm-pack --version 0.15.1 --locked
           # bindgen CLI must equal the wasm-bindgen crate in the pinned lock
           cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
 
@@ -154,15 +154,16 @@ jobs:
       - name: Browser smoke (get_system_info)
         env:
           PACKAGE_ROOT: ${{ runner.temp }}/velta-wasm-copy/packages/velta-wasm
+          CHROMIUM_BIN: /usr/bin/google-chrome
         working-directory: ${{ github.workspace }}/scripts
         run: |
-          npm install --no-fund --no-audit playwright@1.56.0
-          npx playwright install --with-deps chromium
+          npm ci --no-fund --no-audit
           node smoke-velta-wasm.mjs
 
       - name: Browser backup import/export (#331)
         env:
           PACKAGE_ROOT: ${{ runner.temp }}/velta-wasm-copy/packages/velta-wasm
+          CHROMIUM_BIN: /usr/bin/google-chrome
         working-directory: ${{ github.workspace }}/scripts
         run: node e2e-velta-wasm-backup.mjs
 
@@ -174,7 +175,10 @@ jobs:
         working-directory: ${{ runner.temp }}/velta-wasm-copy/packages/velta-wasm/wasm-dist
         run: |
           curl -sSfL https://github.com/WebAssembly/binaryen/releases/download/version_120/binaryen-version_120-x86_64-linux.tar.gz \
-            | tar -xz -C "$RUNNER_TEMP"
+            -o "$RUNNER_TEMP/binaryen-version_120-x86_64-linux.tar.gz"
+          echo "ddb097af51d1bdb17300d986b0de7d97422f1933dedb4c9eda3510e0bf4076cc  $RUNNER_TEMP/binaryen-version_120-x86_64-linux.tar.gz" \
+            | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/binaryen-version_120-x86_64-linux.tar.gz" -C "$RUNNER_TEMP"
           WASM_OPT="$RUNNER_TEMP/binaryen-version_120/bin/wasm-opt"
           "$WASM_OPT" --version
           before=$(stat -c %s velta_wasm_bg.wasm)
@@ -217,6 +221,7 @@ jobs:
         continue-on-error: true
         env:
           PACKAGE_ROOT: ${{ runner.temp }}/velta-wasm-copy/packages/velta-wasm
+          CHROMIUM_BIN: /usr/bin/google-chrome
         working-directory: ${{ github.workspace }}/scripts
         run: node smoke-velta-wasm.mjs
 
@@ -231,6 +236,8 @@ jobs:
           du -sh "$RUNNER_TEMP/dist-pwa"
 
       - name: Verify PWA dist (rig)
+        env:
+          CHANNEL: chrome
         working-directory: ${{ github.workspace }}/scripts
         run: |
           # `|| status=$?` keeps bash -e from aborting before the rig log
@@ -242,6 +249,14 @@ jobs:
           passes=$(grep -c '^PASS' "$RUNNER_TEMP/pwa-rig.log" || true)
           echo "PWA dist rig: $passes checks PASS" >> "$GITHUB_STEP_SUMMARY"
           exit $status
+
+      - name: Record PWA artifact digest manifest
+        working-directory: ${{ runner.temp }}/dist-pwa
+        run: |
+          LC_ALL=C find . -type f ! -name SHA256SUMS -print0 \
+            | sort -z \
+            | xargs -0 -r sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
 
       - name: Upload PWA dist artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

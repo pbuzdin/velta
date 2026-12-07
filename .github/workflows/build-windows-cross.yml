@@ -28,7 +28,7 @@ jobs:
       # Manual-only workflow (not used by Release). Same-input cache is safe.
       - name: Record sidecar cache key
         id: sidecar-key
-        run: echo "hash=${{ hashFiles('core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', '.github/workflows/build-windows-cross.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-windows-cross.yml') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore built sidecar
         id: sidecar
@@ -87,7 +87,7 @@ jobs:
           node-version: 22
 
       - name: Install cargo-tauri
-        run: cargo install tauri-cli --version "^2.0" --locked
+        run: cargo install tauri-cli --version 2.13.0 --locked
 
       - name: Download sidecar from Ubuntu build
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7

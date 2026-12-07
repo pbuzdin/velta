@@ -156,7 +156,7 @@ jobs:
       # patches above are already applied, so the key sees their result.
       - name: Record APK cache key
         id: apk-key
-        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'velta-app/package.json', 'velta-app/package-lock.json', 'scripts/build-tauri-frontend.mjs', 'app/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', '.github/workflows/build-android.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'velta-app/package.json', 'velta-app/package-lock.json', 'scripts/build-tauri-frontend.mjs', 'app/**', 'core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', '.github/workflows/build-android.yml') }}" >> "$GITHUB_OUTPUT"
 
       # The generated Gradle rustBuild task shells out to `cargo tauri`, so
       # the CARGO tauri-cli must be on PATH (the npm CLI can't serve it).
@@ -167,16 +167,16 @@ jobs:
         id: taurocli
         with:
           path: ~/.cargo/bin
-          key: tauri-cli-linux-v2
+          key: tauri-cli-linux-2.13.0
 
       # Belt and suspenders: keyed off the binary, not the cache flag — a
       # "successful" restore that later loses the binary must still reinstall.
       - name: Install cargo tauri-cli
         run: |
-          if command -v cargo-tauri >/dev/null 2>&1; then
-            echo "cargo-tauri already installed: $(cargo-tauri --version)"
+          if [ "$(cargo-tauri --version 2>/dev/null || true)" = "tauri-cli 2.13.0" ]; then
+            echo "cargo-tauri 2.13.0 restored from cache"
           else
-            cargo install tauri-cli --version "^2.0" --locked
+            cargo install tauri-cli --version 2.13.0 --locked --force
           fi
 
       - name: Set up JDK 17
