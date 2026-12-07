@@ -71,7 +71,7 @@ upstream replaces the whole tree and wipes them. **The quilt
 `tools/apply-core-patches.py` is the single source of truth: every Velta
 change inside `core/` must be an op there** (anchor + marker); a hand edit
 that is not an op is lost on the next re-vendor — that is how #12 and #13
-vanished in 2.63.0. Current quilt at core 2.69.0 — **223 ops in 43 files**
+vanished in 2.63.0. Current quilt at core 2.69.0 — **261 ops in 46 files**
 (intent per patch in VENDORISSUES.MD; upstream status — none implemented,
 multi-relay heading "fully automatic" upstream, escalation posture — in
 VENDORISSUES.MD "Upstream status (assessed 2026-10-29)"):
@@ -95,6 +95,7 @@ VENDORISSUES.MD "Upstream status (assessed 2026-10-29)"):
 | #22 (config) | 8 | sql.rs, sql/sql_tests.rs, lib.rs | config cache no longer held across SQL; serialized setters/cache fills and slow-SQL diagnostics (#229) |
 | #23 | 1 | configure.rs | autorelay default off (#relays) |
 | #24 | 11 | transport.rs, smtp.rs, scheduler.rs, jsonrpc, smtp/smtp_tests.rs | per-relay enable/disable, including closing a paused relay's live SMTP connection (#189) |
+| #91 | 1 | deltachat-jsonrpc-bindings/build.rs | export the generated OpenRPC document beside the TypeScript bindings |
 | #25 | 4 | imap.rs | metadata updates release `context.metadata` across IMAP/DNS work (#242) |
 | #26 | 8 | sql.rs, sql/sql_tests.rs | generation-guarded config cache fills without `config_mtx` on cache-miss reads (#243) |
 | #27 | 13 | scheduler.rs, scheduler/connectivity.rs | replay scheduler interrupts skipped by `try_read()` on the next start (#244) |
@@ -109,7 +110,7 @@ Re-vendor steps:
 # 2. re-apply the quilt
 python3 tools/apply-core-patches.py apply                # CONFLICT = anchor moved; nothing is written
 # 3. prove it
-python3 tools/apply-core-patches.py verify               # must report 200/200 (any missing marker fails)
+python3 tools/apply-core-patches.py verify               # must report 261/261 (any missing marker fails)
 python3 tools/apply-core-patches.py tree-check --fetch   # pristine v<Cargo.toml version> + quilt == core/
 python3 tools/apply-core-patches.py self-test            # if you touched the tool
 # 4. build + targeted tests (WSL on Windows)
