@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta 1.5.12: call privacy, durable Dash, and less list churn — Velta</title>
+  <meta name="description" content="Choose who may call you, keep Dash previews and retries across restarts, and reduce repeated chat-list and history work.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+    <p><a href="/news">News</a></p>
+    <p class="kicker">Release</p>
+    <h1>Velta 1.5.12: call privacy, durable Dash, and less list churn</h1>
+    <p><time datetime="2026-12-07">7 December 2026</time> · 4 min read</p>
+    <p>Choose who may call you, keep Dash previews and retries across restarts, and stop repeated list work from reading and redrawing the same chats. This release also tightens the paths that may serve media and fixes encrypted images and text selection in the Kotlin app.</p>
+    <div class="body">
+<p>1.5.12 is a reliability release. It gives calls an explicit privacy gate, hardens Velta Dash around interrupted and probing transfers, and removes repeated work from chat-list and history maintenance. The same constraints now run in pull-request CI before KMP changes reach master.</p>
+<h2>Choose who may call</h2>
+<p>The Calls section in the drawer now offers Off, Known contacts only, or Everyone. The choice hides stale call buttons and is checked again before media setup. Velta Circle group calls are separate and unchanged.</p>
+<p>A call no longer disappears because a temporary core failure prevented Velta from loading the chat. An unresolved lookup is allowed to ring after a 400 ms ceiling. If the policy later returns an explicit denial, Velta ends the call even after acceptance starts. Sequence guards keep stale microphone, camera, WebRTC, peer, and signaling work from reviving that call.</p>
+<h2>Dash retries stay one transfer</h2>
+<p>Fetches for the same file now serialize on one per-hash lock. A retry reuses a completed file instead of appending a second stream to the same partial. Lock entries leave the map when their fetch and waiting fetches finish, and cleanup holds the map lock through the reference-count check so two locks cannot split one hash.</p>
+<p>Completed transfers use a bounded 128-entry oldest-first list. Missing outputs are evicted instead of reused, interrupted partial files are swept, and a transfer that fails still releases its lock.</p>
+<h2>Outgoing previews survive restart</h2>
+<p>Dash sender copies live in a durable <code>xfer/out/</code> directory instead of the seven-day-swept uploads staging area. Outgoing cards can preview and open those copies after restart. The media gate admits only that exact subtree: partial downloads, offer state, account databases, key material, and lookalike path names stay private. Canonical paths still decide symlink access.</p>
+<h2>Probes cannot park the provider</h2>
+<p>A provider still accepts eight connections. A connection that asks three times for an unknown hash or the wrong ticket secret now gets its third answer and closes. Real file transfers send one request per connection, so they are not affected. Request reads and file writes keep the existing read-idle bounds; the UI still caps the total receive time for a peer that trickles data forever.</p>
+<h2>Lists do less repeated work</h2>
+<p>Visible chat-row reconciliation, deleted-history filtering, and ghost hydration now build their membership indexes once per batch instead of scanning the whole list for every row. The 100-second history recovery check fetches an indexed 256-message suffix and merges it with the cached IDs. A missing page or missing overlap still falls back to the full rebuild that proves the list correct.</p>
+<h2>KMP and media paths</h2>
+<p>The Kotlin client can select text in a bubble through the public Compose API, and encrypted VLTA images decode through the RPC shim before Compose sees them. Sticker dimensions hold a stable 175 px box and keep their aspect ratio. Media dimensions and push settings load lazily instead of competing with unrelated boot work.</p>
+<p>The desktop file scope is narrower too. Media commands and servers accept canonical attachment, incoming Dash, outgoing Dash, and user-picked paths; they refuse the rest of Velta's app data.</p>
+<h2>Checked before merge</h2>
+<p>The Build KMP workflow now runs on relevant pull requests, including changes to the vendored core and shared Rust path dependencies. A newer PR run cancels its superseded copy; pushes and manual runs remain independent. The release remains unsigned on PRs and continues to use the normal signing path for tagged builds.</p>
+<ul>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/v1.5.12">Release notes</a></li>
+<li><a href="https://github.com/pbuzdin/velta/compare/v1.5.11...v1.5.12">Compare 1.5.11 with 1.5.12</a></li>
+</ul>
+    </div>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Comparison</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
