@@ -216,7 +216,7 @@ class ChatPagingTest {
             val result = if (method == "get_messages") {
                 val wanted = obj["params"]!!.jsonArray[1].jsonArray.map { it.jsonPrimitive.content }
                 val all = Json.parseToJsonElement(scripted).jsonObject
-                wanted.mapNotNull { all[it] }.joinToString(",", "{", "}") { it.toString() }
+                wanted.mapNotNull { key -> all[key]?.let { "\"$key\":$it" } }.joinToString(",", "{", "}")
             } else scripted
             onLine?.invoke("""{"id":$id,"result":$result}""")
         }
