@@ -249,7 +249,8 @@ unchanged; cache keys are recorded BEFORE rust-cache restores
 ### Android shim rebuild (only when native/rpc-shim changes)
 
 The Cargo.toml carries a size-tuned release profile (lto +
-codegen-units=1 + opt-level=s + strip): 56/64 MB → 25.9/28.7 MB per ABI.
+codegen-units=1 + opt-level=s + strip): 56 MB → 25.9 MB (arm64-v8a, the
+only ABI CI builds since #785; x86_64 was ~28.7 MB).
 ⚠️ The FIRST build after a profile/dependency change recompiles the whole
 core under LTO (~10 min in WSL); after that, shim-only edits are ≈ 11 s.
 
