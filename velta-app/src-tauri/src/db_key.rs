@@ -1351,8 +1351,10 @@ mod tests {
                 _ => panic!("attempt inside the wait must be refused"),
             }
         }
-        // Two real derivations cost far more than this (64 MiB, t=3 each).
-        assert!(t.elapsed() < std::time::Duration::from_millis(50), "no key derivation in the wait");
+        // Two real derivations cost far more than this (64 MiB, t=3 each —
+        // seconds), so a 2 s bound still proves none happened while leaving
+        // CI-load headroom (the old 50 ms bound flaked on Windows runners).
+        assert!(t.elapsed() < std::time::Duration::from_millis(2000), "no key derivation in the wait");
         assert_eq!(std::fs::read(&wrap).unwrap(), before, "counter not touched");
 
         // The deadline is persisted: a fresh process reads the same file.

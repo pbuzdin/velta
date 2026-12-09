@@ -7910,7 +7910,7 @@ mod link_preview_proxy_tests {
 
 #[cfg(test)]
 mod media_scope_tests {
-    use super::{media_scope_allows, media_serve_allowed};
+    use super::{media_scope_allows, media_serve_allowed, without_verbatim};
     use std::path::{Path, PathBuf};
 
     fn p(s: &str) -> &Path {
@@ -8092,7 +8092,11 @@ mod media_scope_tests {
         touch(&root.join("uploads/1-a.mp4"));
         touch(&picked_dir.join("sub/b.mp4"));
         touch(&elsewhere.join("secret.txt"));
-        let pc = std::fs::canonicalize(&picked_dir).unwrap();
+        // gate() hands is_pick the verbatim-stripped canonical path — strip
+        // the pick root the same way or the comparison never matches on
+        // Windows, where canonicalize returns \\?\D:\… (passed on POSIX,
+        // which is why CI-only runs caught this).
+        let pc = without_verbatim(&std::fs::canonicalize(&picked_dir).unwrap());
         let is_pick = move |c: &Path| c.starts_with(&pc);
 
         assert!(gate(&root, &root.join("accounts/xfer-in/recv/clip.mp4"), &is_pick));
