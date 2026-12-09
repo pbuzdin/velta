@@ -5928,11 +5928,6 @@ class AppModel(
                 loadedFromIdx = from
                 val messages = veltaCore.messages(id, ids.drop(from))
                 val sorted = messages.sortedBy { it.sortTimestamp ?: it.timestamp }
-                // The guard drops BEFORE the first observable write (the
-                // d9a98860 ordering): an observer reacting to the new rows
-                // below (a scroll firing loadOlderMessages) must not find
-                // chatLoading still up and get dropped silently.
-                chatLoading = false
                 if (opening) {
                     if ((screen as? Screen.Chat)?.chatId != chatId) return@launch
                     val loadedAnchor = anchorId?.takeIf { a -> sorted.any { it.id == a } }
@@ -5940,9 +5935,16 @@ class AppModel(
                     unreadLineId = line
                     openScroll = if (anchor is OpenScroll.Unread && line != null) OpenScroll.Unread(line) else OpenScroll.Bottom
                 }
+                // Window bookkeeping settles BEFORE the guard drops, so a
+                // "loading done" observer still reads a coherent window
+                // (chatLoading = false has always meant that). But the guard
+                // drops BEFORE the rows (the d9a98860 ordering): an observer
+                // reacting to the new rows (a scroll firing
+                // loadOlderMessages) must not find the spinner guard up.
+                hasMoreMessages = from > 0
+                chatLoading = false
                 chatMessages = sorted
                 for (m in sorted) noteBotContact(m.sender)
-                hasMoreMessages = from > 0
                 if (followBottom && !opening && (screen as? Screen.Chat)?.chatId == chatId) {
                     openScroll = OpenScroll.Bottom
                 }
