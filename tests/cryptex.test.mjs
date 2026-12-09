@@ -21,8 +21,24 @@ test("parser ignores Lufi links, plain urls and links without a password", () =>
   assert.equal(cx.parseCryptexLink("https://upload.disroot.org/r/AbCdEf#a2V5a2V5a2V5a2V5a2V5a2V5"), null);
   assert.equal(cx.parseCryptexLink("see https://drop.gluek.info/abc-defg-hij"), null);
   assert.equal(cx.parseCryptexLink("https://example.com/page#section"), null);
-  assert.equal(cx.parseCryptexLink("https://x.org/sub/abc-def#p%20w").server, "https://x.org/sub");
-  assert.equal(cx.parseCryptexLink("https://x.org/sub/abc-def#p%20w").password, "p w");
+  // Multi-segment self-hosted servers still parse when the fragment is a
+  // real cryptex_new_password-shaped token.
+  assert.equal(cx.parseCryptexLink("https://x.org/sub/abc-def#p%20w"), null, "arbitrary fragments are not passwords");
+  const sub = cx.parseCryptexLink("https://x.org/sub/abc-def#Pw9xYzAbCdEfGhJkLmNpQrSt");
+  assert.equal(sub.server, "https://x.org/sub");
+  assert.equal(sub.password, "Pw9xYzAbCdEfGhJkLmNpQrSt");
+});
+
+test("parser ignores ordinary anchor links with slug fragments", () => {
+  // docs.github.com/ru/.../copilot-fusion#how-copilot-fusion-works rendered
+  // a Cryptex "Large file" card: the fragment is 24 chars of lowercase and
+  // hyphens — right length, wrong alphabet (cryptex_new_password has no
+  // hyphens and always mixes case + digits).
+  const gh = "https://docs.github.com/ru/copilot/concepts/models/copilot-fusion#how-copilot-fusion-works";
+  assert.equal(cx.parseCryptexLink(gh), null);
+  assert.equal(cx.parseCryptexLink("https://drop.gluek.info/abc-defg-hij#how-copilot-fusion-works"), null, "hyphens never appear in a generated password");
+  assert.equal(cx.parseCryptexLink("https://drop.gluek.info/abc-defg-hij#Pw9xYzAbCdEfGhJkLmNpQrS"), null, "23 chars is not a generated password");
+  assert.equal(cx.parseCryptexLink("https://drop.gluek.info/abc-defg-hij#0O1ILl0O1ILl0O1ILl0O1ILl"), null, "excluded symbols are not in the alphabet");
 });
 
 test("limits: 1 GB pre-check, retention up to 7 days, default 7d", () => {

@@ -50,6 +50,12 @@ export function setLargeFileProvider(p) {
 }
 
 const ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
+// cryptex_new_password (cryptex.rs): 24 chars from a 56-symbol alphabet —
+// no hyphens, no I/L/O/0/1. Any URL whose #fragment is not exactly that
+// shape is a plain anchor link (a GitHub docs anchor like
+// ...copilot-fusion#how-copilot-fusion-works used to slip through and
+// render as a Cryptex "Large file" card).
+const PASSWORD_RE = /^[A-HJ-NP-Za-km-z2-9]{24}$/;
 export const cryptexLink = (server, id, password) => `${server}/${id}#${encodeURIComponent(password)}`;
 
 // {server, id, password} from a message, or null. Only links whose path is a
@@ -63,7 +69,7 @@ export function parseCryptexLink(text) {
     const id = parts.pop() || "";
     if (!ID_RE.test(id) || id.length > 64) continue;
     const password = decodeURIComponent(u.hash.slice(1));
-    if (!password) continue;
+    if (!PASSWORD_RE.test(password)) continue;
     const base = (u.origin + (parts.length ? "/" + parts.join("/") : "")).replace(/\/+$/, "");
     return { server: base, id, password };
   }
