@@ -146,8 +146,13 @@ export function xferVisibleText(text) {
  *  or inside the dash-page link's fragment. The token is BASE64URL_NOPAD,
  *  so [A-Za-z0-9_-] runs to the first other character. */
 export function findTicket(text) {
-  const m = /VXFER1:[A-Za-z0-9_-]+/.exec(String(text || ""));
-  return m ? m[0] : null;
+  // Try every VXFER1 token in order and keep the first that decodes, so a
+  // bogus earlier "VXFER1:zzzz" cannot hide the real ticket (bare-line or
+  // link form).
+  for (const m of String(text || "").matchAll(/VXFER1:[A-Za-z0-9_-]+/g)) {
+    if (decodeTicket(m[0])) return m[0];
+  }
+  return null;
 }
 
 /** {name, size, ticket, tk} from a received message text, or null. */
