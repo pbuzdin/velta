@@ -73,15 +73,21 @@ function fmtSize(n) {
   return n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 }
 
+/** The ticket rides inside the dash-page link other apps render clickable:
+ *  # not ? — the fragment (and the fetch secret in it) never reaches a
+ *  server. The ticket is BASE64URL_NOPAD, so no extra escaping is needed. */
+export const DASH_LINK_PREFIX = "https://velta.cc/dash/#transfer=";
+
 /**
- * Text of the small encrypted message that replaces the attachment: readable
- * lines (what Delta Chat or any app without the transfer shows) and the
- * ticket on its own line. The wording is in the sender's UI language
- * (en/ru/fr). Velta never shows these lines — see xferDisplayText.
+ * Text of the small encrypted message that replaces the attachment: a
+ * readable line (what Delta Chat or any app without the transfer shows)
+ * and the dash-page link with the ticket in its fragment. The wording is
+ * in the sender's UI language (en/ru/fr). Velta never shows these lines —
+ * see xferDisplayText.
  */
 export function fileCardText({ name, size, ticket }) {
   return `${t("📦 {name} ({size}) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.", { name, size: fmtSize(size) })}\n` +
-    `${t("Open it in Velta, or learn more at https://velta.cc/dash")}\n${ticket}`;
+    t("Open it in Velta, or get the file here: {link}", { link: DASH_LINK_PREFIX + ticket });
 }
 
 /** True when `text` is (or is a truncated summary of) a Dash offer or a
@@ -136,11 +142,19 @@ export function xferVisibleText(text) {
   return xferDisplayText(text) ?? String(text ?? "");
 }
 
+/** The VXFER1 token wherever it sits — bare on its own line (older sends)
+ *  or inside the dash-page link's fragment. The token is BASE64URL_NOPAD,
+ *  so [A-Za-z0-9_-] runs to the first other character. */
+export function findTicket(text) {
+  const m = /VXFER1:[A-Za-z0-9_-]+/.exec(String(text || ""));
+  return m ? m[0] : null;
+}
+
 /** {name, size, ticket, tk} from a received message text, or null. */
 export function parseFileCard(text) {
-  const line = String(text || "").split("\n").find((l) => l.trim().startsWith(TICKET_PREFIX));
-  const tk = line && decodeTicket(line);
-  return tk ? { name: tk.name, size: tk.size, ticket: line.trim(), tk } : null;
+  const ticket = findTicket(text);
+  const tk = ticket && decodeTicket(ticket);
+  return tk ? { name: tk.name, size: tk.size, ticket, tk } : null;
 }
 
 /** Receiver → sender: "fetch failed, please mail it" (ticket hash). */

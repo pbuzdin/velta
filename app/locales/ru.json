@@ -1778,7 +1778,7 @@
   "Large folder ({size}) — packing and sending may take a while": "Большая папка ({size}) — упаковка и отправка займут время",
   "📎 {name} · {size} — sent with Velta Dash": "📎 {name} · {size} — отправлено через Velta Dash",
   "📦 {name} ({size}) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.": "📦 {name} ({size}) отправлено через Velta Dash — передача файлов до 2 ГБ напрямую между приложениями Velta.",
-  "Open it in Velta, or learn more at https://velta.cc/dash": "Откройте в Velta или узнайте больше: https://velta.cc/dash",
+  "Open it in Velta, or get the file here: {link}": "Откройте в Velta или получите файл здесь: {link}",
   "📎 {name} · {size}": "📎 {name} · {size}",
   "Sent with Velta Dash": "Отправлено через Velta Dash",
   "Velta Dash": "Velta Dash",

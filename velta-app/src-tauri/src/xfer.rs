@@ -144,12 +144,8 @@ impl Ticket {
 /// older "Velta Beam" wording).
 #[allow(dead_code)] // called from lib.rs background notifications (Android) and tests
 pub fn xfer_display_text(text: &str) -> Option<String> {
-    if let Some(line) = text
-        .lines()
-        .map(str::trim)
-        .find(|l| l.starts_with(TICKET_PREFIX))
-    {
-        if let Some((name, size)) = ticket_name_size(line) {
+    if let Some(ticket) = find_ticket(text) {
+        if let Some((name, size)) = ticket_name_size(ticket) {
             return Some(format!("📎 {name} · {}", fmt_xfer_size(size)));
         }
     }
@@ -165,8 +161,26 @@ pub fn xfer_display_text(text: &str) -> Option<String> {
     None
 }
 
-fn ticket_name_size(line: &str) -> Option<(String, u64)> {
-    let raw = line.trim().strip_prefix(TICKET_PREFIX)?;
+/// The VXFER1 token wherever it sits in `text` — bare on its own line
+/// (older sends) or inside the velta.cc/dash/#transfer= link other apps
+/// see. Hand-rolled like the rest of this file: the token is
+/// BASE64URL_NOPAD, so [A-Za-z0-9_-] runs from the prefix to the first
+/// other character past the prefix.
+fn find_ticket(text: &str) -> Option<&str> {
+    let start = text.find(TICKET_PREFIX)?;
+    let rest = &text[start + TICKET_PREFIX.len()..];
+    let end = rest
+        .bytes()
+        .position(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+        .map_or(TICKET_PREFIX.len() + rest.len(), |p| TICKET_PREFIX.len() + p);
+    if end == TICKET_PREFIX.len() {
+        return None; // prefix without a payload is not a ticket
+    }
+    Some(&text[start..start + end])
+}
+
+fn ticket_name_size(ticket: &str) -> Option<(String, u64)> {
+    let raw = ticket.trim().strip_prefix(TICKET_PREFIX)?;
     let json = BASE64URL_NOPAD.decode(raw.as_bytes()).ok()?;
     let v: serde_json::Value = serde_json::from_slice(&json).ok()?;
     let name = v.get("name")?.as_str()?.to_string();
@@ -1751,6 +1765,20 @@ mod tests {
             xfer_display_text(&text).as_deref(),
             Some("📎 film.mp4 · 6.7 MB")
         );
+        // Newer sends ride the ticket inside the dash-page link's fragment;
+        // the display line must still name the file (and swallow the URL).
+        let link = format!("https://velta.cc/dash/#transfer={ticket}");
+        let link_text = format!(
+            "📦 film.mp4 (6.7 MB) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.\nOpen it in Velta, or get the file here: {link}"
+        );
+        assert_eq!(
+            xfer_display_text(&link_text).as_deref(),
+            Some("📎 film.mp4 · 6.7 MB")
+        );
+        assert_eq!(find_ticket("VXFER1:abc-DEF_123"), Some("VXFER1:abc-DEF_123"));
+        assert_eq!(find_ticket(&link), Some(ticket.as_str()));
+        assert_eq!(find_ticket("no token here"), None);
+        assert_eq!(find_ticket("VXFER1:"), None);
         let beam = format!(
             "Offering Screenshot_1.jpg (576.7 KB) — open \"Velta Beam\" to receive\n{ticket}"
         );

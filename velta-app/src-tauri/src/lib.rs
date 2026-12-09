@@ -6394,6 +6394,9 @@ mod bg_notify_text_tests {
         assert_eq!(bg_notify_text("", "Text", None), "");
         let offer = "📦 film.mp4 (6.7 MB) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.\nOpen it in Velta, or learn more at https://velta.cc/dash\nVXFER1:eyJ2IjoxLCJoYXNoIjoiY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZCIsInNpemUiOjcwMDAwMDAsIm5hbWUiOiJmaWxtLm1wNCJ9";
         assert_eq!(bg_notify_text(offer, "Text", None), "📎 film.mp4 · 6.7 MB");
+        // Newer sends put the ticket in the dash-page link's fragment.
+        let linked = "📦 film.mp4 (6.7 MB) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.\nOpen it in Velta, or get the file here: https://velta.cc/dash/#transfer=VXFER1:eyJ2IjoxLCJoYXNoIjoiY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZCIsInNpemUiOjcwMDAwMDAsIm5hbWUiOiJmaWxtLm1wNCJ9";
+        assert_eq!(bg_notify_text(linked, "Text", None), "📎 film.mp4 · 6.7 MB");
         assert_eq!(
             bg_notify_text(r#"Offering Screenshot_1.jpg (576.7 KB) — open "Velta Beam" to receive"#, "Text", None),
             "📎 Screenshot_1.jpg · 576.7 KB",

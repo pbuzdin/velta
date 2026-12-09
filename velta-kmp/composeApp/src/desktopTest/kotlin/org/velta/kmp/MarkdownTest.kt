@@ -251,6 +251,11 @@ class MarkdownTest {
         val s = markdownAnnotated(text, accent, bg, ink)
         assertEquals("📎 film.mp4 · 6.7 MB", s.text)
         assertTrue(s.getStringAnnotations("URL", 0, s.length).isEmpty())
+        // Newer sends ride the ticket inside the dash-page link's fragment.
+        val linked = "📦 film.mp4 (6.7 MB) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.\nOpen it in Velta, or get the file here: https://velta.cc/dash/#transfer=$ticket"
+        val sl = markdownAnnotated(linked, accent, bg, ink)
+        assertEquals("📎 film.mp4 · 6.7 MB", sl.text)
+        assertTrue(sl.getStringAnnotations("URL", 0, sl.length).isEmpty())
         val beam = "Offering Screenshot_1.jpg (576.7 KB) — open \"Velta Beam\" to receive\n$ticket"
         assertEquals("📎 film.mp4 · 6.7 MB", markdownAnnotated(beam, accent, bg, ink).text)
     }
