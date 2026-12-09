@@ -58,9 +58,10 @@
 <!-- CMS:START -->
 <p class="kicker">Project</p>
 <h1>Velta Core</h1>
+<p><time datetime="2026-12-09">Last updated: 9 Dec 2026</time></p>
 <p>The messaging engine inside every Velta app is the <a href="https://github.com/chatmail/core">chatmail core</a> — the same open-source library that powers Delta Chat — vendored in our tree as <code>core/</code>. The copy we ship today is <strong>2.69.0</strong> (upstream license MPL-2.0). On top of that tag we keep a numbered patch series, re-applied every time we take a new upstream release.</p>
 <p>This page is a stable map of what those patches do and why they exist. The living source of truth is on GitHub: <a href="https://github.com/pbuzdin/velta/blob/master/VENDORISSUES.MD">VENDORISSUES.MD</a> documents each patch, and <a href="https://github.com/pbuzdin/velta/blob/master/tools/apply-core-patches.py"><code>tools/apply-core-patches.py</code></a> is the quilt that applies them. <a href="https://github.com/pbuzdin/velta/blob/master/COREUPDATE.md">COREUPDATE.md</a> is the upgrade checklist. We do not edit <code>core/</code> by hand — a re-vendor would silently drop a fix that is not in the quilt.</p>
-<p>The current series is 200 operations. When upstream ships the same behavior, we drop the patch. That already happened once: an animated-WebP fix (#7) came out of our quilt when chatmail core 2.63.0 included it. For the relay software, see <a href="/relay/">Velta Relay</a>.</p>
+<p>The current series is <a href="https://github.com/pbuzdin/velta/blob/master/tools/apply-core-patches.py">271 operations</a> as of 9 Dec 2026. When upstream ships the same behavior, we drop the patch. That already happened once: an animated-WebP fix (#7) came out of our quilt when chatmail core 2.63.0 included it. For the relay software, see <a href="/relay/">Velta Relay</a>.</p>
 
 <h2>Relays you choose</h2>
 <p>Velta lets you keep more than one relay, pick which one sends, pause one without deleting it, and see what each relay can do. These patches make that product work.</p>
@@ -127,15 +128,71 @@
   <dd><strong>Why.</strong> Encrypting the database is not enough if media sit as plaintext files next to it.</dd>
 </dl>
 
+<h2>Sync and speed</h2>
+<p>Newer patches change how the core catches up after a cold open, and cut database work that grew with the size of a chat.</p>
+<dl>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/479">#479</a> — Sync the backlog newest-first <a href="https://github.com/pbuzdin/velta/issues/735">#735</a></dt>
+  <dd><strong>What.</strong> After a cold open, when the inbox is more than one batch (500 messages) behind, the core fetches the newest messages first and works back to where it left off. The “Sync latest messages first” switch (<code>ui.velta.fetch_newest_first</code>, on by default) turns this off for the unchanged oldest-first order. The same patch makes an explicit disappearing-message timer change record its time, so a newer timer setting is not overwritten by an older one that arrives later.</dd>
+  <dd><strong>Why.</strong> While all chats sync, the most recent chats should fill in first.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/480">#480</a> — One transaction per fetch batch</dt>
+  <dd><strong>What.</strong> The rows of one fetched batch are written in a single SQLite transaction, instead of one transaction per message.</dd>
+  <dd><strong>Why.</strong> A 500-message backlog no longer means 500 separate writes. Coalescing the events the app sees is the remaining, app-side half of <a href="https://github.com/pbuzdin/velta/issues/480">#480</a>.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/478">#478</a> — Sync timing log</dt>
+  <dd><strong>What.</strong> Each folder fetch writes one <code>VELTA-SYNC-TIMING</code> line to the log: relay, folder, message count and seconds.</dd>
+  <dd><strong>Why.</strong> The cost of a cold-open backlog is visible in Diagnostics, so sync changes can be measured before and after.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/683">#683</a> — An index for the last message of a chat</dt>
+  <dd><strong>What.</strong> A <code>(chat_id, timestamp, id)</code> index on the messages table, created on every open without taking an upstream schema version.</dd>
+  <dd><strong>Why.</strong> Every send looked up the chat’s last message by scanning the whole chat. On a 50,000-message chat, sending went from 20.6 ms to 0.8 ms.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/684">#684</a> — First unread in one query</dt>
+  <dd><strong>What.</strong> The first-unread lookup is one indexed SQL query, instead of loading every chat item and checking each message.</dd>
+  <dd><strong>Why.</strong> The old walk took 528 ms in a 50,000-message chat.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/741">#741</a> — A bounded tail for live refresh</dt>
+  <dd><strong>What.</strong> The periodic safety refresh can ask for only the newest message ids (up to 1000), instead of every id in the chat.</dd>
+  <dd><strong>Why.</strong> Large chats no longer send their full id list to the app on every refresh.</dd>
+</dl>
+
+<h2>More features and tooling</h2>
+<dl>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/659">#659</a> — “Sent from Velta” hint</dt>
+  <dd><strong>What.</strong> Encrypted messages carry a <code>Chat-Velta-Client</code> header inside the protected part, and the app can read it on received messages. <code>ui.velta.client_marker</code> = <code>"0"</code> turns sending it off.</dd>
+  <dd><strong>Why.</strong> A received message can show the Velta mark. It is a hint, not proof: any client can send the header.</dd>
+  <dt>#31 — File-transfer capability header <a href="https://github.com/pbuzdin/velta/issues/490">#490</a></dt>
+  <dd><strong>What.</strong> Encrypted mail carries <code>Chat-Velta-Xfer: 1</code> when the app turns it on, and the core remembers which contacts sent it.</dd>
+  <dd><strong>Why.</strong> The app sends large files over Velta Dash only to contacts whose app supports it; everyone else gets a normal attachment.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/483">#483</a> — Blob-less backup transfer</dt>
+  <dd><strong>What.</strong> A second device can receive a backup with only the database — messages and keys, no attachments. Opt-in and off by default; no app calls it yet.</dd>
+  <dd><strong>Why.</strong> A new device gets its chats quickly, and media can follow later.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/225">#225</a> — Push token lifecycle</dt>
+  <dd><strong>What.</strong> <code>set_push_device_token</code> is on the JSON-RPC surface for every app. Turning push off or unregistering clears the local token and the relays’ push metadata without sending an empty token.</dd>
+  <dd><strong>Why.</strong> Push state stays consistent across restarts and across the Android, desktop and KMP apps.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/91">#91</a> — OpenRPC export</dt>
+  <dd><strong>What.</strong> The JSON-RPC bindings build also writes an OpenRPC description of the API.</dd>
+  <dd><strong>Why.</strong> Tools and docs can read the API from a generated file instead of the source.</dd>
+</dl>
+
+<h2>Fixes</h2>
+<dl>
+  <dt>#32 — Shared-contact cards from sealed attachments <a href="https://github.com/pbuzdin/velta/pull/547">#547</a></dt>
+  <dd><strong>What.</strong> Parsing and importing a vCard reads the attachment through the seal-aware blob reader.</dd>
+  <dd><strong>Why.</strong> On profiles with attachment encryption, a shared-contact card showed the message summary instead of the contact’s name, and Import failed.</dd>
+  <dt>#33 — Empty backup import</dt>
+  <dd><strong>What.</strong> Importing a 0-byte backup now stops with an error instead of dividing by zero.</dd>
+  <dd><strong>Why.</strong> The crash left an empty new profile behind.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/662">#662</a> — Blob migration and locked files</dt>
+  <dd><strong>What.</strong> Encrypting legacy attachments on open retries when the file is briefly locked (for example by antivirus on Windows) and logs one summary warning per pass.</dd>
+  <dd><strong>Why.</strong> A busy profile filled Diagnostics with one warning per locked file on every start.</dd>
+</dl>
+
 <h2>Planned work</h2>
 <p>Open issues labelled <a href="https://github.com/pbuzdin/velta/issues?q=is%3Aissue+label%3A%22core+patch%22">core patch</a> are the queue. The detailed write-ups stay on GitHub; this is the short list.</p>
 <ul>
-  <li><a href="https://github.com/pbuzdin/velta/issues/391">#391 — Send failover and retry</a>. Try the next relay in the same burst for connect problems and relay-class errors, instead of waiting or failing that message at once. Remember a dead pin across a restart, keep the last SMTP response on the bubble, and stamp which relay actually sent (or last failed).</li>
+  <li><a href="https://github.com/pbuzdin/velta/issues/391">#391</a> — Send failover and retry. <strong>Partly shipped</strong> (<a href="https://github.com/pbuzdin/velta/pull/695">#695</a>, <a href="https://github.com/pbuzdin/velta/pull/734">#734</a>): a dead pin is remembered across a restart, and a relay is demoted only after three connect failures in a row, so one flaky connect no longer makes the core forget a working relay. Still open: trying the next relay in the same burst when the relay rejects the send itself. Keeping the last SMTP response on the bubble and stamping which relay sent are app-side.</li>
   <li><a href="https://github.com/pbuzdin/velta/issues/392">#392 — A per-message relay picker</a>. A tray above the composer chooses the relay for this message only. The usual pin remains the default. Needs a per-message transport binding in the core.</li>
   <li><a href="https://github.com/pbuzdin/velta/issues/393">#393 — Relay reputation</a>. Score each relay over a ten-hour window, per network, and use that score to order relays (still behind your pin, unless the pin is backing off).</li>
   <li><a href="https://github.com/pbuzdin/velta/issues/394">#394 — Retry with another relay</a>. On a failed bubble, retry the same message on a different relay — automatically the next-best one, or one you pick in the tray.</li>
-  <li><a href="https://github.com/pbuzdin/velta/issues/352">#352 — Core size</a> is research: what the vendored core actually weighs on Android, and which options would shrink it.</li>
+  <li><a href="https://github.com/pbuzdin/velta/issues/480">#480</a> — Sync: batch inserts and coalesced events. The core half, one transaction per fetch batch, is in (see Sync and speed). The app-side half, coalescing the events the UI sees, is still open.</li>
 </ul>
+<p>Research, not labelled <em>core patch</em>: <a href="https://github.com/pbuzdin/velta/issues/352">#352 — Core size</a> asks what the vendored core actually weighs on Android, and which options would shrink it.</p>
 <p>Related relay-side work, including a shorter retry queue so the app can offer #394 in minutes rather than days, is tracked as <a href="https://github.com/pbuzdin/velta/issues/395">#395</a> and described on the <a href="/relay/">Relay</a> page.</p>
 
 <h2>The browser copy</h2>
