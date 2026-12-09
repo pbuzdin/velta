@@ -167,16 +167,27 @@ pub fn xfer_display_text(text: &str) -> Option<String> {
 /// BASE64URL_NOPAD, so [A-Za-z0-9_-] runs from the prefix to the first
 /// other character past the prefix.
 fn find_ticket(text: &str) -> Option<&str> {
-    let start = text.find(TICKET_PREFIX)?;
-    let rest = &text[start + TICKET_PREFIX.len()..];
-    let end = rest
-        .bytes()
-        .position(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
-        .map_or(TICKET_PREFIX.len() + rest.len(), |p| TICKET_PREFIX.len() + p);
-    if end == TICKET_PREFIX.len() {
-        return None; // prefix without a payload is not a ticket
+    // Try every VXFER1 token in order and keep the first that decodes, so a
+    // bogus earlier "VXFER1:zzzz" cannot hide the real ticket (bare-line or
+    // link form).
+    let mut from = 0;
+    while let Some(rel) = text[from..].find(TICKET_PREFIX) {
+        let start = from + rel;
+        let payload = &text[start + TICKET_PREFIX.len()..];
+        let len = payload
+            .bytes()
+            .position(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+            .unwrap_or(payload.len());
+        if len > 0 {
+            let ticket = &text[start..start + TICKET_PREFIX.len() + len];
+            if ticket_name_size(ticket).is_some() {
+                return Some(ticket);
+            }
+        }
+        // The prefix is ASCII, so this stays on a char boundary.
+        from = start + TICKET_PREFIX.len();
     }
-    Some(&text[start..start + end])
+    None
 }
 
 fn ticket_name_size(ticket: &str) -> Option<(String, u64)> {
@@ -1775,7 +1786,8 @@ mod tests {
             xfer_display_text(&link_text).as_deref(),
             Some("📎 film.mp4 · 6.7 MB")
         );
-        assert_eq!(find_ticket("VXFER1:abc-DEF_123"), Some("VXFER1:abc-DEF_123"));
+        // "VXFER1:abc-DEF_123" does not decode to a ticket, so it is skipped.
+        assert_eq!(find_ticket("VXFER1:abc-DEF_123"), None);
         assert_eq!(find_ticket(&link), Some(ticket.as_str()));
         assert_eq!(find_ticket("no token here"), None);
         assert_eq!(find_ticket("VXFER1:"), None);
@@ -1803,6 +1815,44 @@ mod tests {
             xfer_display_text(&format!("VXFER-RESEND:{}", "ab".repeat(32))).as_deref(),
             Some("Asked for the email copy")
         );
+    }
+
+    #[test]
+    fn find_ticket_skips_a_bogus_earlier_token() {
+        let json = serde_json::json!({
+            "v": 1,
+            "hash": "cd".repeat(32),
+            "size": 7_000_000u64,
+            "name": "film.mp4",
+        });
+        let ticket = format!(
+            "{TICKET_PREFIX}{}",
+            BASE64URL_NOPAD.encode(json.to_string().as_bytes())
+        );
+        let text = format!(
+            "📦 film.mp4 (6.7 MB) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.\nOpen it in Velta, or learn more at https://velta.cc/dash\n{ticket}"
+        );
+        let link_text = format!(
+            "📦 film.mp4 (6.7 MB) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.\nOpen it in Velta, or get the file here: https://velta.cc/dash/#transfer={ticket}"
+        );
+        // A bogus earlier VXFER1 token must not hide the real ticket, in the
+        // old bare-line form and in the new link form.
+        for bogus in ["see VXFER1:zzzz here\n", "VXFER1:zzzz\n", "VXFER1: "] {
+            let bare = format!("{bogus}{text}");
+            assert_eq!(find_ticket(&bare), Some(ticket.as_str()), "bare-line after {bogus:?}");
+            assert_eq!(
+                xfer_display_text(&bare).as_deref(),
+                Some("📎 film.mp4 · 6.7 MB"),
+                "bare-line after {bogus:?}"
+            );
+            let linked = format!("{bogus}{link_text}");
+            assert_eq!(find_ticket(&linked), Some(ticket.as_str()), "link after {bogus:?}");
+            assert_eq!(
+                xfer_display_text(&linked).as_deref(),
+                Some("📎 film.mp4 · 6.7 MB"),
+                "link after {bogus:?}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

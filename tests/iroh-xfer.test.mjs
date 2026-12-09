@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   THRESHOLD, chooseRoute, irohXferEnabled, setIrohXferEnabled, advertisedRelay, decodeTicket,
-  fileCardText, parseFileCard, resendRequestText, parseResendRequest, createTransport, EMAIL_MAX, DELIVERED_GRACE_MS,
+  fileCardText, parseFileCard, findTicket, resendRequestText, parseResendRequest, createTransport, EMAIL_MAX, DELIVERED_GRACE_MS,
   dashState, dashExplainer, emailReason, routeLabel, SETTING_LABEL,
   xferDisplayText, xferVisibleText, looksLikeXferExplainer,
 } from "../app/js/iroh-xfer.js";
@@ -1302,4 +1302,25 @@ test("explicit download: proxy switched off in settings — fetch on arrival aga
   await tick();
   assert.equal(rig.calls.filter((c) => c === "xfer_fetch").length, 1);
   assert.match(ui.xferCardHtml(card), /Received with Velta Dash/);
+});
+
+test("findTicket skips a bogus earlier VXFER1 token (bare-line and link forms)", () => {
+  const ticket = enc(tk);
+  const oldOffer = `📦 Фильм.mp4 (6.7 MB) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.\nOpen it in Velta, or learn more at https://velta.cc/dash\n${ticket}`;
+  const newOffer = fileCardText({ name: tk.name, size: tk.size, ticket });
+  assert.match(newOffer, /#transfer=VXFER1:/);
+  for (const [label, offer] of [["bare-line", oldOffer], ["link", newOffer]]) {
+    for (const bogus of ["see VXFER1:zzzz here\n", "VXFER1:zzzz\n", "VXFER1: "]) {
+      const text = bogus + offer;
+      assert.equal(findTicket(text), ticket, `${label}: ${JSON.stringify(bogus)}`);
+      assert.equal(parseFileCard(text)?.ticket, ticket, `${label}: ${JSON.stringify(bogus)}`);
+      assert.equal(parseFileCard(text)?.name, tk.name);
+    }
+  }
+  // Only bogus tokens: no ticket at all.
+  assert.equal(findTicket("see VXFER1:zzzz here"), null);
+  // A bare prefix with nothing after it is not a ticket.
+  assert.equal(findTicket("VXFER1:"), null);
+  assert.equal(findTicket("look: VXFER1: then nothing"), null);
+  assert.equal(parseFileCard("VXFER1:"), null);
 });

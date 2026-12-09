@@ -37,15 +37,27 @@ internal fun parseFileCard(text: String): XferCard? {
  *  the token is BASE64URL_NOPAD, so [A-Za-z0-9_-] runs from the prefix to
  *  the first other character. */
 internal fun findTicket(text: String): String? {
-    val start = text.indexOf(XFER_TICKET_PREFIX)
-    if (start < 0) return null
-    var end = start + XFER_TICKET_PREFIX.length
-    while (end < text.length && (text[end].isLetterOrDigit() || text[end] == '_' || text[end] == '-')) {
-        end++
+    // Try every VXFER1 token in order and keep the first that decodes, so a
+    // bogus earlier "VXFER1:zzzz" cannot hide the real ticket (bare-line or
+    // link form). Token characters are ASCII [A-Za-z0-9_-], as in JS/Rust.
+    var from = 0
+    while (true) {
+        val start = text.indexOf(XFER_TICKET_PREFIX, from)
+        if (start < 0) return null
+        var end = start + XFER_TICKET_PREFIX.length
+        while (end < text.length && isTicketChar(text[end])) {
+            end++
+        }
+        if (end > start + XFER_TICKET_PREFIX.length) {
+            val ticket = text.substring(start, end)
+            if (ticketNameSize(ticket) != null) return ticket
+        }
+        from = start + XFER_TICKET_PREFIX.length
     }
-    if (end == start + XFER_TICKET_PREFIX.length) return null // prefix without a payload
-    return text.substring(start, end)
 }
+
+private fun isTicketChar(c: Char): Boolean =
+    c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '_' || c == '-'
 
 @OptIn(ExperimentalEncodingApi::class)
 private fun ticketNameSize(ticket: String): Pair<String, Long>? {

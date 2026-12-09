@@ -1,5 +1,6 @@
 package org.velta.kmp
 
+import org.velta.kmp.ui.findTicket
 import org.velta.kmp.ui.fmtXferSize
 import org.velta.kmp.ui.looksLikeXferExplainer
 import org.velta.kmp.ui.parseFileCard
@@ -53,6 +54,34 @@ class XferTextTest {
         assertFalse(xferVisibleText(text).contains("VXFER1:"))
         // A bare prefix without payload is not a ticket.
         assertNull(parseFileCard("look: VXFER1: then nothing"))
+    }
+
+    @Test
+    fun bogusEarlierTokenDoesNotHideTheRealTicket() {
+        // A bogus earlier "VXFER1:zzzz" must not hide the real ticket, in the
+        // old bare-line form and in the new link form.
+        val bareOffer = "📦 film.mp4 (6.7 MB) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.\n" +
+            "Open it in Velta, or learn more at https://velta.cc/dash\n$ticket"
+        val linkOffer = "📦 film.mp4 (6.7 MB) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.\n" +
+            "Open it in Velta, or get the file here: https://velta.cc/dash/#transfer=$ticket"
+        for ((label, offer) in listOf("bare-line" to bareOffer, "link" to linkOffer)) {
+            for (bogus in listOf("see VXFER1:zzzz here\n", "VXFER1:zzzz\n", "VXFER1: ")) {
+                val text = bogus + offer
+                assertEquals(ticket, findTicket(text), "$label after ${bogus.replace("\n", "\\n")}")
+                assertEquals(ticket, parseFileCard(text)?.ticket, "$label after ${bogus.replace("\n", "\\n")}")
+                assertEquals("📎 film.mp4 · 6.7 MB", xferDisplayText(text))
+            }
+        }
+        assertNull(findTicket("see VXFER1:zzzz here"))
+    }
+
+    @Test
+    fun tokenCharactersAreAsciiOnly() {
+        // JS and Rust stop the token at the first non-ASCII character; KMP
+        // used Char.isLetterOrDigit(), which also accepts e.g. Cyrillic "д".
+        assertEquals(ticket, findTicket("$ticket\u0434"))
+        assertEquals("film.mp4", parseFileCard("$ticket\u0434 and more")?.name)
+        assertEquals(ticket, findTicket("https://velta.cc/dash/#transfer=$ticket\u00e9"))
     }
 
     @Test
