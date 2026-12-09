@@ -5587,25 +5587,41 @@ class AppModel(
                 val ids = veltaCore.messageIds(id, chat.chatId).sorted()
                 if (!stillOn(id, chat.chatId)) return@launch
                 val loadedFrom = if (loadedForChatId == chat.chatId) loadedFromIdx else ids.size
-                when (val plan = jumpPlan(ids, loadedFrom, msgId)) {
+                val plan = jumpPlan(ids, loadedFrom, msgId)
+                // Resolve any page the plan needs BEFORE the guards drop:
+                // the guards reset (the d9a98860 ordering) only when nothing
+                // observable has been written yet, so an observer reacting to
+                // the toast/flash below finds a restartable model instead of
+                // silently dropping its re-entrant jump.
+                val older = if (plan is JumpPlan.LoadFrom) {
+                    val page = veltaCore.messages(id, ids.subList(plan.from, loadedFrom))
+                    if (!stillOn(id, chat.chatId)) return@launch
+                    page
+                } else null
+                chatLoading = false
+                jumpInFlight = false
+                when (plan) {
                     JumpPlan.Gone -> showToast(L.t("Message is no longer in this chat's history"))
                     JumpPlan.TooFar -> showToast(L.t("Message is higher up in history — scroll up to load it"))
                     JumpPlan.Loaded -> if (chatMessages.any { it.id == msgId }) landJump(msgId)
                     is JumpPlan.LoadFrom -> {
-                        val older = veltaCore.messages(id, ids.subList(plan.from, loadedFrom))
-                        if (!stillOn(id, chat.chatId)) return@launch
-                        pendingPrependCount = older.size
-                        // The page sits entirely before the loaded window and
-                        // both are time-ordered — sort the page, not the list (#507).
-                        chatMessages = (older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages).distinctBy { it.id }
+                        val page = older ?: return@launch
+                        // Window bookkeeping first: a re-entrant jump after
+                        // the rows below must plan from the new window.
                         loadedForChatId = chat.chatId
                         loadedFromIdx = plan.from
                         hasMoreMessages = plan.from > 0
-                        if (chat.isGroup) loadSenderNames(veltaCore, id, older)
+                        pendingPrependCount = page.size
+                        // The page sits entirely before the loaded window and
+                        // both are time-ordered — sort the page, not the list (#507).
+                        chatMessages = (page.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages).distinctBy { it.id }
+                        if (chat.isGroup) loadSenderNames(veltaCore, id, page)
                         landJump(msgId)
                     }
                 }
             } catch (t: Throwable) {
+                chatLoading = false
+                jumpInFlight = false
                 if (stillOn(id, chat.chatId)) showToast(L.t("Couldn't load history: ") + (t.message ?: t.toString()), 4000)
             } finally {
                 chatLoading = false
@@ -5912,6 +5928,11 @@ class AppModel(
                 loadedFromIdx = from
                 val messages = veltaCore.messages(id, ids.drop(from))
                 val sorted = messages.sortedBy { it.sortTimestamp ?: it.timestamp }
+                // The guard drops BEFORE the first observable write (the
+                // d9a98860 ordering): an observer reacting to the new rows
+                // below (a scroll firing loadOlderMessages) must not find
+                // chatLoading still up and get dropped silently.
+                chatLoading = false
                 if (opening) {
                     if ((screen as? Screen.Chat)?.chatId != chatId) return@launch
                     val loadedAnchor = anchorId?.takeIf { a -> sorted.any { it.id == a } }
@@ -5952,11 +5973,18 @@ class AppModel(
                 if (listChanged || (screen as? Screen.Chat)?.chatId != current.chatId) return@launch
                 val from = (loadedFromIdx - MESSAGE_PAGE_SIZE).coerceAtLeast(0)
                 val older = veltaCore.messages(id, ids.subList(from, loadedFromIdx))
+                // Window bookkeeping before the guard drops: a re-entrant
+                // loadOlderMessages must plan from the new window edge.
+                loadedFromIdx = from
+                hasMoreMessages = from > 0
+                // The guard drops BEFORE the prepend becomes observable (the
+                // d9a98860 ordering): the viewport-anchor reaction to
+                // pendingPrependCount / new rows re-fires loadOlderMessages
+                // and must be honored, not dropped by a stale guard.
+                loadingOlder = false
                 pendingPrependCount = older.size
                 // Page-before-window prepend: sort the page only (#507).
                 chatMessages = older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages
-                loadedFromIdx = from
-                hasMoreMessages = from > 0
                 if (current.isGroup) loadSenderNames(veltaCore, id, older)
             } catch (t: Throwable) {
                 println("velta-kmp: loadOlderMessages failed: $t")
