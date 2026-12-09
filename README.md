@@ -20,27 +20,6 @@ Velta shares one web frontend (`app/`) between:
 
 The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.69.0`, vendored in `core/` and carried with Velta's patch series: 271 quilt operations across 47 files, in patches #10 onwards (relay controls, admin groups, encryption at rest, reply-thread and stall fixes, transfer and sync additions), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
 
-## What's in 1.5.14 (unreleased)
-
-Notes: [.github/release-notes/v1.5.14.md](.github/release-notes/v1.5.14.md).
-
-- Dash offers to other apps (Delta Chat) travel as a clickable `velta.cc/dash/#transfer=…` link — the page decodes the ticket and shows the file's name and size with a Get Velta CTA; older bare-ticket offers keep parsing everywhere.
-- Windows pull-request CI runs `cargo test` in the debug profile instead of building the installer (~45 → ~17 min); full signed installers stay validated on master pushes.
-- Android builds are arm64-v8a only (the x86_64 APK split was for emulators alone).
-
-## What's in 1.5.13
-
-Notes: [.github/release-notes/v1.5.13.md](.github/release-notes/v1.5.13.md).
-
-- Android push delivery keeps its endpoint and health across process restarts, clears both when push is disabled, and starts the core before every wake or scheduled send.
-- Healthy UnifiedPush suppresses the persistent fallback service and periodic fallback fetches; failed push registration restores the fallback.
-- Android P2P multicast locks stay scoped to engine use and release with the engine lifecycle.
-- Profile-migration progress appears during cold boot, and empty chat history shows an accessible loading skeleton.
-- Attachment send and download progress is visible in the UI.
-- LAN presence beacons are signed and expire; the PWA onboarding envelope remains in the URL fragment.
-- Tauri 2.13-era dependencies, Rust 1.94, and virtual-scroller 1.16.5 are pinned and verified.
-- PR verification is faster and Windows builds no longer start for Android-only changes.
-
 ## Screenshots
 
 Captured from the responsive PWA running in demo mode (mock core), dark theme.
