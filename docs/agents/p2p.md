@@ -514,9 +514,14 @@ The PWA never announces.
 **Ticket** (`VXFER1:` + base64url JSON): `v`, `proto` (`iroh-0.35`),
 `node`, `relay`, `addrs`, `hash` (SHA-256), `size`, `name`, `exp` (24 h by
 default), `sec` (random per-ticket secret).
-- It travels in a small encrypted text message. Two readable lines (the
-  second says the file follows by email, for Delta Chat and other apps),
-  then the ticket.
+- It travels in a small encrypted text message: a readable explainer line,
+  then one line with the ticket inside the dash-page link —
+  `https://velta.cc/dash/#transfer=<ticket>` (fragment, not query: the `sec`
+  secret never reaches any server). Other apps render it clickable; the page
+  decodes the ticket and shows a "get Velta" banner with the file's name and
+  size. Older sends carried the bare ticket on its own line; all three
+  clients parse the token wherever it sits (`findTicket` in
+  iroh-xfer.js / xfer.rs / XferText.kt), so both wire forms stay valid.
 - `relay` is the sending account's advertised iroh relay
   (`get_server_metadata` → `irohRelay`). Without one, the endpoint runs with
   `RelayMode::Disabled` and uses direct paths only.

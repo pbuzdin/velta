@@ -27,16 +27,30 @@ private val NAME_SIZE_PATTERNS = listOf(
 internal data class XferCard(val name: String, val size: Long, val ticket: String)
 
 internal fun parseFileCard(text: String): XferCard? {
-    val line = text.lineSequence().map { it.trim() }.firstOrNull { it.startsWith(XFER_TICKET_PREFIX) }
-        ?: return null
-    val parsed = ticketNameSize(line) ?: return null
-    return XferCard(parsed.first, parsed.second, line)
+    val ticket = findTicket(text) ?: return null
+    val parsed = ticketNameSize(ticket) ?: return null
+    return XferCard(parsed.first, parsed.second, ticket)
+}
+
+/** The VXFER1 token wherever it sits — bare on its own line (older sends)
+ *  or inside the velta.cc/dash/#transfer= link other apps see. Hand-rolled:
+ *  the token is BASE64URL_NOPAD, so [A-Za-z0-9_-] runs from the prefix to
+ *  the first other character. */
+internal fun findTicket(text: String): String? {
+    val start = text.indexOf(XFER_TICKET_PREFIX)
+    if (start < 0) return null
+    var end = start + XFER_TICKET_PREFIX.length
+    while (end < text.length && (text[end].isLetterOrDigit() || text[end] == '_' || text[end] == '-')) {
+        end++
+    }
+    if (end == start + XFER_TICKET_PREFIX.length) return null // prefix without a payload
+    return text.substring(start, end)
 }
 
 @OptIn(ExperimentalEncodingApi::class)
-private fun ticketNameSize(line: String): Pair<String, Long>? {
-    val raw = line.trim().removePrefix(XFER_TICKET_PREFIX)
-    if (raw == line.trim()) return null
+private fun ticketNameSize(ticket: String): Pair<String, Long>? {
+    val raw = ticket.trim().removePrefix(XFER_TICKET_PREFIX)
+    if (raw == ticket.trim()) return null
     return try {
         val padded = raw.replace('-', '+').replace('_', '/')
         val pad = (4 - padded.length % 4) % 4

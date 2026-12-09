@@ -164,7 +164,7 @@ test("a ready offer mails the Dash card and clears the strip", async () => {
   await view._send();
   assert.equal(view.pendingMedia, null);
   assert.equal(sent.length, 1);
-  assert.match(sent[0].text, /VXFER1:/);
+  assert.match(sent[0].text, /get the file here: https:\/\/velta\.cc\/dash\/#transfer=VXFER1:/);
   assert.equal(node("btn-send").classList.contains("is-busy"), false);
 });
 

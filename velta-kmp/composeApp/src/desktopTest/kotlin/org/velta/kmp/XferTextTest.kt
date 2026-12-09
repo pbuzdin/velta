@@ -38,6 +38,24 @@ class XferTextTest {
     }
 
     @Test
+    fun ticketInsideTheDashLinkIsParsable() {
+        // Newer sends ride the ticket in the dash-page link's fragment; the
+        // card must surface the same name/size and hide the whole URL.
+        val link = "https://velta.cc/dash/#transfer=$ticket"
+        val text = "📦 film.mp4 (6.7 MB) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps.\n" +
+            "Open it in Velta, or get the file here: $link"
+        val card = parseFileCard(text)!!
+        assertEquals("film.mp4", card.name)
+        assertEquals(7_000_000, card.size)
+        assertEquals(ticket, card.ticket)
+        assertEquals("📎 film.mp4 · 6.7 MB", xferDisplayText(text))
+        assertFalse(xferVisibleText(text).contains("velta.cc/dash"))
+        assertFalse(xferVisibleText(text).contains("VXFER1:"))
+        // A bare prefix without payload is not a ticket.
+        assertNull(parseFileCard("look: VXFER1: then nothing"))
+    }
+
+    @Test
     fun oldWordingAndTruncatedSummariesAreHiddenToo() {
         val oldDash = "📎 shot.jpg · 576.7 KB — sent with Velta Dash\nIf your app can't open this, the file follows by email.\n$ticket"
         assertEquals("📎 film.mp4 · 6.7 MB", xferDisplayText(oldDash))

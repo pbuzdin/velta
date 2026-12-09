@@ -42,19 +42,24 @@ test("relay: only the chatmail relay's advertised https iroh relay, else none", 
   assert.equal(advertisedRelay(null), null);
 });
 
-test("file card carries a readable line and the ticket (UTF-8 names)", () => {
+test("file card carries a readable line and the dash link with the ticket (UTF-8 names)", () => {
   const ticket = enc(tk);
   assert.deepEqual(decodeTicket(ticket), tk);
   const text = fileCardText({ name: tk.name, size: tk.size, ticket });
   const lines = text.split("\n");
   assert.match(lines[0], /📦 Фильм\.mp4 \(6\.7 MB\) was sent with Velta Dash/);
   assert.match(lines[0], /files up to 2 GB straight between Velta apps/);
-  assert.match(lines[1], /learn more at https:\/\/velta\.cc\/dash/);
-  assert.equal(lines[2], ticket);
+  // The ticket rides the dash-page link's fragment (#, not ? — the fetch
+  // secret never reaches a server) and stays a single clickable line.
+  assert.equal(lines[1], `Open it in Velta, or get the file here: https://velta.cc/dash/#transfer=${ticket}`);
+  assert.equal(lines.length, 2);
   const card = parseFileCard(text);
   assert.equal(card.ticket, ticket);
   assert.equal(card.size, tk.size);
   assert.equal(card.name, tk.name);
+  // The bare ticket line (older sends) keeps parsing.
+  const bare = parseFileCard(`plain text\n${ticket}`);
+  assert.equal(bare.name, tk.name);
   assert.equal(parseFileCard("hello"), null);
   assert.equal(decodeTicket(enc({ ...tk, hash: "x" })), null);
   assert.equal(decodeTicket(enc({ ...tk, v: 2 })), null);
@@ -256,7 +261,7 @@ test("ui glue (Tauri): capability announce, proven peers only, events, own-devic
   assert.equal(await ui.peerCanXfer(12), true);
   const out = await ui.maybeSend({ chatId: 6, path: "/dl/big.bin", name: "big.bin", size: THRESHOLD + 1, oneToOne: true, contactId: 12 });
   assert.equal(out.handled, true);
-  assert.match(texts[0].text, /^VXFER1:/m);
+  assert.match(texts[0].text, /#transfer=VXFER1:/);
   const stored = JSON.parse(localStorage.getItem("velta-xfer-cards:1") || "{}");
   assert.equal(stored[H2("cd")]?.path, "/acc/xfer/out/stored.bin", "the outgoing preview uses the durable Dash copy");
   ui.noteCard(6, texts[0].text, true);
@@ -1107,6 +1112,14 @@ test("Delta Chat explainer is hidden from Velta; old wording still parses", () =
   const beam = `Offering Screenshot_1.jpg (576.7 KB) — open "Velta Beam" to receive\n${ticket}`;
   assert.equal(parseFileCard(beam).name, tk.name);
   assert.equal(xferDisplayText(beam), "📎 Фильм.mp4 · 6.7 MB");
+
+  // The ticket inside the dash link names the file; an undecodable token
+  // after the prefix still hides as a Dash explainer.
+  assert.equal(
+    xferDisplayText(`Open it in Velta, or get the file here: https://velta.cc/dash/#transfer=${enc(tk)}`),
+    "📎 Фильм.mp4 · 6.7 MB",
+  );
+  assert.equal(xferDisplayText("learn more at https://velta.cc/dash/#transfer=VXFER1:xyz"), "Velta Dash");
 
   // Truncated chat-list / notification summaries have no ticket.
   assert.equal(xferDisplayText("📦 film.mp4 (52.9 MB) was sent with Velta Dash, which sends files"), "📎 film.mp4 · 52.9 MB");
