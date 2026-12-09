@@ -1339,20 +1339,27 @@ mod tests {
         assert!(matches!(pin_wrap_open(&wrap, "000000"), PinOpen::Wrong { attempts: 2, delay_secs: 2 }));
 
         // Immediately again: refused with the remaining wait, counter
-        // untouched. The remaining value is >= 1 s and NOT bounded above:
-        // the 2 s deadline is stored when the preceding derivation ENDS, so
-        // how much of it is left when this loop runs depends on how long
-        // that derivation took on this machine.
+        // untouched — both for a wrong and for the CORRECT pin (derivation
+        // never runs inside the window). The window is written directly,
+        // at 30 s of real wall time: the deadline races the runner, and
+        // now_ms() is captured at attempt ENTRY, so a slow derivation eats
+        // the window before the next call — two CI runs died on 2 s and 4 s
+        // natural windows exactly this way. 30 s cannot be crossed by any
+        // derivation this test can produce; expiry is then driven
+        // deterministically through the test clock below.
+        pin_wait_store(&wrap, now_ms() + 30_000);
         let before = std::fs::read(&wrap).unwrap();
         let t = std::time::Instant::now();
         for pin in ["000000", "123456"] {
             match pin_wrap_open(&wrap, pin) {
-                PinOpen::Wrong { attempts: 2, delay_secs } => assert!(delay_secs >= 1),
+                PinOpen::Wrong { attempts: 2, delay_secs } => assert!(delay_secs >= 25),
                 _ => panic!("attempt inside the wait must be refused"),
             }
         }
-        // Two real derivations cost far more than this (64 MiB, t=3 each).
-        assert!(t.elapsed() < std::time::Duration::from_millis(50), "no key derivation in the wait");
+        // Two real derivations cost far more than this (64 MiB, t=3 each —
+        // seconds), so a 2 s bound still proves none happened while leaving
+        // CI-load headroom (the old 50 ms bound flaked on Windows runners).
+        assert!(t.elapsed() < std::time::Duration::from_millis(2000), "no key derivation in the wait");
         assert_eq!(std::fs::read(&wrap).unwrap(), before, "counter not touched");
 
         // The deadline is persisted: a fresh process reads the same file.
@@ -1360,7 +1367,7 @@ mod tests {
         assert!(pin_wait_left(&wrap, now_ms()) > 0);
 
         // Past the deadline the right PIN opens and clears the wait.
-        test_clock_advance(3_000);
+        test_clock_advance(31_000);
         assert!(matches!(pin_wrap_open(&wrap, "123456"), PinOpen::Dek(d) if d == KEY));
         assert!(!pin_wait_path(&wrap).exists());
     }

@@ -103,14 +103,16 @@ android {
         buildConfigField("String", "VAPID_KEY", quoted(veltaVapidKey))
     }
 
-    // The Rust core shim is ~26 MB (arm64) / ~29 MB (x86_64) per ABI.
-    // Splits give each device only its own ABI; no universal APK (it carried
-    // both shims, ~70 MB, and nobody installs it — #334).
+    // The Rust core shim is ~26 MB per ABI. Splits give each device only its
+    // own ABI; no universal APK (it carried both shims, ~70 MB, and nobody
+    // installs it — #334). arm64-v8a only: every real phone is arm64, the
+    // x86_64 split doubled the shim build and packaging for emulator use
+    // alone (emulators can run arm64 images, or build locally).
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "x86_64")
+            include("arm64-v8a")
             isUniversalApk = false
         }
     }

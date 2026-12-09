@@ -75,11 +75,11 @@ jobs:
           # flags) + NDK + rustc.
           # core/ is already the quilt-applied tree; apply-core-patches is
           # not run in this job.
-          key: kmp-shim-android-aarch64-x86_64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ hashFiles('velta-kmp/native/rpc-shim/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'packages/db-key-core/**', '.github/workflows/build-kmp.yml') }}
+          key: kmp-shim-android-aarch64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ hashFiles('velta-kmp/native/rpc-shim/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'packages/db-key-core/**', '.github/workflows/build-kmp.yml') }}
 
       - name: Rust android targets
         if: steps.shim.outputs.cache-hit != 'true'
-        run: rustup target add aarch64-linux-android x86_64-linux-android
+        run: rustup target add aarch64-linux-android
 
       - name: Rust cache
         if: steps.shim.outputs.cache-hit != 'true'
@@ -88,7 +88,7 @@ jobs:
           workspaces: velta-kmp/native/rpc-shim -> target
           key: android
 
-      - name: Build shim (aarch64 + x86_64)
+      - name: Build shim (aarch64)
         if: steps.shim.outputs.cache-hit != 'true'
         working-directory: ${{ env.SHIM_DIR }}
         env:
@@ -97,16 +97,10 @@ jobs:
           export RANLIB="$TC/llvm-ranlib" AR="$TC/llvm-ar" PATH="$TC:$PATH"
           export CC_aarch64_linux_android="$TC/aarch64-linux-android24-clang"
           export AR_aarch64_linux_android="$TC/llvm-ar"
-          export CC_x86_64_linux_android="$TC/x86_64-linux-android24-clang"
-          export AR_x86_64_linux_android="$TC/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TC/aarch64-linux-android24-clang"
-          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$TC/x86_64-linux-android24-clang"
-          cargo build --release --lib \
-            --target aarch64-linux-android --target x86_64-linux-android
+          cargo build --release --lib --target aarch64-linux-android
           "$TC/llvm-strip" --strip-all \
             target/aarch64-linux-android/release/libvelta_rpc_shim.so
-          "$TC/llvm-strip" --strip-all \
-            target/x86_64-linux-android/release/libvelta_rpc_shim.so
           # Fail if any debug info or symbol table survived; log the sizes.
           for so in target/*-linux-android/release/libvelta_rpc_shim.so; do
             if "$TC/llvm-readelf" -S -W "$so" | grep -E '\.(debug_|symtab)'; then
@@ -119,15 +113,13 @@ jobs:
       - name: Stage jniLibs
         if: steps.shim.outputs.cache-hit != 'true'
         run: |
-          mkdir -p jniLibs/arm64-v8a jniLibs/x86_64
+          mkdir -p jniLibs/arm64-v8a
           cp "$SHIM_DIR/target/aarch64-linux-android/release/libvelta_rpc_shim.so" jniLibs/arm64-v8a/
-          cp "$SHIM_DIR/target/x86_64-linux-android/release/libvelta_rpc_shim.so" jniLibs/x86_64/
 
       - name: Check staged shim
         run: |
           set -euo pipefail
           test -s jniLibs/arm64-v8a/libvelta_rpc_shim.so
-          test -s jniLibs/x86_64/libvelta_rpc_shim.so
           ls -la jniLibs/*
           for so in jniLibs/*/*.so; do
             echo "$so: $(stat -c %s "$so") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -252,25 +244,18 @@ jobs:
           ls -la
           check() { unzip -l "$1" | grep -q "lib/$2/libvelta_rpc_shim.so" || { echo "::error::$1 lacks lib/$2/libvelta_rpc_shim.so"; exit 1; }; }
           check composeApp-arm64-v8a-debug.apk arm64-v8a
-          check composeApp-x86_64-debug.apk x86_64
           for apk in *.apk; do echo "== $apk $(stat -c %s "$apk") bytes" | tee -a "$GITHUB_STEP_SUMMARY"; unzip -l "$apk" | grep libvelta_rpc_shim.so; done
           VC=$(grep -o '"versionCode": *[0-9]*' output-metadata.json | head -1 | grep -o '[0-9]*$')
           echo "versionCode $VC" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # Phones: arm64 on its own, small download (#334). x86_64 is for
-      # emulators. No universal APK any more.
+      # Phones: arm64 on its own, small download (#334). arm64-v8a only —
+      # the x86_64 split existed for emulator installs alone and doubled the
+      # shim build and packaging. No universal APK any more.
       - name: Upload arm64 APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: velta-kmp-arm64-apk
           path: velta-kmp/composeApp/build/outputs/apk/debug/composeApp-arm64-v8a-debug.apk
-          if-no-files-found: error
-
-      - name: Upload x86_64 APK (emulators)
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: velta-kmp-x86_64-apk
-          path: velta-kmp/composeApp/build/outputs/apk/debug/composeApp-x86_64-debug.apk
           if-no-files-found: error
 
       - name: Verify the core is in the release APKs
@@ -280,7 +265,6 @@ jobs:
           ls -la
           check() { unzip -l "$1" | grep -q "lib/$2/libvelta_rpc_shim.so" || { echo "::error::$1 lacks lib/$2/libvelta_rpc_shim.so"; exit 1; }; }
           check composeApp-arm64-v8a-release.apk arm64-v8a
-          check composeApp-x86_64-release.apk x86_64
 
       - name: Upload release arm64 APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

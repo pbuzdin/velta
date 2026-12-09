@@ -254,15 +254,15 @@ codegen-units=1 + opt-level=s + strip): 56/64 MB → 25.9/28.7 MB per ABI.
 core under LTO (~10 min in WSL); after that, shim-only edits are ≈ 11 s.
 
 ```sh
+# arm64-v8a only — CI builds the x86_64 split no more (12-09); add the
+# x86_64 exports back locally only if you need an emulator APK.
 export NDK=$HOME/Android/Sdk/ndk/29.0.13846066; export TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 export RANLIB=$TC/llvm-ranlib AR=$TC/llvm-ar PATH="$TC:$PATH"
 export CC_aarch64_linux_android=$TC/aarch64-linux-android24-clang AR_aarch64_linux_android=$TC/llvm-ar
-export CC_x86_64_linux_android=$TC/x86_64-linux-android24-clang AR_x86_64_linux_android=$TC/llvm-ar
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TC/aarch64-linux-android24-clang
-export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$TC/x86_64-linux-android24-clang
-cargo build --release --target aarch64-linux-android --target x86_64-linux-android
-$TC/llvm-strip <so> -o <stripped>   # 80 MB → 56/64 MB
-# copy into composeApp/src/androidMain/jniLibs/{arm64-v8a,x86_64}/libvelta_rpc_shim.so
+cargo build --release --target aarch64-linux-android
+$TC/llvm-strip <so> -o <stripped>   # 80 MB → 56 MB
+# copy into composeApp/src/androidMain/jniLibs/arm64-v8a/libvelta_rpc_shim.so
 ```
 
 Ring's cc-probe needs the `CC_<target>`/`AR_` vars — NDK 29 ships only
