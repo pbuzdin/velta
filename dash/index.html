@@ -9,6 +9,13 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/velta.css?v=23">
+  <style>
+    /* Incoming-transfer banner, shown when the link carries a #transfer ticket */
+    #transfer { margin: 0 0 2.5rem; padding: 1.25rem 1.5rem; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); background: var(--surface); }
+    #transfer h2 { margin: 0; overflow-wrap: anywhere; }
+    #transfer p { margin: 0.25rem 0 0; color: var(--muted); }
+    #transfer .transfer-get { margin-top: 0.75rem; color: var(--fg); }
+  </style>
   <script type="speculationrules">
 {
   "prerender": [{
@@ -56,6 +63,12 @@
   </header>
 
   <main id="content" class="page">
+    <section id="transfer" hidden>
+      <p class="kicker">Incoming transfer</p>
+      <h2 id="transfer-title">A file is waiting</h2>
+      <p id="transfer-body">This link carries a Velta Dash transfer. The file never sits on a server: Velta downloads it straight from the sender's device — sealed, resumable, and verified.</p>
+      <p class="transfer-get"><strong><a href="/#download">Get Velta to receive it</a></strong></p>
+    </section>
 <!-- CMS:START -->
     <p><a href="/">Home</a></p>
     <p class="kicker">Feature</p>
@@ -142,5 +155,32 @@
     <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
   </footer>
   <script defer src="/js/site.js?v=9"></script>
+  <script defer>
+    // #transfer=VXFER1:<base64url ticket> — the same ticket Velta apps send.
+    // The ticket JSON already names the file and its size, so decode and show
+    // them; anything malformed keeps the generic banner. textContent only.
+    (function () {
+      var m = /transfer=(?:VXFER1:)?([A-Za-z0-9_-]+)/.exec(location.hash || "");
+      if (!m) return;
+      var el = document.getElementById("transfer");
+      if (!el) return;
+      var meta = null;
+      try {
+        var b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
+        var bytes = Uint8Array.from(atob(b64 + "=".repeat((4 - b64.length % 4) % 4)), function (c) { return c.charCodeAt(0); });
+        meta = JSON.parse(new TextDecoder().decode(bytes));
+      } catch (e) { meta = null; }
+      if (meta && typeof meta.name === "string" && meta.name) {
+        document.getElementById("transfer-title").textContent = meta.name;
+        var body = "sent with Velta Dash. The file never sits on a server: Velta downloads it straight from the sender's device — sealed, resumable, and verified.";
+        if (typeof meta.size === "number" && meta.size > 0) {
+          var kb = meta.size >= 1048576 ? (meta.size / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(meta.size / 1024)) + " KB";
+          body = kb + " — " + body;
+        }
+        document.getElementById("transfer-body").textContent = body;
+      }
+      el.hidden = false;
+    })();
+  </script>
 </body>
 </html>
