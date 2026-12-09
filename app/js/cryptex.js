@@ -1,3 +1,5 @@
+import { trimLinkEnd } from "./bare-links.js";
+
 // cryptex.js — second large-file provider (Cryptex, e.g. drop.gluek.info).
 // Pure helpers + local storage; the network runs in cryptex.rs (Tauri) so
 // the account proxy applies and CORS does not matter (the server rejects
@@ -50,7 +52,7 @@ export function setLargeFileProvider(p) {
 }
 
 const ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
-// cryptex_new_password (cryptex.rs): 24 chars from a 56-symbol alphabet —
+// cryptex_new_password (cryptex.rs): 24 chars from a 57-symbol alphabet —
 // no hyphens, no I/L/O/0/1. Any URL whose #fragment is not exactly that
 // shape is a plain anchor link (a GitHub docs anchor like
 // ...copilot-fusion#how-copilot-fusion-works used to slip through and
@@ -64,11 +66,14 @@ export function parseCryptexLink(text) {
   const re = /https:\/\/[^\s/#]+(?:\/[^\s#]*)?#[^\s]+/g;
   for (const m of String(text || "").matchAll(re)) {
     let u;
-    try { u = new URL(m[0]); } catch { continue; }
+    // Sentence punctuation glued to the link ("…#pw." / "(…#pw)") is not
+    // part of the password; markdown trims it from the rendered link too.
+    try { u = new URL(trimLinkEnd(m[0])); } catch { continue; }
     const parts = u.pathname.split("/").filter(Boolean);
     const id = parts.pop() || "";
     if (!ID_RE.test(id) || id.length > 64) continue;
-    const password = decodeURIComponent(u.hash.slice(1));
+    let password;
+    try { password = decodeURIComponent(u.hash.slice(1)); } catch { continue; } // malformed %xx
     if (!PASSWORD_RE.test(password)) continue;
     const base = (u.origin + (parts.length ? "/" + parts.join("/") : "")).replace(/\/+$/, "");
     return { server: base, id, password };

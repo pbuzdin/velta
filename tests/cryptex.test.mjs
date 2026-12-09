@@ -32,13 +32,38 @@ test("parser ignores Lufi links, plain urls and links without a password", () =>
 test("parser ignores ordinary anchor links with slug fragments", () => {
   // docs.github.com/ru/.../copilot-fusion#how-copilot-fusion-works rendered
   // a Cryptex "Large file" card: the fragment is 24 chars of lowercase and
-  // hyphens — right length, wrong alphabet (cryptex_new_password has no
-  // hyphens and always mixes case + digits).
+  // hyphens — right length, wrong alphabet (cryptex_new_password uses no
+  // hyphens and none of I/L/O/0/1).
   const gh = "https://docs.github.com/ru/copilot/concepts/models/copilot-fusion#how-copilot-fusion-works";
   assert.equal(cx.parseCryptexLink(gh), null);
-  assert.equal(cx.parseCryptexLink("https://drop.gluek.info/abc-defg-hij#how-copilot-fusion-works"), null, "hyphens never appear in a generated password");
+  // 24 chars, every letter in the generated alphabet: only the hyphens
+  // disqualify it (how-copilot-fusion-works also has "l", so it cannot
+  // isolate the hyphen rule).
+  assert.equal(cx.parseCryptexLink("https://drop.gluek.info/abc-defg-hij#docs-page-anchor-section"), null, "hyphens never appear in a generated password");
   assert.equal(cx.parseCryptexLink("https://drop.gluek.info/abc-defg-hij#Pw9xYzAbCdEfGhJkLmNpQrS"), null, "23 chars is not a generated password");
   assert.equal(cx.parseCryptexLink("https://drop.gluek.info/abc-defg-hij#0O1ILl0O1ILl0O1ILl0O1ILl"), null, "excluded symbols are not in the alphabet");
+  assert.equal(cx.parseCryptexLink("https://drop.gluek.info/abc-defg-hij#Pw9xYzAbCdEfGhJkLmNpQrStX"), null, "25 chars is not a generated password");
+  assert.equal(cx.parseCryptexLink("https://drop.gluek.info/abc-defg-hij#Pw9xYzAbCdEfGhJkLmNpQrStPw9xYzAb"), null, "32 chars is not a generated password");
+});
+
+test("parser trims sentence punctuation glued to a Cryptex link", () => {
+  const pw = "Pw9xYzAbCdEfGhJkLmNpQrSt";
+  const want = { server: "https://drop.gluek.info", id: "abc-defg-hij", password: pw };
+  for (const tail of [".", ",", ";", ":", "!", "?", ")", '."', "…"]) {
+    assert.deepEqual(cx.parseCryptexLink(`https://drop.gluek.info/abc-defg-hij#${pw}${tail}`), want, `trailing ${JSON.stringify(tail)}`);
+  }
+  assert.deepEqual(cx.parseCryptexLink(`(see https://drop.gluek.info/abc-defg-hij#${pw})`), want);
+  // A glued anchor link is still not a Cryptex link.
+  assert.equal(cx.parseCryptexLink("https://drop.gluek.info/abc-defg-hij#docs-page-anchor-section."), null);
+});
+
+test("parser survives malformed percent-encoding in the fragment", () => {
+  for (const bad of ["%", "%E0%A4%A", "%zz", "Pw9xYzAbCdEfGhJkLmNpQrSt%"]) {
+    assert.doesNotThrow(() => cx.parseCryptexLink(`https://drop.gluek.info/abc-defg-hij#${bad}`), bad);
+    assert.equal(cx.parseCryptexLink(`https://drop.gluek.info/abc-defg-hij#${bad}`), null, bad);
+  }
+  // A malformed link before a real one does not hide the real one.
+  assert.equal(cx.parseCryptexLink("https://x.org/a-b#% https://drop.gluek.info/abc-defg-hij#Pw9xYzAbCdEfGhJkLmNpQrSt")?.password, "Pw9xYzAbCdEfGhJkLmNpQrSt");
 });
 
 test("limits: 1 GB pre-check, retention up to 7 days, default 7d", () => {
