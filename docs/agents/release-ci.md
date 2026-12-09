@@ -254,6 +254,14 @@ bundles themselves (Android APK dir, Windows NSIS/MSI, Linux deb/AppImage).
 A bundle hit skips cargo AND bundling; measured warm jobs: Android 107s,
 Windows 116s, Linux 122s (baselines 19m12s / 10m40s / ~11m).
 
+Since #785 the caches only serve push/tag/dispatch runs on Windows:
+pull requests run `cargo test --locked` (debug profile, ~15-17 min) with a
+0-byte placeholder sidecar (tests never spawn it; tauri's build.rs only
+checks the resource exists) and never touch the bundle cache — the full
+release+LTO compile, the updater signature and both packagers stay
+validated on exactly the pushes releases ship from. The KMP shim builds
+the arm64-v8a target only (`8c694518`).
+
 Rules the caches live by — break one and the failure mode is below:
 
 - **Record cache keys in an early step, never inline in the cache action.**

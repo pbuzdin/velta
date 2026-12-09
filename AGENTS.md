@@ -95,6 +95,7 @@ User-facing notes are `.github/release-notes/v1.5.12.md`.
 | CI: Windows installers on PRs | #535 (`92571a45`) | `build-windows.yml` gains `pull_request` to master: Rust and shell changes had no compile gate on PRs (the workflow was dispatch/call only) and broken rust reached master twice in one week. The #377 bundle cache keeps docs-only PRs at ~2 min; rust-touching PRs pay the legit compile. |
 | CI: Windows PR gate runs tests, not bundles | #785 (`945b6190`) | A rust-touching PR paid a full release+LTO compile of `velta-app` plus NSIS+MSI bundling (~45 min). PRs now run `cargo test --locked` in the debug profile — same guarantees (`RUSTFLAGS: -D warnings`, sidecar restore keeps build.rs happy, every unit test runs) at ~15-17 min; tauri-cli, the bundle cache, the esbuild `npm ci`, the installer build, the identity check and the artifact upload are master/push-only, so the release profile, updater signature and both packagers stay validated on exactly the pushes releases ship from. The `-pr` bundle-cache suffix is gone (PRs never touch the bundle cache); PRs stage a **0-byte placeholder sidecar** (tests never spawn it — build.rs only checks the resource exists) so the gate no longer rebuilds the sidecar when the workflow file (hashed into its cache key) changes. The gate's first run immediately caught two latent Windows-only test failures (`media_scope_tests` verbatim-path mismatch; `db_key::pin_wait` 50 ms no-derivation bound), fixed in `bc6a0cc5`/`c3d7b365`. |
 | KMP: Android builds arm64-v8a only | #785 (`8c694518`) | Every real device is arm64; the x86_64 split existed for emulator installs alone and doubled the shim cross-compile and APK packaging. The shim job builds one rust target, gradle abi splits include `arm64-v8a` only, the x86_64 artifact uploads and verify lines are gone (`velta-kmp-x86_64-apk` no longer exists). `build-android.yml` was already arm64-only. Local emulator installs: arm64 emulator image, or rebuild x86_64 locally (recipe note in `velta-kmp/AGENTS.md`). |
+| KMP jump-after-close regressions + transport JSON | #780 (`581117eda`, `f40962a1`) | #767 reordered the guard release so a jump issued the moment a chat's Gone toast is visible goes through the RPC path and lands (guards released before the toast instead of after). #780 pins that behavior on the model itself with desktopTest re-entry regressions (the #767 node test asserted source order, not behavior), and fixes the scripted test transport: `WindowRpcTransport` emitted `"id":value` pairs via `joinToString` over bare map values — no keys, unparseable JSON, RPCs hanging with only `unparseable rpc line` in the log; it now emits `"key":value` pairs, the fixture delivers only the ids a window requested after reset-style bookkeeping, and the toast check is locale-independent. |
 | Loop transfer row | `1286b980`, `f738d9d5`, `b8c608c8`, `2c326eaa`, `ece848ed` | The bubble says Preparing until the first byte, then Sending or Receiving; the tick stays on the Sending ring until the File Ack. Progress emits `msg-updated`. The row signature includes packing, direction, speed, and cancel, and a percent tick patches the open bar (2% steps) instead of rebuilding the row. FileEnd emits got=size so a send shows 100% before the ack. A tail refetch started earlier cannot replace a newer path or percent (`_eventGen`, strict `>`), so a received video stays a player. Outgoing transfer meta uses `--text-meta-out`; the failure line uses `--danger` with a bubble-scoped lift where the raw token still fails. A Loop tap on an empty `filePath` toasts and does not call `downloadFullMessage`. |
 | Loop chat chrome | `b8c608c8`, `9a876403`, `ece848ed` | The list shows the Loop mark immediately before the time. The open chat puts that mark before Search and drops the wifi glyph from the name. The mark fills its viewBox and matches the search glyph. Diagnostics: hover the timestamp for Copy text. |
 | Unacked Loop texts | `de7e4811` (#544) | `ack_sweep` resends an outbound text still `sent` after 10s, with the original id (the receiver dedupes). A file row is not resent as text. After 12 tries the text parks `queued` for the next session. Mirrored in the KMP shim. |
@@ -223,9 +224,10 @@ User-facing notes are `.github/release-notes/v1.5.12.md`.
   UnifiedPush delivery, ktlint/detekt.
   `build-kmp.yml` builds and tests on every master push touching
   `velta-kmp/**` or `core/**`: the `shim` job builds the core `.so` for
-  arm64-v8a + x86_64 unless the #369 native-lib cache hits, the `build` job bundles it into jniLibs, fails if
-  any split APK lacks it, and uploads the phone APK as `velta-kmp-arm64-apk` and the emulator one as
-  `velta-kmp-x86_64-apk` (no universal APK)
+  arm64-v8a (single ABI since #785 — the x86_64 split existed for emulator
+  installs alone) unless the #369 native-lib cache hits, the `build` job bundles it into jniLibs, fails if
+  the split APK lacks it, and uploads the phone APK as `velta-kmp-arm64-apk`
+  (no universal APK, no x86_64 artifact)
   (#334). Since #507 it also assembles the minified release APK
   (debug-key fallback signing) as `velta-kmp-arm64-release-apk` — the
   only artifact FPS numbers count on — and a `:baselineprofile` module
@@ -512,7 +514,7 @@ quilt `tools/apply-core-patches.py`** (anchor + marker ops; never hand-edit
 `core/`, never apply the wasm series in `docs/research/wasm-patches/` to
 production `core/`). The 2.63.0 re-vendor (2aac743) silently dropped two
 hand-made core edits that were never quilt ops (#12, #13 below); v1.4.64
-shipped without them. Restored 2026-10-10. Current quilt at core 2.69.0 (240 ops, 45 files;
+shipped without them. Restored 2026-10-10. Current quilt at core 2.69.0 (271 ops, 47 files;
 intent in VENDORISSUES.MD):
 
 **Refer to core patches by their GitHub tracker issue (e.g. #250), not the quilt op number.** Quilt numbers (#20, #23…) are not clickable and collide with old issue numbers. Use them only where the applicator or series files need them (op ids, `VENDORISSUES.MD` section numbers), and put the issue next to them: "#250 (quilt #29)". Closed #178 still tracks the live quilt #20 and #22-attachment ops, and closed #189 tracks quilt #24. They stay closed because the feature shipped. Wasm series work is tracked in #112 (closed) and #261.
@@ -2894,7 +2896,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 278 files, 1846 tests as of 2026-12-08 (1839 pass, 7 skip)
+whole set — 278 files, 1846 tests as of 2026-12-10 (1839 pass, 7 skip)
 without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is

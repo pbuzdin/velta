@@ -18,7 +18,15 @@ Velta shares one web frontend (`app/`) between:
 - **Android mobile** — the same Tauri 2 app, but the Delta Chat core runs in-process inside the APK. A foreground service keeps sync (and notifications) running after the app is backgrounded.
 - **Browser/PWA** — the same frontend as a static site with a WebAssembly build of the Delta Chat core in the tab. Mail rides a WebSocket proxy on a chatmail relay (the PWA origin and the proxy host can differ). A public build lives at [velta.cc/web](https://velta.cc/web); host your own: [docs/pwa-self-host.md](docs/pwa-self-host.md), one-command proxy: [docs/deploy-pwa-websocket-proxy.md](docs/deploy-pwa-websocket-proxy.md). Serving `app/` without the wasm dist falls back to a mock core (UI smoke test).
 
-The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.69.0`, vendored in `core/` and carried with Velta's patch series: 223 quilt operations across 43 files, in patches #10–#30 (relay controls, admin groups, encryption at rest, reply-thread and stall fixes), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
+The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.69.0`, vendored in `core/` and carried with Velta's patch series: 271 quilt operations across 47 files, in patches #10 onwards (relay controls, admin groups, encryption at rest, reply-thread and stall fixes, transfer and sync additions), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
+
+## What's in 1.5.14 (unreleased)
+
+Notes: [.github/release-notes/v1.5.14.md](.github/release-notes/v1.5.14.md).
+
+- Dash offers to other apps (Delta Chat) travel as a clickable `velta.cc/dash/#transfer=…` link — the page decodes the ticket and shows the file's name and size with a Get Velta CTA; older bare-ticket offers keep parsing everywhere.
+- Windows pull-request CI runs `cargo test` in the debug profile instead of building the installer (~45 → ~17 min); full signed installers stay validated on master pushes.
+- Android builds are arm64-v8a only (the x86_64 APK split was for emulators alone).
 
 ## What's in 1.5.13
 
@@ -162,7 +170,9 @@ Full steps: [docs/pwa-self-host.md](docs/pwa-self-host.md).
   or video previews right in the card (opens in Velta's own viewer; desktop
   can reveal the file in the file manager). A failed fetch while the offer
   is still open says to tap Retry; an expired offer asks the sender to
-  resend. While a peer is offline, smaller
+  resend. On other apps (Delta Chat) the same offer arrives as a clickable
+  `velta.cc/dash` link that names the file and size and explains the
+  feature. While a peer is offline, smaller
   files fall back to email. Turn the capability on per chat in the drawer
   ("Velta Dash"); the chat header shows a Dash badge when both sides are on.
   Outgoing cards and pending email fallbacks keep a private copy in the Dash
