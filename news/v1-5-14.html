@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta 1.5.14: Dash offers as a velta.cc/dash link, and no false Cryptex cards — Velta</title>
+  <meta name="description" content="Dash offers now travel as one clickable velta.cc/dash link with the ticket after the #. GitHub docs links no longer turn into Cryptex large-file cards, and stray ticket text no longer hides a real Dash offer.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+    <p><a href="/news">News</a></p>
+    <p class="kicker">Release</p>
+    <h1>Velta 1.5.14: Dash offers as a velta.cc/dash link, and no false Cryptex cards</h1>
+    <p><!-- DATE: Pavel sets the release date before publishing --><time datetime="YYYY-MM-DD">[Release date]</time> · 3 min read</p>
+    <p>Dash offers now travel as one clickable velta.cc/dash link with the ticket after the #. GitHub docs links no longer turn into Cryptex large-file cards, and stray ticket text no longer hides a real Dash offer.</p>
+    <div class="body">
+<p>1.5.14 is a small release about large-file links. Dash offers sent to other apps are now a single clickable link instead of a long bare ticket, and Cryptex stops mistaking ordinary web links for large files.</p>
+<h2>Highlights</h2>
+<p><strong>Dash offers travel as a velta.cc/dash link.</strong> When you send a large file with Velta Dash, the message that other apps such as Delta Chat receive used to be an explainer and a long bare <code>VXFER1:</code> ticket on its own line. It is now one readable line and one clickable link, <code>https://velta.cc/dash/#transfer=VXFER1:…</code>, in English, Russian, or French depending on the sender's language.</p>
+<p>The ticket sits after the <code>#</code>, in the part of the link that browsers never send to a server, so the fetch secret in it does not end up in server logs or with link-preview services. Opening the link shows the <a href="/dash/">Velta Dash</a> page with an incoming-transfer banner: the file's name and size, and a button to get Velta.</p>
+<p>Offers sent by older Velta versions, with the bare ticket on its own line, still open as before.</p>
+<p><strong>Update to receive new offers.</strong> Older Velta versions do not read the ticket inside the link. They show no file card, and the download does not start, so people on an older version need to update to 1.5.14 to receive offers sent in the new format.</p>
+<h2>Fixes</h2>
+<ul>
+<li><strong>No false Cryptex cards.</strong> A link to a GitHub docs page with an anchor, such as <code>…#how-copilot-fusion-works</code>, could show up as a Cryptex “Large file” card next to its normal link preview. A link now counts as a Cryptex transfer only when the part after <code>#</code> matches the 24-character password Cryptex actually generates.</li>
+<li><strong>Cryptex links with punctuation.</strong> A Cryptex link followed by a full stop, comma, or closing bracket is recognised again, and a malformed <code>#%</code> in a link no longer breaks the message while it is drawn.</li>
+<li><strong>Stray ticket text.</strong> If a message mentioned <code>VXFER1:</code> before the real Dash ticket, the web, desktop, and Kotlin apps stopped at that first mention and missed the offer. They now keep looking until they find a ticket that is valid. The Kotlin app also accepts only the same ASCII ticket characters as the other two.</li>
+</ul>
+<h2>Platforms and under the hood</h2>
+<p>The Dash link and ticket changes apply to the web and desktop apps and to the Kotlin Android app. The Cryptex fix is in the shared web interface used by the desktop and web apps.</p>
+<p>Behind the scenes, new tests drive the real Kotlin app model to check that a jump or a “load older” request made right after the previous one finishes is still accepted. Rust-touching pull requests now run the Rust tests on Windows instead of building a full installer, which cuts that check from about 45 to about 15 minutes. The Kotlin Android builds are arm64-v8a only, since the x86_64 build was only for emulators.</p>
+<p>The chatmail core has no changes in this release. Our patches on top of it are listed on <a href="/core/">velta.cc/core</a>.</p>
+<ul>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/v1.5.14">Release notes</a></li>
+<li><a href="https://github.com/pbuzdin/velta/compare/v1.5.13...v1.5.14">Compare 1.5.13 with 1.5.14</a></li>
+</ul>
+    </div>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Comparison</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
