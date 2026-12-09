@@ -20,7 +20,7 @@ Velta shares one web frontend (`app/`) between:
 
 The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.69.0`, vendored in `core/` and carried with Velta's patch series: 271 quilt operations across 47 files, in patches #10 onwards (relay controls, admin groups, encryption at rest, reply-thread and stall fixes, transfer and sync additions), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
 
-## What's in 1.5.14 (unreleased)
+## What's in 1.5.14
 
 Notes: [.github/release-notes/v1.5.14.md](.github/release-notes/v1.5.14.md).
 
