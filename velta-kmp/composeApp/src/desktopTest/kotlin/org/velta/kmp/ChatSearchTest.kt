@@ -13,6 +13,7 @@ import org.velta.kmp.core.MessageObject
 import org.velta.kmp.core.RpcTransport
 import org.velta.kmp.ui.AppModel
 import org.velta.kmp.ui.JumpPlan
+import org.velta.kmp.ui.L
 import org.velta.kmp.ui.jumpPlan
 import org.velta.kmp.ui.searchHitName
 import org.velta.kmp.ui.searchHitText
@@ -136,7 +137,7 @@ class ChatSearchTest {
             m.closeChatSearch()
             m.jumpToMessage(9999)
             until { m.toast != null }
-            assertEquals("Message is no longer in this chat's history", m.toast)
+            assertEquals(L.t("Message is no longer in this chat's history"), m.toast)
         }
     }
 

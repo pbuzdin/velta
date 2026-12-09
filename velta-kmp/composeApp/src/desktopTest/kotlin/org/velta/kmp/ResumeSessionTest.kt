@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.velta.kmp.core.CorePlatform
@@ -24,7 +25,7 @@ import kotlin.test.assertTrue
  * long-poll. A result starting with "ERROR:" is answered as a JSON-RPC error
  * with that message instead. Records all requests for assertions.
  */
-class ScriptedRpcTransport(private val script: Map<String, String>) : RpcTransport {
+open class ScriptedRpcTransport(private val script: Map<String, String>) : RpcTransport {
 
     companion object {
         /** Answer for a harmless read-only method tests never script — the
@@ -75,17 +76,58 @@ class ScriptedRpcTransport(private val script: Map<String, String>) : RpcTranspo
         val id = obj["id"]!!.jsonPrimitive.content
         val method = obj["method"]!!.jsonPrimitive.content
         val scripted = dynamic[method] ?: script[method] ?: DEFAULT_ANSWERS[method] ?: return
-        if (scripted.startsWith("ERROR:")) {
+        val result = reshape(method, obj, scripted)
+        if (result.startsWith("ERROR:")) {
             onLine?.invoke(
-                """{"id":$id,"error":{"code":-1,"message":"${scripted.removePrefix("ERROR:")}"}}""",
+                """{"id":$id,"error":{"code":-1,"message":"${result.removePrefix("ERROR:")}"}}""",
             )
         } else {
-            onLine?.invoke("""{"id":$id,"result":$scripted}""")
+            onLine?.invoke("""{"id":$id,"result":$result}""")
         }
     }
 
     override fun close() {
         closed = true
+    }
+
+    /** Hook for subclasses that tailor an answer to the request, e.g.
+     *  [WindowRpcTransport] answering get_messages by the requested ids.
+     *  [request] is the parsed JSON-RPC request line. */
+    protected open fun reshape(
+        method: String,
+        request: kotlinx.serialization.json.JsonObject,
+        scripted: String,
+    ): String = scripted
+}
+
+/** Connect + one configured account + one chat (id 5, "Test Chat"): the
+ *  shared base script for model tests that open a chat (#223, #511). */
+val CONNECT_CHAT_SCRIPT = mapOf(
+    "get_system_info" to """{"deltachat_core_version":"v2.66.0"}""",
+    "get_all_account_ids" to "[1]",
+    "get_selected_account_id" to "1",
+    "get_account_info" to """{"id":1,"addr":"demo@example.org","isConfigured":true}""",
+    "get_chatlist_entries" to "[5]",
+    "get_chatlist_items_by_entries" to
+        """{"5":{"kind":"ChatListItem","id":5,"name":"Test Chat","summaryText2":"x","lastUpdated":1,"freshMessageCounter":0}}""",
+    "select_account" to "null",
+    "start_io_for_all_accounts" to "null",
+)
+
+/** [ScriptedRpcTransport] whose get_messages answers ONLY the requested ids —
+ *  the real core never over-delivers, and an over-delivering fixture made the
+ *  model hold every message in the chat, which broke window-size assertions
+ *  (#511). ERROR: answers keep the base class's JSON-RPC error handling. */
+class WindowRpcTransport(script: Map<String, String>) : ScriptedRpcTransport(script) {
+    override fun reshape(
+        method: String,
+        request: kotlinx.serialization.json.JsonObject,
+        scripted: String,
+    ): String {
+        if (method != "get_messages" || scripted.startsWith("ERROR:")) return scripted
+        val wanted = request["params"]!!.jsonArray[1].jsonArray.map { it.jsonPrimitive.content }
+        val all = Json.parseToJsonElement(scripted).jsonObject
+        return wanted.mapNotNull { key -> all[key]?.let { "\"$key\":$it" } }.joinToString(",", "{", "}")
     }
 }
 

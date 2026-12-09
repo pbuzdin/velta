@@ -14,6 +14,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.velta.kmp.core.CorePlatform
 import org.velta.kmp.core.RpcTransport
 import org.velta.kmp.ui.AppModel
+import org.velta.kmp.ui.L
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -66,16 +67,7 @@ class ChatPagingTest {
     @Test
     fun chatOpensOnLastPageAndLoadOlderFetchesTheRest() = runBlocking {
         val transport = ScriptedRpcTransport(
-            mapOf(
-                "get_system_info" to """{"deltachat_core_version":"v2.66.0"}""",
-                "get_all_account_ids" to "[1]",
-                "get_selected_account_id" to "1",
-                "get_account_info" to """{"id":1,"addr":"demo@example.org","isConfigured":true}""",
-                "get_chatlist_entries" to "[5]",
-                "get_chatlist_items_by_entries" to
-                    """{"5":{"kind":"ChatListItem","id":5,"name":"Test Chat","summaryText2":"x","lastUpdated":1,"freshMessageCounter":0}}""",
-                "select_account" to "null",
-                "start_io_for_all_accounts" to "null",
+            CONNECT_CHAT_SCRIPT + mapOf(
                 "get_message_ids" to allIds(),
                 "get_messages" to allMessages(),
             ),
@@ -113,16 +105,7 @@ class ChatPagingTest {
     @Test
     fun reloadAfterNewMessageKeepsTheLoadedWindow() = runBlocking {
         val transport = ScriptedRpcTransport(
-            mapOf(
-                "get_system_info" to """{"deltachat_core_version":"v2.66.0"}""",
-                "get_all_account_ids" to "[1]",
-                "get_selected_account_id" to "1",
-                "get_account_info" to """{"id":1,"addr":"demo@example.org","isConfigured":true}""",
-                "get_chatlist_entries" to "[5]",
-                "get_chatlist_items_by_entries" to
-                    """{"5":{"kind":"ChatListItem","id":5,"name":"Test Chat","summaryText2":"x","lastUpdated":1,"freshMessageCounter":0}}""",
-                "select_account" to "null",
-                "start_io_for_all_accounts" to "null",
+            CONNECT_CHAT_SCRIPT + mapOf(
                 "get_message_ids" to allIds(),
                 "get_messages" to allMessages(),
             ),
@@ -172,6 +155,10 @@ class ChatPagingTest {
 
     private fun idsJson(n: Int): String = (1..n).joinToString(",", "[", "]")
 
+    /** English key of the jump-to-deleted-message toast; compare via L.t so
+     *  the check holds whatever language L.lang is set to. */
+    private val GONE_TOAST = "Message is no longer in this chat's history"
+
     private fun messagesJson(n: Int): String {
         val entries = (1..n).joinToString(",") { m ->
             """"$m":{"kind":"message","id":$m,"chatId":5,"fromId":2,"text":"m$m","viewType":"Text","state":16,"timestamp":${1_700_000_000 + m}}"""
@@ -180,49 +167,11 @@ class ChatPagingTest {
     }
 
     private fun raceTransport(n: Int) = WindowRpcTransport(
-        mapOf(
-            "get_system_info" to """{"deltachat_core_version":"v2.66.0"}""",
-            "get_all_account_ids" to "[1]",
-            "get_selected_account_id" to "1",
-            "get_account_info" to """{"id":1,"addr":"demo@example.org","isConfigured":true}""",
-            "get_chatlist_entries" to "[5]",
-            "get_chatlist_items_by_entries" to
-                """{"5":{"kind":"ChatListItem","id":5,"name":"Test Chat","summaryText2":"x","lastUpdated":1,"freshMessageCounter":0}}""",
-            "select_account" to "null",
-            "start_io_for_all_accounts" to "null",
+        CONNECT_CHAT_SCRIPT + mapOf(
             "get_message_ids" to idsJson(n),
             "get_messages" to messagesJson(n),
         ),
     )
-
-    /** ScriptedRpcTransport whose get_messages answers ONLY the requested
-     *  ids — the real core never over-delivers, and an over-delivering
-     *  fixture made the model hold every message in the chat, which broke
-     *  every window-size assertion in the #511 tests. */
-    private class WindowRpcTransport(private val script: Map<String, String>) : RpcTransport {
-        val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
-        private var onLine: ((String) -> Unit)? = null
-
-        override fun start(onLine: (String) -> Unit, onExit: () -> Unit) {
-            this.onLine = onLine
-        }
-
-        override fun send(line: String) {
-            requests.add(line)
-            val obj = Json.parseToJsonElement(line).jsonObject
-            val id = obj["id"]!!.jsonPrimitive.content
-            val method = obj["method"]!!.jsonPrimitive.content
-            val scripted = script[method] ?: ScriptedRpcTransport.DEFAULT_ANSWERS[method] ?: return
-            val result = if (method == "get_messages") {
-                val wanted = obj["params"]!!.jsonArray[1].jsonArray.map { it.jsonPrimitive.content }
-                val all = Json.parseToJsonElement(scripted).jsonObject
-                wanted.mapNotNull { key -> all[key]?.let { "\"$key\":$it" } }.joinToString(",", "{", "}")
-            } else scripted
-            onLine?.invoke("""{"id":$id,"result":$result}""")
-        }
-
-        override fun close() {}
-    }
 
     @Test
     fun jumpReentryAfterTheGoneToastIsHonored() = runBlocking {
@@ -241,7 +190,7 @@ class ChatPagingTest {
             assertEquals(AppModel.MESSAGE_PAGE_SIZE, model.chatMessages.size)
 
             model.jumpToMessage(10_000L)
-            awaitState { model.toast == "Message is no longer in this chat's history" }
+            awaitState { model.toast == L.t(GONE_TOAST) }
             model.jumpToMessage(50L)
             awaitState { model.pendingJumpToId == 50L }
             // jumpPlan loads idx-20 context: id 50 (idx 49) plans from=29 →
