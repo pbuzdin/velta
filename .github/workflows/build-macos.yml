@@ -9,6 +9,26 @@ name: Build macOS app
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      warm_only:
+        description: 'Cache-warm run: build deps like a release, no DMG or updater bundle (saves the Rust cache only on master)'
+        type: boolean
+        default: false
+  # Cache warm: the Rust cache is saved ONLY from master and restored by
+  # tags (a tag cache is private to that tag, so every release started cold).
+  # Deps change only with a lockfile / manifest, so the push trigger is
+  # limited to those; a weekly run keeps the entry inside GitHub's 7-day
+  # unused-cache eviction and re-saves it after a runner image bumps the
+  # preinstalled Rust (that changes rust-cache's environment hash).
+  push:
+    branches: [master]
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/.cargo/config.toml'
+      - '.github/workflows/build-macos.yml'
+  schedule:
+    - cron: '47 5 * * 1'
 
 env:
   RUST_BACKTRACE: 1
@@ -17,9 +37,21 @@ env:
 permissions:
   contents: read
 
+# A master cache-warm run (push/schedule on master) supersedes the previous
+# one; a release (tag push or dispatch, called from release.yml) never joins
+# that group, so a master push cannot cancel a release build.
+concurrency:
+  group: build-macos-${{ (github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && 'warm') || github.run_id }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+
 jobs:
   build-macos:
     runs-on: macos-15  # macos-14 images retire 2026-11-02 (brownouts cancel jobs)
+    env:
+      # true on a master push/schedule (or a warm_only dispatch): build for
+      # the cache only. github.ref is the tag/branch even when called by
+      # release.yml.
+      VELTA_WARM: ${{ (github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.warm_only == 'true') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -37,8 +69,17 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install tauri-cli (prebuilt)
-        run: npm install -g @tauri-apps/cli@2.13.0
+      # Checksum-pinned registry tarballs (wrapper plus this runner's platform
+      # package) so a registry swap of the pinned version cannot change the
+      # bytes release builds run; on a version bump, refresh both hashes.
+      - name: Install tauri-cli (prebuilt, checksum-pinned)
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tauri-cli.tgz" https://registry.npmjs.org/@tauri-apps/cli/-/cli-2.13.0.tgz
+          curl -sSfL -o "$RUNNER_TEMP/tauri-cli-pkg.tgz" https://registry.npmjs.org/@tauri-apps/cli-darwin-arm64/-/cli-darwin-arm64-2.13.0.tgz
+          # macos-15 ships shasum, not sha256sum.
+          echo "045adb1463fbe88cba468c32dc5cb8e9a33b39c5a8b62a030ae4b01fededcc3c  $RUNNER_TEMP/tauri-cli.tgz" | shasum -a 256 -c -
+          echo "e901cb42708c203679ad9bfcb24add766c1e288418d4d2adf6b9dfc32dfc4b15  $RUNNER_TEMP/tauri-cli-pkg.tgz" | shasum -a 256 -c -
+          npm install -g "$RUNNER_TEMP/tauri-cli.tgz" "$RUNNER_TEMP/tauri-cli-pkg.tgz"
 
       # Hash sidecar inputs BEFORE rust-cache restores core/target/. Restore
       # the binaries AFTER rust-cache so a restored target tree cannot
@@ -49,9 +90,18 @@ jobs:
         id: sidecar-key
         run: echo "hash=${{ hashFiles('core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-macos.yml') }}" >> "$GITHUB_OUTPUT"
 
+      # shared-key + save-if: ONE entry (all four target dirs), saved only by
+      # the master cache-warm run and restored by tags, which never save. The
+      # key is rust-cache's own (runner, Rust versions, CARGO_*/RUSTFLAGS env,
+      # every Cargo.lock/Cargo.toml) — core/** sources are not in it, so a core
+      # change does not miss; a lockfile change falls back to the previous
+      # master entry through rust-cache's restore key. The prune-cache job
+      # keeps only the newest entry.
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
+          shared-key: macos-universal
+          save-if: ${{ env.VELTA_WARM == 'true' && github.ref == 'refs/heads/master' }}
           workspaces: |
             ./core
             ./velta-kmp/native/rpc-shim
@@ -112,11 +162,15 @@ jobs:
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY not set — building without updater artifacts"
             EXTRA=(--config '{"bundle":{"createUpdaterArtifacts":false}}')
           fi
-          tauri build --target universal-apple-darwin --bundles app,dmg "${EXTRA[@]}"
+          # Warm run: compile exactly what a release compiles (both arches,
+          # same profile and flags) but skip the DMG / updater bundle.
+          if [ "$VELTA_WARM" = true ]; then BUNDLE=(--no-bundle); else BUNDLE=(--bundles app,dmg); fi
+          tauri build --target universal-apple-darwin "${BUNDLE[@]}" "${EXTRA[@]}"
 
       # The updater tarball is named Velta.app.tar.gz; give it the version so
       # release assets never collide across releases.
       - name: Collect artifacts
+        if: env.VELTA_WARM != 'true'
         run: |
           VERSION=$(grep -m1 '^version' velta-app/src-tauri/Cargo.toml | cut -d'"' -f2)
           OUT=velta-app/src-tauri/target/universal-apple-darwin/release/bundle
@@ -130,7 +184,31 @@ jobs:
           ls -lh dist
 
       - name: Upload macOS artifacts
+        if: env.VELTA_WARM != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: velta-macos
           path: dist/*
+
+  # Keep the footprint inside the 10 GB repo limit: rust-cache saves a new
+  # entry per lockfile state and never deletes the old ones, so after a
+  # successful warm run delete every master entry of this key but the newest.
+  prune-cache:
+    needs: [build-macos]
+    if: needs.build-macos.result == 'success' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.warm_only == 'true'))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Delete older master Rust caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/master \
+            --key v0-rust-macos-universal- --sort created_at --order desc --limit 100 \
+            --json id,key,sizeInBytes --jq '.[1:][] | "\(.id) \(.sizeInBytes) \(.key)"' |
+          while read -r id size key; do
+            echo "delete $id ($size bytes) $key"
+            gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
+          done

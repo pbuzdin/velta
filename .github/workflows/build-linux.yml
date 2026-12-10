@@ -81,8 +81,16 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install tauri-cli (prebuilt)
-        run: npm install -g @tauri-apps/cli@2.13.0
+      # Checksum-pinned registry tarballs (wrapper plus this runner's platform
+      # package) so a registry swap of the pinned version cannot change the
+      # bytes release builds run; on a version bump, refresh both hashes.
+      - name: Install tauri-cli (prebuilt, checksum-pinned)
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tauri-cli.tgz" https://registry.npmjs.org/@tauri-apps/cli/-/cli-2.13.0.tgz
+          curl -sSfL -o "$RUNNER_TEMP/tauri-cli-pkg.tgz" https://registry.npmjs.org/@tauri-apps/cli-linux-x64-gnu/-/cli-linux-x64-gnu-2.13.0.tgz
+          echo "045adb1463fbe88cba468c32dc5cb8e9a33b39c5a8b62a030ae4b01fededcc3c  $RUNNER_TEMP/tauri-cli.tgz" | sha256sum -c -
+          echo "1b2cb766d4d1ddc5ee6e5cd1e28ac20180ab8f00f9fe7d372ddb43094c208ec5  $RUNNER_TEMP/tauri-cli-pkg.tgz" | sha256sum -c -
+          npm install -g "$RUNNER_TEMP/tauri-cli.tgz" "$RUNNER_TEMP/tauri-cli-pkg.tgz"
 
       # Hash sidecar inputs BEFORE rust-cache restores core/target/, which
       # would change hashFiles('core/**'). Restore the binary AFTER rust-cache
@@ -209,6 +217,13 @@ jobs:
           python3 tools/check-glibc.py 2.36 /tmp/deb-root /tmp/squashfs-root "${app[0]}" | tee /tmp/glibc-report.txt
           cat /tmp/glibc-report.txt >> "$GITHUB_STEP_SUMMARY"
 
+      # The AppImage bundles Debian 12's Pango, which needs HarfBuzz 4+.
+      # linuxdeploy's excludelist leaves HarfBuzz to the host, and Ubuntu
+      # 22.04 has 2.7.4, so tauri.linux.conf.json ships Debian 12's copy.
+      - name: Check AppImage bundles HarfBuzz
+        if: env.VELTA_WARM != 'true'
+        run: grep -q 'squashfs-root/usr/lib/libharfbuzz.so.0$' /tmp/appimage.list
+
       # Debian/Ubuntu: install alongside a distro deltachat-rpc-server if the
       # archive has one (skipped otherwise).
       - name: Smoke install next to distro deltachat-rpc-server
@@ -247,6 +262,39 @@ jobs:
         with:
           path: velta-kmp/native/rpc-shim/target/release/velta-rpc-server
           key: sidecar-linux-debian12-glibc236-rust1.98-release-${{ steps.sidecar-key.outputs.hash }}
+
+  # Launch the AppImage like the AppImage catalog test (appimage.github.io):
+  # Ubuntu 22.04 runner, Xvfb, no network. It must show a window offline.
+  # A warm run uses --no-bundle and does not upload an AppImage.
+  appimage-smoke:
+    needs: build-linux
+    runs-on: ubuntu-22.04
+    if: ${{ !((github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.warm_only == 'true')) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: tools/appimage-smoke.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Download AppImage
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: velta-linux-appimage
+          path: appimage
+
+      # The host libraries the catalog test installs (EGL/GL, ALSA) plus Xvfb.
+      - name: Install Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb icewm xdotool libfuse2 \
+            libgl1-mesa-dri libgl1-mesa-dev libasound2-dev
+
+      - name: Launch offline under Xvfb
+        run: |
+          app=$(ls appimage/*.AppImage | head -n1)
+          chmod +x "$app"
+          unshare -rn bash tools/appimage-smoke.sh "$app"
 
   build-arch:
     needs: build-linux
