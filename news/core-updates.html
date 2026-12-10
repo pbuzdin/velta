@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta Core since 18 November: newest messages first, faster large chats — Velta</title>
+  <meta name="description" content="Our patch series on the chatmail core grew from 200 to 271 operations. Newest messages sync first, large chats send faster, and there are new features and fixes. The updated velta.cc/core page lists them.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+    <p><a href="/news">News</a></p>
+    <p class="kicker">Engineering</p>
+    <h1>Velta Core since 18 November: newest messages first, faster large chats</h1>
+    <p><time datetime="2026-12-11">11 December 2026</time> · 4 min read</p>
+    <p>Our patch series on the chatmail core grew from 200 to 271 operations. Newest messages sync first, large chats send faster, and there are new features and fixes. The updated velta.cc/core page lists them.</p>
+    <div class="body">
+<p>On <a href="/news/core-and-relay.html">18 November</a> we explained why Velta keeps its own small set of changes on top of the <a href="https://github.com/chatmail/core">chatmail core</a>, the messaging engine inside every Velta app. At the time our patch series had 200 operations. It now has 271, still on core 2.69.0. We updated <a href="/core/">velta.cc/core</a> on 9 December to list the new patches. Here is what they do.</p>
+<h2>Sync and speed</h2>
+<p>The biggest change is about what you see first. After a cold open, when the inbox is more than one batch (500 messages) behind, the core now fetches the newest messages first and works back to where it left off (<a href="https://github.com/pbuzdin/velta/issues/479">#479</a>). The “Sync latest messages first” switch, on by default, turns this off if you prefer the old oldest-first order (<a href="https://github.com/pbuzdin/velta/pull/735">#735</a>). The same patch fixes a case where an older disappearing-message timer setting could overwrite a newer one when messages arrived out of order.</p>
+<p>Other patches cut database work that grew with the size of a chat:</p>
+<ul>
+<li><strong>One transaction per fetch batch</strong> (<a href="https://github.com/pbuzdin/velta/issues/480">#480</a>). The rows of one fetched batch are written in a single SQLite transaction instead of one per message, so a 500-message backlog no longer means 500 separate writes. Coalescing the events the app sees is still open.</li>
+<li><strong>A sync timing log</strong> (<a href="https://github.com/pbuzdin/velta/issues/478">#478</a>). Each folder fetch writes one line to Diagnostics with the relay, folder, message count and time, so sync changes can be measured.</li>
+<li><strong>An index for the last message of a chat</strong> (<a href="https://github.com/pbuzdin/velta/issues/683">#683</a>). Every send used to scan the whole chat to find its last message. On a 50,000-message chat, sending went from 20.6 ms to 0.8 ms (<a href="https://github.com/pbuzdin/velta/pull/685">#685</a>).</li>
+<li><strong>First unread in one query</strong> (<a href="https://github.com/pbuzdin/velta/issues/684">#684</a>). Finding the first unread message used to load every item in the chat and check each one, which took 528 ms in a 50,000-message chat. It is now one indexed query.</li>
+<li><strong>A bounded tail for live refresh</strong> (<a href="https://github.com/pbuzdin/velta/issues/741">#741</a>). The periodic safety refresh can ask for only the newest message ids, so large chats no longer send their full id list to the app each time.</li>
+</ul>
+<h2>Features and tooling</h2>
+<ul>
+<li><strong>“Sent from Velta” hint</strong> (<a href="https://github.com/pbuzdin/velta/issues/659">#659</a>). Encrypted messages can carry a <code>Chat-Velta-Client</code> header inside the protected part, so a received message can show the Velta mark. You can turn sending it off. It is a hint, not proof, because any client can send the header.</li>
+<li><strong>File-transfer capability header</strong> (<a href="https://github.com/pbuzdin/velta/issues/490">#490</a>). Contacts whose app supports Velta Dash are remembered, so large files go over Dash only to them; everyone else gets a normal attachment.</li>
+<li><strong>Blob-less backup transfer</strong> (<a href="https://github.com/pbuzdin/velta/issues/483">#483</a>). A second device can receive a backup with only the database — messages and keys, no attachments. It is opt-in, off by default, and no app uses it yet.</li>
+<li><strong>Push token lifecycle</strong> (<a href="https://github.com/pbuzdin/velta/issues/225">#225</a>). Every app now sets the push device token through the same core call. Turning push off or unregistering clears the local token and the relays’ push metadata.</li>
+<li><strong>OpenRPC export</strong> (<a href="https://github.com/pbuzdin/velta/issues/91">#91</a>). The build of the core’s JSON-RPC bindings also writes a machine-readable description of the API.</li>
+</ul>
+<h2>Fixes</h2>
+<ul>
+<li><strong>Shared-contact cards</strong> (<a href="https://github.com/pbuzdin/velta/pull/547">#547</a>). On profiles with attachment encryption, a shared-contact card showed the message summary instead of the contact’s name, and Import failed. Both now read the attachment correctly.</li>
+<li><strong>Empty backup import</strong>. Importing a 0-byte backup now stops with an error instead of crashing with a division by zero.</li>
+<li><strong>Locked files during attachment encryption</strong> (<a href="https://github.com/pbuzdin/velta/issues/662">#662</a>). When Windows briefly locks a file, for example during an antivirus scan, encrypting legacy attachments now retries, and Diagnostics gets one summary warning per pass instead of one per file.</li>
+</ul>
+<h2>Send failover: partly shipped</h2>
+<p>The planned send-failover work (<a href="https://github.com/pbuzdin/velta/issues/391">#391</a>) is partly in. A dead pinned relay is now remembered across a restart, and a relay is moved down the order only after three connect failures in a row, so one flaky connect no longer makes the core forget a working relay (<a href="https://github.com/pbuzdin/velta/pull/695">#695</a>, <a href="https://github.com/pbuzdin/velta/pull/734">#734</a>). Still open: trying the next relay straight away when the relay rejects the send itself.</p>
+<h2>Where to read more</h2>
+<p><a href="/core/">velta.cc/core</a> is the map of every patch, with a “Last updated” date at the top. The detailed write-ups stay on GitHub, in <a href="https://github.com/pbuzdin/velta/blob/master/VENDORISSUES.MD">VENDORISSUES.MD</a>.</p>
+    </div>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Comparison</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
