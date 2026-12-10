@@ -32,6 +32,27 @@ on:
         description: Optional CI-only semver for the APK (e.g. 1.5.9-dev-avif). Never committed.
         type: string
         default: ""
+      warm_only:
+        description: 'Cache-warm run: build like a release (no signing secrets, no upload) and save caches only on master'
+        type: boolean
+        default: false
+  # Cache warm (same design as the macOS/Windows warm cache): caches are saved
+  # ONLY from master and restored by tags (a tag cache is private to that tag,
+  # so every release started cold and left ~1.5 GB of unreadable entries behind).
+  # Deps change only with a lockfile / manifest / Gradle file, so the push
+  # trigger is limited to those; a weekly run keeps the entries inside GitHub's
+  # 7-day unused-cache eviction.
+  push:
+    branches: [master]
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/.cargo/config.toml'
+      - 'velta-app/src-tauri/gen/android/**/*.gradle*'
+      - 'velta-app/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties'
+      - '.github/workflows/build-android.yml'
+  schedule:
+    - cron: '47 6 * * 1'
 
 env:
   RUST_BACKTRACE: 1
@@ -40,9 +61,20 @@ env:
 permissions:
   contents: read
 
+# Master cache-warm runs (push/schedule on master) supersede each other; a
+# release (tag push or dispatch, called from release.yml) never joins that
+# group, so a master push cannot cancel a release build.
+concurrency:
+  group: build-android-${{ (github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && 'warm') || github.run_id }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    env:
+      # true on a master push/schedule (or a warm_only dispatch): build for the
+      # caches only. github.ref is the tag/branch even when called by release.yml.
+      VELTA_WARM: ${{ (github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.warm_only == 'true') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -122,7 +154,7 @@ jobs:
           PY
 
       - name: Side-by-side test application id
-        if: ${{ inputs.side_by_side }}
+        if: ${{ inputs.side_by_side && env.VELTA_WARM != 'true' }}
         run: |
           # Release builds stay org.velta. Manual / test builds use
           # org.velta.test so the APK can sit next to the main install.
@@ -162,8 +194,10 @@ jobs:
       # the CARGO tauri-cli must be on PATH (the npm CLI can't serve it).
       # Cache the installed binary: the ~4-minute source compile runs only
       # when the cache key changes.
+      # Restore-only; saved at the end of the job, and only from master
+      # (actions/cache has no save-if of its own).
       - name: Cache cargo tauri-cli
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: taurocli
         with:
           path: ~/.cargo/bin
@@ -231,11 +265,14 @@ jobs:
         with:
           workspaces: ./velta-app/src-tauri
           cache-bin: false
+          shared-key: build-android
+          save-if: ${{ env.VELTA_WARM == 'true' && github.ref == 'refs/heads/master' }}
 
       # Gradle dependency cache: pays only on cache-miss runs (releases),
       # where AGP/deps would otherwise re-download every time.
       - name: Cache Gradle dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: gradle-deps
         with:
           path: ~/.gradle/caches
           key: gradle-android-${{ hashFiles('velta-app/src-tauri/gen/android/**/*.gradle*', 'velta-app/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
@@ -246,9 +283,12 @@ jobs:
       # byte-equivalent build. A hit skips cargo AND gradle; the APK is still
       # signed fresh below (signed artifacts are never cached). Exact key
       # only, no restore-keys fallback — a near-hit is worthless here.
+      # Not restored on a warm run: its key hashes every source file, so it is
+      # almost always a miss there, and a hit would skip the compile we warm.
       - name: Restore unsigned APK
         id: apk
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: env.VELTA_WARM != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: velta-app/src-tauri/gen/android/app/build/outputs/apk
           key: apk-unsigned-aarch64-rust1.98-${{ steps.apk-key.outputs.hash }}
@@ -293,6 +333,7 @@ jobs:
           echo "Cached APK identity verified: $WANT_ID $WANT_V"
 
       - name: Prepare release keystore
+        if: env.VELTA_WARM != 'true'
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           REF_TYPE: ${{ github.ref_type }}
@@ -323,6 +364,7 @@ jobs:
           fi
 
       - name: Sign APK
+        if: env.VELTA_WARM != 'true'
         env:
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
           KEYSTORE: ${{ env.KS }}
@@ -341,6 +383,7 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:"$STORE_PASS" --ks-key-alias "$ALIAS" --key-pass pass:"$KEY_PASS" --out "$SIGNED" "$ALIGNED"
 
       - name: Rename signed APK with version
+        if: env.VELTA_WARM != 'true'
         run: |
           VERSION=$(grep -m1 '^version' velta-app/src-tauri/Cargo.toml | cut -d'"' -f2)
           mkdir -p dist
@@ -364,7 +407,51 @@ jobs:
           ls -lh dist
 
       - name: Upload Android artifacts
+        if: env.VELTA_WARM != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ${{ env.ARTIFACT_NAME || 'velta-android' }}
           path: dist/*.apk
+
+      # Save the reusable caches — master warm runs only. A tag or branch save
+      # is private to that ref, so it only wastes space. The unsigned-APK cache
+      # is NOT saved here: it bakes in the version and every source file, so it
+      # only ever hits a re-run of the same tree.
+      - name: Save cargo tauri-cli cache (master warm only)
+        if: env.VELTA_WARM == 'true' && github.ref == 'refs/heads/master' && steps.taurocli.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cargo/bin
+          key: tauri-cli-linux-2.13.0
+
+      - name: Save Gradle dependencies cache (master warm only)
+        if: env.VELTA_WARM == 'true' && github.ref == 'refs/heads/master' && steps.gradle-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.gradle/caches
+          key: gradle-android-${{ hashFiles('velta-app/src-tauri/gen/android/**/*.gradle*', 'velta-app/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
+
+  # Keep the footprint inside the 10 GB repo limit: caches save a new entry per
+  # lockfile / Gradle state and never delete the old ones, so after a successful
+  # master warm run keep only the newest master entry of each key.
+  prune-cache:
+    needs: [build-android]
+    if: needs.build-android.result == 'success' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.warm_only == 'true'))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Delete older master caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for prefix in v0-rust-build-android- gradle-android- tauri-cli-linux-; do
+            gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/master \
+              --key "$prefix" --sort created_at --order desc --limit 100 \
+              --json id,key,sizeInBytes --jq '.[1:][] | "\(.id) \(.sizeInBytes) \(.key)"' |
+            while read -r id size key; do
+              echo "delete $id ($size bytes) $key"
+              gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
+            done
+          done

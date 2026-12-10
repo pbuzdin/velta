@@ -7,6 +7,26 @@ name: Build Linux (.deb, AppImage, Arch)
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      warm_only:
+        description: 'Cache-warm run: build the release set without .deb/AppImage/Arch packaging (saves caches only on master)'
+        type: boolean
+        default: false
+  # Cache warm (same design as the macOS/Windows warm cache): caches are saved
+  # ONLY from master and restored by tags (a tag cache is private to that tag,
+  # so every release started cold and left 1.5 GB of unreadable entries behind).
+  # Deps change only with a lockfile / manifest, so the push trigger is limited
+  # to those; a weekly run keeps the entry inside GitHub's 7-day unused-cache
+  # eviction and re-saves it after a runner image change.
+  push:
+    branches: [master]
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/.cargo/config.toml'
+      - '.github/workflows/build-linux.yml'
+  schedule:
+    - cron: '17 6 * * 1'
 
 env:
   RUST_BACKTRACE: 1
@@ -14,6 +34,13 @@ env:
 
 permissions:
   contents: read
+
+# Master cache-warm runs (push/schedule on master) supersede each other; a
+# release (tag push or dispatch, called from release.yml) never joins that
+# group, so a master push cannot cancel a release build.
+concurrency:
+  group: build-linux-${{ (github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && 'warm') || github.run_id }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
 
 jobs:
   build-linux:
@@ -23,6 +50,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      # true on a master push/schedule (or a warm_only dispatch): build for the
+      # caches only. github.ref is the tag/branch even when called by release.yml.
+      VELTA_WARM: ${{ (github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.warm_only == 'true') }}
     steps:
       # The stock image has neither git nor the tools needed by rustup/linuxdeploy.
       - name: Install Tauri system deps
@@ -74,14 +105,17 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           shared-key: debian12-glibc236-v1
+          save-if: ${{ env.VELTA_WARM == 'true' && github.ref == 'refs/heads/master' }}
           workspaces: |
             ./core
             ./velta-kmp/native/rpc-shim
             ./velta-app/src-tauri
 
+      # Restore-only here; the matching Save step at the end of the job writes
+      # it, and only from master (actions/cache has no save-if of its own).
       - name: Restore built sidecar
         id: sidecar
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: velta-kmp/native/rpc-shim/target/release/velta-rpc-server
           key: sidecar-linux-debian12-glibc236-rust1.98-release-${{ steps.sidecar-key.outputs.hash }}
@@ -104,7 +138,8 @@ jobs:
       # artifacts are never cached. Exact key only, no restore-keys fallback.
       - name: Restore unsigned bundles
         id: bundle
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: env.VELTA_WARM != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: velta-app/src-tauri/target/release/bundle
           key: bundles-unsigned-linux-x64-debian12-rust1.98-${{ steps.bundle-key.outputs.hash }}
@@ -124,12 +159,13 @@ jobs:
           # createUpdaterArtifacts signs bundles; same secrets as Windows.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: tauri build --bundles deb,appimage
+        # Warm run: compile what a release compiles, skip packaging.
+        run: tauri build ${{ env.VELTA_WARM == 'true' && '--no-bundle' || '--bundles deb,appimage' }}
 
       # Belt and suspenders on a cache hit: presence + version identity (the
       # file-list and GLIBC gates below re-verify the contents either way).
       - name: Verify cached bundle identity
-        if: steps.bundle.outputs.cache-hit == 'true'
+        if: env.VELTA_WARM != 'true' && (steps.bundle.outputs.cache-hit == 'true')
         run: |
           deb=$(ls velta-app/src-tauri/target/release/bundle/deb/*.deb 2>/dev/null | head -n1)
           test -s "$deb" || { echo "::error::bundle cache hit but no .deb"; exit 1; }
@@ -143,6 +179,7 @@ jobs:
 
       # #295: no file may be named deltachat-rpc-server (distro packages own it).
       - name: Check package file lists (no deltachat-rpc-server)
+        if: env.VELTA_WARM != 'true'
         run: |
           set -e
           deb=$(ls velta-app/src-tauri/target/release/bundle/deb/*.deb | head -n1)
@@ -157,6 +194,7 @@ jobs:
           ! grep -q 'deltachat-rpc-server' /tmp/appimage.list
 
       - name: Check every packaged ELF requires at most GLIBC 2.36
+        if: env.VELTA_WARM != 'true'
         run: |
           python3 -m unittest discover -s tests -p 'check_glibc_test.py'
           deb=(velta-app/src-tauri/target/release/bundle/deb/*.deb)
@@ -169,6 +207,7 @@ jobs:
       # Debian/Ubuntu: install alongside a distro deltachat-rpc-server if the
       # archive has one (skipped otherwise).
       - name: Smoke install next to distro deltachat-rpc-server
+        if: env.VELTA_WARM != 'true'
         run: |
           deb=$(ls velta-app/src-tauri/target/release/bundle/deb/*.deb | head -n1)
           if apt-cache show deltachat-rpc-server >/dev/null 2>&1; then
@@ -180,6 +219,7 @@ jobs:
           test -x /usr/bin/velta-rpc-server
 
       - name: Upload .deb
+        if: env.VELTA_WARM != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: velta-linux-deb
@@ -187,14 +227,25 @@ jobs:
           if-no-files-found: error
 
       - name: Upload AppImage
+        if: env.VELTA_WARM != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: velta-linux-appimage
           path: velta-app/src-tauri/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
 
+      # Save the built sidecar for later releases — master only. A tag or
+      # branch save is private to that ref, so it only wastes space.
+      - name: Save built sidecar (master warm only)
+        if: env.VELTA_WARM == 'true' && github.ref == 'refs/heads/master' && steps.sidecar.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: velta-kmp/native/rpc-shim/target/release/velta-rpc-server
+          key: sidecar-linux-debian12-glibc236-rust1.98-release-${{ steps.sidecar-key.outputs.hash }}
+
   build-arch:
     needs: build-linux
+    if: ${{ !((github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.warm_only == 'true')) }}
     runs-on: ubuntu-24.04
     container: archlinux:base-devel
     steps:
@@ -243,3 +294,29 @@ jobs:
           name: velta-arch-pkg
           path: out/*.pkg.tar.zst
           if-no-files-found: error
+
+  # Keep the footprint inside the 10 GB repo limit: rust-cache and the sidecar
+  # cache save a new entry per lockfile / core state and never delete the old
+  # ones, so after a successful master warm run keep only the newest master
+  # entry of each key.
+  prune-cache:
+    needs: [build-linux]
+    if: needs.build-linux.result == 'success' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.warm_only == 'true'))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Delete older master Rust / sidecar caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for prefix in v0-rust-debian12-glibc236-v1- sidecar-linux-debian12-glibc236-; do
+            gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/master \
+              --key "$prefix" --sort created_at --order desc --limit 100 \
+              --json id,key,sizeInBytes --jq '.[1:][] | "\(.id) \(.sizeInBytes) \(.key)"' |
+            while read -r id size key; do
+              echo "delete $id ($size bytes) $key"
+              gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
+            done
+          done
