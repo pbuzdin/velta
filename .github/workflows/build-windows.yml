@@ -63,22 +63,24 @@ jobs:
       # cache only. github.ref is the tag/branch even when called by release.yml.
       warm: ${{ (github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.warm_only == 'true') }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - name: Detect Windows build inputs
         id: paths
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             echo "required=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed.txt"
+          # Two shallow commits give `git diff` both trees — no full-history
+          # clone (~1 GiB) on every PR. The head rides refs/pull/N/head so
+          # fork PRs resolve; base.sha is the merge base and always reachable.
+          git init -q "$RUNNER_TEMP/gate"
+          git -C "$RUNNER_TEMP/gate" fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY" "refs/pull/$PR_NUMBER/head" "$BASE_SHA"
+          git -C "$RUNNER_TEMP/gate" diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed.txt"
           cat "$RUNNER_TEMP/changed.txt"
           if grep -Eq '^(app/|core/|packages/(attachment-crypto|db-key-core|velta-p2p)/|scripts/build-tauri-frontend\.mjs$|velta-app/package(-lock)?\.json$|velta-kmp/native/rpc-shim/|\.github/workflows/build-windows\.yml$)' "$RUNNER_TEMP/changed.txt" ||
              grep -E '^velta-app/src-tauri/' "$RUNNER_TEMP/changed.txt" |
@@ -113,10 +115,19 @@ jobs:
       # The prebuilt npm CLI is the same tauri v2 orchestrator that
       # `cargo tauri build` would use — without the 10-minute compile.
       # Not needed on pull requests: the gate below runs cargo test, not a
-      # bundle.
-      - name: Install tauri-cli (prebuilt)
+      # bundle. Install from checksum-pinned registry tarballs (wrapper plus
+      # this runner's platform package) so a registry swap of the pinned
+      # version cannot change the bytes release builds run; on a version
+      # bump, refresh both hashes.
+      - name: Install tauri-cli (prebuilt, checksum-pinned)
         if: github.event_name != 'pull_request'
-        run: npm install -g @tauri-apps/cli@2.13.0
+        shell: bash
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tauri-cli.tgz" https://registry.npmjs.org/@tauri-apps/cli/-/cli-2.13.0.tgz
+          curl -sSfL -o "$RUNNER_TEMP/tauri-cli-pkg.tgz" https://registry.npmjs.org/@tauri-apps/cli-win32-x64-msvc/-/cli-win32-x64-msvc-2.13.0.tgz
+          echo "045adb1463fbe88cba468c32dc5cb8e9a33b39c5a8b62a030ae4b01fededcc3c  $RUNNER_TEMP/tauri-cli.tgz" | sha256sum -c -
+          echo "4b2dfe24538c94b13d47d3758c88d0a2769989c0e816169be5df808d8cd9f3e9  $RUNNER_TEMP/tauri-cli-pkg.tgz" | sha256sum -c -
+          npm install -g "$RUNNER_TEMP/tauri-cli.tgz" "$RUNNER_TEMP/tauri-cli-pkg.tgz"
 
       # vendored OpenSSL (via rusqlite/async-native-tls) needs Perl + NASM on Windows.
       - name: Install Strawberry Perl

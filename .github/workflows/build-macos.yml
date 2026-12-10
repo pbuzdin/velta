@@ -69,8 +69,17 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install tauri-cli (prebuilt)
-        run: npm install -g @tauri-apps/cli@2.13.0
+      # Checksum-pinned registry tarballs (wrapper plus this runner's platform
+      # package) so a registry swap of the pinned version cannot change the
+      # bytes release builds run; on a version bump, refresh both hashes.
+      - name: Install tauri-cli (prebuilt, checksum-pinned)
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tauri-cli.tgz" https://registry.npmjs.org/@tauri-apps/cli/-/cli-2.13.0.tgz
+          curl -sSfL -o "$RUNNER_TEMP/tauri-cli-pkg.tgz" https://registry.npmjs.org/@tauri-apps/cli-darwin-arm64/-/cli-darwin-arm64-2.13.0.tgz
+          # macos-15 ships shasum, not sha256sum.
+          echo "045adb1463fbe88cba468c32dc5cb8e9a33b39c5a8b62a030ae4b01fededcc3c  $RUNNER_TEMP/tauri-cli.tgz" | shasum -a 256 -c -
+          echo "e901cb42708c203679ad9bfcb24add766c1e288418d4d2adf6b9dfc32dfc4b15  $RUNNER_TEMP/tauri-cli-pkg.tgz" | shasum -a 256 -c -
+          npm install -g "$RUNNER_TEMP/tauri-cli.tgz" "$RUNNER_TEMP/tauri-cli-pkg.tgz"
 
       # Hash sidecar inputs BEFORE rust-cache restores core/target/. Restore
       # the binaries AFTER rust-cache so a restored target tree cannot
