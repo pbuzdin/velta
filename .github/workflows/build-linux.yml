@@ -50,8 +50,16 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install tauri-cli (prebuilt)
-        run: npm install -g @tauri-apps/cli@2.13.0
+      # Checksum-pinned registry tarballs (wrapper plus this runner's platform
+      # package) so a registry swap of the pinned version cannot change the
+      # bytes release builds run; on a version bump, refresh both hashes.
+      - name: Install tauri-cli (prebuilt, checksum-pinned)
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tauri-cli.tgz" https://registry.npmjs.org/@tauri-apps/cli/-/cli-2.13.0.tgz
+          curl -sSfL -o "$RUNNER_TEMP/tauri-cli-pkg.tgz" https://registry.npmjs.org/@tauri-apps/cli-linux-x64-gnu/-/cli-linux-x64-gnu-2.13.0.tgz
+          echo "045adb1463fbe88cba468c32dc5cb8e9a33b39c5a8b62a030ae4b01fededcc3c  $RUNNER_TEMP/tauri-cli.tgz" | sha256sum -c -
+          echo "1b2cb766d4d1ddc5ee6e5cd1e28ac20180ab8f00f9fe7d372ddb43094c208ec5  $RUNNER_TEMP/tauri-cli-pkg.tgz" | sha256sum -c -
+          npm install -g "$RUNNER_TEMP/tauri-cli.tgz" "$RUNNER_TEMP/tauri-cli-pkg.tgz"
 
       # Hash sidecar inputs BEFORE rust-cache restores core/target/, which
       # would change hashFiles('core/**'). Restore the binary AFTER rust-cache
