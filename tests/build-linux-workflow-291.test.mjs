@@ -68,3 +68,13 @@ test("v1.5.5: release.yml publishes the Linux files it downloads and advertises"
   assert.match(wf, /Require the Linux packages/);
   assert.match(wf, /no \.deb in release-assets/);
 });
+
+test("AppImage catalog: HarfBuzz bundled and offline launch on Ubuntu 22.04", () => {
+  const c = JSON.parse(readFileSync(new URL("../velta-app/src-tauri/tauri.linux.conf.json", import.meta.url), "utf8"));
+  // Debian 12's Pango needs HarfBuzz 4+; Ubuntu 22.04 ships 2.7.4.
+  assert.equal(c.bundle.linux.appimage.files["/usr/lib/libharfbuzz.so.0"], "/usr/lib/x86_64-linux-gnu/libharfbuzz.so.0");
+  const wf = readFileSync(new URL("../.github/workflows/build-linux.yml", import.meta.url), "utf8");
+  assert.match(wf, /grep -q 'squashfs-root\/usr\/lib\/libharfbuzz\.so\.0\$' \/tmp\/appimage\.list/);
+  assert.match(wf, /appimage-smoke:\n    needs: build-linux\n    runs-on: ubuntu-22\.04/);
+  assert.match(wf, /unshare -rn bash tools\/appimage-smoke\.sh "\$app"/);
+});

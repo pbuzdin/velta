@@ -166,6 +166,12 @@ jobs:
           python3 tools/check-glibc.py 2.36 /tmp/deb-root /tmp/squashfs-root "${app[0]}" | tee /tmp/glibc-report.txt
           cat /tmp/glibc-report.txt >> "$GITHUB_STEP_SUMMARY"
 
+      # The AppImage bundles Debian 12's Pango, which needs HarfBuzz 4+.
+      # linuxdeploy's excludelist leaves HarfBuzz to the host, and Ubuntu
+      # 22.04 has 2.7.4, so tauri.linux.conf.json ships Debian 12's copy.
+      - name: Check AppImage bundles HarfBuzz
+        run: grep -q 'squashfs-root/usr/lib/libharfbuzz.so.0$' /tmp/appimage.list
+
       # Debian/Ubuntu: install alongside a distro deltachat-rpc-server if the
       # archive has one (skipped otherwise).
       - name: Smoke install next to distro deltachat-rpc-server
@@ -192,6 +198,37 @@ jobs:
           name: velta-linux-appimage
           path: velta-app/src-tauri/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
+
+  # Launch the AppImage like the AppImage catalog test (appimage.github.io):
+  # Ubuntu 22.04 runner, Xvfb, no network. It must show a window offline.
+  appimage-smoke:
+    needs: build-linux
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: tools/appimage-smoke.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Download AppImage
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: velta-linux-appimage
+          path: appimage
+
+      # The host libraries the catalog test installs (EGL/GL, ALSA) plus Xvfb.
+      - name: Install Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb icewm xdotool libfuse2 \
+            libgl1-mesa-dri libgl1-mesa-dev libasound2-dev
+
+      - name: Launch offline under Xvfb
+        run: |
+          app=$(ls appimage/*.AppImage | head -n1)
+          chmod +x "$app"
+          unshare -rn bash tools/appimage-smoke.sh "$app"
 
   build-arch:
     needs: build-linux
