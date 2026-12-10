@@ -186,7 +186,7 @@ jobs:
   # successful warm run delete every master entry of this key but the newest.
   prune-cache:
     needs: [build-macos]
-    if: needs.build-macos.result == 'success' && ((github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.warm_only == 'true'))
+    if: needs.build-macos.result == 'success' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.warm_only == 'true'))
     runs-on: ubuntu-latest
     permissions:
       actions: write

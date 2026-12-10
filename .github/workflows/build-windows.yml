@@ -296,7 +296,7 @@ jobs:
   # successful warm run delete every master entry of this key but the newest.
   prune-cache:
     needs: [changes, build-windows]
-    if: needs.changes.outputs.warm == 'true' && needs.build-windows.result == 'success'
+    if: needs.changes.outputs.warm == 'true' && needs.build-windows.result == 'success' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       actions: write
