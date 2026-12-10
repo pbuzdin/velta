@@ -217,10 +217,12 @@ jobs:
           name: velta-linux-appimage
           path: appimage
 
+      # The host libraries the catalog test installs (EGL/GL, ALSA) plus Xvfb.
       - name: Install Xvfb
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb icewm xdotool libfuse2
+          sudo apt-get install -y --no-install-recommends xvfb icewm xdotool libfuse2 \
+            libgl1-mesa-dri libgl1-mesa-dev libasound2-dev
 
       - name: Launch offline under Xvfb
         run: |
