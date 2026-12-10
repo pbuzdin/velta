@@ -142,6 +142,12 @@
       </header>
 
       <div id="history-scroll" class="history-scroll">
+        <section id="history-skeleton" class="history-skeleton" role="status" aria-label="Loading chat history" data-i18n-aria="Loading chat history" hidden>
+          <span class="msg-skeleton-row incoming" aria-hidden="true"><i class="msg-skeleton-bubble long"></i></span>
+          <span class="msg-skeleton-row outgoing" aria-hidden="true"><i class="msg-skeleton-bubble short"></i></span>
+          <span class="msg-skeleton-row incoming" aria-hidden="true"><i class="msg-skeleton-bubble medium"></i></span>
+          <span class="msg-skeleton-row outgoing" aria-hidden="true"><i class="msg-skeleton-bubble long"></i></span>
+        </section>
         <div id="history" class="history"></div>
         <button type="button" id="btn-go-down" class="go-down" hidden aria-label="Scroll to bottom" data-i18n-aria="Scroll to bottom">
           <svg data-icon="chevronDown"></svg>

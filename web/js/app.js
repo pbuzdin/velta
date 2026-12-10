@@ -652,6 +652,17 @@ if (window.__TAURI__) {
   invoke?.("set_logging_enabled", { enabled: localStorage.getItem("velta-logging") === "1" })?.catch?.(() => {});
 }
 
+let sidecarBootStatus = null;
+function paintSidecarBootStatus(status = sidecarBootStatus) {
+  if (status?.stage !== "db-migration") return;
+  const label = document.querySelector("#splash [data-steps] li.active span:last-child");
+  const done = Number(status.done || 0);
+  const total = Number(status.total || 0);
+  if (label && total > 0) {
+    label.textContent = t("Encrypting profile… {done} of {total}", { done, total });
+  }
+}
+
 // In the Tauri shell, record sidecar startup progress in diagnostics while the core is being located.
 if (window.__TAURI__) {
   const tauri = window.__TAURI__;
@@ -660,6 +671,8 @@ if (window.__TAURI__) {
   const listen = event.listen ? event.listen.bind(event) : tauri.listen.bind(tauri);
 
   function applySidecarStatus(status) {
+    sidecarBootStatus = status;
+    paintSidecarBootStatus(status);
     diagnostics.append((status.error || status.stage === "error") ? "error" : "info", `Embedded core: ${status.stage || (status.running ? "running" : "stopped")}${(status.error || status.message) ? ` — ${status.error || status.message}` : ""}`);
   }
 
@@ -2990,7 +3003,9 @@ function watchChatItemGhosts(list) {
         const chat = chatById.get(Number(el.getAttribute("chat-id")));
         if (!chat) { el.remove(); continue; }
         if (chat.ghost) { needItems.push(chat.id); continue; } // #682: fetch, then mount
-        el.replaceWith(createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId)));
+        const row = createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId));
+        el.replaceWith(row);
+        chatItemGhostIO.observe(row);
       } else if (el.tagName === "VELTA-CHAT-ITEM") {
         // Downgrade a far-off-screen row back to a placeholder. Skipped
         // while the list is not on screen (a hidden view/tab reports every
@@ -2999,7 +3014,9 @@ function watchChatItemGhosts(list) {
         const id = Number(el.getAttribute("chat-id"));
         if (id === (state.pendingChatId ?? state.activeChatId)) continue;
         chatItemGhostIO.unobserve(el);
-        el.replaceWith(createChatItemGhost({ id }));
+        const ghost = createChatItemGhost({ id });
+        el.replaceWith(ghost);
+        chatItemGhostIO.observe(ghost);
         // Windowed lists also drop the item data, so resume / tick refreshes
         // stay O(visible): the ghost refetches on its next approach.
         if (chatItemCache?.windowed) chatItemCache.byId.delete(id);
@@ -7519,6 +7536,7 @@ function showSplash() {
   // log footer is the only visible activity.
   actionsEl.hidden = true;
   addStep(t("Connecting to the encryption core…"));
+  paintSidecarBootStatus();
 
   // --- create an account ---
   el.querySelector("[data-create]").addEventListener("click", () => {
