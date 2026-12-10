@@ -160,7 +160,12 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         # Warm run: compile what a release compiles, skip packaging.
-        run: tauri build ${{ env.VELTA_WARM == 'true' && '--no-bundle' || '--bundles deb,appimage' }}
+        run: |
+          if [ "$VELTA_WARM" = true ]; then
+            tauri build --no-bundle
+          else
+            tauri build --bundles deb,appimage
+          fi
 
       # Belt and suspenders on a cache hit: presence + version identity (the
       # file-list and GLIBC gates below re-verify the contents either way).
