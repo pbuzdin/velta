@@ -3358,9 +3358,10 @@ private fun ChatBackHost(
     }
     Box(
         Modifier.fillMaxSize().graphicsLayer {
-            translationX = back.value
+            // A resize across 721dp mid-swipe must not leave the wide pane shifted.
+            translationX = if (wide) 0f else back.value
             // Lift the sliding pane off the list (a soft edge shadow).
-            shadowElevation = if (back.value != 0f && fancy) 12.dp.toPx() else 0f
+            shadowElevation = if (!wide && back.value != 0f && fancy) 12.dp.toPx() else 0f
         },
     ) {
         ChatScreen(model, chat, back, widthPx, fancy, onCommit = onCommit, wide = wide)
