@@ -473,10 +473,9 @@ and junk paths. Note: platform files for expect/actual must not share a
 FILE NAME across source sets — the JVM facade collides (Media.kt →
 MediaAndroid.kt/MediaDesktop.kt).
 
-**Slice 2 not included (deliberate):** per-relay enable/disable toggle —
-`set_transport_enabled` does not exist in the core yet (proposed quilt
-patch #24, issue #189). The W flag (C3 websocket probe) is browser/Tauri
-specific and skipped.
+**Slice 2 update:** per-relay enable/disable is on the Relays screen
+(`set_transport_enabled` / `list_transport_states`, quilt #24). The W flag
+(C3 websocket probe) stays on the chat-list strip, not the card.
 
 **Next slices (planned):** account switcher, QR-camera scanning on mobile,
 video/audio playback, UnifiedPush + foreground service, at-rest lock port,

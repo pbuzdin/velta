@@ -217,6 +217,8 @@ cd ~/velta-kmp-build/velta-kmp
 ./gradlew --no-daemon :composeApp:desktopTest :composeApp:assembleDebug :composeApp:packageDistributionForCurrentOS'
 ```
 
+`ANDROID_HOME` in that recipe is the Linux SDK (`$HOME/Android/Sdk`, platform android-36, an ELF `aapt`). WSL Gradle pointed at the Windows SDK (`/mnt/c/Users/.../Android/Sdk`) sees only `aapt.exe` and reports build-tools 35.0.0 as corrupted. Do not commit `local.properties`.
+
 Full local gate = desktopTest + assembleDebug + desktop package, then CI green
 (`gh run list --workflow build-kmp.yml`). Since #507 the `build` job also
 assembles the minified release APK (debug-key fallback signing) and uploads
@@ -810,8 +812,16 @@ never run Gradle on the Windows side.
   WebSocket transport. `http://` and a short token stay ordinary links.
 - Relays: `list_transports` → Vec<EnteredLoginParam> (sending transport
   first, quilt #11), `get_server_metadata` → map addr→metadata (quilt #15),
-  `delete_transport(addr)`. ⚠️ `set_transport_enabled` does NOT exist yet
-  (quilt #24, issue #189).
+  `delete_transport(addr)`, `list_transport_states`, and
+  `set_transport_enabled` (quilt #24). The Relays screen marks `· sending`
+  and `off`. Use for sending writes `ui.velta.send_transport` (and
+  `configured_addr` when the core still accepts that key). Stop using for
+  sending moves the pin to another relay. Enable and Disable need no
+  confirm. Remove clears the pin when it names that address. A missing
+  state list treats every relay as enabled. Every relay paused shows a
+  banner. The one relay that is already sending offers only Disable and
+  Remove. The chat-list strip still owns the failover line and the C3 `W`
+  probe; the card does not.
 - Push: `set_push_device_token` is on the JSON-RPC surface (#225 — the
   pre-dispatch shim intercept is gone, the desktop sidecar answers it too).
   Token = `webpush:<url>|<pubKey>|<auth>`; `background_fetch(timeout_s)`
