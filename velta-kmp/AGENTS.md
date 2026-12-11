@@ -217,6 +217,8 @@ cd ~/velta-kmp-build/velta-kmp
 ./gradlew --no-daemon :composeApp:desktopTest :composeApp:assembleDebug :composeApp:packageDistributionForCurrentOS'
 ```
 
+`ANDROID_HOME` in that recipe is the Linux SDK (`$HOME/Android/Sdk`, platform android-36, an ELF `aapt`). WSL Gradle pointed at the Windows SDK (`/mnt/c/Users/.../Android/Sdk`) sees only `aapt.exe` and reports build-tools 35.0.0 as corrupted. Do not commit `local.properties`.
+
 Full local gate = desktopTest + assembleDebug + desktop package, then CI green
 (`gh run list --workflow build-kmp.yml`). Since #507 the `build` job also
 assembles the minified release APK (debug-key fallback signing) and uploads
@@ -621,6 +623,7 @@ never run Gradle on the Windows side.
   via `loadLabel` (i18n; R.string is unreachable from Kotlin, #432).
   One fetch is bounded to 15 s (stable).
   Rules: `ui/BackgroundRules.kt`.
+  Settings › Notifications matches the web keys (`ui/NotifyPrivacy.kt`). `velta-notify` and `velta-notify-system` default on (absent; `"0"` off); both must be on or no message card is posted. `velta-notify-mentions` is replies-only and default off (`"1"` on): allow `@`, or the display name as a case-insensitive substring ("sam" matches "samantha"); a blank name matches nothing. That gate is not the muted-chat gate (`mentionsMe` + `velta-notify-muted-mentions`). `velta-notify-text` off replaces the body with "New message" and keeps the chat and sender names. `velta-notify-calls` off skips the incoming-call OS card and cancels one already posted; the in-app ring still plays. Vibration (`velta-notify-vibration`) and in-chat sounds (`velta-notify-sounds`) show only on Android. Both on uses channel `messages`. Any other mix uses `messages-quiet`, created with those flags, and deleted and created again when they no longer match (`quietChannelStale`). The loud channel is left alone.
 - **#334 step 11 (app layer).** Profile of a group: rename
   (`set_chat_name`; groups and channels only), members (36dp kind-single
   `AvatarTile`), add, remove.

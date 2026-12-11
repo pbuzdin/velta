@@ -215,6 +215,7 @@ User-facing notes are `.github/release-notes/v1.5.12.md`.
   only), 5dp under a picture caption, Velta Loop from the menu (desktop
   stays off), delete profile, sync only the active profile, storage and
   chats in common. A joined invite opens that chat.
+  Notification settings match the web keys: message cards, the OS toast, replies-only, message content, and call alerts. Vibration and in-chat sounds are Android-only.
   Desktop has no PIN.
   `versionName` is 0.9.0. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
   from deltachat-android or ArcaneChat Android may be reused: keep

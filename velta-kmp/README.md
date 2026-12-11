@@ -195,7 +195,13 @@ not part of this client.
   clear when the chat is opened or read elsewhere; a tap switches to the
   right account and opens the chat. A silent sync notification can
   reopen the app. Visible unseen messages get `markseen_msgs` (read
-  receipts). Read/delivered/failed, reactions, chat and contact changes
+  receipts). Message alerts and the system toast default on. Replies-only
+  defaults off: allow `@`, or the display name as a case-insensitive
+  substring. Hiding content shows "New message" and keeps the chat and
+  sender names. Call alerts can be turned off; the in-app ring still plays.
+  Vibration and in-chat sounds appear only on Android. Both on uses the
+  `messages` channel; any other mix uses `messages-quiet`, recreated when
+  those flags change. Read/delivered/failed, reactions, chat and contact changes
   and chat-list events update live (#334). (Background delivery still
   needs the relay-side UnifiedPush notifier.)
 - **Look** — `VeltaTheme` built from tokens generated from Velta
@@ -302,7 +308,7 @@ email/password sign-in.
 Android runs the core **in-process** — `native/rpc-shim/` is a small Rust
 cdylib (Accounts + CommandApi + yerpc, one JSON-lines session) reached
 through JNI (`sendLine` / `onNativeLine`, #357). There is no listening
-port, so other apps cannot open the core. Build recipe (WSL, NDK exports) is in [AGENTS.md](AGENTS.md);
+port, so other apps cannot open the core. Build recipe (WSL, NDK exports) is in [AGENTS.md](AGENTS.md). WSL Gradle must use the Linux SDK (`$HOME/Android/Sdk`); the Windows SDK has `aapt.exe` only.
 the CI `shim` job publishes ready-made `.so` artifacts (`velta-rpc-shim-so`,
 laid out as `jniLibs/<abi>/`) and every CI APK already bundles them. The files stay out
 of git (same rule as the Tauri `binaries/`).
