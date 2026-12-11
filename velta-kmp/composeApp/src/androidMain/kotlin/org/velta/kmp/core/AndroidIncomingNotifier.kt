@@ -205,13 +205,21 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
 
     private fun ensureChannel(manager: NotificationManager) {
         val id = messageChannelId()
-        if (manager.getNotificationChannel(id) != null) return
+        val existing = manager.getNotificationChannel(id)
+        if (id == CHANNEL_QUIET && org.velta.kmp.ui.quietChannelStale(
+                existing != null,
+                existing?.sound != null,
+                existing?.shouldVibrate() == true,
+                alertSound,
+                alertVibrate,
+            )
+        ) {
+            manager.deleteNotificationChannel(id)
+        } else if (existing != null) {
+            return
+        }
         val channel = NotificationChannel(id, L.t("Messages"), NotificationManager.IMPORTANCE_HIGH)
         if (id == CHANNEL_QUIET) {
-            // shortcut: one quiet channel, frozen at first create. A later
-            // flip that stays quiet (sound off, vibration still on, or the
-            // reverse) does not update it. Upgrade when we delete and
-            // recreate channels.
             if (!alertSound) channel.setSound(null, null)
             if (!alertVibrate) channel.enableVibration(false)
         }

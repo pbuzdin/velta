@@ -13,6 +13,7 @@ import org.velta.kmp.ui.notifyMentionsPref
 import org.velta.kmp.ui.notifyOnPref
 import org.velta.kmp.ui.notifyPrivacy
 import org.velta.kmp.ui.privacyNoticeText
+import org.velta.kmp.ui.quietChannelStale
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -78,6 +79,14 @@ class NotifyPrivacyTest {
         assertFalse(mentionsOnlyAllows("hello there", "  "))
         assertTrue(mentionsOnlyAllows("ping @room", null))
         assertTrue(mentionsOnlyAllows("ping @room", "  "))
+    }
+
+    @Test
+    fun quietChannelRecreatesWhenAlertsChange() {
+        assertFalse(quietChannelStale(false, false, false, false, true))
+        assertFalse(quietChannelStale(true, false, true, false, true))
+        assertTrue(quietChannelStale(true, false, true, true, false))
+        assertTrue(quietChannelStale(true, true, true, false, false))
     }
 
     @Test

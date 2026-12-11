@@ -56,5 +56,17 @@ internal fun mentionsOnlyAllows(text: String, name: String?): Boolean {
 internal fun privacyNoticeText(body: String, showContent: Boolean, hidden: String): String =
     if (showContent) body else hidden
 
+/**
+ * The quiet channel is one id for three combinations. Android freezes
+ * sound and vibration after create, so a mismatch means delete and create.
+ */
+internal fun quietChannelStale(
+    exists: Boolean,
+    hasSound: Boolean,
+    vibrates: Boolean,
+    wantSound: Boolean,
+    wantVibrate: Boolean,
+): Boolean = exists && (hasSound != wantSound || vibrates != wantVibrate)
+
 /** Vibration and in-chat sounds are Android channel settings. */
 internal expect fun notifyAlertsAvailable(): Boolean
