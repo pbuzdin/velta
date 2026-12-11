@@ -28,7 +28,10 @@ test("setListView renders the loop view; chip syncs on every view", () => {
   const chip = app.slice(app.indexOf("function syncPlusChip"), app.indexOf("function syncHeaderButtons"));
   assert.match(chip, /getElementById\("bar-menu"\)/);
   assert.match(chip, /uiZoom\(\)/);
-  assert.match(chip, /min-width: 821px/);
+  // #801: the wide/narrow decision rides the canonical WIDE_QUERY constant
+  // (list-collapse.js) — same breakpoint as the two-pane layout.
+  assert.match(app, /import \{ initListCollapse, WIDE_QUERY \} from "\.\/list-collapse\.js";/);
+  assert.match(chip, /matchMedia\(WIDE_QUERY\)/);
   const css = read("app/css/main.css");
   assert.doesNotMatch(css, /40px \+ 12px/);
   assert.match(css, /\.list-new \{[^}]*bottom: calc\(var\(--list-bar-h\) \+ 24px\)/);
