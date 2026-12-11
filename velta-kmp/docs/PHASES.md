@@ -1217,3 +1217,5 @@ cache is #369 (see `docs/agents/release-ci.md`).
   macrobenchmarks, `benchmark` buildType) runs manually on a device.
   Still open: run the generator + benchmarks on a signed-in emulator and
   record before/after numbers (base: `15480e86`).
+
+**Link previews (branch `kmp/link-previews`):** Settings Off / Send a picture / Load on this device (`velta-link-preview`; off removes the key). Per-chat override in `velta-link-preview-chats`. With no override the chat menu shows the drawer mode. Fetch runs on this device. The composer shows a draft card. The rules test does not fetch a live site.

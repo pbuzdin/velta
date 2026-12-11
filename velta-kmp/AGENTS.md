@@ -217,6 +217,8 @@ cd ~/velta-kmp-build/velta-kmp
 ./gradlew --no-daemon :composeApp:desktopTest :composeApp:assembleDebug :composeApp:packageDistributionForCurrentOS'
 ```
 
+`ANDROID_HOME` in that recipe is the Linux SDK (`$HOME/Android/Sdk`, platform android-36, an ELF `aapt`). WSL Gradle pointed at the Windows SDK (`/mnt/c/Users/.../Android/Sdk`) sees only `aapt.exe` and reports build-tools 35.0.0 as corrupted. Do not commit `local.properties`.
+
 Full local gate = desktopTest + assembleDebug + desktop package, then CI green
 (`gh run list --workflow build-kmp.yml`). Since #507 the `build` job also
 assembles the minified release APK (debug-key fallback signing) and uploads
@@ -496,6 +498,7 @@ never run Gradle on the Windows side.
   (Compose has no visually-hidden span), and a self-mention is bold +
   underlined (#427). The history LazyColumn is `bgChat`: the shell Surface
   is `bgSidebar`, and a light incoming bubble is that same `#f4f4f4`.
+- **Link previews** (`ui/LinkPreviewRules.kt`, `ui/LinkPreviewCard.kt`): Settings radios Off / Send a picture / Load on this device (`velta-link-preview`; off removes the key; legacy `"1"` and `"on"` read as fetch). Per-chat overrides live in `velta-link-preview-chats` under `accountId:chatId`. The chat menu cycles the override and, with none, shows the drawer mode — not a separate "Follow drawer" label. Fetch loads the page on this device (the site sees this IP; the settings hint says so). The composer shows a draft card. Invites are not previews. The rules test does not fetch a live site.
 - **Chat screen gestures** (`touchGesturesEnabled` expect/actual in
   ui/PlatformBack.kt — Android on, desktop off, the web _mobileGestures
   coarse-pointer gate; rules in `ui/SwipeRules.kt`, #371): ① category

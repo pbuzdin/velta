@@ -138,7 +138,10 @@ not part of this client.
   off). **Links** on Android open in a Custom Tab inside
   Velta (an in-app page when the phone has no Custom Tab provider);
   desktop opens the system browser. Invites still join instead of
-  browsing. A strict `https://<host>/i/<token>` relay invite and a
+  browsing. Link previews are Off, Send a picture, or Load on this device
+  (`velta-link-preview`). A chat can override that choice; with no override
+  the menu shows the drawer mode. Fetch loads the page on this device. The
+  composer shows a draft card. A strict `https://<host>/i/<token>` relay invite and a
   `velta://proxy` link render as a chip and a card; confirm before a
   new account is created or the proxy is stored. `velta://ws` stays
   ordinary text. **Touch
@@ -302,7 +305,7 @@ email/password sign-in.
 Android runs the core **in-process** — `native/rpc-shim/` is a small Rust
 cdylib (Accounts + CommandApi + yerpc, one JSON-lines session) reached
 through JNI (`sendLine` / `onNativeLine`, #357). There is no listening
-port, so other apps cannot open the core. Build recipe (WSL, NDK exports) is in [AGENTS.md](AGENTS.md);
+port, so other apps cannot open the core. Build recipe (WSL, NDK exports) is in [AGENTS.md](AGENTS.md). WSL Gradle must use the Linux SDK (`$HOME/Android/Sdk`); the Windows SDK has `aapt.exe` only.
 the CI `shim` job publishes ready-made `.so` artifacts (`velta-rpc-shim-so`,
 laid out as `jniLibs/<abi>/`) and every CI APK already bundles them. The files stay out
 of git (same rule as the Tauri `binaries/`).
