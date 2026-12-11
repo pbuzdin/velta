@@ -1217,3 +1217,5 @@ cache is #369 (see `docs/agents/release-ci.md`).
   macrobenchmarks, `benchmark` buildType) runs manually on a device.
   Still open: run the generator + benchmarks on a signed-in emulator and
   record before/after numbers (base: `15480e86`).
+
+**Velta Dash (branch `kmp/dash-fetch-offer`):** a file over 6 MB in a proven 1:1 chat is offered as a `VXFER1:` card when `velta-iroh-xfer` is on. The bubble can Download, Open, Retry, or Ask for the email copy. Open unseals the blob; Save and Downloads still copy the sealed file. Android only, and only when `RpcShim.dashLinked()`. Desktop has no Dash engine. No Lufi, no Cryptex. Lists, quotes, search, and copy still use `📎 name · size`.

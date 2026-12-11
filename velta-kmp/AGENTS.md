@@ -217,6 +217,8 @@ cd ~/velta-kmp-build/velta-kmp
 ./gradlew --no-daemon :composeApp:desktopTest :composeApp:assembleDebug :composeApp:packageDistributionForCurrentOS'
 ```
 
+`ANDROID_HOME` in that recipe is the Linux SDK (`$HOME/Android/Sdk`, platform android-36, an ELF `aapt`). WSL Gradle pointed at the Windows SDK (`/mnt/c/Users/.../Android/Sdk`) sees only `aapt.exe` and reports build-tools 35.0.0 as corrupted. Do not commit `local.properties`.
+
 Full local gate = desktopTest + assembleDebug + desktop package, then CI green
 (`gh run list --workflow build-kmp.yml`). Since #507 the `build` job also
 assembles the minified release APK (debug-key fallback signing) and uploads
@@ -496,6 +498,7 @@ never run Gradle on the Windows side.
   (Compose has no visually-hidden span), and a self-mention is bold +
   underlined (#427). The history LazyColumn is `bgChat`: the shell Surface
   is `bgSidebar`, and a light incoming bubble is that same `#f4f4f4`.
+- **Velta Dash** (`ui/DashRules.kt`): a file strictly over 6 MB in a 1:1 chat with a contact who has proved Velta (`ui.velta.xfer.peer.<id>`) is offered as a `VXFER1:` card instead of the attachment. Pref `velta-iroh-xfer` is on unless `"0"`. The engine is Android-only and only when `RpcShim.dashLinked()` — a shim built before Dash fails closed. A received card can Download, show percent, Open, Retry, or Ask for the email copy. Auto-fetch stays off for groups, contact requests, text-only "all", and a configured proxy. Open in another app unseals a VLTA blob first (`unsealedBytes`); Save and Downloads still copy the sealed file. A failed offer still mails the file when it fits in 22 MB. Desktop has no Dash engine. No Lufi, no Cryptex, no composer route line. The history line still collapses the ticket to `📎 name · size` (#536).
 - **Chat screen gestures** (`touchGesturesEnabled` expect/actual in
   ui/PlatformBack.kt — Android on, desktop off, the web _mobileGestures
   coarse-pointer gate; rules in `ui/SwipeRules.kt`, #371): ① category

@@ -135,7 +135,11 @@ not part of this client.
   (.m4a) with Cancel / Send; tap a file to open it in another app (an original-named copy via
   FileProvider; "No app can open this file" offers Save as…; an HTML
   file opens in the same viewer as Show Full Message…, with JavaScript
-  off). **Links** on Android open in a Custom Tab inside
+  off). A file over 6 MB to a proven 1:1 Velta contact is offered as a Dash
+  card instead of an attachment when `velta-iroh-xfer` is on. The bubble
+  shows the name and size and can Download, Open, Retry, or Ask for the
+  email copy. Open unseals the blob. Android only, when the shim includes
+  Dash. Save and Downloads still copy the sealed file. **Links** on Android open in a Custom Tab inside
   Velta (an in-app page when the phone has no Custom Tab provider);
   desktop opens the system browser. Invites still join instead of
   browsing. A strict `https://<host>/i/<token>` relay invite and a
@@ -302,7 +306,7 @@ email/password sign-in.
 Android runs the core **in-process** — `native/rpc-shim/` is a small Rust
 cdylib (Accounts + CommandApi + yerpc, one JSON-lines session) reached
 through JNI (`sendLine` / `onNativeLine`, #357). There is no listening
-port, so other apps cannot open the core. Build recipe (WSL, NDK exports) is in [AGENTS.md](AGENTS.md);
+port, so other apps cannot open the core. Build recipe (WSL, NDK exports) is in [AGENTS.md](AGENTS.md). WSL Gradle must use the Linux SDK (`$HOME/Android/Sdk`); the Windows SDK has `aapt.exe` only.
 the CI `shim` job publishes ready-made `.so` artifacts (`velta-rpc-shim-so`,
 laid out as `jniLibs/<abi>/`) and every CI APK already bundles them. The files stay out
 of git (same rule as the Tauri `binaries/`).
