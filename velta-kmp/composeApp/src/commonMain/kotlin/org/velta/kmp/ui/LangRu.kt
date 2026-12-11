@@ -672,6 +672,8 @@ internal object LangRu {
         "{n} subscribers" to "Подписчиков: {n}",
         "{relay}: not accepting new connections (web check failed)" to "{relay}: не принимает новые подключения (веб-проверка не прошла)",
         "{relay}: offline (not accepting connections for a while)" to "{relay}: офлайн (давно не принимает подключения)",
+        "Select a chat to start messaging" to "Выберите чат, чтобы начать переписку",
+        "End-to-end encrypted · powered by chatmail relays" to "Сквозное шифрование · работает на релеях chatmail",
         "· sending" to "· отправка",
         "“Add and use” switches from the proxy in use ({name}); it stays saved." to "«Добавить и использовать» переключит с текущего прокси ({name}); он останется сохранённым.",
     )
