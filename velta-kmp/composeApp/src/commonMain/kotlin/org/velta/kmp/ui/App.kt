@@ -2951,6 +2951,11 @@ private fun SettingsScreen(model: AppModel) {
                 SettingsRadios(TEXT_ONLY_OPTIONS, model.textOnlyMode) { model.onSetTextOnlyMode(it) }
                 SettingsHint(L.t(TEXT_ONLY_HINT))
             }
+            SettingsDetails("Link previews", linkPreviewLabel(model.linkPreviewMode)) {
+                SettingsRadios(LINK_PREVIEW_OPTIONS, model.linkPreviewMode) { model.onSetLinkPreviewMode(it) }
+                SettingsHint(L.t("Send a picture attaches a snapshot; other people do not open the site."))
+                SettingsHint(L.t(LINK_PREVIEW_IP_WARNING))
+            }
             SettingsToggleRow("Strip tracking from links", model.stripTrackersOn, model::onSetStripTrackers)
             SettingsToggleRow(
                 "Show and send read receipts",
@@ -4577,6 +4582,7 @@ private fun Composer(model: AppModel) {
         )
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        LinkPreviewDraft(model)
         // Reply / edit / staged attachment: ComposerCard floats above the plate.
         model.voiceRec?.let { rec -> VoiceRecBar(model, rec) }
         model.sendError?.let {
@@ -5652,6 +5658,17 @@ private fun MessageBubble(
                                 s.link,
                                 model,
                             ) { model.askSocksProxy(s.link) }
+                        }
+                        val lpChat = message.chatId.takeIf { it > 0L } ?: (model.screen as? AppModel.Screen.Chat)?.chatId
+                        if (
+                            lpChat != null &&
+                            model.linkPreviewForChat(lpChat) == "fetch" &&
+                            !senderPreviewBlocked(model.textOnlyMode) &&
+                            receiveFetchesPreview(stableViewtype(message.viewType), message.text)
+                        ) {
+                            fetchablePreviewUrl(message.text)?.let { url ->
+                                LinkPreviewBubble(model, url, outgoing, openLinks = !selectionMode)
+                            }
                         }
                     }
                     if (message.hasHtml) {
