@@ -1533,6 +1533,7 @@ class AppModel(
      * platform core. The next connect() starts fresh. */
     fun shutdownCore() {
         stopLoopQuiet()
+        stopDashQuiet()
         core?.raw?.close()
         core = null
         transport = null
@@ -4067,6 +4068,13 @@ class AppModel(
         }
     }
 
+    fun dashEngineUp(): Boolean = dashClient != null
+
+    fun openDashLink(ticket: String) {
+        val url = DASH_LINK_PREFIX + ticket
+        openHttp?.invoke(url)
+    }
+
     /** The fetched file is already on disk. Same opener as a mailed attachment. */
     fun openDashFile(path: String, name: String) {
         scope.launch {
@@ -4097,11 +4105,40 @@ class AppModel(
                 val progress = parseDashProgress(line) ?: return@DashLineSplit
                 scope.launch { applyDashProgress(progress) }
             }
-            dashClient = VeltaDash(RpcClient(split, log = { println("velta-kmp dash: $it") }))
+            dashClient = VeltaDash(
+                RpcClient(
+                    split,
+                    log = { println("velta-kmp dash: $it") },
+                    onDead = { scope.launch { onDashDead() } },
+                ),
+            )
             dashPending.clear()
             dashPending.putAll(parsePending(platform.pref(XFER_PENDING_PREF)))
         }
         sweepDash(veltaCore, account)
+    }
+
+    private fun onDashDead() {
+        if (dashClient == null) return
+        dashClient?.close()
+        dashClient = null
+        platform.closeDash()
+        dashFetches = dashFetches.mapValues { (_, ui) ->
+            if (ui is DashFetchUi.Fetching) DashFetchUi.Retry else ui
+        }
+        dashFetching.clear()
+    }
+
+    private fun stopDashQuiet() {
+        val dash = dashClient
+        dashClient = null
+        dash?.close()
+        platform.closeDash()
+        dashFetches = emptyMap()
+        dashFetchStarted.clear()
+        dashFetching.clear()
+        dashResendSeen.clear()
+        dashPending.clear()
     }
 
     private fun applyDashProgress(progress: DashProgress) {
@@ -4183,7 +4220,12 @@ class AppModel(
         val tk = decodeXferTicket(ticket)
             ?: return if (offerFailureSendsFile(size)) DashOffer.Fallback else DashOffer.Blocked(dashTooBig("bad ticket"))
         val stored = runCatching { dash.status(listOf(tk.hash), relay)[tk.hash]?.path }.getOrNull()?.takeIf { it.isNotEmpty() }
-            ?: file.first
+            ?: runCatching { dash.status(listOf(tk.hash), relay)[tk.hash]?.path }.getOrNull()?.takeIf { it.isNotEmpty() }
+        if (stored == null) {
+            // Never fall back to the staged composer path: it is deleted after send.
+            runCatching { dash.withdraw(tk.hash, relay) }
+            return if (offerFailureSendsFile(size)) DashOffer.Fallback else DashOffer.Blocked(dashTooBig("stored copy missing"))
+        }
         val name = file.second.ifBlank { tk.name }
         dashPending[tk.hash] = PendingOffer(
             chatId = chat.chatId,
@@ -4205,23 +4247,57 @@ class AppModel(
         L.t(XFER_OFFER_TOO_BIG).replace("{error}", error).replace("{n}", (XFER_EMAIL_MAX / (1024 * 1024)).toString())
 
     private fun watchDash(messages: List<MessageObject>, chatId: Long, isGroup: Boolean) {
-        if (isGroup || dashClient == null) return
-        val selfId = chats.firstOrNull { it.isSelfTalk }?.id
+        if (isGroup) return
+        val self = chats.firstOrNull { it.isSelfTalk }
+        val item = chats.firstOrNull { it.id == chatId }
         for (message in messages) {
             val resend = parseResendRequest(message.text)
             if (resend != null) {
-                val fromSelf = selfId != null && chatId == selfId
+                if (dashClient == null) continue
+                val fromSelf = self != null && chatId == self.id
                 if (message.fromId == 1L && !fromSelf) continue
                 if (!dashResendSeen.add(message.id)) continue
                 scope.launch { honorDashResend(resend, chatId, fromSelf) }
                 continue
             }
-            if (message.fromId == 1L) continue
             val card = parseFileCard(message.text) ?: continue
             val tk = decodeXferTicket(card.ticket) ?: continue
-            if (!dashFetchStarted.add(tk.hash)) continue
-            scope.launch { runDashFetch(tk.hash, card.ticket, card.size, chatId) }
+            if (message.fromId == 1L) {
+                // Own offer synced from another device: ask that device to mail it.
+                if (chatId == self?.id || dashPending.containsKey(tk.hash) || dashFetches.containsKey(tk.hash)) continue
+                if (offerFailureSendsFile(card.size)) {
+                    dashFetches = dashFetches + (tk.hash to DashFetchUi.Ask)
+                }
+                continue
+            }
+            if (dashFetches[tk.hash] is DashFetchUi.Open || !dashFetchStarted.add(tk.hash)) continue
+            scope.launch {
+                if (dashAutoFetchAllowedNow(item)) {
+                    runDashFetch(tk.hash, card.ticket, card.size, chatId)
+                } else {
+                    dashFetches = dashFetches + (tk.hash to DashFetchUi.Waiting)
+                }
+            }
         }
+    }
+
+    private suspend fun dashAutoFetchAllowedNow(item: ChatListItem?): Boolean {
+        val veltaCore = core
+        val id = accountId
+        val proxy = if (veltaCore != null && id != null) {
+            val enabled = runCatching { veltaCore.getConfig(id, "proxy_enabled") }.getOrNull()
+            val url = runCatching { veltaCore.getConfig(id, "proxy_url") }.getOrNull()
+            enabled == "1" && !url.isNullOrBlank()
+        } else {
+            true
+        }
+        return dashAutoFetchAllowed(
+            dashOn = dashOn && dashClient != null,
+            textOnlyMode = textOnlyMode,
+            isContactRequest = item?.isContactRequest != false,
+            isSelfTalk = item?.isSelfTalk == true,
+            proxyConfigured = proxy,
+        )
     }
 
     private suspend fun runDashFetch(hash: String, ticket: String, size: Long, chatId: Long) {

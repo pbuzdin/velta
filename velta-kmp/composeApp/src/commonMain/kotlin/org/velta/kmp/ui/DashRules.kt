@@ -110,6 +110,7 @@ internal fun peerDomains(addrs: List<String>): List<String> {
 }
 
 internal sealed class DashFetchUi {
+    data object Waiting : DashFetchUi()
     data class Fetching(val done: Long, val size: Long) : DashFetchUi()
     data class Open(val path: String) : DashFetchUi()
     data object Retry : DashFetchUi()
@@ -117,6 +118,18 @@ internal sealed class DashFetchUi {
     data object Asked : DashFetchUi()
     data class Failed(val message: String) : DashFetchUi()
 }
+
+/** Web autoAllowed (iroh-xfer-ui.js): Dash dials iroh directly, so never
+ *  auto-fetch when Dash/Text-only is off, in a contact request or Saved
+ *  Messages, or while a proxy is configured (the proxy would be bypassed). */
+internal fun dashAutoFetchAllowed(
+    dashOn: Boolean,
+    textOnlyMode: String,
+    isContactRequest: Boolean,
+    isSelfTalk: Boolean,
+    proxyConfigured: Boolean,
+): Boolean =
+    dashOn && textOnlyMode != "all" && !isContactRequest && !isSelfTalk && !proxyConfigured
 
 internal data class DashProgress(val hash: String, val done: Long, val size: Long)
 

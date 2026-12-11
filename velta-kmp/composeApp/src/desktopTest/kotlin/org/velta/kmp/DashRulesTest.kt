@@ -12,6 +12,7 @@ import org.velta.kmp.ui.PendingOffer
 import org.velta.kmp.ui.XFER_EMAIL_MAX
 import org.velta.kmp.ui.XFER_THRESHOLD
 import org.velta.kmp.ui.chooseRoute
+import org.velta.kmp.ui.dashAutoFetchAllowed
 import org.velta.kmp.ui.decodeXferTicket
 import org.velta.kmp.ui.fileCardText
 import org.velta.kmp.ui.offerFailureSendsFile
@@ -52,6 +53,16 @@ class DashRulesTest {
         assertTrue(offerFailureSendsFile(XFER_EMAIL_MAX))
         assertFalse(offerFailureSendsFile(XFER_EMAIL_MAX + 1))
         assertEquals(22L * 1024 * 1024, XFER_EMAIL_MAX)
+    }
+
+    @Test
+    fun autoFetchRequiresDashOnAcceptedChatNoTextOnlyAndNoProxy() {
+        assertTrue(dashAutoFetchAllowed(true, "unknown", false, false, false))
+        assertFalse(dashAutoFetchAllowed(false, "unknown", false, false, false))
+        assertFalse(dashAutoFetchAllowed(true, "all", false, false, false))
+        assertFalse(dashAutoFetchAllowed(true, "unknown", true, false, false))
+        assertFalse(dashAutoFetchAllowed(true, "unknown", false, true, false))
+        assertFalse(dashAutoFetchAllowed(true, "unknown", false, false, true))
     }
 
     @Test
