@@ -307,7 +307,7 @@ internal class ScheduledBook(
 }
 
 internal fun schedId(now: Long): String {
-    val n = kotlin.random.Random.nextInt(0, 36 * 36 * 36 * 36 * 36 * 36)
+    val n = kotlin.random.Random.nextLong(0, 36L * 36 * 36 * 36 * 36 * 36)
     return "s" + now.toString(16) + n.toString(16).padStart(6, '0').takeLast(6)
 }
 

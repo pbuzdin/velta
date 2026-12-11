@@ -92,6 +92,13 @@ class ScheduledRulesTest {
     }
 
     @Test
+    fun defaultSchedIdGeneratesWithoutIntOverflow() {
+        val ids = (1..50).map { org.velta.kmp.ui.schedId(5_000L) }.toSet()
+        assertEquals(50, ids.size)
+        assertTrue(ids.all { it.matches(Regex("^s1388[0-9a-f]{6}$")) })
+    }
+
+    @Test
     fun presetsUseLocalCivilTimeAndHideTonightOnceItIsTooClose() {
         val morning = utc(2026, 6, 1, 8, 0)
         val civil = ::utcCivil
