@@ -2800,8 +2800,8 @@ class AppModel(
          *  app-icon switch in settings re-posts the live ones (Android). */
         fun refreshIcons() {}
 
-        /** Android channel sound/vibration. Called before each post so the
-         *  channel matches the current drawer prefs. Default no-op. */
+        /** Android channel sound/vibration. Called before each post and icon
+         *  refresh so the channel matches the current drawer prefs. Default no-op. */
         fun setMessageAlerts(sound: Boolean, vibrate: Boolean) {}
     }
 
@@ -5875,7 +5875,10 @@ class AppModel(
         platform.setPref(APP_ICON_PREF, if (c == AppIconChoice.Default) null else c.prefValue)
         platform.applyAppIcon(c.prefValue)
         // Posted notifications keep their posted icon until re-posted.
-        notifier?.refreshIcons()
+        notifier?.let {
+            it.setMessageAlerts(notifyPrefs.sounds, notifyPrefs.vibration)
+            it.refreshIcons()
+        }
     }
 
     fun openSettings() {
