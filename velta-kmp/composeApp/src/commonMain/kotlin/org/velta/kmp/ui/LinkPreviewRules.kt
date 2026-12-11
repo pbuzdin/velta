@@ -124,9 +124,10 @@ fun cycleLinkPreviewOverride(current: String?, global: String): String? {
     return null
 }
 
-/** Menu row token. Null override is "follow drawer". */
-fun linkPreviewMenuToken(override: String?): String = when (override?.let(::linkPreviewModeOf)) {
-    null -> "lp-follow"
+/** Menu row token. No override shows the drawer mode, same as the web menu. */
+fun linkPreviewMenuToken(override: String?, global: String): String = when (
+    override?.let(::linkPreviewModeOf) ?: linkPreviewModeOf(global)
+) {
     "picture" -> "lp-picture"
     "fetch" -> "lp-fetch"
     else -> "lp-off"

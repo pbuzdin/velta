@@ -342,7 +342,7 @@ class AppModel(
 
     /** List and head menus: the cycling row sits after mute. */
     private fun withLinkPreviewRow(entries: List<ChatMenuEntry>, chatId: Long): List<ChatMenuEntry> {
-        val row = ChatMenuEntry(ChatAction.CycleLinkPreview, linkPreviewMenuToken(linkPreviewOverride(chatId)), "link")
+        val row = ChatMenuEntry(ChatAction.CycleLinkPreview, linkPreviewMenuToken(linkPreviewOverride(chatId), linkPreviewMode), "link")
         val out = entries.toMutableList()
         val at = out.indexOfFirst { it.action == ChatAction.ToggleMute }
         if (at >= 0) out.add(at + 1, row) else out.add(row)
@@ -355,7 +355,7 @@ class AppModel(
         val encoded = writeLinkPreviewChats(linkPreviewChats, id, chatId, stored, linkPreviewMode)
         linkPreviewChats = parseLinkPreviewChats(encoded)
         platform.setPref(LINK_PREVIEW_CHATS_KEY, encoded)
-        val modeWord = if (stored == null) "Follow drawer" else L.t(linkPreviewLabel(stored))
+        val modeWord = L.t(linkPreviewLabel(stored ?: linkPreviewMode))
         showToast(L.t("Link previews: {mode} for this chat").replace("{mode}", modeWord))
     }
 

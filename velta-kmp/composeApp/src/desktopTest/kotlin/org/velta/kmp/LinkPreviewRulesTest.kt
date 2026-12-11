@@ -9,6 +9,7 @@ import org.velta.kmp.ui.imageIsIcon
 import org.velta.kmp.ui.isPublicIp
 import org.velta.kmp.ui.jpegDims
 import org.velta.kmp.ui.linkPreviewChatKey
+import org.velta.kmp.ui.linkPreviewMenuToken
 import org.velta.kmp.ui.linkPreviewModeOf
 import org.velta.kmp.ui.linkPreviewStored
 import org.velta.kmp.ui.parseLinkPreviewChats
@@ -45,6 +46,9 @@ class LinkPreviewRulesTest {
         assertEquals("fetch", linkPreviewStored("1"))
         assertEquals("fetch", linkPreviewStored("on"))
         assertEquals("picture", linkPreviewStored("picture"))
+        assertEquals("lp-fetch", linkPreviewMenuToken(null, "fetch"))
+        assertEquals("lp-off", linkPreviewMenuToken(null, "off"))
+        assertEquals("lp-picture", linkPreviewMenuToken("picture", "off"))
     }
 
     @Test
