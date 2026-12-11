@@ -105,4 +105,16 @@ interface CorePlatform {
 
     /** Stop the engine and release its socket. Idempotent. */
     fun closeLoop() {}
+
+    /** Android shim has the Dash engine. Desktop does not start it. */
+    fun dashAvailable(): Boolean = false
+
+    /**
+     * Start Dash rooted at [accountsDir]. Null when this platform cannot.
+     * Received files land in `<accounts>/xfer-in`.
+     */
+    fun openDash(accountsDir: String): RpcTransport? = null
+
+    /** Stop the engine. Idempotent. */
+    fun closeDash() {}
 }

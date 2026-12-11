@@ -6867,6 +6867,7 @@ pub fn run() {
             log(&format!("accounts directory: {}", accounts.display()));
 
             // #470: iroh file transfer endpoint, bound lazily on first use.
+            xfer::install_key_provider();
             app.manage(xfer::XferState::default());
 
             // Local-only P2P chat engine -- independent of the Delta Chat core,

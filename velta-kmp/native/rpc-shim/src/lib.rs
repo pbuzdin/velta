@@ -28,6 +28,11 @@ mod db_key;
 // exports (Kotlin drives it). #398/#454 light it up on desktop.
 #[cfg(target_os = "android")]
 mod loop_host;
+// Host `cargo check --tests` typechecks the bridge. The desktop sidecar
+// does not link it: Dash stays Android-only, same as Loop.
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod dash_host;
 
 /// Engine log line. `p2p.rs` calls this; it is not the core session log.
 /// stderr ALWAYS: in the desktop sidecar (#424) stdout is the RPC channel —
@@ -420,6 +425,62 @@ pub(crate) fn jni_on_loop_line(line: &str) {
 #[cfg(target_os = "android")]
 pub(crate) fn jni_on_loop_exit() {
     jni_call("onLoopExit", None);
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn jni_on_dash_line(line: &str) {
+    jni_call("onDashLine", Some(line));
+}
+
+#[cfg(all(not(target_os = "android"), test))]
+pub(crate) fn jni_on_dash_line(_line: &str) {}
+
+#[cfg(target_os = "android")]
+pub(crate) fn jni_on_dash_exit() {
+    jni_call("onDashExit", None);
+}
+
+#[cfg(all(not(target_os = "android"), test))]
+pub(crate) fn jni_on_dash_exit() {}
+
+/// JNI: `RpcShim.startDash(accountsDir) -> 1`, or -1. Does not open a port.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_kmp_core_RpcShim_startDash<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    accounts_dir: JString<'local>,
+) -> i32 {
+    if !remember_vm(&mut env) {
+        return -1;
+    }
+    let dir: String = match env.get_string(&accounts_dir) {
+        Ok(s) => s.into(),
+        Err(_) => return -1,
+    };
+    dash_host::start_dash(dir)
+}
+
+/// JNI: `RpcShim.stopDash() -> 0`. Idempotent.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_kmp_core_RpcShim_stopDash(_env: JNIEnv, _class: JClass) -> i32 {
+    dash_host::stop_dash()
+}
+
+/// JNI: `RpcShim.sendDashLine(line) -> 0`, or -1 when the engine is not up.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_kmp_core_RpcShim_sendDashLine(
+    mut env: JNIEnv,
+    _class: JClass,
+    line: JString,
+) -> i32 {
+    let line: String = match env.get_string(&line) {
+        Ok(s) => s.into(),
+        Err(_) => return -1,
+    };
+    dash_host::send_dash_line(line)
 }
 
 
