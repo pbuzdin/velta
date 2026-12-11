@@ -12,6 +12,7 @@ import org.velta.kmp.core.RpcTransport
 import org.velta.kmp.ui.AppModel
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -73,6 +74,33 @@ class RelaysTest {
             // No metadata for the second relay → every flag "not known yet".
             assertEquals("second@other.example", model.relays[1].addr)
             assertNull(model.relays[1].metadata)
+            // No pin and no configured_addr: the first transport is sending. Both are on.
+            assertTrue(model.relays[0].sending)
+            assertFalse(model.relays[1].sending)
+            assertTrue(model.relays[0].enabled)
+            assertTrue(model.relays[1].enabled)
+
+            model.useRelayForSending("second@other.example")
+            assertEquals("Use for sending", model.chatConfirm?.spec?.ok)
+            model.answerChatConfirm(true)
+            withTimeout(10_000) {
+                while (transport.requests.none { "ui.velta.send_transport" in it && "second@other.example" in it }) yield()
+            }
+            assertTrue(
+                transport.requests.any { "\"configured_addr\"" in it && "second@other.example" in it },
+                "configured_addr pin: ${transport.requests}",
+            )
+
+            model.setRelayEnabled("primary@example.org", false)
+            withTimeout(10_000) {
+                while (transport.requests.none { "set_transport_enabled" in it && "primary@example.org" in it && "false" in it }) yield()
+            }
+
+            model.stopUsingRelayForSending("primary@example.org", "second@other.example")
+            val demote = model.chatConfirm?.spec
+            assertEquals("primary@example.org", demote?.titleArgs?.get("addr"))
+            assertEquals("second@other.example", demote?.args?.get("addr"))
+            model.answerChatConfirm(false)
 
             model.removeRelay("second@other.example")
             model.answerChatConfirm(true) // #334 step 8: removal is confirmed first
