@@ -362,6 +362,7 @@ class AppModel(
         if (on == sendLaterOn) return
         sendLaterOn = on
         platform.setPref(SEND_LATER_KEY, if (on) null else "0")
+        rearmScheduledAlarm()
     }
 
     internal fun openSendLater() {
@@ -469,7 +470,28 @@ class AppModel(
         schedTick.trySend(wake)
     }
 
-    // shortcut: sends only while this process is open, add an exact alarm when KMP can send headless
+    /** Android: one alarm for [schedAlarmAt]. Desktop leaves this null. */
+    internal var armSched: ((Long?) -> Unit)? = null
+
+    internal fun rearmScheduledAlarm() {
+        armSched?.invoke(schedAlarmAt(scheduledBook.doc, sendLaterOn, platform.isAppLocked(), wallClockMillis()))
+    }
+
+    /** Alarm entry: connect if the core is down, then one due pass.
+     *  False when send-later is off, the profile is locked, or the core never came up. */
+    internal suspend fun deliverScheduled(): Boolean {
+        if (!sendLaterOn || platform.isAppLocked()) return false
+        connect()
+        val deadline = wallClockMillis() + 40_000L
+        while ((core == null || !connected) && wallClockMillis() < deadline) {
+            if (!connecting && core == null) return false
+            delay(100)
+        }
+        if (core == null || !connected) return false
+        runScheduled(true)
+        return true
+    }
+
     private suspend fun runScheduler() {
         var wake = true
         while (true) {
@@ -5952,7 +5974,10 @@ class AppModel(
         L.lang = lang
         recognizedExtraHosts = extraInviteHosts.toSet()
         platform.applyAppIcon(appIconChoice.prefValue)
-        scheduledBook.onChange = { scheduledDoc = it }
+        scheduledBook.onChange = {
+            scheduledDoc = it
+            rearmScheduledAlarm()
+        }
         scope.launch { runScheduler() }
     }
 

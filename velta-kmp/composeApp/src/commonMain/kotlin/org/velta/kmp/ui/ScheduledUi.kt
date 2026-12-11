@@ -89,11 +89,13 @@ private fun PickSheet(model: AppModel, ui: SchedUi.Pick) {
             color = Velta.tokens.textDim,
             modifier = Modifier.padding(top = 8.dp),
         )
-        Text(
-            L.t("Scheduled messages are sent only while Velta is open."),
-            style = MaterialTheme.typography.bodySmall,
-            color = Velta.tokens.textDim,
-        )
+        if (!scheduledSendsWhileClosed) {
+            Text(
+                L.t("Scheduled messages are sent only while Velta is open."),
+                style = MaterialTheme.typography.bodySmall,
+                color = Velta.tokens.textDim,
+            )
+        }
     }
 }
 
@@ -128,11 +130,13 @@ private fun BrowseSheet(model: AppModel, ui: SchedUi.Browse) {
             }
             Spacer(Modifier.height(8.dp))
         }
-        Text(
-            L.t("Scheduled messages are sent only while Velta is open."),
-            style = MaterialTheme.typography.bodySmall,
-            color = Velta.tokens.textDim,
-        )
+        if (!scheduledSendsWhileClosed) {
+            Text(
+                L.t("Scheduled messages are sent only while Velta is open."),
+                style = MaterialTheme.typography.bodySmall,
+                color = Velta.tokens.textDim,
+            )
+        }
     }
 }
 

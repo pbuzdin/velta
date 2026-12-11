@@ -18,6 +18,10 @@ internal const val SCHED_TEXT_MAX = 64 * 1024
 internal const val STALE_SENDING_MS = 2 * 60 * 1000L
 internal const val SCHED_MIN_LEAD_MS = 60_000L
 internal const val SCHED_INTERRUPT = "Interrupted while sending — check the chat before sending again"
+/** AlarmManager rejects a past trigger, and a past exact alarm fires at once. */
+internal const val SCHED_ALARM_PAD_MS = 1_000L
+/** Locked, or a wake that could not send: wait this long instead of looping. */
+internal const val SCHED_LOCK_RETRY_MS = 60_000L
 
 internal val SCHED_PRESETS = listOf("hour", "tonight", "tomorrow", "monday")
 
@@ -189,6 +193,37 @@ internal fun nextWake(doc: SchedDoc): Long? {
         if (at != null && (best == null || at < best)) best = at
     }
     return best
+}
+
+/** Android sends from an alarm. Desktop sends only while the window is open. */
+expect val scheduledSendsWhileClosed: Boolean
+
+/** When the alarm should fire. Null cancels it. A locked profile whose next
+ *  item is already due waits [SCHED_LOCK_RETRY_MS] so setExact cannot tight-loop.
+ *  An item left "sending" (process died mid-send) wakes again at the stale window. */
+internal fun schedAlarmAt(doc: SchedDoc, enabled: Boolean, locked: Boolean, now: Long): Long? {
+    if (!enabled) return null
+    val next = nextWake(doc)
+    val at = when {
+        next != null -> next
+        doc.items.any { it.status == "sending" } -> now + STALE_SENDING_MS
+        else -> return null
+    }
+    if (locked && at <= now + SCHED_ALARM_PAD_MS) return now + SCHED_LOCK_RETRY_MS
+    return at
+}
+
+/** A wake that did not send still-due mail waits out the same retry. */
+internal fun schedAlarmAfterPass(
+    doc: SchedDoc,
+    enabled: Boolean,
+    locked: Boolean,
+    now: Long,
+    sent: Boolean,
+): Long? {
+    val at = schedAlarmAt(doc, enabled, locked, now) ?: return null
+    if (!sent && at <= now + SCHED_ALARM_PAD_MS) return now + SCHED_LOCK_RETRY_MS
+    return at
 }
 
 internal fun itemsFor(doc: SchedDoc, accountId: Long?, chatId: Long?): List<SchedItem> =

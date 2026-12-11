@@ -17,8 +17,11 @@ import org.velta.kmp.ui.dueItems
 import org.velta.kmp.ui.encodeDoc
 import org.velta.kmp.ui.fromLocalInput
 import org.velta.kmp.ui.isUncertainError
+import org.velta.kmp.ui.SCHED_LOCK_RETRY_MS
 import org.velta.kmp.ui.nextWake
 import org.velta.kmp.ui.presetTime
+import org.velta.kmp.ui.schedAlarmAfterPass
+import org.velta.kmp.ui.schedAlarmAt
 import org.velta.kmp.ui.toLocalInput
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -89,6 +92,25 @@ class ScheduledRulesTest {
         assertIs<SchedResult.Rejected>(book.op(SchedOp.Claim("a")))
         assertIs<SchedResult.Ok>(book.op(SchedOp.Done("a")))
         assertTrue(book.doc.items.isEmpty())
+    }
+
+    @Test
+    fun alarmWaitsWhenLockedOrUnsentAndCancelsWhenOff() {
+        val now = 1_000_000L
+        val (doc, _) = applyOp(org.velta.kmp.ui.SchedDoc(), SchedOp.Add(1, 2, "hi", null, now + 5_000), now) { "a" }
+        assertNull(schedAlarmAt(doc, enabled = false, locked = false, now = now))
+        assertEquals(now + 5_000, schedAlarmAt(doc, enabled = true, locked = false, now = now))
+        assertEquals(now + 5_000, schedAlarmAt(doc, enabled = true, locked = true, now = now))
+        val due = doc.copy(items = listOf(doc.items.single().copy(dueAt = now - 10)))
+        assertEquals(now + SCHED_LOCK_RETRY_MS, schedAlarmAt(due, enabled = true, locked = true, now = now))
+        assertEquals(now - 10, schedAlarmAt(due, enabled = true, locked = false, now = now))
+        assertEquals(
+            now + SCHED_LOCK_RETRY_MS,
+            schedAlarmAfterPass(due, enabled = true, locked = false, now = now, sent = false),
+        )
+        assertEquals(now - 10, schedAlarmAfterPass(due, enabled = true, locked = false, now = now, sent = true))
+        val (claimed, _) = applyOp(doc, SchedOp.Claim("a"), now)
+        assertEquals(now + STALE_SENDING_MS, schedAlarmAt(claimed, enabled = true, locked = false, now = now))
     }
 
     @Test
