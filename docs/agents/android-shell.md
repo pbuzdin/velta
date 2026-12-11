@@ -107,7 +107,7 @@ up above the screen. KEEP all three parts of the fix:
 ## Mobile chat gestures (#35)
 
 Phone only. The gestures run when the page is the overlay chat column
-(`max-width: 820px`) and the pointer is not `(hover: hover) and (pointer: fine)`.
+(`max-width: 720px`) and the pointer is not `(hover: hover) and (pointer: fine)`.
 A wide window, and a narrow window with a mouse, keep the desktop layout
 and do not swipe.
 
