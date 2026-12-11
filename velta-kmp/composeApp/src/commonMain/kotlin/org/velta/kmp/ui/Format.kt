@@ -19,6 +19,30 @@ expect fun timeAgo(epochSeconds: Long): String
 /** Wall clock in unix seconds (call log timestamps; java.* is not commonMain). */
 expect fun wallClockSeconds(): Long
 
+/** Wall clock in unix milliseconds (scheduled send). */
+expect fun wallClockMillis(): Long
+
+/** Local civil time. [CivilTime.dow] is Sunday = 0, matching JS `Date.getDay()`. */
+data class CivilTime(
+    val year: Int,
+    val month: Int,
+    val day: Int,
+    val hour: Int,
+    val minute: Int,
+    val second: Int,
+    val dow: Int,
+)
+
+expect fun civilAt(epochMs: Long): CivilTime
+
+/** Local civil time → epoch ms, or null when that calendar time does not exist. */
+expect fun epochAtCivil(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int): Long?
+
+expect fun localZoneName(): String
+
+/** Weekday + day + month + time for a scheduled-message row. */
+expect fun formatDue(epochMs: Long): String
+
 /** Shell-side relay probe (#76): HTTPS GET https://domain/ with a 6 s
  * timeout; true = any HTTP response arrived (a bare TCP connect lies
  * behind fake-IP VPNs — web probe_relay). */

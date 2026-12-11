@@ -1,0 +1,122 @@
+package org.velta.kmp
+
+import java.time.Instant
+import java.time.ZoneOffset
+import org.velta.kmp.ui.CivilTime
+import org.velta.kmp.ui.SCHED_INTERRUPT
+import org.velta.kmp.ui.SCHED_KEY
+import org.velta.kmp.ui.SchedOp
+import org.velta.kmp.ui.SchedResult
+import org.velta.kmp.ui.ScheduledBook
+import org.velta.kmp.ui.STALE_SENDING_MS
+import org.velta.kmp.ui.addDays
+import org.velta.kmp.ui.applyOp
+import org.velta.kmp.ui.backoffMs
+import org.velta.kmp.ui.decodeDoc
+import org.velta.kmp.ui.dueItems
+import org.velta.kmp.ui.encodeDoc
+import org.velta.kmp.ui.fromLocalInput
+import org.velta.kmp.ui.isUncertainError
+import org.velta.kmp.ui.nextWake
+import org.velta.kmp.ui.presetTime
+import org.velta.kmp.ui.toLocalInput
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** app/js/scheduled.js ops, presets and the no-double-send claim. */
+class ScheduledRulesTest {
+    @Test
+    fun claimIsOnceUncertainIsNeverRetriedAndStaleSendBecomesUncertain() {
+        val now = 1_000_000L
+        val (doc, added) = applyOp(org.velta.kmp.ui.SchedDoc(), SchedOp.Add(1, 2, " hi ", 9, now + 5), now) { "a" }
+        assertEquals("a", (added as SchedResult.Added).id)
+        assertEquals(9L, doc.items.single().quoteId)
+
+        val (claimed, won) = applyOp(doc, SchedOp.Claim("a"), now + 5)
+        assertIs<SchedResult.Ok>(won)
+        val (_, lost) = applyOp(claimed, SchedOp.Claim("a"), now + 6)
+        assertIs<SchedResult.Rejected>(lost)
+        val (_, edited) = applyOp(claimed, SchedOp.Update("a", text = "nope"), now + 6)
+        assertIs<SchedResult.Rejected>(edited)
+
+        val (failed, _) = applyOp(claimed, SchedOp.Fail("a", "timed out", uncertain = true), now + 7)
+        assertTrue(failed.items.single().uncertain)
+        assertTrue(dueItems(failed, now + 9_999, wake = true).isEmpty())
+        assertNull(nextWake(failed))
+
+        val (certain, _) = applyOp(claimed, SchedOp.Fail("a", "relay down", uncertain = false), now + 7)
+        assertEquals(now + 7 + backoffMs(1), certain.items.single().retryAt)
+        assertTrue(dueItems(certain, now + 7, wake = false).isEmpty())
+        assertEquals(1, dueItems(certain, now + 7, wake = true).size)
+        assertEquals(backoffMs(1), 60_000L)
+        assertEquals(backoffMs(4), 60 * 60_000L)
+
+        val staleAt = now + 5 + STALE_SENDING_MS
+        val (recovered, n) = applyOp(claimed, SchedOp.Recover, staleAt)
+        assertEquals(1, (n as SchedResult.Recovered).n)
+        assertEquals(SCHED_INTERRUPT, recovered.items.single().error)
+        assertTrue(dueItems(recovered, staleAt + 1, wake = true).isEmpty())
+
+        val (clean, zero) = applyOp(doc, SchedOp.Recover, now)
+        assertEquals(0, (zero as SchedResult.Recovered).n)
+        assertEquals(doc, clean)
+
+        assertTrue(isUncertainError("connection dropped"))
+        assertTrue(!isUncertainError("relay down"))
+        val (_, blank) = applyOp(org.velta.kmp.ui.SchedDoc(), SchedOp.Add(1, 2, "  ", null, now + 1), now)
+        assertIs<SchedResult.Rejected>(blank)
+    }
+
+    @Test
+    fun bookRoundTripsAndASecondClaimLoses() {
+        val store = mutableMapOf<String, String>()
+        var now = 5_000L
+        val book = ScheduledBook(
+            read = { store[SCHED_KEY] },
+            write = { store[SCHED_KEY] = it },
+            clock = { now },
+            ids = { "a" },
+        )
+        assertIs<SchedResult.Added>(book.op(SchedOp.Add(3, 4, "later", null, now + 10)))
+        val again = decodeDoc(store[SCHED_KEY])
+        assertEquals(book.doc, again)
+        assertEquals(again, decodeDoc(encodeDoc(again)))
+        now = 5_010L
+        assertIs<SchedResult.Ok>(book.op(SchedOp.Claim("a")))
+        assertIs<SchedResult.Rejected>(book.op(SchedOp.Claim("a")))
+        assertIs<SchedResult.Ok>(book.op(SchedOp.Done("a")))
+        assertTrue(book.doc.items.isEmpty())
+    }
+
+    @Test
+    fun presetsUseLocalCivilTimeAndHideTonightOnceItIsTooClose() {
+        val morning = utc(2026, 6, 1, 8, 0)
+        val civil = ::utcCivil
+        val at: (Int, Int, Int, Int, Int) -> Long? = { y, m, d, h, min -> utc(y, m, d, h, min) }
+        assertEquals(morning + 3_600_000L, presetTime("hour", morning, civil, at))
+        val c = utcCivil(morning)
+        val (ty, tm, td) = addDays(c.year, c.month, c.day, 1)
+        assertEquals(utc(ty, tm, td, 9, 0), presetTime("tomorrow", morning, civil, at))
+        val delta = ((8 - c.dow) % 7).let { if (it == 0) 7 else it }
+        val (my, mm, md) = addDays(c.year, c.month, c.day, delta)
+        assertEquals(utc(my, mm, md, 9, 0), presetTime("monday", morning, civil, at))
+        assertEquals(utc(2026, 6, 1, 20, 0), presetTime("tonight", morning, civil, at))
+        assertNull(presetTime("tonight", utc(2026, 6, 1, 19, 59) + 30_000, civil, at))
+        assertNull(presetTime("tonight", utc(2026, 6, 1, 20, 0), civil, at))
+        assertEquals("2026-06-01T08:00", toLocalInput(morning, civil))
+        assertEquals(morning, fromLocalInput("2026-06-01T08:00") { y, m, d, h, min, _ -> utc(y, m, d, h, min) })
+        assertNull(fromLocalInput("2026-02-31T09:00") { _, _, _, _, _, _ -> null })
+        assertNull(fromLocalInput("nope") { _, _, _, _, _, _ -> 1L })
+    }
+
+    private fun utc(y: Int, m: Int, d: Int, h: Int, min: Int): Long =
+        java.time.LocalDateTime.of(y, m, d, h, min).toInstant(ZoneOffset.UTC).toEpochMilli()
+
+    private fun utcCivil(ms: Long): CivilTime {
+        val z = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC)
+        return CivilTime(z.year, z.monthValue, z.dayOfMonth, z.hour, z.minute, z.second, z.dayOfWeek.value % 7)
+    }
+}

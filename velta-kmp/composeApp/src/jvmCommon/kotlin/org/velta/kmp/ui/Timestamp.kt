@@ -1,6 +1,8 @@
 package org.velta.kmp.ui
 
+import java.time.DateTimeException
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -9,6 +11,7 @@ private val DAY = DateTimeFormatter.ofPattern("d MMM yyyy")
 private val WEEKDAY = DateTimeFormatter.ofPattern("EEE")
 private val LIST_DATE = DateTimeFormatter.ofPattern("MMM d")
 private val LIST_DATE_YEAR = DateTimeFormatter.ofPattern("MMM d, yyyy")
+private val DUE = DateTimeFormatter.ofPattern("EEE d MMM HH:mm")
 
 private val zone: ZoneId = ZoneId.systemDefault()
 
@@ -64,6 +67,24 @@ actual fun timeAgo(epochSeconds: Long): String {
 
 /** actual — wall clock (JVM targets only; both Android and desktop are JVM). */
 actual fun wallClockSeconds(): Long = System.currentTimeMillis() / 1000
+
+actual fun wallClockMillis(): Long = System.currentTimeMillis()
+
+actual fun civilAt(epochMs: Long): CivilTime {
+    val z = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault())
+    return CivilTime(z.year, z.monthValue, z.dayOfMonth, z.hour, z.minute, z.second, z.dayOfWeek.value % 7)
+}
+
+actual fun epochAtCivil(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int): Long? = try {
+    LocalDateTime.of(year, month, day, hour, minute, second).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+} catch (_: DateTimeException) {
+    null
+}
+
+actual fun localZoneName(): String = ZoneId.systemDefault().id
+
+actual fun formatDue(epochMs: Long): String =
+    DUE.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(epochMs))
 
 /** actual — HTTPS probe (web probe_relay, lib.rs:714: GET https://host/, 6 s). */
 actual suspend fun probeRelayReachable(domain: String): Boolean =
