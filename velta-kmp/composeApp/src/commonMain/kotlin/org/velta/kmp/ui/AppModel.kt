@@ -2799,6 +2799,10 @@ class AppModel(
         /** Posted notifications keep the icon they were posted with — the
          *  app-icon switch in settings re-posts the live ones (Android). */
         fun refreshIcons() {}
+
+        /** Android channel sound/vibration. Called before each post so the
+         *  channel matches the current drawer prefs. Default no-op. */
+        fun setMessageAlerts(sound: Boolean, vibrate: Boolean) {}
     }
 
     private suspend fun loadChats() {
@@ -4112,6 +4116,24 @@ class AppModel(
     /** Platform speakers toggle for the in-call bar (null = hidden). */
     val callSpeakerAvailable: Boolean get() = callSpeakerToggle != null
 
+    /** Drawer notification prefs. Before the call-ring init: that collector
+     *  reads [notifyPrefs] and a later property would still be uninitialized. */
+    internal var notifyPrefs by mutableStateOf(notifyPrivacy(platform::pref))
+        private set
+
+    fun onSetNotifyEnabled(on: Boolean) = setNotifyPref(PREF_NOTIFY, notifyOnPref(on)) { copy(enabled = on) }
+    fun onSetNotifyMentionsOnly(on: Boolean) = setNotifyPref(PREF_NOTIFY_MENTIONS, notifyMentionsPref(on)) { copy(mentionsOnly = on) }
+    fun onSetNotifyShowContent(on: Boolean) = setNotifyPref(PREF_NOTIFY_TEXT, notifyOnPref(on)) { copy(showContent = on) }
+    fun onSetNotifySystem(on: Boolean) = setNotifyPref(PREF_NOTIFY_SYSTEM, notifyOnPref(on)) { copy(system = on) }
+    fun onSetNotifyVibration(on: Boolean) = setNotifyPref(PREF_NOTIFY_VIBRATION, notifyOnPref(on)) { copy(vibration = on) }
+    fun onSetNotifySounds(on: Boolean) = setNotifyPref(PREF_NOTIFY_SOUNDS, notifyOnPref(on)) { copy(sounds = on) }
+    fun onSetNotifyCalls(on: Boolean) = setNotifyPref(PREF_NOTIFY_CALLS, notifyOnPref(on)) { copy(calls = on) }
+
+    private fun setNotifyPref(key: String, stored: String?, update: NotifyPrivacy.() -> NotifyPrivacy) {
+        notifyPrefs = notifyPrefs.update()
+        platform.setPref(key, stored)
+    }
+
     private var lastCallAudio = false
 
     init {
@@ -4134,8 +4156,11 @@ class AppModel(
         // Incoming ring: full-screen notification while ringing (locked or
         // backgrounded users see + answer it), cancelled with the ring.
         scope.launch {
-            androidx.compose.runtime.snapshotFlow { calls.state is CallState.Incoming }.collect { incoming ->
-                if (incoming) callNotifyIncoming?.invoke(calls.chatName ?: L.t("Call"))
+            androidx.compose.runtime.snapshotFlow {
+                (calls.state is CallState.Incoming) to notifyPrefs.calls
+            }.collect { (incoming, callsOn) ->
+                // In-app ring stays. This hook is only the OS call card.
+                if (incoming && callsOn) callNotifyIncoming?.invoke(calls.chatName ?: L.t("Call"))
                 else callNotifyIncomingCancel?.invoke()
             }
         }
@@ -6348,6 +6373,8 @@ class AppModel(
     }
 
     private suspend fun notifyIncoming(eventAccount: Long, chatId: Long, event: CoreEvent) {
+        val prefs = notifyPrefs
+        if (!messageNoticeAllowed(prefs.enabled, prefs.system)) return
         val current = screen
         if (appInForeground && eventAccount == accountId && current is Screen.Chat && current.chatId == chatId) return
         val n = notifier ?: return
@@ -6358,10 +6385,14 @@ class AppModel(
         val text = msg?.text.orEmpty()
         if (item?.isMuted == true && !allowsMutedMention(eventAccount, text)) return
         val fallback = L.t("New message")
+        val body = if (msg == null) fallback else noticeText(text, msg.viewType, !msg.file.isNullOrEmpty() || !msg.fileName.isNullOrEmpty(), fallback) { L.t(it) }
+        // Replies-only uses the preview body (attachment labels included), before redaction.
+        if (prefs.mentionsOnly && !mentionsOnlyAllows(body, selfForMentions(eventAccount)?.name)) return
         val group = item?.isGroup == true || item?.chatType == "Group" || item?.chatType == "Mailinglist"
             || item?.chatType == "OutBroadcast" || item?.chatType == "InBroadcast"
         val chatName = if (group) item?.name?.ifBlank { null } ?: fallback
             else msg?.sender?.let { contactDisplayName(it) }?.ifBlank { null } ?: item?.name?.ifBlank { null } ?: fallback
+        n.setMessageAlerts(prefs.sounds, prefs.vibration)
         n.notifyMessage(
             IncomingNotice(
                 accountId = eventAccount,
@@ -6369,7 +6400,7 @@ class AppModel(
                 chatName = chatName,
                 isGroup = item?.chatType == "Group" || item?.chatType == "Mailinglist",
                 senderName = noticeSenderName(msg?.overrideSenderName, msg?.sender?.let { contactDisplayName(it) }, null, chatName),
-                text = if (msg == null) fallback else noticeText(text, msg.viewType, !msg.file.isNullOrEmpty() || !msg.fileName.isNullOrEmpty(), fallback) { L.t(it) },
+                text = privacyNoticeText(body, prefs.showContent, fallback),
                 timestampMs = (msg?.timestamp?.takeIf { it > 0 } ?: wallClockSeconds()) * 1000,
                 chatAvatar = item?.avatarPath,
                 senderAvatar = msg?.sender?.profileImage,

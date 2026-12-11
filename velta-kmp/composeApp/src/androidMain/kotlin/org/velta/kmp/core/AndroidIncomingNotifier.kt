@@ -35,6 +35,11 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
     companion object {
         const val CHANNEL_ID = "messages"
 
+        /** Sound or vibration off. A new id: Android freezes channel sound
+         *  and vibration after the first create, and the loud channel may
+         *  already exist from older builds. */
+        private const val CHANNEL_QUIET = "messages-quiet"
+
         /** All message notifications share this id; the TAG makes them unique
          * (the sync service's ongoing notification uses id 1, no tag). */
         private const val NOTIFICATION_ID = 1000
@@ -48,13 +53,17 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
     private val manager: NotificationManager
         get() = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+    @Volatile private var alertSound = true
+    @Volatile private var alertVibrate = true
+
+    override fun setMessageAlerts(sound: Boolean, vibrate: Boolean) {
+        alertSound = sound
+        alertVibrate = vibrate
+    }
+
     override fun notifyIncoming(accountId: Long, chatId: Long, chatName: String, text: String) {
         val manager = manager
-        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, L.t("Messages"), NotificationManager.IMPORTANCE_HIGH),
-            )
-        }
+        ensureChannel(manager)
         val key = AppModel.notificationKey(accountId, chatId)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -67,7 +76,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, messageChannelId())
             .setSmallIcon(context.appIconSmallIconRes(context.currentAppIcon()))
             .setContentTitle(chatName)
             .setContentText(text)
@@ -111,7 +120,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         style.addMessage(notice.text, notice.timestampMs, sender)
         // Keep the conversation bounded (the system shows the last few).
         while (style.messages.size > MAX_MESSAGES) style.messages.removeAt(0)
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, messageChannelId())
             .setSmallIcon(context.appIconSmallIconRes(context.currentAppIcon()))
             .setStyle(style)
             .setContentIntent(openChat(notice.accountId, notice.chatId, key))
@@ -170,11 +179,13 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
      *  sync-service notification rebuilds itself on the next service start;
      *  these cards persist for hours and must not wait for a new message. */
     override fun refreshIcons() {
+        ensureChannel(manager)
+        val channelId = messageChannelId()
         for ((key, style) in styles) {
             val parts = key.split(":")
             val accountId = parts.getOrNull(1)?.toLongOrNull() ?: continue
             val chatId = parts.getOrNull(2)?.toLongOrNull() ?: continue
-            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            val builder = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(context.appIconSmallIconRes(context.currentAppIcon()))
                 .setStyle(style)
                 .setContentIntent(openChat(accountId, chatId, key))
@@ -189,12 +200,22 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         }
     }
 
+    private fun messageChannelId(): String =
+        if (alertSound && alertVibrate) CHANNEL_ID else CHANNEL_QUIET
+
     private fun ensureChannel(manager: NotificationManager) {
-        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, L.t("Messages"), NotificationManager.IMPORTANCE_HIGH),
-            )
+        val id = messageChannelId()
+        if (manager.getNotificationChannel(id) != null) return
+        val channel = NotificationChannel(id, L.t("Messages"), NotificationManager.IMPORTANCE_HIGH)
+        if (id == CHANNEL_QUIET) {
+            // shortcut: one quiet channel, frozen at first create. A later
+            // flip that stays quiet (sound off, vibration still on, or the
+            // reverse) does not update it. Upgrade when we delete and
+            // recreate channels.
+            if (!alertSound) channel.setSound(null, null)
+            if (!alertVibrate) channel.enableVibration(false)
         }
+        manager.createNotificationChannel(channel)
     }
 
     private fun openChat(accountId: Long, chatId: Long, key: String): PendingIntent {
