@@ -35,7 +35,7 @@ data class CivilTime(
 
 expect fun civilAt(epochMs: Long): CivilTime
 
-/** Local civil time → epoch ms, or null when that calendar time does not exist. */
+/** Local civil time → epoch ms (DST gaps shift forward per java.time), or null for invalid calendar fields. */
 expect fun epochAtCivil(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int): Long?
 
 expect fun localZoneName(): String

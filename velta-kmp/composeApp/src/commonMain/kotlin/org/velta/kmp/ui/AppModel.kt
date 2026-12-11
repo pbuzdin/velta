@@ -413,14 +413,15 @@ class AppModel(
             showToast(L.t("Type a message first, then choose Send later"))
             return
         }
-        val quote = replyTo?.id
+        val prevReply = replyTo
+        val quote = quoteAndRelock()
         val added = scheduledBook.op(SchedOp.Add(id, chat.chatId, text, quote, dueAt))
         if (added is SchedResult.Added) {
             composerText = ""
-            quoteAndRelock()
             schedUi = SchedUi.Closed
             schedTick.trySend(false)
         } else if (added is SchedResult.Rejected) {
+            replyTo = prevReply
             showToast(added.error ?: "empty or too long")
         }
     }
@@ -472,7 +473,13 @@ class AppModel(
     private suspend fun runScheduler() {
         var wake = true
         while (true) {
-            if (core != null) runScheduled(wake)
+            try {
+                if (core != null) runScheduled(wake)
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                println("velta-kmp: scheduler pass failed: $t")
+            }
             wake = false
             val at = nextWake(scheduledBook.doc)
             val wait = if (core == null || at == null) 60_000L else minOf(60_000L, maxOf(0L, at - wallClockMillis()))
