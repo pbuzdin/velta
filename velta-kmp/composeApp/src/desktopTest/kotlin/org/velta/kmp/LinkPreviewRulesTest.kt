@@ -4,6 +4,7 @@ import org.velta.kmp.ui.cycleLinkPreviewOverride
 import org.velta.kmp.ui.effectiveLinkPreview
 import org.velta.kmp.ui.fetchablePreviewUrl
 import org.velta.kmp.ui.firstLink
+import org.velta.kmp.ui.hostOf
 import org.velta.kmp.ui.imageIsIcon
 import org.velta.kmp.ui.isPublicIp
 import org.velta.kmp.ui.jpegDims
@@ -83,6 +84,7 @@ class LinkPreviewRulesTest {
         assertEquals("http://example.com/a", firstLink("http://example.com/a"))
         assertEquals(invite, firstLink("$invite https://example.com/later"))
         assertNull(fetchablePreviewUrl("$invite https://example.com/later"))
+        assertEquals("evil.example", hostOf("https://example.com@evil.example/path"))
         assertNull(fetchablePreviewUrl("https://deltachat.id/ada"))
         assertEquals("https://id.deltachat.id/ada", fetchablePreviewUrl("https://id.deltachat.id/ada"))
         assertNull(fetchablePreviewUrl(relay))

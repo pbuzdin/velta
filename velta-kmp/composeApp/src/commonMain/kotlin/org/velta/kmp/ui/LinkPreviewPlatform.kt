@@ -17,5 +17,8 @@ internal expect fun bakePreviewJpeg(preview: LinkPreview, url: String): ByteArra
 /** Writes [bytes] where the core can read them. Null on failure. */
 internal expect fun savePreviewJpeg(bytes: ByteArray): String?
 
+/** Removes a temporary baked card once the send finishes (best effort). */
+internal expect fun deletePreviewJpeg(path: String)
+
 /** data: URL the bubble can draw, or null. */
 internal expect fun decodeDataImage(dataUrl: String): ImageBitmap?

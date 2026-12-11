@@ -4119,6 +4119,7 @@ class AppModel(
         sendError = null
         sending = true
         scope.launch {
+            var bakedPath: String? = null
             try {
                 var file = attachment?.first
                 var filename = attachment?.second
@@ -4129,6 +4130,7 @@ class AppModel(
                         if (bytes == null || bytes.isEmpty()) null else savePreviewJpeg(bytes)
                     }
                     if (path != null) {
+                        bakedPath = path
                         file = path
                         filename = path.substringAfterLast('/').substringAfterLast('\\')
                     }
@@ -4151,6 +4153,7 @@ class AppModel(
                 if (composerText.isBlank()) composerText = text
                 if (pendingAttachment == null) pendingAttachment = attachment
             } finally {
+                bakedPath?.let { p -> withContext(Dispatchers.IO) { deletePreviewJpeg(p) } }
                 sending = false
             }
         }

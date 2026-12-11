@@ -238,7 +238,7 @@ private fun literalAddress(host: String): InetAddress {
     return InetAddress.getByAddress(bytes)
 }
 
-/** Target host is a SOCKS domain name. Neither socks5 nor socks5h is resolved here. */
+/** socks5h sends the target as a domain name; socks5 resolves locally first. */
 private fun socksTunnel(proxy: LinkProxy.Socks, destHost: String, destPort: Int): Socket {
     val sock = Socket()
     sock.connect(InetSocketAddress(proxy.host, proxy.port), 10_000)
@@ -269,11 +269,17 @@ private fun socksTunnel(proxy: LinkProxy.Socks, destHost: String, destPort: Int)
         }
         else -> error("socks method")
     }
-    val name = destHost.toByteArray(Charsets.UTF_8)
-    if (name.isEmpty() || name.size > 255) error("socks host")
     val req = ByteArrayOutputStream()
-    req.write(byteArrayOf(5, 1, 0, 3, name.size.toByte()))
-    req.write(name)
+    if (proxy.remoteDns) {
+        val name = destHost.toByteArray(Charsets.UTF_8)
+        if (name.isEmpty() || name.size > 255) error("socks host")
+        req.write(byteArrayOf(5, 1, 0, 3, name.size.toByte()))
+        req.write(name)
+    } else {
+        val raw = publicAddresses(destHost).first().address
+        req.write(byteArrayOf(5, 1, 0, if (raw.size == 4) 1 else 4))
+        req.write(raw)
+    }
     req.write(byteArrayOf((destPort shr 8).toByte(), (destPort and 0xff).toByte()))
     out.write(req.toByteArray())
     out.flush()
@@ -409,9 +415,21 @@ private fun gunzip(raw: ByteArray, cap: Int): ByteArray? = try {
     null
 }
 
+private fun previewTempDir(): java.io.File =
+    java.io.File(System.getProperty("java.io.tmpdir"), "velta-link-preview")
+
 actual fun savePreviewJpeg(bytes: ByteArray): String? = runCatching {
-    val dir = java.io.File(System.getProperty("java.io.tmpdir"), "velta-link-preview").apply { mkdirs() }
+    val dir = previewTempDir().apply { mkdirs() }
+    val dayAgo = System.currentTimeMillis() - 24 * 3600_000L
+    dir.listFiles()?.forEach { f -> if (f.lastModified() < dayAgo) f.delete() }
     val out = java.io.File(dir, "lp-${System.currentTimeMillis()}.jpg")
     out.writeBytes(bytes)
     out.absolutePath
 }.getOrNull()
+
+actual fun deletePreviewJpeg(path: String) {
+    runCatching {
+        val file = java.io.File(path).canonicalFile
+        if (file.parentFile == previewTempDir().canonicalFile) file.delete()
+    }
+}

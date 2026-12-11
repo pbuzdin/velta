@@ -264,7 +264,7 @@ fun hostOf(url: String): String? {
         else -> return null
     }
     if (rest.isEmpty()) return null
-    val hostport = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+    val hostport = rest.substringBefore('/').substringBefore('?').substringBefore('#').substringAfterLast('@')
     if (hostport.isEmpty()) return null
     val host = if (hostport.startsWith("[")) {
         val end = hostport.indexOf(']')
