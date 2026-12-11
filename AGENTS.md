@@ -215,6 +215,7 @@ User-facing notes are `.github/release-notes/v1.5.12.md`.
   only), 5dp under a picture caption, Velta Loop from the menu (desktop
   stays off), delete profile, sync only the active profile, storage and
   chats in common. A joined invite opens that chat.
+  Send later queues text on this device. Android arms one alarm so a due item can send while the app is closed. Desktop sends only while the window is open.
   Desktop has no PIN.
   `versionName` is 0.9.0. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
   from deltachat-android or ArcaneChat Android may be reused: keep

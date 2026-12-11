@@ -217,6 +217,8 @@ cd ~/velta-kmp-build/velta-kmp
 ./gradlew --no-daemon :composeApp:desktopTest :composeApp:assembleDebug :composeApp:packageDistributionForCurrentOS'
 ```
 
+`ANDROID_HOME` in that recipe is the Linux SDK (`$HOME/Android/Sdk`, platform android-36, an ELF `aapt`). WSL Gradle pointed at the Windows SDK (`/mnt/c/Users/.../Android/Sdk`) sees only `aapt.exe` and reports build-tools 35.0.0 as corrupted. Do not commit `local.properties`.
+
 Full local gate = desktopTest + assembleDebug + desktop package, then CI green
 (`gh run list --workflow build-kmp.yml`). Since #507 the `build` job also
 assembles the minified release APK (debug-key fallback signing) and uploads
@@ -496,6 +498,7 @@ never run Gradle on the Windows side.
   (Compose has no visually-hidden span), and a self-mention is bold +
   underlined (#427). The history LazyColumn is `bgChat`: the shell Surface
   is `bgSidebar`, and a light incoming bubble is that same `#f4f4f4`.
+- **Send later** (`ui/ScheduledRules.kt`, `ui/ScheduledUi.kt`): text only, this device, pref `velta-scheduled`. The switch `velta-send-later` is on unless `"0"`. Desktop sends only while the window is open, and the sheet says so. Android arms one alarm for the next due item (`core/SchedAlarm.kt`, `SCHEDULE_EXACT_ALARM` when the user has allowed Alarms & reminders, otherwise inexact). The receiver sends with `goAsync` even when background connection is off, and does not leave the sync service up in that case. App lock does not start the core; a due item waits a minute. Boot, package replace, clock, timezone, and the exact-alarm permission broadcast re-arm from the pref. No attachments, voice, Loop, or selected-text `>` prefix.
 - **Chat screen gestures** (`touchGesturesEnabled` expect/actual in
   ui/PlatformBack.kt — Android on, desktop off, the web _mobileGestures
   coarse-pointer gate; rules in `ui/SwipeRules.kt`, #371): ① category

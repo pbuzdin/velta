@@ -1217,3 +1217,5 @@ cache is #369 (see `docs/agents/release-ci.md`).
   macrobenchmarks, `benchmark` buildType) runs manually on a device.
   Still open: run the generator + benchmarks on a signed-in emulator and
   record before/after numbers (base: `15480e86`).
+
+**Send later (branch `kmp/send-later`):** text only, this device (`velta-scheduled`). `velta-send-later` is on unless `"0"`. Android arms one alarm (`SchedAlarm`, `SCHEDULE_EXACT_ALARM` when allowed, otherwise inexact), including while the app is closed. The receiver sends with `goAsync` and does not leave the sync service up when background connection is off. App lock waits a minute and does not start the core. Desktop sends only while the window is open. No attachments, voice, Loop, or selected-text `>` prefix.
