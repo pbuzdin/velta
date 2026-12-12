@@ -456,16 +456,6 @@ function attachmentRingHtml(label) {
   return `<span class="msg-attachment-ring" role="img" aria-label="${escapeHtml(label)}"></span>`;
 }
 
-const ATTACHMENT_VIEWTYPES = new Set(["image", "gif", "sticker", "video", "audio", "voice", "webxdc", "file", "vcard"]);
-export function attachmentProgressHtml(m, out = false) {
-  const busy = out
-    ? m.state === "pending" && ATTACHMENT_VIEWTYPES.has(m.viewtype) && !m.transfer
-    : m.downloadState === "InProgress";
-  if (!busy) return "";
-  const label = t(out ? "Sending…" : "Receiving…");
-  return `<div class="msg-attachment-progress" role="status" aria-live="polite" aria-label="${escapeHtml(label)}">${attachmentRingHtml(label)}<span>${escapeHtml(label)}</span></div>`;
-}
-
 export function fileChipHtml(m, inProgress = "") {
   const isDownloaded = m.downloadState === "Done";
   const busy = m.downloadState === "InProgress";
@@ -2971,7 +2961,6 @@ export class ChatView {
       `</span>`;
     }
 
-    bubble += attachmentProgressHtml(m, out);
     if (m.text) {
       // "Show Full Message…" (the official client's label): the core stores
       // the original body whenever the mail simplifier touched the message
@@ -3774,12 +3763,12 @@ export class ChatView {
     if (row) this._enterBubbleTextSelection(row);
   }
 
-  // Issue #35. Mobile is the overlay column (max-width 820px) without a
+  // Issue #35. Mobile is the overlay column (max-width 720px) without a
   // fine pointer. A missing matchMedia (some node tests) does not invent
   // a phone — those tests opt in by stubbing matchMedia.
   _mobileGestures() {
     try {
-      return matchMedia("(max-width: 820px)").matches
+      return matchMedia("(max-width: 720px)").matches
         && !matchMedia("(hover: hover) and (pointer: fine)").matches;
     } catch {
       return false;

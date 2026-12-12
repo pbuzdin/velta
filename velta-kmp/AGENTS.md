@@ -624,6 +624,7 @@ never run Gradle on the Windows side.
   via `loadLabel` (i18n; R.string is unreachable from Kotlin, #432).
   One fetch is bounded to 15 s (stable).
   Rules: `ui/BackgroundRules.kt`.
+  Settings › Notifications matches the web keys (`ui/NotifyPrivacy.kt`). `velta-notify` and `velta-notify-system` default on (absent; `"0"` off); both must be on or no message card is posted. `velta-notify-mentions` is replies-only and default off (`"1"` on): allow `@`, or the display name as a case-insensitive substring ("sam" matches "samantha"); a blank name matches nothing. That gate is not the muted-chat gate (`mentionsMe` + `velta-notify-muted-mentions`). `velta-notify-text` off replaces the body with "New message" and keeps the chat and sender names. `velta-notify-calls` off skips the incoming-call OS card and cancels one already posted; the in-app ring still plays. Vibration (`velta-notify-vibration`) and in-chat sounds (`velta-notify-sounds`) show only on Android. Each sound/vibration mix has its own channel (`messageChannelFor`): `messages` (both on, the id older builds made), `messages-no-vibration`, `messages-no-sound`, `messages-silent`. Ids are never deleted and recreated, because Android freezes a channel's sound and vibration at create and can restore a deleted id's old settings. The pre-release `messages-quiet` is deleted once.
 - **#334 step 11 (app layer).** Profile of a group: rename
   (`set_chat_name`; groups and channels only), members (36dp kind-single
   `AvatarTile`), add, remove.
@@ -723,7 +724,7 @@ never run Gradle on the Windows side.
   returns `[code, svg]` — the code IS the canonical invite link.
 - Creation RPCs (web rpc-core createChat): single = `create_chat_by_contact_id`,
   group = `create_group_chat(acct, name, false)` + `add_contact_to_chat`
-  loop, admin group = `create_group_with_admin` (#177/quilt #19), channel
+  loop, admin group = `create_group_with_admin` (#177), channel
   = `create_broadcast(acct, name)`. The core's `CallEnded{msg_id, chat_id}`
   event feeds the local call log.
 - `get_system_info` → map; version key is **`deltachat_core_version`**.
@@ -812,9 +813,17 @@ never run Gradle on the Windows side.
   account). `velta://ws` stays plain text — this client has no
   WebSocket transport. `http://` and a short token stay ordinary links.
 - Relays: `list_transports` → Vec<EnteredLoginParam> (sending transport
-  first, quilt #11), `get_server_metadata` → map addr→metadata (quilt #15),
-  `delete_transport(addr)`. ⚠️ `set_transport_enabled` does NOT exist yet
-  (quilt #24, issue #189).
+  first, #164), `get_server_metadata` → map addr→metadata (#168),
+  `delete_transport(addr)`, `list_transport_states`, and
+  `set_transport_enabled` (#189). The Relays screen marks `· sending`
+  and `off`. Use for sending writes `ui.velta.send_transport` (and
+  `configured_addr` when the core still accepts that key). Stop using for
+  sending moves the pin to another relay. Enable and Disable need no
+  confirm. Remove clears the pin when it names that address. A missing
+  state list treats every relay as enabled. Every relay paused shows a
+  banner. The one relay that is already sending offers only Disable and
+  Remove. The chat-list strip still owns the failover line and the C3 `W`
+  probe; the card does not.
 - Push: `set_push_device_token` is on the JSON-RPC surface (#225 — the
   pre-dispatch shim intercept is gone, the desktop sidecar answers it too).
   Token = `webpush:<url>|<pubKey>|<auth>`; `background_fetch(timeout_s)`
@@ -855,7 +864,7 @@ never run Gradle on the Windows side.
   service is `remoteMessaging` like stable's CoreService (dataSync has the
   Android 15 6 h/day cap); `onTimeout` stops it cleanly as a guard.
 - Database encryption + migration (#259 step 2): the DEK reaches the core
-  as `VELTA_DB_KEY` (patch #20 opens with it and never falls back). Before
+  as `VELTA_DB_KEY` (core patch #178 opens with it and never falls back). Before
   that, `start_core` runs `db_key::prepare` — a port of the shell's
   `db_key.rs`: each `<account>/dc.db` is classified (plain / ours /
   foreign), plaintext ones convert (`wal_checkpoint` → `sqlcipher_export`

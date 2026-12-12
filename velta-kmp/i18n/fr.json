@@ -48,5 +48,8 @@
   "Read more": "Lire la suite",
   "Show less": "Réduire",
   "File not sent: ": "Fichier non envoyé : ",
-  "connection lost": "connexion perdue"
+  "connection lost": "connexion perdue",
+  "Messages (no vibration)": "Messages (sans vibration)",
+  "Messages (no sound)": "Messages (sans son)",
+  "Messages (silent)": "Messages (silencieux)"
 }

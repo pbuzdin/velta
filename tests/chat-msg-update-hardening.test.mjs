@@ -937,7 +937,7 @@ test("the message menu has no Read up to here item", async t => {
 
 function mobileGestures(t, on) {
   globalThis.matchMedia = (q) => {
-    if (q === "(max-width: 820px)") return { matches: on };
+    if (q === "(max-width: 720px)") return { matches: on };
     if (q === "(hover: hover) and (pointer: fine)") return { matches: !on };
     return { matches: false };
   };

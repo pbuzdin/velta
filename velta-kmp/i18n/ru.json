@@ -48,5 +48,8 @@
   "Read more": "Читать далее",
   "Show less": "Свернуть",
   "File not sent: ": "Файл не отправлен: ",
-  "connection lost": "соединение потеряно"
+  "connection lost": "соединение потеряно",
+  "Messages (no vibration)": "Сообщения (без вибрации)",
+  "Messages (no sound)": "Сообщения (без звука)",
+  "Messages (silent)": "Сообщения (беззвучно)"
 }

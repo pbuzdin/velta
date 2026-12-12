@@ -218,10 +218,9 @@ private fun ChatConfirmDialog(model: AppModel) {
     val spec = pending.spec
     var text = chatMenuLabel(spec.text)
     var title = chatMenuLabel(spec.title)
-    spec.args.forEach { (k, v) ->
-        text = text.replace("{$k}", v)
-        title = title.replace("{$k}", v)
-    }
+    val titleFill = if (spec.titleArgs.isEmpty()) spec.args else spec.titleArgs
+    titleFill.forEach { (k, v) -> title = title.replace("{$k}", v) }
+    spec.args.forEach { (k, v) -> text = text.replace("{$k}", v) }
     PlatformBackHandler { model.answerChatConfirm(false) }
     SheetModal(
         title = title,
