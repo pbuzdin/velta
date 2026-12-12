@@ -693,6 +693,7 @@ internal fun MessageInfoDialog(model: AppModel, senderName: (Long) -> String?) {
             InfoRow(L.t("Sent"), formatInfoDateTime(m.timestamp))
             InfoRow(L.t("Received"), if (m.receivedTimestamp > 0) formatInfoDateTime(m.receivedTimestamp) else "—")
             InfoRow(L.t("State"), state)
+            m.sentVia?.takeIf { it.isNotBlank() }?.let { InfoRow(L.t("Sent via"), it) }
             val chips = reactionChips(m.reactions)
             if (chips.isNotEmpty()) {
                 Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

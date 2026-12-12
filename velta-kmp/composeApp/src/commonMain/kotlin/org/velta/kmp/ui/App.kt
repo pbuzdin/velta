@@ -3167,6 +3167,25 @@ private fun SettingsSection(text: String) {
 /** P4 slice 2: relay cards — one card per configured transport (issue #192). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun StrictSendRow(model: AppModel) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = model.sendStrict, onCheckedChange = { model.setSendStrict(it) })
+            Text(
+                L.t("Only send via the pinned relay"),
+                modifier = Modifier.weight(1f).clickable { model.setSendStrict(!model.sendStrict) },
+            )
+        }
+        Text(
+            L.t("No fallback: if the pinned relay fails, messages wait for it. Receiving still uses every relay. Applies to this device."),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 48.dp),
+        )
+    }
+}
+
+@Composable
 private fun RelaysScreen(model: AppModel) {
     Scaffold(
         topBar = {
@@ -3183,6 +3202,7 @@ private fun RelaysScreen(model: AppModel) {
         },
     ) { inner ->
         Column(Modifier.padding(inner)) {
+            StrictSendRow(model)
             model.relaysNotice?.let { notice ->
                 Text(
                     notice,
@@ -3264,6 +3284,7 @@ private fun RelayCardItem(
             RelayFlag("D", meta?.canIdle) // tri-state: null = not known yet
         }
         val details = buildList {
+            card.lastError?.takeIf { it.isNotBlank() }?.let { add(it) }
             meta?.comment?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
             meta?.admin?.trim()?.takeIf { it.isNotEmpty() }?.let { add(L.t("Admin: {admin}").replace("{admin}", it)) }
             val rcpt = meta?.maxSmtpRcptTo

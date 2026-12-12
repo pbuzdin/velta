@@ -180,18 +180,21 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
 - **Order:** pinned transport first, then upstream's order (most recently
   successful first, chatmail/core #8771, in 2.63) as failover. No pin, an
   empty pin, or a pin naming a removed transport = pure upstream order.
-- **Dead-pin backoff:** when the pinned transport fails to CONNECT, the
-  SMTP loop remembers it (in memory, `Smtp::velta_connect_failed`) and for
-  `VELTA_PIN_BACKOFF` = 5 min the pin is tried second, behind the most
-  recently successful transport — a dead pin costs at most one connect
-  timeout per 5 min, not one per reconnect. A successful connect clears it.
+- **Dead-pin backoff:** a connect failure and a send rejection (an SMTP
+  reply after a successful connect) both start `VELTA_PIN_BACKOFF` (5 min).
+  During that window the pin is tried last, after every other relay. A
+  successful connect clears it. The in-memory map is lost on I/O restart
+  and re-seeded from the `smtp_failure` row. A connect failure writes that
+  row only after 3 failures in a row, so one blip does not stick.
+- **Same burst:** a relay-class send error (4xx, a network drop, or a 5xx
+  other than recipient 5.1/5.2) tries the next relay immediately. The last
+  SMTP reply is kept on the message and shown if the retry limit is hit.
+  Strict pin still tries only the pinned relay.
 - **Return to the pin:** when a connection is live on another transport
   (failover, or the user just pinned a different relay) and the pin is not
   backing off, the next send drops that connection and reconnects with the
-  pin first. So sending moves back to the pinned relay at the first send
-  after the backoff window once it works again. Send errors after a
-  successful connect do not trigger the backoff (the loop disconnects and
-  retries upstream-style). I/O restart resets the in-memory backoff.
+  pin first. Sending moves back to the pinned relay at the first send after
+  the backoff window once it works again.
 - **From:** in 2.63 the SMTP envelope AND the rendered From header use the
   addr of the transport the loop is bound to (`smtp.from`, set in
   `Smtp::connect`), so From follows the pin (and a failover). On 2.63

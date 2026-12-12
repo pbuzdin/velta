@@ -66,8 +66,15 @@ pub(crate) struct Smtp {
 
     /// Velta patch (#11): when each transport last failed to connect (cleared
     /// on success). A pinned send transport that failed within
-    /// `VELTA_PIN_BACKOFF` is tried second, not first.
+    /// `VELTA_PIN_BACKOFF` is tried last, not first.
     pub(crate) velta_connect_failed: std::collections::BTreeMap<u32, tools::Time>,
+
+    /// Velta patch (#391): transports already tried for the message in
+    /// flight. `connect_configured` skips them so a rejection rotates now.
+    pub(crate) velta_skip: std::collections::BTreeSet<u32>,
+
+    /// Transport `smtp_send` just used. Survives `disconnect`.
+    pub(crate) velta_last_id: Option<u32>,
 
     /// Velta patch (#391): consecutive connect failures per transport (cleared
     /// on a successful connect). A transport is demoted persistently only
@@ -189,9 +196,114 @@ async fn velta_seed_send_failure(
     Ok(())
 }
 
-/// Velta patch (#11): moves the pinned transport to the front of upstream's
-/// order — or to second place, behind the most recently successful
-/// transport, while it is backing off.
+pub(crate) const VELTA_SMTP_LAST_ERROR_KEY: &str = "ui.velta.smtp_last_error";
+
+/// 5.1.x / 5.2.x name the recipient. Other 5xx is the relay.
+fn velta_smtp_recipient(response: &async_smtp::response::Response) -> bool {
+    matches!(
+        response.first_word(),
+        Some(word) if word.starts_with("5.1.") || word.starts_with("5.2.")
+    )
+}
+
+async fn velta_relay_error_note(context: &Context, addr: &str, err: Option<&str>) {
+    let key = addr.trim().to_lowercase();
+    if key.is_empty() {
+        return;
+    }
+    let prev = context
+        .get_ui_config(VELTA_SMTP_LAST_ERROR_KEY)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut map: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&prev).unwrap_or_default();
+    match err.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) => {
+            map.insert(
+                key,
+                serde_json::Value::String(text.chars().take(300).collect()),
+            );
+        }
+        None => {
+            map.remove(&key);
+        }
+    }
+    let blob = if map.is_empty() {
+        String::new()
+    } else {
+        serde_json::Value::Object(map).to_string()
+    };
+    if prev == blob {
+        return;
+    }
+    let value = if blob.is_empty() {
+        None
+    } else {
+        Some(blob.as_str())
+    };
+    if let Err(err) = context
+        .set_ui_config(VELTA_SMTP_LAST_ERROR_KEY, value)
+        .await
+    {
+        warn!(context, "Failed to store the relay error: {err:#}.");
+    }
+}
+
+async fn velta_stamp_attempt(
+    context: &Context,
+    msg_id: Option<MsgId>,
+    via: &str,
+    err: Option<&str>,
+) {
+    velta_relay_error_note(context, via, err).await;
+    let Some(msg_id) = msg_id else {
+        return;
+    };
+    let Ok(mut msg) = Message::load_from_db(context, msg_id).await else {
+        return;
+    };
+    msg.param.set(crate::param::Param::VeltaSmtpVia, via);
+    if let Some(text) = err.map(str::trim).filter(|text| !text.is_empty()) {
+        msg.param.set(crate::param::Param::VeltaSmtpErr, text);
+    }
+    if let Err(err) = msg.update_param(context).await {
+        warn!(
+            context,
+            "Failed to stamp the SMTP attempt on {msg_id}: {err:#}."
+        );
+    }
+}
+
+/// On a relay-class rejection, connect the next transport and send this
+/// chunk again before the 30s idle. A recipient 5.1/5.2 still fails the
+/// message. Strict pin has one candidate, so it is tried once.
+async fn velta_send_trying_relays(
+    context: &Context,
+    recipients: &[async_smtp::EmailAddress],
+    message: &str,
+    smtp: &mut Smtp,
+    msg_id: MsgId,
+) -> SendResult {
+    loop {
+        let status = smtp_send(context, recipients, message, smtp, Some(msg_id)).await;
+        if !matches!(status, SendResult::Retry) {
+            return status;
+        }
+        if let Some(id) = smtp.velta_last_id.take() {
+            smtp.velta_skip.insert(id);
+        }
+        if let Err(err) = smtp.connect_configured(context).await {
+            smtp.last_send_error = Some(format!("{err:#}"));
+            return SendResult::Retry;
+        }
+    }
+}
+
+/// Velta patch (#11, #391): moves the pinned transport to the front of
+/// upstream's order — or to the end, after every other relay, while it is
+/// backing off. Strict pin never reaches here with other candidates.
 fn velta_pin_first(
     transports: &mut Vec<(u32, ConfiguredLoginParam)>,
     pin: Option<u32>,
@@ -203,7 +315,7 @@ fn velta_pin_first(
     };
     let entry = transports.remove(pos);
     let at = if velta_pin_backed_off(connect_failed, pin) {
-        transports.len().min(1)
+        transports.len()
     } else {
         0
     };
@@ -405,6 +517,9 @@ impl Smtp {
             None
         };
         for (transport_id, lp) in transports {
+            if self.velta_skip.contains(&transport_id) {
+                continue;
+            }
             info!(context, "Trying to connect to transport {transport_id}.");
             match self
                 .connect(
@@ -423,6 +538,7 @@ impl Smtp {
                         .store(transport_id, std::sync::atomic::Ordering::SeqCst);
                     self.velta_connect_failed.remove(&transport_id);
                     self.velta_connect_streak.remove(&transport_id);
+                    velta_relay_error_note(context, &lp.addr, None).await;
                     return Ok(());
                 }
                 Err(err) => {
@@ -430,6 +546,7 @@ impl Smtp {
                         context,
                         "Failed to connect to SMTP transport {transport_id}: {err:#}."
                     );
+                    velta_relay_error_note(context, &lp.addr, Some(&format!("{err:#}"))).await;
                     // Velta patch (#391): a connect-dead relay must stay
                     // deprioritized across restarts, but one flaky connect
                     // must not make core forget a working one: persist the
@@ -556,6 +673,8 @@ async fn smtp_send(
         return SendResult::Retry;
     };
     let transport_id = connection.transport_id;
+    let via_addr = connection.from.to_string();
+    smtp.velta_last_id = Some(transport_id);
 
     let send_result = connection
         .send(context, recipients, message.as_bytes())
@@ -613,18 +732,18 @@ async fn smtp_send(
                         _ => false,
                     };
 
-                    if maybe_transient {
+                    // Velta patch (#391): 5.1/5.2 names the recipient, so the
+                    // message fails here. Any other 5xx, including 5.5.0 and
+                    // 5.7.1, is the relay: try the next one in this burst.
+                    // The reply is stored and shown if retries run out.
+                    if maybe_transient || !velta_smtp_recipient(response) {
                         info!(
                             context,
-                            "Permanent error that is likely to actually be transient, postponing retry for later."
+                            "Relay-class permanent error, trying the next relay."
                         );
                         SendResult::Retry
                     } else {
                         info!(context, "Permanent error, message sending failed.");
-                        // If we do not retry, add an info message to the chat.
-                        // Yandex error "554 5.7.1 [2] Message rejected under suspicion of SPAM; https://ya.cc/..."
-                        // should definitely go here, because user has to open the link to
-                        // resume message sending.
                         SendResult::Failure(format_err!("Permanent SMTP error: {err}"))
                     }
                 }
@@ -685,6 +804,8 @@ async fn smtp_send(
         }
     };
 
+    velta_stamp_attempt(context, msg_id, &via_addr, smtp.last_send_error.as_deref()).await;
+
     if let SendResult::Failure(err) = &status
         && let Some(msg_id) = msg_id
     {
@@ -724,6 +845,9 @@ pub(crate) fn insert_into_smtp(
 ///
 /// Removes row if the message should not be retried, otherwise increments retry count.
 pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: i64) -> Result<()> {
+    // Velta patch (#391): a new wake may try every relay again. Inside one
+    // wake, velta_skip stops a rejected relay from being dialed twice.
+    smtp.velta_skip.clear();
     if let Err(err) = smtp
         .connect_configured(context)
         .await
@@ -775,8 +899,11 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
             .await
             .context("Failed to remove message with exceeded retry limit from smtp table")?;
         if let Some(mut msg) = Message::load_from_db_optional(context, msg_id).await? {
-            message::set_msg_failed(context, &mut msg, "Number of retries exceeded the limit.")
-                .await?;
+            let text = msg
+                .velta_smtp_err()
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| "Number of retries exceeded the limit.".to_string());
+            message::set_msg_failed(context, &mut msg, &text).await?;
         }
         return Ok(());
     }
@@ -853,7 +980,7 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
                 error!(context, "Attempted to send to {sent_to_addr} twice.");
             }
         }
-        let status = smtp_send(context, chunk, body.as_str(), smtp, Some(msg_id)).await;
+        let status = velta_send_trying_relays(context, chunk, body.as_str(), smtp, msg_id).await;
         if !matches!(status, SendResult::Success) || rest.is_empty() {
             break status;
         }

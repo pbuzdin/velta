@@ -5392,6 +5392,504 @@ fn main() {
 }
 """,
     ),
+    dict(
+        id="#391 sent-via params (param.rs)",
+        file="core/src/param.rs",
+        applied="VeltaSmtpVia = b'Z'",
+        anchor="""    /// For (pre-)Message: File byte size of Post-Message attachment
+    PostMessageFileBytes = b'9',
+}
+""",
+        where="replace",
+        text="""    /// For (pre-)Message: File byte size of Post-Message attachment
+    PostMessageFileBytes = b'9',
+
+    /// Velta patch (#391): relay address that sent this message, or last tried.
+    VeltaSmtpVia = b'Z',
+
+    /// Velta patch (#391): last SMTP reply, shown when the retry limit is hit.
+    VeltaSmtpErr = b'%',
+}
+""",
+    ),
+    dict(
+        id="#391 sent-via readers (message.rs)",
+        file="core/src/message.rs",
+        applied="fn velta_smtp_via(&self)",
+        anchor="""    pub fn is_from_velta(&self) -> bool {
+        self.param.get_bool(Param::VeltaClient).unwrap_or_default()
+    }
+""",
+        where="after",
+        text="""
+    /// Velta patch (#391): relay address that sent this message, or last tried.
+    pub fn velta_smtp_via(&self) -> Option<String> {
+        self.param.get(Param::VeltaSmtpVia).map(str::to_string)
+    }
+
+    /// Velta patch (#391): last SMTP reply stored for the retry-limit failure.
+    pub fn velta_smtp_err(&self) -> Option<String> {
+        self.param.get(Param::VeltaSmtpErr).map(str::to_string)
+    }
+""",
+    ),
+    dict(
+        id="#391 sent-via field (jsonrpc message.rs)",
+        file="core/deltachat-jsonrpc/src/api/types/message.rs",
+        applied="sent_via: Option<String>",
+        anchor="""    /// An error text, if there is one.
+    error: Option<String>,
+""",
+        where="after",
+        text="""
+    /// Velta patch (#391): relay address that sent this message, or last tried.
+    sent_via: Option<String>,
+""",
+    ),
+    dict(
+        id="#391 sent-via fill (jsonrpc message.rs)",
+        file="core/deltachat-jsonrpc/src/api/types/message.rs",
+        applied="sent_via: message.velta_smtp_via()",
+        anchor="""            error: message.error(),
+""",
+        where="after",
+        text="""
+            sent_via: message.velta_smtp_via(),
+""",
+    ),
+    dict(
+        id="#391 skip set (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="velta_skip: std::collections::BTreeSet<u32>",
+        anchor="""    /// `VELTA_PIN_BACKOFF` is tried second, not first.
+    pub(crate) velta_connect_failed: std::collections::BTreeMap<u32, tools::Time>,
+""",
+        where="replace",
+        text="""    /// `VELTA_PIN_BACKOFF` is tried last, not first.
+    pub(crate) velta_connect_failed: std::collections::BTreeMap<u32, tools::Time>,
+
+    /// Velta patch (#391): transports already tried for the message in
+    /// flight. `connect_configured` skips them so a rejection rotates now.
+    pub(crate) velta_skip: std::collections::BTreeSet<u32>,
+
+    /// Transport `smtp_send` just used. Survives `disconnect`.
+    pub(crate) velta_last_id: Option<u32>,
+""",
+    ),
+    dict(
+        id="#391 pin last (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="or to the end, after every other relay",
+        anchor="""/// Velta patch (#11): moves the pinned transport to the front of upstream's
+/// order — or to second place, behind the most recently successful
+/// transport, while it is backing off.
+fn velta_pin_first(
+    transports: &mut Vec<(u32, ConfiguredLoginParam)>,
+    pin: Option<u32>,
+    connect_failed: &std::collections::BTreeMap<u32, tools::Time>,
+) {
+    let Some(pin) = pin else { return };
+    let Some(pos) = transports.iter().position(|(id, _)| *id == pin) else {
+        return;
+    };
+    let entry = transports.remove(pos);
+    let at = if velta_pin_backed_off(connect_failed, pin) {
+        transports.len().min(1)
+    } else {
+        0
+    };
+    transports.insert(at, entry);
+}
+""",
+        where="replace",
+        text="""/// Velta patch (#11, #391): moves the pinned transport to the front of
+/// upstream's order — or to the end, after every other relay, while it is
+/// backing off. Strict pin never reaches here with other candidates.
+fn velta_pin_first(
+    transports: &mut Vec<(u32, ConfiguredLoginParam)>,
+    pin: Option<u32>,
+    connect_failed: &std::collections::BTreeMap<u32, tools::Time>,
+) {
+    let Some(pin) = pin else { return };
+    let Some(pos) = transports.iter().position(|(id, _)| *id == pin) else {
+        return;
+    };
+    let entry = transports.remove(pos);
+    let at = if velta_pin_backed_off(connect_failed, pin) {
+        transports.len()
+    } else {
+        0
+    };
+    transports.insert(at, entry);
+}
+""",
+    ),
+    dict(
+        id="#391 failover helpers (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="fn velta_smtp_recipient(",
+        anchor="""/// Velta patch (#11, #391): moves the pinned transport to the front of
+""",
+        where="before",
+        text="""pub(crate) const VELTA_SMTP_LAST_ERROR_KEY: &str = "ui.velta.smtp_last_error";
+
+/// 5.1.x / 5.2.x name the recipient. Other 5xx is the relay.
+fn velta_smtp_recipient(response: &async_smtp::response::Response) -> bool {
+    matches!(
+        response.first_word(),
+        Some(word) if word.starts_with("5.1.") || word.starts_with("5.2.")
+    )
+}
+
+async fn velta_relay_error_note(context: &Context, addr: &str, err: Option<&str>) {
+    let key = addr.trim().to_lowercase();
+    if key.is_empty() {
+        return;
+    }
+    let prev = context
+        .get_ui_config(VELTA_SMTP_LAST_ERROR_KEY)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut map: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&prev).unwrap_or_default();
+    match err.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) => {
+            map.insert(
+                key,
+                serde_json::Value::String(text.chars().take(300).collect()),
+            );
+        }
+        None => {
+            map.remove(&key);
+        }
+    }
+    let blob = if map.is_empty() {
+        String::new()
+    } else {
+        serde_json::Value::Object(map).to_string()
+    };
+    if prev == blob {
+        return;
+    }
+    let value = if blob.is_empty() {
+        None
+    } else {
+        Some(blob.as_str())
+    };
+    if let Err(err) = context
+        .set_ui_config(VELTA_SMTP_LAST_ERROR_KEY, value)
+        .await
+    {
+        warn!(context, "Failed to store the relay error: {err:#}.");
+    }
+}
+
+async fn velta_stamp_attempt(
+    context: &Context,
+    msg_id: Option<MsgId>,
+    via: &str,
+    err: Option<&str>,
+) {
+    velta_relay_error_note(context, via, err).await;
+    let Some(msg_id) = msg_id else {
+        return;
+    };
+    let Ok(mut msg) = Message::load_from_db(context, msg_id).await else {
+        return;
+    };
+    msg.param.set(crate::param::Param::VeltaSmtpVia, via);
+    if let Some(text) = err.map(str::trim).filter(|text| !text.is_empty()) {
+        msg.param.set(crate::param::Param::VeltaSmtpErr, text);
+    }
+    if let Err(err) = msg.update_param(context).await {
+        warn!(
+            context,
+            "Failed to stamp the SMTP attempt on {msg_id}: {err:#}."
+        );
+    }
+}
+
+/// On a relay-class rejection, connect the next transport and send this
+/// chunk again before the 30s idle. A recipient 5.1/5.2 still fails the
+/// message. Strict pin has one candidate, so it is tried once.
+async fn velta_send_trying_relays(
+    context: &Context,
+    recipients: &[async_smtp::EmailAddress],
+    message: &str,
+    smtp: &mut Smtp,
+    msg_id: MsgId,
+) -> SendResult {
+    loop {
+        let status = smtp_send(context, recipients, message, smtp, Some(msg_id)).await;
+        if !matches!(status, SendResult::Retry) {
+            return status;
+        }
+        if let Some(id) = smtp.velta_last_id.take() {
+            smtp.velta_skip.insert(id);
+        }
+        if let Err(err) = smtp.connect_configured(context).await {
+            smtp.last_send_error = Some(format!("{err:#}"));
+            return SendResult::Retry;
+        }
+    }
+}
+
+""",
+    ),
+    dict(
+        id="#391 skip tried relays (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="velta_skip.contains(&transport_id)",
+        anchor="""        for (transport_id, lp) in transports {
+            info!(context, "Trying to connect to transport {transport_id}.");
+""",
+        where="replace",
+        text="""        for (transport_id, lp) in transports {
+            if self.velta_skip.contains(&transport_id) {
+                continue;
+            }
+            info!(context, "Trying to connect to transport {transport_id}.");
+""",
+    ),
+    dict(
+        id="#391 clear relay error on connect (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="velta_relay_error_note(context, &lp.addr, None)",
+        anchor="""                    self.velta_connect_streak.remove(&transport_id);
+                    return Ok(());
+""",
+        where="replace",
+        text="""                    self.velta_connect_streak.remove(&transport_id);
+                    velta_relay_error_note(context, &lp.addr, None).await;
+                    return Ok(());
+""",
+    ),
+    dict(
+        id="#391 note relay error on connect (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="velta_relay_error_note(context, &lp.addr, Some",
+        anchor="""                        "Failed to connect to SMTP transport {transport_id}: {err:#}."
+                    );
+                    // Velta patch (#391): a connect-dead relay must stay
+""",
+        where="replace",
+        text="""                        "Failed to connect to SMTP transport {transport_id}: {err:#}."
+                    );
+                    velta_relay_error_note(context, &lp.addr, Some(&format!("{err:#}"))).await;
+                    // Velta patch (#391): a connect-dead relay must stay
+""",
+    ),
+    dict(
+        id="#391 remember the transport (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="smtp.velta_last_id = Some(transport_id)",
+        anchor="""    let transport_id = connection.transport_id;
+""",
+        where="replace",
+        text="""    let transport_id = connection.transport_id;
+    let via_addr = connection.from.to_string();
+    smtp.velta_last_id = Some(transport_id);
+""",
+    ),
+    dict(
+        id="#391 relay-class 5xx rotates (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="velta_smtp_recipient(response)",
+        anchor="""                    if maybe_transient {
+                        info!(
+                            context,
+                            "Permanent error that is likely to actually be transient, postponing retry for later."
+                        );
+                        SendResult::Retry
+                    } else {
+                        info!(context, "Permanent error, message sending failed.");
+                        // If we do not retry, add an info message to the chat.
+                        // Yandex error "554 5.7.1 [2] Message rejected under suspicion of SPAM; https://ya.cc/..."
+                        // should definitely go here, because user has to open the link to
+                        // resume message sending.
+                        SendResult::Failure(format_err!("Permanent SMTP error: {err}"))
+                    }
+""",
+        where="replace",
+        text="""                    // Velta patch (#391): 5.1/5.2 names the recipient, so the
+                    // message fails here. Any other 5xx, including 5.5.0 and
+                    // 5.7.1, is the relay: try the next one in this burst.
+                    // The reply is stored and shown if retries run out.
+                    if maybe_transient || !velta_smtp_recipient(response) {
+                        info!(
+                            context,
+                            "Relay-class permanent error, trying the next relay."
+                        );
+                        SendResult::Retry
+                    } else {
+                        info!(context, "Permanent error, message sending failed.");
+                        SendResult::Failure(format_err!("Permanent SMTP error: {err}"))
+                    }
+""",
+    ),
+    dict(
+        id="#391 stamp the attempt (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="smtp.last_send_error.as_deref()",
+        anchor="""    if let SendResult::Failure(err) = &status
+""",
+        where="before",
+        text="""    velta_stamp_attempt(context, msg_id, &via_addr, smtp.last_send_error.as_deref()).await;
+
+""",
+    ),
+    dict(
+        id="#391 one pass per wake (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="smtp.velta_skip.clear()",
+        anchor="""pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: i64) -> Result<()> {
+    if let Err(err) = smtp
+""",
+        where="replace",
+        text="""pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: i64) -> Result<()> {
+    // Velta patch (#391): a new wake may try every relay again. Inside one
+    // wake, velta_skip stops a rejected relay from being dialed twice.
+    smtp.velta_skip.clear();
+    if let Err(err) = smtp
+""",
+    ),
+    dict(
+        id="#391 keep the last SMTP reply (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="velta_smtp_err()",
+        anchor="""            message::set_msg_failed(context, &mut msg, "Number of retries exceeded the limit.")
+                .await?;
+""",
+        where="replace",
+        text="""            let text = msg
+                .velta_smtp_err()
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| "Number of retries exceeded the limit.".to_string());
+            message::set_msg_failed(context, &mut msg, &text).await?;
+""",
+    ),
+    dict(
+        id="#391 rotate before the 30s idle (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="velta_send_trying_relays(context, chunk, body.as_str(), smtp, msg_id)",
+        anchor="""        let status = smtp_send(context, chunk, body.as_str(), smtp, Some(msg_id)).await;
+""",
+        where="replace",
+        text="""        let status = velta_send_trying_relays(context, chunk, body.as_str(), smtp, msg_id).await;
+""",
+    ),
+    dict(
+        id="#391 pin last test (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="after every other relay, not second",
+        anchor="""    // Just failed: behind the most recently successful transport.
+    failed.insert(id_bar, crate::tools::Time::now());
+    assert!(super::velta_pin_backed_off(&failed, id_bar));
+    assert_eq!(order(Some(id_bar), &failed), [id_baz, id_bar, id_foo]);
+""",
+        where="replace",
+        text="""    // Just failed: after every other relay, not second.
+    failed.insert(id_bar, crate::tools::Time::now());
+    assert!(super::velta_pin_backed_off(&failed, id_bar));
+    assert_eq!(order(Some(id_bar), &failed), [id_baz, id_foo, id_bar]);
+    failed.insert(id_foo, crate::tools::Time::now());
+    assert_eq!(order(Some(id_foo), &failed), [id_baz, id_bar, id_foo]);
+""",
+    ),
+    dict(
+        id="#391 pin last after send failure (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="backs the pin off -> the other relays go first",
+        anchor="""    // backs the pin off -> fallback (most recently successful) goes first.
+    super::record_failure(t, id_bar).await?;
+    let mut failed = std::collections::BTreeMap::new();
+    super::velta_note_send_failure(&mut failed, id_bar);
+    assert_eq!(
+        order(super::upstream_sorted_transports(t).await?, &failed),
+        [id_baz, id_bar, id_foo]
+    );
+""",
+        where="replace",
+        text="""    // backs the pin off -> the other relays go first, the pin last.
+    super::record_failure(t, id_bar).await?;
+    let mut failed = std::collections::BTreeMap::new();
+    super::velta_note_send_failure(&mut failed, id_bar);
+    assert_eq!(
+        order(super::upstream_sorted_transports(t).await?, &failed),
+        [id_baz, id_foo, id_bar]
+    );
+""",
+    ),
+    dict(
+        id="#391 seeded pin is last (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="the seeded pin is last",
+        anchor="""    super::velta_seed_send_failure(t, pin, &mut fresh).await?;
+    assert!(super::velta_pin_backed_off(&fresh, id_bar));
+    assert_eq!(
+        order(super::upstream_sorted_transports(t).await?, &fresh),
+        [id_baz, id_bar, id_foo]
+    );
+""",
+        where="replace",
+        text="""    super::velta_seed_send_failure(t, pin, &mut fresh).await?;
+    assert!(super::velta_pin_backed_off(&fresh, id_bar));
+    // the seeded pin is last
+    assert_eq!(
+        order(super::upstream_sorted_transports(t).await?, &fresh),
+        [id_baz, id_foo, id_bar]
+    );
+""",
+    ),
+    dict(
+        id="#391 recipient 5xx does not rotate (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="fn test_velta_smtp_recipient_does_not_rotate()",
+        anchor="""async fn rows(t: &TestContext, table: &str, id: u32) -> Result<usize> {
+""",
+        where="before",
+        text="""fn velta_reply(word: &str) -> async_smtp::response::Response {
+    async_smtp::response::Response::new(
+        async_smtp::response::Code {
+            severity: async_smtp::response::Severity::PermanentNegativeCompletion,
+            category: async_smtp::response::Category::MailSystem,
+            detail: async_smtp::response::Detail::One,
+        },
+        vec![word.to_string()],
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_smtp_recipient_does_not_rotate() -> Result<()> {
+    assert!(super::velta_smtp_recipient(&velta_reply(
+        "5.1.1 user unknown"
+    )));
+    assert!(super::velta_smtp_recipient(&velta_reply(
+        "5.2.2 mailbox full"
+    )));
+    assert!(!super::velta_smtp_recipient(&velta_reply("5.7.1 rejected")));
+    assert!(!super::velta_smtp_recipient(&velta_reply(
+        "5.5.0 Service unavailable"
+    )));
+    let mut params = crate::param::Params::new();
+    params.set(crate::param::Param::VeltaSmtpVia, "bar@example.net");
+    params.set(crate::param::Param::VeltaSmtpErr, "550 5.7.1 no");
+    let parsed: crate::param::Params = params.to_string().parse()?;
+    assert_eq!(
+        parsed.get(crate::param::Param::VeltaSmtpVia),
+        Some("bar@example.net")
+    );
+    assert_eq!(
+        parsed.get(crate::param::Param::VeltaSmtpErr),
+        Some("550 5.7.1 no")
+    );
+    Ok(())
+}
+
+""",
+    ),
 ]
 
 

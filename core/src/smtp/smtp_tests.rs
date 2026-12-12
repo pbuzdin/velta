@@ -135,10 +135,12 @@ async fn test_velta_pin_backoff() -> Result<()> {
 
     assert_eq!(order(Some(id_bar), &failed), [id_bar, id_baz, id_foo]);
 
-    // Just failed: behind the most recently successful transport.
+    // Just failed: after every other relay, not second.
     failed.insert(id_bar, crate::tools::Time::now());
     assert!(super::velta_pin_backed_off(&failed, id_bar));
-    assert_eq!(order(Some(id_bar), &failed), [id_baz, id_bar, id_foo]);
+    assert_eq!(order(Some(id_bar), &failed), [id_baz, id_foo, id_bar]);
+    failed.insert(id_foo, crate::tools::Time::now());
+    assert_eq!(order(Some(id_foo), &failed), [id_baz, id_bar, id_foo]);
 
     // Backoff expired: first again.
     let long_ago =
@@ -152,6 +154,44 @@ async fn test_velta_pin_backoff() -> Result<()> {
     failed.insert(upstream[0].0, crate::tools::Time::now());
     super::velta_pin_first(&mut only, Some(upstream[0].0), &failed);
     assert_eq!(only.len(), 1);
+    Ok(())
+}
+
+fn velta_reply(word: &str) -> async_smtp::response::Response {
+    async_smtp::response::Response::new(
+        async_smtp::response::Code {
+            severity: async_smtp::response::Severity::PermanentNegativeCompletion,
+            category: async_smtp::response::Category::MailSystem,
+            detail: async_smtp::response::Detail::One,
+        },
+        vec![word.to_string()],
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_smtp_recipient_does_not_rotate() -> Result<()> {
+    assert!(super::velta_smtp_recipient(&velta_reply(
+        "5.1.1 user unknown"
+    )));
+    assert!(super::velta_smtp_recipient(&velta_reply(
+        "5.2.2 mailbox full"
+    )));
+    assert!(!super::velta_smtp_recipient(&velta_reply("5.7.1 rejected")));
+    assert!(!super::velta_smtp_recipient(&velta_reply(
+        "5.5.0 Service unavailable"
+    )));
+    let mut params = crate::param::Params::new();
+    params.set(crate::param::Param::VeltaSmtpVia, "bar@example.net");
+    params.set(crate::param::Param::VeltaSmtpErr, "550 5.7.1 no");
+    let parsed: crate::param::Params = params.to_string().parse()?;
+    assert_eq!(
+        parsed.get(crate::param::Param::VeltaSmtpVia),
+        Some("bar@example.net")
+    );
+    assert_eq!(
+        parsed.get(crate::param::Param::VeltaSmtpErr),
+        Some("550 5.7.1 no")
+    );
     Ok(())
 }
 
@@ -261,13 +301,13 @@ async fn test_velta_pin_yields_to_send_failure() -> Result<()> {
     };
 
     // Pin rejected a send: upstream records the failure, the send path
-    // backs the pin off -> fallback (most recently successful) goes first.
+    // backs the pin off -> the other relays go first, the pin last.
     super::record_failure(t, id_bar).await?;
     let mut failed = std::collections::BTreeMap::new();
     super::velta_note_send_failure(&mut failed, id_bar);
     assert_eq!(
         order(super::upstream_sorted_transports(t).await?, &failed),
-        [id_baz, id_bar, id_foo]
+        [id_baz, id_foo, id_bar]
     );
 
     // After a restart the backoff map is empty, but the smtp_failure row is
@@ -280,9 +320,10 @@ async fn test_velta_pin_yields_to_send_failure() -> Result<()> {
     );
     super::velta_seed_send_failure(t, pin, &mut fresh).await?;
     assert!(super::velta_pin_backed_off(&fresh, id_bar));
+    // the seeded pin is last
     assert_eq!(
         order(super::upstream_sorted_transports(t).await?, &fresh),
-        [id_baz, id_bar, id_foo]
+        [id_baz, id_foo, id_bar]
     );
 
     // Backoff expired: the pin is retried first again.

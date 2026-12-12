@@ -257,6 +257,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         val pin = runCatching { getConfig(accountId, SEND_TRANSPORT_KEY) }.getOrNull()
         val configured = runCatching { getConfig(accountId, "configured_addr") }.getOrNull()
         val send = relaySendAddr(transports.map { it.addr }, pin, configured)
+        val errors = runCatching { relayLastErrors(getConfig(accountId, "ui.velta.smtp_last_error")) }.getOrNull().orEmpty()
         return transports.map { transport ->
             val enabled = enabledByAddr?.entries
                 ?.firstOrNull { it.key.equals(transport.addr, ignoreCase = true) }
@@ -266,6 +267,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
                 metaByAddr[transport.addr],
                 enabled = enabled,
                 sending = send != null && transport.addr.equals(send, ignoreCase = true),
+                lastError = errors.entries.firstOrNull { it.key.equals(transport.addr, ignoreCase = true) }?.value,
             )
         }
     }

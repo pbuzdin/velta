@@ -945,24 +945,20 @@ not `std::time::Instant`: `Instant::now()` panics on wasm32 (#331).
 
 ### #391. Send failover: next relay in-burst + dead-pin memory (core/src/smtp.rs)
 
-**Status: partial — connect-failure persistence shipped (1 of 3 acceptance
-items), follow-up: demotion only after a streak.** A failed connect used to
-call upstream's `record_failure` at once, which also deletes `smtp_success`:
-one flaky connect made core forget a working relay, and — with a pin — the
-surviving `smtp_failure` row backed the pin off for `VELTA_PIN_BACKOFF` (300 s)
-after every restart (`velta_seed_send_failure`). Now `Smtp` counts consecutive
-connect failures per transport in memory (`velta_connect_streak`, cleared on a
-successful connect); only the `VELTA_CONNECT_DEMOTE_AFTER`-th (3) failure in a
-row calls `record_failure`, so a connect-dead relay still stays deprioritized
-across restarts while a single blip changes nothing persistent. The in-memory
-`velta_connect_failed` backoff (#11) still covers the current burst, and
-send-time server rejections keep upstream's immediate `record_failure`.
-Test: `test_velta_connect_failure_demotes_after_streak`. The in-burst *connect*
-failover loop already existed. Deferred with reason: in-burst failover on
-*send* (DATA) relay-class errors — the message waits/re-queues today instead of
-rotating the transport in the same burst — needs a multi-transport
-SMTP-failure harness to verify. Last-SMTP-response "on the bubble" stamping is
-app/UI side (`last_send_error` already recorded on the connection). Re-anchor
+**Status: patched locally (quilt ops "#391 …", 20 ops, 5 files).** Connect
+demotion after 3 failures in a row stays (`velta_connect_streak`,
+`test_velta_connect_failure_demotes_after_streak`). A relay-class send error
+(4xx, network drop, 5xx other than recipient 5.1/5.2) now tries the next
+relay in the same wake; already-tried transports are skipped so the dead one
+is not dialed again. Recipient 5.1/5.2 still fails that message. Strict pin
+is still the only candidate. During `VELTA_PIN_BACKOFF` the pin is last, not
+second. The relay address and the last SMTP reply are stored on the message
+(`Param::VeltaSmtpVia` / `VeltaSmtpErr`); when retries run out the bubble
+shows that reply instead of "Number of retries exceeded the limit." Each
+relay's last error is also in `ui.velta.smtp_last_error` for the Relays
+screen. Web and KMP message info show "Sent via". KMP Relays has the same
+strict checkbox as the web. Test: `test_velta_smtp_recipient_does_not_rotate`,
+`test_velta_pin_backoff`, `test_velta_pin_yields_to_send_failure`. Re-anchor
 on core upgrades.
 
 ### #684. First-unread lookup is an N+1 walk (deltachat-jsonrpc/src/api.rs)
