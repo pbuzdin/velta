@@ -16,6 +16,7 @@ const expectedPaths = [
   "packages/attachment-crypto/**",
   "packages/db-key-core/**",
   "packages/velta-p2p/**",
+  "packages/velta-xfer/**",
   "scripts/build-tauri-frontend.mjs",
   "velta-app/package.json",
   "velta-app/package-lock.json",

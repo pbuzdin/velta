@@ -7522,7 +7522,27 @@ dependencies = [
  "velta-attachment",
  "velta-dbkey",
  "velta-p2p",
+ "velta-xfer",
  "yerpc",
+]
+
+[[package]]
+name = "velta-xfer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "data-encoding",
+ "getrandom 0.2.17",
+ "iroh 0.35.0",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "socket2 0.5.10",
+ "tempfile",
+ "tokio",
+ "velta-attachment",
+ "windows 0.59.0",
 ]
 
 [[package]]

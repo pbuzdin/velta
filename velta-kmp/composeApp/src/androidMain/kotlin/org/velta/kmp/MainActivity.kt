@@ -136,7 +136,8 @@ class MainActivity : FragmentActivity() {
                 val dayAgo = System.currentTimeMillis() - 24 * 3600_000L
                 dir.listFiles()?.forEach { f -> if (f.lastModified() < dayAgo) f.deleteRecursively() }
                 val copy = File(File(dir, System.currentTimeMillis().toString()).apply { mkdirs() }, org.velta.kmp.ui.safeOpenName(name))
-                File(path).copyTo(copy, overwrite = true)
+                val plain = org.velta.kmp.ui.unsealedBytes(path)
+                if (plain != null) copy.writeBytes(plain) else File(path).copyTo(copy, overwrite = true)
                 val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", copy)
                 val ext = copy.name.substringAfterLast('.', "").lowercase()
                 val byExt = if (ext.isEmpty()) null else android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)

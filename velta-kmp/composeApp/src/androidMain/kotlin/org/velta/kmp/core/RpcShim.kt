@@ -40,6 +40,15 @@ object RpcShim {
     /** One Loop request line. 0 = queued, -1 = engine is not up. */
     external fun sendLoopLine(line: String): Int
 
+    /** Start the Dash engine. 1 = up, -1 = failed. No listening port. */
+    external fun startDash(accountsDir: String): Int
+
+    /** Stop the Dash engine. Idempotent; returns 0. */
+    external fun stopDash(): Int
+
+    /** One Dash request line. 0 = queued, -1 = engine is not up. */
+    external fun sendDashLine(line: String): Int
+
     /**
      * Plaintext bytes of a blob. Core seals attachments at rest under the
      * session key, so image decoders cannot read the file directly; legacy
@@ -171,6 +180,87 @@ object RpcShim {
     fun onLoopLine(line: String) {
         val listener = synchronized(this) { loopLineListener } ?: return
         listener(line)
+    }
+
+    @Volatile
+    private var dashSymbols: Boolean? = null
+
+    /** Old builds of the shim lack these symbols. Cached after one probe. */
+    fun dashLinked(): Boolean {
+        dashSymbols?.let { return it }
+        if (!available) return false
+        val ok = try {
+            stopDash()
+            true
+        } catch (t: UnsatisfiedLinkError) {
+            println("velta-kmp: dash symbols missing: $t")
+            false
+        }
+        dashSymbols = ok
+        return ok
+    }
+
+    @Volatile
+    private var dashRunning = false
+
+    @Volatile
+    private var dashGeneration = 0
+
+    private var dashLineListener: ((String) -> Unit)? = null
+    private var dashExitListener: (() -> Unit)? = null
+
+    fun setDashListeners(line: ((String) -> Unit)?, exit: (() -> Unit)?) = synchronized(this) {
+        dashLineListener = line
+        dashExitListener = exit
+    }
+
+    fun stopDashOnce(): Int {
+        synchronized(this) {
+            if (!dashRunning) return 0
+            dashRunning = false
+            dashGeneration++
+            dashLineListener = null
+            dashExitListener = null
+        }
+        return stopDash()
+    }
+
+    /** One engine per process. A second call while it is up reuses it. */
+    fun startDashOnce(accountsDir: String): Int {
+        val seen = synchronized(this) {
+            if (dashRunning) return 1
+            dashGeneration
+        }
+        val code = startDash(accountsDir)
+        return synchronized(this) {
+            if (code > 0 && dashGeneration == seen) {
+                dashRunning = true
+                1
+            } else if (dashGeneration != seen) {
+                -1
+            } else {
+                code
+            }
+        }
+    }
+
+    @JvmStatic
+    fun onDashLine(line: String) {
+        val listener = synchronized(this) { dashLineListener } ?: return
+        listener(line)
+    }
+
+    @JvmStatic
+    fun onDashExit() {
+        val listener = synchronized(this) {
+            dashGeneration++
+            dashRunning = false
+            dashLineListener = null
+            val exit = dashExitListener
+            dashExitListener = null
+            exit
+        }
+        listener?.invoke()
     }
 
     @JvmStatic

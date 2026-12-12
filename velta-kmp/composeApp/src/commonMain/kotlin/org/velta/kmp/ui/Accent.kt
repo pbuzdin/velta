@@ -243,7 +243,16 @@ object Accent {
                 accentText = toColor(accentText),
             )
         } else {
+            // Link-preview card on the own bubble: --bg-hover composited over
+            // the derived bubble. Re-check the --lp-out-* inks there (#802).
+            val lpCard = hexOf(opaque(base.bgHover, toColor(bubbleOut)))
+            val lpHost = ensureContrast(hexOf(base.lpOutHost), lpCard, 4.5, dir)
+            val lpTitle = ensureContrast(hexOf(base.lpOutTitle), lpCard, 4.5, dir)
+            val lpDesc = ensureContrast(hexOf(base.lpOutDesc), lpCard, 4.5, dir)
             base.copy(
+                lpOutHost = toColor(lpHost),
+                lpOutTitle = toColor(lpTitle),
+                lpOutDesc = toColor(lpDesc),
                 accent = toColor(accent),
                 onAccent = toColor(onAccent),
                 onBadge = toColor(onAccent),

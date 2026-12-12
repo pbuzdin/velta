@@ -105,7 +105,7 @@ Unmounted rows are kept in `_rowCache` and reused when the signature matches. `r
 
 ### Non-Goals
 
-- KMP. `FileCard` in `velta-kmp/composeApp/src/commonMain/kotlin/org/velta/kmp/ui/App.kt` is the core `viewtype == "File"` card (44dp accent circle, `viewTypeIcon`, two-line ellipsis). `markdownAnnotated` (`Markdown.kt`) has no `VXFER1:` short-circuit, so a Dash offer on KMP still renders as plain text, ticket included. This design does not port Dash or hide that ticket.
+- KMP, for these web-card PRs. `FileCard` in `velta-kmp/composeApp/src/commonMain/kotlin/org/velta/kmp/ui/App.kt` is the core `viewtype == "File"` card (44dp accent circle, `viewTypeIcon`, two-line ellipsis). This web grid was not ported. A later KMP change short-circuits `VXFER1:` in `markdownAnnotated` to `📎 name · size` and adds offer and fetch (`DashOfferRow`): Download, Open, Retry, Ask. Open unseals the blob. Save and Downloads still copy the sealed file. Desktop has no Dash engine.
 - Changing `chooseRoute`, thresholds (6 MB / 22 MB), tickets, `xfer.rs`, or the email fallback.
 - Turning a ticket that has no preview into a core file/video message, or giving that ticket a `<video>` / lightbox poster. A video row with no dimensions is the 260px `.msg-video` band, and that height is the jump the ticket card avoids. When history already paints `.msg-image` or `.msg-video`, that preview stays. See Image and video.
 - A progress bar. Percent stays in the status string.
@@ -564,7 +564,7 @@ A 2px track that is always in the layout (opacity 0 when idle) would not change 
 
 ### 6. Port the card to KMP in the same change
 
-Different renderer, no `xfer.rs` on the KMP shim, and `markdownAnnotated` would need a ticket parser plus a secret-hiding rule before any of this layout matters. Doing the visual grid there without the engine would only hide a ticket the KMP app cannot fetch. These PRs do not add that parser and do not hide the `VXFER1:` line. The ticket stays visible on KMP until a separate change. Not a PR in this plan.
+Different renderer, no `xfer.rs` on the KMP shim, and `markdownAnnotated` would need a ticket parser plus a secret-hiding rule before any of this layout matters. Doing the visual grid there without the engine would only hide a ticket the KMP app cannot fetch. These web PRs do not add that parser. A later KMP branch hides the ticket as `📎 name · size` and can fetch. It does not implement this visual grid.
 
 ## Security & Privacy Considerations
 
@@ -607,7 +607,7 @@ Settled. None of these four is still open.
 
 1. **Error text.** Decided: the `ERRORS` sentence is fully visible in `.xfer-foot`, beside the time. It wraps there when it does not fit. It does not join the icon grid. One scroller notify when the wrap changes the integer height. Sent, receiving, percent, and received stay one foot line. PR 1 owns the foot. PR 2's height guard is the notify.
 2. **Open for video.** Decided: this visual pass still calls `openHttp` on the media URL. A follow-up, outside the three PRs, sends `.mp4` through the in-app lightbox. That handler must know the path is a Dash file, and it must not call `open_document` on the sealed path. Not a fourth PR.
-3. **KMP.** Decided: leave it out. These PRs stay on the web card. `markdownAnnotated` keeps showing the `VXFER1:` line, ticket included, until a separate parser. Do not add a KMP hide to the PR plan.
+3. **KMP.** Decided for these web PRs: leave the visual grid out. A later branch short-circuits the ticket to `📎 name · size` and adds offer and fetch. It does not implement this web grid.
 4. **Extensions.** Decided: a two-part allow-list. `tar.gz` and `tar.bz2` stay one extension. Last-suffix remains the default for everything else, including `.mp4`. PR 1 owns `splitFileName`.
 
 ## References
@@ -623,11 +623,11 @@ Settled. None of these four is still open.
 - `tests/iroh-xfer.test.mjs`, `tests/bubble-label-contrast.test.mjs`, `tests/chat-msg-update-hardening.test.mjs`
 - `docs/agents/p2p.md` — “Velta Dash — automatic iroh file transfer”
 - `velta-kmp/.../App.kt` — `FileCard`, `viewTypeIcon` (not this card)
-- `velta-kmp/.../Markdown.kt` — `markdownAnnotated` (no ticket short-circuit)
+- `velta-kmp/.../Markdown.kt` — `markdownAnnotated` short-circuits a `VXFER1:` body to `📎 name · size` on the KMP Dash branch. These web-card PRs did not add that.
 
 ## Key Decisions
 
-1. **Restyle the web Dash card, do not add a second card and do not touch KMP.** The screenshot is `xferCardHtml` inside the shared web bubble. KMP’s `FileCard` is a different viewtype and does not parse `VXFER1:`. These PRs do not add a parser and do not hide that ticket line.
+1. **Restyle the web Dash card, do not add a second card and do not touch KMP.** The screenshot is `xferCardHtml` inside the shared web bubble. KMP’s `FileCard` is a different viewtype and does not parse `VXFER1:`. These PRs do not add a parser and do not hide that ticket line. A later KMP branch hides the ticket as the short line and adds offer and fetch. It does not implement this web grid.
 2. **The message stays viewtype text.** Core cannot hang the received file off this message, and other clients depend on the readable fallback lines. The bubble chrome (tail, meta, ticks, menu) stays.
 3. **Two-row grid, name and meta separated.** The bug is the flex line, not a missing ellipsis helper. Status, badge, and Open leave the filename’s line.
 4. **One-line name, extension preserved, no JS measurement.** `splitFileName` plus a shrinking flex base. `.tar.gz` and `.tar.bz2` are the only two-part extensions. Everything else, including `.mp4`, keeps the last suffix. Layout height does not depend on measuring canvas text, so paints cannot feedback into the scroller.

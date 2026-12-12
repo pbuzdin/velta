@@ -11,8 +11,8 @@ import kotlinx.serialization.json.longOrNull
 /**
  * Velta Dash offer text (#470). The wire message carries a Delta Chat
  * explainer plus a `VXFER1:` ticket. Velta never shows the explainer or
- * the ticket: the web draws a file card, and KMP (no card yet) shows a
- * short "📎 name · size" line. Same rules as app/js/iroh-xfer.js.
+ * the ticket: the bubble draws a file row, and quotes and the chat list
+ * use a short "📎 name · size" line. Same rules as app/js/iroh-xfer.js.
  */
 
 internal const val XFER_TICKET_PREFIX = "VXFER1:"
@@ -25,6 +25,9 @@ private val NAME_SIZE_PATTERNS = listOf(
 )
 
 internal data class XferCard(val name: String, val size: Long, val ticket: String)
+
+/** Fields the card and the pending map need. `exp` is 0 when the ticket omits it. */
+internal data class XferTicket(val hash: String, val name: String, val size: Long, val exp: Long)
 
 internal fun parseFileCard(text: String): XferCard? {
     val ticket = findTicket(text) ?: return null
@@ -60,7 +63,7 @@ private fun isTicketChar(c: Char): Boolean =
     c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '_' || c == '-'
 
 @OptIn(ExperimentalEncodingApi::class)
-private fun ticketNameSize(ticket: String): Pair<String, Long>? {
+internal fun decodeXferTicket(ticket: String): XferTicket? {
     val raw = ticket.trim().removePrefix(XFER_TICKET_PREFIX)
     if (raw == ticket.trim()) return null
     return try {
@@ -68,12 +71,22 @@ private fun ticketNameSize(ticket: String): Pair<String, Long>? {
         val pad = (4 - padded.length % 4) % 4
         val json = Base64.Default.decode(padded + "=".repeat(pad)).decodeToString()
         val obj = Json.parseToJsonElement(json).jsonObject
+        if (obj["v"]?.jsonPrimitive?.longOrNull != 1L) return null
+        val hash = obj["hash"]?.jsonPrimitive?.contentOrNull ?: return null
+        if (!hash.matches(Regex("^[0-9a-f]{64}$"))) return null
         val name = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() } ?: return null
         val size = obj["size"]?.jsonPrimitive?.longOrNull ?: return null
-        name to size
+        if (size < 0) return null
+        val exp = obj["exp"]?.jsonPrimitive?.longOrNull ?: 0L
+        XferTicket(hash, name, size, exp)
     } catch (_: Exception) {
         null
     }
+}
+
+private fun ticketNameSize(ticket: String): Pair<String, Long>? {
+    val decoded = decodeXferTicket(ticket) ?: return null
+    return decoded.name to decoded.size
 }
 
 internal fun looksLikeXferExplainer(text: String): Boolean {

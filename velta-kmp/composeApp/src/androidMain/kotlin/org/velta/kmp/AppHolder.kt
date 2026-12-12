@@ -54,6 +54,8 @@ object AppHolder {
                 } else if (org.velta.kmp.push.AndroidPushBridge.needsTokenClear(appContext)) {
                     created.onPushUnregistered()
                 }
+                created.armSched = { at -> org.velta.kmp.core.SchedAlarm.arm(appContext, at) }
+                created.rearmScheduledAlarm()
                 model = created
             }
         }

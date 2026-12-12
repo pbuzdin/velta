@@ -35,6 +35,9 @@ open class ScriptedRpcTransport(private val script: Map<String, String>) : RpcTr
             "get_connectivity_html" to "\"\"",
             // Accounts screen reads the proxy; an unscripted call must not hang.
             "get_config" to "null",
+            // Relay cards read pause state. Missing answer hangs refreshRelays.
+            "list_transport_states" to "[]",
+            "set_transport_enabled" to "null",
             // Every chat open reads its pin tray.
             "get_pinned_messages" to "[]",
             // Resume / login / switch mirror the auto-download limit.

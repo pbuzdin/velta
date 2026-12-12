@@ -154,7 +154,7 @@ data class TransportLogin(
 )
 
 /**
- * Relay capabilities per `JsonrpcTransportServerMetadata` (quilt patch #15).
+ * Relay capabilities per `JsonrpcTransportServerMetadata` (core patch #168).
  * Tri-state flags: null = not known yet (IMAP capabilities only exist after
  * the relay's first connection). Server-reported strings are plain text.
  */
@@ -174,7 +174,34 @@ data class ServerMetadata(
 data class RelayCard(
     val addr: String,
     val metadata: ServerMetadata? = null,
+    /** False when the user paused this relay (core patch #189). Missing state = on. */
+    val enabled: Boolean = true,
+    /** The address new messages go out through (pin, else configured, else first). */
+    val sending: Boolean = false,
 )
+
+/** One row of `list_transport_states` (core patch #189). */
+@Serializable
+internal data class TransportState(
+    val addr: String = "",
+    val enabled: Boolean = true,
+)
+
+/** Pin key the web writes (`rpc-core.js` SEND_TRANSPORT_KEY). Per device. */
+internal const val SEND_TRANSPORT_KEY = "ui.velta.send_transport"
+
+/**
+ * Which address is "sending": a pin that names a configured transport,
+ * else `configured_addr`, else the first transport. Comparison is
+ * case-insensitive, same as the web `sameAddr`.
+ */
+internal fun relaySendAddr(addrs: List<String>, pin: String?, configured: String?): String? {
+    fun match(candidate: String?): String? {
+        val c = candidate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return addrs.firstOrNull { it.equals(c, ignoreCase = true) }
+    }
+    return match(pin) ?: match(configured) ?: addrs.firstOrNull()
+}
 
 /**
  * Parsed QR (core `Qr` oneOf, tagged by `kind`). Only the fields the join

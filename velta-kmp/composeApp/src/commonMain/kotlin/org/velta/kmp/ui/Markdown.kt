@@ -55,9 +55,8 @@ internal fun markdownAnnotated(
     // textColor is the bubble ink; emphasis uses the default span color.
     if (text.isBlank()) return AnnotatedString(text)
     val builder = AnnotatedString.Builder()
-    // Velta Dash (#470): never show the Delta Chat explainer or the ticket.
-    // The web draws a file card; until KMP has one, replace the offer with
-    // a short "📎 name · size" line (old "Velta Beam" wording too).
+    // Velta Dash (#470): quotes, the list, and search show the short line.
+    // The bubble itself draws the file row when the text is a card.
     val source = xferDisplayText(text) ?: text
     val lines = source.split("\n")
         .filter { !it.startsWith("VXFER1:") && !it.startsWith("VXFER-RESEND:") }

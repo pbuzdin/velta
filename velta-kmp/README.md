@@ -86,8 +86,10 @@ not part of this client.
   feed the same paths; a contact/group invite on a fresh install picks a
   relay near the inviter and joins after setup.
 - **Relays** — Menu → Relays: one card per transport with C/I/P/D
-  capability flags and relay-provided details; remove (with stable's
-  confirm; the last relay cannot be removed).
+  capability flags and relay-provided details. Use for sending, stop
+  using, enable, or disable (`set_transport_enabled`). Remove still
+  confirms; the last relay cannot be removed, and removing the sending
+  relay clears that pin. A banner shows when every relay is paused.
 - **Accounts** — Menu → Accounts switcher; the core's selected account persists across
   restarts (probed), so the choice survives with zero local storage.
   **Add as a second device** shows a backup QR until the other device
@@ -119,7 +121,10 @@ not part of this client.
   Camera / File / Stickers — camera capture via FileProvider), a
   thumbnail preview of a staged file and a crop/draw editor for
   pictures, and a floating card above the composer for reply, edit and
-  attachment. A pinned-messages tray sits in the chat, with an Unread
+  attachment. Send later queues this device's text (`velta-send-later` stays
+  on unless `"0"`). Android fires one alarm for the next due item, including
+  while the app is closed. Desktop sends only while the window is open.
+  A pinned-messages tray sits in the chat, with an Unread
   messages line and a go-down button when you have scrolled up. Quick
   reactions, sticker picker, and delivery-state glyphs. Chat rows carry
   the web anatomy: 22%-radius avatar tiles (identity matrix, saved/device
@@ -135,10 +140,17 @@ not part of this client.
   (.m4a) with Cancel / Send; tap a file to open it in another app (an original-named copy via
   FileProvider; "No app can open this file" offers Save as…; an HTML
   file opens in the same viewer as Show Full Message…, with JavaScript
-  off). **Links** on Android open in a Custom Tab inside
+  off). A file over 6 MB to a proven 1:1 Velta contact is offered as a Dash
+  card instead of an attachment when `velta-iroh-xfer` is on. The bubble
+  shows the name and size and can Download, Open, Retry, or Ask for the
+  email copy. Open unseals the blob. Android only, when the shim includes
+  Dash. Save and Downloads still copy the sealed file. **Links** on Android open in a Custom Tab inside
   Velta (an in-app page when the phone has no Custom Tab provider);
   desktop opens the system browser. Invites still join instead of
-  browsing. A strict `https://<host>/i/<token>` relay invite and a
+  browsing. Link previews are Off, Send a picture, or Load on this device
+  (`velta-link-preview`). A chat can override that choice; with no override
+  the menu shows the drawer mode. Fetch loads the page on this device. The
+  composer shows a draft card. A strict `https://<host>/i/<token>` relay invite and a
   `velta://proxy` link render as a chip and a card; confirm before a
   new account is created or the proxy is stored. `velta://ws` stays
   ordinary text. **Touch
@@ -162,7 +174,7 @@ not part of this client.
   limit and text-only mode use the same keys as the shipping app.
   Settings persist per platform under the same keys the web app uses.
 - **Security** — on Android, database encryption at rest (Keystore-wrapped DEK →
-  `VELTA_DB_KEY`, patch #20 contract; on-disk db verified ciphertext).
+  `VELTA_DB_KEY`, core patch #178 contract; on-disk db verified ciphertext).
   Accounts → App lock is the strong biometric or device credential.
   Beside it, an app-lock PIN of 6 or more characters wraps the same key
   (`dbkey.pin.wrap`). Locked means the core never starts. Auto-lock after
@@ -195,7 +207,13 @@ not part of this client.
   clear when the chat is opened or read elsewhere; a tap switches to the
   right account and opens the chat. A silent sync notification can
   reopen the app. Visible unseen messages get `markseen_msgs` (read
-  receipts). Read/delivered/failed, reactions, chat and contact changes
+  receipts). Message alerts and the system toast default on. Replies-only
+  defaults off: allow `@`, or the display name as a case-insensitive
+  substring. Hiding content shows "New message" and keeps the chat and
+  sender names. Call alerts can be turned off; the in-app ring still plays.
+  Vibration and in-chat sounds appear only on Android. Both on uses the
+  `messages` channel; any other mix uses `messages-quiet`, recreated when
+  those flags change. Read/delivered/failed, reactions, chat and contact changes
   and chat-list events update live (#334). (Background delivery still
   needs the relay-side UnifiedPush notifier.)
 - **Look** — `VeltaTheme` built from tokens generated from Velta
@@ -302,7 +320,7 @@ email/password sign-in.
 Android runs the core **in-process** — `native/rpc-shim/` is a small Rust
 cdylib (Accounts + CommandApi + yerpc, one JSON-lines session) reached
 through JNI (`sendLine` / `onNativeLine`, #357). There is no listening
-port, so other apps cannot open the core. Build recipe (WSL, NDK exports) is in [AGENTS.md](AGENTS.md);
+port, so other apps cannot open the core. Build recipe (WSL, NDK exports) is in [AGENTS.md](AGENTS.md). WSL Gradle must use the Linux SDK (`$HOME/Android/Sdk`); the Windows SDK has `aapt.exe` only.
 the CI `shim` job publishes ready-made `.so` artifacts (`velta-rpc-shim-so`,
 laid out as `jniLibs/<abi>/`) and every CI APK already bundles them. The files stay out
 of git (same rule as the Tauri `binaries/`).

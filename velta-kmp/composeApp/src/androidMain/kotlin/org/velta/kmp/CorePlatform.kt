@@ -8,6 +8,7 @@ import org.velta.kmp.ui.APP_ICON_PREF
 import org.velta.kmp.ui.launcherAliasState
 import org.velta.kmp.ui.notificationIconName
 import org.velta.kmp.core.CorePlatform
+import org.velta.kmp.core.JniDashTransport
 import org.velta.kmp.core.JniLoopTransport
 import org.velta.kmp.core.JniRpcTransport
 import org.velta.kmp.core.RpcShim
@@ -79,6 +80,28 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
             RpcShim.stopLoopOnce()
         } catch (t: Throwable) {
             println("velta-kmp: loop stop threw: $t")
+        }
+    }
+
+    override fun dashAvailable(): Boolean = RpcShim.available && RpcShim.dashLinked()
+
+    override fun openDash(accountsDir: String): RpcTransport? {
+        if (!dashAvailable()) return null
+        return try {
+            val code = RpcShim.startDashOnce(accountsDir)
+            if (code <= 0) null else JniDashTransport()
+        } catch (t: Throwable) {
+            println("velta-kmp: dash start threw: $t")
+            null
+        }
+    }
+
+    override fun closeDash() {
+        if (!RpcShim.available) return
+        try {
+            RpcShim.stopDashOnce()
+        } catch (t: Throwable) {
+            println("velta-kmp: dash stop threw: $t")
         }
     }
 

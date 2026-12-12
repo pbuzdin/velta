@@ -173,6 +173,24 @@ class SmallFixesTest {
     }
 
     @Test
+    fun scheduleSendConsumesTheReplyQuote() {
+        val t = transport()
+        run(t) { model ->
+            model.openChat(model.chats.first())
+            until { model.screen is AppModel.Screen.Chat }
+            model.replyTo = MessageObject(id = 3, text = "q")
+            model.composerText = "later reply"
+            model.openSendLater()
+            model.commitSchedule(org.velta.kmp.ui.wallClockMillis() + 60_000L)
+            assertNull(model.replyTo)
+            assertEquals("", model.composerText)
+            val stored = model.scheduledDoc.items.single()
+            assertEquals(3L, stored.quoteId)
+            assertEquals("later reply", stored.text)
+        }
+    }
+
+    @Test
     fun stickerPickerRefetchesPacksEachOpen() {
         val t = transport()
         run(t) { model ->

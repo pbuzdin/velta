@@ -24,6 +24,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -100,6 +102,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -246,6 +250,7 @@ fun App(model: AppModel) {
             if (!model.locked) CallOverlay(model)
             // #334 step 5: chat-list / ⋮ menus, their confirmations, group invite.
             if (!model.locked) ChatMenuHost(model)
+            if (!model.locked) ScheduledHost(model)
             if (!model.locked && model.localNameDraft != null) LocalNameDialog(model)
             if (!model.locked && model.ephemeralDraft != null) EphemeralDialog(model)
             if (!model.locked && model.batteryPromptOpen) BatteryPromptDialog(model)
@@ -2189,6 +2194,10 @@ private fun AppMenu(model: AppModel, onClose: () -> Unit) {
                         onClose()
                         model.chats.firstOrNull { it.isSelfTalk }?.let { model.openChat(it) }
                     }
+                    MenuRow(VeltaIcons.clock, L.t("Scheduled messages")) {
+                        onClose()
+                        model.openScheduledList(null)
+                    }
                     MenuRow(VeltaIcons.invite, L.t("Invite friends (QR)")) {
                         onClose()
                         if (model.listView != "qr") model.toggleListView("qr")
@@ -2886,6 +2895,7 @@ private fun SettingsScreen(model: AppModel) {
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 )
                 SettingsToggleRow("Hyphenate long words (English, Russian)", model.hyphensOn, model::onSetHyphens)
+                SettingsToggleRow("Send later", model.sendLaterOn, model::onSetSendLater)
                 if (glassComposerAvailable()) {
                     SettingsToggleRow("Liquid glass composer", model.glassComposer, model::onSetGlassComposer)
                 }
@@ -2927,7 +2937,16 @@ private fun SettingsScreen(model: AppModel) {
                 SettingsHint(L.t("Some launchers take a moment to update the icon, or may close the app."))
             }
             SettingsDetails("Notifications") {
+                SettingsToggleRow("Notifications", model.notifyPrefs.enabled, model::onSetNotifyEnabled)
+                SettingsToggleRow("Replies only (skip the rest)", model.notifyPrefs.mentionsOnly, model::onSetNotifyMentionsOnly)
                 SettingsToggleRow("Notify me when mentioned in muted chats", model.mentionInMuted, model::onSetMentionInMuted)
+                SettingsToggleRow("Show message content", model.notifyPrefs.showContent, model::onSetNotifyShowContent)
+                SettingsToggleRow("System notification for new messages", model.notifyPrefs.system, model::onSetNotifySystem)
+                if (notifyAlertsAvailable()) {
+                    SettingsToggleRow("Vibration", model.notifyPrefs.vibration, model::onSetNotifyVibration)
+                    SettingsToggleRow("In-chat sounds", model.notifyPrefs.sounds, model::onSetNotifySounds)
+                }
+                SettingsToggleRow("Calls", model.notifyPrefs.calls, model::onSetNotifyCalls)
                 // Stable drawer "Use background connection" (Android only).
                 if (model.backgroundCapable) {
                     SettingsToggleRow("Use background connection", model.backgroundConnection, model::onSetBackgroundConnection)
@@ -2951,6 +2970,11 @@ private fun SettingsScreen(model: AppModel) {
                 SettingsRadios(TEXT_ONLY_OPTIONS, model.textOnlyMode) { model.onSetTextOnlyMode(it) }
                 SettingsHint(L.t(TEXT_ONLY_HINT))
             }
+            SettingsDetails("Link previews", linkPreviewLabel(model.linkPreviewMode)) {
+                SettingsRadios(LINK_PREVIEW_OPTIONS, model.linkPreviewMode) { model.onSetLinkPreviewMode(it) }
+                SettingsHint(L.t("Send a picture attaches a snapshot; other people do not open the site."))
+                SettingsHint(L.t(LINK_PREVIEW_IP_WARNING))
+            }
             SettingsToggleRow("Strip tracking from links", model.stripTrackersOn, model::onSetStripTrackers)
             SettingsToggleRow(
                 "Show and send read receipts",
@@ -2958,6 +2982,14 @@ private fun SettingsScreen(model: AppModel) {
                 model::onSetReadReceipts,
                 sub = L.t("Off also stops seen-status sync between your own devices"),
             )
+            if (model.dashAvailable()) {
+                SettingsToggleRow(
+                    "Velta Dash",
+                    model.dashOn,
+                    model::onSetDash,
+                    sub = L.t(XFER_SETTING_HINT),
+                )
+            }
             SettingsDetails("Invite link domains") {
                 model.inviteDomains().forEach { host ->
                     Row(
@@ -3164,8 +3196,25 @@ private fun RelaysScreen(model: AppModel) {
             } else {
                 LazyColumn {
                     items(model.relays, key = { it.addr }) { card ->
-                        RelayCardItem(card) { model.removeRelay(card.addr) }
+                        val other = model.relays.firstOrNull { !it.addr.equals(card.addr, ignoreCase = true) }?.addr
+                        RelayCardItem(
+                            card,
+                            onSend = { model.useRelayForSending(card.addr) },
+                            onDemote = other?.let { addr -> { model.stopUsingRelayForSending(card.addr, addr) } },
+                            onToggle = { model.setRelayEnabled(card.addr, !card.enabled) },
+                            onRemove = { model.removeRelay(card.addr) },
+                        )
                         HorizontalDivider()
+                    }
+                    if (model.relays.all { !it.enabled }) {
+                        item {
+                            Text(
+                                L.t("All relays are paused — the profile is offline until one is enabled."),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
                     }
                     item {
                         // Stable puts these words in the letters' titles
@@ -3184,14 +3233,24 @@ private fun RelaysScreen(model: AppModel) {
 }
 
 @Composable
-private fun RelayCardItem(card: org.velta.kmp.core.RelayCard, onRemove: () -> Unit) {
+private fun RelayCardItem(
+    card: org.velta.kmp.core.RelayCard,
+    onSend: () -> Unit,
+    onDemote: (() -> Unit)?,
+    onToggle: () -> Unit,
+    onRemove: () -> Unit,
+) {
     val meta = card.metadata
+    val marks = buildList {
+        if (card.sending) add(L.t("· sending"))
+        if (!card.enabled) add(L.t("off"))
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                card.addr,
+                if (marks.isEmpty()) card.addr else "${card.addr} ${marks.joinToString(" ")}",
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                color = if (card.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
             RelayFlag("C", meta?.hasTurn == true)
@@ -3213,10 +3272,16 @@ private fun RelayCardItem(card: org.velta.kmp.core.RelayCard, onRemove: () -> Un
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = onRemove) {
-                Text(L.t("Remove"), color = MaterialTheme.colorScheme.error)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (card.sending) {
+                if (onDemote != null) {
+                    TextButton(onClick = onDemote) { Text(L.t("Stop using for sending")) }
+                }
+            } else {
+                TextButton(onClick = onSend) { Text(L.t("Use for sending")) }
             }
+            TextButton(onClick = onToggle) { Text(L.t(if (card.enabled) "Disable" else "Enable")) }
+            TextButton(onClick = onRemove) { Text(L.t("Remove"), color = MaterialTheme.colorScheme.error) }
         }
     }
 }
@@ -4637,6 +4702,7 @@ private fun Composer(model: AppModel) {
         )
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        LinkPreviewDraft(model)
         // Reply / edit / staged attachment: ComposerCard floats above the plate.
         model.voiceRec?.let { rec -> VoiceRecBar(model, rec) }
         model.sendError?.let {
@@ -4712,6 +4778,22 @@ private fun Composer(model: AppModel) {
         // buttons, a 48dp-min 16dp-radius input wrap on bgSidebar, no Material
         // chrome. Icons ride --ico-5 (26px); send is accentText when armed.
         // ponytail: no P2P groups in this client, so that hide stays false until Loop.
+        val schedAccount = model.accountId
+        if (openChat != null && schedAccount != null) {
+            val schedN = itemsFor(model.scheduledDoc, schedAccount, openChat.chatId).size
+            if (schedN > 0) {
+                TextButton(
+                    onClick = { model.openScheduledList(openChat.chatId) },
+                    modifier = Modifier.padding(start = 8.dp).semantics {
+                        contentDescription = L.t("{n} scheduled messages in this chat").replace("{n}", schedN.toString())
+                    },
+                ) {
+                    Icon(VeltaIcons.clock, contentDescription = null, modifier = Modifier.size(16.dp), tint = Velta.tokens.textDim)
+                    Spacer(Modifier.width(6.dp))
+                    Text(L.t("{n} scheduled").replace("{n}", schedN.toString()), color = Velta.tokens.textDim)
+                }
+            }
+        }
         val p2pGroup = false
         val stickerInMenu = showStickersInMenu(p2pGroup)
         Row(
@@ -4732,6 +4814,7 @@ private fun Composer(model: AppModel) {
                     stickersInMenu = stickerInMenu,
                     cameraAvailable = model.cameraCapture != null,
                     voiceAvailable = model.voiceRecorder != null,
+                    sendLater = model.sendLaterOn,
                     onDismiss = { showAttachMenu = false },
                     onPick = { kind ->
                         showAttachMenu = false
@@ -4750,6 +4833,10 @@ private fun Composer(model: AppModel) {
                         showAttachMenu = false
                         model.startVoice()
                     },
+                    onSendLater = {
+                        showAttachMenu = false
+                        model.openSendLater()
+                    },
                 )
             }
             Row(
@@ -4765,6 +4852,15 @@ private fun Composer(model: AppModel) {
                     onValueChange = { model.composerText = it },
                     modifier = Modifier
                         .weight(1f)
+                        .onPreviewKeyEvent { e ->
+                            if (e.type == KeyEventType.KeyDown && e.key == Key.Enter && e.isShiftPressed &&
+                                (e.isCtrlPressed || e.isMetaPressed)
+                            ) {
+                                model.openSendLater()
+                                return@onPreviewKeyEvent true
+                            }
+                            false
+                        }
                         .onPreviewKeyEvent { e ->
                             // Picker keys run before anything else (web
                             // mentions.handleKey); Shift+Enter stays a newline.
@@ -4815,24 +4911,32 @@ private fun Composer(model: AppModel) {
             }
             Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                 // Stable: while recording, Send stops and sends the voice message.
+                // Long-press is "Send later" (web contextmenu / 500 ms hold).
                 val recording = model.voiceRec != null
-                IconButton(
-                    onClick = {
-                        if (recording) {
-                            model.stopVoice(true)
-                        } else {
-                            focus.clearFocus()
-                            keyboard?.hide()
-                            model.send()
-                        }
-                    },
-                    enabled = recording || !model.sending &&
-                        (model.composerText.isNotBlank() || model.pendingAttachment != null),
-                    modifier = Modifier.size(48.dp),
+                val armed = recording || !model.sending &&
+                    (model.composerText.isNotBlank() || model.pendingAttachment != null)
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .semantics { contentDescription = L.t("Send") }
+                        .combinedClickable(
+                            enabled = armed,
+                            onClick = {
+                                if (recording) {
+                                    model.stopVoice(true)
+                                } else {
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                    model.send()
+                                }
+                            },
+                            onLongClick = { if (!recording) model.openSendLater() },
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         VeltaIcons.send,
-                        contentDescription = L.t("Send"),
+                        contentDescription = null,
                         modifier = Modifier.size(26.dp),
                         tint = if (!recording && (model.sending || (model.composerText.isBlank() && model.pendingAttachment == null))) {
                             Velta.tokens.textDim
@@ -4856,11 +4960,13 @@ private fun AttachMenu(
     stickersInMenu: Boolean,
     cameraAvailable: Boolean,
     voiceAvailable: Boolean,
+    sendLater: Boolean,
     onDismiss: () -> Unit,
     onPick: (AppModel.AttachKind) -> Unit,
     onStickers: () -> Unit,
     onCamera: () -> Unit,
     onVoice: () -> Unit,
+    onSendLater: () -> Unit,
 ) {
     if (!expanded) return
     val gap = with(LocalDensity.current) { 4.dp.roundToPx() }
@@ -4883,6 +4989,9 @@ private fun AttachMenu(
                 }
                 if (stickersInMenu) {
                     AttachMenuItem(VeltaIcons.sticker, L.t("Stickers")) { onDismiss(); onStickers() }
+                }
+                if (sendLater) {
+                    AttachMenuItem(VeltaIcons.clock, L.t("Send later")) { onDismiss(); onSendLater() }
                 }
             }
         }
@@ -5525,7 +5634,14 @@ private fun MessageBubble(
                         "Webxdc" -> Box(Modifier.tapOpens { model.openWebxdc(message.id, message.fileName ?: message.viewType) }) { FileCard(message, tokens) }
                         else -> {}
                     }
-                    if (message.text.isNotBlank()) {
+                    val dashCard = remember(message.id, message.text) { parseFileCard(message.text) }
+                    if (dashCard != null) {
+                        DashOfferRow(model, dashCard, tokens, outgoing)
+                        val caption = remember(message.text) { dashCaption(message.text) }
+                        if (caption.isNotBlank()) {
+                            Text(caption, fontSize = model.msgFont.sp, color = tokens.text)
+                        }
+                    } else if (message.text.isNotBlank()) {
                         var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                         var expanded by remember(message.id, message.text) { mutableStateOf(false) }
                         // Latch while collapsed: once open, hasVisualOverflow goes false.
@@ -5712,6 +5828,17 @@ private fun MessageBubble(
                                 s.link,
                                 model,
                             ) { model.askSocksProxy(s.link) }
+                        }
+                        val lpChat = message.chatId.takeIf { it > 0L } ?: (model.screen as? AppModel.Screen.Chat)?.chatId
+                        if (
+                            lpChat != null &&
+                            model.linkPreviewForChat(lpChat) == "fetch" &&
+                            !senderPreviewBlocked(model.textOnlyMode) &&
+                            receiveFetchesPreview(stableViewtype(message.viewType), message.text)
+                        ) {
+                            fetchablePreviewUrl(message.text)?.let { url ->
+                                LinkPreviewBubble(model, url, outgoing, openLinks = !selectionMode)
+                            }
                         }
                     }
                     if (message.hasHtml) {
@@ -6163,6 +6290,104 @@ private fun AudioCard(message: MessageObject, tokens: VeltaTokens) {
             )
             val meta = message.duration?.takeIf { it > 0 }?.let { formatDuration(it) } ?: message.viewType
             Text(meta, fontSize = 12.5.sp, color = tokens.textDim)
+        }
+    }
+}
+
+/** A VXFER1 message: name, size, Velta Dash. The explainer and the ticket stay hidden. */
+@Composable
+private fun DashOfferRow(
+    model: AppModel,
+    card: XferCard,
+    tokens: VeltaTokens,
+    outgoing: Boolean,
+) {
+    val ticket = remember(card.ticket) { decodeXferTicket(card.ticket) }
+    val hash = ticket?.hash
+    val ui = if (hash == null) null else model.dashFetches[hash]
+    val chat = model.screen as? AppModel.Screen.Chat
+    val engineUp = model.dashEngineUp()
+    val uri = LocalUriHandler.current
+    val openLink: () -> Unit = {
+        val url = DASH_LINK_PREFIX + card.ticket
+        if (model.openHttp != null) model.openDashLink(card.ticket) else runCatching { uri.openUri(url) }
+    }
+    val showActions = chat != null && !chat.isGroup && hash != null
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.widthIn(min = 210.dp),
+    ) {
+        Box(
+            Modifier.size(44.dp).background(tokens.accent, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(VeltaIcons.fileLarge, contentDescription = null, modifier = Modifier.size(22.dp), tint = tokens.onAccent)
+        }
+        Column(Modifier.weight(1f, fill = false)) {
+            Text(
+                card.name,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = tokens.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "${fmtXferSize(card.size)} · ${L.t("Velta Dash")}",
+                fontSize = 12.5.sp,
+                color = tokens.textDim,
+            )
+            if (showActions && ui != null) {
+                when (ui) {
+                    DashFetchUi.Waiting -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (engineUp) {
+                            TextButton(onClick = { model.retryDash(hash, card.ticket, card.size, chat.chatId) }) {
+                                Text(L.t("Download"))
+                            }
+                        } else {
+                            TextButton(onClick = openLink) { Text(L.t("Open link")) }
+                        }
+                        if (card.size <= XFER_EMAIL_MAX) {
+                            TextButton(onClick = { model.askDashCopy(chat.chatId, hash) }) {
+                                Text(L.t("Ask for the email copy"))
+                            }
+                        }
+                    }
+                    is DashFetchUi.Fetching -> {
+                        val pct = if (ui.size > 0) ((ui.done * 100) / ui.size).toInt() else 0
+                        Text(
+                            L.t("Fetching via Velta Dash {n}%").replace("{n}", pct.toString()),
+                            fontSize = 12.5.sp,
+                            color = tokens.textDim,
+                        )
+                    }
+                    is DashFetchUi.Open -> TextButton(onClick = { model.openDashFile(ui.path, card.name) }) {
+                        Text(L.t("Open"))
+                    }
+                    DashFetchUi.Retry -> TextButton(onClick = { model.retryDash(hash, card.ticket, card.size, chat.chatId) }) {
+                        Text(L.t("Retry"))
+                    }
+                    DashFetchUi.Ask -> TextButton(onClick = { model.askDashCopy(chat.chatId, hash) }) {
+                        Text(L.t("Ask for the email copy"))
+                    }
+                    DashFetchUi.Asked -> Text(
+                        L.t("Asked for the email copy"),
+                        fontSize = 12.5.sp,
+                        color = tokens.textDim,
+                    )
+                    is DashFetchUi.Failed -> Column {
+                        Text(ui.message, fontSize = 12.5.sp, color = tokens.textDim)
+                        if (engineUp) {
+                            TextButton(onClick = { model.retryDash(hash, card.ticket, card.size, chat.chatId) }) {
+                                Text(L.t("Retry"))
+                            }
+                        }
+                    }
+                }
+            } else if (showActions && !engineUp && !outgoing) {
+                TextButton(onClick = openLink) { Text(L.t("Open link")) }
+            }
         }
     }
 }
