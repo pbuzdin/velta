@@ -420,10 +420,8 @@ class AppModel(
     internal var sendLaterOn by mutableStateOf(platform.pref(SEND_LATER_KEY) != "0")
         private set
 
-    internal val scheduledBook = ScheduledBook(
-        read = { platform.pref(SCHED_KEY) },
-        write = { platform.setPref(SCHED_KEY, it) },
-    )
+    private val schedVault = SchedVault(platform)
+    internal val scheduledBook = ScheduledBook(load = schedVault::load, save = schedVault::save)
     internal var scheduledDoc by mutableStateOf(scheduledBook.doc)
         private set
     internal var schedUi by mutableStateOf<SchedUi>(SchedUi.Closed)
@@ -495,7 +493,10 @@ class AppModel(
             schedTick.trySend(false)
         } else if (added is SchedResult.Rejected) {
             replyTo = prevReply
-            showToast(added.error ?: "empty or too long")
+            showToast(
+                if (added.error == "locked") L.t("Send later is locked. Unlock Velta and try again")
+                else added.error ?: "empty or too long",
+            )
         }
     }
 
@@ -546,7 +547,14 @@ class AppModel(
     internal var armSched: ((Long?) -> Unit)? = null
 
     internal fun rearmScheduledAlarm() {
-        armSched?.invoke(schedAlarmAt(scheduledBook.doc, sendLaterOn, platform.isAppLocked(), wallClockMillis()))
+        val now = wallClockMillis()
+        // A sealed queue that is not open (locked) is not read: the plain next-wake pref stands in.
+        val next = if (scheduledBook.locked) {
+            schedNextFromPrefs(platform.pref(SCHED_NEXT_KEY), platform.pref(SCHED_KEY), now)
+        } else {
+            schedNextAt(scheduledBook.doc, now)
+        }
+        armSched?.invoke(schedAlarmFor(next, sendLaterOn, platform.isAppLocked(), now))
     }
 
     /** Alarm entry: connect if the core is down, then one due pass.
@@ -583,6 +591,8 @@ class AppModel(
     }
 
     private suspend fun runScheduled(wake: Boolean) {
+        // The queue stays sealed while the app is locked; open it once the key is back.
+        if (!scheduledBook.refresh()) return
         scheduledBook.op(SchedOp.Recover)
         val veltaCore = core ?: return
         for (it in dueItems(scheduledBook.doc, wallClockMillis(), wake)) {
@@ -1805,6 +1815,11 @@ class AppModel(
         status = "core stopped"
         platform.stopRpcServer()
         platform.dropDek()
+        if (platform.isAppLocked()) {
+            // A locked process holds no queue text either.
+            scheduledBook.lock()
+            scheduledDoc = scheduledBook.doc
+        }
         println("velta-kmp: core stopped (shutdownCore)")
     }
 
@@ -2464,6 +2479,7 @@ class AppModel(
             pendingScan = null
             onQrScanned(text)
         }
+        if (scheduledBook.refresh()) scheduledDoc = scheduledBook.doc
         pokeSched(true)
     }
 

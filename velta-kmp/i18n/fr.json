@@ -52,5 +52,8 @@
   "connection lost": "connexion perdue",
   "Messages (no vibration)": "Messages (sans vibration)",
   "Messages (no sound)": "Messages (sans son)",
-  "Messages (silent)": "Messages (silencieux)"
+  "Messages (silent)": "Messages (silencieux)",
+  "Sounds": "Sons",
+  "Off mutes message sounds in chats and in notifications": "Désactivé : aucun son de message dans les discussions ni dans les notifications",
+  "Send later is locked. Unlock Velta and try again": "L'envoi différé est verrouillé. Déverrouillez Velta et réessayez"
 }
