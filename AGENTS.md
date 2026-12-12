@@ -32,6 +32,8 @@ User-facing notes are `.github/release-notes/v1.5.13.md`.
 | Virtual scroller | #681 | Upgrade `virtual-scroller` to 1.16.5. Preserve keyed row reconciliation across scroll cycles. |
 | CI | #769, #778 | Harden and accelerate PR verification. Windows builds are path-filtered to desktop inputs; Android-only PR changes do not start Windows jobs. |
 | Core bindings | #91 | Export OpenRPC from the Delta Chat JSON-RPC bindings. |
+| Tablet two-pane | #801 | Two-pane breakpoint moves from `min-width: 821px` to 721px across all six CSS blocks, `WIDE_QUERY` (`syncPlusChip` reuses it), `phoneChatSlide`, `chat-swap`, and `_mobileGestures`. ≤720px keeps the phone overlay. |
+| Tablet two-pane (KMP) | #801 spec | `isTwoPane(721dp)` + `chatSidebarWidth` (300/33%/420 clamp) in TwoPaneRules.kt. ChatStack composes the list once beside the chat on wide; system BACK still closes the chat, but the slide-out, peek dim, finger back-swipe and header chevron are wide-skipped. NoChatPane mirrors web `#no-chat` empty state (ru/fr wired). `AppModel` untouched. |
 
 ## Earlier: v1.5.12
 
@@ -168,7 +170,7 @@ User-facing notes are `.github/release-notes/v1.5.12.md`.
 |---|---|---|
 | Composer video | #655 | Large videos compress with WebCodecs (Mediabunny, module worker) before send. Chips: 720p (max side 1280, 2.5 Mbps) and 480p. Press, then Send. A result is kept only when it saves ≥10%. Failure sends the original and toasts. An explicit press on an already-compact clip still lowers bitrate; hard refusals explain themselves in the strip. The worker sets `hardwareAcceleration: "prefer-software"` except on Android, where it is `"prefer-hardware"`. WebView2's hardware H.264 decoder deadlocks in a dedicated worker (the 45s stall fires and the original goes out). Android WebView has no software HEVC/AVC codec, so `prefer-software` makes `configure()` throw `Unsupported configuration` on a camera-roll clip. The loopback response must expose `Content-Range` and send `Access-Control-Allow-Private-Network` (Edge treats 127.0.0.1 as more private than `tauri.localhost`; a 206 with a hidden Content-Range looks unreadable). `media_note` ignores a closed stderr pipe so a GUI launch cannot panic the media server. |
 | Short bubbles | desktop hover | `.msg-hover-reply-track` is absolute, pinned to the bubble's right, `width: max-content`, so a one-word bubble is covered by Reply and ⋮. The track is not rendered with the row: `_ensureHoverTrack` builds it on the row's first pointerover (delegated listener in `_createScroller`), which also measures for the gutter rule — freshly rendered rows carry no per-bubble buttons. On hover, a bubble narrower than the track plus 32px gets `.reply-gutter`: the track moves to the open side (left of outgoing, right of incoming). A wide bubble keeps the corner overlay. `.has-original` and `.has-thread` start 48px further out; both together, 92px. |
-| List chrome | post-#282/#456 | `#btn-list-toggle` is created by `initListCollapse` as `.chat-head`'s first child: `ICON.sidebar` (panel + divider), not `chevronLeft`. Wide only (`min-width: 821px`); Ctrl/Cmd+B and the unread badge stay. `#btn-new-chat` is `.list-new`, centered on `#bar-menu` (`syncPlusChip`, 44px, 24px above `--list-bar-h`). The phone FAB stays `right: 16px`, 56px, radius 16px. While `listView === "new"` the chip stays visible and `syncHeaderButtons` swaps in `ICON.close` with label "Close"; the click toggles back to chats. Hidden when the sidebar is collapsed or the view is neither chats nor new. `.sidebar-logo` is 22×23 (`object-fit: contain`; the tight-cropped `v-logo.svg` must not fall back to `width: auto`). `.msg-meta .velta-mark svg` is `0.7em` tall. |
+| List chrome | post-#282/#456 | `#btn-list-toggle` is created by `initListCollapse` as `.chat-head`'s first child: `ICON.sidebar` (panel + divider), not `chevronLeft`. Wide only (`min-width: 721px`); Ctrl/Cmd+B and the unread badge stay. `#btn-new-chat` is `.list-new`, centered on `#bar-menu` (`syncPlusChip`, 44px, 24px above `--list-bar-h`). The phone FAB stays `right: 16px`, 56px, radius 16px. While `listView === "new"` the chip stays visible and `syncHeaderButtons` swaps in `ICON.close` with label "Close"; the click toggles back to chats. Hidden when the sidebar is collapsed or the view is neither chats nor new. `.sidebar-logo` is 22×23 (`object-fit: contain`; the tight-cropped `v-logo.svg` must not fall back to `width: auto`). `.msg-meta .velta-mark svg` is `0.7em` tall. |
 | AVIF send | #652 follow-up | The Compress photos (WebP) switch owns AVIF transcoding. WebP off sends the AVIF byte-exact (receiver sees a file card; the core has no AVIF decoder). WebP on keeps the quality ladder. Receive-side AVIF rendering is unchanged. |
 | Blob seal | #662 | `ensure_encrypted` retries a lock-shaped rename (Windows 5/32, unix 16/26) at 150/300/450 ms. One summary warning per pass. A failed blob retries next open; the rename stays atomic. Quilt op #178 extended in place (222 ops, 42 files). |
 | Site logo | `c9c0b183` | `app/icons/v-logo.svg` matches the site mark (flat, cropped viewBox). Sidebar 22px, splash 76px, invite-QR overlay 48px. `VELTA_MARK_SVG` is regenerated from that asset. |
@@ -215,6 +217,7 @@ User-facing notes are `.github/release-notes/v1.5.12.md`.
   only), 5dp under a picture caption, Velta Loop from the menu (desktop
   stays off), delete profile, sync only the active profile, storage and
   chats in common. A joined invite opens that chat.
+  A relay card can set the sending relay and enable or disable that transport.
   Notification settings match the web keys: message cards, the OS toast, replies-only, message content, and call alerts. Vibration and in-chat sounds are Android-only.
   Desktop has no PIN.
   `versionName` is 0.9.0. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
@@ -1565,7 +1568,7 @@ Both Python projects use `pyproject.toml`, require Python 3.10+, and configure
   claims two-finger gestures and answers with `touchcancel`, not `touchmove`,
   which previously left the timer alive (menu opened mid-swipe). Any
   `touchmove` still cancels the timer.
-- **Mobile swipes (#35)** — only when `(max-width: 820px)` and the pointer
+- **Mobile swipes (#35)** — only when `(max-width: 720px)` and the pointer
   is not `(hover: hover) and (pointer: fine)`. Swipe right on a `.bubble`
   translates it up to 64px and, past 48px, calls `_setReply` (skipped when
   read-only, selecting, or in text-selection). Swipe left on `#history-scroll`
@@ -3996,7 +3999,7 @@ do-not-regress rules; dates mark when the lesson was learned.
   and archived on `feat/article-card-252`. Do not re-land it piecemeal.
 - **Collapsible chat list (#282)** — `app/js/list-collapse.js`: a floating
   chevron above the list bar's Menu button, rendered only at the two-pane
-  breakpoint (`(min-width: 821px)`, same as the layout). It and Ctrl/⌘+B
+  breakpoint (`(min-width: 721px)`, same as the layout). It and Ctrl/⌘+B
   toggle `.app.list-collapsed` (the sidebar slides out via margin-left and
   is made `inert`; the chevron rotates 180°). State is `velta-list-collapsed`
   in localStorage (layout, so not in settings export). While collapsed, the

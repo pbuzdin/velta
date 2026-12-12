@@ -3443,6 +3443,55 @@ class AppModel(
         }
     }
 
+    /** app.js [data-sendvia]: confirm, then pin this relay for sending. */
+    fun useRelayForSending(addr: String) {
+        if (core == null || accountId == null) return
+        chatConfirm = PendingConfirm(relaySendConfirm(addr)) { setSendRelayNow(addr) }
+    }
+
+    /** app.js [data-demote]: move the pin to the other relay. */
+    fun stopUsingRelayForSending(addr: String, other: String) {
+        if (core == null || accountId == null) return
+        chatConfirm = PendingConfirm(relayDemoteConfirm(addr, other)) { setSendRelayNow(other) }
+    }
+
+    private fun setSendRelayNow(addr: String) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        scope.launch {
+            try {
+                veltaCore.setSendRelay(id, addr)
+                if (accountId == id) showToast(L.t("Sending via {addr}").replace("{addr}", addr))
+            } catch (t: Throwable) {
+                if (accountId == id) showToast(t.message ?: t.toString(), 4000)
+            }
+            if (accountId == id) {
+                refreshRelays()
+                refreshRelayLine()
+            }
+        }
+    }
+
+    /** app.js [data-toggle]: pause or resume. No confirm. */
+    fun setRelayEnabled(addr: String, enabled: Boolean) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        scope.launch {
+            try {
+                veltaCore.setTransportEnabled(id, addr, enabled)
+                if (accountId == id) {
+                    showToast(
+                        if (enabled) L.t("Relay resumed")
+                        else L.t("Relay paused — it stops sending and fetching (fetch stops at the next reconnect)"),
+                    )
+                }
+            } catch (t: Throwable) {
+                if (accountId == id) showToast(t.message ?: t.toString(), 4000)
+            }
+            if (accountId == id) refreshRelays()
+        }
+    }
+
     // ---- Account switcher (P4) ----
 
     fun openAccounts() {
