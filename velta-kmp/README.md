@@ -197,7 +197,13 @@ not part of this client.
   clear when the chat is opened or read elsewhere; a tap switches to the
   right account and opens the chat. A silent sync notification can
   reopen the app. Visible unseen messages get `markseen_msgs` (read
-  receipts). Read/delivered/failed, reactions, chat and contact changes
+  receipts). Message alerts and the system toast default on. Replies-only
+  defaults off: allow `@`, or the display name as a case-insensitive
+  substring. Hiding content shows "New message" and keeps the chat and
+  sender names. Call alerts can be turned off; the in-app ring still plays.
+  Vibration and in-chat sounds appear only on Android. Both on uses the
+  `messages` channel; any other mix uses `messages-quiet`, recreated when
+  those flags change. Read/delivered/failed, reactions, chat and contact changes
   and chat-list events update live (#334). (Background delivery still
   needs the relay-side UnifiedPush notifier.)
 - **Look** — `VeltaTheme` built from tokens generated from Velta

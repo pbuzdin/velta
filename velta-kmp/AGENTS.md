@@ -623,6 +623,7 @@ never run Gradle on the Windows side.
   via `loadLabel` (i18n; R.string is unreachable from Kotlin, #432).
   One fetch is bounded to 15 s (stable).
   Rules: `ui/BackgroundRules.kt`.
+  Settings › Notifications matches the web keys (`ui/NotifyPrivacy.kt`). `velta-notify` and `velta-notify-system` default on (absent; `"0"` off); both must be on or no message card is posted. `velta-notify-mentions` is replies-only and default off (`"1"` on): allow `@`, or the display name as a case-insensitive substring ("sam" matches "samantha"); a blank name matches nothing. That gate is not the muted-chat gate (`mentionsMe` + `velta-notify-muted-mentions`). `velta-notify-text` off replaces the body with "New message" and keeps the chat and sender names. `velta-notify-calls` off skips the incoming-call OS card and cancels one already posted; the in-app ring still plays. Vibration (`velta-notify-vibration`) and in-chat sounds (`velta-notify-sounds`) show only on Android. Each sound/vibration mix has its own channel (`messageChannelFor`): `messages` (both on, the id older builds made), `messages-no-vibration`, `messages-no-sound`, `messages-silent`. Ids are never deleted and recreated, because Android freezes a channel's sound and vibration at create and can restore a deleted id's old settings. The pre-release `messages-quiet` is deleted once.
 - **#334 step 11 (app layer).** Profile of a group: rename
   (`set_chat_name`; groups and channels only), members (36dp kind-single
   `AvatarTile`), add, remove.

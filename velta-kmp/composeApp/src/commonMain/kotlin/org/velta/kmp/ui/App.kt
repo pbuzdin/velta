@@ -2928,7 +2928,16 @@ private fun SettingsScreen(model: AppModel) {
                 SettingsHint(L.t("Some launchers take a moment to update the icon, or may close the app."))
             }
             SettingsDetails("Notifications") {
+                SettingsToggleRow("Notifications", model.notifyPrefs.enabled, model::onSetNotifyEnabled)
+                SettingsToggleRow("Replies only (skip the rest)", model.notifyPrefs.mentionsOnly, model::onSetNotifyMentionsOnly)
                 SettingsToggleRow("Notify me when mentioned in muted chats", model.mentionInMuted, model::onSetMentionInMuted)
+                SettingsToggleRow("Show message content", model.notifyPrefs.showContent, model::onSetNotifyShowContent)
+                SettingsToggleRow("System notification for new messages", model.notifyPrefs.system, model::onSetNotifySystem)
+                if (notifyAlertsAvailable()) {
+                    SettingsToggleRow("Vibration", model.notifyPrefs.vibration, model::onSetNotifyVibration)
+                    SettingsToggleRow("In-chat sounds", model.notifyPrefs.sounds, model::onSetNotifySounds)
+                }
+                SettingsToggleRow("Calls", model.notifyPrefs.calls, model::onSetNotifyCalls)
                 // Stable drawer "Use background connection" (Android only).
                 if (model.backgroundCapable) {
                     SettingsToggleRow("Use background connection", model.backgroundConnection, model::onSetBackgroundConnection)
