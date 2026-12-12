@@ -24,7 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -107,23 +106,11 @@ private fun LinkPreviewCard(
     onOpen: (() -> Unit)?,
 ) {
     val tokens = Velta.tokens
-    val theme = LocalVeltaThemeMode.current
-    val hostColor = when {
-        !outgoing -> tokens.textMetaIn
-        theme == VeltaThemeMode.Light -> Color(0xFF28699E)
-        theme == VeltaThemeMode.Brutal -> tokens.textMetaOut
-        else -> Color(0xFFB9D1E8)
-    }
-    val titleColor = when {
-        outgoing && theme == VeltaThemeMode.Brutal -> Color(0xFF3D3405)
-        else -> tokens.text
-    }
-    val descColor = when {
-        !outgoing -> tokens.textDim
-        theme == VeltaThemeMode.Light -> Color(0xFF5E636D)
-        theme == VeltaThemeMode.Brutal -> Color(0xFF3D3405)
-        else -> Color(0xFFD1D1D5)
-    }
+    // Out-card ink comes from the --lp-out-* tokens (Accent.derive re-checks
+    // them against a custom accent's bubble); the in-card uses --lp-in-*.
+    val hostColor = if (outgoing) tokens.lpOutHost else tokens.lpInHost
+    val titleColor = if (outgoing) tokens.lpOutTitle else tokens.text
+    val descColor = if (outgoing) tokens.lpOutDesc else tokens.lpInDesc
     val shape = RoundedCornerShape(tokens.radiusMedia)
     val bitmap = remember(preview.image) { preview.image?.let { decodeDataImage(it) } }
     Column(
@@ -140,7 +127,7 @@ private fun LinkPreviewCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = maxImage.dp)
-                    .background(Color(0xFF1C1C26)),
+                    .background(tokens.lpImgBg),
                 contentScale = ContentScale.Fit,
             )
         }
