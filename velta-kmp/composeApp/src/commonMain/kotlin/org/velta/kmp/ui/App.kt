@@ -3301,7 +3301,8 @@ private fun NoChatPane() {
         Spacer(Modifier.height(6.dp))
         Text(
             L.t("End-to-end encrypted · powered by chatmail relays"),
-            color = Velta.tokens.textDim.copy(alpha = 0.7f),
+            // Full text-dim like web .no-chat-sub: AA on bgChat in every theme.
+            color = Velta.tokens.textDim,
             fontSize = 12.sp,
         )
     }
