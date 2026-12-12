@@ -57,16 +57,23 @@ internal fun privacyNoticeText(body: String, showContent: Boolean, hidden: Strin
     if (showContent) body else hidden
 
 /**
- * The quiet channel is one id for three combinations. Android freezes
- * sound and vibration after create, so a mismatch means delete and create.
+ * Message channel id per sound/vibration combination. "messages" (both on)
+ * is the channel older builds created, so it keeps its id.
  */
-internal fun quietChannelStale(
-    exists: Boolean,
-    hasSound: Boolean,
-    vibrates: Boolean,
-    wantSound: Boolean,
-    wantVibrate: Boolean,
-): Boolean = exists && (hasSound != wantSound || vibrates != wantVibrate)
+internal fun messageChannelFor(sound: Boolean, vibrate: Boolean): String = when {
+    sound && vibrate -> "messages"
+    sound -> "messages-no-vibration"
+    vibrate -> "messages-no-sound"
+    else -> "messages-silent"
+}
+
+/** System settings name of that channel (English key, L.t at the call site). */
+internal fun messageChannelName(sound: Boolean, vibrate: Boolean): String = when {
+    sound && vibrate -> "Messages"
+    sound -> "Messages (no vibration)"
+    vibrate -> "Messages (no sound)"
+    else -> "Messages (silent)"
+}
 
 /** Vibration and in-chat sounds are Android channel settings. */
 internal expect fun notifyAlertsAvailable(): Boolean

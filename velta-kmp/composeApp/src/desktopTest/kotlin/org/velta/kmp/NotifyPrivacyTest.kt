@@ -13,7 +13,8 @@ import org.velta.kmp.ui.notifyMentionsPref
 import org.velta.kmp.ui.notifyOnPref
 import org.velta.kmp.ui.notifyPrivacy
 import org.velta.kmp.ui.privacyNoticeText
-import org.velta.kmp.ui.quietChannelStale
+import org.velta.kmp.ui.messageChannelFor
+import org.velta.kmp.ui.messageChannelName
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -82,11 +83,13 @@ class NotifyPrivacyTest {
     }
 
     @Test
-    fun quietChannelRecreatesWhenAlertsChange() {
-        assertFalse(quietChannelStale(false, false, false, false, true))
-        assertFalse(quietChannelStale(true, false, true, false, true))
-        assertTrue(quietChannelStale(true, false, true, true, false))
-        assertTrue(quietChannelStale(true, true, true, false, false))
+    fun oneChannelPerAlertCombination() {
+        val ids = listOf(true to true, true to false, false to true, false to false)
+            .map { (sound, vibrate) -> messageChannelFor(sound, vibrate) }
+        assertEquals("messages", ids[0])
+        assertEquals(4, ids.toSet().size)
+        assertFalse("messages-quiet" in ids)
+        assertEquals("Messages (silent)", messageChannelName(false, false))
     }
 
     @Test

@@ -35,10 +35,8 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
     companion object {
         const val CHANNEL_ID = "messages"
 
-        /** Sound or vibration off. A new id: Android freezes channel sound
-         *  and vibration after the first create, and the loud channel may
-         *  already exist from older builds. */
-        private const val CHANNEL_QUIET = "messages-quiet"
+        /** Pre-release single quiet channel; deleted once, never recreated. */
+        private const val LEGACY_QUIET = "messages-quiet"
 
         /** All message notifications share this id; the TAG makes them unique
          * (the sync service's ongoing notification uses id 1, no tag). */
@@ -200,29 +198,24 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         }
     }
 
-    private fun messageChannelId(): String =
-        if (alertSound && alertVibrate) CHANNEL_ID else CHANNEL_QUIET
+    private fun messageChannelId(): String = org.velta.kmp.ui.messageChannelFor(alertSound, alertVibrate)
 
+    /** One channel id per sound/vibration combination: Android freezes a
+     *  channel's sound and vibration at create, and recreating a deleted id
+     *  can bring its old settings back, so ids are never reused. */
     private fun ensureChannel(manager: NotificationManager) {
+        if (manager.getNotificationChannel(LEGACY_QUIET) != null) {
+            manager.deleteNotificationChannel(LEGACY_QUIET)
+        }
         val id = messageChannelId()
-        val existing = manager.getNotificationChannel(id)
-        if (id == CHANNEL_QUIET && org.velta.kmp.ui.quietChannelStale(
-                existing != null,
-                existing?.sound != null,
-                existing?.shouldVibrate() == true,
-                alertSound,
-                alertVibrate,
-            )
-        ) {
-            manager.deleteNotificationChannel(id)
-        } else if (existing != null) {
-            return
-        }
-        val channel = NotificationChannel(id, L.t("Messages"), NotificationManager.IMPORTANCE_HIGH)
-        if (id == CHANNEL_QUIET) {
-            if (!alertSound) channel.setSound(null, null)
-            if (!alertVibrate) channel.enableVibration(false)
-        }
+        if (manager.getNotificationChannel(id) != null) return
+        val channel = NotificationChannel(
+            id,
+            L.t(org.velta.kmp.ui.messageChannelName(alertSound, alertVibrate)),
+            NotificationManager.IMPORTANCE_HIGH,
+        )
+        if (!alertSound) channel.setSound(null, null)
+        if (!alertVibrate) channel.enableVibration(false)
         manager.createNotificationChannel(channel)
     }
 
