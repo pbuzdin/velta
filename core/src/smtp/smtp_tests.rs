@@ -328,6 +328,171 @@ async fn sorted_transport_addrs(t: &TestContext) -> Result<String> {
     Ok(addrs.join(" "))
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_relay_karma_orders_after_min_samples() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let t = &tcm.unconfigured().await;
+    transport::add_pseudo_transport(t, "foo@example.net").await?;
+    transport::add_pseudo_transport(t, "bar@example.net").await?;
+    let transports = super::upstream_sorted_transports(t).await?;
+    let [(id_foo, _), (id_bar, _)] = transports[..] else {
+        panic!("two transports");
+    };
+    let ids = |v: Vec<(u32, crate::transport::ConfiguredLoginParam)>| {
+        v.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+
+    super::record_success(t, id_bar).await?;
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_bar, id_foo]
+    );
+
+    let min = usize::try_from(super::VELTA_KARMA_MIN_SAMPLES)?;
+    for _ in 1..min {
+        super::velta_karma_note(t, id_bar, super::VELTA_KARMA_HEAVY).await?;
+    }
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_bar, id_foo]
+    );
+    super::velta_karma_note(t, id_bar, super::VELTA_KARMA_HEAVY).await?;
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_foo, id_bar]
+    );
+
+    let now = crate::tools::time();
+    for _ in 0..5 {
+        t.sql
+            .execute(
+                "INSERT INTO velta_smtp_karma (transport_id, network_key, at, weight)                  VALUES (?1, 'other-net', ?2, ?3)",
+                (id_bar, now, super::VELTA_KARMA_OK),
+            )
+            .await?;
+    }
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_foo, id_bar]
+    );
+
+    t.sql
+        .execute(
+            "UPDATE velta_smtp_karma SET at=?1 WHERE network_key!='other-net'",
+            (now - super::VELTA_KARMA_WINDOW_SECS - 5,),
+        )
+        .await?;
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_bar, id_foo]
+    );
+
+    for _ in 0..min {
+        super::velta_karma_note(t, id_bar, super::VELTA_KARMA_HEAVY).await?;
+    }
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_foo, id_bar]
+    );
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("bar@example.net"))
+        .await?;
+    assert_eq!(ids(super::sorted_transports(t).await?), [id_bar, id_foo]);
+
+    let before = t
+        .sql
+        .count("SELECT COUNT(*) FROM velta_smtp_karma", ())
+        .await?;
+    super::velta_karma_note(t, id_bar, 0).await?;
+    assert_eq!(
+        before,
+        t.sql
+            .count("SELECT COUNT(*) FROM velta_smtp_karma", ())
+            .await?
+    );
+
+    let blob = t
+        .get_ui_config(super::VELTA_KARMA_KEY)
+        .await?
+        .unwrap_or_default();
+    assert!(blob.contains("bar@example.net"));
+    let stored: String = t
+        .sql
+        .query_row(
+            "SELECT network_key FROM velta_smtp_karma WHERE network_key!='other-net' LIMIT 1",
+            (),
+            |row| row.get(0),
+        )
+        .await?;
+    assert_eq!(stored.len(), 64);
+    assert!(!blob.contains(&stored));
+    assert!(stored.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    let recipient = async_smtp::error::Error::Permanent(async_smtp::response::Response::new(
+        async_smtp::response::Code {
+            severity: async_smtp::response::Severity::PermanentNegativeCompletion,
+            category: async_smtp::response::Category::MailSystem,
+            detail: async_smtp::response::Detail::One,
+        },
+        vec!["5.1.1 user unknown".to_string()],
+    ));
+    assert_eq!(super::velta_karma_weight_smtp(&recipient), None);
+    let relay = async_smtp::error::Error::Permanent(async_smtp::response::Response::new(
+        async_smtp::response::Code {
+            severity: async_smtp::response::Severity::PermanentNegativeCompletion,
+            category: async_smtp::response::Category::MailSystem,
+            detail: async_smtp::response::Detail::One,
+        },
+        vec!["5.7.1 rejected".to_string()],
+    ));
+    assert_eq!(
+        super::velta_karma_weight_smtp(&relay),
+        Some(super::VELTA_KARMA_HEAVY)
+    );
+    let fake = async_smtp::error::Error::Permanent(async_smtp::response::Response::new(
+        async_smtp::response::Code {
+            severity: async_smtp::response::Severity::PermanentNegativeCompletion,
+            category: async_smtp::response::Category::MailSystem,
+            detail: async_smtp::response::Detail::Zero,
+        },
+        vec!["5.5.0 Service unavailable".to_string()],
+    ));
+    assert_eq!(
+        super::velta_karma_weight_smtp(&fake),
+        Some(super::VELTA_KARMA_LIGHT)
+    );
+    let transient = async_smtp::error::Error::Transient(async_smtp::response::Response::new(
+        async_smtp::response::Code {
+            severity: async_smtp::response::Severity::TransientNegativeCompletion,
+            category: async_smtp::response::Category::MailSystem,
+            detail: async_smtp::response::Detail::One,
+        },
+        vec!["4.7.1 try again".to_string()],
+    ));
+    assert_eq!(
+        super::velta_karma_weight_smtp(&transient),
+        Some(super::VELTA_KARMA_LIGHT)
+    );
+    assert_eq!(
+        super::velta_karma_weight_connect(&anyhow::Error::from(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "reset",
+        ))),
+        None
+    );
+    assert_eq!(
+        super::velta_karma_weight_connect(&anyhow::Error::from(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        ))),
+        Some(super::VELTA_KARMA_HEAVY)
+    );
+    assert_eq!(
+        super::velta_karma_weight_connect(&anyhow::format_err!("connection timed out")),
+        Some(super::VELTA_KARMA_MED)
+    );
+    Ok(())
+}
+
 async fn sorted_transport_ids(t: &TestContext) -> Result<Vec<u32>> {
     let transports = super::sorted_transports(t).await?;
     Ok(transports

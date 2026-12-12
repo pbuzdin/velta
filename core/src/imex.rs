@@ -811,6 +811,16 @@ async fn export_database(context: &Context, dest: &Path, passphrase: String) -> 
                 [],
             )
             .ok(); // Deprecated 2025-07. If verified_one_on_one_chats was not set, this errors, which we ignore
+            // Velta patch (#393): karma is local. The table holds salted
+            // hashes of the route address; the salt makes those hashes
+            // reversible for an IPv4. Neither leaves in a backup.
+            conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_karma", [])
+                .context("failed to drop relay karma from backup")?;
+            conn.execute(
+                "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma')",
+                [],
+            )
+            .context("failed to drop relay karma config from backup")?;
             conn.execute("DETACH DATABASE backup", [])
                 .context("failed to detach backup database")?;
             res?;

@@ -9,6 +9,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.velta.kmp.core.CorePlatform
 import org.velta.kmp.core.RpcTransport
+import org.velta.kmp.core.relayKarma
 import org.velta.kmp.ui.AppModel
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -21,6 +22,15 @@ import kotlin.test.assertTrue
  * `get_server_metadata` (#15) by address; missing metadata = "not known yet".
  */
 class RelaysTest {
+
+    @Test
+    fun relayKarmaKeepsScoresWithThreeSamples() {
+        val scores = relayKarma("""{"a@example.org":{"s":-8,"n":3},"b@example.org":{"s":1,"n":2}}""")
+        assertEquals(-8, scores["a@example.org"])
+        assertFalse(scores.containsKey("b@example.org"))
+        assertTrue(relayKarma(null).isEmpty())
+        assertTrue(relayKarma("nope").isEmpty())
+    }
 
     @Test
     fun relayCardsMergeTransportsWithMetadata() = runBlocking {

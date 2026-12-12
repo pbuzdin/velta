@@ -3249,6 +3249,7 @@ private fun RelayCardItem(
     val marks = buildList {
         if (card.sending) add(L.t("· sending"))
         if (!card.enabled) add(L.t("off"))
+        card.karma?.let { score -> add(if (score > 0) "+$score" else score.toString()) }
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {

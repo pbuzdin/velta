@@ -2,6 +2,9 @@ package org.velta.kmp.core
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Wire models for the subset of the deltachat JSON-RPC surface P1 consumes.
@@ -178,6 +181,8 @@ data class RelayCard(
     val enabled: Boolean = true,
     /** The address new messages go out through (pin, else configured, else first). */
     val sending: Boolean = false,
+    /** #393 score once this network has 3 samples. Null until then. */
+    val karma: Int? = null,
 )
 
 /** One row of `list_transport_states` (core patch #189). */
@@ -201,6 +206,22 @@ internal fun relaySendAddr(addrs: List<String>, pin: String?, configured: String
         return addrs.firstOrNull { it.equals(c, ignoreCase = true) }
     }
     return match(pin) ?: match(configured) ?: addrs.firstOrNull()
+}
+
+/** `ui.velta.karma` from core (#393). Scores with fewer than 3 samples are dropped. */
+internal const val RELAY_KARMA_MIN = 3
+
+internal fun relayKarma(json: String?): Map<String, Int> {
+    if (json.isNullOrBlank()) return emptyMap()
+    val obj = runCatching { Json.parseToJsonElement(json) }.getOrNull() as? JsonObject ?: return emptyMap()
+    val out = HashMap<String, Int>()
+    for ((addr, value) in obj) {
+        val row = value as? JsonObject ?: continue
+        val n = (row["n"] as? JsonPrimitive)?.content?.toLongOrNull() ?: continue
+        val s = (row["s"] as? JsonPrimitive)?.content?.toLongOrNull() ?: continue
+        if (n >= RELAY_KARMA_MIN) out[addr] = s.toInt()
+    }
+    return out
 }
 
 /**

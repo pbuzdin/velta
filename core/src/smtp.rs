@@ -226,9 +226,296 @@ async fn sorted_transports(context: &Context) -> Result<Vec<(u32, ConfiguredLogi
     Ok(transports)
 }
 
-/// Upstream's order (most recently successful first), unchanged body.
-async fn upstream_sorted_transports(context: &Context) -> Result<Vec<(u32, ConfiguredLoginParam)>> {
+/// Velta patch (#393): rolling relay score. 10h window, no decay inside it.
+/// A relay needs `VELTA_KARMA_MIN_SAMPLES` events before its score moves it;
+/// fewer samples rank 0 and keep upstream order. The network key is a salted
+/// hash of the default-route local address (UDP connect sends no packet and
+/// does not phone home). A public-IP change on the same LAN keeps the key.
+/// Salt and rows are dropped from backups in imex.
+pub(crate) const VELTA_KARMA_WINDOW_SECS: i64 = 10 * 60 * 60;
+pub(crate) const VELTA_KARMA_MIN_SAMPLES: i64 = 3;
+pub(crate) const VELTA_KARMA_OK: i32 = 1;
+pub(crate) const VELTA_KARMA_LIGHT: i32 = -2;
+pub(crate) const VELTA_KARMA_MED: i32 = -4;
+pub(crate) const VELTA_KARMA_HEAVY: i32 = -8;
+pub(crate) const VELTA_KARMA_SALT_KEY: &str = "ui.velta.karma_salt";
+pub(crate) const VELTA_KARMA_KEY: &str = "ui.velta.karma";
+
+fn velta_karma_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+fn velta_karma_hash(salt: &str, token: &str) -> String {
+    let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
+    sha2::Digest::update(&mut hasher, salt.as_bytes());
+    sha2::Digest::update(&mut hasher, b"|");
+    sha2::Digest::update(&mut hasher, token.as_bytes());
+    velta_karma_hex(sha2::Digest::finalize(hasher).as_slice())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn velta_route_ip(bind: &str, dest: &str) -> Option<String> {
+    // UDP connect assigns the route and does not transmit.
+    let sock = std::net::UdpSocket::bind(bind).ok()?;
+    sock.connect(dest).ok()?;
+    let ip = sock.local_addr().ok()?.ip();
+    if ip.is_unspecified() {
+        None
+    } else {
+        Some(ip.to_string())
+    }
+}
+
+fn velta_route_token() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        "unknown".to_string()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // 192.0.2.1 and 2001:db8::1 are documentation ranges.
+        match (
+            velta_route_ip("0.0.0.0:0", "192.0.2.1:9"),
+            velta_route_ip("[::]:0", "[2001:db8::1]:9"),
+        ) {
+            (None, None) => "unknown".to_string(),
+            (Some(v4), None) => v4,
+            (None, Some(v6)) => v6,
+            (Some(v4), Some(v6)) => format!("{v4}|{v6}"),
+        }
+    }
+}
+
+async fn velta_karma_salt(context: &Context) -> Result<String> {
+    if let Some(salt) = context.get_ui_config(VELTA_KARMA_SALT_KEY).await?
+        && salt.len() == 64
+        && salt.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Ok(salt);
+    }
+    let mut raw = [0u8; 32];
+    for chunk in raw.chunks_mut(8) {
+        chunk.copy_from_slice(&rand::random::<u64>().to_le_bytes());
+    }
+    let salt = velta_karma_hex(&raw);
     context
+        .set_ui_config(VELTA_KARMA_SALT_KEY, Some(&salt))
+        .await?;
+    Ok(salt)
+}
+
+async fn velta_karma_network_key(context: &Context) -> Result<String> {
+    let salt = velta_karma_salt(context).await?;
+    Ok(velta_karma_hash(&salt, &velta_route_token()))
+}
+
+async fn velta_karma_ensure(context: &Context) -> Result<()> {
+    context
+        .sql
+        .execute(
+            "CREATE TABLE IF NOT EXISTS velta_smtp_karma (\
+                 transport_id INTEGER NOT NULL, \
+                 network_key TEXT NOT NULL, \
+                 at INTEGER NOT NULL, \
+                 weight INTEGER NOT NULL)",
+            (),
+        )
+        .await?;
+    context
+        .sql
+        .execute(
+            "CREATE INDEX IF NOT EXISTS velta_smtp_karma_idx \
+             ON velta_smtp_karma (network_key, transport_id, at)",
+            (),
+        )
+        .await?;
+    Ok(())
+}
+
+async fn velta_karma_rows(
+    context: &Context,
+    network_key: &str,
+) -> Result<Vec<(u32, String, i64, i64)>> {
+    velta_karma_ensure(context).await?;
+    let cutoff = crate::tools::time().saturating_sub(VELTA_KARMA_WINDOW_SECS);
+    context
+        .sql
+        .execute("DELETE FROM velta_smtp_karma WHERE at < ?1", (cutoff,))
+        .await?;
+    context
+        .sql
+        .query_map_vec(
+            "SELECT transports.id, transports.addr, \
+                    COALESCE(SUM(velta_smtp_karma.weight), 0), \
+                    COUNT(velta_smtp_karma.weight) \
+             FROM transports \
+             LEFT JOIN velta_smtp_karma \
+               ON velta_smtp_karma.transport_id = transports.id \
+              AND velta_smtp_karma.network_key = ?1 \
+              AND velta_smtp_karma.at >= ?2 \
+             GROUP BY transports.id",
+            (network_key, cutoff),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .await
+}
+
+async fn velta_karma_publish(context: &Context, rows: &[(u32, String, i64, i64)]) -> Result<()> {
+    let mut map = serde_json::Map::new();
+    for (_id, addr, score, samples) in rows {
+        if *samples <= 0 {
+            continue;
+        }
+        map.insert(
+            addr.clone(),
+            serde_json::json!({ "s": score, "n": samples }),
+        );
+    }
+    let blob = serde_json::Value::Object(map).to_string();
+    let prev = context
+        .get_ui_config(VELTA_KARMA_KEY)
+        .await?
+        .unwrap_or_default();
+    if prev != blob {
+        context.set_ui_config(VELTA_KARMA_KEY, Some(&blob)).await?;
+    }
+    Ok(())
+}
+
+async fn velta_karma_sort(
+    context: &Context,
+    transports: &mut [(u32, ConfiguredLoginParam)],
+) -> Result<()> {
+    let key = velta_karma_network_key(context).await?;
+    let rows = velta_karma_rows(context, &key).await?;
+    velta_karma_publish(context, &rows).await?;
+    if transports.len() < 2 {
+        return Ok(());
+    }
+    let mut rank = std::collections::BTreeMap::<u32, i64>::new();
+    let mut any = false;
+    for (id, _addr, score, samples) in &rows {
+        let scored = if *samples >= VELTA_KARMA_MIN_SAMPLES {
+            *score
+        } else {
+            0
+        };
+        if scored != 0 {
+            any = true;
+        }
+        rank.insert(*id, scored);
+    }
+    if any {
+        transports.sort_by(|a, b| {
+            rank.get(&b.0)
+                .copied()
+                .unwrap_or(0)
+                .cmp(&rank.get(&a.0).copied().unwrap_or(0))
+        });
+    }
+    Ok(())
+}
+
+async fn velta_karma_note(context: &Context, transport_id: u32, weight: i32) -> Result<()> {
+    if weight == 0 {
+        return Ok(());
+    }
+    let key = velta_karma_network_key(context).await?;
+    velta_karma_ensure(context).await?;
+    let at = crate::tools::time();
+    let cutoff = at.saturating_sub(VELTA_KARMA_WINDOW_SECS);
+    let stored = key.clone();
+    context
+        .sql
+        .transaction(move |tx| {
+            tx.execute("DELETE FROM velta_smtp_karma WHERE at < ?1", (cutoff,))?;
+            tx.execute(
+                "INSERT INTO velta_smtp_karma (transport_id, network_key, at, weight) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                (transport_id, stored, at, weight),
+            )?;
+            Ok(())
+        })
+        .await?;
+    let rows = velta_karma_rows(context, &key).await?;
+    velta_karma_publish(context, &rows).await?;
+    Ok(())
+}
+
+async fn velta_karma_note_warn(context: &Context, transport_id: u32, weight: i32) {
+    if let Err(err) = velta_karma_note(context, transport_id, weight).await {
+        warn!(
+            context,
+            "Failed to record relay karma for {transport_id}: {err:#}."
+        );
+    }
+}
+
+fn velta_karma_weight_permanent(resp: &async_smtp::response::Response) -> Option<i32> {
+    let word = resp.first_word().unwrap_or("");
+    // 5.1.x / 5.2.x are the recipient, not the relay.
+    if word.starts_with("5.1.") || word.starts_with("5.2.") {
+        return None;
+    }
+    // Upstream treats 5.5.0 as a fake permanent (retry).
+    if word == "5.5.0" {
+        return Some(VELTA_KARMA_LIGHT);
+    }
+    Some(VELTA_KARMA_HEAVY)
+}
+
+fn velta_karma_weight_smtp(err: &async_smtp::error::Error) -> Option<i32> {
+    match err {
+        async_smtp::error::Error::Permanent(resp) => velta_karma_weight_permanent(resp),
+        async_smtp::error::Error::Transient(_) => Some(VELTA_KARMA_LIGHT),
+        async_smtp::error::Error::Timeout(_) => Some(VELTA_KARMA_MED),
+        _ => None,
+    }
+}
+
+fn velta_karma_weight_text(text: &str) -> Option<i32> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("certificate")
+        || lower.contains("tls")
+        || lower.contains("handshake")
+        || lower.contains("connection refused")
+    {
+        Some(VELTA_KARMA_HEAVY)
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        Some(VELTA_KARMA_MED)
+    } else {
+        None
+    }
+}
+
+fn velta_karma_weight_connect(err: &Error) -> Option<i32> {
+    for cause in err.chain() {
+        if let Some(smtp) = cause.downcast_ref::<async_smtp::error::Error>() {
+            return velta_karma_weight_smtp(smtp);
+        }
+    }
+    for cause in err.chain() {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            return match io.kind() {
+                std::io::ErrorKind::TimedOut => Some(VELTA_KARMA_MED),
+                std::io::ErrorKind::ConnectionRefused => Some(VELTA_KARMA_HEAVY),
+                _ => velta_karma_weight_text(&io.to_string()),
+            };
+        }
+    }
+    velta_karma_weight_text(&format!("{err:#}"))
+}
+
+/// Upstream's order (most recently successful first), then Velta karma
+/// (#393) once a relay has enough samples on this network.
+async fn upstream_sorted_transports(context: &Context) -> Result<Vec<(u32, ConfiguredLoginParam)>> {
+    let mut transports = context
         .sql
         .query_map_vec(
             "SELECT transports.id, configured_param FROM transports
@@ -245,7 +532,11 @@ async fn upstream_sorted_transports(context: &Context) -> Result<Vec<(u32, Confi
                 Ok((id, param))
             },
         )
-        .await
+        .await?;
+    if let Err(err) = velta_karma_sort(context, &mut transports).await {
+        warn!(context, "Relay karma sort skipped: {err:#}.");
+    }
+    Ok(transports)
 }
 
 /// Records successful use of SMTP transport so it is tried first next time we connect to SMTP.
@@ -448,6 +739,12 @@ impl Smtp {
                             "Failed to record connect failure for {transport_id}: {err:#}."
                         );
                     }
+                    // Velta patch (#393): refused / TLS / timeout count now.
+                    // A plain drop stays weight 0. The smtp_failure row is
+                    // still only written after VELTA_CONNECT_DEMOTE_AFTER.
+                    if let Some(weight) = velta_karma_weight_connect(&err) {
+                        velta_karma_note_warn(context, transport_id, weight).await;
+                    }
                     self.velta_connect_failed
                         .insert(transport_id, tools::Time::now());
                 }
@@ -579,6 +876,12 @@ async fn smtp_send(
                 )
             }
 
+            // Velta patch (#393): weight the reply. A network drop (no SMTP
+            // reply) is None and is not stored.
+            if let Some(weight) = velta_karma_weight_smtp(&err) {
+                velta_karma_note_warn(context, transport_id, weight).await;
+            }
+
             // Velta patch (#11): upstream just recorded an smtp_failure and
             // will fall back to another transport; do not let the pin
             // override that until its backoff expires.
@@ -681,6 +984,8 @@ async fn smtp_send(
                 })
                 .log_err(context)
                 .ok();
+            // Velta patch (#393): one success on this relay, this network.
+            velta_karma_note_warn(context, transport_id, VELTA_KARMA_OK).await;
             SendResult::Success
         }
     };

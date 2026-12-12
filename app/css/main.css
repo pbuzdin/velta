@@ -4234,6 +4234,7 @@ html[data-theme="brutal"] .bar-btn.bar-accent {
 .relay-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .relay-addr { font-weight: 600; overflow-wrap: anywhere; }
 .relay-sending { font-weight: 400; opacity: .75; }
+.relay-karma { font-weight: 400; opacity: .75; }
 .relay-flags { display: inline-flex; gap: 4px; flex: none; }
 /* Neutral key-caps: the letter never carries color, and a green dot pinned
    to the corner marks capabilities the relay advertises — presence/absence
