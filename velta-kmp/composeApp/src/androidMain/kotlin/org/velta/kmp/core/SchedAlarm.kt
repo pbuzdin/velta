@@ -1,13 +1,22 @@
 package org.velta.kmp.core
 
 import android.app.AlarmManager
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.velta.kmp.AndroidCorePlatform
 import org.velta.kmp.AppHolder
@@ -92,33 +101,76 @@ class SchedAlarmReceiver : BroadcastReceiver() {
         if (backgroundConnectionOn(platform.pref(BACKGROUND_CONNECTION_KEY))) {
             VeltaForegroundService.start(app)
         }
-        val pendingResult = goAsync()
-        Thread({
+        // A receiver must finish within ~10 s even with goAsync(); connecting
+        // the core and sending can take up to 45 s. The send runs in a
+        // one-shot job instead, which gets minutes.
+        if (!SchedSendJob.schedule(app)) SchedAlarm.rearmFromPrefs(app)
+    }
+}
+
+/** One scheduled-send pass off the alarm, then re-arm for the next item. */
+class SchedSendJob : JobService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Volatile private var job: Job? = null
+
+    override fun onStartJob(params: JobParameters): Boolean {
+        val app = applicationContext
+        job = scope.launch {
             var sent = false
             try {
                 val model = AppHolder.obtain(app)
-                sent = runBlocking {
-                    withTimeoutOrNull(45_000) { model.deliverScheduled() } == true
-                }
+                sent = withTimeoutOrNull(45_000) { model.deliverScheduled() } == true
             } catch (t: Throwable) {
-                Log.w(SchedAlarm::class.java.simpleName, "scheduled send: $t")
+                Log.w(TAG, "scheduled send: $t")
             } finally {
-                try {
-                    val p = AndroidCorePlatform(app)
-                    SchedAlarm.arm(
-                        app,
-                        schedAlarmAfterPass(
-                            decodeDoc(p.pref(SCHED_KEY)),
-                            enabled = p.pref(SEND_LATER_KEY) != "0",
-                            locked = p.isAppLocked(),
-                            now = System.currentTimeMillis(),
-                            sent = sent,
-                        ),
-                    )
-                } finally {
-                    pendingResult.finish()
-                }
+                val p = AndroidCorePlatform(app)
+                SchedAlarm.arm(
+                    app,
+                    schedAlarmAfterPass(
+                        decodeDoc(p.pref(SCHED_KEY)),
+                        enabled = p.pref(SEND_LATER_KEY) != "0",
+                        locked = p.isAppLocked(),
+                        now = System.currentTimeMillis(),
+                        sent = sent,
+                    ),
+                )
+                jobFinished(params, false)
             }
-        }, "velta-scheduled-send").start()
+        }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean {
+        job?.cancel()
+        // The finally block above re-arms the alarm; no job retry needed.
+        return false
+    }
+
+    companion object {
+        private const val TAG = "SchedSendJob"
+        /** Next to BackgroundPolicy.JOB_ID (0x564C). */
+        const val JOB_ID = 0x564D
+
+        fun schedule(context: Context): Boolean {
+            val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
+            val component = ComponentName(context, SchedSendJob::class.java)
+            if (Build.VERSION.SDK_INT >= 31) {
+                val expedited = JobInfo.Builder(JOB_ID, component).setExpedited(true).build()
+                val ok = try {
+                    scheduler.schedule(expedited) == JobScheduler.RESULT_SUCCESS
+                } catch (t: RuntimeException) {
+                    Log.w(TAG, "expedited job rejected: $t")
+                    false
+                }
+                if (ok) return true
+            }
+            val plain = JobInfo.Builder(JOB_ID, component).setOverrideDeadline(0).build()
+            return try {
+                scheduler.schedule(plain) == JobScheduler.RESULT_SUCCESS
+            } catch (t: RuntimeException) {
+                Log.e(TAG, "scheduled send job rejected", t)
+                false
+            }
+        }
     }
 }

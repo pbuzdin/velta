@@ -199,6 +199,13 @@
             </intent-filter>
         </receiver>
 
+        <!-- Send later: the alarm hands the send to this one-shot job
+             (a receiver may not run the up-to-45 s send itself). -->
+        <service
+            android:name=".core.SchedSendJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Send later: one alarm, plus re-arm after boot, clock, or exact-alarm grant. -->
         <receiver
             android:name=".core.SchedAlarmReceiver"
