@@ -121,7 +121,10 @@ not part of this client.
   Camera / File / Stickers — camera capture via FileProvider), a
   thumbnail preview of a staged file and a crop/draw editor for
   pictures, and a floating card above the composer for reply, edit and
-  attachment. A pinned-messages tray sits in the chat, with an Unread
+  attachment. Send later queues this device's text (`velta-send-later` stays
+  on unless `"0"`). Android fires one alarm for the next due item, including
+  while the app is closed. Desktop sends only while the window is open.
+  A pinned-messages tray sits in the chat, with an Unread
   messages line and a go-down button when you have scrolled up. Quick
   reactions, sticker picker, and delivery-state glyphs. Chat rows carry
   the web anatomy: 22%-radius avatar tiles (identity matrix, saved/device

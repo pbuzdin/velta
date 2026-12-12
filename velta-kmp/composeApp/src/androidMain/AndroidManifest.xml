@@ -17,6 +17,8 @@
     <!-- Periodic catch-up (BackgroundFetchJob): a persisted JobScheduler job
          needs this to survive a reboot; BootReceiver restarts sync. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Send later: exact when the user allows Alarms & reminders, else inexact. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- Invite-QR scanning (P4 slice 11b): camera only while the scan screen
          is open; ZXing decodes locally, nothing leaves the device. -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -194,6 +196,26 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Send later: the alarm hands the send to this one-shot job
+             (a receiver may not run the up-to-45 s send itself). -->
+        <service
+            android:name=".core.SchedSendJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Send later: one alarm, plus re-arm after boot, clock, or exact-alarm grant. -->
+        <receiver
+            android:name=".core.SchedAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 

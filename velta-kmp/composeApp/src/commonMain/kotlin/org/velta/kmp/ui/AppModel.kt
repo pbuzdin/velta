@@ -5,12 +5,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import org.velta.kmp.core.ChatListItem
 import org.velta.kmp.core.Contact
@@ -410,6 +413,195 @@ class AppModel(
         stripTrackersOn = on
         platform.setPref(STRIP_TRACKERS_KEY, if (on) null else "0")
         showToast(L.t(toggleSummary("Strip tracking from links", on)))
+    }
+
+    // ── Send later (app/js/scheduled.js). Text only, this device only. ──
+
+    internal var sendLaterOn by mutableStateOf(platform.pref(SEND_LATER_KEY) != "0")
+        private set
+
+    internal val scheduledBook = ScheduledBook(
+        read = { platform.pref(SCHED_KEY) },
+        write = { platform.setPref(SCHED_KEY, it) },
+    )
+    internal var scheduledDoc by mutableStateOf(scheduledBook.doc)
+        private set
+    internal var schedUi by mutableStateOf<SchedUi>(SchedUi.Closed)
+        private set
+    private val schedTick = Channel<Boolean>(Channel.CONFLATED)
+
+    fun onSetSendLater(on: Boolean) {
+        if (on == sendLaterOn) return
+        sendLaterOn = on
+        platform.setPref(SEND_LATER_KEY, if (on) null else "0")
+        rearmScheduledAlarm()
+    }
+
+    internal fun openSendLater() {
+        if (!sendLaterOn) return
+        if (screen !is Screen.Chat) return
+        if (editingMsg != null) return
+        if (pendingAttachment != null || voiceRec != null) {
+            showToast(L.t("Attachments can't be scheduled yet"))
+            return
+        }
+        if (composerText.trim().isEmpty()) {
+            showToast(L.t("Type a message first, then choose Send later"))
+            return
+        }
+        schedUi = SchedUi.Pick(editId = null, back = SchedUi.Closed)
+    }
+
+    internal fun openScheduledList(chatId: Long?) {
+        schedUi = SchedUi.Browse(chatId)
+    }
+
+    internal fun closeSched() {
+        schedUi = when (val ui = schedUi) {
+            is SchedUi.Pick -> ui.back
+            is SchedUi.EditText -> SchedUi.Browse(ui.chatId)
+            is SchedUi.ConfirmDelete -> SchedUi.Browse(ui.chatId)
+            else -> SchedUi.Closed
+        }
+    }
+
+    internal fun commitSchedule(dueAt: Long) {
+        val ui = schedUi as? SchedUi.Pick ?: return
+        if (dueAt <= wallClockMillis()) {
+            showToast(L.t("Pick a time in the future"))
+            return
+        }
+        if (ui.editId != null) {
+            if (scheduledBook.op(SchedOp.Update(ui.editId, dueAt = dueAt)) !is SchedResult.Ok) {
+                showToast(L.t("Can't change it while it is being sent"))
+            }
+            schedUi = ui.back
+            schedTick.trySend(false)
+            return
+        }
+        val chat = screen as? Screen.Chat ?: return
+        val id = accountId ?: return
+        val text = composerText.trim()
+        if (text.isEmpty()) {
+            showToast(L.t("Type a message first, then choose Send later"))
+            return
+        }
+        val prevReply = replyTo
+        val quote = quoteAndRelock()
+        val added = scheduledBook.op(SchedOp.Add(id, chat.chatId, text, quote, dueAt))
+        if (added is SchedResult.Added) {
+            composerText = ""
+            schedUi = SchedUi.Closed
+            schedTick.trySend(false)
+        } else if (added is SchedResult.Rejected) {
+            replyTo = prevReply
+            showToast(added.error ?: "empty or too long")
+        }
+    }
+
+    internal fun sendScheduledNow(id: String) {
+        if (scheduledBook.op(SchedOp.Update(id, dueAt = wallClockMillis())) !is SchedResult.Ok) {
+            showToast(L.t("Can't change it while it is being sent"))
+            return
+        }
+        schedTick.trySend(true)
+    }
+
+    internal fun editScheduledTime(id: String, chatId: Long?) {
+        schedUi = SchedUi.Pick(id, SchedUi.Browse(chatId))
+    }
+
+    internal fun editScheduledText(id: String, chatId: Long?) {
+        schedUi = SchedUi.EditText(id, chatId)
+    }
+
+    internal fun askDeleteScheduled(id: String, chatId: Long?) {
+        schedUi = SchedUi.ConfirmDelete(id, chatId)
+    }
+
+    internal fun saveScheduledText(id: String, chatId: Long?, text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        if (scheduledBook.op(SchedOp.Update(id, text = trimmed)) !is SchedResult.Ok) {
+            showToast(L.t("Can't change it while it is being sent"))
+            return
+        }
+        schedUi = SchedUi.Browse(chatId)
+        schedTick.trySend(false)
+    }
+
+    internal fun deleteScheduled(id: String, chatId: Long?) {
+        if (scheduledBook.op(SchedOp.Remove(id)) !is SchedResult.Ok) {
+            showToast(L.t("Can't change it while it is being sent"))
+            return
+        }
+        schedUi = SchedUi.Browse(chatId)
+    }
+
+    private fun pokeSched(wake: Boolean) {
+        schedTick.trySend(wake)
+    }
+
+    /** Android: one alarm for [schedAlarmAt]. Desktop leaves this null. */
+    internal var armSched: ((Long?) -> Unit)? = null
+
+    internal fun rearmScheduledAlarm() {
+        armSched?.invoke(schedAlarmAt(scheduledBook.doc, sendLaterOn, platform.isAppLocked(), wallClockMillis()))
+    }
+
+    /** Alarm entry: connect if the core is down, then one due pass.
+     *  False when send-later is off, the profile is locked, or the core never came up. */
+    internal suspend fun deliverScheduled(): Boolean {
+        if (!sendLaterOn || platform.isAppLocked()) return false
+        connect()
+        val deadline = wallClockMillis() + 40_000L
+        while ((core == null || !connected) && wallClockMillis() < deadline) {
+            if (!connecting && core == null) return false
+            delay(100)
+        }
+        if (core == null || !connected) return false
+        runScheduled(true)
+        return true
+    }
+
+    private suspend fun runScheduler() {
+        var wake = true
+        while (true) {
+            try {
+                if (core != null) runScheduled(wake)
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                println("velta-kmp: scheduler pass failed: $t")
+            }
+            wake = false
+            val at = nextWake(scheduledBook.doc)
+            val wait = if (core == null || at == null) 60_000L else minOf(60_000L, maxOf(0L, at - wallClockMillis()))
+            if (wait == 0L) continue
+            if (withTimeoutOrNull(wait) { schedTick.receive() } == true) wake = true
+        }
+    }
+
+    private suspend fun runScheduled(wake: Boolean) {
+        scheduledBook.op(SchedOp.Recover)
+        val veltaCore = core ?: return
+        for (it in dueItems(scheduledBook.doc, wallClockMillis(), wake)) {
+            if (scheduledBook.op(SchedOp.Claim(it.id)) !is SchedResult.Ok) continue
+            try {
+                veltaCore.sendMessage(it.accountId, it.chatId, it.text, quotedMessageId = it.quoteId)
+                scheduledBook.op(SchedOp.Done(it.id))
+                if (accountId == it.accountId) {
+                    runCatching { unarchiveAfterSend(veltaCore, it.accountId, it.chatId) }
+                    val open = screen as? Screen.Chat
+                    if (open?.chatId == it.chatId) loadMessages(it.chatId, open.isGroup, followBottom = true)
+                }
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                val msg = (t.message ?: t.toString()).take(300)
+                scheduledBook.op(SchedOp.Fail(it.id, msg, isUncertainError(msg)))
+            }
+        }
     }
 
     /** Text-only mode hides this message's attachment right now. */
@@ -2270,6 +2462,7 @@ class AppModel(
             pendingScan = null
             onQrScanned(text)
         }
+        pokeSched(true)
     }
 
     // ---- Welcome splash (#334: port of stable's showSplash) ----
@@ -5961,6 +6154,11 @@ class AppModel(
         L.lang = lang
         recognizedExtraHosts = extraInviteHosts.toSet()
         platform.applyAppIcon(appIconChoice.prefValue)
+        scheduledBook.onChange = {
+            scheduledDoc = it
+            rearmScheduledAlarm()
+        }
+        scope.launch { runScheduler() }
     }
 
     fun onSetTheme(c: VeltaThemeChoice) {
@@ -6623,6 +6821,7 @@ class AppModel(
             return
         }
         if (locked) return
+        pokeSched(true)
         val missed = synchronized(reloadLock) {
             reloadWhileHidden.also { reloadWhileHidden = false }
         }

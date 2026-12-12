@@ -24,6 +24,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -101,6 +102,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -247,6 +250,7 @@ fun App(model: AppModel) {
             if (!model.locked) CallOverlay(model)
             // #334 step 5: chat-list / ⋮ menus, their confirmations, group invite.
             if (!model.locked) ChatMenuHost(model)
+            if (!model.locked) ScheduledHost(model)
             if (!model.locked && model.localNameDraft != null) LocalNameDialog(model)
             if (!model.locked && model.ephemeralDraft != null) EphemeralDialog(model)
             if (!model.locked && model.batteryPromptOpen) BatteryPromptDialog(model)
@@ -2190,6 +2194,10 @@ private fun AppMenu(model: AppModel, onClose: () -> Unit) {
                         onClose()
                         model.chats.firstOrNull { it.isSelfTalk }?.let { model.openChat(it) }
                     }
+                    MenuRow(VeltaIcons.clock, L.t("Scheduled messages")) {
+                        onClose()
+                        model.openScheduledList(null)
+                    }
                     MenuRow(VeltaIcons.invite, L.t("Invite friends (QR)")) {
                         onClose()
                         if (model.listView != "qr") model.toggleListView("qr")
@@ -2887,6 +2895,7 @@ private fun SettingsScreen(model: AppModel) {
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 )
                 SettingsToggleRow("Hyphenate long words (English, Russian)", model.hyphensOn, model::onSetHyphens)
+                SettingsToggleRow("Send later", model.sendLaterOn, model::onSetSendLater)
                 if (glassComposerAvailable()) {
                     SettingsToggleRow("Liquid glass composer", model.glassComposer, model::onSetGlassComposer)
                 }
@@ -4761,6 +4770,22 @@ private fun Composer(model: AppModel) {
         // buttons, a 48dp-min 16dp-radius input wrap on bgSidebar, no Material
         // chrome. Icons ride --ico-5 (26px); send is accentText when armed.
         // ponytail: no P2P groups in this client, so that hide stays false until Loop.
+        val schedAccount = model.accountId
+        if (openChat != null && schedAccount != null) {
+            val schedN = itemsFor(model.scheduledDoc, schedAccount, openChat.chatId).size
+            if (schedN > 0) {
+                TextButton(
+                    onClick = { model.openScheduledList(openChat.chatId) },
+                    modifier = Modifier.padding(start = 8.dp).semantics {
+                        contentDescription = L.t("{n} scheduled messages in this chat").replace("{n}", schedN.toString())
+                    },
+                ) {
+                    Icon(VeltaIcons.clock, contentDescription = null, modifier = Modifier.size(16.dp), tint = Velta.tokens.textDim)
+                    Spacer(Modifier.width(6.dp))
+                    Text(L.t("{n} scheduled").replace("{n}", schedN.toString()), color = Velta.tokens.textDim)
+                }
+            }
+        }
         val p2pGroup = false
         val stickerInMenu = showStickersInMenu(p2pGroup)
         Row(
@@ -4781,6 +4806,7 @@ private fun Composer(model: AppModel) {
                     stickersInMenu = stickerInMenu,
                     cameraAvailable = model.cameraCapture != null,
                     voiceAvailable = model.voiceRecorder != null,
+                    sendLater = model.sendLaterOn,
                     onDismiss = { showAttachMenu = false },
                     onPick = { kind ->
                         showAttachMenu = false
@@ -4799,6 +4825,10 @@ private fun Composer(model: AppModel) {
                         showAttachMenu = false
                         model.startVoice()
                     },
+                    onSendLater = {
+                        showAttachMenu = false
+                        model.openSendLater()
+                    },
                 )
             }
             Row(
@@ -4814,6 +4844,15 @@ private fun Composer(model: AppModel) {
                     onValueChange = { model.composerText = it },
                     modifier = Modifier
                         .weight(1f)
+                        .onPreviewKeyEvent { e ->
+                            if (e.type == KeyEventType.KeyDown && e.key == Key.Enter && e.isShiftPressed &&
+                                (e.isCtrlPressed || e.isMetaPressed)
+                            ) {
+                                model.openSendLater()
+                                return@onPreviewKeyEvent true
+                            }
+                            false
+                        }
                         .onPreviewKeyEvent { e ->
                             // Picker keys run before anything else (web
                             // mentions.handleKey); Shift+Enter stays a newline.
@@ -4864,24 +4903,32 @@ private fun Composer(model: AppModel) {
             }
             Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                 // Stable: while recording, Send stops and sends the voice message.
+                // Long-press is "Send later" (web contextmenu / 500 ms hold).
                 val recording = model.voiceRec != null
-                IconButton(
-                    onClick = {
-                        if (recording) {
-                            model.stopVoice(true)
-                        } else {
-                            focus.clearFocus()
-                            keyboard?.hide()
-                            model.send()
-                        }
-                    },
-                    enabled = recording || !model.sending &&
-                        (model.composerText.isNotBlank() || model.pendingAttachment != null),
-                    modifier = Modifier.size(48.dp),
+                val armed = recording || !model.sending &&
+                    (model.composerText.isNotBlank() || model.pendingAttachment != null)
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .semantics { contentDescription = L.t("Send") }
+                        .combinedClickable(
+                            enabled = armed,
+                            onClick = {
+                                if (recording) {
+                                    model.stopVoice(true)
+                                } else {
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                    model.send()
+                                }
+                            },
+                            onLongClick = { if (!recording) model.openSendLater() },
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         VeltaIcons.send,
-                        contentDescription = L.t("Send"),
+                        contentDescription = null,
                         modifier = Modifier.size(26.dp),
                         tint = if (!recording && (model.sending || (model.composerText.isBlank() && model.pendingAttachment == null))) {
                             Velta.tokens.textDim
@@ -4905,11 +4952,13 @@ private fun AttachMenu(
     stickersInMenu: Boolean,
     cameraAvailable: Boolean,
     voiceAvailable: Boolean,
+    sendLater: Boolean,
     onDismiss: () -> Unit,
     onPick: (AppModel.AttachKind) -> Unit,
     onStickers: () -> Unit,
     onCamera: () -> Unit,
     onVoice: () -> Unit,
+    onSendLater: () -> Unit,
 ) {
     if (!expanded) return
     val gap = with(LocalDensity.current) { 4.dp.roundToPx() }
@@ -4932,6 +4981,9 @@ private fun AttachMenu(
                 }
                 if (stickersInMenu) {
                     AttachMenuItem(VeltaIcons.sticker, L.t("Stickers")) { onDismiss(); onStickers() }
+                }
+                if (sendLater) {
+                    AttachMenuItem(VeltaIcons.clock, L.t("Send later")) { onDismiss(); onSendLater() }
                 }
             }
         }
