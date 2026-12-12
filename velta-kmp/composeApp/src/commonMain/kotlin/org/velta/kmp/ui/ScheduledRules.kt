@@ -9,10 +9,14 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import org.velta.kmp.core.CorePlatform
 
 /** On-device "Send later" (app/js/scheduled.js). Nothing is handed to a relay
  *  until it is due; then it goes out through the normal send path. */
 internal const val SCHED_KEY = "velta-scheduled"
+/** Plain pref: only the next wake time (epoch ms) so the Android alarm can be
+ *  armed while the queue itself is sealed and the app is locked (#809). */
+internal const val SCHED_NEXT_KEY = "velta-scheduled-next"
 internal const val SEND_LATER_KEY = "velta-send-later"
 internal const val SCHED_TEXT_MAX = 64 * 1024
 internal const val STALE_SENDING_MS = 2 * 60 * 1000L
@@ -198,32 +202,52 @@ internal fun nextWake(doc: SchedDoc): Long? {
 /** Android sends from an alarm. Desktop sends only while the window is open. */
 expect val scheduledSendsWhileClosed: Boolean
 
-/** When the alarm should fire. Null cancels it. A locked profile whose next
- *  item is already due waits [SCHED_LOCK_RETRY_MS] so setExact cannot tight-loop.
- *  An item left "sending" (process died mid-send) wakes again at the stale window. */
-internal fun schedAlarmAt(doc: SchedDoc, enabled: Boolean, locked: Boolean, now: Long): Long? {
+/** The next wake the queue needs, or null. An item left "sending" (process died
+ *  mid-send) wakes again at the stale window. */
+internal fun schedNextAt(doc: SchedDoc, now: Long): Long? =
+    nextWake(doc) ?: if (doc.items.any { it.status == "sending" }) now + STALE_SENDING_MS else null
+
+/** When the alarm should fire for [next] (see [schedNextAt]). Null cancels it.
+ *  A locked profile whose next item is already due waits [SCHED_LOCK_RETRY_MS]
+ *  so setExact cannot tight-loop. */
+internal fun schedAlarmFor(next: Long?, enabled: Boolean, locked: Boolean, now: Long): Long? {
     if (!enabled) return null
-    val next = nextWake(doc)
-    val at = when {
-        next != null -> next
-        doc.items.any { it.status == "sending" } -> now + STALE_SENDING_MS
-        else -> return null
-    }
+    val at = next ?: return null
     if (locked && at <= now + SCHED_ALARM_PAD_MS) return now + SCHED_LOCK_RETRY_MS
     return at
 }
 
+internal fun schedAlarmAt(doc: SchedDoc, enabled: Boolean, locked: Boolean, now: Long): Long? =
+    schedAlarmFor(schedNextAt(doc, now), enabled, locked, now)
+
 /** A wake that did not send still-due mail waits out the same retry. */
+internal fun schedAlarmAfterPassFor(
+    next: Long?,
+    enabled: Boolean,
+    locked: Boolean,
+    now: Long,
+    sent: Boolean,
+): Long? {
+    val at = schedAlarmFor(next, enabled, locked, now) ?: return null
+    if (!sent && at <= now + SCHED_ALARM_PAD_MS) return now + SCHED_LOCK_RETRY_MS
+    return at
+}
+
 internal fun schedAlarmAfterPass(
     doc: SchedDoc,
     enabled: Boolean,
     locked: Boolean,
     now: Long,
     sent: Boolean,
-): Long? {
-    val at = schedAlarmAt(doc, enabled, locked, now) ?: return null
-    if (!sent && at <= now + SCHED_ALARM_PAD_MS) return now + SCHED_LOCK_RETRY_MS
-    return at
+): Long? = schedAlarmAfterPassFor(schedNextAt(doc, now), enabled, locked, now, sent)
+
+/** The next wake from prefs alone, without opening the sealed queue. A queue
+ *  written before sealing has no next pref yet: its plaintext (readable
+ *  anyway) gives the time until the app seals it on the first start with a key. */
+internal fun schedNextFromPrefs(next: String?, queue: String?, now: Long): Long? {
+    next?.toLongOrNull()?.let { return it }
+    if (queue.isNullOrBlank() || queue.startsWith(SCHED_SEALED_PREFIX)) return null
+    return schedNextAt(decodeDoc(queue), now)
 }
 
 internal fun itemsFor(doc: SchedDoc, accountId: Long?, chatId: Long?): List<SchedItem> =
@@ -316,30 +340,124 @@ internal fun decodeDoc(raw: String?): SchedDoc {
     return SchedDoc(items = arr.mapNotNull { el -> (el as? JsonObject)?.let(::decodeItem) })
 }
 
-/** Pref-backed document. Mutations match scheduled.js `applyOp` and only
- *  rewrite the pref when the document changes. */
+internal const val SCHED_SEALED_PREFIX = "vls1:"
+
+internal sealed class SchedLoad {
+    data class Ready(val doc: SchedDoc) : SchedLoad()
+    /** The queue can't be opened right now (app locked, no key). Nothing is read or written. */
+    data object Locked : SchedLoad()
+}
+
+/**
+ * Where the Send later queue lives (#809). On a platform with a database key
+ * (Android) SCHED_KEY holds the queue sealed under that key, so it is
+ * unreadable while the app is locked; only the next wake time is plain
+ * (SCHED_NEXT_KEY). A queue written before sealing is read once, sealed,
+ * checked by opening it again, and the plain copy is replaced. Without a key
+ * (desktop, which does not encrypt its profile either) it stays plain JSON.
+ */
+internal class SchedVault(
+    private val platform: CorePlatform,
+    private val now: () -> Long = { wallClockMillis() },
+) {
+    fun load(): SchedLoad {
+        val raw = platform.pref(SCHED_KEY)
+        if (raw.isNullOrBlank()) return SchedLoad.Ready(SchedDoc())
+        if (!platform.storeSealing()) return SchedLoad.Ready(decodeDoc(raw))
+        if (raw.startsWith(SCHED_SEALED_PREFIX)) {
+            val plain = platform.openStore(raw) ?: return SchedLoad.Locked
+            return SchedLoad.Ready(decodeDoc(plain))
+        }
+        // One-time migration of a plaintext queue.
+        val doc = decodeDoc(raw)
+        val json = encodeDoc(doc)
+        val sealed = platform.sealStore(json) ?: return SchedLoad.Locked
+        if (platform.openStore(sealed) != json) return SchedLoad.Locked
+        platform.setPref(SCHED_KEY, sealed)
+        platform.setPref(SCHED_NEXT_KEY, schedNextAt(doc, now())?.toString())
+        return SchedLoad.Ready(doc)
+    }
+
+    /** False when the queue could not be sealed (nothing was written). */
+    fun save(doc: SchedDoc): Boolean {
+        if (doc.items.isEmpty()) {
+            platform.setPref(SCHED_KEY, null)
+            platform.setPref(SCHED_NEXT_KEY, null)
+            return true
+        }
+        val json = encodeDoc(doc)
+        val stored = if (platform.storeSealing()) platform.sealStore(json) ?: return false else json
+        platform.setPref(SCHED_KEY, stored)
+        platform.setPref(SCHED_NEXT_KEY, schedNextAt(doc, now())?.toString())
+        return true
+    }
+}
+
+/** Document behind [SchedVault]. Mutations match scheduled.js applyOp and only
+ *  rewrite the store when the document changes. While the vault is locked the
+ *  document is empty and every op is refused: an empty view must never be
+ *  written over the sealed queue. */
 internal class ScheduledBook(
-    private val read: () -> String?,
-    private val write: (String) -> Unit,
+    private val load: () -> SchedLoad,
+    private val save: (SchedDoc) -> Boolean,
     private val clock: () -> Long = { wallClockMillis() },
     private val ids: (Long) -> String = ::schedId,
 ) {
-    var doc: SchedDoc = decodeDoc(read())
+    private val gate = Any()
+
+    var doc: SchedDoc = SchedDoc()
+        private set
+    var locked: Boolean = true
         private set
     var onChange: (SchedDoc) -> Unit = {}
 
+    init {
+        (load() as? SchedLoad.Ready)?.let {
+            doc = it.doc
+            locked = false
+        }
+    }
+
+    /** Try to open a locked queue (after an unlock). True when it is open. */
+    fun refresh(): Boolean = synchronized(gate) {
+        if (!locked) return true
+        val ready = load() as? SchedLoad.Ready ?: return false
+        doc = ready.doc
+        locked = false
+        onChange(doc)
+        true
+    }
+
+    /** The app locked: drop the opened queue from memory. */
+    fun lock() = synchronized(gate) {
+        doc = SchedDoc()
+        locked = true
+    }
+
     fun op(op: SchedOp): SchedResult = synchronized(gate) {
+        if (locked && !refresh()) return SchedResult.Rejected("locked")
         val (next, result) = applyOp(doc, op, clock(), ids)
         if (next != doc) {
+            if (!save(next)) return SchedResult.Rejected("locked")
             doc = next
-            write(encodeDoc(next))
             onChange(next)
         }
         result
     }
-
-    private val gate = Any()
 }
+
+/** A book over one plain string, for platforms without a sealed store and for tests. */
+internal fun scheduledBookOf(
+    read: () -> String?,
+    write: (String) -> Unit,
+    clock: () -> Long = { wallClockMillis() },
+    ids: (Long) -> String = ::schedId,
+): ScheduledBook = ScheduledBook(
+    load = { SchedLoad.Ready(decodeDoc(read())) },
+    save = { write(encodeDoc(it)); true },
+    clock = clock,
+    ids = ids,
+)
 
 internal fun schedId(now: Long): String {
     val n = kotlin.random.Random.nextLong(0, 36L * 36 * 36 * 36 * 36 * 36)

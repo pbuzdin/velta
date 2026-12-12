@@ -72,6 +72,21 @@ interface CorePlatform {
     /** "ok", or retry:N / corrupt / keychain-unavailable / unsupported. */
     fun clearAppPin(pin: String): String = "unsupported"
 
+    /**
+     * This platform seals app-private data (the Send later queue) under the
+     * database key. Desktop has no such key and keeps it as plain prefs.
+     */
+    fun storeSealing(): Boolean = false
+
+    /**
+     * Seal [plain] under a subkey of the database key. Null when there is no
+     * key right now (app locked, keyless) or the platform does not seal.
+     */
+    fun sealStore(plain: String): String? = null
+
+    /** Open what [sealStore] made. Null: no key right now, or not ours / tampered. */
+    fun openStore(sealed: String): String? = null
+
     /** Forget the in-memory DEK. Lock paths call this so a locked process holds no key. */
     fun dropDek() {}
 

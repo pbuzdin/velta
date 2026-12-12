@@ -218,7 +218,7 @@ User-facing notes are `.github/release-notes/v1.5.12.md`.
   stays off), delete profile, sync only the active profile, storage and
   chats in common. A joined invite opens that chat.
   A relay card can set the sending relay and enable or disable that transport.
-  Notification settings match the web keys: message cards, the OS toast, replies-only, message content, and call alerts. Vibration and in-chat sounds are Android-only.
+  Notification settings match the web keys: message cards, the OS toast, replies-only, message content, and call alerts. Vibration and Sounds are Android-only; in KMP Sounds off mutes message sounds in chats and in notifications.
   Link previews follow the web choice: Off, Send a picture, or Load on this device, with a per-chat override and a composer draft card.
   Send later queues text on this device. Android arms one alarm so a due item can send while the app is closed. Desktop sends only while the window is open.
   Velta Dash offers a file over 6 MB to a proven 1:1 contact and can fetch a received card. Open unseals the blob. Android only, and only when the bundled shim includes Dash.
