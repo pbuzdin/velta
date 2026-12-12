@@ -118,6 +118,8 @@ data class ConfirmSpec(
     val ok: String = "Delete",
     val danger: Boolean = true,
     val args: Map<String, String> = emptyMap(),
+    /** Title placeholders, when they are not the same values as [args]. */
+    val titleArgs: Map<String, String> = emptyMap(),
 )
 
 /** app.js relay row [data-remove] confirmModal (title carries {addr}). */
@@ -126,6 +128,23 @@ fun relayRemoveConfirm(addr: String) = ConfirmSpec(
     text = "The relay stops being used right away and your contacts are informed automatically, but messages still on their way to the old address may arrive for a short while. Your last relay cannot be removed.",
     ok = "Remove",
     args = mapOf("addr" to addr),
+)
+
+/** app.js relay row [data-sendvia]. */
+fun relaySendConfirm(addr: String) = ConfirmSpec(
+    title = "Send via {addr}?",
+    text = "New messages go out through this relay first and carry its address. If it is unreachable, Velta falls back to your other relays and retries this one every few minutes. This choice applies to this device.",
+    ok = "Use for sending",
+    args = mapOf("addr" to addr),
+)
+
+/** app.js relay row [data-demote]. Title names the current pin, body the one it moves to. */
+fun relayDemoteConfirm(from: String, to: String) = ConfirmSpec(
+    title = "Stop using {addr} for sending?",
+    text = "Sending moves to {addr}: new messages go out through it first and carry its address. This choice applies to this device.",
+    ok = "Stop using for sending",
+    args = mapOf("addr" to to),
+    titleArgs = mapOf("addr" to from),
 )
 
 /** chat-view.js received-sticker tap: ask, then the lightbox either way. */

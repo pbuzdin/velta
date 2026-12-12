@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -3164,8 +3165,25 @@ private fun RelaysScreen(model: AppModel) {
             } else {
                 LazyColumn {
                     items(model.relays, key = { it.addr }) { card ->
-                        RelayCardItem(card) { model.removeRelay(card.addr) }
+                        val other = model.relays.firstOrNull { !it.addr.equals(card.addr, ignoreCase = true) }?.addr
+                        RelayCardItem(
+                            card,
+                            onSend = { model.useRelayForSending(card.addr) },
+                            onDemote = other?.let { addr -> { model.stopUsingRelayForSending(card.addr, addr) } },
+                            onToggle = { model.setRelayEnabled(card.addr, !card.enabled) },
+                            onRemove = { model.removeRelay(card.addr) },
+                        )
                         HorizontalDivider()
+                    }
+                    if (model.relays.all { !it.enabled }) {
+                        item {
+                            Text(
+                                L.t("All relays are paused — the profile is offline until one is enabled."),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
                     }
                     item {
                         // Stable puts these words in the letters' titles
@@ -3184,14 +3202,24 @@ private fun RelaysScreen(model: AppModel) {
 }
 
 @Composable
-private fun RelayCardItem(card: org.velta.kmp.core.RelayCard, onRemove: () -> Unit) {
+private fun RelayCardItem(
+    card: org.velta.kmp.core.RelayCard,
+    onSend: () -> Unit,
+    onDemote: (() -> Unit)?,
+    onToggle: () -> Unit,
+    onRemove: () -> Unit,
+) {
     val meta = card.metadata
+    val marks = buildList {
+        if (card.sending) add(L.t("· sending"))
+        if (!card.enabled) add(L.t("off"))
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                card.addr,
+                if (marks.isEmpty()) card.addr else "${card.addr} ${marks.joinToString(" ")}",
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                color = if (card.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
             RelayFlag("C", meta?.hasTurn == true)
@@ -3213,10 +3241,16 @@ private fun RelayCardItem(card: org.velta.kmp.core.RelayCard, onRemove: () -> Un
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = onRemove) {
-                Text(L.t("Remove"), color = MaterialTheme.colorScheme.error)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (card.sending) {
+                if (onDemote != null) {
+                    TextButton(onClick = onDemote) { Text(L.t("Stop using for sending")) }
+                }
+            } else {
+                TextButton(onClick = onSend) { Text(L.t("Use for sending")) }
             }
+            TextButton(onClick = onToggle) { Text(L.t(if (card.enabled) "Disable" else "Enable")) }
+            TextButton(onClick = onRemove) { Text(L.t("Remove"), color = MaterialTheme.colorScheme.error) }
         }
     }
 }

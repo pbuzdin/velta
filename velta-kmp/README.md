@@ -86,8 +86,10 @@ not part of this client.
   feed the same paths; a contact/group invite on a fresh install picks a
   relay near the inviter and joins after setup.
 - **Relays** — Menu → Relays: one card per transport with C/I/P/D
-  capability flags and relay-provided details; remove (with stable's
-  confirm; the last relay cannot be removed).
+  capability flags and relay-provided details. Use for sending, stop
+  using, enable, or disable (`set_transport_enabled`). Remove still
+  confirms; the last relay cannot be removed, and removing the sending
+  relay clears that pin. A banner shows when every relay is paused.
 - **Accounts** — Menu → Accounts switcher; the core's selected account persists across
   restarts (probed), so the choice survives with zero local storage.
   **Add as a second device** shows a backup QR until the other device
@@ -162,7 +164,7 @@ not part of this client.
   limit and text-only mode use the same keys as the shipping app.
   Settings persist per platform under the same keys the web app uses.
 - **Security** — on Android, database encryption at rest (Keystore-wrapped DEK →
-  `VELTA_DB_KEY`, patch #20 contract; on-disk db verified ciphertext).
+  `VELTA_DB_KEY`, core patch #178 contract; on-disk db verified ciphertext).
   Accounts → App lock is the strong biometric or device credential.
   Beside it, an app-lock PIN of 6 or more characters wraps the same key
   (`dbkey.pin.wrap`). Locked means the core never starts. Auto-lock after
@@ -302,7 +304,7 @@ email/password sign-in.
 Android runs the core **in-process** — `native/rpc-shim/` is a small Rust
 cdylib (Accounts + CommandApi + yerpc, one JSON-lines session) reached
 through JNI (`sendLine` / `onNativeLine`, #357). There is no listening
-port, so other apps cannot open the core. Build recipe (WSL, NDK exports) is in [AGENTS.md](AGENTS.md);
+port, so other apps cannot open the core. Build recipe (WSL, NDK exports) is in [AGENTS.md](AGENTS.md). WSL Gradle must use the Linux SDK (`$HOME/Android/Sdk`); the Windows SDK has `aapt.exe` only.
 the CI `shim` job publishes ready-made `.so` artifacts (`velta-rpc-shim-so`,
 laid out as `jniLibs/<abi>/`) and every CI APK already bundles them. The files stay out
 of git (same rule as the Tauri `binaries/`).

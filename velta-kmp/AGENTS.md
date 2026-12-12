@@ -217,6 +217,8 @@ cd ~/velta-kmp-build/velta-kmp
 ./gradlew --no-daemon :composeApp:desktopTest :composeApp:assembleDebug :composeApp:packageDistributionForCurrentOS'
 ```
 
+`ANDROID_HOME` in that recipe is the Linux SDK (`$HOME/Android/Sdk`, platform android-36, an ELF `aapt`). WSL Gradle pointed at the Windows SDK (`/mnt/c/Users/.../Android/Sdk`) sees only `aapt.exe` and reports build-tools 35.0.0 as corrupted. Do not commit `local.properties`.
+
 Full local gate = desktopTest + assembleDebug + desktop package, then CI green
 (`gh run list --workflow build-kmp.yml`). Since #507 the `build` job also
 assembles the minified release APK (debug-key fallback signing) and uploads
@@ -720,7 +722,7 @@ never run Gradle on the Windows side.
   returns `[code, svg]` — the code IS the canonical invite link.
 - Creation RPCs (web rpc-core createChat): single = `create_chat_by_contact_id`,
   group = `create_group_chat(acct, name, false)` + `add_contact_to_chat`
-  loop, admin group = `create_group_with_admin` (#177/quilt #19), channel
+  loop, admin group = `create_group_with_admin` (#177), channel
   = `create_broadcast(acct, name)`. The core's `CallEnded{msg_id, chat_id}`
   event feeds the local call log.
 - `get_system_info` → map; version key is **`deltachat_core_version`**.
@@ -809,9 +811,17 @@ never run Gradle on the Windows side.
   account). `velta://ws` stays plain text — this client has no
   WebSocket transport. `http://` and a short token stay ordinary links.
 - Relays: `list_transports` → Vec<EnteredLoginParam> (sending transport
-  first, quilt #11), `get_server_metadata` → map addr→metadata (quilt #15),
-  `delete_transport(addr)`. ⚠️ `set_transport_enabled` does NOT exist yet
-  (quilt #24, issue #189).
+  first, #164), `get_server_metadata` → map addr→metadata (#168),
+  `delete_transport(addr)`, `list_transport_states`, and
+  `set_transport_enabled` (#189). The Relays screen marks `· sending`
+  and `off`. Use for sending writes `ui.velta.send_transport` (and
+  `configured_addr` when the core still accepts that key). Stop using for
+  sending moves the pin to another relay. Enable and Disable need no
+  confirm. Remove clears the pin when it names that address. A missing
+  state list treats every relay as enabled. Every relay paused shows a
+  banner. The one relay that is already sending offers only Disable and
+  Remove. The chat-list strip still owns the failover line and the C3 `W`
+  probe; the card does not.
 - Push: `set_push_device_token` is on the JSON-RPC surface (#225 — the
   pre-dispatch shim intercept is gone, the desktop sidecar answers it too).
   Token = `webpush:<url>|<pubKey>|<auth>`; `background_fetch(timeout_s)`
@@ -852,7 +862,7 @@ never run Gradle on the Windows side.
   service is `remoteMessaging` like stable's CoreService (dataSync has the
   Android 15 6 h/day cap); `onTimeout` stops it cleanly as a guard.
 - Database encryption + migration (#259 step 2): the DEK reaches the core
-  as `VELTA_DB_KEY` (patch #20 opens with it and never falls back). Before
+  as `VELTA_DB_KEY` (core patch #178 opens with it and never falls back). Before
   that, `start_core` runs `db_key::prepare` — a port of the shell's
   `db_key.rs`: each `<account>/dc.db` is classified (plain / ours /
   foreign), plaintext ones convert (`wal_checkpoint` → `sqlcipher_export`

@@ -98,7 +98,7 @@ web `addDeviceMessage` shape; ru/fr wired — added through the WEB packs
 them made master's `tests.yml` red until PR #449 regenerated). PR #450
 + #451 — local-chat media ships plaintext: blob sources are VLTA
 ciphertext under this device's key (core encrypts blobdir copies,
-quilt #22), and the receiver unwraps with its own key, so every
+core patch #178), and the receiver unwraps with its own key, so every
 transferred image died with "attachment key authentication failed"
 (#445); `copy_plain` decrypts on copy (key from `VELTA_DB_KEY`), non-
 VLTA passthrough byte-exact, fails closed on absent/wrong key. The
@@ -121,7 +121,7 @@ is a `ConcurrentHashMap` (the audit's unlocked-`failAll` race). PR
 #437: the shell's plaintext → keyed DB migration lives in the shim
 (`db_key.rs`: classify → `sqlcipher_export` → integrity + row-count
 verify → swap with a rollback backup; a failed migration with nothing
-already encrypted runs keyless and retries next boot — patch #20 never
+already encrypted runs keyless and retries next boot — core patch #178 never
 falls back, so an unmigrated profile would have stayed closed). PR
 #438: `peers.json` persists atomically (unique tmp + rename) — the
 LAN beacon handler and the pairing flow can persist concurrently, and
@@ -340,7 +340,7 @@ screen with one card per configured transport: address, capability flags
 **C**alls (TURN) / **I**roh / **P**ush / **D** instant-delivery (green =
 advertised, grey = not offered or not known yet), relay-provided details
 (comment, admin, recipients-per-message, compression), Remove action.
-Data: `list_transports` (sending transport first, quilt #11) merged with
+Data: `list_transports` (sending transport first, #164) merged with
 `get_server_metadata` (#15) by address. Scripted test pins the merge,
 ordering, "not known yet" fallback and delete params; the real-binary IT
 covers both RPCs on a fresh account.
@@ -397,7 +397,7 @@ by script), state re-read on resume. Whitelist effect proven via
 non-exportable "velta_kek" (StrongBox → plain fallback) wrapping a random
 256-bit DEK into `noBackupFilesDir/dbkey.wrap` (v1+iv+GCM(ct), atomic
 write), DEK handed to the shim as 64-hex; the shim sets `VELTA_DB_KEY`
-before any thread exists (patch #20 reads it at account open; empty =
+before any thread exists (core patch #178 reads it at account open; empty =
 keyless = upstream). **Verified**: fresh start creates the wrap (61 bytes);
 the real-core headless check shows the on-disk db is ciphertext (random
 header), restart with the key opens the account, restart without it stays
@@ -473,10 +473,9 @@ and junk paths. Note: platform files for expect/actual must not share a
 FILE NAME across source sets — the JVM facade collides (Media.kt →
 MediaAndroid.kt/MediaDesktop.kt).
 
-**Slice 2 not included (deliberate):** per-relay enable/disable toggle —
-`set_transport_enabled` does not exist in the core yet (proposed quilt
-patch #24, issue #189). The W flag (C3 websocket probe) is browser/Tauri
-specific and skipped.
+**Slice 2 update:** per-relay enable/disable is on the Relays screen
+(`set_transport_enabled` / `list_transport_states`, #189). The W flag
+(C3 websocket probe) stays on the chat-list strip, not the card.
 
 **Next slices (planned):** account switcher, QR-camera scanning on mobile,
 video/audio playback, UnifiedPush + foreground service, at-rest lock port,
