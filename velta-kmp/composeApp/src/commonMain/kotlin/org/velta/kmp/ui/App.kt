@@ -2944,7 +2944,12 @@ private fun SettingsScreen(model: AppModel) {
                 SettingsToggleRow("System notification for new messages", model.notifyPrefs.system, model::onSetNotifySystem)
                 if (notifyAlertsAvailable()) {
                     SettingsToggleRow("Vibration", model.notifyPrefs.vibration, model::onSetNotifyVibration)
-                    SettingsToggleRow("In-chat sounds", model.notifyPrefs.sounds, model::onSetNotifySounds)
+                    SettingsToggleRow(
+                        "Sounds",
+                        model.notifyPrefs.sounds,
+                        model::onSetNotifySounds,
+                        sub = L.t("Off mutes message sounds in chats and in notifications"),
+                    )
                 }
                 SettingsToggleRow("Calls", model.notifyPrefs.calls, model::onSetNotifyCalls)
                 // Stable drawer "Use background connection" (Android only).
