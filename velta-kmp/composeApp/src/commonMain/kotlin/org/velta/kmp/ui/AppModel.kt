@@ -7,10 +7,12 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import org.velta.kmp.core.ChatListItem
@@ -288,6 +290,76 @@ class AppModel(
         platform.setPref(TEXT_ONLY_KEY, textOnlyStored(m))
         revealedMedia = emptySet()
         showToast(L.t("Text-only mode: {state}").replace("{state}", L.t(textOnlyLabel(m))))
+    }
+
+    /** velta-link-preview: off (key removed) | picture | fetch. "1"/"on" read as fetch. */
+    var linkPreviewMode by mutableStateOf(linkPreviewModeOf(platform.pref(LINK_PREVIEW_KEY)))
+        private set
+
+    /** Per-chat overrides. Missing key follows [linkPreviewMode]. */
+    var linkPreviewChats by mutableStateOf(parseLinkPreviewChats(platform.pref(LINK_PREVIEW_CHATS_KEY)))
+        private set
+
+    /** Exact composer URL the user crossed out. Cleared on chat open and send. */
+    var linkPreviewDismissed by mutableStateOf<String?>(null)
+        private set
+
+    fun onSetLinkPreviewMode(mode: String) {
+        if (LINK_PREVIEW_OPTIONS.none { it.first == mode }) return
+        val next = linkPreviewModeOf(mode)
+        if (next == linkPreviewMode) return
+        linkPreviewMode = next
+        platform.setPref(LINK_PREVIEW_KEY, linkPreviewStored(next))
+        showToast(L.t("Link previews: {mode}").replace("{mode}", L.t(linkPreviewLabel(next))))
+    }
+
+    fun linkPreviewForChat(chatId: Long): String {
+        val id = accountId ?: return linkPreviewMode
+        return effectiveLinkPreview(linkPreviewMode, linkPreviewChats, id, chatId)
+    }
+
+    fun dismissLinkPreview(url: String) {
+        linkPreviewDismissed = url
+    }
+
+    /**
+     * HTTPS preview. A cache hit (success or hard failure) does not touch
+     * the core. A getConfig failure is not cached, so a later render retries.
+     */
+    suspend fun loadLinkPreview(url: String): LinkPreview? {
+        if (linkPreviewCacheHas(url)) return cachedLinkPreview(url)
+        val veltaCore = core ?: return null
+        val id = accountId ?: return null
+        val proxy = try {
+            activeProxyUrl(veltaCore.getConfig(id, "proxy_enabled"), veltaCore.getConfig(id, "proxy_url"))
+        } catch (_: Throwable) {
+            return null
+        }
+        return fetchLinkPreview(url, proxy)
+    }
+
+    private fun linkPreviewOverride(chatId: Long): String? {
+        val id = accountId ?: return null
+        return linkPreviewChats[linkPreviewChatKey(id, chatId)]?.let(::linkPreviewModeOf)
+    }
+
+    /** List and head menus: the cycling row sits after mute. */
+    private fun withLinkPreviewRow(entries: List<ChatMenuEntry>, chatId: Long): List<ChatMenuEntry> {
+        val row = ChatMenuEntry(ChatAction.CycleLinkPreview, linkPreviewMenuToken(linkPreviewOverride(chatId), linkPreviewMode), "link")
+        val out = entries.toMutableList()
+        val at = out.indexOfFirst { it.action == ChatAction.ToggleMute }
+        if (at >= 0) out.add(at + 1, row) else out.add(row)
+        return out
+    }
+
+    private fun cycleChatLinkPreview(chatId: Long) {
+        val id = accountId ?: return
+        val stored = cycleLinkPreviewOverride(linkPreviewOverride(chatId), linkPreviewMode)
+        val encoded = writeLinkPreviewChats(linkPreviewChats, id, chatId, stored, linkPreviewMode)
+        linkPreviewChats = parseLinkPreviewChats(encoded)
+        platform.setPref(LINK_PREVIEW_CHATS_KEY, encoded)
+        val modeWord = L.t(linkPreviewLabel(stored ?: linkPreviewMode))
+        showToast(L.t("Link previews: {mode} for this chat").replace("{mode}", modeWord))
     }
 
     // ── Stable drawer toggles: image quality (#358 C), read receipts, strip trackers ──
@@ -2992,6 +3064,10 @@ class AppModel(
         /** Posted notifications keep the icon they were posted with — the
          *  app-icon switch in settings re-posts the live ones (Android). */
         fun refreshIcons() {}
+
+        /** Android channel sound/vibration. Called before each post and icon
+         *  refresh so the channel matches the current drawer prefs. Default no-op. */
+        fun setMessageAlerts(sound: Boolean, vibrate: Boolean) {}
     }
 
     private suspend fun loadChats() {
@@ -3379,6 +3455,7 @@ class AppModel(
         screen = Screen.Chat(item.id, item.name, item.isGroup)
         accountId?.let { notifier?.cancel(it, item.id) }
         composerText = ""
+        linkPreviewDismissed = null
         replyTo = null
         sendError = null
         senderNames = emptyMap()
@@ -3625,6 +3702,55 @@ class AppModel(
             try {
                 veltaCore.deleteTransport(id, addr)
                 if (accountId == id) showToast(L.t("Relay removed"))
+            } catch (t: Throwable) {
+                if (accountId == id) showToast(t.message ?: t.toString(), 4000)
+            }
+            if (accountId == id) refreshRelays()
+        }
+    }
+
+    /** app.js [data-sendvia]: confirm, then pin this relay for sending. */
+    fun useRelayForSending(addr: String) {
+        if (core == null || accountId == null) return
+        chatConfirm = PendingConfirm(relaySendConfirm(addr)) { setSendRelayNow(addr) }
+    }
+
+    /** app.js [data-demote]: move the pin to the other relay. */
+    fun stopUsingRelayForSending(addr: String, other: String) {
+        if (core == null || accountId == null) return
+        chatConfirm = PendingConfirm(relayDemoteConfirm(addr, other)) { setSendRelayNow(other) }
+    }
+
+    private fun setSendRelayNow(addr: String) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        scope.launch {
+            try {
+                veltaCore.setSendRelay(id, addr)
+                if (accountId == id) showToast(L.t("Sending via {addr}").replace("{addr}", addr))
+            } catch (t: Throwable) {
+                if (accountId == id) showToast(t.message ?: t.toString(), 4000)
+            }
+            if (accountId == id) {
+                refreshRelays()
+                refreshRelayLine()
+            }
+        }
+    }
+
+    /** app.js [data-toggle]: pause or resume. No confirm. */
+    fun setRelayEnabled(addr: String, enabled: Boolean) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        scope.launch {
+            try {
+                veltaCore.setTransportEnabled(id, addr, enabled)
+                if (accountId == id) {
+                    showToast(
+                        if (enabled) L.t("Relay resumed")
+                        else L.t("Relay paused — it stops sending and fetching (fetch stops at the next reconnect)"),
+                    )
+                }
             } catch (t: Throwable) {
                 if (accountId == id) showToast(t.message ?: t.toString(), 4000)
             }
@@ -4220,6 +4346,16 @@ class AppModel(
         val attachment = pendingAttachment
         if (veltaCore == null || id == null || sending) return
         if (text.isEmpty() && attachment == null) return
+        val previewUrl = senderPreviewUrl(
+            text,
+            enabled = editingMsg == null &&
+                !senderPreviewBlocked(textOnlyMode) &&
+                linkPreviewForChat(chat.chatId) == "picture",
+            hasFile = attachment != null,
+            dismissed = linkPreviewDismissed,
+        )
+        val preview = previewUrl?.let { url -> cachedLinkPreview(url)?.let { url to it } }
+        linkPreviewDismissed = null
         editingMsg?.let { editing ->
             if (text.isNotEmpty()) sendEdit(editing, text)
             return
@@ -4229,14 +4365,29 @@ class AppModel(
         sendError = null
         sending = true
         scope.launch {
+            var bakedPath: String? = null
             try {
+                var file = attachment?.first
+                var filename = attachment?.second
+                if (file == null && preview != null) {
+                    val (url, card) = preview
+                    val path = withContext(Dispatchers.IO) {
+                        val bytes = bakePreviewJpeg(card, url)
+                        if (bytes == null || bytes.isEmpty()) null else savePreviewJpeg(bytes)
+                    }
+                    if (path != null) {
+                        bakedPath = path
+                        file = path
+                        filename = path.substringAfterLast('/').substringAfterLast('\\')
+                    }
+                }
                 veltaCore.setDraft(
                     id,
                     chat.chatId,
                     text,
                     quote,
-                    file = attachment?.first,
-                    filename = attachment?.second,
+                    file = file,
+                    filename = filename,
                 )
                 veltaCore.sendDraft(id, chat.chatId)
                 pendingAttachment = null
@@ -4248,6 +4399,7 @@ class AppModel(
                 if (composerText.isBlank()) composerText = text
                 if (pendingAttachment == null) pendingAttachment = attachment
             } finally {
+                bakedPath?.let { p -> withContext(Dispatchers.IO) { deletePreviewJpeg(p) } }
                 sending = false
             }
         }
@@ -4305,6 +4457,24 @@ class AppModel(
     /** Platform speakers toggle for the in-call bar (null = hidden). */
     val callSpeakerAvailable: Boolean get() = callSpeakerToggle != null
 
+    /** Drawer notification prefs. Before the call-ring init: that collector
+     *  reads [notifyPrefs] and a later property would still be uninitialized. */
+    internal var notifyPrefs by mutableStateOf(notifyPrivacy(platform::pref))
+        private set
+
+    fun onSetNotifyEnabled(on: Boolean) = setNotifyPref(PREF_NOTIFY, notifyOnPref(on)) { copy(enabled = on) }
+    fun onSetNotifyMentionsOnly(on: Boolean) = setNotifyPref(PREF_NOTIFY_MENTIONS, notifyMentionsPref(on)) { copy(mentionsOnly = on) }
+    fun onSetNotifyShowContent(on: Boolean) = setNotifyPref(PREF_NOTIFY_TEXT, notifyOnPref(on)) { copy(showContent = on) }
+    fun onSetNotifySystem(on: Boolean) = setNotifyPref(PREF_NOTIFY_SYSTEM, notifyOnPref(on)) { copy(system = on) }
+    fun onSetNotifyVibration(on: Boolean) = setNotifyPref(PREF_NOTIFY_VIBRATION, notifyOnPref(on)) { copy(vibration = on) }
+    fun onSetNotifySounds(on: Boolean) = setNotifyPref(PREF_NOTIFY_SOUNDS, notifyOnPref(on)) { copy(sounds = on) }
+    fun onSetNotifyCalls(on: Boolean) = setNotifyPref(PREF_NOTIFY_CALLS, notifyOnPref(on)) { copy(calls = on) }
+
+    private fun setNotifyPref(key: String, stored: String?, update: NotifyPrivacy.() -> NotifyPrivacy) {
+        notifyPrefs = notifyPrefs.update()
+        platform.setPref(key, stored)
+    }
+
     private var lastCallAudio = false
 
     init {
@@ -4327,8 +4497,11 @@ class AppModel(
         // Incoming ring: full-screen notification while ringing (locked or
         // backgrounded users see + answer it), cancelled with the ring.
         scope.launch {
-            androidx.compose.runtime.snapshotFlow { calls.state is CallState.Incoming }.collect { incoming ->
-                if (incoming) callNotifyIncoming?.invoke(calls.chatName ?: L.t("Call"))
+            androidx.compose.runtime.snapshotFlow {
+                (calls.state is CallState.Incoming) to notifyPrefs.calls
+            }.collect { (incoming, callsOn) ->
+                // In-app ring stays. This hook is only the OS call card.
+                if (incoming && callsOn) callNotifyIncoming?.invoke(calls.chatName ?: L.t("Call"))
                 else callNotifyIncomingCancel?.invoke()
             }
         }
@@ -5258,12 +5431,12 @@ class AppModel(
 
     fun openChatListMenu(item: ChatListItem, x: Float, y: Float) {
         val chat = menuChatOf(item)
-        chatMenu = ChatMenuState(chat, chatListMenu(chat), x, y)
+        chatMenu = ChatMenuState(chat, withLinkPreviewRow(chatListMenu(chat), chat.id), x, y)
     }
 
     fun openChatHeadMenu(x: Float, y: Float) {
         val chat = activeMenuChat() ?: return
-        chatMenu = ChatMenuState(chat, chatHeadMenu(chat), x, y, head = true)
+        chatMenu = ChatMenuState(chat, withLinkPreviewRow(chatHeadMenu(chat), chat.id), x, y, head = true)
     }
 
     fun closeChatMenu() {
@@ -5276,6 +5449,12 @@ class AppModel(
         if (action == ChatAction.DeleteOld) {
             // Stable re-opens a second menu at the same point.
             chatMenu = menu.copy(spans = true)
+            return
+        }
+        if (action == ChatAction.CycleLinkPreview) {
+            cycleChatLinkPreview(chat.id)
+            val base = if (menu.head) chatHeadMenu(chat) else chatListMenu(chat)
+            chatMenu = menu.copy(entries = withLinkPreviewRow(base, chat.id))
             return
         }
         chatMenu = null
@@ -5291,6 +5470,7 @@ class AppModel(
             ChatAction.GroupInviteQr -> showGroupInvite(chat)
             ChatAction.LeaveGroup -> chatConfirm = PendingConfirm(leaveConfirm(chat)) { leaveGroupNow(chat) }
             ChatAction.ClearHistory -> chatConfirm = PendingConfirm(CLEAR_HISTORY_CONFIRM) { clearHistoryNow(chat) }
+            ChatAction.CycleLinkPreview -> Unit
             ChatAction.DeleteOld -> Unit
         }
     }
@@ -6048,7 +6228,10 @@ class AppModel(
         platform.setPref(APP_ICON_PREF, if (c == AppIconChoice.Default) null else c.prefValue)
         platform.applyAppIcon(c.prefValue)
         // Posted notifications keep their posted icon until re-posted.
-        notifier?.refreshIcons()
+        notifier?.let {
+            it.setMessageAlerts(notifyPrefs.sounds, notifyPrefs.vibration)
+            it.refreshIcons()
+        }
     }
 
     fun openSettings() {
@@ -6546,6 +6729,8 @@ class AppModel(
     }
 
     private suspend fun notifyIncoming(eventAccount: Long, chatId: Long, event: CoreEvent) {
+        val prefs = notifyPrefs
+        if (!messageNoticeAllowed(prefs.enabled, prefs.system)) return
         val current = screen
         if (appInForeground && eventAccount == accountId && current is Screen.Chat && current.chatId == chatId) return
         val n = notifier ?: return
@@ -6556,10 +6741,14 @@ class AppModel(
         val text = msg?.text.orEmpty()
         if (item?.isMuted == true && !allowsMutedMention(eventAccount, text)) return
         val fallback = L.t("New message")
+        val body = if (msg == null) fallback else noticeText(text, msg.viewType, !msg.file.isNullOrEmpty() || !msg.fileName.isNullOrEmpty(), fallback) { L.t(it) }
+        // Replies-only uses the preview body (attachment labels included), before redaction.
+        if (prefs.mentionsOnly && !mentionsOnlyAllows(body, selfForMentions(eventAccount)?.name)) return
         val group = item?.isGroup == true || item?.chatType == "Group" || item?.chatType == "Mailinglist"
             || item?.chatType == "OutBroadcast" || item?.chatType == "InBroadcast"
         val chatName = if (group) item?.name?.ifBlank { null } ?: fallback
             else msg?.sender?.let { contactDisplayName(it) }?.ifBlank { null } ?: item?.name?.ifBlank { null } ?: fallback
+        n.setMessageAlerts(prefs.sounds, prefs.vibration)
         n.notifyMessage(
             IncomingNotice(
                 accountId = eventAccount,
@@ -6567,7 +6756,7 @@ class AppModel(
                 chatName = chatName,
                 isGroup = item?.chatType == "Group" || item?.chatType == "Mailinglist",
                 senderName = noticeSenderName(msg?.overrideSenderName, msg?.sender?.let { contactDisplayName(it) }, null, chatName),
-                text = if (msg == null) fallback else noticeText(text, msg.viewType, !msg.file.isNullOrEmpty() || !msg.fileName.isNullOrEmpty(), fallback) { L.t(it) },
+                text = privacyNoticeText(body, prefs.showContent, fallback),
                 timestampMs = (msg?.timestamp?.takeIf { it > 0 } ?: wallClockSeconds()) * 1000,
                 chatAvatar = item?.avatarPath,
                 senderAvatar = msg?.sender?.profileImage,

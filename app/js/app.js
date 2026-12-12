@@ -1,5 +1,5 @@
 // app.js — Velta bootstrap: chat list, navigation, modals, PWA
-import { initListCollapse } from "./list-collapse.js";
+import { initListCollapse, WIDE_QUERY } from "./list-collapse.js";
 import { sendFailover, createFailoverLog, isStrictOn, SEND_STRICT_KEY } from "./relay-failover.js";
 import { createCore } from "./transport.js";
 import { createNetWatch, NET_DEFAULTS } from "./net-watch.js";
@@ -2398,7 +2398,7 @@ function syncPlusChip() {
   const plus = document.getElementById("btn-new-chat");
   if (!plus) return;
   const menu = document.getElementById("bar-menu");
-  const wide = window.matchMedia("(min-width: 821px)").matches;
+  const wide = window.matchMedia(WIDE_QUERY).matches;
   if (wide && menu) {
     const r = menu.getBoundingClientRect();
     const z = uiZoom();
@@ -3577,7 +3577,7 @@ function closeChat(opts) {
 function phoneChatSlide({ back = false } = {}) {
   const app = document.querySelector(".app");
   if (!app || !canViewTransition()) return false;
-  if (!matchMedia?.("(max-width: 820px)")?.matches) return false;
+  if (!matchMedia?.("(max-width: 720px)")?.matches) return false;
   if (app.classList.contains("swipe-back") || chatView?._backSwipe) return false;
   return back ? app.classList.contains("chat-open") : !app.classList.contains("chat-open");
 }
@@ -8559,7 +8559,7 @@ async function boot() {
       });
       // Two-pane layouts crossfade the chat pane when a new history paints.
       chatView.paintTransition = (paint) =>
-        canViewTransition() && !matchMedia?.("(max-width: 820px)")?.matches ? runViewTransition("chat-swap", paint) : null;
+        canViewTransition() && !matchMedia?.("(max-width: 720px)")?.matches ? runViewTransition("chat-swap", paint) : null;
       bootMark("velta-boot:chatview");
     } catch (err) {
       diagnostics.append("error", `boot: ChatView failed: ${err?.message || err}`);
