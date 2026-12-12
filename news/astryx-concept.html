@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Astryx: a build-less design concept for Velta — Velta</title>
+  <meta name="description" content="We rebuilt the whole Velta interface as one build-less HTML file — no JavaScript, no dependencies — on the Astryx design system. A working lab for interface ideas, live and clickable at velta.cc/design/astryx.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+<p><a href="/news">News</a></p>
+    <p class="kicker">Engineering</p>
+    <h1>Astryx: a build-less design concept for Velta</h1>
+    <p><time>13 December 2026</time> · 3 min read</p>
+    <p>Velta's interface rules are strict: no framework, no TypeScript, no third-party runtime dependencies — one build-less UI that a WebView or a Tauri window simply displays. A design language for Velta has to live inside those rules, or it is fiction. So when we picked up the Astryx design system as a lab for interface ideas, the experiment wrote itself: rebuild the whole messenger — chat list, conversations, threads, settings, onboarding — as one build-less HTML file with zero JavaScript, and see how far pure CSS can carry a real product's interactions. It is live now, clickable, at <a href="/design/astryx/">velta.cc/design/astryx</a>.</p>
+    <div class="body">
+<h2>Why build-less</h2>
+<p>Not a mock of some future stack — the constraint is the product's actual shape. The shipping web UI has no compiler and no runtime dependencies; anything the concept can express without JavaScript ports straight into that world. Every popover, tab switch, dialog and sheet on the page runs on hidden radio buttons and checkboxes wired through CSS <code>:has()</code> — state machinery, not scripting. Where the real app will genuinely need JavaScript (outside-click dismissal, Escape, long-press, the composer's auto-grow), the concept documents the gap instead of faking it, and those needs are written into porting notes.</p>
+<h2>What is on the page</h2>
+<ul>
+<li>A chat list with search behind a toggle, a collapse control, and a relay pill that opens a popover with Accounts and Relays tabs.</li>
+<li>Six conversation types — direct, group, channel, bot, saved messages — where group avatars are drawn by the same fingerprint algorithm the shipping app uses: hash the address, pick the hue, lay out the ten-cell identity grid. Same name, same colors, bit for bit.</li>
+<li>The message-row grammar: reactions and timestamps on one meta strip, thread buttons inline next to the bubble instead of below it, a failed-send state with an inline Retry, a hover action bar on desktop and a two-column action sheet on mobile.</li>
+<li>A thread rail, a profile/info rail, a two-pane settings dialog, and an onboarding and add-account flow — each worked out in the same tokens.</li>
+</ul>
+<h2>The discipline</h2>
+<p>A lab is only worth having if it keeps standards, and this one keeps them loudly. Styling goes through Astryx's neutral tokens only — no raw colors, no pixel literals. The face is Golos Text, chosen by metric comparison over five candidates because it carries Latin and Cyrillic with the same rhythm; every line height is recomputed on a whole-pixel ladder so Cyrillic ascenders and emoji never collide. The color budget has one accent hue, spent only on data — unread counts, delivery ticks, badges — while identity color comes from the fingerprint algorithm, not the palette. No pure black, no pure white: ink clamps, surfaces blend. Body text contrast lands at AAA. Touch targets on the phone layout hold a 44-pixel floor, with invisible hit expansion where the visible chip is smaller. Every rule lives in the concept's design doc, and every change to a rule gets a decision-log entry.</p>
+<h2>What it is for</h2>
+<p>Not a redesign announcement — a laboratory. Interface ideas are cheap to try here: an afternoon in one HTML file instead of a release train across three platforms. The ones that prove themselves graduate into the real clients, the same way the Rust lab's verdicts did. The sample conversations deliberately mix English and Russian for the same reason: a European messenger that cannot set type across both scripts is not finished.</p>
+<p>Open it and click around: switch conversations, open the relay popover, dig through settings, expand a thread, fail a message and retry it. Everything on the page works.</p>
+    </div>
+    <aside>
+      <h2>Get the current build</h2>
+      <p>The current build for Android, Windows, and macOS, plus notes for a self-hosted browser copy.</p>
+      <p><strong><a href="/#download">Download</a></strong></p>
+    </aside>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Compare</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>

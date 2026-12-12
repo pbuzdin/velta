@@ -1,0 +1,2032 @@
+<!doctype html>
+<!--
+  VELTA x ASTRYX: UI concept, NOT product code.
+  Velta's app surface rebuilt in the astryx neutral design language, as a
+  build-less experiment: one HTML file, one <style> block, zero scripts, zero
+  runtime dependencies (no React, no TypeScript, no component library). Pane
+  switching on phone/desktop is pure CSS (hidden radios + :has()). Velta itself
+  would copy the TOKENS below, not this markup. See README/DESIGN/PORTING.md.
+
+  Token provenance, values lifted verbatim from the installed packages:
+    @astryxdesign/theme-neutral/dist/theme.css  (colors, radii, type scale)
+    @astryxdesign/core/dist/astryx.css          (spacing steps, element sizes)
+  astryx name                    ->  local name used below
+    --color-background-body      ->  --ground        (#1b1b1b dark)
+    --color-background-surface   ->  --surface       (#262626 dark)
+    --color-background-muted     ->  --active-fill
+    --color-text-primary         ->  --text          (clamped to #f1f1f1 dark: no pure white)
+    --color-text-secondary       ->  --muted         (#b4b4b4 dark, clamped for AAA)
+    --color-text-disabled        ->  --disabled      (#525252 dark)
+    --color-text-success         ->  --positive      (#90ca90 dark)
+    --color-text-warning         ->  --warning       (#eec448 dark)
+    --color-text-error           ->  --error         (#ffaea7 dark)
+    --color-border               ->  --line          (rgb(255 255 255 / .1))
+    --color-border-emphasized    ->  --line-emph     (#525252)
+    --radius-chat                ->  --r-bubble      (28px)
+    --radius-container           ->  --r-container   (12px)
+    --radius-element             ->  --r-element     (10px)
+    --radius-inner               ->  --r-inner       (6px)
+    --radius-full                ->  --r-full
+    --size-element-md            ->  32px control    (sm 28 / lg 36)
+    spacing steps                ->  4px base: 2,4,8,12,16,20,24...
+
+  The ONE hue is Velta's own accent #5aa2e6, borrowed from the product
+  (Velta app/css/main.css --accent) and reserved for DATA only: unread counts,
+  read ticks, the unread separator, mentions. Chrome is strictly astryx-neutral
+  monochrome; status colors only for status (relay health, failed sends).
+  Standing rule: no opaque pure black/white anywhere (ink clamps to #f1f1f1,
+  darkest ink #10131a; translucent alpha blends are overlays, allowed).
+
+  BILINGUAL TYPOGRAPHY TEST (intentional): chrome strings are English (they follow
+   the app locale); user content and one contact name (Мира Ковач) are Russian
+   (they follow the sender) - this keeps the Golos Cyrillic proof embedded in the
+   artifact: preview rung 13/18, bubble rung 14/20 with й/ё diacritics, the mixed
+   Latin+Cyrillic line, and Cyrillic next to Retry in the failed state.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Velta × Astryx — a build-less design concept</title>
+  <meta name="description" content="An interactive design concept for Velta built on the Astryx design system: one build-less HTML file, pure CSS state machinery, no JavaScript, no dependencies. A working lab for the next generation of Velta's interface.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400..900&display=swap" rel="stylesheet">
+<style>
+  /* ---------- tokens (see provenance comment above) ---------- */
+  :root {
+    --ground: #1b1b1b;
+    --surface: #262626;
+    --active-fill: #2e2e2e;
+    --hover: rgb(255 255 255 / .05);
+    --line: rgb(255 255 255 / .1);
+    --line-emph: #525252;
+    /* astryx text-primary dark is raw #ffffff; clamped to astryx dark accent
+       #f1f1f1 (no pure white/black surfaces or ink in this concept) */
+    --text: #f1f1f1;
+    /* astryx ships #9e9e9e; clamped to #b4b4b4 for AAA (8.3:1 ground / 7.3:1 surface) */
+    --muted: #b4b4b4;
+    --disabled: #525252;
+    --positive: #90ca90;
+    --warning: #eec448;
+    --error: #ffaea7;
+    --hue: #5aa2e6;            /* Velta accent, data only */
+    --hue-tint: rgb(90 162 230 / .14);
+    --hue-ink-on: #10131a;
+    --r-bubble: 28px;
+    --r-container: 12px;
+    --r-element: 10px;
+    --r-inner: 6px;
+    --r-full: 9999px;
+    --ctl: 32px;
+    --ctl-lg: 36px;
+    /* Face: Golos Text (Paratype, Cyrillic-first, variable 400..900, OFL).
+       Astryx default Figtree has no Cyrillic subset; Manrope fits but its 1.366
+       content-area ratio breaks the line ladder (negative leading at 12/16, 18/24,
+       20/26); Golos 1.200 fits every rung as-is. Derivation in DESIGN.md. */
+    --font: "Golos Text", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--text);
+    font: 400 14px/20px var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea { font: inherit; color: inherit; }
+  ::placeholder { color: var(--muted); opacity: 1; }
+  .num { font-variant-numeric: tabular-nums; }
+  .vh {
+    position: absolute; width: 1px; height: 1px;
+    clip-path: inset(50%); overflow: hidden; white-space: nowrap;
+  }
+  :focus-visible { outline: 1.5px solid var(--text); outline-offset: 1px; }
+  ::-webkit-scrollbar { width: 8px; }
+  ::-webkit-scrollbar-thumb { background: var(--line); border-radius: var(--r-full); }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  /* ---------- app shell: ruled T-frame, one ground ---------- */
+  .app {
+    display: grid;
+    grid-template-columns: 288px 1fr;
+    height: 100dvh;
+    background: var(--ground);
+  }
+
+  /* desktop: collapse/expand the chat list (phone panes ignore this toggle) */
+  .listdesk { display: inline-flex; }
+  .list { min-width: 0; overflow: hidden; }
+  @media (min-width: 701px) {
+    .app:not(:has(#sb-listshow:checked)) { grid-template-columns: 0px 1fr; }
+    .app:not(:has(#sb-listshow:checked)) .list { border-right-color: transparent; }
+  }
+  @media (max-width: 700px) {
+    .iconbtn.listdesk { display: none; } /* specificity beats the later .iconbtn base rule */
+  }
+
+  /* ---------- chat list ---------- */
+  .list {
+    position: relative;
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .list-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 14px; min-height: 57px; /* parity with .chat-head (56 + border) */
+  }
+  .list-head h1 {
+    display: flex; align-items: center; gap: 8px;
+    margin: 0; margin-right: auto;
+    font-size: 20px; font-weight: 600; line-height: 26px;
+  }
+  .mark { color: var(--text); flex: none; }
+  .iconbtn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: var(--ctl); height: var(--ctl);
+    border: none; border-radius: var(--r-full);
+    background: transparent; color: var(--muted);
+    cursor: pointer; flex: none;
+  }
+  .iconbtn:hover { background: var(--hover); color: var(--text); }
+  .search {
+    display: none;
+    margin: 0 14px 8px;
+    align-items: center; gap: 8px;
+    height: var(--ctl);
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    color: var(--muted);
+  }
+  .app:has(#sb-search:checked) .search { display: flex; }
+  .app:has(#sb-search:checked) .search-toggle { background: var(--hover); color: var(--text); }
+  .search:focus-within { border-color: var(--line-emph); }
+  .search input {
+    border: none; background: none; width: 100%;
+    color: var(--text); padding: 0;
+  }
+  .search input:focus { outline: none; }
+
+  .chips {
+    display: flex; gap: 4px; align-items: center;
+    padding: 0 14px 10px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip {
+    flex: none;
+    display: inline-flex; align-items: center;
+    height: 28px; padding: 0 12px;
+    border: 1px solid transparent;
+    border-radius: var(--r-full);
+    background: none; color: var(--muted);
+    font-size: 12px; line-height: 16px; font-weight: 500;
+    cursor: pointer;
+  }
+  .chip:hover { color: var(--text); }
+  .chip[aria-pressed="true"] {
+    background: var(--surface); border-color: var(--line); color: var(--text);
+  }
+
+  .rows { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px; }
+  .row {
+    display: grid;
+    grid-template-columns: 40px 1fr auto;
+    grid-template-areas: "av name time" "av prev badge";
+    align-items: center;
+    gap: 0 12px;
+    padding: 10px 12px;
+    border-radius: var(--r-element);
+    cursor: pointer;
+  }
+  .row:hover { background: var(--hover); }
+  .row .av { grid-area: av; }
+  .row .name { grid-area: name; font-weight: 600; font-size: 14px; line-height: 20px; }
+  .row .time { grid-area: time; font-size: 11px; line-height: 16px; color: var(--muted); }
+  .row .prev { grid-area: prev; font-size: 13px; line-height: 18px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .row .badge { grid-area: badge; justify-self: end; }
+
+  .av {
+    width: 40px; height: 40px; flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: var(--r-full);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    font-size: 14px; font-weight: 600; color: var(--text);
+  }
+  .av.sq { border-radius: var(--r-element); }
+  .av.sm { width: 32px; height: 32px; font-size: 12px; }
+  .av.lg { width: 36px; height: 36px; font-size: 13px; }
+  .av.xl { width: 96px; height: 96px; font-size: 28px; }
+  .av.xs { width: 32px; height: 32px; font-size: 12px; }
+
+  .badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 18px; height: 18px; padding: 0 6px;
+    border-radius: var(--r-full);
+    background: var(--hue); color: var(--hue-ink-on);
+    font-size: 11px; font-weight: 700;
+  }
+
+  /* fingerprint identity tiles: SQUARE identity matrices baked offline with the
+     REAL avatar.js algorithm (10-cell 3/2/2/3 grid, COLOR_POOL of 41 keywords,
+     neighbor clash avoidance; ported 1:1) over sample fingerprints. People + bots
+     only; groups/channels keep neutral discs. Identity colors are exempt from the
+     one-hue budget: stable per-person, never used for status or data. */
+  .av.tile {
+    background: none; border-color: transparent;
+    border-radius: 22%; overflow: hidden; padding: 0;
+  }
+  .av.tile > svg { display: block; width: 100%; height: 100%; }
+
+  .me-wrap {
+    display: flex; align-items: center;
+    margin: 0 8px; padding: 10px 4px 10px 8px;
+    border-top: 1px solid var(--line);
+  }
+  @media (min-width: 701px) {
+    /* bottom-bar parity: footer matches the composer's idle height (both 67) */
+    .me-wrap { height: 67px; padding: 0 4px 0 8px; }
+  }
+  .me {
+    flex: 1; min-width: 0;
+    display: flex; align-items: center; gap: 12px;
+    padding: 8px; border-radius: var(--r-element);
+    cursor: pointer;
+  }
+  .me:hover { background: var(--hover); }
+  .app:has(#sb-acct:checked) .me { background: var(--surface); }
+  .who { min-width: 0; }
+  .who b { display: block; font-size: 14px; line-height: 20px; font-weight: 600; }
+  .who span { font-size: 12px; line-height: 16px; color: var(--muted); }
+  .down { color: var(--warning); }
+  /* per-relay status dots: green = up, amber = unreachable (matches the account
+     panel rows); the problem dot gets a slow pulse, gated by reduced-motion */
+  .rdots { display: inline-flex; align-items: center; gap: 4px; }
+  .rdot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  /* relay dot ladder: green = up, yellow = connecting/degraded (pulsing: motion
+     says "still in progress"), red = offline (settled failure, steady) */
+  .rdot.up { background: var(--positive); }
+  .rdot.conn { background: var(--warning); }
+  .rdot.down { background: var(--error); }
+  .rtxt, .rvia { color: var(--muted); }
+  @media (prefers-reduced-motion: no-preference) {
+    .rdot.conn { animation: rdot-pulse 2s ease-in-out infinite alternate; }
+  }
+  @keyframes rdot-pulse { from { opacity: 1; } to { opacity: 0.45; } }
+  .rdot.sm { width: 7px; height: 7px; }
+  .stag {
+    flex: none; padding: 0 8px;
+    border-radius: var(--r-full);
+    background: var(--hue-tint); color: var(--hue);
+    font-size: 11px; line-height: 18px; font-weight: 500;
+  }
+  .ssend { color: var(--hue); display: inline-flex; flex: none; }
+
+  /* account panel popover (accounts + relays tabs), anchored above the account footer */
+  .relay-pop {
+    display: none;
+    /* fixed to the viewport corner: escapes .list's overflow:hidden (the collapse
+       feature clips its container), and the footer it belongs to is pinned to the
+       same bottom-left corner in every list state */
+    position: fixed; left: 8px; bottom: 75px; z-index: 6;
+    width: 316px;
+    padding: 8px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r-container);
+    box-shadow: 0 2px 4px rgb(0 0 0 / 7%), 0 8px 24px rgb(0 0 0 / 7%),
+      inset 0 0 0 1px rgb(255 255 255 / 12%);
+  }
+  .app:has(#sb-acct:checked) .relay-pop { display: block; }
+  .pop-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px 8px; }
+  .pop-head h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
+  .pop-sub { margin-right: auto; font-size: 12px; line-height: 16px; color: var(--muted); }
+  .tab-row {
+    display: flex; gap: 16px;
+    margin: 0 8px 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .tab {
+    position: relative;
+    padding: 4px 2px 8px;
+    font-size: 13px; line-height: 18px; font-weight: 500; color: var(--muted);
+    cursor: pointer;
+  }
+  .tab:hover { color: var(--text); }
+  .app:has(#tab-accounts:checked) .tab[for="tab-accounts"],
+  .app:has(#tab-relays:checked) .tab[for="tab-relays"] { color: var(--text); }
+  .app:has(#tab-accounts:checked) .tab[for="tab-accounts"]::after,
+  .app:has(#tab-relays:checked) .tab[for="tab-relays"]::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+    background: var(--text);
+  }
+  .acct-pane, .relays-pane { display: none; }
+  .app:has(#tab-accounts:checked) .acct-pane { display: block; }
+  .app:has(#tab-relays:checked) .relays-pane { display: block; }
+  .acct-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 8px; border-radius: var(--r-element);
+    cursor: pointer;
+  }
+  .acct-row:hover { background: var(--hover); }
+  .acct-row .who { margin-right: auto; }
+  .acct-row .on { color: var(--hue); display: inline-flex; }
+  .relay-rows { display: flex; flex-direction: column; }
+  .relay-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px; border-radius: var(--r-element);
+  }
+  .relay-row .r-stat { text-align: right; }
+  .relay-row .rdot { align-self: center; }
+  .r-stat.conn span { color: var(--warning); }
+  .relay-row:hover { background: var(--hover); }
+  .r-id { min-width: 0; margin-right: auto; }
+  .r-id b { display: block; font-size: 14px; line-height: 20px; font-weight: 600; }
+  .r-host {
+    font-family: ui-monospace, "SF Mono", Monaco, Consolas, "Liberation Mono", monospace; /* taste-skill-ignore: hostnames are identifiers */
+    font-size: 11px; line-height: 16px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block;
+  }
+  .r-stat { text-align: right; font-size: 12px; line-height: 16px; color: var(--muted); white-space: nowrap; }
+  .r-stat > span { display: block; }
+  .r-stat.bad { color: var(--warning); }
+  .r-why { font-size: 11px; line-height: 16px; color: var(--muted); }
+  .add-relay {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: var(--ctl); padding: 0 12px;
+    margin: 4px 4px 2px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    background: none; color: var(--text);
+    font-size: 13px; line-height: 18px; font-weight: 500;
+    cursor: pointer;
+  }
+  .add-relay:hover { background: var(--hover); }
+
+  /* onboarding / add-account screen: opened from Accounts -> Add account.
+     Context B (add account, no hero); first-run variant swaps the header for the
+     hero V + Welcome (see preview-onboarding.html). No hue on this screen. */
+  .onboard-root {
+    position: fixed; inset: 0; z-index: 30;
+    display: none; place-items: center;
+  }
+  .app:has(#sb-onboard:checked) .onboard-root { display: grid; }
+  .ob-sheet {
+    position: relative;
+    width: min(460px, calc(100vw - 32px));
+    max-height: calc(100dvh - 48px);
+    overflow-y: auto;
+    padding: 24px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r-container);
+    box-shadow: 0 2px 4px rgb(0 0 0 / 7%), 0 8px 24px rgb(0 0 0 / 7%),
+      inset 0 0 0 1px rgb(255 255 255 / 12%);
+  }
+  .ob-head { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+  .ob-head h2 { margin: 0; font-size: 20px; line-height: 26px; font-weight: 600; }
+  .ob-sub { margin: 0 0 16px; font-size: 13px; line-height: 18px; color: var(--muted); }
+  .ob-card {
+    display: flex; align-items: center; gap: 14px;
+    width: 100%; padding: 14px 16px; margin-bottom: 8px;
+    background: var(--ground);
+    border: 1px solid var(--line);
+    border-radius: var(--r-element);
+    color: var(--text); text-align: left; cursor: pointer;
+  }
+  .ob-card .ic { color: var(--muted); flex: none; display: inline-flex; }
+  .ob-card .tx { flex: 1; min-width: 0; }
+  .ob-card .tx b { display: block; font-size: 14px; line-height: 20px; font-weight: 600; }
+  .ob-card .tx span { display: block; margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--muted); }
+  .ob-card .chev { color: var(--muted); flex: none; display: inline-flex; }
+  .ob-card:hover { border-color: var(--line-emph); }
+  .ob-card:hover .ic, .ob-card:hover .chev { color: var(--text); }
+  .ob-card.primary { border-color: var(--line-emph); }
+  .ob-card.primary .ic, .ob-card.primary .chev { color: var(--text); }
+  .ob-trust {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    margin-top: 16px; font-size: 12px; line-height: 16px; color: var(--muted);
+  }
+  .ob-sep { color: var(--line-emph); }
+  .ob-relay {
+    display: flex; align-items: center; justify-content: space-between;
+    width: 100%; margin-top: 12px; padding: 10px 12px;
+    border: none; border-radius: var(--r-element); background: none;
+    color: var(--muted); font-size: 13px; line-height: 18px;
+    text-align: left; cursor: pointer;
+  }
+  .ob-relay:hover { background: var(--hover); color: var(--text); }
+  .ob-relay .lft { display: inline-flex; align-items: center; gap: 10px; }
+  .ob-relay .ic { display: inline-flex; }
+  @media (max-width: 700px) {
+    .ob-sheet {
+      width: 100vw; height: 100dvh; max-height: none;
+      border: none; border-radius: 0; box-shadow: none;
+    }
+    /* trust items stack; separators read badly across wrapped lines */
+    .ob-trust { flex-direction: column; gap: 2px; }
+    .ob-sep { display: none; }
+  }
+
+  /* settings: two-pane dialog on desktop (nav + pane), category list pushes
+     panes on touch. radio name="settab" drives both; #set-home = the list state */
+  .settings-root {
+    position: fixed; inset: 0; z-index: 20;
+    display: none; place-items: center;
+  }
+  .app:has(#sb-settings:checked) .settings-root { display: grid; }
+  .scrim {
+    position: absolute; inset: 0;
+    background: rgb(0 0 0 / 45%);
+    cursor: pointer;
+  }
+  .sheet {
+    position: relative;
+    width: min(760px, calc(100vw - 32px));
+    height: min(600px, calc(100dvh - 48px));
+    display: grid; grid-template-rows: auto 1fr;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r-container);
+    box-shadow: 0 2px 4px rgb(0 0 0 / 7%), 0 8px 24px rgb(0 0 0 / 7%),
+      inset 0 0 0 1px rgb(255 255 255 / 12%);
+    overflow: hidden;
+  }
+  .sethead {
+    display: flex; align-items: center; gap: 8px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .sethead h2 { margin: 0; margin-right: auto; font-size: 16px; line-height: 22px; font-weight: 600; }
+  .setbody { display: grid; grid-template-columns: 220px 1fr; min-height: 0; }
+  .setnav { border-right: 1px solid var(--line); padding: 8px; overflow-y: auto; }
+  .snav {
+    display: flex; align-items: center; gap: 12px;
+    width: 100%; height: 36px; padding: 0 10px;
+    border: none; background: none; color: var(--muted);
+    font-size: 14px; line-height: 20px; text-align: left;
+    border-radius: var(--r-inner); cursor: pointer;
+  }
+  .snav .ic { color: var(--muted); display: inline-flex; }
+  .snav:hover { background: var(--hover); color: var(--text); }
+  .spane { display: none; min-height: 0; overflow-y: auto; padding: 16px 20px; }
+  .pane-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .pane-head h2 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 600; }
+  .pane-head .back { display: none; }
+  .ghost-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 28px; padding: 0 12px; flex: none;
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    background: none; color: var(--text);
+    font-size: 12px; line-height: 16px; font-weight: 500;
+    cursor: pointer;
+  }
+  .ghost-btn:hover { background: var(--hover); }
+  .pname { font-size: 16px; line-height: 22px; font-weight: 600; }
+  .psub { font-size: 13px; line-height: 18px; color: var(--muted); }
+  /* compact profile card (from the KMP settings mock): replaces the big centered
+     identity block in the Profile pane; the 48px avatar is display-only */
+  .pcard {
+    display: flex; align-items: center; gap: 14px;
+    padding: 12px; margin: 4px 0 6px;
+    background: var(--ground);
+    border: 1px solid var(--line);
+    border-radius: var(--r-element);
+  }
+  .pcard .pav { width: 48px; height: 48px; flex: none; display: inline-flex;
+    align-items: center; justify-content: center; border-radius: 50%;
+    background: var(--surface); border: 1px solid var(--line);
+    font-size: 16px; font-weight: 600; }
+  .pcard .tx { flex: 1; min-width: 0; }
+  .pcard .tx b { display: block; font-size: 14px; line-height: 20px; font-weight: 600; }
+  .pcard .tx span { display: block; font-size: 12px; line-height: 16px; color: var(--muted); }
+  /* value-left-column parity: rows in settings panes put the muted value right */
+  .spane .irow .chev { margin-left: 0; }
+  .topt {
+    display: flex; align-items: center; gap: 12px;
+    width: 100%; height: 44px; padding: 0 12px; margin-bottom: 4px;
+    border: 1px solid var(--line); border-radius: var(--r-element);
+    background: none; color: var(--text);
+    font-size: 14px; line-height: 20px; text-align: left; cursor: pointer;
+  }
+  .topt:hover { background: var(--hover); }
+  .topt .dot { width: 8px; height: 8px; border-radius: var(--r-full); background: var(--line-emph); flex: none; }
+  .topt.sel { border-color: var(--line-emph); background: var(--surface); }
+  .topt.sel .dot { background: var(--text); }
+  .topt .chk { color: var(--text); display: inline-flex; margin-left: auto; }
+
+  /* pane visibility: profile is the default tab (desktop), then per radio */
+  .app:not(:has(.settab:checked)) .spane[data-p="profile"],
+  .app:has(#set-profile:checked) .spane[data-p="profile"],
+  .app:has(#set-appearance:checked) .spane[data-p="appearance"],
+  .app:has(#set-chats:checked) .spane[data-p="chats"],
+  .app:has(#set-notifs:checked) .spane[data-p="notifs"],
+  .app:has(#set-privacy:checked) .spane[data-p="privacy"],
+  .app:has(#set-relays:checked) .spane[data-p="relays"],
+  .app:has(#set-storage:checked) .spane[data-p="storage"],
+  .app:has(#set-about:checked) .spane[data-p="about"] { display: block; }
+  /* nav active state mirrors the pane */
+  .app:not(:has(.settab:checked)) .snav[data-n="profile"],
+  .app:has(#set-profile:checked) .snav[data-n="profile"],
+  .app:has(#set-appearance:checked) .snav[data-n="appearance"],
+  .app:has(#set-chats:checked) .snav[data-n="chats"],
+  .app:has(#set-notifs:checked) .snav[data-n="notifs"],
+  .app:has(#set-privacy:checked) .snav[data-n="privacy"],
+  .app:has(#set-relays:checked) .snav[data-n="relays"],
+  .app:has(#set-storage:checked) .snav[data-n="storage"],
+  .app:has(#set-about:checked) .snav[data-n="about"] {
+    background: var(--surface); color: var(--text);
+  }
+
+  /* chat info rail: identity block, sectioned rows, inline switch.
+     header avatar toggles it (`.ava`) */
+  .ava { display: inline-flex; cursor: pointer; border-radius: 50%; }
+  .ava:hover .av { border-color: var(--line-emph); }
+  .info-scroll { overflow-y: auto; min-height: 0; padding: 8px 16px 16px; }
+  .ihead {
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+    gap: 6px; padding: 12px 0 16px;
+  }
+  .ihead h2 { margin: 4px 0 0; font-size: 18px; line-height: 24px; font-weight: 600; }
+  .idesc { margin: 0; max-width: 92%; font-size: 13px; line-height: 18px; color: var(--muted); }
+  .iact { display: flex; gap: 8px; margin-top: 6px; }
+  .igl { margin: 16px 2px 4px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--muted); }
+  .irow {
+    display: flex; align-items: center; gap: 12px;
+    width: 100%; min-height: 44px; padding: 0 4px;
+    border: none; background: none; color: var(--text);
+    font-size: 14px; line-height: 20px; text-align: left;
+    border-radius: var(--r-element); cursor: pointer;
+  }
+  .irow .ilbl { min-width: 0; }
+  .irow .ival { margin-left: auto; font-size: 12px; line-height: 16px; color: var(--muted); }
+  .irow .chev { color: var(--muted); display: inline-flex; margin-left: -4px; }
+  .irow .ichip {
+    margin-left: auto; padding: 0 8px;
+    border: 1px solid var(--line); border-radius: var(--r-full);
+    font-size: 11px; line-height: 18px; color: var(--muted);
+  }
+  .irow:hover { background: var(--hover); }
+  .irow.more .ilbl { font-size: 13px; line-height: 18px; color: var(--muted); }
+  .irow.danger .ilbl { color: var(--error); }
+  /* inline toggle, astryx neutral: off = grey track, on = inverted white */
+  .sw {
+    appearance: none; width: 28px; height: 16px; flex: none;
+    margin-left: auto; border-radius: var(--r-full);
+    background: var(--line-emph); cursor: pointer;
+    transition: background 120ms ease;
+  }
+  .sw { position: relative; }
+  .sw::before {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 12px; height: 12px; border-radius: 50%;
+    background: var(--text);
+    transition: transform 120ms ease;
+  }
+  .sw:checked { background: var(--text); }
+  .sw:checked::before { transform: translateX(12px); background: var(--ground); }
+  .sw:focus-visible { outline: 1.5px solid var(--text); outline-offset: 1px; }
+
+  /* thread rail + chat info rail share the docked-overlay pattern */
+  .thread-root, .info-root {
+    position: fixed; top: 0; right: 0; bottom: 0; z-index: 12;
+    width: min(400px, 100vw);
+    display: none;
+    grid-template-rows: auto 1fr auto;
+    background: var(--ground);
+    border-left: 1px solid var(--line);
+    box-shadow: 0 2px 4px rgb(0 0 0 / 7%), 0 8px 24px rgb(0 0 0 / 7%),
+      inset 1px 0 0 0 rgb(255 255 255 / 12%);
+  }
+  .app:has(#sb-thread:checked) .thread-root,
+  .app:has(#sb-info:checked) .info-root { display: grid; }
+  .thread-root .back, .info-root .back { display: none; }
+  .thread-msgs { padding: 16px 16px 16px; }
+  .tparent { padding-bottom: 12px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+  @media (max-width: 700px) {
+    .thread-root, .info-root { width: 100vw; border-left: none; box-shadow: none; }
+    .thread-root .back, .info-root .back { display: inline-flex; margin-left: -8px; }
+    .thread-root .closer, .info-root .closer { display: none; }
+  }
+
+  /* chat header menu (the three dots): desktop = dropdown under the kebab;
+     touch = bottom sheet with full-width rows (long labels, no pill grid) */
+  .menu-anchor { position: relative; display: inline-flex; }
+  .chatmenu-dd {
+    display: none;
+    position: absolute; top: calc(100% + 4px); right: -4px; z-index: 6;
+    width: 238px; padding: 4px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r-element);
+    box-shadow: 0 2px 4px rgb(0 0 0 / 7%), 0 8px 24px rgb(0 0 0 / 7%),
+      inset 0 0 0 1px rgb(255 255 255 / 12%);
+  }
+  .app:has(#sb-chatmenu:checked) .chatmenu-dd { display: block; }
+  @media (max-width: 700px) {
+    .app:has(#sb-chatmenu:checked) .chatmenu-dd { display: none; }
+  }
+  .crow {
+    display: flex; align-items: center; gap: 12px;
+    width: 100%; height: 36px; padding: 0 10px;
+    border: none; background: none; color: var(--text);
+    font-size: 13px; line-height: 18px; text-align: left;
+    border-radius: var(--r-inner); cursor: pointer;
+  }
+  .crow .ic { color: var(--muted); display: inline-flex; }
+  .crow:hover { background: var(--hover); }
+  .crow.danger, .crow.danger .ic { color: var(--error); }
+  .crow.danger:hover { background: var(--hover); }
+  .csep { height: 1px; background: var(--line); margin: 4px 6px; }
+  .chatmenu-root { position: fixed; inset: 0; z-index: 20; display: none; }
+  @media (max-width: 700px) {
+    .app:has(#sb-chatmenu:checked) .chatmenu-root { display: block; }
+  }
+  .crows { display: flex; flex-direction: column; gap: 2px; padding-top: 4px; }
+  .crows > .brow-btn { width: 100%; justify-content: flex-start; text-align: left; gap: 14px; padding: 0 12px; background: none; border-radius: var(--r-element); }
+
+  /* ---------- conversation ---------- */
+  .detail {
+    display: none;
+    grid-template-rows: auto 1fr auto;
+    min-width: 0; min-height: 0;
+    background: var(--ground);
+  }
+  .chat-head {
+    display: flex; align-items: center; gap: 12px;
+    min-height: 56px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .back { display: none; }
+  .chat-head h1 {
+    margin: 0; font-size: 18px; font-weight: 600; line-height: 24px;
+  }
+  .chat-head .sub { font-size: 12px; line-height: 16px; color: var(--muted); }
+  .chat-head .id { min-width: 0; margin-right: auto; }
+  .chat-head .id > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .msgs {
+    overflow-y: auto;
+    min-height: 0;
+    padding: 16px clamp(16px, 4vw, 48px) 20px;
+    display: flex; flex-direction: column; justify-content: flex-end; gap: 8px;
+  }
+  .sep {
+    align-self: center;
+    margin: 8px 0;
+    font-size: 11px; line-height: 16px; font-weight: 600; color: var(--muted);
+  }
+  .sep.unread { color: var(--hue); }
+
+  /* bubble action bar, desktop: anchored under the message; .clamp-up flips it above
+     when the bubble sits at the viewport bottom (real port computes the flip in JS).
+     Trigger here is hover; the port adds right-click and keyboard focus. */
+  .turn { position: relative; display: flex; flex-direction: column; gap: 2px; max-width: min(72%, 560px); }
+  .turn.in  { align-self: flex-start; }
+  .turn.out { align-self: flex-end; align-items: flex-end; }
+  .turn .sender {
+    font-size: 12px; line-height: 16px; font-weight: 600; color: var(--muted);
+    padding: 0 14px; margin-bottom: 2px;
+  }
+  /* group chats: incoming turns carry the sender avatar, tied to the bubble's base.
+     avatar size is a variable (32 desktop / 40 phone); sender indent = avatar + gap;
+     reacts/meta indent to the bubble TEXT edge = avatar + gap + bubble padding-x.
+     avatars are display-only, so the 44px touch rule does not apply to them */
+  .turn.g { --gav: 32px; }
+  .brow { display: flex; align-items: flex-end; gap: 8px; position: relative; }
+  .turn.g .sender { padding: 0 0 0 calc(var(--gav) + 8px); }
+  .turn.g .meta { padding-left: calc(var(--gav) + 22px); }
+  .av.gav { width: var(--gav); height: var(--gav); font-size: 12px; flex: none; }
+  .av.gav.sq { border-radius: var(--r-inner); }
+  .bubble {
+    display: block;
+    background: var(--ground);
+    border: 1px solid var(--line);
+    border-radius: var(--r-bubble);
+    padding: 10px 14px;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .turn.out .bubble { background: var(--surface); }
+  .turn .bubble:last-child.tail-in  { border-bottom-left-radius: var(--r-inner); }
+  .turn .bubble:last-child.tail-out { border-bottom-right-radius: var(--r-inner); }
+
+  .meta {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 0 14px;
+    font-size: 11px; line-height: 16px; color: var(--muted);
+  }
+  .meta .tick { color: var(--muted); display: inline-flex; }
+  .meta .tick.read { color: var(--hue); }
+  .tick.failed { color: var(--error); }
+  /* out meta rows hug the bubble's right edge (deterministic, no stretch) */
+  .turn.out .meta { align-self: flex-end; }
+  .meta .nf { font-weight: 500; }
+  .retry {
+    border: none; background: none; color: var(--text);
+    font-size: 11px; line-height: 16px; font-weight: 600;
+    padding: 1px 6px; border-radius: var(--r-inner); cursor: pointer;
+  }
+  .retry:hover { background: var(--hover); }
+  /* retry visual is small; expand its hit area (WCAG 2.5.8) with no layout change */
+  .retry { position: relative; }
+  .retry::after { content: ""; position: absolute; inset: -4px -10px; }
+  .meta .bot {
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    padding: 0 6px; font-size: 10px; line-height: 16px;
+    color: var(--muted); font-weight: 600;
+  }
+  /* emoji: system emoji fonts are taller than Golos's content box; the .em wrapper
+     pins their inline box to 1em so the 20px ladder survives any platform's emoji font.
+     The text pipeline (Velta js/emoji.js) emits this wrapper; sample below is hand-set. */
+  .em { font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif; line-height: 1; }
+  .mention {
+    background: var(--hue-tint);
+    color: #a1caff;
+    border-radius: 4px;
+    padding: 0 3px;
+  }
+
+  /* thread affordance rides INLINE, ADJACENT to the bubble (right side for incoming,
+     left side for outgoing) - zero vertical cost; the replies count lives in the
+     meta/timestamp row, so the button carries no count */
+  .thbtn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; flex: none; align-self: center;
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    background: var(--surface); color: var(--muted); cursor: pointer;
+  }
+  /* same clothing as the reaction chip: the two chips read as one family */
+  .thbtn:hover { color: var(--text); border-color: var(--line-emph); }
+  /* outgoing mirror: button takes the LEFT side (flex order flip, no markup change) */
+  .turn.out.has-thread .thbtn { order: -1; }
+  .tcount { color: var(--muted); }
+  /* reactions live IN the meta strip (time + ticks + bot chip + reactions):
+     one metadata row, reactions pinned LEFT (under the bubble edge), timestamp
+     pinned RIGHT (ticks stay glued to the time in the right group) */
+  .reacts { display: inline-flex; gap: 4px; }
+  .turn.has-reacts { width: 100%; }
+  .turn.has-reacts .meta { width: 100%; justify-content: space-between; }
+  .mtime { display: inline-flex; align-items: center; gap: 4px; }
+  .react {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 24px; padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    background: var(--surface);
+    font-size: 12px; line-height: 16px; color: var(--muted);
+  }
+
+  .callcard {
+    display: inline-flex; align-items: center; gap: 12px;
+    align-self: flex-start;
+    border: 1px solid var(--line);
+    border-radius: var(--r-container);
+    padding: 10px 14px;
+  }
+  .callcard .ic {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 36px; height: 36px; flex: none;
+    border-radius: var(--r-full);
+    background: var(--surface);
+    color: var(--muted);
+  }
+  .callcard b { display: block; font-size: 14px; line-height: 20px; font-weight: 600; }
+  .callcard span { font-size: 12px; line-height: 16px; color: var(--muted); }
+
+  .filecard {
+    display: inline-flex; align-items: center; gap: 12px;
+    align-self: flex-start;
+    border: 1px solid var(--line);
+    border-radius: var(--r-element);
+    padding: 10px 14px;
+    margin-top: 4px;
+  }
+  .filecard .ic { color: var(--muted); display: inline-flex; }
+  .filecard b { display: block; font-size: 13px; line-height: 18px; font-weight: 600; }
+  .filecard span { font-size: 12px; line-height: 16px; color: var(--muted); }
+
+  /* ---------- composer ---------- */
+  .composer {
+    display: flex; align-items: flex-end; gap: 8px;
+    flex-wrap: wrap;
+    padding: 14px 16px;
+    border-top: 1px solid var(--line);
+  }
+  .composer textarea {
+    flex: 1 1 auto; min-width: 0;
+    resize: none;
+    border: 1px solid var(--line);
+    background: var(--ground);
+    border-radius: var(--r-full);
+    padding: 8px 16px;
+    min-height: var(--ctl-lg);
+    max-height: 132px;
+    overflow-y: auto;
+    field-sizing: content;
+    line-height: 20px;
+  }
+  .composer textarea:focus { outline: none; border-color: var(--line-emph); }
+  .composer > .iconbtn { width: var(--ctl-lg); height: var(--ctl-lg); } /* centers with the send */
+
+  /* focused composer: the MAIN ROW never re-orders - [attach][textarea][send] keeps
+     its positions in every state (send must never move: muscle memory + mis-taps).
+     Focus only reveals the shortcut strip as a full-width line BELOW the row.
+     pure CSS: :focus-within + flex order (a port would keep the same states in JS) */
+  .apills { display: none; }
+  .composer:focus-within .apills {
+    display: flex; align-items: center; gap: 4px;
+    flex-basis: 100%; order: 5;
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 28px; padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    background: none; color: var(--muted);
+    font-size: 12px; line-height: 16px; font-weight: 500;
+    cursor: pointer;
+  }
+  .pill:hover { background: var(--hover); color: var(--text); }
+  .send {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: var(--ctl-lg); height: var(--ctl-lg); flex: none;
+    border: none; border-radius: var(--r-full);
+    background: var(--surface); color: var(--disabled);
+    cursor: default;
+  }
+  /* a muted send until there is text: no false "ready" affordance */
+  .composer textarea:not(:placeholder-shown) ~ .send {
+    background: var(--text); color: var(--ground);
+    cursor: pointer;
+  }
+  .composer textarea:not(:placeholder-shown) ~ .send:hover { background: #d4d4d4; }
+
+  /* bubble action bar, desktop: anchored under the message; .clamp-up flips it above
+     when the bubble sits at the viewport bottom (real port computes the flip in JS).
+     Trigger here is hover; the port adds right-click and keyboard focus. */
+  .bmenu {
+    display: none;
+    position: absolute; top: 100%; margin-top: 2px; z-index: 4;
+    padding: 2px; gap: 2px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    box-shadow: 0 2px 4px rgb(0 0 0 / 7%), 0 8px 24px rgb(0 0 0 / 7%),
+      inset 0 0 0 1px rgb(255 255 255 / 12%);
+  }
+  .turn.in .bmenu { left: 0; }
+  .turn.in.g .bmenu { left: calc(var(--gav) + 8px); }
+  .turn.out .bmenu { left: auto; right: 0; }
+  .turn.clamp-up .bmenu { top: auto; bottom: 100%; margin: 0 0 2px; }
+  .turn:hover .bmenu, .turn.bmenu-open .bmenu { display: inline-flex; }
+  .bmenu .iconbtn { width: 32px; height: 32px; }
+  @media (max-width: 700px) {
+    .turn:hover .bmenu { display: none; }  /* touch: no hover; the sheet below serves */
+    label.bubble { cursor: pointer; }
+  }
+
+  /* bubble actions on touch: bottom sheet, stands in for long-press.
+     Coexists with two-finger-tap text selection; long-press needs a move threshold */
+  .bmenu-root { position: fixed; inset: 0; z-index: 20; display: none; }
+  @media (max-width: 700px) {
+    .app:has(#sb-bmenu:checked) .bmenu-root { display: block; }
+  }
+  .bmenu-scrim { position: absolute; inset: 0; background: rgb(0 0 0 / 45%); cursor: pointer; }
+  .bmenu-sheet, .chatmenu-sheet {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    padding: 8px 8px calc(10px + env(safe-area-inset-bottom));
+    background: var(--surface);
+    border: 1px solid var(--line); border-bottom: none;
+    border-radius: var(--r-page) var(--r-page) 0 0;
+    box-shadow: 0 -2px 4px rgb(0 0 0 / 7%), 0 -8px 24px rgb(0 0 0 / 7%),
+      inset 0 1px 0 0 rgb(255 255 255 / 12%);
+  }
+  .grabber { width: 36px; height: 4px; margin: 6px auto 10px; border-radius: var(--r-full); background: var(--line-emph); }
+  .bq { padding: 4px 12px 10px; border-bottom: 1px solid var(--line); }
+  .bq b { display: block; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--muted); }
+  .bq span { display: block; font-size: 13px; line-height: 18px; margin-top: 2px; }
+  .brows {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+    padding-top: 4px;
+  }
+  .brow-btn {
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    height: 44px; padding: 0 10px;
+    border: none; background: var(--ground); color: var(--text);
+    font-size: 13px; line-height: 18px; font-weight: 500;
+    border-radius: var(--r-full); cursor: pointer;
+  }
+  .brow-btn .ic { color: var(--muted); display: inline-flex; }
+  .brow-btn:hover, .brow-btn:focus-visible { background: var(--hover); }
+  .bmenu-sheet > .brow-btn, .chatmenu-sheet > .brow-btn { width: 100%; margin-top: 4px; text-align: left; justify-content: flex-start; gap: 14px; }
+  .brow-btn.danger, .brow-btn.danger .ic { color: var(--error); }
+  .brow-btn.danger:hover { background: var(--hover); }
+
+  /* ---------- pane switching: pure CSS, no script ---------- */
+  .app:has(.rb-chat:checked) .detail { display: none; }
+  .app:has(#rb-mira:checked)    #d-mira,
+  .app:has(#rb-team:checked)    #d-team,
+  .app:has(#rb-channel:checked) #d-channel,
+  .app:has(#rb-ante:checked)    #d-ante,
+  .app:has(#rb-bot:checked)     #d-bot,
+  .app:has(#rb-saved:checked)   #d-saved { display: grid; }
+  .app:not(:has(.rb-chat:checked)) #d-mira { display: grid; } /* desktop default */
+
+  .app:not(:has(.rb-chat:checked)) .row.for-mira,
+  .app:has(#rb-mira:checked) .row.for-mira,
+  .app:has(#rb-team:checked) .row.for-team,
+  .app:has(#rb-channel:checked) .row.for-channel,
+  .app:has(#rb-ante:checked) .row.for-ante,
+  .app:has(#rb-bot:checked) .row.for-bot,
+  .app:has(#rb-saved:checked) .row.for-saved { background: var(--surface); }
+
+  /* keyboard: the hidden radio group drives the panes; show focus on its row */
+  .app:has(#rb-mira:focus-visible) .row.for-mira,
+  .app:has(#rb-team:focus-visible) .row.for-team,
+  .app:has(#rb-channel:focus-visible) .row.for-channel,
+  .app:has(#rb-ante:focus-visible) .row.for-ante,
+  .app:has(#rb-bot:focus-visible) .row.for-bot,
+  .app:has(#rb-saved:focus-visible) .row.for-saved,
+  .app:has(#rb-list:focus-visible) .back { outline: 1.5px solid var(--text); outline-offset: 1px; }
+
+  /* ---------- phone: one pane at a time ---------- */
+  @media (max-width: 700px) {
+    .app { grid-template-columns: 1fr; }
+    .list { border-right: none; }
+    .app:has(#rb-list:checked) .detail { display: none; }
+    .app:not(:has(#rb-list:checked)) .list { display: none; }
+    .back {
+      display: inline-flex; margin-left: -8px;
+    }
+    .msgs { padding: 12px 14px 16px; }
+    .turn { max-width: 86%; }
+
+    /* touch floors: 44px targets (HIG/Material), 16px inputs (prevents iOS focus zoom) */
+    .iconbtn { width: 44px; height: 44px; }
+    .turn.g { --gav: 40px; } /* bigger identity disc where scanning matters most */
+    .send { width: 44px; height: 44px; }
+    .composer textarea { font-size: 16px; padding: 12px 16px; }
+    .search input { font-size: 16px; }
+    .search { height: 44px; }
+
+    /* small controls keep their visual and expand the HIT AREA invisibly
+       (Material "touch target beyond visual"); expansions stop at neighbor
+       gaps so no two targets overlap */
+    .chip, .pill, .thbtn, .tab, .retry { position: relative; }
+    .chip, .pill { height: 36px; }
+    .chip::after, .pill::after { content: ""; position: absolute; inset: -4px; }
+    .thbtn::after { content: ""; position: absolute; inset: -8px; }
+    .tab::after { content: ""; position: absolute; inset: -7px -14px; }
+    .retry::after { content: ""; position: absolute; inset: -13px -10px; }
+    .snav, .crow { height: 44px; }
+    .add-relay { height: 44px; }
+    .ghost-btn { height: 44px; border-radius: var(--r-element); }
+    .ava .av { width: 44px; height: 44px; }
+    /* .sw visual stays 28x16: the whole 44px .irow label row toggles it */
+  }
+  @media (min-width: 701px) and (max-width: 1100px) {
+    .app { grid-template-columns: 240px 1fr; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .iconbtn, .chip, .row, .thread, .send, .me, .relay-row, .add-relay { transition: background 120ms ease, color 120ms ease; }
+  }
+  @media (prefers-reduced-motion: no-preference) and (min-width: 701px) {
+    .app { transition: grid-template-columns 200ms ease; }
+  }
+  /* press feedback: uniform darken on every interactive control (pure CSS) */
+  .iconbtn:active, .chip:active, .row:active, .thread:active, .send:active,
+  .pill:active, .brow-btn:active, .crow:active, .add-relay:active,
+  .ghost-btn:active, .irow:active, .me:active { filter: brightness(0.88); }
+</style>
+</head>
+<body>
+<main class="app">
+
+  <!-- pane state: hidden radios, arrow-key navigable, no script -->
+  <input class="vh" type="radio" name="chat" id="rb-list" checked aria-label="Back to chat list">
+  <input class="vh rb-chat" type="radio" name="chat" id="rb-mira" aria-label="Open chat: Mira Kovac">
+  <input class="vh rb-chat" type="radio" name="chat" id="rb-team" aria-label="Open chat: Velta Team">
+  <input class="vh rb-chat" type="radio" name="chat" id="rb-channel" aria-label="Open chat: Release Channel">
+  <input class="vh rb-chat" type="radio" name="chat" id="rb-ante" aria-label="Open chat: Ante">
+  <input class="vh rb-chat" type="radio" name="chat" id="rb-bot" aria-label="Open chat: Support Bot">
+  <input class="vh rb-chat" type="radio" name="chat" id="rb-saved" aria-label="Open chat: Saved Messages">
+  <!-- toggle states: search field, account panel, settings modal, message actions, thread, info -->
+  <input class="vh" type="checkbox" id="sb-search" aria-label="Show chat search">
+  <input class="vh" type="checkbox" id="sb-acct" aria-label="Show account panel">
+  <input class="vh" type="checkbox" id="sb-settings" aria-label="Open settings">
+  <input class="vh" type="checkbox" id="sb-bmenu" aria-label="Show message actions">
+  <input class="vh" type="checkbox" id="sb-thread" aria-label="Show thread panel">
+  <input class="vh" type="checkbox" id="sb-info" aria-label="Show chat info">
+  <input class="vh" type="checkbox" id="sb-chatmenu" aria-label="Show chat menu">
+  <!-- fingerprint identity tiles: baked offline with the REAL avatar.js
+       algorithm (COLOR_POOL + clash rules + 3/2/2/3 grid, ported 1:1) over
+       SAMPLE fingerprints; real builds derive groups from contact keys -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="fp-pavel" viewBox="0 0 120 120"><rect x="0" y="0" width="40" height="30" fill="Cyan"/><rect x="40" y="0" width="40" height="30" fill="Khaki"/><rect x="80" y="0" width="40" height="30" fill="Coral"/><rect x="0" y="30" width="60" height="30" fill="Purple"/><rect x="60" y="30" width="60" height="30" fill="Violet"/><rect x="0" y="60" width="60" height="30" fill="SteelBlue"/><rect x="60" y="60" width="60" height="30" fill="Wheat"/><rect x="0" y="90" width="40" height="30" fill="Chocolate"/><rect x="40" y="90" width="40" height="30" fill="Crimson"/><rect x="80" y="90" width="40" height="30" fill="DarkOrange"/><circle cx="60" cy="60" r="40" fill="#1c1c1c"/><g transform="translate(31.2,31.2) scale(2.4)" stroke="#f4f4f4"><path d="M8.10008 21.221C6.71021 19.2375 5.89258 16.8243 5.89258 14.2187C5.89258 10.8443 8.6265 8.10938 11.9989 8.10938C15.3712 8.10938 18.1051 10.8443 18.1051 14.2187" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.4361 20.3118C18.3262 20.3179 18.2182 20.3281 18.1073 20.3281C14.7349 20.3281 12.001 17.5931 12.001 14.2188" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2694 21.9999C10.675 20.382 8.94705 17.5024 8.94705 14.2187C8.94705 12.5315 10.3145 11.164 12.0007 11.164C13.6869 11.164 15.0543 12.5315 15.0543 14.2187C15.0543 15.9059 16.4218 17.2733 18.108 17.2733C19.7942 17.2733 21.1616 15.9059 21.1616 14.2187C21.1616 9.1571 17.0602 5.05469 12.0017 5.05469C6.94319 5.05469 2.8418 9.1571 2.8418 14.2187C2.8418 15.3469 2.96806 16.4455 3.20021 17.5045" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.5257 5.86313C18.4435 3.4978 15.399 2 12.0002 2C8.60136 2 5.55687 3.4978 3.47461 5.86313" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+<symbol id="fp-mira" viewBox="0 0 120 120"><rect x="0" y="0" width="40" height="30" fill="Wheat"/><rect x="40" y="0" width="40" height="30" fill="Fuchsia"/><rect x="80" y="0" width="40" height="30" fill="SkyBlue"/><rect x="0" y="30" width="60" height="30" fill="Orange"/><rect x="60" y="30" width="60" height="30" fill="Maroon"/><rect x="0" y="60" width="60" height="30" fill="Salmon"/><rect x="60" y="60" width="60" height="30" fill="Khaki"/><rect x="0" y="90" width="40" height="30" fill="Thistle"/><rect x="40" y="90" width="40" height="30" fill="Aquamarine"/><rect x="80" y="90" width="40" height="30" fill="Olive"/><circle cx="60" cy="60" r="40" fill="#1c1c1c"/><g transform="translate(31.2,31.2) scale(2.4)" stroke="#f4f4f4"><path d="M8.10008 21.221C6.71021 19.2375 5.89258 16.8243 5.89258 14.2187C5.89258 10.8443 8.6265 8.10938 11.9989 8.10938C15.3712 8.10938 18.1051 10.8443 18.1051 14.2187" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.4361 20.3118C18.3262 20.3179 18.2182 20.3281 18.1073 20.3281C14.7349 20.3281 12.001 17.5931 12.001 14.2188" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2694 21.9999C10.675 20.382 8.94705 17.5024 8.94705 14.2187C8.94705 12.5315 10.3145 11.164 12.0007 11.164C13.6869 11.164 15.0543 12.5315 15.0543 14.2187C15.0543 15.9059 16.4218 17.2733 18.108 17.2733C19.7942 17.2733 21.1616 15.9059 21.1616 14.2187C21.1616 9.1571 17.0602 5.05469 12.0017 5.05469C6.94319 5.05469 2.8418 9.1571 2.8418 14.2187C2.8418 15.3469 2.96806 16.4455 3.20021 17.5045" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.5257 5.86313C18.4435 3.4978 15.399 2 12.0002 2C8.60136 2 5.55687 3.4978 3.47461 5.86313" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+<symbol id="fp-ana" viewBox="0 0 120 120"><rect x="0" y="0" width="40" height="30" fill="Olive"/><rect x="40" y="0" width="40" height="30" fill="Magenta"/><rect x="80" y="0" width="40" height="30" fill="Salmon"/><rect x="0" y="30" width="60" height="30" fill="Aquamarine"/><rect x="60" y="30" width="60" height="30" fill="Thistle"/><rect x="0" y="60" width="60" height="30" fill="Coral"/><rect x="60" y="60" width="60" height="30" fill="Yellow"/><rect x="0" y="90" width="40" height="30" fill="Plum"/><rect x="40" y="90" width="40" height="30" fill="Turquoise"/><rect x="80" y="90" width="40" height="30" fill="Purple"/><circle cx="60" cy="60" r="40" fill="#1c1c1c"/><g transform="translate(31.2,31.2) scale(2.4)" stroke="#f4f4f4"><path d="M8.10008 21.221C6.71021 19.2375 5.89258 16.8243 5.89258 14.2187C5.89258 10.8443 8.6265 8.10938 11.9989 8.10938C15.3712 8.10938 18.1051 10.8443 18.1051 14.2187" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.4361 20.3118C18.3262 20.3179 18.2182 20.3281 18.1073 20.3281C14.7349 20.3281 12.001 17.5931 12.001 14.2188" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2694 21.9999C10.675 20.382 8.94705 17.5024 8.94705 14.2187C8.94705 12.5315 10.3145 11.164 12.0007 11.164C13.6869 11.164 15.0543 12.5315 15.0543 14.2187C15.0543 15.9059 16.4218 17.2733 18.108 17.2733C19.7942 17.2733 21.1616 15.9059 21.1616 14.2187C21.1616 9.1571 17.0602 5.05469 12.0017 5.05469C6.94319 5.05469 2.8418 9.1571 2.8418 14.2187C2.8418 15.3469 2.96806 16.4455 3.20021 17.5045" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.5257 5.86313C18.4435 3.4978 15.399 2 12.0002 2C8.60136 2 5.55687 3.4978 3.47461 5.86313" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+<symbol id="fp-tom" viewBox="0 0 120 120"><rect x="0" y="0" width="40" height="30" fill="Gainsboro"/><rect x="40" y="0" width="40" height="30" fill="Sienna"/><rect x="80" y="0" width="40" height="30" fill="Blue"/><rect x="0" y="30" width="60" height="30" fill="Orange"/><rect x="60" y="30" width="60" height="30" fill="Fuchsia"/><rect x="0" y="60" width="60" height="30" fill="Orchid"/><rect x="60" y="60" width="60" height="30" fill="Lavender"/><rect x="0" y="90" width="40" height="30" fill="Chocolate"/><rect x="40" y="90" width="40" height="30" fill="Olive"/><rect x="80" y="90" width="40" height="30" fill="Turquoise"/><circle cx="60" cy="60" r="40" fill="#1c1c1c"/><g transform="translate(31.2,31.2) scale(2.4)" stroke="#f4f4f4"><path d="M8.10008 21.221C6.71021 19.2375 5.89258 16.8243 5.89258 14.2187C5.89258 10.8443 8.6265 8.10938 11.9989 8.10938C15.3712 8.10938 18.1051 10.8443 18.1051 14.2187" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.4361 20.3118C18.3262 20.3179 18.2182 20.3281 18.1073 20.3281C14.7349 20.3281 12.001 17.5931 12.001 14.2188" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2694 21.9999C10.675 20.382 8.94705 17.5024 8.94705 14.2187C8.94705 12.5315 10.3145 11.164 12.0007 11.164C13.6869 11.164 15.0543 12.5315 15.0543 14.2187C15.0543 15.9059 16.4218 17.2733 18.108 17.2733C19.7942 17.2733 21.1616 15.9059 21.1616 14.2187C21.1616 9.1571 17.0602 5.05469 12.0017 5.05469C6.94319 5.05469 2.8418 9.1571 2.8418 14.2187C2.8418 15.3469 2.96806 16.4455 3.20021 17.5045" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.5257 5.86313C18.4435 3.4978 15.399 2 12.0002 2C8.60136 2 5.55687 3.4978 3.47461 5.86313" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+<symbol id="fp-ante" viewBox="0 0 120 120"><rect x="0" y="0" width="40" height="30" fill="Chocolate"/><rect x="40" y="0" width="40" height="30" fill="Plum"/><rect x="80" y="0" width="40" height="30" fill="Gold"/><rect x="0" y="30" width="60" height="30" fill="CadetBlue"/><rect x="60" y="30" width="60" height="30" fill="Cyan"/><rect x="0" y="60" width="60" height="30" fill="DarkOrange"/><rect x="60" y="60" width="60" height="30" fill="Navy"/><rect x="0" y="90" width="40" height="30" fill="Magenta"/><rect x="40" y="90" width="40" height="30" fill="Crimson"/><rect x="80" y="90" width="40" height="30" fill="Thistle"/><circle cx="60" cy="60" r="40" fill="#1c1c1c"/><g transform="translate(31.2,31.2) scale(2.4)" stroke="#f4f4f4"><path d="M8.10008 21.221C6.71021 19.2375 5.89258 16.8243 5.89258 14.2187C5.89258 10.8443 8.6265 8.10938 11.9989 8.10938C15.3712 8.10938 18.1051 10.8443 18.1051 14.2187" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.4361 20.3118C18.3262 20.3179 18.2182 20.3281 18.1073 20.3281C14.7349 20.3281 12.001 17.5931 12.001 14.2188" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2694 21.9999C10.675 20.382 8.94705 17.5024 8.94705 14.2187C8.94705 12.5315 10.3145 11.164 12.0007 11.164C13.6869 11.164 15.0543 12.5315 15.0543 14.2187C15.0543 15.9059 16.4218 17.2733 18.108 17.2733C19.7942 17.2733 21.1616 15.9059 21.1616 14.2187C21.1616 9.1571 17.0602 5.05469 12.0017 5.05469C6.94319 5.05469 2.8418 9.1571 2.8418 14.2187C2.8418 15.3469 2.96806 16.4455 3.20021 17.5045" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.5257 5.86313C18.4435 3.4978 15.399 2 12.0002 2C8.60136 2 5.55687 3.4978 3.47461 5.86313" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+<symbol id="fp-bot" viewBox="0 0 120 120"><rect x="0" y="0" width="40" height="30" fill="Gold"/><rect x="40" y="0" width="40" height="30" fill="Turquoise"/><rect x="80" y="0" width="40" height="30" fill="SteelBlue"/><rect x="0" y="30" width="60" height="30" fill="Sienna"/><rect x="60" y="30" width="60" height="30" fill="Crimson"/><rect x="0" y="60" width="60" height="30" fill="CadetBlue"/><rect x="60" y="60" width="60" height="30" fill="Lime"/><rect x="0" y="90" width="40" height="30" fill="Orchid"/><rect x="40" y="90" width="40" height="30" fill="Tomato"/><rect x="80" y="90" width="40" height="30" fill="Thistle"/><circle cx="60" cy="60" r="40" fill="#1c1c1c"/><g transform="translate(31.2,31.2) scale(2.4)" stroke="#f4f4f4"><path d="M8.10008 21.221C6.71021 19.2375 5.89258 16.8243 5.89258 14.2187C5.89258 10.8443 8.6265 8.10938 11.9989 8.10938C15.3712 8.10938 18.1051 10.8443 18.1051 14.2187" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.4361 20.3118C18.3262 20.3179 18.2182 20.3281 18.1073 20.3281C14.7349 20.3281 12.001 17.5931 12.001 14.2188" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2694 21.9999C10.675 20.382 8.94705 17.5024 8.94705 14.2187C8.94705 12.5315 10.3145 11.164 12.0007 11.164C13.6869 11.164 15.0543 12.5315 15.0543 14.2187C15.0543 15.9059 16.4218 17.2733 18.108 17.2733C19.7942 17.2733 21.1616 15.9059 21.1616 14.2187C21.1616 9.1571 17.0602 5.05469 12.0017 5.05469C6.94319 5.05469 2.8418 9.1571 2.8418 14.2187C2.8418 15.3469 2.96806 16.4455 3.20021 17.5045" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.5257 5.86313C18.4435 3.4978 15.399 2 12.0002 2C8.60136 2 5.55687 3.4978 3.47461 5.86313" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+<symbol id="fp-work" viewBox="0 0 120 120"><rect x="0" y="0" width="40" height="30" fill="Maroon"/><rect x="40" y="0" width="40" height="30" fill="Wheat"/><rect x="80" y="0" width="40" height="30" fill="Crimson"/><rect x="0" y="30" width="60" height="30" fill="Peru"/><rect x="60" y="30" width="60" height="30" fill="Blue"/><rect x="0" y="60" width="60" height="30" fill="Turquoise"/><rect x="60" y="60" width="60" height="30" fill="DarkOrange"/><rect x="0" y="90" width="40" height="30" fill="Fuchsia"/><rect x="40" y="90" width="40" height="30" fill="Thistle"/><rect x="80" y="90" width="40" height="30" fill="Indigo"/><circle cx="60" cy="60" r="40" fill="#1c1c1c"/><g transform="translate(31.2,31.2) scale(2.4)" stroke="#f4f4f4"><path d="M8.10008 21.221C6.71021 19.2375 5.89258 16.8243 5.89258 14.2187C5.89258 10.8443 8.6265 8.10938 11.9989 8.10938C15.3712 8.10938 18.1051 10.8443 18.1051 14.2187" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.4361 20.3118C18.3262 20.3179 18.2182 20.3281 18.1073 20.3281C14.7349 20.3281 12.001 17.5931 12.001 14.2188" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2694 21.9999C10.675 20.382 8.94705 17.5024 8.94705 14.2187C8.94705 12.5315 10.3145 11.164 12.0007 11.164C13.6869 11.164 15.0543 12.5315 15.0543 14.2187C15.0543 15.9059 16.4218 17.2733 18.108 17.2733C19.7942 17.2733 21.1616 15.9059 21.1616 14.2187C21.1616 9.1571 17.0602 5.05469 12.0017 5.05469C6.94319 5.05469 2.8418 9.1571 2.8418 14.2187C2.8418 15.3469 2.96806 16.4455 3.20021 17.5045" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.5257 5.86313C18.4435 3.4978 15.399 2 12.0002 2C8.60136 2 5.55687 3.4978 3.47461 5.86313" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+<symbol id="fp-testing" viewBox="0 0 120 120"><rect x="0" y="0" width="40" height="30" fill="CadetBlue"/><rect x="40" y="0" width="40" height="30" fill="SkyBlue"/><rect x="80" y="0" width="40" height="30" fill="Magenta"/><rect x="0" y="30" width="60" height="30" fill="Blue"/><rect x="60" y="30" width="60" height="30" fill="Tomato"/><rect x="0" y="60" width="60" height="30" fill="Lavender"/><rect x="60" y="60" width="60" height="30" fill="Lime"/><rect x="0" y="90" width="40" height="30" fill="Teal"/><rect x="40" y="90" width="40" height="30" fill="Khaki"/><rect x="80" y="90" width="40" height="30" fill="Violet"/><circle cx="60" cy="60" r="40" fill="#1c1c1c"/><g transform="translate(31.2,31.2) scale(2.4)" stroke="#f4f4f4"><path d="M8.10008 21.221C6.71021 19.2375 5.89258 16.8243 5.89258 14.2187C5.89258 10.8443 8.6265 8.10938 11.9989 8.10938C15.3712 8.10938 18.1051 10.8443 18.1051 14.2187" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.4361 20.3118C18.3262 20.3179 18.2182 20.3281 18.1073 20.3281C14.7349 20.3281 12.001 17.5931 12.001 14.2188" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2694 21.9999C10.675 20.382 8.94705 17.5024 8.94705 14.2187C8.94705 12.5315 10.3145 11.164 12.0007 11.164C13.6869 11.164 15.0543 12.5315 15.0543 14.2187C15.0543 15.9059 16.4218 17.2733 18.108 17.2733C19.7942 17.2733 21.1616 15.9059 21.1616 14.2187C21.1616 9.1571 17.0602 5.05469 12.0017 5.05469C6.94319 5.05469 2.8418 9.1571 2.8418 14.2187C2.8418 15.3469 2.96806 16.4455 3.20021 17.5045" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.5257 5.86313C18.4435 3.4978 15.399 2 12.0002 2C8.60136 2 5.55687 3.4978 3.47461 5.86313" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+    </defs>
+  </svg>
+  <input class="vh" type="checkbox" id="sb-onboard" aria-label="Show onboarding">
+  <input class="vh" type="checkbox" id="sb-listshow" checked aria-label="Show chat list">
+
+    <!-- ================= chat list ================= -->
+  <aside class="list" aria-label="Chats">
+    <div class="list-head">
+      <h1><svg class="mark" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5l8 14L20 5h-4.4L12 12.6 8.4 5z" fill="currentColor"/></svg>Velta</h1>
+      <label class="iconbtn search-toggle" for="sb-search" aria-label="Search chats">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      </label>
+      <button class="iconbtn" type="button" aria-label="New chat">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </div>
+    <div class="search">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input type="search" placeholder="Search" aria-label="Search chats">
+    </div>
+    <div class="chips" role="group" aria-label="Chat categories">
+      <button class="chip" type="button" aria-pressed="true">All</button>
+      <button class="chip" type="button">People</button>
+      <button class="chip" type="button">Groups</button>
+      <button class="chip" type="button">Channels</button>
+      <button class="chip" type="button">Bots</button>
+      <button class="chip" type="button">Saved</button>
+    </div>
+
+    <div class="rows">
+      <label class="row for-mira" for="rb-mira">
+        <span class="av tile"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-mira"/></svg></span>
+        <span class="name">Мира Ковач</span>
+        <span class="time num">14:32</span>
+        <span class="prev">После этого черновика нет.</span>
+        <span class="badge num">2</span>
+      </label>
+      <label class="row for-team" for="rb-team">
+        <span class="av sq">VT</span>
+        <span class="name">Velta Team</span>
+        <span class="time num">13:58</span>
+        <span class="prev">Ana: I pushed the fix to the pinned thread.</span>
+        <span></span>
+      </label>
+      <label class="row for-channel" for="rb-channel">
+        <span class="av sq">RC</span>
+        <span class="name">Release Channel</span>
+        <span class="time num">12:20</span>
+        <span class="prev">v1.5.6: Linux compat builds are up.</span>
+        <span></span>
+      </label>
+      <label class="row for-ante" for="rb-ante">
+        <span class="av tile"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-ante"/></svg></span>
+        <span class="name">Ante</span>
+        <span class="time num">12:04</span>
+        <span class="prev">Call ended · 12 min</span>
+        <span></span>
+      </label>
+      <label class="row for-bot" for="rb-bot">
+        <span class="av tile sq"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-bot"/></svg></span>
+        <span class="name">Support Bot</span>
+        <span class="time num">11:47</span>
+        <span class="prev">Your diagnostics export is ready.</span>
+        <span></span>
+      </label>
+      <label class="row for-saved" for="rb-saved">
+        <span class="av tile"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-pavel"/></svg></span>
+        <span class="name">Saved Messages</span>
+        <span class="time">Yesterday</span>
+        <span class="prev">SOCKS5 notes: local port 9050, test before switching.</span>
+        <span></span>
+      </label>
+    </div>
+
+    <div class="me-wrap">
+      <label class="me" for="sb-acct">
+        <span class="av tile lg"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-pavel"/></svg></span>
+        <div class="who">
+          <b>Pavel</b>
+          <span class="rdots" role="img" aria-label="Relays: Alpha up (sending), Bravo up, Delta connecting, Charlie offline">
+            <span class="rdot up" title="Alpha · up · selected for sending"></span>
+            <span class="rdot up" title="Bravo · up"></span>
+            <span class="rdot down" title="Charlie · offline"></span>
+            <span class="rdot conn" title="Delta · connecting"></span>
+            <span class="rvia num">via Alpha</span>
+          </span>
+        </div>
+      </label>
+      <label class="iconbtn" for="sb-settings" aria-label="Open settings">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+      </label>
+    </div>
+
+    <!-- account panel: identities to switch, relays as a tab -->
+    <div class="relay-pop" id="acct-pop">
+      <div class="pop-head">
+        <h2>Account</h2>
+        <span class="pop-sub num">2 of 4 up · 1 connecting</span>
+        <label class="iconbtn" for="sb-acct" aria-label="Close account panel">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </label>
+      </div>
+      <input class="vh" type="radio" name="acct" id="tab-accounts" checked aria-label="Accounts">
+      <input class="vh" type="radio" name="acct" id="tab-relays" aria-label="Relays">
+      <div class="tab-row">
+        <label class="tab" for="tab-accounts">Accounts</label>
+        <label class="tab" for="tab-relays">Relays</label>
+      </div>
+      <div class="acct-pane">
+        <div class="acct-row">
+          <span class="av tile sm"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-pavel"/></svg></span>
+          <div class="who">
+            <b>Pavel</b>
+            <span class="num">3 relays · <span class="down">1 unreachable</span></span>
+          </div>
+          <span class="on" aria-label="Active account">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 8"/></svg>
+          </span>
+        </div>
+        <div class="acct-row">
+          <span class="av tile sm sq"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-work"/></svg></span>
+          <div class="who">
+            <b>Work</b>
+            <span class="num">2 relays · both up</span>
+          </div>
+        </div>
+        <div class="acct-row">
+          <span class="av tile sm"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-testing"/></svg></span>
+          <div class="who">
+            <b>Testing</b>
+            <span class="num">1 relay</span>
+          </div>
+        </div>
+        <label class="add-relay" for="sb-onboard">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          Add account
+        </label>
+      </div>
+      <div class="relays-pane">
+        <div class="relay-rows">
+          <div class="relay-row sel-send">
+            <span class="rdot sm up" title="Alpha · up"></span>
+            <div class="r-id"><b>Alpha</b><span class="r-host">alpha.relay.example</span></div>
+            <span class="stag">Sending</span>
+            <div class="r-stat"><span class="num">Up · 34 ms</span><span class="r-why num">probed 14:32</span></div>
+          </div>
+          <div class="relay-row">
+            <span class="rdot sm up" title="Bravo · up"></span>
+            <div class="r-id"><b>Bravo</b><span class="r-host">bravo.relay.example</span></div>
+            <div class="r-stat"><span class="num">Up · 61 ms</span><span class="r-why num">probed 14:32</span></div>
+          </div>
+          <div class="relay-row">
+            <span class="rdot sm down" title="Charlie · offline"></span>
+            <div class="r-id"><b>Charlie</b><span class="r-host">charlie.relay.example</span></div>
+            <div class="r-stat bad"><span>Unreachable</span><span class="r-why num">timeout after 10 s</span></div>
+          </div>
+          <div class="relay-row">
+            <span class="rdot sm conn" title="Delta · connecting"></span>
+            <div class="r-id"><b>Delta</b><span class="r-host">delta.relay.example</span></div>
+            <div class="r-stat conn"><span>Connecting…</span><span class="r-why num">retry 5 s</span></div>
+          </div>
+        </div>
+        <button class="add-relay" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          Add relay
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ================= conversations ================= -->
+  <section class="detail" id="d-mira" aria-label="Chat with Mira Kovac">
+    <header class="chat-head">
+      <label class="iconbtn listdesk" for="sb-listshow" aria-label="Toggle chat list" title="Toggle chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg>
+      </label>
+      <label class="iconbtn back" for="rb-list" aria-label="Back to chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </label>
+      <span class="av tile sm"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-mira"/></svg></span>
+      <div class="id">
+        <h1>Мира Ковач</h1>
+        <div class="sub">Online</div>
+      </div>
+      <button class="iconbtn" type="button" aria-label="Search in chat">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      </button>
+      <span class="menu-anchor">
+        <label class="iconbtn" for="sb-chatmenu" aria-label="Chat menu">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+        </label>
+        <span class="chatmenu-dd" role="menu" aria-label="Chat menu">
+          <button class="crow" type="button" role="menuitem"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5.5 20a6.5 6.5 0 0113 0"/></svg></span>Chat info</button>
+          <button class="crow" type="button" role="menuitem"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12l2 2 4-4"/></svg></span>Select messages</button>
+          <button class="crow" type="button" role="menuitem"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0112 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 004 0"/></svg></span>Mute notifications</button>
+          <button class="crow" type="button" role="menuitem"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></span>Disappearing messages</button>
+          <span class="csep" aria-hidden="true"></span>
+          <button class="crow danger" type="button" role="menuitem"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/></svg></span>Clear history</button>
+          <button class="crow danger" type="button" role="menuitem"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M6 7l1 13a1 1 0 001 1h8a1 1 0 001-1l1-13"/></svg></span>Delete chat</button>
+        </span>
+      </span>
+    </header>
+
+    <div class="msgs">
+      <div class="sep">Today</div>
+
+      <div class="turn in">
+        <div class="brow">
+        <div class="bubble">Morning. Did the new relay pass the build?</div>
+          <div class="bmenu" aria-label="Message actions">
+            <button class="iconbtn" type="button" aria-label="reply"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17l-5-5 5-5"/><path d="M20 18v-1a5 5 0 00-5-5H4"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="react"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="copy"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="pin"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6v4l2 3H7l2-3z"/><path d="M12 11v10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="kebab"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+          </div>
+        </div>
+        <span class="meta num">09:12</span>
+      </div>
+      <div class="turn out">
+        <div class="brow">
+        <div class="bubble">Yes, it picked the config and the SOCKS5 proxy up overnight.</div>
+          <div class="bmenu" aria-label="Message actions">
+            <button class="iconbtn" type="button" aria-label="reply"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17l-5-5 5-5"/><path d="M20 18v-1a5 5 0 00-5-5H4"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="react"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="copy"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="pin"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6v4l2 3H7l2-3z"/><path d="M12 11v10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="kebab"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+          </div>
+        </div>
+        <span class="meta num">09:15
+          <span class="tick read" aria-label="Read">
+            <svg width="15" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 6.5l3 3 6.5-7"/><path d="M8.5 9.5l5.5-6"/></svg>
+          </span>
+        </span>
+      </div>
+      <div class="turn out has-thread">
+        <div class="brow">
+        <!-- mirror demo: outgoing thread button sits on the LEFT (order:-1);
+             unwired plain button in the static concept - a port binds it to this
+             message's own thread (2 replies, count in the meta row) -->
+        <button class="thbtn" type="button" aria-label="View thread, 2 replies" title="View thread">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 6h-2v9H6v2c0 .55.45 1 1 1h11l4 4V7c0-.55-.45-1-1-1zm-4 6V5c0-.55-.45-1-1-1H3c-.55 0-1 .45-1 1v11l4-4h10c.55 0 1-.45 1-1z"/></svg>
+        </button>
+        <div class="bubble">Pushing to all three devices took 40 seconds.</div>
+          <div class="bmenu" aria-label="Message actions">
+            <button class="iconbtn" type="button" aria-label="reply"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17l-5-5 5-5"/><path d="M20 18v-1a5 5 0 00-5-5H4"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="react"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="copy"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="pin"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6v4l2 3H7l2-3z"/><path d="M12 11v10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="kebab"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+          </div>
+        </div>
+        <span class="meta num">09:16
+          <span class="tick read" aria-label="Read">
+            <svg width="15" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 6.5l3 3 6.5-7"/><path d="M8.5 9.5l5.5-6"/></svg>
+          </span>
+          <span class="tcount">· 2 replies</span>
+        </span>
+      </div>
+      <div class="turn in">
+        <div class="brow">
+        <div class="bubble">Nice. <span class="em">😅</span><!-- taste-skill-ignore: emoji is user message content, not UI --> One thing: the composer lost my draft after switching folders.</div>
+          <div class="bmenu" aria-label="Message actions">
+            <button class="iconbtn" type="button" aria-label="reply"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17l-5-5 5-5"/><path d="M20 18v-1a5 5 0 00-5-5H4"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="react"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="copy"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="pin"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6v4l2 3H7l2-3z"/><path d="M12 11v10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="kebab"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+          </div>
+        </div>
+        <span class="meta num">13:58</span>
+      </div>
+
+      <div class="sep unread">Unread</div>
+
+      <div class="turn in">
+        <div class="brow">
+        <label class="bubble" for="sb-bmenu">Repro: open the chat list, switch to Archive, come back.</label>
+          <div class="bmenu" aria-label="Message actions">
+            <button class="iconbtn" type="button" aria-label="reply"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17l-5-5 5-5"/><path d="M20 18v-1a5 5 0 00-5-5H4"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="react"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="copy"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="pin"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6v4l2 3H7l2-3z"/><path d="M12 11v10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="kebab"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+          </div>
+        </div>
+        <span class="meta num">14:31</span>
+      </div>
+      <div class="turn in">
+        <div class="brow">
+        <div class="bubble">После этого черновика нет.</div>
+          <div class="bmenu" aria-label="Message actions">
+            <button class="iconbtn" type="button" aria-label="reply"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17l-5-5 5-5"/><path d="M20 18v-1a5 5 0 00-5-5H4"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="react"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="copy"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="pin"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6v4l2 3H7l2-3z"/><path d="M12 11v10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="kebab"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+          </div>
+        </div>
+        <span class="meta num">14:32</span>
+      </div>
+      <div class="turn out">
+        <div class="brow">
+        <div class="bubble">On it, I can reproduce. Fix lands tonight.</div>
+          <div class="bmenu" aria-label="Message actions">
+            <button class="iconbtn" type="button" aria-label="reply"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17l-5-5 5-5"/><path d="M20 18v-1a5 5 0 00-5-5H4"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="react"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="copy"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="pin"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6v4l2 3H7l2-3z"/><path d="M12 11v10"/></svg></button>
+            <button class="iconbtn" type="button" aria-label="kebab"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+          </div>
+        </div>
+        <span class="meta num">14:33
+          <span class="tick" aria-label="Sending">
+            <svg width="13" height="12" viewBox="0 0 14 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 6.5l3 3 6.5-7"/></svg>
+          </span>
+        </span>
+      </div>
+      <div class="turn out clamp-up">
+        <div class="bubble">Скинь лог композера, пожалуйста.</div>
+        <span class="meta num">14:34
+          <span class="tick failed" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5"/><circle cx="12" cy="15.6" r="0.5" fill="currentColor"/></svg>
+          </span>
+          Not sent
+          <button class="retry" type="button" aria-label="Retry sending">Retry</button>
+        </span>
+      </div>
+    </div>
+
+    <div class="composer">
+      <button class="iconbtn" type="button" aria-label="Attach">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11l-8.5 8.5a5 5 0 01-7-7L13 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L14 7"/></svg>
+      </button>
+      <textarea rows="1" placeholder="Message Mira" aria-label="Message Mira"></textarea>
+      <div class="apills" aria-label="Attachments">
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M4.5 17l4.5-4 3.5 3 3-2.5 4 3.5"/></svg>Photo</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>File</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg>Sticker</button>
+        </div>
+      <button class="send" type="button" aria-label="Send">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <section class="detail" id="d-team" aria-label="Chat: Velta Team">
+    <header class="chat-head">
+      <label class="iconbtn listdesk" for="sb-listshow" aria-label="Toggle chat list" title="Toggle chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg>
+      </label>
+      <label class="iconbtn back" for="rb-list" aria-label="Back to chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </label>
+      <label class="ava" for="sb-info" aria-label="Open chat info" title="Chat info">
+        <span class="av sm sq">VT</span>
+      </label>
+      <div class="id">
+        <h1>Velta Team</h1>
+        <div class="sub num">8 members · disappearing after 1 week</div>
+      </div>
+      <button class="iconbtn" type="button" aria-label="Search in chat">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      </button>
+      <button class="iconbtn" type="button" aria-label="Chat menu">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+      </button>
+    </header>
+
+    <div class="msgs">
+      <div class="sep">Today</div>
+
+      <div class="turn in g has-reacts">
+        <span class="sender">Ana</span>
+        <div class="brow">
+          <span class="av gav tile"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-ana"/></svg></span>
+          <div class="bubble"><span class="mention">@pavel</span> can you check the relay patch when you're free?</div>
+        </div>
+        <span class="meta num">
+          <span class="reacts"><span class="react" aria-label="Thumbs up, 2">
+          <!-- reaction shows the SYSTEM emoji the sender picked (via .em ladder guard);
+               the React button in menus keeps a drawn icon because it opens a picker -->
+          <span class="em">👍</span><!-- taste-skill-ignore: reaction displays the user's own emoji, content not UI -->
+          <span class="num">2</span></span></span>
+          <span class="mtime num">10:02</span></span>
+      </div>
+      <div class="turn out">
+        <div class="bubble">Looking now.</div>
+        <span class="meta num">10:05
+          <span class="tick read" aria-label="Read">
+            <svg width="15" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 6.5l3 3 6.5-7"/><path d="M8.5 9.5l5.5-6"/></svg>
+          </span>
+        </span>
+      </div>
+      <div class="turn in g has-thread">
+        <span class="sender">Ana</span>
+        <div class="brow">
+          <span class="av gav tile"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-ana"/></svg></span>
+          <div class="bubble">I pushed the fix to the pinned thread.</div>
+          <label class="thbtn" for="sb-thread" aria-label="View thread, 3 replies" title="View thread">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 6h-2v9H6v2c0 .55.45 1 1 1h11l4 4V7c0-.55-.45-1-1-1zm-4 6V5c0-.55-.45-1-1-1H3c-.55 0-1 .45-1 1v11l4-4h10c.55 0 1-.45 1-1z"/></svg>
+          </label>
+        </div>
+        <span class="meta num">13:58 <span class="tcount">· 3 replies</span></span>
+      </div>
+      <div class="turn in g">
+        <span class="sender">Tom</span>
+        <div class="brow">
+          <span class="av gav tile"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-tom"/></svg></span>
+          <div class="bubble">Build is green on all three platforms.</div>
+        </div>
+        <span class="meta num">13:59</span>
+      </div>
+    </div>
+
+    <div class="composer">
+      <button class="iconbtn" type="button" aria-label="Attach">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11l-8.5 8.5a5 5 0 01-7-7L13 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L14 7"/></svg>
+      </button>
+      <textarea rows="1" placeholder="Message Velta Team" aria-label="Message Velta Team"></textarea>
+      <div class="apills" aria-label="Attachments">
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M4.5 17l4.5-4 3.5 3 3-2.5 4 3.5"/></svg>Photo</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>File</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg>Sticker</button>
+        </div>
+      <button class="send" type="button" aria-label="Send">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <section class="detail" id="d-channel" aria-label="Chat: Release Channel">
+    <header class="chat-head">
+      <label class="iconbtn listdesk" for="sb-listshow" aria-label="Toggle chat list" title="Toggle chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg>
+      </label>
+      <label class="iconbtn back" for="rb-list" aria-label="Back to chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </label>
+      <span class="av sm sq">RC</span>
+      <div class="id">
+        <h1>Release Channel</h1>
+        <div class="sub num">1,204 subscribers</div>
+      </div>
+      <button class="iconbtn" type="button" aria-label="Search in chat">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      </button>
+      <button class="iconbtn" type="button" aria-label="Channel menu">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+      </button>
+    </header>
+
+    <div class="msgs">
+      <div class="sep">Today</div>
+      <div class="turn in g" style="max-width: min(86%, 640px)">
+        <span class="sender">Releases</span>
+        <div class="brow">
+          <span class="av gav sq">RC</span>
+          <div class="bubble">v1.5.6 is out. Linux compatibility builds (deb, AppImage, Arch package) are on the release page; glibc floor is 2.36. Auto-update picks it up on Windows first, others follow within the hour.</div>
+        </div>
+        <span class="meta num">12:20</span>
+      </div>
+    </div>
+
+    <div class="composer">
+      <button class="iconbtn" type="button" aria-label="Mute notifications">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0112 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 004 0"/></svg>
+      </button>
+      <textarea rows="1" placeholder="Broadcast to 1,204 subscribers" aria-label="Broadcast to Release Channel"></textarea>
+      <div class="apills" aria-label="Attachments">
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M4.5 17l4.5-4 3.5 3 3-2.5 4 3.5"/></svg>Photo</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>File</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg>Sticker</button>
+        </div>
+      <button class="send" type="button" aria-label="Send">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <section class="detail" id="d-ante" aria-label="Chat with Ante">
+    <header class="chat-head">
+      <label class="iconbtn listdesk" for="sb-listshow" aria-label="Toggle chat list" title="Toggle chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg>
+      </label>
+      <label class="iconbtn back" for="rb-list" aria-label="Back to chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </label>
+      <span class="av tile sm"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-ante"/></svg></span>
+      <div class="id">
+        <h1>Ante</h1>
+        <div class="sub">Last seen yesterday</div>
+      </div>
+      <button class="iconbtn" type="button" aria-label="Call">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/></svg>
+      </button>
+      <button class="iconbtn" type="button" aria-label="Chat menu">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+      </button>
+    </header>
+
+    <div class="msgs">
+      <div class="sep">Today</div>
+      <div class="callcard">
+        <span class="ic">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z"/></svg>
+        </span>
+        <span>
+          <b>Call ended</b>
+          <span class="num">12 min · ended 12:04</span>
+        </span>
+      </div>
+      <div class="turn out">
+        <div class="bubble">Upload is ready on your side whenever.</div>
+        <span class="meta num">12:05
+          <span class="tick read" aria-label="Read">
+            <svg width="15" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 6.5l3 3 6.5-7"/><path d="M8.5 9.5l5.5-6"/></svg>
+          </span>
+        </span>
+      </div>
+      <div class="turn in">
+        <div class="bubble">See you at the upload, then.</div>
+        <span class="meta num">12:06</span>
+      </div>
+    </div>
+
+    <div class="composer">
+      <button class="iconbtn" type="button" aria-label="Attach">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11l-8.5 8.5a5 5 0 01-7-7L13 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L14 7"/></svg>
+      </button>
+      <textarea rows="1" placeholder="Message Ante" aria-label="Message Ante"></textarea>
+      <div class="apills" aria-label="Attachments">
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M4.5 17l4.5-4 3.5 3 3-2.5 4 3.5"/></svg>Photo</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>File</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg>Sticker</button>
+        </div>
+      <button class="send" type="button" aria-label="Send">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <section class="detail" id="d-bot" aria-label="Chat: Support Bot">
+    <header class="chat-head">
+      <label class="iconbtn listdesk" for="sb-listshow" aria-label="Toggle chat list" title="Toggle chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg>
+      </label>
+      <label class="iconbtn back" for="rb-list" aria-label="Back to chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </label>
+      <span class="av tile sm sq"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-bot"/></svg></span>
+      <div class="id">
+        <h1>Support Bot</h1>
+        <div class="sub">Bot</div>
+      </div>
+      <button class="iconbtn" type="button" aria-label="Chat menu">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+      </button>
+    </header>
+
+    <div class="msgs">
+      <div class="sep">Today</div>
+      <div class="turn in">
+        <div class="bubble">Your diagnostics export is ready. It contains the last 7 days of relay probes and message queue stats.</div>
+        <div class="filecard">
+          <span class="ic">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>
+          </span>
+          <span>
+            <b>velta-diagnostics-2026-11-14.zip</b>
+            <span class="num">48 KB</span>
+          </span>
+        </div>
+        <span class="meta num">11:47 <span class="bot">bot</span></span>
+      </div>
+      <div class="turn out">
+        <div class="bubble">Got it, thanks.</div>
+        <span class="meta num">11:49
+          <span class="tick read" aria-label="Read">
+            <svg width="15" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 6.5l3 3 6.5-7"/><path d="M8.5 9.5l5.5-6"/></svg>
+          </span>
+        </span>
+      </div>
+    </div>
+
+    <div class="composer">
+      <button class="iconbtn" type="button" aria-label="Attach">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11l-8.5 8.5a5 5 0 01-7-7L13 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L14 7"/></svg>
+      </button>
+      <textarea rows="1" placeholder="Message Support Bot" aria-label="Message Support Bot"></textarea>
+      <div class="apills" aria-label="Attachments">
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M4.5 17l4.5-4 3.5 3 3-2.5 4 3.5"/></svg>Photo</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>File</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg>Sticker</button>
+        </div>
+      <button class="send" type="button" aria-label="Send">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <section class="detail" id="d-saved" aria-label="Chat: Saved Messages">
+    <header class="chat-head">
+      <label class="iconbtn listdesk" for="sb-listshow" aria-label="Toggle chat list" title="Toggle chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg>
+      </label>
+      <label class="iconbtn back" for="rb-list" aria-label="Back to chat list">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </label>
+      <span class="av tile sm"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-pavel"/></svg></span>
+      <div class="id">
+        <h1>Saved Messages</h1>
+        <div class="sub">Your notes, only on your relays</div>
+      </div>
+      <button class="iconbtn" type="button" aria-label="Chat menu">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+      </button>
+    </header>
+
+    <div class="msgs">
+      <div class="sep">Yesterday</div>
+      <div class="turn out">
+        <div class="bubble">SOCKS5 notes: local port 9050, auth off. Test with the relay probe before switching the send path over.</div>
+        <span class="meta num">18:22
+          <span class="tick" aria-label="Delivered">
+            <svg width="15" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 6.5l3 3 6.5-7"/><path d="M8.5 9.5l5.5-6"/></svg>
+          </span>
+        </span>
+      </div>
+    </div>
+
+    <div class="composer">
+      <button class="iconbtn" type="button" aria-label="Attach">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11l-8.5 8.5a5 5 0 01-7-7L13 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L14 7"/></svg>
+      </button>
+      <textarea rows="1" placeholder="Save a note" aria-label="Save a note"></textarea>
+      <div class="apills" aria-label="Attachments">
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M4.5 17l4.5-4 3.5 3 3-2.5 4 3.5"/></svg>Photo</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>File</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg>Sticker</button>
+        </div>
+      <button class="send" type="button" aria-label="Send">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </div>
+  </section>
+
+
+  <!-- chat info rail: profile of the open chat; full-screen on touch.
+       improvements over the current sheet: sectioned (Members / Settings / Data /
+       Danger), members previewed instead of a bare count, notifications inline
+       switch, and no relay rows (relay health lives in the account panel) -->
+  <aside class="info-root" aria-label="Chat info">
+    <header class="chat-head">
+      <label class="iconbtn back" for="sb-info" aria-label="Back to chat">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </label>
+      <div class="id">
+        <h1>Chat info</h1>
+        <div class="sub">Velta Team</div>
+      </div>
+      <label class="iconbtn closer" for="sb-info" aria-label="Close chat info">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </label>
+    </header>
+
+    <div class="info-scroll">
+      <div class="ihead">
+        <span class="av xl sq">VT</span>
+        <h2>Velta Team</h2>
+        <p class="idesc">Velta core and app work. Release notes go to the Release Channel.</p>
+        <div class="iact">
+          <button class="ghost-btn" type="button">Add members</button>
+          <button class="ghost-btn" type="button">Invite link</button>
+        </div>
+      </div>
+
+      <div class="igl">Members · 8</div>
+      <div class="irow"><span class="av tile xs"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-pavel"/></svg></span><span class="ilbl">Pavel</span><span class="ichip">admin</span></div>
+      <div class="irow"><span class="av tile xs"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-ana"/></svg></span><span class="ilbl">Ana</span></div>
+      <div class="irow"><span class="av tile xs"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-tom"/></svg></span><span class="ilbl">Tom</span></div>
+      <div class="irow"><span class="av tile xs"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-mira"/></svg></span><span class="ilbl">Mira</span></div>
+      <button class="irow more" type="button"><span class="ilbl">Show 4 more members</span></button>
+
+      <div class="igl">Settings</div>
+      <label class="irow"><span class="ilbl">Notifications</span><input type="checkbox" class="sw" aria-label="Mute notifications"><span class="swui" aria-hidden="true"></span></label>
+      <button class="irow" type="button"><span class="ilbl">Disappearing messages</span><span class="ival num">1 week</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+
+      <div class="igl">Data</div>
+      <button class="irow" type="button"><span class="ilbl">Media and files</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+      <button class="irow" type="button"><span class="ilbl">Storage</span><span class="ival num">12 MB</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+      <button class="irow" type="button"><span class="ilbl">Old messages</span><span class="ival">Clean up</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+
+      <div class="igl">Danger zone</div>
+      <button class="irow danger" type="button"><span class="ilbl">Clear history</span></button>
+      <button class="irow danger" type="button"><span class="ilbl">Leave group</span></button>
+    </div>
+  </aside>
+
+  <!-- thread rail: the detail of the selected message; full-screen on touch -->
+  <aside class="thread-root" aria-label="Thread">
+    <header class="chat-head">
+      <label class="iconbtn back" for="sb-thread" aria-label="Back to chat">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </label>
+      <div class="id">
+        <h1>Thread</h1>
+        <div class="sub">Velta Team</div>
+      </div>
+      <label class="iconbtn closer" for="sb-thread" aria-label="Close thread">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </label>
+    </header>
+
+    <div class="msgs thread-msgs">
+      <div class="tparent">
+        <div class="turn in g">
+          <span class="sender">Ana</span>
+          <div class="brow">
+            <span class="av gav tile"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-ana"/></svg></span>
+            <div class="bubble">I pushed the fix to the pinned thread.</div>
+          </div>
+          <span class="meta num">13:58</span>
+        </div>
+      </div>
+
+      <div class="sep num">3 replies</div>
+
+      <div class="turn in g">
+        <span class="sender">Ana</span>
+        <div class="brow">
+          <span class="av gav tile"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-ana"/></svg></span>
+          <div class="bubble">Draft-loss fix: the composer now saves on folder switch.</div>
+        </div>
+        <span class="meta num">14:01</span>
+      </div>
+      <div class="turn in g">
+        <span class="sender">Tom</span>
+        <div class="brow">
+          <span class="av gav tile"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-tom"/></svg></span>
+          <div class="bubble">Confirmed on the Android build.</div>
+        </div>
+        <span class="meta num">14:03</span>
+      </div>
+      <div class="turn out">
+        <div class="bubble">Shipping in 1.5.7.</div>
+        <span class="meta num">14:05
+          <span class="tick read" aria-label="Read">
+            <svg width="15" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 6.5l3 3 6.5-7"/><path d="M8.5 9.5l5.5-6"/></svg>
+          </span>
+        </span>
+      </div>
+    </div>
+
+    <div class="composer">
+      <button class="iconbtn" type="button" aria-label="Attach">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11l-8.5 8.5a5 5 0 01-7-7L13 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L14 7"/></svg>
+      </button>
+      <textarea rows="1" placeholder="Reply in thread" aria-label="Reply in thread"></textarea>
+      <div class="apills" aria-label="Attachments">
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M4.5 17l4.5-4 3.5 3 3-2.5 4 3.5"/></svg>Photo</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>File</button>
+          <button class="pill" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg>Sticker</button>
+        </div>
+      <button class="send" type="button" aria-label="Send">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </div>
+  </aside>
+
+  <!-- onboarding / add-account screen: opened from Accounts -> Add account.
+       Context B (add account). First-run variant = no back chevron, hero V +
+       "Welcome to Velta" (see preview-onboarding.html). Cards unwired by design. -->
+  <div class="onboard-root">
+    <label class="scrim" for="sb-onboard" aria-label="Close onboarding"></label>
+    <div class="ob-sheet" role="dialog" aria-label="Add an account">
+      <div class="ob-head">
+        <label class="iconbtn" for="sb-onboard" aria-label="Back to your accounts">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+        </label>
+        <h2>Add an account</h2>
+      </div>
+      <p class="ob-sub">Pick how to set up this profile. Your existing accounts and chats stay untouched.</p>
+        <button class="ob-card primary" type="button">
+          <span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="8" r="3.5"/><path d="M3.5 20a6.5 6.5 0 0113 0"/><path d="M19 8v6M22 11h-6"/></svg></span>
+          <span class="tx"><b>Create a new profile</b><span>Get a private address on a Velta relay. Nothing to type.</span></span>
+          <span class="chev"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span>
+        </button>
+        <button class="ob-card" type="button">
+          <span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M3.5 9h17M9 3.5v17"/><path d="M13.5 13.5h3v3h-3z" fill="currentColor" stroke="none"/></svg></span>
+          <span class="tx"><b>Add as a second device</b><span>Scan a QR code from your main device. Chats copy over, end-to-end encrypted.</span></span>
+          <span class="chev"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span>
+        </button>
+        <button class="ob-card" type="button">
+          <span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/><path d="M12 11v6M9.5 14.5L12 17l2.5-2.5"/></svg></span>
+          <span class="tx"><b>Restore an identity backup</b><span>Import a backup file with your keys and full chat history.</span></span>
+          <span class="chev"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span>
+        </button>
+      <div class="ob-trust">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 5-3 8.5-7 10-4-1.5-7-5-7-10V6z"/></svg>
+        End-to-end encrypted <span class="ob-sep">·</span> No phone number <span class="ob-sep">·</span> Your relays
+      </div>
+      <button class="ob-relay" type="button">
+        <span class="lft"><span class="ic"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="2.2"/><circle cx="19" cy="12" r="2.2"/><path d="M7 12h10"/></svg></span>WebSocket relays</span>
+        <span>Advanced ›</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- settings: two-pane dialog on desktop; category list pushes panes on touch -->
+  <div class="settings-root">
+    <label class="scrim" for="sb-settings" aria-label="Close settings"></label>
+    <div class="sheet">
+      <input class="vh" type="radio" name="settab" id="set-home" checked aria-label="Settings categories">
+      <input class="vh settab" type="radio" name="settab" id="set-profile" aria-label="Profile">
+      <input class="vh settab" type="radio" name="settab" id="set-appearance" aria-label="Appearance">
+      <input class="vh settab" type="radio" name="settab" id="set-chats" aria-label="Chats">
+      <input class="vh settab" type="radio" name="settab" id="set-notifs" aria-label="Notifications">
+      <input class="vh settab" type="radio" name="settab" id="set-privacy" aria-label="Privacy">
+      <input class="vh settab" type="radio" name="settab" id="set-relays" aria-label="Relays">
+      <input class="vh settab" type="radio" name="settab" id="set-storage" aria-label="Storage">
+      <input class="vh settab" type="radio" name="settab" id="set-about" aria-label="About">
+      <header class="sethead">
+        <h2>Settings</h2>
+        <label class="iconbtn" for="sb-settings" aria-label="Close settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </label>
+      </header>
+      <div class="setbody">
+        <nav class="setnav" aria-label="Settings categories">
+          <label class="snav" data-n="profile" for="set-profile"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5.5 20a6.5 6.5 0 0113 0"/></svg></span>Profile</label>
+          <label class="snav" data-n="appearance" for="set-appearance"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 010 16z" fill="currentColor" stroke="none"/></svg></span>Appearance</label>
+          <label class="snav" data-n="chats" for="set-chats"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12a2 2 0 012 2v8a2 2 0 01-2 2H10l-4 4v-4H6a2 2 0 01-2-2V6a2 2 0 012-2z"/></svg></span>Chats</label>
+          <label class="snav" data-n="notifs" for="set-notifs"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0112 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 004 0"/></svg></span>Notifications</label>
+          <label class="snav" data-n="privacy" for="set-privacy"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 5-3 8.5-7 10-4-1.5-7-5-7-10V6z"/></svg></span>Privacy</label>
+          <label class="snav" data-n="relays" for="set-relays"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="2.2"/><circle cx="19" cy="12" r="2.2"/><path d="M7 12h10"/></svg></span>Relays</label>
+          <label class="snav" data-n="storage" for="set-storage"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7l8-4 8 4v10l-8 4-8-4z"/><path d="M4 7l8 4 8-4M12 11v10"/></svg></span>Storage</label>
+          <label class="snav" data-n="about" for="set-about"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5"/><circle cx="12" cy="8" r="0.4" fill="currentColor"/></svg></span>About</label>
+        </nav>
+        <section class="spane" data-p="profile">
+          <header class="pane-head">
+            <label class="iconbtn back" for="set-home" aria-label="Back to settings">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+            </label>
+            <h2>Profile</h2>
+          </header>
+          <div class="pcard">
+            <span class="pav"><span class="av tile"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#fp-pavel"/></svg></span></span>
+            <span class="tx"><b>Pavel</b><span>pavel@velta.example</span></span>
+            <button class="ghost-btn" type="button">Edit profile</button>
+          </div>
+          <div class="igl">Danger zone</div>
+          <button class="irow danger" type="button"><span class="ilbl">Delete account…</span></button>
+        </section>
+        <section class="spane" data-p="appearance">
+          <header class="pane-head">
+            <label class="iconbtn back" for="set-home" aria-label="Back to settings">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+            </label>
+            <h2>Appearance</h2>
+          </header>
+          <div class="igl">Theme</div>
+          <button class="topt sel" type="button"><span class="dot"></span>Dark<span class="chk"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 8"/></svg></span></button>
+          <button class="topt" type="button"><span class="dot"></span>Light</button>
+          <button class="topt" type="button"><span class="dot"></span>System</button>
+          <div class="igl">Interface</div>
+          <button class="irow" type="button"><span class="ilbl">Language</span><span class="ival">English</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+          <button class="irow" type="button"><span class="ilbl">Chat appearance</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+          <button class="irow" type="button"><span class="ilbl">App icon</span><span class="ival">K badge</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+        </section>
+        <section class="spane" data-p="chats">
+          <header class="pane-head">
+            <label class="iconbtn back" for="set-home" aria-label="Back to settings">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+            </label>
+            <h2>Chats</h2>
+          </header>
+          <div class="igl">Behavior</div>
+          <label class="irow"><span class="ilbl">Send on Enter</span><input type="checkbox" class="sw" aria-label="Send on Enter"></label>
+          <div class="igl">Media</div>
+          <label class="irow"><span class="ilbl">Autoplay media</span><input type="checkbox" class="sw" checked aria-label="Autoplay media"></label>
+        </section>
+        <section class="spane" data-p="notifs">
+          <header class="pane-head">
+            <label class="iconbtn back" for="set-home" aria-label="Back to settings">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+            </label>
+            <h2>Notifications</h2>
+          </header>
+          <label class="irow"><span class="ilbl">Notifications</span><input type="checkbox" class="sw" checked aria-label="Notifications"></label>
+          <label class="irow"><span class="ilbl">Message preview</span><input type="checkbox" class="sw" checked aria-label="Message preview"></label>
+          <label class="irow"><span class="ilbl">Sound</span><input type="checkbox" class="sw" aria-label="Sound"></label>
+        </section>
+        <section class="spane" data-p="privacy">
+          <header class="pane-head">
+            <label class="iconbtn back" for="set-home" aria-label="Back to settings">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+            </label>
+            <h2>Privacy</h2>
+          </header>
+          <label class="irow"><span class="ilbl">Read receipts</span><input type="checkbox" class="sw" checked aria-label="Read receipts"></label>
+          <label class="irow"><span class="ilbl">Typing indicators</span><input type="checkbox" class="sw" checked aria-label="Typing indicators"></label>
+          <button class="irow" type="button"><span class="ilbl">Blocked users</span><span class="ival num">0</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+        </section>
+        <section class="spane" data-p="relays">
+          <header class="pane-head">
+            <label class="iconbtn back" for="set-home" aria-label="Back to settings">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+            </label>
+            <h2>Relays</h2>
+          </header>
+          <button class="irow" type="button"><span class="ilbl">Relays</span><span class="ival num">2 of 4 up · 1 connecting</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+          <button class="add-relay" type="button"><span class="ic"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span>Add relay</button>
+        </section>
+        <section class="spane" data-p="storage">
+          <header class="pane-head">
+            <label class="iconbtn back" for="set-home" aria-label="Back to settings">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+            </label>
+            <h2>Storage</h2>
+          </header>
+          <button class="irow" type="button"><span class="ilbl">Media and files</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+          <button class="irow" type="button"><span class="ilbl">Storage</span><span class="ival num">12 MB</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+          <button class="irow" type="button"><span class="ilbl">Old messages</span><span class="ival">Clean up</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+        </section>
+        <section class="spane" data-p="about">
+          <header class="pane-head">
+            <label class="iconbtn back" for="set-home" aria-label="Back to settings">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+            </label>
+            <h2>About</h2>
+          </header>
+          <button class="irow" type="button"><span class="ilbl">Version</span><span class="ival num">v1.5.6</span></button>
+          <button class="irow" type="button"><span class="ilbl">Release notes</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+          <button class="irow" type="button"><span class="ilbl">Privacy policy</span><span class="chev"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></span></button>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- bubble actions on touch: bottom sheet; tap here stands in for long-press -->
+  <div class="bmenu-root">
+    <label class="scrim" for="sb-bmenu" aria-label="Close message actions"></label>
+    <div class="bmenu-sheet" role="dialog" aria-label="Message actions">
+      <div class="grabber" aria-hidden="true"></div>
+      <div class="bq">
+        <b>Мира Ковач · 14:31</b>
+        <span>Repro: open the chat list, switch to Archive, come back.</span>
+      </div>
+      <div class="brows">
+        <button class="brow-btn" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17l-5-5 5-5"/><path d="M20 18v-1a5 5 0 00-5-5H4"/></svg></span>Reply</button>
+        <button class="brow-btn" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 13.5a4.5 4.5 0 007 0"/><circle cx="9.5" cy="10" r="0.5" fill="currentColor"/><circle cx="14.5" cy="10" r="0.5" fill="currentColor"/></svg></span>React</button>
+        <button class="brow-btn" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg></span>Copy</button>
+        <button class="brow-btn" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6v4l2 3H7l2-3z"/><path d="M12 11v10"/></svg></span>Pin</button>
+        <button class="brow-btn" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 17l5-5-5-5"/><path d="M4 18v-1a5 5 0 015-5h11"/></svg></span>Forward</button>
+        <button class="brow-btn" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12l2 2 4-4"/></svg></span>Select</button>
+      </div>
+      <button class="brow-btn danger" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M6 7l1 13a1 1 0 001 1h8a1 1 0 001-1l1-13"/></svg></span>Delete</button>
+    </div>
+  </div>
+
+  <!-- chat header menu on touch: bottom sheet, full-width rows -->
+  <div class="chatmenu-root">
+    <label class="scrim" for="sb-chatmenu" aria-label="Close chat menu"></label>
+    <div class="chatmenu-sheet" role="dialog" aria-label="Chat menu">
+      <div class="grabber" aria-hidden="true"></div>
+      <div class="bq">
+        <b>Мира Ковач</b>
+        <span>Online</span>
+      </div>
+      <div class="crows">
+        <button class="brow-btn" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5.5 20a6.5 6.5 0 0113 0"/></svg></span>Chat info</button>
+        <button class="brow-btn" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12l2 2 4-4"/></svg></span>Select messages</button>
+        <button class="brow-btn" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0112 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 004 0"/></svg></span>Mute notifications</button>
+        <button class="brow-btn" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></span>Disappearing messages</button>
+      </div>
+      <button class="brow-btn danger" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/></svg></span>Clear history</button>
+      <button class="brow-btn danger" type="button"><span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M6 7l1 13a1 1 0 001 1h8a1 1 0 001-1l1-13"/></svg></span>Delete chat</button>
+    </div>
+  </div>
+
+</main>
+</body>
+</html>
