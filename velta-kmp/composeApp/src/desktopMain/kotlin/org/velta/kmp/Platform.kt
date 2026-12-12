@@ -26,6 +26,16 @@ class DesktopCorePlatform : CorePlatform {
         if (value == null) prefs.remove(key) else prefs.put(key, value)
     }
 
+    override fun setPrefs(updates: Map<String, String?>): Boolean = try {
+        for ((key, value) in updates) {
+            if (value == null) prefs.remove(key) else prefs.put(key, value)
+        }
+        prefs.flush()
+        true
+    } catch (_: Exception) {
+        false
+    }
+
     override fun spawnRpcServer(accountsDir: String): RpcTransport? {
         val isWindows = System.getProperty("os.name").lowercase().contains("windows")
         val exe = if (isWindows) "deltachat-rpc-server.exe" else "deltachat-rpc-server"

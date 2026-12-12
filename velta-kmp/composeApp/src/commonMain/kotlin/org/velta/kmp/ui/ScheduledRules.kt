@@ -366,31 +366,34 @@ internal class SchedVault(
         if (!platform.storeSealing()) return SchedLoad.Ready(decodeDoc(raw))
         if (raw.startsWith(SCHED_SEALED_PREFIX)) {
             val plain = platform.openStore(raw) ?: return SchedLoad.Locked
-            return SchedLoad.Ready(decodeDoc(plain))
+            val doc = decodeDoc(plain)
+            // A kill between the two keys leaves a sealed queue and no wake time.
+            // The alarm reads only the plain pref, so write it back on open.
+            if (platform.pref(SCHED_NEXT_KEY) == null) {
+                schedNextAt(doc, now())?.let { writeQueue(raw, it.toString()) }
+            }
+            return SchedLoad.Ready(doc)
         }
         // One-time migration of a plaintext queue.
         val doc = decodeDoc(raw)
         val json = encodeDoc(doc)
         val sealed = platform.sealStore(json) ?: return SchedLoad.Locked
         if (platform.openStore(sealed) != json) return SchedLoad.Locked
-        platform.setPref(SCHED_KEY, sealed)
-        platform.setPref(SCHED_NEXT_KEY, schedNextAt(doc, now())?.toString())
+        if (!writeQueue(sealed, schedNextAt(doc, now())?.toString())) return SchedLoad.Locked
         return SchedLoad.Ready(doc)
     }
 
     /** False when the queue could not be sealed (nothing was written). */
     fun save(doc: SchedDoc): Boolean {
-        if (doc.items.isEmpty()) {
-            platform.setPref(SCHED_KEY, null)
-            platform.setPref(SCHED_NEXT_KEY, null)
-            return true
-        }
+        if (doc.items.isEmpty()) return writeQueue(null, null)
         val json = encodeDoc(doc)
         val stored = if (platform.storeSealing()) platform.sealStore(json) ?: return false else json
-        platform.setPref(SCHED_KEY, stored)
-        platform.setPref(SCHED_NEXT_KEY, schedNextAt(doc, now())?.toString())
-        return true
+        return writeQueue(stored, schedNextAt(doc, now())?.toString())
     }
+
+    /** Queue and wake time share one commit. A null value removes that key. */
+    private fun writeQueue(queue: String?, next: String?): Boolean =
+        platform.setPrefs(mapOf(SCHED_KEY to queue, SCHED_NEXT_KEY to next))
 }
 
 /** Document behind [SchedVault]. Mutations match scheduled.js applyOp and only

@@ -103,6 +103,16 @@ interface CorePlatform {
     fun setPref(key: String, value: String?) {}
 
     /**
+     * Write every key in one commit. Two [setPref] calls can leave only the
+     * first on disk if the process dies between them (the sealed Send later
+     * queue and its plain wake time must land together).
+     */
+    fun setPrefs(updates: Map<String, String?>): Boolean {
+        for ((key, value) in updates) setPref(key, value)
+        return true
+    }
+
+    /**
      * Apply the user-chosen launcher icon. Android enables exactly one
      * activity-alias (`DONT_KILL_APP`); other platforms no-op. [choice] is
      * [org.velta.kmp.ui.AppIconChoice.prefValue] (`default` / `badge` / `classic`).

@@ -21,11 +21,17 @@ import kotlin.test.assertTrue
 
 private class FakePlatform(var dek: String?, private val sealing: Boolean = true) : CorePlatform {
     val prefs = mutableMapOf<String, String>()
+    var writes = 0
     override fun accountsDir() = "."
     override fun spawnRpcServer(accountsDir: String): RpcTransport? = null
     override fun pref(key: String) = prefs[key]
     override fun setPref(key: String, value: String?) {
         if (value == null) prefs.remove(key) else prefs[key] = value
+    }
+    override fun setPrefs(updates: Map<String, String?>): Boolean {
+        writes++
+        for ((key, value) in updates) setPref(key, value)
+        return true
     }
     override fun storeSealing() = sealing
     override fun sealStore(plain: String) = dek?.let { StoreSeal.seal(it, plain) }
@@ -104,6 +110,35 @@ class SchedVaultTest {
         assertTrue(b.locked)
         assertTrue(b.refresh())
         assertEquals(1, b.doc.items.size)
+    }
+
+    @Test
+    fun aSaveWritesTheQueueAndTheWakeTimeInOneCommit() {
+        val p = FakePlatform(dek)
+        val b = book(p)
+        p.writes = 0
+        assertIs<SchedResult.Added>(b.op(SchedOp.Add(1, 2, "hello", null, 7_000)))
+        assertEquals(1, p.writes)
+        assertTrue(p.prefs.getValue(SCHED_KEY).startsWith("vls1:"))
+        assertEquals("7000", p.prefs[SCHED_NEXT_KEY])
+        assertIs<SchedResult.Ok>(b.op(SchedOp.Remove("n")))
+        assertEquals(2, p.writes)
+        assertNull(p.prefs[SCHED_KEY])
+        assertNull(p.prefs[SCHED_NEXT_KEY])
+    }
+
+    @Test
+    fun openingASealedQueueRestoresAMissingWakeTime() {
+        val p = FakePlatform(dek)
+        val b = book(p)
+        assertIs<SchedResult.Added>(b.op(SchedOp.Add(1, 2, "hello", null, 7_000)))
+        val sealed = p.prefs.getValue(SCHED_KEY)
+        p.prefs.remove(SCHED_NEXT_KEY)
+        val again = book(p)
+        assertFalse(again.locked)
+        assertEquals("hello", again.doc.items.single().text)
+        assertEquals(sealed, p.prefs[SCHED_KEY])
+        assertEquals("7000", p.prefs[SCHED_NEXT_KEY])
     }
 
     @Test

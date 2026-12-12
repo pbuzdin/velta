@@ -47,6 +47,14 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
         }.apply()
     }
 
+    override fun setPrefs(updates: Map<String, String?>): Boolean {
+        val editor = context.getSharedPreferences("velta_prefs", Context.MODE_PRIVATE).edit()
+        for ((key, value) in updates) {
+            if (value == null) editor.remove(key) else editor.putString(key, value)
+        }
+        return editor.commit()
+    }
+
     override fun spawnRpcServer(accountsDir: String): RpcTransport? {
         // Database encryption at rest (#178 port): the DEK comes from the
         // Keystore wrap; null → "" runs keyless, which leaves
