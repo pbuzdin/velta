@@ -211,9 +211,10 @@ not part of this client.
   defaults off: allow `@`, or the display name as a case-insensitive
   substring. Hiding content shows "New message" and keeps the chat and
   sender names. Call alerts can be turned off; the in-app ring still plays.
-  Vibration and in-chat sounds appear only on Android. Both on uses the
-  `messages` channel; any other mix uses `messages-quiet`, recreated when
-  those flags change. Read/delivered/failed, reactions, chat and contact changes
+  Vibration and Sounds appear only on Android. Sounds off mutes message
+  sounds in chats and in notifications; Vibration is its own switch. Each
+  sound/vibration mix has its own channel (`messages`, `messages-no-vibration`,
+  `messages-no-sound`, `messages-silent`). Read/delivered/failed, reactions, chat and contact changes
   and chat-list events update live (#334). (Background delivery still
   needs the relay-side UnifiedPush notifier.)
 - **Look** — `VeltaTheme` built from tokens generated from Velta

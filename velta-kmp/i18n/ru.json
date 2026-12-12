@@ -52,5 +52,8 @@
   "connection lost": "соединение потеряно",
   "Messages (no vibration)": "Сообщения (без вибрации)",
   "Messages (no sound)": "Сообщения (без звука)",
-  "Messages (silent)": "Сообщения (беззвучно)"
+  "Messages (silent)": "Сообщения (беззвучно)",
+  "Sounds": "Звуки",
+  "Off mutes message sounds in chats and in notifications": "Выключено: сообщения без звука в чатах и в уведомлениях",
+  "Send later is locked. Unlock Velta and try again": "Отправка позже заблокирована. Разблокируйте Velta и повторите"
 }

@@ -93,6 +93,18 @@ class NotifyPrivacyTest {
     }
 
     @Test
+    fun soundsOffPicksTheNoSoundChannelWhateverTheVibrationIs() {
+        for (vibrate in listOf(true, false)) {
+            val off = notifyPrivacy { if (it == PREF_NOTIFY_SOUNDS) "0" else null }
+            assertFalse(off.sounds)
+            val id = messageChannelFor(off.sounds, vibrate)
+            assertEquals(if (vibrate) "messages-no-sound" else "messages-silent", id)
+        }
+        // Vibration is its own switch: sounds on, vibration off keeps the sound.
+        assertEquals("messages-no-vibration", messageChannelFor(true, false))
+    }
+
+    @Test
     fun hidingContentReplacesBodyOnly() {
         assertEquals("secret", privacyNoticeText("secret", showContent = true, hidden = "New message"))
         assertEquals("New message", privacyNoticeText("secret", showContent = false, hidden = "New message"))

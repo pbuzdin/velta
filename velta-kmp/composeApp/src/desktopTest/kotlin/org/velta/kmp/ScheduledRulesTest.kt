@@ -7,7 +7,7 @@ import org.velta.kmp.ui.SCHED_INTERRUPT
 import org.velta.kmp.ui.SCHED_KEY
 import org.velta.kmp.ui.SchedOp
 import org.velta.kmp.ui.SchedResult
-import org.velta.kmp.ui.ScheduledBook
+import org.velta.kmp.ui.scheduledBookOf
 import org.velta.kmp.ui.STALE_SENDING_MS
 import org.velta.kmp.ui.addDays
 import org.velta.kmp.ui.applyOp
@@ -77,7 +77,7 @@ class ScheduledRulesTest {
     fun bookRoundTripsAndASecondClaimLoses() {
         val store = mutableMapOf<String, String>()
         var now = 5_000L
-        val book = ScheduledBook(
+        val book = scheduledBookOf(
             read = { store[SCHED_KEY] },
             write = { store[SCHED_KEY] = it },
             clock = { now },

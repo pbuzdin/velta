@@ -13,6 +13,7 @@ import org.velta.kmp.core.JniLoopTransport
 import org.velta.kmp.core.JniRpcTransport
 import org.velta.kmp.core.RpcShim
 import org.velta.kmp.core.RpcTransport
+import org.velta.kmp.core.StoreSeal
 import org.velta.kmp.core.PinUnlock
 import org.velta.kmp.core.PinWrap
 import org.velta.kmp.core.VeltaKeystore
@@ -44,6 +45,14 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
         context.getSharedPreferences("velta_prefs", Context.MODE_PRIVATE).edit().apply {
             if (value == null) remove(key) else putString(key, value)
         }.apply()
+    }
+
+    override fun setPrefs(updates: Map<String, String?>): Boolean {
+        val editor = context.getSharedPreferences("velta_prefs", Context.MODE_PRIVATE).edit()
+        for ((key, value) in updates) {
+            if (value == null) editor.remove(key) else editor.putString(key, value)
+        }
+        return editor.commit()
     }
 
     override fun spawnRpcServer(accountsDir: String): RpcTransport? {
@@ -162,6 +171,17 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
         PinWrap.remove(path)
         return "ok"
     }
+
+    override fun storeSealing(): Boolean = true
+
+    // The database key: the running core's, else the Keystore wrap. With the
+    // app lock on, getOrCreateDek returns null until the unlock flow has
+    // started the core, so a locked app cannot read the sealed store.
+    private fun storeKey(): String? = liveDek ?: VeltaKeystore.getOrCreateDek(context)
+
+    override fun sealStore(plain: String): String? = storeKey()?.let { StoreSeal.seal(it, plain) }
+
+    override fun openStore(sealed: String): String? = storeKey()?.let { StoreSeal.open(it, sealed) }
 
     override fun dropDek() {
         liveDek = null
