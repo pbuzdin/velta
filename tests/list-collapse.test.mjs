@@ -21,8 +21,8 @@ test("Ctrl/Cmd+B toggles, other chords don't", () => {
 });
 
 test("two-pane only, same breakpoint as the layout", () => {
-  assert.equal(WIDE_QUERY, "(min-width: 821px)");
-  assert.match(css, /@media \(max-width: 820px\) \{ \.list-toggle \{ display: none; \} \}/);
+  assert.equal(WIDE_QUERY, "(min-width: 721px)");
+  assert.match(css, /@media \(max-width: 720px\) \{ \.list-toggle \{ display: none; \} \}/);
 });
 
 test("collapsed state: sidebar slides out; the toggle is the chat header's first control", () => {

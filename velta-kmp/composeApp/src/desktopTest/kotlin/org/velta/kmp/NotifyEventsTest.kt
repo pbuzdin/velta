@@ -34,12 +34,16 @@ class NotifyEventsTest {
     private class Recorder : AppModel.IncomingNotifier {
         val posted = CopyOnWriteArrayList<Triple<Long, Long, String>>()
         val cancelled = CopyOnWriteArrayList<Pair<Long, Long>>()
+        val alerts = CopyOnWriteArrayList<Pair<Boolean, Boolean>>()
         var refreshes = 0
         override fun notifyIncoming(accountId: Long, chatId: Long, chatName: String, text: String) {
             posted += Triple(accountId, chatId, "$chatName|$text")
         }
         override fun cancel(accountId: Long, chatId: Long) {
             cancelled += accountId to chatId
+        }
+        override fun setMessageAlerts(sound: Boolean, vibrate: Boolean) {
+            alerts += sound to vibrate
         }
         override fun refreshIcons() {
             refreshes++
@@ -108,8 +112,10 @@ class NotifyEventsTest {
         val f = started(script())
         try {
             assertEquals(0, f.notifier.refreshes)
+            f.model.onSetNotifyVibration(false)
             f.model.onSetAppIcon(AppIconChoice.Badge)
             assertEquals(1, f.notifier.refreshes)
+            assertEquals(true to false, f.notifier.alerts.last(), "icon refresh keeps quiet channel prefs")
             // Same choice again: no-op, no extra refresh.
             f.model.onSetAppIcon(AppIconChoice.Badge)
             assertEquals(1, f.notifier.refreshes)

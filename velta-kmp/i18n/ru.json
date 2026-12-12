@@ -1,4 +1,5 @@
 {
+  "Scheduled messages are sent only while Velta is open.": "Запланированные сообщения отправляются только пока Velta открыта.",
   "Fingerprints changed. Unlock with your PIN, then turn the biometric lock on again.": "Отпечатки изменились. Разблокируйте PIN-кодом и включите биометрическую блокировку заново.",
   "Account {id}": "Аккаунт {id}",
   "Battery exempt": "Батарея без ограничений",
@@ -48,5 +49,8 @@
   "Read more": "Читать далее",
   "Show less": "Свернуть",
   "File not sent: ": "Файл не отправлен: ",
-  "connection lost": "соединение потеряно"
+  "connection lost": "соединение потеряно",
+  "Messages (no vibration)": "Сообщения (без вибрации)",
+  "Messages (no sound)": "Сообщения (без звука)",
+  "Messages (silent)": "Сообщения (беззвучно)"
 }

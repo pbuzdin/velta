@@ -1,4 +1,5 @@
 {
+  "Scheduled messages are sent only while Velta is open.": "Les messages programmés ne partent que pendant que Velta est ouvert.",
   "Fingerprints changed. Unlock with your PIN, then turn the biometric lock on again.": "Les empreintes ont changé. Déverrouillez avec votre PIN, puis réactivez le verrouillage biométrique.",
   "Account {id}": "Compte {id}",
   "Battery exempt": "Batterie sans restriction",
@@ -48,5 +49,8 @@
   "Read more": "Lire la suite",
   "Show less": "Réduire",
   "File not sent: ": "Fichier non envoyé : ",
-  "connection lost": "connexion perdue"
+  "connection lost": "connexion perdue",
+  "Messages (no vibration)": "Messages (sans vibration)",
+  "Messages (no sound)": "Messages (sans son)",
+  "Messages (silent)": "Messages (silencieux)"
 }
