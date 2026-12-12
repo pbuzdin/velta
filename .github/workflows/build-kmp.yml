@@ -18,6 +18,7 @@ on:
       # here still has to rebuild the .so even if velta-kmp/ is untouched.
       - "packages/attachment-crypto/**"
       - "packages/velta-p2p/**"
+      - "packages/velta-xfer/**"
       - "packages/db-key-core/**"
       - ".github/workflows/build-kmp.yml"
   pull_request:
@@ -26,6 +27,7 @@ on:
       - "core/**"
       - "packages/attachment-crypto/**"
       - "packages/velta-p2p/**"
+      - "packages/velta-xfer/**"
       - "packages/db-key-core/**"
       - ".github/workflows/build-kmp.yml"
 
@@ -71,11 +73,11 @@ jobs:
         with:
           path: jniLibs
           # crate + vendored core + shim path deps (attachment-crypto,
-          # velta-p2p, db-key-core) + this workflow (profile, targets,
+          # velta-p2p, velta-xfer, db-key-core) + this workflow (profile, targets,
           # flags) + NDK + rustc.
           # core/ is already the quilt-applied tree; apply-core-patches is
           # not run in this job.
-          key: kmp-shim-android-aarch64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ hashFiles('velta-kmp/native/rpc-shim/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'packages/db-key-core/**', '.github/workflows/build-kmp.yml') }}
+          key: kmp-shim-android-aarch64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ hashFiles('velta-kmp/native/rpc-shim/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'packages/velta-xfer/**', 'packages/db-key-core/**', '.github/workflows/build-kmp.yml') }}
 
       - name: Rust android targets
         if: steps.shim.outputs.cache-hit != 'true'
