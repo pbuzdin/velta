@@ -382,7 +382,6 @@ svg { width: 24px; height: 24px; display: block; }
    icons (.bar-btn svg) — the non-square glyph letterboxes inside it, so no
    button reads shorter than its neighbours. */
 .bar-btn.loop-on svg { color: var(--accent); }
-.bar-btn.loop-on svg { color: var(--accent); }
 .bar-btn.bar-accent { background: var(--accent); color: var(--on-accent); }
 /* #109: .bar-btn.active squares the bottom corners for the view tabs. The + is not a tab. */
 .bar-btn.bar-accent.active { border-radius: 8px; }
@@ -2347,6 +2346,10 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
     background: color-mix(in srgb, var(--accent-tint) 24%, transparent);
   }
 }
+/* The state word is --text-dim on plain rows, but on this accent-tinted card
+   dim drops under AA (4.21 dark, 3.78 dark + yellow accent). --text keeps it
+   readable on every theme and custom accent (#676). */
+.loop-bottom .ctx-item .loop-state, .loop-off .ctx-item .loop-state { color: var(--text); }
 /* On state: Options + the switch ride a sticky bottom block — chat items
    scroll under it (solid sidebar background) instead of mixing with the
    options, and the switch keeps its bottom position in both states. */
