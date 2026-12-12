@@ -498,6 +498,7 @@ never run Gradle on the Windows side.
   (Compose has no visually-hidden span), and a self-mention is bold +
   underlined (#427). The history LazyColumn is `bgChat`: the shell Surface
   is `bgSidebar`, and a light incoming bubble is that same `#f4f4f4`.
+- **Link previews** (`ui/LinkPreviewRules.kt`, `ui/LinkPreviewCard.kt`): Settings radios Off / Send a picture / Load on this device (`velta-link-preview`; off removes the key; legacy `"1"` and `"on"` read as fetch). Per-chat overrides live in `velta-link-preview-chats` under `accountId:chatId`. The chat menu cycles the override and, with none, shows the drawer mode — not a separate "Follow drawer" label. Fetch loads the page on this device (the site sees this IP; the settings hint says so). The composer shows a draft card. Invites are not previews. The rules test does not fetch a live site.
 - **Chat screen gestures** (`touchGesturesEnabled` expect/actual in
   ui/PlatformBack.kt — Android on, desktop off, the web _mobileGestures
   coarse-pointer gate; rules in `ui/SwipeRules.kt`, #371): ① category

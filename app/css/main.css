@@ -31,6 +31,15 @@
   --text-dim: #8b8b96;
   --text-meta-in: #8f8f9c;
   --text-meta-out: #a8c6e2;
+  /* Link-preview card on the outgoing bubble (composited --bg-hover over
+     --bg-bubble-out): the generic tokens miss AA there (AGENTS.md 6.4). */
+  --lp-out-host: #b9d1e8; /* 4.51 */
+  --lp-out-title: var(--text); /* 6.35 */
+  --lp-out-desc: #d1d1d5; /* 4.66 */
+  --lp-img-bg: #1c1c26; /* letterbox behind a preview image */
+  /* Same card on the incoming bubble (--bg-hover over --bg-bubble-in). */
+  --lp-in-host: var(--text-meta-in); /* 4.57 */
+  --lp-in-desc: #90909a; /* 4.62 (text-dim is 4.33 there) */
   --green: #4fae4f;
   --danger: #e05a5a;
   /* Relay status (#523): text 4.5:1 + non-text 3:1 on --bg-sidebar. Dark values are the original hexes. */
@@ -145,6 +154,10 @@ html[data-theme="light"] {
   --text-dim: #5d626d; /* 5.0:1 on #e9e9e9 chips (was #656a76) */
   --text-meta-in: #676d7a; /* 4.72:1 on #f4f4f4 (was #9aa0ab, 2.39) */
   --text-meta-out: #2a6ea6;
+  --lp-out-host: #28699e; /* 4.53 */
+  --lp-out-desc: #5e636d; /* 4.69 */
+  --lp-in-host: #616773; /* 4.64 (text-meta-in is 4.24 there) */
+  --lp-in-desc: var(--text-dim); /* 4.99 */
   --out-link: #14507e;
   --ticks-read: #1d8bf1;
   --call-btn: color-mix(in srgb, var(--text) 12%, var(--bg-chat));
@@ -3762,7 +3775,7 @@ html[data-theme="brutal"] .call-local-video { border: 2px solid var(--nb-ink); b
   max-width: 100%; max-height: 280px;
   margin-inline: auto;
   object-fit: contain;
-  background: #1c1c26;
+  background: var(--lp-img-bg);
 }
 .link-preview .lp-body {
   display: block;
@@ -3771,21 +3784,15 @@ html[data-theme="brutal"] .call-local-video { border: 2px solid var(--nb-ink); b
 .link-preview .lp-host {
   display: block;
   font-size: 12px;
-  color: var(--text-meta-in);
+  color: var(--lp-in-host);
   margin-bottom: 2px;
 }
-/* Out-bubble card text fails AA with the generic tokens (measured on the
-   composited card surface: --bg-hover over --bg-bubble-out, AGENTS.md 6.4):
-   dark desc 2.11 / host 4.00, light desc 3.64 / host 4.21, brutal title 1.64
-   / desc 1.37. Scoped replacements, all >= 4.5. */
-.msg-row.out .link-preview .lp-host { color: #b9d1e8; } /* 4.51 on out card */
-.msg-row.out .link-preview .lp-title { color: var(--text); } /* 6.35 dark / 13.8 light */
-.msg-row.out .link-preview .lp-desc { color: #d1d1d5; } /* 4.66 on out card */
-html[data-theme="light"] .msg-row.out .link-preview .lp-host { color: #28699e; } /* 4.53 */
-html[data-theme="light"] .msg-row.out .link-preview .lp-desc { color: #5e636d; } /* 4.69 */
-html[data-theme="brutal"] .msg-row.out .link-preview .lp-host { color: var(--text-meta-out); } /* 4.84 */
-html[data-theme="brutal"] .msg-row.out .link-preview .lp-title,
-html[data-theme="brutal"] .msg-row.out .link-preview .lp-desc { color: #3d3405; } /* 6.63 */
+/* Out-bubble card text: the generic tokens fail AA on the composited card
+   surface (--bg-hover over --bg-bubble-out, AGENTS.md 6.4), so the themes
+   carry --lp-out-* tokens (>= 4.5 each, values in the theme blocks). */
+.msg-row.out .link-preview .lp-host { color: var(--lp-out-host); }
+.msg-row.out .link-preview .lp-title { color: var(--lp-out-title); }
+.msg-row.out .link-preview .lp-desc { color: var(--lp-out-desc); }
 .link-preview .lp-title {
   display: block;
   font-weight: 600;
@@ -3798,7 +3805,7 @@ html[data-theme="brutal"] .msg-row.out .link-preview .lp-desc { color: #3d3405; 
 .link-preview .lp-desc {
   display: block;
   font-size: 13px;
-  color: var(--text-dim);
+  color: var(--lp-in-desc);
   margin-top: 2px;
   overflow: hidden;
   display: -webkit-box;
@@ -4008,6 +4015,11 @@ html[data-theme="brutal"] .msg-row.out .mfp-fail { color: var(--nb-main-ink); }
    (#000) and pure white (#fff). Selected chat rows and outgoing bubbles
    share the vivid main yellow with dark ink text. */
 html[data-theme="brutal"] {
+  --lp-out-host: var(--text-meta-out); /* 4.84 */
+  --lp-out-title: #3d3405; /* 6.63 */
+  --lp-out-desc: #3d3405; /* 6.63 */
+  --lp-in-host: #a8a6b2; /* 4.62 */
+  --lp-in-desc: #a8a6b2; /* 4.62 */
   --bg: #22222b;
   --bg-sidebar: #2a2a35;
   --bg-chat: #1b1b22;

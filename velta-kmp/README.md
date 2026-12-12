@@ -140,7 +140,10 @@ not part of this client.
   off). **Links** on Android open in a Custom Tab inside
   Velta (an in-app page when the phone has no Custom Tab provider);
   desktop opens the system browser. Invites still join instead of
-  browsing. A strict `https://<host>/i/<token>` relay invite and a
+  browsing. Link previews are Off, Send a picture, or Load on this device
+  (`velta-link-preview`). A chat can override that choice; with no override
+  the menu shows the drawer mode. Fetch loads the page on this device. The
+  composer shows a draft card. A strict `https://<host>/i/<token>` relay invite and a
   `velta://proxy` link render as a chip and a card; confirm before a
   new account is created or the proxy is stored. `velta://ws` stays
   ordinary text. **Touch

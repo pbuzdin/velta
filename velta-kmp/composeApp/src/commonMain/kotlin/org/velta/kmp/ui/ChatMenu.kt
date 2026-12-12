@@ -98,6 +98,9 @@ internal fun chatMenuLabel(label: String): String = when (label) {
     // OLD_MESSAGE_SPANS: stable t()s them too; the packs lack some (English shows).
     "1 day" -> L.t("1 day")
     "1 year" -> L.t("1 year")
+    "lp-off" -> L.t("Link previews: {mode}").replace("{mode}", L.t("Off"))
+    "lp-picture" -> L.t("Link previews: {mode}").replace("{mode}", L.t("Send a picture"))
+    "lp-fetch" -> L.t("Link previews: {mode}").replace("{mode}", L.t("Load on this device"))
     else -> L.t(label)
 }
 
@@ -107,6 +110,7 @@ private fun chatMenuIcon(name: String?): ImageVector? = when (name) {
     "markRead" -> VeltaIcons.markRead
     "trash" -> VeltaIcons.trash
     "archive" -> VeltaIcons.archive
+    "link" -> VeltaIcons.link
     else -> null
 }
 

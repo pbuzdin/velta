@@ -51,6 +51,7 @@ fun menuChatOf(item: ChatListItem, groupAdminId: Long? = null): MenuChat = MenuC
 enum class ChatAction {
     TogglePin, ToggleMute, MarkRead, DeleteOld, ToggleArchive, DeleteChat,
     ChatInfo, GroupInviteQr, LeaveGroup, ClearHistory, StartCall, StartVideoCall,
+    CycleLinkPreview,
 }
 
 /** One menu row; [action] null = the `"-"` separator. [icon] is stable's
@@ -68,8 +69,8 @@ data class ChatMenuEntry(
     }
 }
 
-/** app.js `chatContextMenu` for a relay chat (no P2P groups in KMP; the
- *  Tauri-only "Link previews" row is not offered — KMP has no previews). */
+/** app.js `chatContextMenu` for a relay chat (no P2P groups in KMP).
+ *  The link-preview row is added by AppModel: it cycles this chat's override. */
 fun chatListMenu(chat: MenuChat): List<ChatMenuEntry> = buildList {
     add(ChatMenuEntry(ChatAction.TogglePin, if (chat.pinned) "Unpin" else "Pin to top", "pin"))
     add(ChatMenuEntry(ChatAction.ToggleMute, if (chat.muted) "Unmute" else "Mute notifications", "bell"))

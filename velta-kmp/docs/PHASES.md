@@ -1218,3 +1218,5 @@ cache is #369 (see `docs/agents/release-ci.md`).
   record before/after numbers (base: `15480e86`).
 
 **Notification privacy (branch `kmp/notify-privacy`):** Settings › Notifications uses the web keys. `velta-notify` and `velta-notify-system` default on; both must be on or no message card is posted. `velta-notify-mentions` defaults off (`@`, or the display name as a case-insensitive substring). That gate is not the muted-chat gate. `velta-notify-text` off replaces the body with "New message". `velta-notify-calls` off skips the incoming-call OS card; the in-app ring still plays. Vibration and in-chat sounds show only on Android. Both on uses channel `messages`. Any other mix uses `messages-quiet`, deleted and created again when the flags no longer match. The loud channel is left alone.
+
+**Link previews (branch `kmp/link-previews`):** Settings Off / Send a picture / Load on this device (`velta-link-preview`; off removes the key). Per-chat override in `velta-link-preview-chats`. With no override the chat menu shows the drawer mode. Fetch runs on this device. The composer shows a draft card. The rules test does not fetch a live site.

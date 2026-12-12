@@ -219,6 +219,7 @@ User-facing notes are `.github/release-notes/v1.5.12.md`.
   chats in common. A joined invite opens that chat.
   A relay card can set the sending relay and enable or disable that transport.
   Notification settings match the web keys: message cards, the OS toast, replies-only, message content, and call alerts. Vibration and in-chat sounds are Android-only.
+  Link previews follow the web choice: Off, Send a picture, or Load on this device, with a per-chat override and a composer draft card.
   Desktop has no PIN.
   `versionName` is 0.9.0. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
   from deltachat-android or ArcaneChat Android may be reused: keep
