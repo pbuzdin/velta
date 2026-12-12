@@ -3243,6 +3243,11 @@ private fun RelayFlag(letter: String, on: Boolean?) {
  * back in progress). The peeking list is the SAME composition that stays on
  * screen after the commit, so the frame after the chat leaves is identical
  * to the frame before — the old fresh-list swap blinked.
+ *
+ * Two-pane (≥721dp, tablet port of web #801): the list is a persistent
+ * sidebar beside the chat instead — composed once, it survives chat
+ * switches like web's DOM; no peek machinery, no finger swipe-back (the
+ * web swipe gesture is mobile-only), and system BACK still closes the chat.
  */
 @Composable
 private fun ChatStack(model: AppModel, chat: AppModel.Screen.Chat?) {
@@ -3252,6 +3257,18 @@ private fun ChatStack(model: AppModel, chat: AppModel.Screen.Chat?) {
     val fancy = !rememberReducedMotion()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val widthPx = constraints.maxWidth.toFloat()
+        val maxW = maxWidth
+        if (isTwoPane(maxW)) {
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.width(chatSidebarWidth(maxW)).fillMaxHeight()) {
+                    ChatListScreen(model, peek = false)
+                }
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    if (chat == null) NoChatPane() else ChatBackHost(model, chat, back, widthPx, fancy, wide = true)
+                }
+            }
+            return@BoxWithConstraints
+        }
         val chatOpen = chat != null
         val showList by remember(back, chatOpen) { derivedStateOf { stackShowsList(chatOpen, back.value) } }
         if (showList) {
@@ -3268,32 +3285,67 @@ private fun ChatStack(model: AppModel, chat: AppModel.Screen.Chat?) {
     }
 }
 
+// Web #no-chat (index.html:93-95): the empty right pane on wide layouts.
 @Composable
-private fun ChatBackHost(model: AppModel, chat: AppModel.Screen.Chat, back: SwipeOffset, widthPx: Float, fancy: Boolean) {
+private fun NoChatPane() {
+    Column(
+        Modifier.fillMaxSize().background(Velta.tokens.bgChat),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            L.t("Select a chat to start messaging"),
+            color = Velta.tokens.textDim,
+            fontSize = 15.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            L.t("End-to-end encrypted · powered by chatmail relays"),
+            // Full text-dim like web .no-chat-sub: AA on bgChat in every theme.
+            color = Velta.tokens.textDim,
+            fontSize = 12.sp,
+        )
+    }
+}
+
+@Composable
+private fun ChatBackHost(
+    model: AppModel,
+    chat: AppModel.Screen.Chat,
+    back: SwipeOffset,
+    widthPx: Float,
+    fancy: Boolean,
+    wide: Boolean = false,
+) {
     // Swipe-back host (#334): the chat slides with the finger (or the
     // Android 14+ predictive back progress) while the chat list peeks
     // underneath with parallax, scale and dim; reduced motion keeps the
-    // peek flat and skips the springs.
+    // peek flat and skips the springs. Two-pane [wide] keeps only the
+    // system-BACK close — the list is already visible, nothing slides.
     val scope = rememberCoroutineScope()
     // Remembered so per-frame offset changes never recompose ChatScreen.
-    val commitBack: (Boolean?) -> Unit = remember(back, widthPx, fancy) {
+    val commitBack: (Boolean?) -> Unit = remember(back, widthPx, fancy, wide) {
         { fromLeft ->
             model.backSwipeActive = false
-            // The pane stays off-screen until the screen switch lands in the
-            // same frame; the offset is never reset while the chat is shown.
-            back.slideOut(scope, backExitTarget(back.value, widthPx, fromLeft), fancy) {
+            if (wide) {
                 model.backToChatList()
+            } else {
+                // The pane stays off-screen until the screen switch lands in the
+                // same frame; the offset is never reset while the chat is shown.
+                back.slideOut(scope, backExitTarget(back.value, widthPx, fromLeft), fancy) {
+                    model.backToChatList()
+                }
             }
         }
     }
     val onCommit = remember(commitBack) { { commitBack(null) } }
     val peeking by remember(back) { derivedStateOf { back.value != 0f } }
     PlatformPredictiveBackHandler(
-        onProgress = { p, fromLeft -> back.snapTo(if (fancy) predictiveOffset(p, widthPx, fromLeft) else 0f) },
-        onCancel = { back.settle(scope, 0f, fancy) },
+        onProgress = { p, fromLeft -> if (!wide) back.snapTo(if (fancy) predictiveOffset(p, widthPx, fromLeft) else 0f) },
+        onCancel = { if (!wide) back.settle(scope, 0f, fancy) },
         onBack = commitBack,
     )
-    if (peeking) {
+    if (peeking && !wide) {
         // Dim + touch shield: the peeking list is a picture, not a target.
         Box(
             Modifier.fillMaxSize()
@@ -3307,12 +3359,13 @@ private fun ChatBackHost(model: AppModel, chat: AppModel.Screen.Chat, back: Swip
     }
     Box(
         Modifier.fillMaxSize().graphicsLayer {
-            translationX = back.value
+            // A resize across 721dp mid-swipe must not leave the wide pane shifted.
+            translationX = if (wide) 0f else back.value
             // Lift the sliding pane off the list (a soft edge shadow).
-            shadowElevation = if (back.value != 0f && fancy) 12.dp.toPx() else 0f
+            shadowElevation = if (!wide && back.value != 0f && fancy) 12.dp.toPx() else 0f
         },
     ) {
-        ChatScreen(model, chat, back, widthPx, fancy, onCommit = onCommit)
+        ChatScreen(model, chat, back, widthPx, fancy, onCommit = onCommit, wide = wide)
     }
 }
 
@@ -3324,6 +3377,7 @@ private fun ChatScreen(
     paneWidthPx: Float,
     fancy: Boolean,
     onCommit: () -> Unit,
+    wide: Boolean = false,
 ) {
     val listState = rememberLazyListState()
     // #507: the row list was rebuilt by chatRows() in composition, in three
@@ -3493,7 +3547,9 @@ private fun ChatScreen(
                     }
                 }
                 .pointerInput(Unit) {
-                    if (!touchGesturesEnabled) return@pointerInput
+                    // Web parity (#801): the finger back-swipe is mobile-only —
+                    // in two-pane the list is permanently visible, nothing to swipe to.
+                    if (!touchGesturesEnabled || wide) return@pointerInput
                     val engage = SwipeSpec.ENGAGE_DP.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -3624,7 +3680,11 @@ private fun ChatScreen(
                 Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = { model.backToChatList() }) { Icon(VeltaIcons.chevronLeft, contentDescription = L.t("Back"), modifier = Modifier.size(26.dp), tint = Velta.tokens.textDim) }
+                // Web .only-mobile: the header back chevron exists only on the
+                // narrow overlay layout; two-pane switches chats via the list.
+                if (!wide) {
+                    TextButton(onClick = { model.backToChatList() }) { Icon(VeltaIcons.chevronLeft, contentDescription = L.t("Back"), modifier = Modifier.size(26.dp), tint = Velta.tokens.textDim) }
+                }
                 // Web velta-chat-head: avatar + name + status line; the whole
                 // info zone opens the chat profile (web chat menu ≈ KMP Profile).
                 val head = model.chatHead

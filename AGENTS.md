@@ -33,6 +33,7 @@ User-facing notes are `.github/release-notes/v1.5.13.md`.
 | CI | #769, #778 | Harden and accelerate PR verification. Windows builds are path-filtered to desktop inputs; Android-only PR changes do not start Windows jobs. |
 | Core bindings | #91 | Export OpenRPC from the Delta Chat JSON-RPC bindings. |
 | Tablet two-pane | #801 | Two-pane breakpoint moves from `min-width: 821px` to 721px across all six CSS blocks, `WIDE_QUERY` (`syncPlusChip` reuses it), `phoneChatSlide`, `chat-swap`, and `_mobileGestures`. ≤720px keeps the phone overlay. |
+| Tablet two-pane (KMP) | #801 spec | `isTwoPane(721dp)` + `chatSidebarWidth` (300/33%/420 clamp) in TwoPaneRules.kt. ChatStack composes the list once beside the chat on wide; system BACK still closes the chat, but the slide-out, peek dim, finger back-swipe and header chevron are wide-skipped. NoChatPane mirrors web `#no-chat` empty state (ru/fr wired). `AppModel` untouched. |
 
 ## Earlier: v1.5.12
 
