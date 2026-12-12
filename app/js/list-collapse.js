@@ -1,4 +1,4 @@
-// #282: collapsible chat list on wide (two-pane, >= 821px) layouts. The
+// #282: collapsible chat list on wide (two-pane, >= 721px) layouts. The
 // button is the leftmost control in the chat header; Ctrl/⌘+B toggles too.
 // Narrow layouts hide it (the back button owns that slot). The state is
 // layout, not appearance, so it is kept in localStorage only (not in
@@ -7,7 +7,7 @@ import { t } from "./i18n.js";
 import { ICON } from "./icons.js";
 
 export const LIST_COLLAPSED_KEY = "velta-list-collapsed";
-export const WIDE_QUERY = "(min-width: 821px)";
+export const WIDE_QUERY = "(min-width: 721px)";
 
 const store = () => { try { return globalThis.localStorage || null; } catch { return null; } };
 export const listCollapsedPref = () => store()?.getItem(LIST_COLLAPSED_KEY) === "1";
