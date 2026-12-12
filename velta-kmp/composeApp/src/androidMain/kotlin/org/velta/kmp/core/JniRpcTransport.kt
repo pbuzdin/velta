@@ -35,3 +35,19 @@ class JniLoopTransport : RpcTransport {
         RpcShim.setLoopListeners(null, null)
     }
 }
+
+/** Dash JSON-lines. [close] detaches this client; [RpcShim.stopDash] stops the engine. */
+class JniDashTransport : RpcTransport {
+    override fun start(onLine: (String) -> Unit, onExit: () -> Unit) {
+        RpcShim.setDashListeners(onLine, onExit)
+    }
+
+    override fun send(line: String) {
+        val code = RpcShim.sendDashLine(line)
+        if (code != 0) throw IllegalStateException("dash shim rejected the line ($code)")
+    }
+
+    override fun close() {
+        RpcShim.setDashListeners(null, null)
+    }
+}

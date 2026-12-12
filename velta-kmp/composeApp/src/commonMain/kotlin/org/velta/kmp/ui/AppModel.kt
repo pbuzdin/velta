@@ -1797,6 +1797,7 @@ class AppModel(
      * platform core. The next connect() starts fresh. */
     fun shutdownCore() {
         stopLoopQuiet()
+        stopDashQuiet()
         core?.raw?.close()
         core = null
         transport = null
@@ -2453,6 +2454,7 @@ class AppModel(
             status = "resumed ${account.addr ?: ""}".trim()
             consumePendingOpen()
             maybeAskBattery()
+            startDash(veltaCore, account.id)
         } else {
             status = "connected"
             screen = Screen.Login
@@ -2577,6 +2579,19 @@ class AppModel(
     var loopSealOn by mutableStateOf(loopSealWanted(platform.pref(LOOP_SEAL_PREF)))
         private set
     private var loopClient: VeltaLoop? = null
+
+    /** Absent or anything but "0" is on. Android only starts the engine. */
+    var dashOn by mutableStateOf(dashEnabled(platform.pref(XFER_PREF)))
+        private set
+    internal var dashFetches by mutableStateOf<Map<String, DashFetchUi>>(emptyMap())
+        private set
+    private var dashClient: VeltaDash? = null
+    private val dashPending = LinkedHashMap<String, PendingOffer>()
+    private val dashFetchStarted = HashSet<String>()
+    private val dashFetching = HashSet<String>()
+    private val dashResendSeen = HashSet<Long>()
+
+    fun dashAvailable(): Boolean = platform.dashAvailable()
     private var loopStopping = false
     private val loopPreviews = HashMap<String, String>()
     private val typingBoard = TypingBoard()
@@ -4338,6 +4353,324 @@ class AppModel(
      * OutPending state — reload immediately so the bubble shows with ⏳
      * instead of waiting for the event echo, then land on that row.
      */
+    fun onSetDash(on: Boolean) {
+        dashOn = on
+        platform.setPref(XFER_PREF, if (on) "1" else "0")
+        val veltaCore = core
+        val id = accountId
+        if (veltaCore != null && id != null && platform.dashAvailable()) {
+            scope.launch {
+                runCatching { veltaCore.setConfig(id, XFER_CAPABILITY_KEY, if (on) "1" else "0") }
+            }
+        }
+    }
+
+    fun retryDash(hash: String, ticket: String, size: Long, chatId: Long) {
+        scope.launch { runDashFetch(hash, ticket, size, chatId) }
+    }
+
+    fun askDashCopy(chatId: Long, hash: String) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        scope.launch {
+            try {
+                veltaCore.setDraft(id, chatId, resendRequestText(hash))
+                veltaCore.sendDraft(id, chatId)
+                dashFetches = dashFetches + (hash to DashFetchUi.Asked)
+                val open = screen as? Screen.Chat
+                if (open?.chatId == chatId) loadMessages(chatId, open.isGroup, followBottom = true)
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                sendError = t.message ?: t.toString()
+            }
+        }
+    }
+
+    fun dashEngineUp(): Boolean = dashClient != null
+
+    fun openDashLink(ticket: String) {
+        val url = DASH_LINK_PREFIX + ticket
+        openHttp?.invoke(url)
+    }
+
+    /** The fetched file is already on disk. Same opener as a mailed attachment. */
+    fun openDashFile(path: String, name: String) {
+        scope.launch {
+            val open = openFile ?: return@launch
+            when (val err = open(path, name, null)) {
+                null -> {}
+                "no-app" -> showToast(L.t("No app can open this file"), 4000)
+                else -> showToast(L.t("Could not open file: ") + err, 4000)
+            }
+        }
+    }
+
+    private sealed class DashOffer {
+        data object Sent : DashOffer()
+        data object Fallback : DashOffer()
+        data class Blocked(val message: String) : DashOffer()
+    }
+
+    private suspend fun startDash(veltaCore: VeltaCore, account: Long) {
+        if (!platform.dashAvailable()) return
+        val on = dashEnabled(platform.pref(XFER_PREF))
+        dashOn = on
+        runCatching { veltaCore.setConfig(account, XFER_CAPABILITY_KEY, if (on) "1" else "0") }
+        if (dashClient == null) {
+            val transport = platform.openDash(platform.accountsDir()) ?: return
+            // Progress is a side channel. Hop off the engine thread; never call Dash from it.
+            val split = DashLineSplit(transport) { line ->
+                val progress = parseDashProgress(line) ?: return@DashLineSplit
+                scope.launch { applyDashProgress(progress) }
+            }
+            dashClient = VeltaDash(
+                RpcClient(
+                    split,
+                    log = { println("velta-kmp dash: $it") },
+                    onDead = { scope.launch { onDashDead() } },
+                ),
+            )
+            dashPending.clear()
+            dashPending.putAll(parsePending(platform.pref(XFER_PENDING_PREF)))
+        }
+        sweepDash(veltaCore, account)
+    }
+
+    private fun onDashDead() {
+        if (dashClient == null) return
+        dashClient?.close()
+        dashClient = null
+        platform.closeDash()
+        dashFetches = dashFetches.mapValues { (_, ui) ->
+            if (ui is DashFetchUi.Fetching) DashFetchUi.Retry else ui
+        }
+        dashFetching.clear()
+    }
+
+    private fun stopDashQuiet() {
+        val dash = dashClient
+        dashClient = null
+        dash?.close()
+        platform.closeDash()
+        dashFetches = emptyMap()
+        dashFetchStarted.clear()
+        dashFetching.clear()
+        dashResendSeen.clear()
+        dashPending.clear()
+    }
+
+    private fun applyDashProgress(progress: DashProgress) {
+        val current = dashFetches[progress.hash]
+        if (current != null && current !is DashFetchUi.Fetching) return
+        dashFetches = dashFetches + (progress.hash to DashFetchUi.Fetching(progress.done, progress.size))
+    }
+
+    private fun saveDashPending() {
+        val encoded = encodePending(dashPending)
+        platform.setPref(XFER_PENDING_PREF, encoded.ifEmpty { null })
+    }
+
+    private suspend fun dashRelay(veltaCore: VeltaCore, account: Long): String? =
+        runCatching {
+            veltaCore.relayCards(account).firstNotNullOfOrNull { httpsRelay(it.metadata?.irohRelay) }
+        }.getOrNull()
+
+    private suspend fun dashPeers(veltaCore: VeltaCore, account: Long, chatId: Long): List<String>? {
+        val contactId = chats.firstOrNull { it.id == chatId }?.dmChatContact ?: return null
+        val contact = runCatching { veltaCore.contact(account, contactId) }.getOrNull() ?: return null
+        return peerDomains(listOf(contact.address)).takeIf { it.isNotEmpty() }
+    }
+
+    private suspend fun sweepDash(veltaCore: VeltaCore, account: Long) {
+        val dash = dashClient ?: return
+        if (dashPending.isEmpty()) return
+        val relay = dashRelay(veltaCore, account)
+        val status = runCatching { dash.status(dashPending.keys.toList(), relay) }.getOrNull() ?: return
+        val plan = planSweep(dashPending, status, wallClockSeconds() * 1000, account)
+        dashPending.clear()
+        dashPending.putAll(plan.pending)
+        saveDashPending()
+        for (hash in plan.withdraw) {
+            runCatching { dash.withdraw(hash, relay) }
+        }
+        for ((hash, offer) in plan.mail) {
+            val sent = runCatching {
+                veltaCore.setDraft(account, offer.chatId, "", file = offer.path, filename = offer.name)
+                veltaCore.sendDraft(account, offer.chatId)
+            }.isSuccess
+            if (!sent) continue
+            dashPending.remove(hash)
+            saveDashPending()
+            runCatching { dash.withdraw(hash, relay) }
+        }
+    }
+
+    private suspend fun tryDashOffer(
+        veltaCore: VeltaCore,
+        account: Long,
+        chat: Screen.Chat,
+        text: String,
+        attachment: Pair<String, String>?,
+        quote: Long?,
+    ): DashOffer {
+        val file = attachment ?: return DashOffer.Fallback
+        if (!dashOn || !platform.dashAvailable()) return DashOffer.Fallback
+        val dash = dashClient ?: return DashOffer.Fallback
+        if (chat.isGroup) return DashOffer.Fallback
+        val item = chats.firstOrNull { it.id == chat.chatId } ?: return DashOffer.Fallback
+        if (chatKindOf(item) != "single") return DashOffer.Fallback
+        val contactId = item.dmChatContact ?: return DashOffer.Fallback
+        if (contactId == 1L) return DashOffer.Fallback
+        val proven = runCatching { veltaCore.getConfig(account, peerCapabilityKey(contactId)) }.getOrNull()
+        if (proven.isNullOrBlank()) return DashOffer.Fallback
+        val size = runCatching { dash.fileSize(file.first) }.getOrNull() ?: return DashOffer.Fallback
+        if (chooseRoute(size, oneToOne = true, peerIsVelta = true, enabled = true, available = true) != "iroh") {
+            return DashOffer.Fallback
+        }
+        val relay = dashRelay(veltaCore, account)
+        val ticket = try {
+            dash.offer(file.first, relay, file.second)
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            return if (offerFailureSendsFile(size)) DashOffer.Fallback else DashOffer.Blocked(dashTooBig(t.message ?: t.toString()))
+        }
+        val tk = decodeXferTicket(ticket)
+            ?: return if (offerFailureSendsFile(size)) DashOffer.Fallback else DashOffer.Blocked(dashTooBig("bad ticket"))
+        val stored = runCatching { dash.status(listOf(tk.hash), relay)[tk.hash]?.path }.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: runCatching { dash.status(listOf(tk.hash), relay)[tk.hash]?.path }.getOrNull()?.takeIf { it.isNotEmpty() }
+        if (stored == null) {
+            // Never fall back to the staged composer path: it is deleted after send.
+            runCatching { dash.withdraw(tk.hash, relay) }
+            return if (offerFailureSendsFile(size)) DashOffer.Fallback else DashOffer.Blocked(dashTooBig("stored copy missing"))
+        }
+        val name = file.second.ifBlank { tk.name }
+        dashPending[tk.hash] = PendingOffer(
+            chatId = chat.chatId,
+            name = name,
+            size = size,
+            exp = tk.exp,
+            path = stored,
+            accountId = account,
+        )
+        saveDashPending()
+        val card = fileCardText(name, size, ticket) { L.t(it) }
+        val body = if (text.isBlank()) card else "$text\n$card"
+        veltaCore.setDraft(account, chat.chatId, body, quote)
+        veltaCore.sendDraft(account, chat.chatId)
+        return DashOffer.Sent
+    }
+
+    private fun dashTooBig(error: String): String =
+        L.t(XFER_OFFER_TOO_BIG).replace("{error}", error).replace("{n}", (XFER_EMAIL_MAX / (1024 * 1024)).toString())
+
+    private fun watchDash(messages: List<MessageObject>, chatId: Long, isGroup: Boolean) {
+        if (isGroup) return
+        val self = chats.firstOrNull { it.isSelfTalk }
+        val item = chats.firstOrNull { it.id == chatId }
+        for (message in messages) {
+            val resend = parseResendRequest(message.text)
+            if (resend != null) {
+                if (dashClient == null) continue
+                val fromSelf = self != null && chatId == self.id
+                if (message.fromId == 1L && !fromSelf) continue
+                if (!dashResendSeen.add(message.id)) continue
+                scope.launch { honorDashResend(resend, chatId, fromSelf) }
+                continue
+            }
+            val card = parseFileCard(message.text) ?: continue
+            val tk = decodeXferTicket(card.ticket) ?: continue
+            if (message.fromId == 1L) {
+                // Own offer synced from another device: ask that device to mail it.
+                if (chatId == self?.id || dashPending.containsKey(tk.hash) || dashFetches.containsKey(tk.hash)) continue
+                if (offerFailureSendsFile(card.size)) {
+                    dashFetches = dashFetches + (tk.hash to DashFetchUi.Ask)
+                }
+                continue
+            }
+            if (dashFetches[tk.hash] is DashFetchUi.Open || !dashFetchStarted.add(tk.hash)) continue
+            scope.launch {
+                if (dashAutoFetchAllowedNow(item)) {
+                    runDashFetch(tk.hash, card.ticket, card.size, chatId)
+                } else {
+                    dashFetches = dashFetches + (tk.hash to DashFetchUi.Waiting)
+                }
+            }
+        }
+    }
+
+    private suspend fun dashAutoFetchAllowedNow(item: ChatListItem?): Boolean {
+        val veltaCore = core
+        val id = accountId
+        val proxy = if (veltaCore != null && id != null) {
+            val enabled = runCatching { veltaCore.getConfig(id, "proxy_enabled") }.getOrNull()
+            val url = runCatching { veltaCore.getConfig(id, "proxy_url") }.getOrNull()
+            enabled == "1" && !url.isNullOrBlank()
+        } else {
+            true
+        }
+        return dashAutoFetchAllowed(
+            dashOn = dashOn && dashClient != null,
+            textOnlyMode = textOnlyMode,
+            isContactRequest = item?.isContactRequest != false,
+            isSelfTalk = item?.isSelfTalk == true,
+            proxyConfigured = proxy,
+        )
+    }
+
+    private suspend fun runDashFetch(hash: String, ticket: String, size: Long, chatId: Long) {
+        val dash = dashClient ?: return
+        if (!dashFetching.add(hash)) return
+        val veltaCore = core
+        val account = accountId
+        try {
+            dashFetches = dashFetches + (hash to DashFetchUi.Fetching(0, size))
+            val relay = if (veltaCore != null && account != null) dashRelay(veltaCore, account) else null
+            val peers = if (veltaCore != null && account != null) dashPeers(veltaCore, account, chatId) else null
+            val outcome = dash.fetch(ticket, relay, peers)
+            dashFetches = dashFetches + (hash to fetchUi(outcome, size))
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            dashFetches = dashFetches + (hash to DashFetchUi.Retry)
+            println("velta-kmp: dash fetch failed: $t")
+        } finally {
+            dashFetching.remove(hash)
+        }
+    }
+
+    private suspend fun honorDashResend(hash: String, chatId: Long, fromSelf: Boolean) {
+        val offer = dashPending[hash] ?: return
+        val account = accountId ?: return
+        val veltaCore = core ?: return
+        val dash = dashClient ?: return
+        if (offer.accountId != null && offer.accountId != account) return
+        val fromPeer = chatId == offer.chatId
+        if (!fromPeer && !(fromSelf && !offer.selfMailed)) return
+        val relay = dashRelay(veltaCore, account)
+        if (!offerFailureSendsFile(offer.size) || offer.path.isBlank()) {
+            dashPending.remove(hash)
+            saveDashPending()
+            runCatching { dash.withdraw(hash, relay) }
+            return
+        }
+        val target = if (fromPeer) offer.chatId else chatId
+        val sent = runCatching {
+            veltaCore.setDraft(account, target, "", file = offer.path, filename = offer.name)
+            veltaCore.sendDraft(account, target)
+        }.isSuccess
+        if (!sent) return
+        if (fromPeer) {
+            dashPending.remove(hash)
+            saveDashPending()
+            runCatching { dash.withdraw(hash, relay) }
+        } else {
+            dashPending[hash] = offer.copy(selfMailed = true)
+            saveDashPending()
+        }
+    }
+
     fun send() {
         val chat = screen as? Screen.Chat ?: return
         val veltaCore = core
@@ -4367,32 +4700,46 @@ class AppModel(
         scope.launch {
             var bakedPath: String? = null
             try {
-                var file = attachment?.first
-                var filename = attachment?.second
-                if (file == null && preview != null) {
-                    val (url, card) = preview
-                    val path = withContext(Dispatchers.IO) {
-                        val bytes = bakePreviewJpeg(card, url)
-                        if (bytes == null || bytes.isEmpty()) null else savePreviewJpeg(bytes)
+                when (val offered = tryDashOffer(veltaCore, id, chat, text, attachment, quote)) {
+                    DashOffer.Sent -> {
+                        pendingAttachment = null
+                        loadMessages(chat.chatId, chat.isGroup, followBottom = true)
+                        unarchiveAfterSend(veltaCore, id, chat.chatId)
                     }
-                    if (path != null) {
-                        bakedPath = path
-                        file = path
-                        filename = path.substringAfterLast('/').substringAfterLast('\\')
+                    DashOffer.Fallback -> {
+                        var file = attachment?.first
+                        var filename = attachment?.second
+                        if (file == null && preview != null) {
+                            val (url, card) = preview
+                            val path = withContext(Dispatchers.IO) {
+                                val bytes = bakePreviewJpeg(card, url)
+                                if (bytes == null || bytes.isEmpty()) null else savePreviewJpeg(bytes)
+                            }
+                            if (path != null) {
+                                bakedPath = path
+                                file = path
+                                filename = path.substringAfterLast('/').substringAfterLast('\\')
+                            }
+                        }
+                        veltaCore.setDraft(
+                            id,
+                            chat.chatId,
+                            text,
+                            quote,
+                            file = file,
+                            filename = filename,
+                        )
+                        veltaCore.sendDraft(id, chat.chatId)
+                        pendingAttachment = null
+                        loadMessages(chat.chatId, chat.isGroup, followBottom = true)
+                        unarchiveAfterSend(veltaCore, id, chat.chatId)
+                    }
+                    is DashOffer.Blocked -> {
+                        sendError = offered.message
+                        if (composerText.isBlank()) composerText = text
+                        if (pendingAttachment == null) pendingAttachment = attachment
                     }
                 }
-                veltaCore.setDraft(
-                    id,
-                    chat.chatId,
-                    text,
-                    quote,
-                    file = file,
-                    filename = filename,
-                )
-                veltaCore.sendDraft(id, chat.chatId)
-                pendingAttachment = null
-                loadMessages(chat.chatId, chat.isGroup, followBottom = true)
-                unarchiveAfterSend(veltaCore, id, chat.chatId)
             } catch (t: Throwable) {
                 sendError = t.message ?: t.toString()
                 // Restore what the user composed so nothing is lost.
@@ -6355,6 +6702,7 @@ class AppModel(
                 chatLoading = false
                 chatMessages = sorted
                 for (m in sorted) noteBotContact(m.sender)
+                watchDash(sorted, chatId, isGroup)
                 if (followBottom && !opening && (screen as? Screen.Chat)?.chatId == chatId) {
                     openScroll = OpenScroll.Bottom
                 }
@@ -6391,6 +6739,7 @@ class AppModel(
                 pendingPrependCount = older.size
                 // Page-before-window prepend: sort the page only (#507).
                 chatMessages = older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages
+                watchDash(older, current.chatId, current.isGroup)
                 if (current.isGroup) loadSenderNames(veltaCore, id, older)
             } catch (t: Throwable) {
                 println("velta-kmp: loadOlderMessages failed: $t")
@@ -6539,6 +6888,7 @@ class AppModel(
                 if (!touchesWindow && appended.isEmpty()) return@launch
                 val swapped = loaded.mapNotNull { m -> if (m.id in msgIds) byId[m.id] else m }
                 chatMessages = if (appended.isEmpty()) swapped else swapped + appended
+                watchDash(chatMessages, chatId, isGroup)
                 if (appended.isNotEmpty()) {
                     if (isGroup) loadSenderNames(veltaCore, id, appended)
                     refreshReplyCounts(chatId)

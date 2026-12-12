@@ -95,10 +95,15 @@ velta-dbkey = { path = "../../../packages/db-key-core" }
 # Loop vault: atomic sealed state-file writes (temp + fsync + rename).
 tempfile = "3"
 # JNI is the Android transport only; the desktop bin speaks stdio (#424).
+# Velta Dash is Android-only too: a desktop build of this shim must not
+# link another iroh 0.35 engine. The dev-dependency lets `cargo check --tests`
+# typecheck dash_host on the host.
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+velta-xfer = { path = "../../../packages/velta-xfer" }
 
 [dev-dependencies]
 # #469: the mixed-version Loop test dials a 1.x engine from an iroh 0.35
 # endpoint (a released <= 1.5.x Velta). Same 0.35 the core already links.
 iroh035 = { package = "iroh", version = "0.35", default-features = false, features = ["discovery-local-network"] }
+velta-xfer = { path = "../../../packages/velta-xfer" }

@@ -16,6 +16,7 @@ on:
       - 'core/**'
       - 'packages/attachment-crypto/**'
       - 'packages/velta-p2p/**'
+      - 'packages/velta-xfer/**'
       - 'packages/db-key-core/**'
       - 'tools/apply-core-patches.py'
       - 'tests/apply-core-patches.test.mjs'
@@ -28,6 +29,7 @@ on:
       - 'core/**'
       - 'packages/attachment-crypto/**'
       - 'packages/velta-p2p/**'
+      - 'packages/velta-xfer/**'
       - 'packages/db-key-core/**'
       - 'tools/apply-core-patches.py'
       - 'tests/apply-core-patches.test.mjs'
@@ -126,6 +128,11 @@ jobs:
 
       - name: Loop engine tests (velta-p2p)
         run: cargo test --manifest-path ../packages/velta-p2p/Cargo.toml
+
+      # Velta Dash / iroh file transfer (#470), shared by the desktop shell
+      # and the KMP shim. Its own tests run nowhere else.
+      - name: Dash transfer tests (velta-xfer)
+        run: cargo test --manifest-path ../packages/velta-xfer/Cargo.toml
 
       # Shared plaintext -> SQLCipher migration crate (consumed by the desktop
       # shell and the KMP shim). Its own tests run nowhere else.

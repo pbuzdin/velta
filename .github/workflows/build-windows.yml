@@ -31,6 +31,7 @@ on:
       - 'packages/attachment-crypto/**'
       - 'packages/db-key-core/**'
       - 'packages/velta-p2p/**'
+      - 'packages/velta-xfer/**'
       - 'scripts/build-tauri-frontend.mjs'
       - 'velta-app/package.json'
       - 'velta-app/package-lock.json'
@@ -82,7 +83,7 @@ jobs:
           git -C "$RUNNER_TEMP/gate" fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY" "refs/pull/$PR_NUMBER/head" "$BASE_SHA"
           git -C "$RUNNER_TEMP/gate" diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed.txt"
           cat "$RUNNER_TEMP/changed.txt"
-          if grep -Eq '^(app/|core/|packages/(attachment-crypto|db-key-core|velta-p2p)/|scripts/build-tauri-frontend\.mjs$|velta-app/package(-lock)?\.json$|velta-kmp/native/rpc-shim/|\.github/workflows/build-windows\.yml$)' "$RUNNER_TEMP/changed.txt" ||
+          if grep -Eq '^(app/|core/|packages/(attachment-crypto|db-key-core|velta-p2p|velta-xfer)/|scripts/build-tauri-frontend\.mjs$|velta-app/package(-lock)?\.json$|velta-kmp/native/rpc-shim/|\.github/workflows/build-windows\.yml$)' "$RUNNER_TEMP/changed.txt" ||
              grep -E '^velta-app/src-tauri/' "$RUNNER_TEMP/changed.txt" |
                grep -Ev '^velta-app/src-tauri/gen/android/' > /dev/null; then
             echo "required=true" >> "$GITHUB_OUTPUT"
@@ -150,7 +151,7 @@ jobs:
         id: bundle-key
         if: github.event_name != 'pull_request' && env.VELTA_WARM != 'true'
         shell: bash
-        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'velta-app/package.json', 'velta-app/package-lock.json', 'scripts/build-tauri-frontend.mjs', 'app/**', 'core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-windows.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('velta-app/src-tauri/**', 'velta-app/package.json', 'velta-app/package-lock.json', 'scripts/build-tauri-frontend.mjs', 'app/**', 'core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', 'packages/velta-xfer/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-windows.yml') }}" >> "$GITHUB_OUTPUT"
 
       # Hash sidecar inputs BEFORE rust-cache restores core/target/, which
       # would change hashFiles('core/**'). Restore the exe AFTER rust-cache
@@ -160,7 +161,7 @@ jobs:
       - name: Record sidecar cache key
         id: sidecar-key
         shell: bash
-        run: echo "hash=${{ hashFiles('core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-windows.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', 'packages/velta-xfer/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-windows.yml') }}" >> "$GITHUB_OUTPUT"
 
       # One cache for BOTH Rust workspaces: two rust-cache steps in one job
       # overwrite each other's restored ~/.cargo state and defeat the cache.

@@ -73,11 +73,10 @@ qrcode = { version = "0.14", default-features = false, optional = true }
 iroh = { version = "1.5", default-features = false, features = ["tls-ring"] }
 # mDNS LAN discovery moved out of iroh in 1.x (n0's official crate).
 iroh-mdns-address-lookup = "0.6"
-# #470: automatic iroh file transfer (xfer.rs) stays on iroh 0.35, the
-# version core and every chatmail relay's iroh relay speak today. Android
-# already links it through core; desktop gains this one copy. No n0 relays.
-iroh035 = { package = "iroh", version = "0.35", default-features = false }
-# xfer.rs: SHA-256 of offered and fetched files (already in the lock).
+# #470: Velta Dash (iroh 0.35) lives in velta-xfer, shared with the KMP shim.
+# No n0 relays: the host passes only the chatmail-advertised relay.
+velta-xfer = { path = "../../packages/velta-xfer" }
+# SHA-256: upload sidecars (lib.rs) and Windows Hello (win_hello.rs).
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp"] }
 sha1 = "0.10"

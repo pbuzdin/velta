@@ -2982,6 +2982,14 @@ private fun SettingsScreen(model: AppModel) {
                 model::onSetReadReceipts,
                 sub = L.t("Off also stops seen-status sync between your own devices"),
             )
+            if (model.dashAvailable()) {
+                SettingsToggleRow(
+                    "Velta Dash",
+                    model.dashOn,
+                    model::onSetDash,
+                    sub = L.t(XFER_SETTING_HINT),
+                )
+            }
             SettingsDetails("Invite link domains") {
                 model.inviteDomains().forEach { host ->
                     Row(
@@ -5626,7 +5634,14 @@ private fun MessageBubble(
                         "Webxdc" -> Box(Modifier.tapOpens { model.openWebxdc(message.id, message.fileName ?: message.viewType) }) { FileCard(message, tokens) }
                         else -> {}
                     }
-                    if (message.text.isNotBlank()) {
+                    val dashCard = remember(message.id, message.text) { parseFileCard(message.text) }
+                    if (dashCard != null) {
+                        DashOfferRow(model, dashCard, tokens, outgoing)
+                        val caption = remember(message.text) { dashCaption(message.text) }
+                        if (caption.isNotBlank()) {
+                            Text(caption, fontSize = model.msgFont.sp, color = tokens.text)
+                        }
+                    } else if (message.text.isNotBlank()) {
                         var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                         var expanded by remember(message.id, message.text) { mutableStateOf(false) }
                         // Latch while collapsed: once open, hasVisualOverflow goes false.
@@ -6275,6 +6290,104 @@ private fun AudioCard(message: MessageObject, tokens: VeltaTokens) {
             )
             val meta = message.duration?.takeIf { it > 0 }?.let { formatDuration(it) } ?: message.viewType
             Text(meta, fontSize = 12.5.sp, color = tokens.textDim)
+        }
+    }
+}
+
+/** A VXFER1 message: name, size, Velta Dash. The explainer and the ticket stay hidden. */
+@Composable
+private fun DashOfferRow(
+    model: AppModel,
+    card: XferCard,
+    tokens: VeltaTokens,
+    outgoing: Boolean,
+) {
+    val ticket = remember(card.ticket) { decodeXferTicket(card.ticket) }
+    val hash = ticket?.hash
+    val ui = if (hash == null) null else model.dashFetches[hash]
+    val chat = model.screen as? AppModel.Screen.Chat
+    val engineUp = model.dashEngineUp()
+    val uri = LocalUriHandler.current
+    val openLink: () -> Unit = {
+        val url = DASH_LINK_PREFIX + card.ticket
+        if (model.openHttp != null) model.openDashLink(card.ticket) else runCatching { uri.openUri(url) }
+    }
+    val showActions = chat != null && !chat.isGroup && hash != null
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.widthIn(min = 210.dp),
+    ) {
+        Box(
+            Modifier.size(44.dp).background(tokens.accent, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(VeltaIcons.fileLarge, contentDescription = null, modifier = Modifier.size(22.dp), tint = tokens.onAccent)
+        }
+        Column(Modifier.weight(1f, fill = false)) {
+            Text(
+                card.name,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = tokens.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "${fmtXferSize(card.size)} · ${L.t("Velta Dash")}",
+                fontSize = 12.5.sp,
+                color = tokens.textDim,
+            )
+            if (showActions && ui != null) {
+                when (ui) {
+                    DashFetchUi.Waiting -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (engineUp) {
+                            TextButton(onClick = { model.retryDash(hash, card.ticket, card.size, chat.chatId) }) {
+                                Text(L.t("Download"))
+                            }
+                        } else {
+                            TextButton(onClick = openLink) { Text(L.t("Open link")) }
+                        }
+                        if (card.size <= XFER_EMAIL_MAX) {
+                            TextButton(onClick = { model.askDashCopy(chat.chatId, hash) }) {
+                                Text(L.t("Ask for the email copy"))
+                            }
+                        }
+                    }
+                    is DashFetchUi.Fetching -> {
+                        val pct = if (ui.size > 0) ((ui.done * 100) / ui.size).toInt() else 0
+                        Text(
+                            L.t("Fetching via Velta Dash {n}%").replace("{n}", pct.toString()),
+                            fontSize = 12.5.sp,
+                            color = tokens.textDim,
+                        )
+                    }
+                    is DashFetchUi.Open -> TextButton(onClick = { model.openDashFile(ui.path, card.name) }) {
+                        Text(L.t("Open"))
+                    }
+                    DashFetchUi.Retry -> TextButton(onClick = { model.retryDash(hash, card.ticket, card.size, chat.chatId) }) {
+                        Text(L.t("Retry"))
+                    }
+                    DashFetchUi.Ask -> TextButton(onClick = { model.askDashCopy(chat.chatId, hash) }) {
+                        Text(L.t("Ask for the email copy"))
+                    }
+                    DashFetchUi.Asked -> Text(
+                        L.t("Asked for the email copy"),
+                        fontSize = 12.5.sp,
+                        color = tokens.textDim,
+                    )
+                    is DashFetchUi.Failed -> Column {
+                        Text(ui.message, fontSize = 12.5.sp, color = tokens.textDim)
+                        if (engineUp) {
+                            TextButton(onClick = { model.retryDash(hash, card.ticket, card.size, chat.chatId) }) {
+                                Text(L.t("Retry"))
+                            }
+                        }
+                    }
+                }
+            } else if (showActions && !engineUp && !outgoing) {
+                TextButton(onClick = openLink) { Text(L.t("Open link")) }
+            }
         }
     }
 }

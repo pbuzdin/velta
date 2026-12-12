@@ -140,7 +140,11 @@ not part of this client.
   (.m4a) with Cancel / Send; tap a file to open it in another app (an original-named copy via
   FileProvider; "No app can open this file" offers Save as…; an HTML
   file opens in the same viewer as Show Full Message…, with JavaScript
-  off). **Links** on Android open in a Custom Tab inside
+  off). A file over 6 MB to a proven 1:1 Velta contact is offered as a Dash
+  card instead of an attachment when `velta-iroh-xfer` is on. The bubble
+  shows the name and size and can Download, Open, Retry, or Ask for the
+  email copy. Open unseals the blob. Android only, when the shim includes
+  Dash. Save and Downloads still copy the sealed file. **Links** on Android open in a Custom Tab inside
   Velta (an in-app page when the phone has no Custom Tab provider);
   desktop opens the system browser. Invites still join instead of
   browsing. Link previews are Off, Send a picture, or Load on this device

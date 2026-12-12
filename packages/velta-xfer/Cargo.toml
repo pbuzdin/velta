@@ -1,0 +1,34 @@
+[package]
+name = "velta-xfer"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Velta Dash engine (iroh 0.35 file transfer), shared by the Tauri shell and the KMP rpc-shim"
+
+[dependencies]
+anyhow = "1"
+data-encoding = "2"
+getrandom = "0.2"
+# Same 0.35 the chatmail iroh relay speaks. Default features off, matching
+# the Tauri shell: relays come only from the advertised URL the host passes.
+iroh035 = { package = "iroh", version = "0.35", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# "all": iroh 0.35 netwatch needs Type::RAW. Feature-unifies with other iroh copies.
+socket2 = { version = "0.5", features = ["all"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "time", "net", "io-util"] }
+velta-attachment = { path = "../attachment-crypto" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+
+[dev-dependencies]
+iroh035 = { package = "iroh", version = "0.35", default-features = false, features = ["discovery-local-network", "test-utils", "metrics"] }
+
+# Standalone so a parent workspace does not absorb this package.
+[workspace]
