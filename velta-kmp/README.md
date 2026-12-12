@@ -164,7 +164,7 @@ not part of this client.
   limit and text-only mode use the same keys as the shipping app.
   Settings persist per platform under the same keys the web app uses.
 - **Security** — on Android, database encryption at rest (Keystore-wrapped DEK →
-  `VELTA_DB_KEY`, patch #20 contract; on-disk db verified ciphertext).
+  `VELTA_DB_KEY`, core patch #178 contract; on-disk db verified ciphertext).
   Accounts → App lock is the strong biometric or device credential.
   Beside it, an app-lock PIN of 6 or more characters wraps the same key
   (`dbkey.pin.wrap`). Locked means the core never starts. Auto-lock after

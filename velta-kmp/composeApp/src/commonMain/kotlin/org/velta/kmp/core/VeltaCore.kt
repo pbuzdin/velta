@@ -97,7 +97,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
             RpcClient.params(RpcClient.param(accountId), RpcClient.param(name), RpcClient.param(false)),
         ).toString().toLong()
 
-    /** #177 (quilt #19): group id = our fingerprint + random; only we manage members. */
+    /** #177: group id = our fingerprint + random; only we manage members. */
     suspend fun createGroupWithAdmin(accountId: Long, name: String): Long =
         client.call(
             "create_group_with_admin",
@@ -232,7 +232,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
 
     /**
      * All configured transports (relays) with their metadata merged in.
-     * `list_transports` already orders the sending transport first (quilt #11).
+     * `list_transports` already orders the sending transport first (core patch #164).
      */
     suspend fun relayCards(accountId: Long): List<RelayCard> {
         val rawTransports = client.call("list_transports", RpcClient.params(RpcClient.param(accountId)))
@@ -281,7 +281,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
     }
 
     /** "Use for sending" (`rpc-core.js` setSendRelay). `configured_addr` is
-     *  gone on newer cores ("unknown key"); the pin is what quilt #11 reads. */
+     *  gone on newer cores ("unknown key"); the pin is what core patch #164 reads. */
     suspend fun setSendRelay(accountId: Long, addr: String) {
         try {
             setConfig(accountId, "configured_addr", addr)
@@ -291,7 +291,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         setConfig(accountId, SEND_TRANSPORT_KEY, addr)
     }
 
-    /** Pause or resume one relay (Velta #24). */
+    /** Pause or resume one relay (core patch #189). */
     suspend fun setTransportEnabled(accountId: Long, addr: String, enabled: Boolean) {
         client.call(
             "set_transport_enabled",
@@ -880,7 +880,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         }
     }
 
-    /** Velta #14. Map of parent message id → reply count for the whole chat.
+    /** Core patch #167. Map of parent message id → reply count for the whole chat.
      *  Throws when the core has no such method (old sidecar). */
     suspend fun replyCounts(accountId: Long, chatId: Long): Map<Long, Int> {
         val result = client.call(
@@ -897,7 +897,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         return out
     }
 
-    /** Velta #14. Reply ids for one parent, oldest first. */
+    /** Core patch #167. Reply ids for one parent, oldest first. */
     suspend fun replyIds(accountId: Long, chatId: Long, messageId: Long): List<Long> {
         val result = client.call(
             "get_reply_ids",

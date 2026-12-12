@@ -17,7 +17,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * P4 relay cards: `list_transports` (primary first, quilt #11) merged with
+ * P4 relay cards: `list_transports` (primary first, #164) merged with
  * `get_server_metadata` (#15) by address; missing metadata = "not known yet".
  */
 class RelaysTest {

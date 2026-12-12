@@ -154,7 +154,7 @@ data class TransportLogin(
 )
 
 /**
- * Relay capabilities per `JsonrpcTransportServerMetadata` (quilt patch #15).
+ * Relay capabilities per `JsonrpcTransportServerMetadata` (core patch #168).
  * Tri-state flags: null = not known yet (IMAP capabilities only exist after
  * the relay's first connection). Server-reported strings are plain text.
  */
@@ -174,13 +174,13 @@ data class ServerMetadata(
 data class RelayCard(
     val addr: String,
     val metadata: ServerMetadata? = null,
-    /** False when the user paused this relay (Velta #24). Missing state = on. */
+    /** False when the user paused this relay (core patch #189). Missing state = on. */
     val enabled: Boolean = true,
     /** The address new messages go out through (pin, else configured, else first). */
     val sending: Boolean = false,
 )
 
-/** One row of `list_transport_states` (Velta #24). */
+/** One row of `list_transport_states` (core patch #189). */
 @Serializable
 internal data class TransportState(
     val addr: String = "",
