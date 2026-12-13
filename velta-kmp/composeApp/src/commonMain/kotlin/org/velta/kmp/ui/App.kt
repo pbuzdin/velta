@@ -3168,10 +3168,10 @@ private fun SettingsSection(text: String) {
 private fun StrictSendRow(model: AppModel) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = model.sendStrict, onCheckedChange = { model.setSendStrict(it) })
+            Checkbox(checked = model.sendStrict, onCheckedChange = { model.updateSendStrict(it) })
             Text(
                 L.t("Only send via the pinned relay"),
-                modifier = Modifier.weight(1f).clickable { model.setSendStrict(!model.sendStrict) },
+                modifier = Modifier.weight(1f).clickable { model.updateSendStrict(!model.sendStrict) },
             )
         }
         Text(

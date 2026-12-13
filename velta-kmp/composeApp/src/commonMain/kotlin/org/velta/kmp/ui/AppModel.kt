@@ -3743,8 +3743,9 @@ class AppModel(
         }
     }
 
-    /** #391: same key and meaning as the web "Only send via the pinned relay" checkbox. */
-    fun setSendStrict(on: Boolean) {
+    /** #391: same key and meaning as the web "Only send via the pinned relay" checkbox.
+     *  Named updateSendStrict: the sendStrict property already owns setSendStrict on the JVM. */
+    fun updateSendStrict(on: Boolean) {
         val veltaCore = core ?: return
         val id = accountId ?: return
         val prev = sendStrict
