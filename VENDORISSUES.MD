@@ -945,21 +945,40 @@ not `std::time::Instant`: `Instant::now()` panics on wasm32 (#331).
 
 ### #391. Send failover: next relay in-burst + dead-pin memory (core/src/smtp.rs)
 
-**Status: patched locally (quilt ops "#391 …", 20 ops, 5 files).** Connect
+**Status: patched locally (quilt ops "#391 …", 28 ops, 5 files).** Connect
 demotion after 3 failures in a row stays (`velta_connect_streak`,
 `test_velta_connect_failure_demotes_after_streak`). A relay-class send error
 (4xx, network drop, 5xx other than recipient 5.1/5.2) now tries the next
 relay in the same wake; already-tried transports are skipped so the dead one
 is not dialed again. Recipient 5.1/5.2 still fails that message. Strict pin
 is still the only candidate. During `VELTA_PIN_BACKOFF` the pin is last, not
-second. The relay address and the last SMTP reply are stored on the message
-(`Param::VeltaSmtpVia` / `VeltaSmtpErr`); when retries run out the bubble
-shows that reply instead of "Number of retries exceeded the limit." Each
-relay's last error is also in `ui.velta.smtp_last_error` for the Relays
-screen. Web and KMP message info show "Sent via". KMP Relays has the same
-strict checkbox as the web. Test: `test_velta_smtp_recipient_does_not_rotate`,
-`test_velta_pin_backoff`, `test_velta_pin_yields_to_send_failure`. Re-anchor
-on core upgrades.
+second.
+
+When nothing is left to dial, the wake ends one of two ways
+(`VeltaRotation`). If every attempt was a permanent reply about the relay (a
+single-relay account, strict pin, or every relay refusing), the message fails
+at once with the last reply, as upstream did on the first one; without that
+it would have been retried 7 times over 10–30 minutes before showing the same
+text. Anything else (a transient reply, a dropped connection, or a relay that
+merely could not be reached) keeps the message queued for the next wake. The
+reply that caused the rotation stays the last send error, so the connectivity
+status shows it instead of "Failed to connect to any SMTP server".
+`smtp_send` fails a message only for the `Failure` it returns itself, so
+the loop marks this one (`velta_fail_queued_msg`); the queue entry is
+removed by the caller either way.
+
+The relay address and the last SMTP reply are stored on the message
+(`Param::VeltaSmtpVia` / `VeltaSmtpErr`, the reply capped at 300 chars like
+the per-relay note); when retries run out the bubble shows that reply instead
+of "Number of retries exceeded the limit." Each relay's last error is also in
+`ui.velta.smtp_last_error` for the Relays screen. Web and KMP message info
+show "Sent via". KMP Relays has the same strict checkbox as the web. Tests:
+`test_velta_smtp_recipient_does_not_rotate`,
+`test_velta_rotation_fails_only_when_all_permanent`,
+`test_velta_rotation_failure_fails_the_message`, `test_velta_pin_backoff`,
+`test_velta_pin_yields_to_send_failure`. There is still no live two-relay
+SMTP harness: the decision logic is tested, `velta_send_trying_relays` is not
+driven end to end. Re-anchor on core upgrades.
 
 ### #684. First-unread lookup is an N+1 walk (deltachat-jsonrpc/src/api.rs)
 

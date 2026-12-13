@@ -188,8 +188,16 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
   row only after 3 failures in a row, so one blip does not stick.
 - **Same burst:** a relay-class send error (4xx, a network drop, or a 5xx
   other than recipient 5.1/5.2) tries the next relay immediately. The last
-  SMTP reply is kept on the message and shown if the retry limit is hit.
-  Strict pin still tries only the pinned relay.
+  SMTP reply is kept on the message (300 chars at most) and shown if the
+  retry limit is hit. Strict pin still tries only the pinned relay.
+- **Out of relays:** if every relay tried in that wake refused the message
+  for good (a permanent reply about the relay), the message fails at once
+  with the last reply. On a single-relay account that is every permanent
+  rejection. A transient reply, a dropped connection, or a relay that could
+  not be reached keeps the message waiting for the next wake.
+- **Last relay error:** `ui.velta.smtp_last_error` holds, per relay address,
+  the last connect error or SMTP reply (300 chars at most). A successful
+  connect or send clears that relay's entry. The Relays screen reads it.
 - **Return to the pin:** when a connection is live on another transport
   (failover, or the user just pinned a different relay) and the pin is not
   backing off, the next send drops that connection and reconnects with the

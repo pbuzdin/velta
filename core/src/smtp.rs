@@ -76,6 +76,14 @@ pub(crate) struct Smtp {
     /// Transport `smtp_send` just used. Survives `disconnect`.
     pub(crate) velta_last_id: Option<u32>,
 
+    /// Velta patch (#391): how the last send attempt asked to be retried.
+    /// `None` when it was not a reply the rotation classifies.
+    pub(crate) velta_attempt: Option<VeltaAttempt>,
+
+    /// Relays `connect_configured` dialed on its last call. Zero when every
+    /// candidate was already tried or skipped.
+    pub(crate) velta_connect_attempts: u32,
+
     /// Velta patch (#391): consecutive connect failures per transport (cleared
     /// on a successful connect). A transport is demoted persistently only
     /// after `VELTA_CONNECT_DEMOTE_AFTER` in a row.
@@ -206,6 +214,77 @@ fn velta_smtp_recipient(response: &async_smtp::response::Response) -> bool {
     )
 }
 
+/// Velta #391: how a permanent reply sorts for the rotation.
+#[derive(Debug, PartialEq, Eq)]
+enum VeltaRejection {
+    /// 5.1.x / 5.2.x names the recipient: the message fails.
+    Recipient,
+    /// 5.5.0 is a fake permanent: retry, on the same relay order.
+    Retry,
+    /// About the relay: try the next one in this burst.
+    Rotate,
+}
+
+fn velta_rejection(
+    response: &async_smtp::response::Response,
+    maybe_transient: bool,
+) -> VeltaRejection {
+    if velta_smtp_recipient(response) {
+        VeltaRejection::Recipient
+    } else if maybe_transient {
+        VeltaRejection::Retry
+    } else {
+        VeltaRejection::Rotate
+    }
+}
+
+/// Velta #391: how the last send attempt asked to be retried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VeltaAttempt {
+    /// A permanent reply that is about the relay.
+    PermanentRelay,
+    /// A transient reply, a dropped connection, or the fake-permanent 5.5.0.
+    Other,
+}
+
+/// Velta #391: what one wake tried, for the decision it makes when a
+/// rotation runs out of relays.
+#[derive(Debug)]
+struct VeltaRotation {
+    /// Every attempt of this wake was a permanent reply about the relay.
+    only_permanent: bool,
+    last_reply: Option<String>,
+}
+
+impl VeltaRotation {
+    fn new() -> Self {
+        Self {
+            only_permanent: true,
+            last_reply: None,
+        }
+    }
+
+    fn note(&mut self, attempt: Option<VeltaAttempt>, error: Option<&str>) {
+        match attempt {
+            Some(VeltaAttempt::PermanentRelay) => self.last_reply = error.map(str::to_string),
+            _ => self.only_permanent = false,
+        }
+    }
+
+    /// The failure for a wake whose every relay was tried, or `None` to keep
+    /// the message queued. Upstream fails a permanent error on the first
+    /// reply; waiting out the retry limit instead only postponed that failure
+    /// by up to half an hour, most visibly on a single-relay account.
+    fn failure(&self) -> Option<Error> {
+        if !self.only_permanent {
+            return None;
+        }
+        self.last_reply
+            .as_deref()
+            .map(|reply| format_err!("Permanent SMTP error: {reply}"))
+    }
+}
+
 async fn velta_relay_error_note(context: &Context, addr: &str, err: Option<&str>) {
     let key = addr.trim().to_lowercase();
     if key.is_empty() {
@@ -266,7 +345,12 @@ async fn velta_stamp_attempt(
     };
     msg.param.set(crate::param::Param::VeltaSmtpVia, via);
     if let Some(text) = err.map(str::trim).filter(|text| !text.is_empty()) {
-        msg.param.set(crate::param::Param::VeltaSmtpErr, text);
+        // Bounded like the per-relay note: the reply is remote text that the
+        // clients show on the bubble.
+        msg.param.set(
+            crate::param::Param::VeltaSmtpErr,
+            text.chars().take(300).collect::<String>(),
+        );
     }
     if let Err(err) = msg.update_param(context).await {
         warn!(
@@ -276,9 +360,33 @@ async fn velta_stamp_attempt(
     }
 }
 
+/// Velta #391: fails the message for the rejection the rotation below turns
+/// into a `Failure`. `smtp_send` does this for its own `Failure` results
+/// only, and the queue entry goes away whatever returns one.
+async fn velta_fail_queued_msg(context: &Context, msg_id: MsgId, err: &Error) {
+    match Message::load_from_db(context, msg_id).await {
+        Ok(mut msg) => {
+            if let Err(err) = message::set_msg_failed(context, &mut msg, &err.to_string()).await {
+                error!(context, "Failed to mark {msg_id} as failed: {err:#}.");
+            }
+        }
+        Err(err) => {
+            error!(
+                context,
+                "Failed to load {msg_id} to mark it as failed: {err:#}."
+            );
+        }
+    }
+}
+
 /// On a relay-class rejection, connect the next transport and send this
 /// chunk again before the 30s idle. A recipient 5.1/5.2 still fails the
 /// message. Strict pin has one candidate, so it is tried once.
+///
+/// Velta patch (#391): when nothing is left to dial, a wake whose every
+/// attempt was rejected for good fails the message with the last reply, as
+/// upstream did on the first one. A relay that merely could not be reached
+/// keeps the message queued for the next wake.
 async fn velta_send_trying_relays(
     context: &Context,
     recipients: &[async_smtp::EmailAddress],
@@ -286,16 +394,25 @@ async fn velta_send_trying_relays(
     smtp: &mut Smtp,
     msg_id: MsgId,
 ) -> SendResult {
+    let mut rotation = VeltaRotation::new();
     loop {
         let status = smtp_send(context, recipients, message, smtp, Some(msg_id)).await;
         if !matches!(status, SendResult::Retry) {
             return status;
         }
+        rotation.note(smtp.velta_attempt.take(), smtp.last_send_error.as_deref());
         if let Some(id) = smtp.velta_last_id.take() {
             smtp.velta_skip.insert(id);
         }
-        if let Err(err) = smtp.connect_configured(context).await {
-            smtp.last_send_error = Some(format!("{err:#}"));
+        if smtp.connect_configured(context).await.is_err() {
+            // The reply that caused the rotation stays the last send error:
+            // the connectivity status and the bubble show that one.
+            if smtp.velta_connect_attempts == 0
+                && let Some(err) = rotation.failure()
+            {
+                velta_fail_queued_msg(context, msg_id, &err).await;
+                return SendResult::Failure(err);
+            }
             return SendResult::Retry;
         }
     }
@@ -516,10 +633,12 @@ impl Smtp {
         } else {
             None
         };
+        self.velta_connect_attempts = 0;
         for (transport_id, lp) in transports {
             if self.velta_skip.contains(&transport_id) {
                 continue;
             }
+            self.velta_connect_attempts = self.velta_connect_attempts.saturating_add(1);
             info!(context, "Trying to connect to transport {transport_id}.");
             match self
                 .connect(
@@ -659,6 +778,8 @@ async fn smtp_send(
     if recipients.is_empty() {
         return SendResult::Success;
     }
+    // Velta patch (#391): each attempt says how it asked to be retried.
+    smtp.velta_attempt = None;
     if std::env::var(crate::DCC_MIME_DEBUG).is_ok() {
         info!(context, "SMTP-sending out mime message:\n{message}");
     }
@@ -732,19 +853,27 @@ async fn smtp_send(
                         _ => false,
                     };
 
+                    let rejection = velta_rejection(response, maybe_transient);
                     // Velta patch (#391): 5.1/5.2 names the recipient, so the
                     // message fails here. Any other 5xx, including 5.5.0 and
                     // 5.7.1, is the relay: try the next one in this burst.
                     // The reply is stored and shown if retries run out.
-                    if maybe_transient || !velta_smtp_recipient(response) {
-                        info!(
-                            context,
-                            "Relay-class permanent error, trying the next relay."
-                        );
-                        SendResult::Retry
-                    } else {
-                        info!(context, "Permanent error, message sending failed.");
-                        SendResult::Failure(format_err!("Permanent SMTP error: {err}"))
+                    match rejection {
+                        VeltaRejection::Recipient => {
+                            info!(context, "Permanent error, message sending failed.");
+                            SendResult::Failure(format_err!("Permanent SMTP error: {err}"))
+                        }
+                        rejection => {
+                            info!(
+                                context,
+                                "Relay-class permanent error, trying the next relay."
+                            );
+                            smtp.velta_attempt = Some(match rejection {
+                                VeltaRejection::Rotate => VeltaAttempt::PermanentRelay,
+                                _ => VeltaAttempt::Other,
+                            });
+                            SendResult::Retry
+                        }
                     }
                 }
                 async_smtp::error::Error::Transient(ref response) => {
