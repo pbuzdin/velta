@@ -1,7 +1,9 @@
 //! Context module.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
+use std::future::Future;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64};
@@ -36,6 +38,35 @@ use crate::transport::ConfiguredLoginParam;
 use crate::{chatlist_events, stats};
 
 pub use crate::scheduler::connectivity::Connectivity;
+
+/// Velta #480: per-task slot for one IMAP fetch batch. Not process-wide, so a
+/// send that finishes on another task still emits while the backlog is applied.
+struct VeltaFetchBatch {
+    hold: Cell<bool>,
+    any: Cell<bool>,
+    chat: Cell<u32>,
+    msg: Cell<u32>,
+}
+
+impl VeltaFetchBatch {
+    fn new() -> Self {
+        Self {
+            hold: Cell::new(true),
+            any: Cell::new(false),
+            chat: Cell::new(0),
+            msg: Cell::new(0),
+        }
+    }
+}
+
+tokio::task_local! {
+    static VELTA_FETCH_BATCH: VeltaFetchBatch;
+}
+
+/// Velta #480: true while this task is inside [`Context::velta_scope_fetch_batch`].
+pub(crate) fn velta_in_fetch_batch() -> bool {
+    VELTA_FETCH_BATCH.try_with(|_| ()).is_ok()
+}
 
 /// Builder for the [`Context`].
 ///
@@ -694,8 +725,61 @@ impl Context {
         });
     }
 
+    /// Velta #480: true only on the task inside [`velta_scope_fetch_batch`].
+    /// Other tasks (a send finishing during the backlog) keep their events.
+    pub(crate) fn velta_events_held(&self) -> bool {
+        VELTA_FETCH_BATCH
+            .try_with(|batch| {
+                if batch.hold.get() {
+                    batch.any.set(true);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false)
+    }
+
+    /// Velta #480: remember the last fresh message while events are held.
+    pub(crate) fn velta_note_incoming(&self, chat: u32, msg: u32) {
+        let _ = VELTA_FETCH_BATCH.try_with(|batch| {
+            batch.chat.set(chat);
+            batch.msg.set(msg);
+        });
+    }
+
+    /// Velta #480: end of a multi-message fetch. One chat-list reload, and
+    /// the last fresh IncomingMsg if any message in the batch asked for one.
+    pub(crate) fn velta_flush_coalesced_events(&self) {
+        let (any, chat, msg) = VELTA_FETCH_BATCH
+            .try_with(|batch| {
+                batch.hold.set(false);
+                (
+                    batch.any.replace(false),
+                    batch.chat.replace(0),
+                    batch.msg.replace(0),
+                )
+            })
+            .unwrap_or((false, 0, 0));
+        if !any {
+            return;
+        }
+        self.emit_event(EventType::ChatlistItemChanged { chat_id: None });
+        if chat != 0 && msg != 0 {
+            self.emit_incoming_msg(ChatId::new(chat), MsgId::new(msg));
+        }
+    }
+
+    /// Velta #480: run `fut` on this task with per-message events held.
+    pub(crate) async fn velta_scope_fetch_batch<F: Future>(&self, fut: F) -> F::Output {
+        VELTA_FETCH_BATCH.scope(VeltaFetchBatch::new(), fut).await
+    }
+
     /// Emits a generic MsgsChanged event (without chat or message id)
     pub fn emit_msgs_changed_without_ids(&self) {
+        if self.velta_events_held() {
+            return;
+        }
         self.emit_event(EventType::MsgsChanged {
             chat_id: ChatId::new(0),
             msg_id: MsgId::new(0),
@@ -708,6 +792,9 @@ impl Context {
     /// or [`Self::emit_msgs_changed_without_msg_id`] should be used
     /// instead of this function.
     pub fn emit_msgs_changed(&self, chat_id: ChatId, msg_id: MsgId) {
+        if self.velta_events_held() {
+            return;
+        }
         logged_debug_assert!(
             self,
             !chat_id.is_unset(),
@@ -726,6 +813,9 @@ impl Context {
 
     /// Emits a MsgsChanged event with specified chat and without message id.
     pub fn emit_msgs_changed_without_msg_id(&self, chat_id: ChatId) {
+        if self.velta_events_held() {
+            return;
+        }
         logged_debug_assert!(
             self,
             !chat_id.is_unset(),
@@ -744,6 +834,10 @@ impl Context {
     pub fn emit_incoming_msg(&self, chat_id: ChatId, msg_id: MsgId) {
         debug_assert!(!chat_id.is_unset());
         debug_assert!(!msg_id.is_unset());
+        if self.velta_events_held() {
+            self.velta_note_incoming(chat_id.to_u32(), msg_id.to_u32());
+            return;
+        }
 
         self.emit_event(EventType::IncomingMsg { chat_id, msg_id });
         chatlist_events::emit_chatlist_changed(self);

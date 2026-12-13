@@ -216,6 +216,70 @@ async fn test_insert_imap_rows_batch() -> Result<()> {
     Ok(())
 }
 
+/// Velta patch (#480): a multi-message fetch holds per-message events and
+/// flushes one chat-list reload plus the last fresh IncomingMsg. A fetch
+/// that is not in the batch scope still emits immediately.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_coalesce_fetch_events() {
+    use crate::chat::ChatId;
+    use crate::events::EventType;
+    use crate::message::MsgId;
+
+    let t = TestContext::new_alice().await;
+    let drain = || {
+        let mut out = Vec::new();
+        while let Ok(ev) = t.evtracker.try_recv() {
+            out.push(ev.typ);
+        }
+        out
+    };
+
+    t.emit_msgs_changed(ChatId::new(1), MsgId::new(1));
+    assert_eq!(
+        drain()
+            .into_iter()
+            .filter(|ev| matches!(ev, EventType::MsgsChanged { .. }))
+            .count(),
+        1
+    );
+
+    t.velta_scope_fetch_batch(async {
+        t.emit_msgs_changed(ChatId::new(1), MsgId::new(2));
+        t.emit_incoming_msg(ChatId::new(2), MsgId::new(4));
+        t.emit_incoming_msg(ChatId::new(4), MsgId::new(5));
+        assert!(!drain().into_iter().any(|ev| {
+            matches!(
+                ev,
+                EventType::MsgsChanged { .. }
+                    | EventType::IncomingMsg { .. }
+                    | EventType::ChatlistChanged
+                    | EventType::ChatlistItemChanged { .. }
+            )
+        }));
+        t.velta_flush_coalesced_events();
+        let flushed = drain();
+        assert!(
+            !flushed
+                .iter()
+                .any(|ev| matches!(ev, EventType::MsgsChanged { .. }))
+        );
+        let incoming: Vec<_> = flushed
+            .iter()
+            .filter_map(|ev| match ev {
+                EventType::IncomingMsg { chat_id, msg_id } => Some((*chat_id, *msg_id)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(incoming, vec![(ChatId::new(4), MsgId::new(5))]);
+        assert!(
+            flushed
+                .iter()
+                .any(|ev| matches!(ev, EventType::ChatlistItemChanged { chat_id: None }))
+        );
+    })
+    .await;
+}
+
 /// Velta patch (#479): runs `plan_batch` / `finish_walk_batch` exactly as
 /// `fetch_new_msg_batch` does, against the real `imap_sync` table: the
 /// watermark is re-read before every batch and persisted with `set_uid_next`
