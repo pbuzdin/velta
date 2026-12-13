@@ -178,7 +178,8 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
 (`smtp.rs`) reads it on every SMTP connect:
 
 - **Order:** pinned transport first, then upstream's order (most recently
-  successful first, chatmail/core #8771, in 2.63) as failover. No pin, an
+  successful first, chatmail/core #8771, in 2.63) as failover, then the
+  relay score below. No pin, an
   empty pin, or a pin naming a removed transport = pure upstream order.
 - **Dead-pin backoff:** a connect failure and a send rejection (an SMTP
   reply after a successful connect) both start `VELTA_PIN_BACKOFF` (5 min).
@@ -235,6 +236,41 @@ live state from `parseConnectivityHtml` — "unreachable — messages queue
 until it's back" while down, "connecting…" while yellow. Best effort by
 design: the connectivity page is HTML the core formats for humans (parsing
 ceiling above), and the modal stays fully useful without it.
+
+## Relay score (karma, VENDORISSUES #393)
+
+Each SMTP attempt on a relay leaves a weight in `velta_smtp_karma`. The last
+10 hours reorder the relays that come after the pin.
+
+- **Keys:** `ui.velta.karma` is the score blob the screens read, an object
+  of `{addr: {s: score, n: samples}}`. `ui.velta.karma_salt` is the salt of
+  the network key. Both are ui config: per device, not synced. The table is
+  `velta_smtp_karma` (`transport_id`, `network_key`, `at`, `weight`), made
+  the first time a score is stored or read.
+- **Weights:** success +1; 4xx and the fake-permanent 5.5.0 −2; timeout −4;
+  connection refused, TLS and other 5xx −8. Recipient 5.1.x / 5.2.x and a
+  plain network drop with no SMTP reply are not stored. A name that does not
+  resolve weighs like a timeout: the resolver keeps its own reason in the
+  log only, so a relay whose domain is gone and a resolver that is down look
+  alike.
+- **Samples:** a relay moves only with 3 samples or more on this network.
+  Under that it ranks 0 and keeps upstream's order.
+- **Window:** 10 hours, no decay inside it. A row ages out at 10 h.
+- **Network:** the key is `sha256(salt || local route address)`. The address
+  is what a UDP connect to 192.0.2.1 / 2001:db8::1 picks as the source. No
+  packet is sent. A public-IP change on the same LAN keeps the key. Wasm and
+  any host where the probe fails share one `unknown` bucket.
+- **Off for one relay:** with fewer than two relays that may send there is
+  nothing to reorder, so no key is made, nothing is stored and nothing is
+  published.
+- **Limits:** the pin still goes first unless it is inside the 300 s backoff,
+  and strict pin is unchanged. The table and both keys are dropped from
+  backups. "Retry on another relay" (#394) takes its next relay in this
+  order too: it reads `upstream_sorted_transports`.
+- **Screens:** web shows the score after the address once `n >= 3`, with
+  "Relay score {score} over the last 10 hours on this network" as the
+  mark's aria-label. KMP shows the same mark and reads the same sentence to
+  TalkBack.
 
 ## Do-not-regress
 
