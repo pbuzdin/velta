@@ -621,8 +621,9 @@ async function resolveAttachmentPath(originalPath, filename) {
 }
 
 // Free-form image cropper over a preview canvas: drag inside the selection to
-// move it, drag the corner handle to resize, drag outside to start a new one.
+// move it, drag any corner handle to resize, drag outside to start a new one.
 // Resolves with the cropped image as a PNG blob, or null on cancel.
+const CROP_CORNERS = ["nw", "ne", "sw", "se"];
 function openImageCropper(imageUrl) {
   return new Promise(resolve => {
     let settled = false;
@@ -641,17 +642,18 @@ function openImageCropper(imageUrl) {
         <div data-wrap class="crop-wrap">
           <canvas data-canvas></canvas>
           <div data-sel class="crop-sel"></div>
-          <div data-handle class="crop-handle"></div>
+          ${CROP_CORNERS.map(c => `<div data-handle data-corner="${c}" class="crop-handle"></div>`).join("")}
         </div>
       </div>
       <div class="crop-acts">
         <button type="button" class="btn-text btn-primary" data-apply>${escapeHtml(t("Apply"))}</button>
         <button type="button" class="btn-text" data-cancelcrop>${escapeHtml(t("Cancel"))}</button>
       </div>`;
-    const { close } = showModal({ title: "Crop image", body, onClose: () => finish(null) });
+    const { close, modal } = showModal({ title: "Crop image", body, onClose: () => finish(null) });
+    modal.classList.add("modal-crop"); // fullscreen presentation ≥601px (see main.css)
     const canvas = body.querySelector("[data-canvas]");
     const sel = body.querySelector("[data-sel]");
-    const handle = body.querySelector("[data-handle]");
+    const handles = [...body.querySelectorAll("[data-handle]")];
     const img = new Image();
     let box = null;   // selection in canvas coordinates { x, y, w, h }
     const drawSel = () => {
@@ -661,8 +663,10 @@ function openImageCropper(imageUrl) {
       sel.style.top = (box.y * k) + "px";
       sel.style.width = (box.w * k) + "px";
       sel.style.height = (box.h * k) + "px";
-      handle.style.left = ((box.x + box.w) * k) + "px";
-      handle.style.top = ((box.y + box.h) * k) + "px";
+      for (const h of handles) {
+        h.style.left = ((h.dataset.corner.includes("w") ? box.x : box.x + box.w) * k) + "px";
+        h.style.top = ((h.dataset.corner.startsWith("n") ? box.y : box.y + box.h) * k) + "px";
+      }
     };
     const canvasPoint = (e) => {
       const r = canvas.getBoundingClientRect();
@@ -686,12 +690,12 @@ function openImageCropper(imageUrl) {
       try { canvas.setPointerCapture(e.pointerId); } catch {}
       e.preventDefault();
     });
-    handle.addEventListener("pointerdown", e => {
+    for (const h of handles) h.addEventListener("pointerdown", e => {
       const p = canvasPoint(e);
-      drag = { mode: "resize", sx: p.x, sy: p.y, orig: { ...box } };
+      drag = { mode: "resize", corner: h.dataset.corner, sx: p.x, sy: p.y, orig: { ...box } };
       // touch-action:none (inline above) + capture: the handle sits on a
       // scrollable modal, and Android cancelled every resize drag otherwise.
-      try { handle.setPointerCapture(e.pointerId); } catch {}
+      try { h.setPointerCapture(e.pointerId); } catch {}
       e.preventDefault();
       e.stopPropagation();
     });
@@ -709,10 +713,18 @@ function openImageCropper(imageUrl) {
         box.x = Math.min(Math.max(0, drag.orig.x + (p.x - drag.sx)), canvas.width - drag.orig.w);
         box.y = Math.min(Math.max(0, drag.orig.y + (p.y - drag.sy)), canvas.height - drag.orig.h);
       } else if (drag.mode === "resize") {
-        // bottom-right handle — the top-left corner stays anchored
+        // The dragged corner follows the pointer (clamped to the canvas); the
+        // opposite corner stays anchored and clamps the dragged edge, so the
+        // box shrinks instead of flipping when you drag past it.
         const x2 = Math.min(Math.max(0, p.x), canvas.width);
         const y2 = Math.min(Math.max(0, p.y), canvas.height);
-        box = { x: drag.orig.x, y: drag.orig.y, w: Math.max(0, x2 - drag.orig.x), h: Math.max(0, y2 - drag.orig.y) };
+        const west = drag.corner.includes("w");
+        const north = drag.corner.startsWith("n");
+        const x = west ? Math.min(x2, drag.orig.x + drag.orig.w) : drag.orig.x;
+        const y = north ? Math.min(y2, drag.orig.y + drag.orig.h) : drag.orig.y;
+        const xEast = west ? drag.orig.x + drag.orig.w : Math.max(x2, drag.orig.x);
+        const ySouth = north ? drag.orig.y + drag.orig.h : Math.max(y2, drag.orig.y);
+        box = { x, y, w: xEast - x, h: ySouth - y };
       } else {
         // "new": selection spans from the drag start point to the pointer
         const x2 = Math.min(Math.max(0, p.x), canvas.width);
