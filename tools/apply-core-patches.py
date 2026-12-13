@@ -6048,7 +6048,8 @@ async fn test_velta_smtp_recipient_does_not_rotate() -> Result<()> {
     VeltaSmtpErr = b'%',
 
     /// Velta patch (#394): relay address this message must be sent through.
-    /// Cleared after a successful send. Unset means the normal pin order.
+    /// Cleared when that send is over, sent or failed for good; a plain
+    /// retry drops it. Unset means the normal pin order.
     VeltaSmtpBind = b'!',
 }
 """,
@@ -6085,6 +6086,24 @@ pub async fn resend_msg_via(context: &Context, msg_id: MsgId, addr: &str) -> Res
     crate::smtp::velta_resend_via(context, msg_id, addr).await
 }
 
+""",
+    ),
+    dict(
+        id="#394 plain retry drops the bind (chat.rs)",
+        file="core/src/chat.rs",
+        applied="crate::smtp::velta_clear_bind(context, *msg_id).await?;",
+        anchor="""pub async fn resend_msgs(context: &Context, msg_ids: &[MsgId]) -> Result<()> {
+    resend_msgs_ext(context, msg_ids, None).await
+}
+""",
+        where="replace",
+        text="""pub async fn resend_msgs(context: &Context, msg_ids: &[MsgId]) -> Result<()> {
+    // Velta patch (#394): a plain retry goes back to the normal relay order.
+    for msg_id in msg_ids {
+        crate::smtp::velta_clear_bind(context, *msg_id).await?;
+    }
+    resend_msgs_ext(context, msg_ids, None).await
+}
 """,
     ),
     dict(
@@ -6197,7 +6216,8 @@ pub(crate) async fn velta_other_relay(
 
 /// Velta patch (#394): re-queue `msg_id` bound to `addr`. An empty `addr`
 /// picks [velta_other_relay]. The bind is the transport address, stored on
-/// the message until that send succeeds.
+/// the message until that send is over: it goes when the message is sent and
+/// when the send fails for good, and a plain retry drops it.
 pub(crate) async fn velta_resend_via(context: &Context, msg_id: MsgId, addr: &str) -> Result<()> {
     let mut msg = Message::load_from_db(context, msg_id).await?;
     if msg.from_id != ContactId::SELF {
@@ -6229,7 +6249,8 @@ pub(crate) async fn velta_resend_via(context: &Context, msg_id: MsgId, addr: &st
     };
     msg.param.set(crate::param::Param::VeltaSmtpBind, chosen);
     msg.update_param(context).await?;
-    crate::chat::resend_msgs(context, &[msg_id]).await
+    // The plain resend_msgs drops a bind; this one was just set.
+    crate::chat::resend_msgs_ext(context, &[msg_id], None).await
 }
 
 /// True when the bound relay is gone: the smtp row is dropped and the
@@ -6264,6 +6285,7 @@ async fn velta_prepare_bind(context: &Context, smtp: &mut Smtp, rowid: i64) -> R
         if let Some(mut failed) = Message::load_from_db_optional(context, msg_id).await? {
             message::set_msg_failed(context, &mut failed, "That relay is not available.").await?;
         }
+        velta_clear_bind(context, msg_id).await?;
         return Ok(true);
     };
     if smtp
@@ -6283,12 +6305,95 @@ fn velta_release_bind(smtp: &mut Smtp) {
     }
 }
 
+/// Velta patch (#394): drops the bind, so a later plain retry uses the
+/// normal relay order. Called whenever the bound send is over.
+pub(crate) async fn velta_clear_bind(context: &Context, msg_id: MsgId) -> Result<()> {
+    let Some(mut msg) = Message::load_from_db_optional(context, msg_id).await? else {
+        return Ok(());
+    };
+    if msg.param.get(crate::param::Param::VeltaSmtpBind).is_some() {
+        msg.param.remove(crate::param::Param::VeltaSmtpBind);
+        msg.update_param(context).await?;
+    }
+    Ok(())
+}
+
+/// Velta patch (#394): `send_msg_to_smtp` kept a bound row queued because
+/// its relay did not connect. The batch goes on; the caller retries after
+/// the idle.
+#[derive(Debug)]
+struct VeltaBoundPending;
+
+impl std::fmt::Display for VeltaBoundPending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "The relay of this message did not connect")
+    }
+}
+
+impl std::error::Error for VeltaBoundPending {}
+
+/// Velta patch (#394): the relay of a bound row did not connect. The wake
+/// counts toward the retry limit. Until the retries are spent the row stays
+/// queued (true). Then the message fails with the connect error and the
+/// bind is dropped (false).
+async fn velta_bound_unreachable(context: &Context, rowid: i64, err: Option<&str>) -> Result<bool> {
+    let Some(msg_id) = context
+        .sql
+        .query_row_optional("SELECT msg_id FROM smtp2 WHERE id=?", (rowid,), |row| {
+            row.get::<_, MsgId>(0)
+        })
+        .await?
+    else {
+        return Ok(false);
+    };
+    // Not bound any more: nothing here is left to do.
+    let Some(addr) = Message::load_from_db_optional(context, msg_id)
+        .await?
+        .and_then(|msg| msg.velta_smtp_bind())
+        .map(|addr| addr.trim().to_string())
+        .filter(|addr| !addr.is_empty())
+    else {
+        return Ok(false);
+    };
+    let spent = context
+        .sql
+        .execute(
+            "UPDATE smtp2 SET retries=retries+1 WHERE id=? AND retries<6",
+            (rowid,),
+        )
+        .await?
+        == 0;
+    if !spent {
+        info!(
+            context,
+            "Relay {addr} did not connect for row {rowid}; retried after the idle."
+        );
+        return Ok(true);
+    }
+    context
+        .sql
+        .execute("DELETE FROM smtp2 WHERE id=?", (rowid,))
+        .await?;
+    // The bubble shows why this relay never took the message.
+    velta_stamp_attempt(context, Some(msg_id), &addr, err).await;
+    let Some(mut msg) = Message::load_from_db_optional(context, msg_id).await? else {
+        return Ok(false);
+    };
+    let text = msg
+        .velta_smtp_err()
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "Number of retries exceeded the limit.".to_string());
+    message::set_msg_failed(context, &mut msg, &text).await?;
+    velta_clear_bind(context, msg_id).await?;
+    Ok(false)
+}
+
 """,
     ),
     dict(
         id="#394 prepare the bind (smtp.rs)",
         file="core/src/smtp.rs",
-        applied="velta_prepare_bind(context, smtp, rowid)",
+        applied="if velta_bound_unreachable(",
         anchor="""    smtp.velta_skip.clear();
     if let Err(err) = smtp
         .connect_configured(context)
@@ -6304,6 +6409,7 @@ fn velta_release_bind(smtp: &mut Smtp) {
     if velta_prepare_bind(context, smtp, rowid).await? {
         return Ok(());
     }
+    let velta_bound = smtp.velta_only.is_some();
     if let Err(err) = smtp
         .connect_configured(context)
         .await
@@ -6311,6 +6417,14 @@ fn velta_release_bind(smtp: &mut Smtp) {
     {
         velta_release_bind(smtp);
         smtp.last_send_error = Some(format!("{err:#}"));
+        if velta_bound {
+            // Only this row needs that relay. It waits for the next wake like
+            // any other retry; the rows behind it are still sent in this one.
+            if velta_bound_unreachable(context, rowid, smtp.last_send_error.as_deref()).await? {
+                return Err(VeltaBoundPending.into());
+            }
+            return Ok(());
+        }
         return Err(err);
     }
 """,
@@ -6333,7 +6447,7 @@ fn velta_release_bind(smtp: &mut Smtp) {
     dict(
         id="#394 release bind when retries are spent (smtp.rs)",
         file="core/src/smtp.rs",
-        applied="velta_release_bind(smtp);\n        return Ok(());\n    }\n",
+        applied="velta_clear_bind(context, msg_id).await?;\n        velta_release_bind(smtp);\n        return Ok(());",
         anchor="""            message::set_msg_failed(context, &mut msg, &text).await?;
         }
         return Ok(());
@@ -6342,6 +6456,7 @@ fn velta_release_bind(smtp: &mut Smtp) {
         where="replace",
         text="""            message::set_msg_failed(context, &mut msg, &text).await?;
         }
+        velta_clear_bind(context, msg_id).await?;
         velta_release_bind(smtp);
         return Ok(());
     }
@@ -6350,7 +6465,7 @@ fn velta_release_bind(smtp: &mut Smtp) {
     dict(
         id="#394 clear the bind after a successful send (smtp.rs)",
         file="core/src/smtp.rs",
-        applied="Param::VeltaSmtpBind).is_some()",
+        applied="velta_clear_bind(context, msg_id).await?;\n\n            let sent_to_len",
         anchor="""                .execute("DELETE FROM smtp2 WHERE id=?", (rowid,))
                 .await?;
 
@@ -6359,12 +6474,7 @@ fn velta_release_bind(smtp: &mut Smtp) {
         where="replace",
         text="""                .execute("DELETE FROM smtp2 WHERE id=?", (rowid,))
                 .await?;
-            if let Some(mut msg) = Message::load_from_db_optional(context, msg_id).await? {
-                if msg.param.get(crate::param::Param::VeltaSmtpBind).is_some() {
-                    msg.param.remove(crate::param::Param::VeltaSmtpBind);
-                    msg.update_param(context).await?;
-                }
-            }
+            velta_clear_bind(context, msg_id).await?;
 
             let sent_to_len = sent_to_set.len();
 """,
@@ -6380,6 +6490,69 @@ fn velta_release_bind(smtp: &mut Smtp) {
         text="""    velta_release_bind(smtp);
     match status {
         SendResult::Retry => Err(format_err!("Retry")),
+""",
+    ),
+    dict(
+        id="#394 failure drops the bind (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="velta_clear_bind(context, msg_id).await?;\n        }\n    };\n\n    velta_release_bind(smtp);",
+        anchor="""                .execute("DELETE FROM smtp2 WHERE id=?", (rowid,))
+                .await?;
+        }
+    };
+
+    velta_release_bind(smtp);
+""",
+        where="replace",
+        text="""                .execute("DELETE FROM smtp2 WHERE id=?", (rowid,))
+                .await?;
+            velta_clear_bind(context, msg_id).await?;
+        }
+    };
+
+    velta_release_bind(smtp);
+""",
+    ),
+    dict(
+        id="#394 bound rows do not stop the batch (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="Err(err) if err.is::<VeltaBoundPending>()",
+        anchor="""    for rowid in rowids {
+        send_msg_to_smtp(context, connection, rowid)
+            .await
+            .context("Failed to send message")?;
+    }
+""",
+        where="replace",
+        text="""    let mut velta_bound_pending = false;
+    for rowid in rowids {
+        match send_msg_to_smtp(context, connection, rowid).await {
+            // Velta patch (#394): a bound row whose relay did not connect
+            // waits for the next wake. The rows behind it are still sent.
+            Err(err) if err.is::<VeltaBoundPending>() => velta_bound_pending = true,
+            res => res.context("Failed to send message")?,
+        }
+    }
+""",
+    ),
+    dict(
+        id="#394 bound rows retry after the batch (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="if velta_bound_pending {",
+        anchor="""            .context("Failed to send MDNs")?;
+    }
+    Ok(())
+}
+""",
+        where="replace",
+        text="""            .context("Failed to send MDNs")?;
+    }
+    // Velta patch (#394): the scheduler retries "Retry" after the idle.
+    if velta_bound_pending {
+        bail!("Retry");
+    }
+    Ok(())
+}
 """,
     ),
     dict(
@@ -6424,6 +6597,103 @@ async fn test_velta_other_relay() -> Result<()> {
         "foo@example.net"
     );
     let _ = id_bar;
+    Ok(())
+}
+
+""",
+    ),
+    dict(
+        id="#394 bound row test (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="fn test_velta_bound_row_waits_then_fails()",
+        anchor="""async fn rows(t: &TestContext, table: &str, id: u32) -> Result<usize> {
+""",
+        where="before",
+        text="""/// Velta #394: a bound row whose relay does not connect stays queued and
+/// counts toward the retry limit. Once they are spent the message fails
+/// with the connect error and the bind is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_bound_row_waits_then_fails() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    let mut msg = crate::message::Message::new_text("hi".to_string());
+    assert!(
+        crate::chat::send_msg_sync(alice, chat_id, &mut msg)
+            .await
+            .is_err()
+    );
+    alice
+        .assert_warn("No SMTP connection candidates provided")
+        .await;
+    let queued = "SELECT COUNT(*) FROM smtp2 WHERE msg_id=?";
+    let retries = "SELECT retries FROM smtp2 WHERE msg_id=?";
+    let mut msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    msg.param
+        .set(crate::param::Param::VeltaSmtpBind, "down@example.net");
+    msg.update_param(alice).await?;
+    let rowid: i64 = alice
+        .sql
+        .query_row("SELECT id FROM smtp2 WHERE msg_id=?", (msg.id,), |row| {
+            row.get(0)
+        })
+        .await?;
+    let err = Some("SMTP connection failure: Failed to connect to any SMTP server");
+
+    // Not spent: the wake counts, the row waits, the bind stays.
+    assert!(super::velta_bound_unreachable(alice, rowid, err).await?);
+    assert_eq!(alice.sql.count(retries, (msg.id,)).await?, 1);
+    assert!(alice.sql.exists(queued, (msg.id,)).await?);
+    let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    assert_eq!(msg.state, crate::message::MessageState::OutPending);
+    assert_eq!(msg.velta_smtp_bind().as_deref(), Some("down@example.net"));
+
+    // Spent: the row goes, the message fails with the connect error, and
+    // the relay is on the message like any other attempt.
+    alice
+        .sql
+        .execute("UPDATE smtp2 SET retries=6 WHERE id=?", (rowid,))
+        .await?;
+    assert!(!super::velta_bound_unreachable(alice, rowid, err).await?);
+    assert!(!alice.sql.exists(queued, (msg.id,)).await?);
+    let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    assert_eq!(msg.state, crate::message::MessageState::OutFailed);
+    assert_eq!(msg.error.as_deref(), err);
+    assert_eq!(msg.velta_smtp_via().as_deref(), Some("down@example.net"));
+    assert!(msg.velta_smtp_bind().is_none());
+    alice
+        .assert_warn(&format!("{} failed: {}", msg.id, err.unwrap_or_default()))
+        .await;
+    Ok(())
+}
+
+/// Velta #394: a plain retry drops the bind, also when the send that
+/// follows fails at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_plain_retry_drops_the_bind() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    let mut msg = crate::message::Message::new_text("hi".to_string());
+    assert!(
+        crate::chat::send_msg_sync(alice, chat_id, &mut msg)
+            .await
+            .is_err()
+    );
+    alice
+        .assert_warn("No SMTP connection candidates provided")
+        .await;
+    let mut msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    msg.param
+        .set(crate::param::Param::VeltaSmtpBind, "bar@example.net");
+    msg.update_param(alice).await?;
+
+    // Offline the resend gets no further than the queue.
+    let _ = crate::chat::resend_msgs(alice, &[msg.id]).await;
+    let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    assert!(msg.velta_smtp_bind().is_none());
     Ok(())
 }
 

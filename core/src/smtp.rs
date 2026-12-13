@@ -574,7 +574,8 @@ pub(crate) async fn velta_other_relay(
 
 /// Velta patch (#394): re-queue `msg_id` bound to `addr`. An empty `addr`
 /// picks [velta_other_relay]. The bind is the transport address, stored on
-/// the message until that send succeeds.
+/// the message until that send is over: it goes when the message is sent and
+/// when the send fails for good, and a plain retry drops it.
 pub(crate) async fn velta_resend_via(context: &Context, msg_id: MsgId, addr: &str) -> Result<()> {
     let mut msg = Message::load_from_db(context, msg_id).await?;
     if msg.from_id != ContactId::SELF {
@@ -606,7 +607,8 @@ pub(crate) async fn velta_resend_via(context: &Context, msg_id: MsgId, addr: &st
     };
     msg.param.set(crate::param::Param::VeltaSmtpBind, chosen);
     msg.update_param(context).await?;
-    crate::chat::resend_msgs(context, &[msg_id]).await
+    // The plain resend_msgs drops a bind; this one was just set.
+    crate::chat::resend_msgs_ext(context, &[msg_id], None).await
 }
 
 /// True when the bound relay is gone: the smtp row is dropped and the
@@ -641,6 +643,7 @@ async fn velta_prepare_bind(context: &Context, smtp: &mut Smtp, rowid: i64) -> R
         if let Some(mut failed) = Message::load_from_db_optional(context, msg_id).await? {
             message::set_msg_failed(context, &mut failed, "That relay is not available.").await?;
         }
+        velta_clear_bind(context, msg_id).await?;
         return Ok(true);
     };
     if smtp
@@ -658,6 +661,89 @@ fn velta_release_bind(smtp: &mut Smtp) {
     if smtp.velta_only.take().is_some() {
         smtp.disconnect();
     }
+}
+
+/// Velta patch (#394): drops the bind, so a later plain retry uses the
+/// normal relay order. Called whenever the bound send is over.
+pub(crate) async fn velta_clear_bind(context: &Context, msg_id: MsgId) -> Result<()> {
+    let Some(mut msg) = Message::load_from_db_optional(context, msg_id).await? else {
+        return Ok(());
+    };
+    if msg.param.get(crate::param::Param::VeltaSmtpBind).is_some() {
+        msg.param.remove(crate::param::Param::VeltaSmtpBind);
+        msg.update_param(context).await?;
+    }
+    Ok(())
+}
+
+/// Velta patch (#394): `send_msg_to_smtp` kept a bound row queued because
+/// its relay did not connect. The batch goes on; the caller retries after
+/// the idle.
+#[derive(Debug)]
+struct VeltaBoundPending;
+
+impl std::fmt::Display for VeltaBoundPending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "The relay of this message did not connect")
+    }
+}
+
+impl std::error::Error for VeltaBoundPending {}
+
+/// Velta patch (#394): the relay of a bound row did not connect. The wake
+/// counts toward the retry limit. Until the retries are spent the row stays
+/// queued (true). Then the message fails with the connect error and the
+/// bind is dropped (false).
+async fn velta_bound_unreachable(context: &Context, rowid: i64, err: Option<&str>) -> Result<bool> {
+    let Some(msg_id) = context
+        .sql
+        .query_row_optional("SELECT msg_id FROM smtp2 WHERE id=?", (rowid,), |row| {
+            row.get::<_, MsgId>(0)
+        })
+        .await?
+    else {
+        return Ok(false);
+    };
+    // Not bound any more: nothing here is left to do.
+    let Some(addr) = Message::load_from_db_optional(context, msg_id)
+        .await?
+        .and_then(|msg| msg.velta_smtp_bind())
+        .map(|addr| addr.trim().to_string())
+        .filter(|addr| !addr.is_empty())
+    else {
+        return Ok(false);
+    };
+    let spent = context
+        .sql
+        .execute(
+            "UPDATE smtp2 SET retries=retries+1 WHERE id=? AND retries<6",
+            (rowid,),
+        )
+        .await?
+        == 0;
+    if !spent {
+        info!(
+            context,
+            "Relay {addr} did not connect for row {rowid}; retried after the idle."
+        );
+        return Ok(true);
+    }
+    context
+        .sql
+        .execute("DELETE FROM smtp2 WHERE id=?", (rowid,))
+        .await?;
+    // The bubble shows why this relay never took the message.
+    velta_stamp_attempt(context, Some(msg_id), &addr, err).await;
+    let Some(mut msg) = Message::load_from_db_optional(context, msg_id).await? else {
+        return Ok(false);
+    };
+    let text = msg
+        .velta_smtp_err()
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "Number of retries exceeded the limit.".to_string());
+    message::set_msg_failed(context, &mut msg, &text).await?;
+    velta_clear_bind(context, msg_id).await?;
+    Ok(false)
 }
 
 impl Smtp {
@@ -1125,6 +1211,7 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
     if velta_prepare_bind(context, smtp, rowid).await? {
         return Ok(());
     }
+    let velta_bound = smtp.velta_only.is_some();
     if let Err(err) = smtp
         .connect_configured(context)
         .await
@@ -1132,6 +1219,14 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
     {
         velta_release_bind(smtp);
         smtp.last_send_error = Some(format!("{err:#}"));
+        if velta_bound {
+            // Only this row needs that relay. It waits for the next wake like
+            // any other retry; the rows behind it are still sent in this one.
+            if velta_bound_unreachable(context, rowid, smtp.last_send_error.as_deref()).await? {
+                return Err(VeltaBoundPending.into());
+            }
+            return Ok(());
+        }
         return Err(err);
     }
 
@@ -1184,6 +1279,7 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
                 .unwrap_or_else(|| "Number of retries exceeded the limit.".to_string());
             message::set_msg_failed(context, &mut msg, &text).await?;
         }
+        velta_clear_bind(context, msg_id).await?;
         velta_release_bind(smtp);
         return Ok(());
     }
@@ -1286,12 +1382,7 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
                 .sql
                 .execute("DELETE FROM smtp2 WHERE id=?", (rowid,))
                 .await?;
-            if let Some(mut msg) = Message::load_from_db_optional(context, msg_id).await? {
-                if msg.param.get(crate::param::Param::VeltaSmtpBind).is_some() {
-                    msg.param.remove(crate::param::Param::VeltaSmtpBind);
-                    msg.update_param(context).await?;
-                }
-            }
+            velta_clear_bind(context, msg_id).await?;
 
             let sent_to_len = sent_to_set.len();
             debug_assert!(sent_to_len > 0);
@@ -1339,6 +1430,7 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
                 .sql
                 .execute("DELETE FROM smtp2 WHERE id=?", (rowid,))
                 .await?;
+            velta_clear_bind(context, msg_id).await?;
         }
     };
 
@@ -1401,10 +1493,14 @@ pub(crate) async fn send_smtp_messages(context: &Context, connection: &mut Smtp)
         .await?;
 
     info!(context, "Selected rows from SMTP queue: {rowids:?}.");
+    let mut velta_bound_pending = false;
     for rowid in rowids {
-        send_msg_to_smtp(context, connection, rowid)
-            .await
-            .context("Failed to send message")?;
+        match send_msg_to_smtp(context, connection, rowid).await {
+            // Velta patch (#394): a bound row whose relay did not connect
+            // waits for the next wake. The rows behind it are still sent.
+            Err(err) if err.is::<VeltaBoundPending>() => velta_bound_pending = true,
+            res => res.context("Failed to send message")?,
+        }
     }
 
     // although by slow sending, ratelimit may have been expired meanwhile,
@@ -1414,6 +1510,10 @@ pub(crate) async fn send_smtp_messages(context: &Context, connection: &mut Smtp)
         send_mdns(context, connection)
             .await
             .context("Failed to send MDNs")?;
+    }
+    // Velta patch (#394): the scheduler retries "Retry" after the idle.
+    if velta_bound_pending {
+        bail!("Retry");
     }
     Ok(())
 }

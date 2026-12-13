@@ -285,7 +285,8 @@ pub enum Param {
     VeltaSmtpErr = b'%',
 
     /// Velta patch (#394): relay address this message must be sent through.
-    /// Cleared after a successful send. Unset means the normal pin order.
+    /// Cleared when that send is over, sent or failed for good; a plain
+    /// retry drops it. Unset means the normal pin order.
     VeltaSmtpBind = b'!',
 }
 

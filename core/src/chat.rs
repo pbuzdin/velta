@@ -4822,6 +4822,10 @@ pub(crate) async fn save_copy_in_self_talk(
 ///
 /// This is primarily intended to make existing webxdcs available to new chat members.
 pub async fn resend_msgs(context: &Context, msg_ids: &[MsgId]) -> Result<()> {
+    // Velta patch (#394): a plain retry goes back to the normal relay order.
+    for msg_id in msg_ids {
+        crate::smtp::velta_clear_bind(context, *msg_id).await?;
+    }
     resend_msgs_ext(context, msg_ids, None).await
 }
 
