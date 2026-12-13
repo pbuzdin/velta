@@ -14,12 +14,13 @@ on:
         description: 'Cache-warm run: build deps like a release, no DMG or updater bundle (saves the Rust cache only on master)'
         type: boolean
         default: false
-  # Cache warm: the Rust cache is saved ONLY from master and restored by
-  # tags (a tag cache is private to that tag, so every release started cold).
-  # Deps change only with a lockfile / manifest, so the push trigger is
-  # limited to those; a weekly run keeps the entry inside GitHub's 7-day
-  # unused-cache eviction and re-saves it after a runner image bumps the
-  # preinstalled Rust (that changes rust-cache's environment hash).
+  # Cache warm: the Rust cache and the built sidecars are saved ONLY from
+  # master and restored by tags (a tag cache is private to that tag, so
+  # every release started cold). Deps change only with a lockfile /
+  # manifest, so the push trigger is limited to those; a weekly run keeps
+  # the entry inside GitHub's 7-day unused-cache eviction and re-saves it
+  # after a runner image bumps the preinstalled Rust (that changes
+  # rust-cache's environment hash).
   push:
     branches: [master]
     paths:
@@ -107,9 +108,13 @@ jobs:
             ./velta-kmp/native/rpc-shim
             ./velta-app/src-tauri
 
+      # Restore-only: the Save step after the smoke test writes it, and only
+      # from master (actions/cache has no save-if of its own). A tag save is
+      # private to that tag — the next release cannot read it — so it only
+      # takes space from the master entries that releases do read.
       - name: Restore built sidecars
         id: sidecar
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             velta-kmp/native/rpc-shim/target/aarch64-apple-darwin/release/velta-rpc-server
@@ -139,6 +144,16 @@ jobs:
             | VELTA_ACCOUNTS_DIR="$RUNNER_TEMP/accounts" "$B-universal-apple-darwin" 2>/dev/null | head -c 400 )
           echo "$REPLY"
           echo "$REPLY" | grep -q deltachat_core_version
+      # Saved after the smoke test above, so only a sidecar that answered a
+      # call is cached. Never on a hit — that entry already exists.
+      - name: Save built sidecars (master only)
+        if: github.ref == 'refs/heads/master' && steps.sidecar.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            velta-kmp/native/rpc-shim/target/aarch64-apple-darwin/release/velta-rpc-server
+            velta-kmp/native/rpc-shim/target/x86_64-apple-darwin/release/velta-rpc-server
+          key: sidecar-macos-aarch64-x86_64-rust1.98-release-${{ steps.sidecar-key.outputs.hash }}
 
       - name: Install frontend bundler (esbuild)
         working-directory: ./velta-app

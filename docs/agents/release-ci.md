@@ -282,11 +282,30 @@ Rules the caches live by — break one and the failure mode is below:
   has a blind spot — fix the key, never delete the check.
 - **Signed artifacts are never cached.** Signing reruns every time; only
   unsigned bundles are cached.
+- **Only master writes.** A cache entry is readable by the ref that saved
+  it and by the default branch, nothing else: a PR or tag entry serves that
+  one PR/tag alone and still counts against the repo's 10 GB. Every writer
+  in the PR/release workflows is master-gated — `rust-cache` `save-if`,
+  `actions/cache/restore` plus a master-only `actions/cache/save`,
+  `setup-gradle` `cache-read-only` — pinned by
+  `tests/ci-cache-scope.test.mjs`. The bundle and APK caches are
+  restore-only (their key hashes every source file and the version, so no
+  master run can produce a later release's entry). `build-windows-cross.yml`
+  and `wasm-core-opt-in.yml` keep the combined `actions/cache@`: off the
+  release path, where a same-branch re-run is the only reader.
 - **Release runs always miss** (the version bump changes `tauri.conf.json`,
   which `src-tauri/**` hashes) — releases pay the full build by design, so
   a stale-version installer is impossible.
 - **Caches evict after ~7 idle days** (GitHub policy): the first build of a
-  quiet week is cold (~10–19m); every subsequent run hits.
+  quiet week is cold (~10–19m); every subsequent run hits. GitHub also
+  evicts least-recently-used entries once the repo passes 10 GB, whatever
+  they are. 2026-12-13: nine PR-private entries from `build-kmp.yml`
+  (2.6 GB) took the store to 10.3 GB and overnight the master sidecar and
+  macOS Rust entries were gone. When a release starts cold, read
+  `gh cache list --limit 100` first; a `warm_only` dispatch on master
+  rebuilds the sidecar/Rust entries. `setup-gradle` ends every key with the
+  commit SHA, so each master push leaves a new ~300 MB set: the
+  `prune-cache` job in `build-kmp.yml` keeps the newest six per key family.
 - When a cache key changes shape (as in #377's early-record fix), the first
   run after the change is a cold run that re-saves under the new key; the
   second run proves the hit path plus the identity checks.

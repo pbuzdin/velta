@@ -104,11 +104,15 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (moving branch, Dependabot updates)
 
+      # Saved from master only; PRs restore master's entry (the key is the
+      # lockfile, so it matches unless the PR changes it). A PR entry is
+      # private to that PR and ~1 GB — see the eviction note in build-kmp.yml.
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: core
           shared-key: core-patches
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
