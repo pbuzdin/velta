@@ -61,6 +61,34 @@ test("cropper fills the modal: measured fit, DPR-sharp backing, tokens", () => {
   assert.match(css, /\.crop-sel \{[^}]*border: 2px solid var\(--text\);/);
 });
 
+test("crop modal fills the window on desktop/tablet", () => {
+  // openImageCropper tags the modal; ≥601px overrides the 33%-pane column.
+  assert.match(cv, /modal\.classList\.add\("modal-crop"\)/);
+  assert.match(css, /@media \(min-width: 601px\) \{[\s\S]*?\.modal\.modal-crop \{[^}]*width: var\(--vw\);/,
+    "fullscreen width overrides the clamp(300px, 33vw, 420px) column");
+  assert.match(css, /\.modal\.modal-crop \{[^}]*height: var\(--dvh\);/,
+    "full height, not the list-bar-stopped task-modal height");
+  assert.match(css, /\.modal\.modal-crop \.modal-body \{ flex: 1; \}/,
+    "the stage gets every row under the head");
+});
+
+test("all four crop corners are draggable", () => {
+  // The source is read verbatim, so the corner list and the templated handle
+  // are asserted as written (data-corner comes from the list at runtime).
+  assert.match(cv, /CROP_CORNERS = \["nw", "ne", "sw", "se"\]/);
+  assert.match(cv, /CROP_CORNERS\.map\(c => `<div data-handle data-corner="\$\{c\}" class="crop-handle"><\/div>`\)/);
+  // Handles carry their corner into the drag; the resize branch anchors the
+  // opposite corner per axis instead of the old top-left-only anchor.
+  assert.match(cv, /corner: h\.dataset\.corner/);
+  assert.match(cv, /drag\.corner\.includes\("w"\)/);
+  assert.match(cv, /drag\.corner\.startsWith\("n"\)/);
+  // drawSel positions every handle, not just the old bottom-right one.
+  assert.match(cv, /for \(const h of handles\)/);
+  // Diagonal cursor pairs.
+  assert.match(css, /\.crop-handle\[data-corner="nw"\], \.crop-handle\[data-corner="se"\] \{ cursor: nwse-resize; \}/);
+  assert.match(css, /\.crop-handle\[data-corner="ne"\], \.crop-handle\[data-corner="sw"\] \{ cursor: nesw-resize; \}/);
+});
+
 test("the strip explains WHY a photo sends as-is, at stage time", () => {
   assert.match(cv, /_photoSkipNote\(pm\) \{/);
   assert.match(cv, /sniffImage\(bytes\)/, "verdict from the bytes, like the send path");
