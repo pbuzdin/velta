@@ -4,6 +4,7 @@ import { otherRelayChoices } from "./relay-retry.js";
 import { prepareBuiltinXdc } from "./builtin-xdc.js";
 import { formatTime, formatDay, formatDateTime, formatServerUrl, messageInfoState, messageInfoReactions, formatBytes, timeTag, stampTime, formatDuration, serviceChipsHtml, isAvifAttachment } from "./format.js";
 import { withTimeout } from "./load-retry.js";
+import { CROP_CORNERS, CROP_MIN_SIZE, cropBoxBetween, cropCornerPoint, moveCropBox, resizeCropBox } from "./crop-geometry.js";
 import { escapeHtml, escapeAttr, ticksSvg, setVideoLightboxOpener, noteGestureSwipe, hapticTick } from "./components.js";
 import { bindMenuToggle, showActionBar, showContextMenu, showMessageSheet, showModal, showStickerPicker, closeAllPopups, confirmDeleteMessagesModal, confirmModal, toast, openImageLightbox, openVideoLightbox, CLOSE_SVG, uiZoom } from "./ui.js";
 import { DIAGNOSTICS_CHAT_ID, diagnosticRow, wireDiagCopy } from "./diagnostics.js";
@@ -649,7 +650,7 @@ async function resolveAttachmentPath(originalPath, filename) {
 // Free-form image cropper over a preview canvas: drag inside the selection to
 // move it, drag any corner handle to resize, drag outside to start a new one.
 // Resolves with the cropped image as a PNG blob, or null on cancel.
-const CROP_CORNERS = ["nw", "ne", "sw", "se"];
+// The selection math lives in crop-geometry.js (pure, tested by behaviour).
 function openImageCropper(imageUrl) {
   return new Promise(resolve => {
     let settled = false;
@@ -690,8 +691,9 @@ function openImageCropper(imageUrl) {
       sel.style.width = (box.w * k) + "px";
       sel.style.height = (box.h * k) + "px";
       for (const h of handles) {
-        h.style.left = ((h.dataset.corner.includes("w") ? box.x : box.x + box.w) * k) + "px";
-        h.style.top = ((h.dataset.corner.startsWith("n") ? box.y : box.y + box.h) * k) + "px";
+        const at = cropCornerPoint(box, h.dataset.corner);
+        h.style.left = (at.x * k) + "px";
+        h.style.top = (at.y * k) + "px";
       }
     };
     const canvasPoint = (e) => {
@@ -736,32 +738,20 @@ function openImageCropper(imageUrl) {
       if (!drag) return;
       const p = canvasPoint(e);
       if (drag.mode === "move") {
-        box.x = Math.min(Math.max(0, drag.orig.x + (p.x - drag.sx)), canvas.width - drag.orig.w);
-        box.y = Math.min(Math.max(0, drag.orig.y + (p.y - drag.sy)), canvas.height - drag.orig.h);
+        box = moveCropBox(drag.orig, p.x - drag.sx, p.y - drag.sy, canvas.width, canvas.height);
       } else if (drag.mode === "resize") {
-        // The dragged corner follows the pointer (clamped to the canvas); the
-        // opposite corner stays anchored and clamps the dragged edge, so the
-        // box shrinks instead of flipping when you drag past it.
-        const x2 = Math.min(Math.max(0, p.x), canvas.width);
-        const y2 = Math.min(Math.max(0, p.y), canvas.height);
-        const west = drag.corner.includes("w");
-        const north = drag.corner.startsWith("n");
-        const x = west ? Math.min(x2, drag.orig.x + drag.orig.w) : drag.orig.x;
-        const y = north ? Math.min(y2, drag.orig.y + drag.orig.h) : drag.orig.y;
-        const xEast = west ? drag.orig.x + drag.orig.w : Math.max(x2, drag.orig.x);
-        const ySouth = north ? drag.orig.y + drag.orig.h : Math.max(y2, drag.orig.y);
-        box = { x, y, w: xEast - x, h: ySouth - y };
+        // The dragged corner follows the pointer; the opposite corner stays
+        // anchored and the selection shrinks instead of flipping.
+        box = resizeCropBox(drag.orig, drag.corner, p.x, p.y, canvas.width, canvas.height);
       } else {
         // "new": selection spans from the drag start point to the pointer
-        const x2 = Math.min(Math.max(0, p.x), canvas.width);
-        const y2 = Math.min(Math.max(0, p.y), canvas.height);
-        box = { x: Math.min(drag.sx, x2), y: Math.min(drag.sy, y2), w: Math.abs(x2 - drag.sx), h: Math.abs(y2 - drag.sy) };
+        box = cropBoxBetween(drag.sx, drag.sy, p.x, p.y, canvas.width, canvas.height);
       }
       drawSel();
     }
     function endDrag() {
       if (!drag) return;
-      if (box.w < 12 || box.h < 12) box = drag.orig; // discard accidental taps
+      if (box.w < CROP_MIN_SIZE || box.h < CROP_MIN_SIZE) box = drag.orig; // discard accidental taps
       drag = null;
       drawSel();
     }

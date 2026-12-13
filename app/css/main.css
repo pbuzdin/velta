@@ -1958,6 +1958,10 @@ button.reaction-chip { font: inherit; color: inherit; }
 .crop-handle { position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border: 2px solid var(--text); border-radius: 5px; background: rgba(11,11,16,.6); touch-action: none; }
 .crop-handle[data-corner="nw"], .crop-handle[data-corner="se"] { cursor: nwse-resize; }
 .crop-handle[data-corner="ne"], .crop-handle[data-corner="sw"] { cursor: nesw-resize; }
+/* Touch: the 20px square is a 44px target. What you see does not change. */
+@media (pointer: coarse) {
+  .crop-handle::after { content: ""; position: absolute; inset: -12px; }
+}
 .crop-acts { display: flex; gap: 8px; justify-content: center; }
 /* Staged video: 16:9 poster button that plays in Velta's lightbox. The box
    drops overflow: hidden so the focus ring draws outside, on the strip. */
