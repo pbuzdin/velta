@@ -183,6 +183,8 @@ data class RelayCard(
     val enabled: Boolean = true,
     /** The address new messages go out through (pin, else configured, else first). */
     val sending: Boolean = false,
+    /** #393 score once this network has 3 samples. Null until then. */
+    val karma: Int? = null,
     /** #391 last connect or SMTP error for this relay. */
     val lastError: String? = null,
 )
@@ -221,6 +223,30 @@ internal fun relaySendAddr(addrs: List<String>, pin: String?, configured: String
     }
     return match(pin) ?: match(configured) ?: addrs.firstOrNull()
 }
+
+/** `ui.velta.karma` from core (#393). Scores with fewer than 3 samples are dropped. */
+internal const val RELAY_KARMA_MIN = 3
+
+internal fun relayKarma(json: String?): Map<String, Int> {
+    if (json.isNullOrBlank()) return emptyMap()
+    val obj = runCatching { Json.parseToJsonElement(json) }.getOrNull() as? JsonObject ?: return emptyMap()
+    val out = HashMap<String, Int>()
+    for ((addr, value) in obj) {
+        val row = value as? JsonObject ?: continue
+        val n = (row["n"] as? JsonPrimitive)?.content?.toLongOrNull() ?: continue
+        val s = (row["s"] as? JsonPrimitive)?.content?.toLongOrNull() ?: continue
+        if (n >= RELAY_KARMA_MIN) out[addr] = s.toInt()
+    }
+    return out
+}
+
+/** The score as the relay card shows it (#393; app.js `.relay-karma`): "+1" or "-8". */
+internal fun relayKarmaText(score: Int): String = if (score > 0) "+$score" else score.toString()
+
+/** What TalkBack reads for that mark: [spoken] is the translated
+ *  "Relay score {score} over the last 10 hours on this network". */
+internal fun relayKarmaLabel(score: Int, spoken: String): String =
+    spoken.replace("{score}", relayKarmaText(score))
 
 /**
  * Parsed QR (core `Qr` oneOf, tagged by `kind`). Only the fields the join

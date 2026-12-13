@@ -158,6 +158,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import org.velta.kmp.core.ChatListItem
 import org.velta.kmp.core.MessageObject
+import org.velta.kmp.core.relayKarmaLabel
+import org.velta.kmp.core.relayKarmaText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -3266,17 +3268,29 @@ private fun RelayCardItem(
     onRemove: () -> Unit,
 ) {
     val meta = card.metadata
+    // #393: the bare score is only a number to TalkBack. The address line
+    // then gets the web's aria-label for it (app.js openRelaysModal,
+    // .relay-karma).
+    val scoreLabel = card.karma?.let {
+        relayKarmaLabel(it, L.t("Relay score {score} over the last 10 hours on this network"))
+    }
     val marks = buildList {
         if (card.sending) add(L.t("· sending"))
         if (!card.enabled) add(L.t("off"))
+        card.karma?.let { add(relayKarmaText(it)) }
     }
+    val scoreSemantics = scoreLabel?.let { label ->
+        Modifier.semantics {
+            contentDescription = (listOf(card.addr) + marks.dropLast(1) + label).joinToString(", ")
+        }
+    } ?: Modifier
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (marks.isEmpty()) card.addr else "${card.addr} ${marks.joinToString(" ")}",
                 fontWeight = FontWeight.SemiBold,
                 color = if (card.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).then(scoreSemantics),
             )
             RelayFlag("C", meta?.hasTurn == true)
             RelayFlag("I", meta?.irohRelay != null)

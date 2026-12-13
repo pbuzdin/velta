@@ -7992,6 +7992,16 @@ async function openRelaysModal() {
     let metaByAddr = null;
     try { metaByAddr = (await withTimeout(core.getServerMetadata?.(), RELAY_EXTRA_TIMEOUT_MS, "get_server_metadata")) || null; } catch { /* old core / stall: flags stay "not known yet" */ }
     if (!accountIsCurrent(epoch)) return;
+    // #393: scores for this network. Absent until a relay has 3 samples.
+    const karmaByAddr = new Map();
+    try {
+      const raw = JSON.parse(await core.getConfig("ui.velta.karma") || "{}");
+      if (raw && typeof raw === "object") {
+        for (const [addr, row] of Object.entries(raw)) {
+          if (row && row.n >= 3 && Number.isFinite(row.s)) karmaByAddr.set(String(addr).toLowerCase(), row.s);
+        }
+      }
+    } catch { /* old core, or no samples yet */ }
     // #391: last connect or SMTP error per relay, this device.
     const lastErrByAddr = new Map();
     try {
@@ -8048,6 +8058,9 @@ async function openRelaysModal() {
         : isVia && failedOver
           ? ` <span class="relay-sending">${escapeHtml(t("· sending (failover)"))}</span>`
           : "";
+      const karma = karmaByAddr.get((tr.addr || "").toLowerCase());
+      const karmaText = karma == null ? "" : karma > 0 ? "+" + karma : String(karma);
+      const karmaMark = karma == null ? "" : ` <span class="relay-karma" aria-label="${escapeHtml(t("Relay score {score} over the last 10 hours on this network", { score: karmaText }))}">${escapeHtml(karmaText)}</span>`;
       const offMark = relayOn ? "" : ` <span class="relay-off-chip">${escapeHtml(t("off"))}</span>`;
       const lastErr = lastErrByAddr.get((tr.addr || "").toLowerCase());
       const lastErrHtml = lastErr ? `<div class="relay-row-status">${escapeHtml(lastErr)}</div>` : "";
@@ -8055,7 +8068,7 @@ async function openRelaysModal() {
       if (!relayOn) row.classList.add("relay-off");
       row.innerHTML = `
         <div class="relay-line">
-          <span class="relay-addr">${escapeHtml(tr.addr)}${sendMark}${offMark}${hint}</span>
+          <span class="relay-addr">${escapeHtml(tr.addr)}${sendMark}${karmaMark}${offMark}${hint}</span>
           <span class="relay-flags">${relayFlagsHtml(tr.addr, metaByAddr?.[tr.addr] || null)}</span>
         </div>
         ${lastErrHtml}
