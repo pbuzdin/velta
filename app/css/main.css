@@ -1578,7 +1578,7 @@ html[data-theme="brutal"] .msg-fail-badge { color: #3d3405; background: rgba(229
   border-radius: 12px; border: 1px solid var(--border, rgba(244,244,244,.16));
   background: transparent; color: var(--text); font: inherit; cursor: pointer;
 }
-.relay-retry-list button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.relay-retry-list button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
   .relay-retry-list button:hover { background: var(--bg-hover); }
 }
