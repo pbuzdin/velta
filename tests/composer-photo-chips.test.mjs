@@ -61,6 +61,48 @@ test("cropper fills the modal: measured fit, DPR-sharp backing, tokens", () => {
   assert.match(css, /\.crop-sel \{[^}]*border: 2px solid var\(--text\);/);
 });
 
+test("crop modal fills the window on desktop/tablet", () => {
+  // openImageCropper tags the modal; ≥601px overrides the 33%-pane column.
+  assert.match(cv, /modal\.classList\.add\("modal-crop"\)/);
+  assert.match(css, /@media \(min-width: 601px\) \{[\s\S]*?\.modal\.modal-crop \{[^}]*width: var\(--vw\);/,
+    "fullscreen width overrides the clamp(300px, 33vw, 420px) column");
+  assert.match(css, /\.modal\.modal-crop \{[^}]*height: var\(--dvh\);/,
+    "full height, not the list-bar-stopped task-modal height");
+  assert.match(css, /\.modal\.modal-crop \.modal-body \{ flex: 1; \}/,
+    "the stage gets every row under the head");
+});
+
+test("all four crop corners are draggable", () => {
+  // The selection math is crop-geometry.js and is tested by behaviour in
+  // tests/crop-geometry.test.mjs. Here only the wiring: the cropper uses it
+  // for every corner, the move, the new selection and the tap guard.
+  assert.match(cv, /import \{ CROP_CORNERS, CROP_MIN_SIZE, cropBoxBetween, cropCornerPoint, moveCropBox, resizeCropBox \} from "\.\/crop-geometry\.js";/);
+  assert.match(cv, /CROP_CORNERS\.map\(c => `<div data-handle data-corner="\$\{c\}" class="crop-handle"><\/div>`\)/);
+  // A handle carries its corner into the drag.
+  assert.match(cv, /corner: h\.dataset\.corner/);
+  assert.match(cv, /box = resizeCropBox\(drag\.orig, drag\.corner, p\.x, p\.y, canvas\.width, canvas\.height\);/);
+  assert.match(cv, /box = moveCropBox\(drag\.orig, p\.x - drag\.sx, p\.y - drag\.sy, canvas\.width, canvas\.height\);/);
+  assert.match(cv, /box = cropBoxBetween\(drag\.sx, drag\.sy, p\.x, p\.y, canvas\.width, canvas\.height\);/);
+  assert.match(cv, /if \(box\.w < CROP_MIN_SIZE \|\| box\.h < CROP_MIN_SIZE\) box = drag\.orig;/);
+  // drawSel positions every handle from its corner, not just the old
+  // bottom-right one.
+  assert.match(cv, /for \(const h of handles\) \{\s*const at = cropCornerPoint\(box, h\.dataset\.corner\);/);
+  // The inline math is gone: one place decides what a drag does.
+  assert.doesNotMatch(cv, /drag\.corner\.includes\("w"\)/);
+  assert.doesNotMatch(cv, /box\.x = Math\.min\(Math\.max\(0, drag\.orig\.x/);
+  // Diagonal cursor pairs.
+  assert.match(css, /\.crop-handle\[data-corner="nw"\], \.crop-handle\[data-corner="se"\] \{ cursor: nwse-resize; \}/);
+  assert.match(css, /\.crop-handle\[data-corner="ne"\], \.crop-handle\[data-corner="sw"\] \{ cursor: nesw-resize; \}/);
+});
+
+test("on touch a crop handle is a 44px target", () => {
+  // The visible square stays 20px; a coarse pointer gets 12px more on every
+  // side through the pseudo-element.
+  assert.match(css, /\.crop-handle \{ position: absolute; width: 20px; height: 20px;/);
+  const block = css.slice(css.indexOf("@media (pointer: coarse) {", css.indexOf(".crop-handle")));
+  assert.match(block.slice(0, block.indexOf("\n}\n")), /\.crop-handle::after \{ content: ""; position: absolute; inset: -12px; \}/);
+});
+
 test("the strip explains WHY a photo sends as-is, at stage time", () => {
   assert.match(cv, /_photoSkipNote\(pm\) \{/);
   assert.match(cv, /sniffImage\(bytes\)/, "verdict from the bytes, like the send path");

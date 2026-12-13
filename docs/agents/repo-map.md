@@ -32,6 +32,8 @@ The full annotated tree from AGENTS.md §2, per-file notes included (AGENTS.md k
 │   │   ├── webrtc-loop.js    # PWA Loop over WebRTC data channels (#468): Velta-message signaling (non-trickle, xdc status updates), no TURN, DTLS fingerprint pin, per-contact opt-in, chat + files (OPFS stream / 150 MB memory cap) — engine only, not wired to UI yet; scripts/e2e-webrtc-loop.mjs
 │   │   ├── markdown.js       # escape-first message markdown: bold/italic/underline, links, lists + bot command extraction
 │   │   ├── image-compress.js # outgoing photo → lossy WebP when it clearly pays (size-gated, renderer-side canvas, #81)
+│   │   ├── crop-geometry.js  # image cropper selection math, pure: move, resize from any of the four corners without flipping, new selection — tests/crop-geometry.test.mjs
+│   │   ├── relay-retry.js    # #394 which relays a failed message may be retried through: paused relays and the one that failed are out — tests/relay-retry.test.mjs
 │   │   ├── bare-links.js     # scheme-less link detection (t.me/x, example.com) for markdown.js: TLD tiers, boundaries (#85)
 │   │   ├── mentions.js       # @mentions: "@Name (XXXX)" parser (fingerprint code, rename/duplicate-proof), mentionsMe, composer member picker (listbox) — docs/mentions.md
 │   │   ├── hashtags.js       # #hashtag detection for markdown.js (#134): Unicode/Cyrillic, ≥1 letter (#123 is not a tag), word-start only, ≤64 chars
