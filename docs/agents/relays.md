@@ -202,9 +202,12 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
   message on a chosen address (`Param::VeltaSmtpBind`). An empty choice
   picks the next relay in this send order, skipping the address in Sent via,
   paused relays, and refusing when strict pin is on. While the bind is set
-  the wake dials only that relay. A successful send clears it. The order is
-  this send order (pin first, or last during the 300s backoff), not the
-  reputation table from #393.
+  the wake dials only that relay. The bind lasts for that one send: it goes
+  when the message is sent and when the send fails for good, and a plain
+  retry drops it. If the bound relay does not connect, the row waits for
+  the next wake like any other retry and the messages behind it are still
+  sent. The order is this send order (pin first, or last during the 300s
+  backoff), not the reputation table from #393.
 - **Return to the pin:** when a connection is live on another transport
   (failover, or the user just pinned a different relay) and the pin is not
   backing off, the next send drops that connection and reconnects with the

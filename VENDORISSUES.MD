@@ -1005,16 +1005,42 @@ driven end to end. Re-anchor on core upgrades.
 
 ### #394. Retry a failed message on another relay (core/src/smtp.rs)
 
-**Status: patched locally (quilt ops "#394 …").** `resend_message_via`
-stores the chosen address on the message (`Param::VeltaSmtpBind`) and
-re-queues it. An empty address picks the next candidate in send order
-(pin first, last during `VELTA_PIN_BACKOFF`), skipping the Sent via
-address and paused relays. Strict pin returns an error: only the pin may
-send. While the bind is set, that wake connects only to that address, so
-same-burst failover does not rotate away from it. A missing or paused
-bind fails the message with "That relay is not available." A successful
-send clears the bind. Reputation order is #393 and is not in this patch.
-Test: `test_velta_other_relay`. Re-anchor on core upgrades.
+**Status: patched locally (quilt ops "#394 …", 18 ops, 6 files).**
+`resend_message_via` stores the chosen address on the message
+(`Param::VeltaSmtpBind`) and re-queues it. An empty address picks the next
+candidate in send order (pin first, last during `VELTA_PIN_BACKOFF`),
+skipping the Sent via address and paused relays. Strict pin returns an
+error: only the pin may send. While the bind is set, that wake connects
+only to that address, so same-burst failover does not rotate away from it.
+
+The bind lasts for that one send. It goes when the message is sent and
+when the send is over for good: a `Failure`, the retry limit, or a relay
+that is gone (paused, or strict pin on another address), which fails the
+message with "That relay is not available." A plain `resend_msgs` drops it
+too, so a retry after a failure is back on the normal order. In the first
+push only a success cleared it: a failed bound message kept its relay and
+a plain retry went there again.
+
+A bound row whose relay does not connect does not hold the queue. In the
+first push that connect failure came back as an error from
+`send_msg_to_smtp`, which ends the batch, and the row's retry count only
+moved after a connect. Every message queued behind it waited until the
+relay returned. Now the wake counts toward the limit, the row stays
+queued, and `send_smtp_messages` goes on with the rows behind it and
+returns "Retry" at the end, which keeps the scheduler's 30 s cadence. When
+the retries are spent the message fails with the connect error
+(`velta_bound_unreachable`).
+
+Web: a third button on the failed bubble and a context-menu item open a
+modal with "Next relay" and each live relay's address
+(`app/js/relay-retry.js`). On touch the bubble's action buttons move under
+the bubble, 44px each. KMP has the same item in the message sheet and the
+same dialog (`RelayRetry.kt`); the RPC goes through the JSON-lines shim,
+which needed no change. Reputation order is #393 and is not in this patch.
+Tests: `test_velta_other_relay`, `test_velta_bound_row_waits_then_fails`,
+`test_velta_plain_retry_drops_the_bind`, `tests/relay-retry.test.mjs`,
+`RelayRetryRulesTest`. Nothing drives a bound send against an SMTP server.
+Re-anchor on core upgrades.
 
 ### #684. First-unread lookup is an N+1 walk (deltachat-jsonrpc/src/api.rs)
 
