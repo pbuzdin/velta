@@ -6115,7 +6115,7 @@ private fun MessageAvatar(sender: SenderFace, onOpen: (() -> Unit)?) {
         } else {
             Modifier.clickable(
                 role = androidx.compose.ui.semantics.Role.Button,
-                onClickLabel = L.t("Open profile"),
+                onClickLabel = L.t("Open profile of {name}").replace("{name}", sender.name),
                 onClick = onOpen,
             )
         },

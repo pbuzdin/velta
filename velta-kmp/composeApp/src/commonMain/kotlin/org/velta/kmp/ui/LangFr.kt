@@ -407,6 +407,7 @@ internal object LangFr {
         "Open" to "Ouvrir",
         "Open it in Velta, or get the file here: {link}" to "Ouvrez-le dans Velta, ou récupérez le fichier ici : {link}",
         "Open link" to "Ouvrir le lien",
+        "Open profile of {name}" to "Ouvrir le profil de {name}",
         "Orange" to "Orange",
         "Original" to "Original",
         "Others scan this to reach you with verified encryption" to "Les autres le scannent pour vous joindre avec un chiffrement vérifié",
