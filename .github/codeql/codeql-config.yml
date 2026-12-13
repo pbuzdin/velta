@@ -1,0 +1,24 @@
+name: Velta CodeQL config
+
+# Skip code Velta does not maintain: the vendored chatmail core (changed only
+# through tools/apply-core-patches.py), generated files, vendored third-party
+# code, and build output.
+paths-ignore:
+  - core/**
+  # Vendored third-party JavaScript and crates.
+  - app/vendor/**
+  - docs/research/wasm-patches/support/vendor-crates/**
+  - "**/node_modules/**"
+  # Generated design pages and KMP sources.
+  - docs/design-*.html
+  - design/velta-design-system.html
+  - velta-kmp/composeApp/src/commonMain/kotlin/org/velta/kmp/ui/VeltaTokens.kt
+  - velta-kmp/composeApp/src/commonMain/kotlin/org/velta/kmp/ui/EmojiData.kt
+  - velta-kmp/composeApp/src/commonMain/kotlin/org/velta/kmp/ui/VeltaIcons.kt
+  - velta-kmp/composeApp/src/commonMain/kotlin/org/velta/kmp/ui/VeltaLogomark.kt
+  - velta-kmp/composeApp/src/commonMain/kotlin/org/velta/kmp/ui/LangRu.kt
+  - velta-kmp/composeApp/src/commonMain/kotlin/org/velta/kmp/ui/LangFr.kt
+  # Tauri's generated Android project, and bundle output.
+  - velta-app/src-tauri/gen/**
+  - velta-app/dist/**
+  - "**/dist/**"
