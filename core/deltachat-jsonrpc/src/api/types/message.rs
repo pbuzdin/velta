@@ -53,6 +53,9 @@ pub struct MessageObject {
     /// An error text, if there is one.
     error: Option<String>,
 
+    /// Velta patch (#391): relay address that sent this message, or last tried.
+    sent_via: Option<String>,
+
     timestamp: i64,
     sort_timestamp: i64,
 
@@ -228,6 +231,8 @@ impl MessageObject {
                 .to_u32()
                 .context("state conversion to number failed")?,
             error: message.error(),
+
+            sent_via: message.velta_smtp_via(),
 
             timestamp: message.get_timestamp(),
             sort_timestamp: message.get_sort_timestamp(),

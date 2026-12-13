@@ -7898,7 +7898,7 @@ async function openRelaysModal() {
   body.innerHTML = `
     <div data-list><div class="p2p-hint" style="opacity:.6">${escapeHtml(t("Loading…"))}</div></div>
     <div style="margin-top:10px"><button type="button" class="btn-text" data-add>${escapeHtml(t("Add relay…"))}</button></div>
-    <div class="relay-auto"><label><input type="checkbox" data-send-strict><span>${escapeHtml(t("Only send via the pinned relay"))}</span></label><p class="relay-auto-hint">${escapeHtml(t("No fallback: if the pinned relay fails, messages wait for it. Receiving still uses every relay. Applies to this device."))}</p></div>
+    <div class="relay-auto"><label><input type="checkbox" data-send-strict aria-describedby="relay-strict-hint"><span>${escapeHtml(t("Only send via the pinned relay"))}</span></label><p id="relay-strict-hint" class="relay-auto-hint">${escapeHtml(t("No fallback: if the pinned relay fails, messages wait for it. Receiving still uses every relay. Applies to this device."))}</p></div>
     <div class="relay-auto"><label><input type="checkbox" data-auto-add><span>${escapeHtml(t("Add relays automatically"))}</span></label><p class="relay-auto-hint">${escapeHtml(t("Velta may onboard extra relays by itself so mail keeps flowing. Off — you pick the relays."))}</p></div>
     <div class="relay-legend" aria-hidden="true"><span class="relay-pair"><span class="relay-flag">C</span><span>${escapeHtml(t("calls (TURN)"))}</span></span><span class="relay-pair"><span class="relay-flag">I</span><span>${escapeHtml(t("iroh transfers"))}</span></span><span class="relay-pair"><span class="relay-flag">P</span><span>${escapeHtml(t("push notifications"))}</span></span><span class="relay-pair"><span class="relay-flag">D</span><span>${escapeHtml(t("instant delivery"))}</span></span><span class="relay-pair"><span class="relay-flag">W</span><span>${escapeHtml(t("web endpoints"))}</span></span><span class="relay-pair"><span class="relay-dot"></span><span>${escapeHtml(t("offered by the relay"))}</span></span></div>`;
   showModal({ title: "Relays", body });
@@ -7992,6 +7992,17 @@ async function openRelaysModal() {
     let metaByAddr = null;
     try { metaByAddr = (await withTimeout(core.getServerMetadata?.(), RELAY_EXTRA_TIMEOUT_MS, "get_server_metadata")) || null; } catch { /* old core / stall: flags stay "not known yet" */ }
     if (!accountIsCurrent(epoch)) return;
+    // #391: last connect or SMTP error per relay, this device.
+    const lastErrByAddr = new Map();
+    try {
+      const raw = JSON.parse(await core.getConfig("ui.velta.smtp_last_error") || "{}");
+      if (raw && typeof raw === "object") {
+        for (const [addr, text] of Object.entries(raw)) {
+          if (typeof text === "string" && text) lastErrByAddr.set(String(addr).toLowerCase(), text);
+        }
+      }
+    } catch { /* old core, or no error yet */ }
+    if (!accountIsCurrent(epoch)) return;
     listEl.replaceChildren();
     // #286: say plainly when sending fell back from the pinned relay, or
     // (strict) that it is waiting for it.
@@ -8038,6 +8049,8 @@ async function openRelaysModal() {
           ? ` <span class="relay-sending">${escapeHtml(t("· sending (failover)"))}</span>`
           : "";
       const offMark = relayOn ? "" : ` <span class="relay-off-chip">${escapeHtml(t("off"))}</span>`;
+      const lastErr = lastErrByAddr.get((tr.addr || "").toLowerCase());
+      const lastErrHtml = lastErr ? `<div class="relay-row-status">${escapeHtml(lastErr)}</div>` : "";
       row.className = "relay-card";
       if (!relayOn) row.classList.add("relay-off");
       row.innerHTML = `
@@ -8045,6 +8058,7 @@ async function openRelaysModal() {
           <span class="relay-addr">${escapeHtml(tr.addr)}${sendMark}${offMark}${hint}</span>
           <span class="relay-flags">${relayFlagsHtml(tr.addr, metaByAddr?.[tr.addr] || null)}</span>
         </div>
+        ${lastErrHtml}
         ${relayDetailsHtml(metaByAddr?.[tr.addr] || null, st?.quota)}
         <div class="relay-actions">${primary ? demote : `<button type="button" class="btn-text" data-sendvia>${escapeHtml(t("Use for sending"))}</button>`}${core.setTransportEnabled ? `<button type="button" class="btn-text" data-toggle>${escapeHtml(relayOn ? t("Disable") : t("Enable"))}</button>` : ""}<button type="button" class="btn-text" data-remove style="color:var(--danger)">${escapeHtml(t("Remove"))}</button></div>`;
       // W flag: probe the relay's C3 endpoints (probeC3Relay). In the Tauri

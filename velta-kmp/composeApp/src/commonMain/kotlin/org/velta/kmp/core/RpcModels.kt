@@ -2,6 +2,9 @@ package org.velta.kmp.core
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Wire models for the subset of the deltachat JSON-RPC surface P1 consumes.
@@ -87,6 +90,8 @@ data class MessageObject(
     val dimensionsWidth: Int? = null,
     val dimensionsHeight: Int? = null,
     val error: String? = null,
+    /** #391 relay that sent this message, or last tried. */
+    val sentVia: String? = null,
     /** Core `receivedTimestamp` (seconds) — message info "Received". */
     val receivedTimestamp: Long = 0,
     /** Core mime_modified: an HTML original exists (no Edit, msg-edit.js). */
@@ -178,6 +183,8 @@ data class RelayCard(
     val enabled: Boolean = true,
     /** The address new messages go out through (pin, else configured, else first). */
     val sending: Boolean = false,
+    /** #391 last connect or SMTP error for this relay. */
+    val lastError: String? = null,
 )
 
 /** One row of `list_transport_states` (core patch #189). */
@@ -189,6 +196,18 @@ internal data class TransportState(
 
 /** Pin key the web writes (`rpc-core.js` SEND_TRANSPORT_KEY). Per device. */
 internal const val SEND_TRANSPORT_KEY = "ui.velta.send_transport"
+
+/** `ui.velta.smtp_last_error` from core (#391). Addr → last error text. */
+internal fun relayLastErrors(json: String?): Map<String, String> {
+    if (json.isNullOrBlank()) return emptyMap()
+    val obj = runCatching { Json.parseToJsonElement(json) }.getOrNull() as? JsonObject ?: return emptyMap()
+    val out = HashMap<String, String>()
+    for ((addr, value) in obj) {
+        val text = (value as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: continue
+        out[addr] = text
+    }
+    return out
+}
 
 /**
  * Which address is "sending": a pin that names a configured transport,
