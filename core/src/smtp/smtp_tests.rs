@@ -643,6 +643,66 @@ async fn test_velta_relay_karma_orders_after_min_samples() -> Result<()> {
     Ok(())
 }
 
+/// Velta #393: one live relay stores nothing, not even the salt. Two live
+/// relays do. A name that does not resolve weighs like a timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_relay_karma_needs_two_live_relays() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let t = &tcm.unconfigured().await;
+    transport::add_pseudo_transport(t, "foo@example.net").await?;
+    let [(id_foo, _)] = super::sorted_transports(t).await?[..] else {
+        panic!("one transport");
+    };
+    super::velta_karma_note(t, id_foo, super::VELTA_KARMA_OK).await?;
+    assert!(!t.sql.table_exists("velta_smtp_karma").await?);
+    assert!(
+        t.get_ui_config(super::VELTA_KARMA_SALT_KEY)
+            .await?
+            .is_none()
+    );
+    assert!(t.get_ui_config(super::VELTA_KARMA_KEY).await?.is_none());
+
+    // A second relay that is paused leaves one relay to send: still nothing.
+    transport::add_pseudo_transport(t, "bar@example.net").await?;
+    crate::transport::velta_set_transport_enabled(t, "bar@example.net", false).await?;
+    super::velta_karma_note(t, id_foo, super::VELTA_KARMA_OK).await?;
+    assert!(!t.sql.table_exists("velta_smtp_karma").await?);
+
+    // Two live relays: the first note makes the table, the salt and the score.
+    crate::transport::velta_set_transport_enabled(t, "bar@example.net", true).await?;
+    super::velta_karma_note(t, id_foo, super::VELTA_KARMA_OK).await?;
+    assert!(t.sql.table_exists("velta_smtp_karma").await?);
+    assert_eq!(
+        t.get_ui_config(super::VELTA_KARMA_SALT_KEY)
+            .await?
+            .map(|salt| salt.len()),
+        Some(64)
+    );
+    assert!(
+        t.get_ui_config(super::VELTA_KARMA_KEY)
+            .await?
+            .unwrap_or_default()
+            .contains("foo@example.net")
+    );
+
+    // A name that does not resolve weighs like a timeout. A plain drop
+    // still weighs nothing.
+    let dns = anyhow::anyhow!(
+        "SMTP connection failure: Could not find DNS resolutions for relay.example:465. \
+         Check server hostname and your network"
+    );
+    assert_eq!(
+        super::velta_karma_weight_connect(&dns),
+        Some(super::VELTA_KARMA_MED)
+    );
+    let reset = anyhow::Error::from(std::io::Error::new(
+        std::io::ErrorKind::ConnectionReset,
+        "reset",
+    ));
+    assert_eq!(super::velta_karma_weight_connect(&reset), None);
+    Ok(())
+}
+
 async fn sorted_transport_ids(t: &TestContext) -> Result<Vec<u32>> {
     let transports = super::sorted_transports(t).await?;
     Ok(transports

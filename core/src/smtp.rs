@@ -617,16 +617,29 @@ async fn velta_karma_publish(context: &Context, rows: &[(u32, String, i64, i64)]
     Ok(())
 }
 
+/// Velta #393: whether a score can change an order at all: two relays or
+/// more that may send. With one live relay there is nothing to reorder, so
+/// no network key is made, nothing is stored and nothing is published.
+async fn velta_karma_matters(context: &Context) -> Result<bool> {
+    let disabled = crate::transport::velta_disabled_transports(context).await?;
+    let live = ConfiguredLoginParam::load_all(context)
+        .await?
+        .into_iter()
+        .filter(|(_, lp)| !disabled.contains(&lp.addr.to_lowercase()))
+        .count();
+    Ok(live >= 2)
+}
+
 async fn velta_karma_sort(
     context: &Context,
     transports: &mut [(u32, ConfiguredLoginParam)],
 ) -> Result<()> {
+    if transports.len() < 2 || !velta_karma_matters(context).await? {
+        return Ok(());
+    }
     let key = velta_karma_network_key(context).await?;
     let rows = velta_karma_rows(context, &key).await?;
     velta_karma_publish(context, &rows).await?;
-    if transports.len() < 2 {
-        return Ok(());
-    }
     let mut rank = std::collections::BTreeMap::<u32, i64>::new();
     let mut any = false;
     for (id, _addr, score, samples) in &rows {
@@ -652,7 +665,7 @@ async fn velta_karma_sort(
 }
 
 async fn velta_karma_note(context: &Context, transport_id: u32, weight: i32) -> Result<()> {
-    if weight == 0 {
+    if weight == 0 || !velta_karma_matters(context).await? {
         return Ok(());
     }
     let key = velta_karma_network_key(context).await?;
@@ -710,6 +723,13 @@ fn velta_karma_weight_smtp(err: &async_smtp::error::Error) -> Option<i32> {
 
 fn velta_karma_weight_text(text: &str) -> Option<i32> {
     let lower = text.to_ascii_lowercase();
+    // Velta's resolver reports an empty answer as its own error and keeps
+    // the resolver's reason in the log only, so a name that does not exist
+    // and a resolver that is down look alike. Either way the relay is not
+    // reachable from here: a timeout's weight, not the relay's own refusal.
+    if lower.contains("could not find dns resolutions") {
+        return Some(VELTA_KARMA_MED);
+    }
     if lower.contains("certificate")
         || lower.contains("tls")
         || lower.contains("handshake")
