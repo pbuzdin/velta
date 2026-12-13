@@ -23,11 +23,14 @@ import org.velta.kmp.AppHolder
 import org.velta.kmp.ui.BACKGROUND_CONNECTION_KEY
 import org.velta.kmp.ui.SCHED_ALARM_PAD_MS
 import org.velta.kmp.ui.SCHED_KEY
+import org.velta.kmp.ui.SCHED_NEXT_KEY
+import org.velta.kmp.ui.SCHED_RETRIES_KEY
 import org.velta.kmp.ui.SEND_LATER_KEY
 import org.velta.kmp.ui.backgroundConnectionOn
-import org.velta.kmp.ui.SCHED_NEXT_KEY
 import org.velta.kmp.ui.schedAlarmAfterPassFor
 import org.velta.kmp.ui.schedNextFromPrefs
+import org.velta.kmp.ui.schedRetries
+import org.velta.kmp.ui.schedRetriesAfter
 
 /** One alarm for the next scheduled send. Exact when the user granted
  *  SCHEDULE_EXACT_ALARM, otherwise inexact (Doze may deliver it late). */
@@ -72,18 +75,34 @@ object SchedAlarm {
     internal fun nextFromPrefs(platform: AndroidCorePlatform): Long? =
         schedNextFromPrefs(platform.pref(SCHED_NEXT_KEY), platform.pref(SCHED_KEY), System.currentTimeMillis())
 
+    /** When to fire after a pass, or after a re-arm that stands in for one. */
+    internal fun afterPass(platform: AndroidCorePlatform, sent: Boolean, retries: Int): Long? =
+        schedAlarmAfterPassFor(
+            nextFromPrefs(platform),
+            enabled = platform.pref(SEND_LATER_KEY) != "0",
+            locked = platform.isAppLocked(),
+            now = System.currentTimeMillis(),
+            sent = sent,
+            retries = retries,
+        )
+
+    private fun streak(platform: AndroidCorePlatform) = schedRetries(platform.pref(SCHED_RETRIES_KEY))
+
+    /** Re-arm from the plain prefs: after boot, an update, a clock change or
+     *  the exact-alarm grant. Not a wake, so the streak stands as it was. */
     fun rearmFromPrefs(context: Context) {
         val platform = AndroidCorePlatform(context)
-        arm(
-            context,
-            schedAlarmAfterPassFor(
-                nextFromPrefs(platform),
-                enabled = platform.pref(SEND_LATER_KEY) != "0",
-                locked = platform.isAppLocked(),
-                now = System.currentTimeMillis(),
-                sent = true,
-            ),
-        )
+        arm(context, afterPass(platform, sent = true, retries = streak(platform)))
+    }
+
+    /** A wake that could not even try: the profile is locked, or no job
+     *  slot was free. One more on the streak, so the next wake is further
+     *  out than a minute — or than the second a due item re-arms at. */
+    fun rearmAfterFailedWake(context: Context) {
+        val platform = AndroidCorePlatform(context)
+        val retries = schedRetriesAfter(sent = false, streak(platform))
+        platform.setPref(SCHED_RETRIES_KEY, retries.toString())
+        arm(context, afterPass(platform, sent = false, retries = retries - 1))
     }
 }
 
@@ -100,7 +119,7 @@ class SchedAlarmReceiver : BroadcastReceiver() {
             return
         }
         if (platform.isAppLocked()) {
-            SchedAlarm.rearmFromPrefs(app)
+            SchedAlarm.rearmAfterFailedWake(app)
             return
         }
         if (backgroundConnectionOn(platform.pref(BACKGROUND_CONNECTION_KEY))) {
@@ -109,7 +128,7 @@ class SchedAlarmReceiver : BroadcastReceiver() {
         // A receiver must finish within ~10 s even with goAsync(); connecting
         // the core and sending can take up to 45 s. The send runs in a
         // one-shot job instead, which gets minutes.
-        if (!SchedSendJob.schedule(app)) SchedAlarm.rearmFromPrefs(app)
+        if (!SchedSendJob.schedule(app)) SchedAlarm.rearmAfterFailedWake(app)
     }
 }
 
@@ -129,16 +148,13 @@ class SchedSendJob : JobService() {
                 Log.w(TAG, "scheduled send: $t")
             } finally {
                 val p = AndroidCorePlatform(app)
-                SchedAlarm.arm(
-                    app,
-                    schedAlarmAfterPassFor(
-                        SchedAlarm.nextFromPrefs(p),
-                        enabled = p.pref(SEND_LATER_KEY) != "0",
-                        locked = p.isAppLocked(),
-                        now = System.currentTimeMillis(),
-                        sent = sent,
-                    ),
+                // A pass that ran starts the streak over; one that could not adds to it.
+                val retries = schedRetries(p.pref(SCHED_RETRIES_KEY))
+                p.setPref(
+                    SCHED_RETRIES_KEY,
+                    schedRetriesAfter(sent, retries).let { if (it == 0) null else it.toString() },
                 )
+                SchedAlarm.arm(app, SchedAlarm.afterPass(p, sent, retries))
                 jobFinished(params, false)
             }
         }
