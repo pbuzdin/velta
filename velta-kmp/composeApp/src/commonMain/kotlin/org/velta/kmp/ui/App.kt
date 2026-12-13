@@ -4460,7 +4460,7 @@ private fun ProfileScreen(model: AppModel, profile: AppModel.Screen.Profile) {
                 TextButton(onClick = { model.beginLocalName() }) { Text(L.t("Edit name")) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { model.backFromProfile() }) { Text(L.t("Send message")) }
+                TextButton(onClick = { model.sendFromProfile() }) { Text(L.t("Send message")) }
                 if (p.contactId != null) {
                     TextButton(onClick = { model.toggleBlockPeer() }) {
                         Text(
@@ -4630,19 +4630,24 @@ private fun EphemeralDialog(model: AppModel) {
 private fun profileRows(model: AppModel, p: AppModel.ProfileData) {
     val kind = stableChatKind(p.isSelfTalk, p.isDeviceTalk, false, p.chatType)
     val ephKey = L.t("Disappearing messages")
+    val hasChat = p.chatId > 0L
     val rows = buildList {
-        add(L.t("Apps") to p.apps.toString())
-        add(L.t("Photos") to p.photos.toString())
-        add(L.t("Videos") to p.videos.toString())
-        add(L.t("Audio") to p.audio.toString())
-        add(L.t("Files") to p.files.toString())
+        if (hasChat) {
+            add(L.t("Apps") to p.apps.toString())
+            add(L.t("Photos") to p.photos.toString())
+            add(L.t("Videos") to p.videos.toString())
+            add(L.t("Audio") to p.audio.toString())
+            add(L.t("Files") to p.files.toString())
+        }
         if (p.addr.isNotEmpty()) add(L.t("Address") to p.addr)
         p.fingerprint?.let { add(L.t("Profile key") to groupedFpr(it)) }
         add(L.t("Last seen") to relativeLastSeen(p.lastSeenSeconds))
-        add(L.t("Notifications") to if (p.muted) L.t("Off") else L.t("On"))
-        // Stable showChatInfo: groups and 1:1 chats only; admin-only in admin groups.
-        if (showsEphemeralRow(kind)) add(ephKey to ephemeralTimerLabel(p.ephemeralSecs))
-        add(L.t("Storage") to model.storageText)
+        if (hasChat) {
+            add(L.t("Notifications") to if (p.muted) L.t("Off") else L.t("On"))
+            // Stable showChatInfo: groups and 1:1 chats only; admin-only in admin groups.
+            if (showsEphemeralRow(kind)) add(ephKey to ephemeralTimerLabel(p.ephemeralSecs))
+            add(L.t("Storage") to model.storageText)
+        }
     }
     val canSetTimer = canSetEphemeral(kind, p.groupAdminId)
     rows.forEach { (k, v) ->
@@ -5512,7 +5517,14 @@ private fun MessageBubble(
         verticalAlignment = if (sender != null || replyN > 0) Alignment.Bottom else Alignment.Top,
     ) {
         if (sender != null) {
-            MessageAvatar(sender)
+            MessageAvatar(
+                sender,
+                onOpen = if (!selectionMode && message.fromId > 1L) {
+                    { model.openSenderProfile(message.fromId, sender.name) }
+                } else {
+                    null
+                },
+            )
             Spacer(Modifier.size(8.dp))
         }
         if (outgoing && replyN > 0) ThreadSideButton(outgoing = true, label = showLabel) { model.openThread(message) }
@@ -6133,17 +6145,30 @@ private fun threadSender(
     )
 } else null
 
-/** Web <velta-avatar size="42" kind="single"> for an incoming group sender. */
+/** Web <velta-avatar size="42" kind="single"> for an incoming group sender.
+ *  The tap opens that contact's profile (chat-view onAvatar). */
 @Composable
-private fun MessageAvatar(sender: SenderFace) {
-    AvatarTile(
-        name = sender.name,
-        colorHex = sender.colorHex,
-        kind = "single",
-        size = 42.dp,
-        identityFpr = sender.fingerprint,
-        avatarPath = sender.avatarPath,
-    )
+private fun MessageAvatar(sender: SenderFace, onOpen: (() -> Unit)?) {
+    Box(
+        if (onOpen == null) {
+            Modifier
+        } else {
+            Modifier.clickable(
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClickLabel = L.t("Open profile of {name}").replace("{name}", sender.name),
+                onClick = onOpen,
+            )
+        },
+    ) {
+        AvatarTile(
+            name = sender.name,
+            colorHex = sender.colorHex,
+            kind = "single",
+            size = 42.dp,
+            identityFpr = sender.fingerprint,
+            avatarPath = sender.avatarPath,
+        )
+    }
 }
 
 /** Web .velta-video-size/.velta-video-dur chip: 12px on rgba(11,11,16,.86). */

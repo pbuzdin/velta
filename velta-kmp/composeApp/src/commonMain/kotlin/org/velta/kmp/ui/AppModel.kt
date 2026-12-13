@@ -64,7 +64,7 @@ class AppModel(
         data object Join : Screen
         data object Settings : Screen
         data class Chat(val chatId: Long, val title: String, val isGroup: Boolean) : Screen
-        data class Profile(val chatId: Long, val title: String) : Screen
+        data class Profile(val chatId: Long, val title: String, val back: Chat? = null) : Screen
         /** A running webxdc app (P3a runtime): WebView hosts the archive. */
         data class Webxdc(val msgId: Long, val title: String) : Screen
         /** Original HTML mail, or an HTML file. [path] is read by the Android viewer. */
@@ -3185,11 +3185,81 @@ class AppModel(
         sumStorage(chatId, epoch)
     }
 
+    /** Group-message avatar (web openContactProfile). Looks up the 1:1 and
+     *  does not create one. Back returns to the chat underneath. */
+    fun openSenderProfile(contactId: Long, name: String) {
+        if (contactId <= 1L) return
+        val from = screen as? Screen.Chat
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        val epoch = beginProfile()
+        screen = Screen.Profile(0L, name, from)
+        profile = null
+        scope.launch {
+            val chatId = runCatching { veltaCore.chatIdByContactId(id, contactId) }.getOrNull()
+            if (!profileLive(epoch)) return@launch
+            if (chatId != null) {
+                screen = Screen.Profile(chatId, name, from)
+                loadChatMembers(chatId)
+                loadProfile(chatId)
+                sumStorage(chatId, epoch)
+            } else {
+                loadContactProfile(id, contactId, name, epoch)
+            }
+        }
+    }
+
+    /** Send message on a profile opened over another chat. Creates the 1:1
+     *  only when none exists. From the chat's own sheet, this is just Back. */
+    fun sendFromProfile() {
+        val sheet = screen as? Screen.Profile
+        val p = profile
+        if (sheet?.back == null || p == null) {
+            backFromProfile()
+            return
+        }
+        val cid = p.contactId
+        if (cid == null) {
+            backFromProfile()
+            return
+        }
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        scope.launch {
+            try {
+                val chatId = if (profileSendCreatesChat(true, p.chatId)) {
+                    veltaCore.createChatByContactId(id, cid)
+                } else {
+                    p.chatId
+                }
+                if (accountId != id) return@launch
+                val item = chats.firstOrNull { it.id == chatId }
+                    ?: archivedChats.firstOrNull { it.id == chatId }
+                if (item != null) {
+                    openChat(item)
+                } else {
+                    loadChats()
+                    if (accountId != id) return@launch
+                    val fresh = chats.firstOrNull { it.id == chatId }
+                        ?: archivedChats.firstOrNull { it.id == chatId }
+                    if (fresh != null) openChat(fresh)
+                }
+            } catch (t: Throwable) {
+                println("velta-kmp: send from profile failed: $t")
+            }
+        }
+    }
+
     fun backFromProfile() {
         endProfileWalk()
         closeEphemeralDialog()
+        val back = (screen as? Screen.Profile)?.back
+        if (back != null) {
+            screen = back
+            return
+        }
         val p = profile
-        if (p != null) screen = Screen.Chat(p.chatId, p.chatName, false) else screen = Screen.ChatList
+        if (p != null && p.chatId > 0L) screen = Screen.Chat(p.chatId, p.chatName, false) else screen = Screen.ChatList
     }
 
     /** Sum attachment bytes. One id list, then pages of [STORAGE_PAGE]. */
@@ -3326,7 +3396,8 @@ class AppModel(
                 println("velta-kmp: block failed: $t")
                 return@launch
             }
-            loadProfile(p.chatId)
+            if (p.chatId > 0L) loadProfile(p.chatId)
+            else loadContactProfile(id, cid, p.contactName, beginProfile())
         }
     }
 
@@ -3413,6 +3484,54 @@ class AppModel(
             throw t
         } catch (t: Throwable) {
             println("velta-kmp: profile $chatId failed: $t")
+        } finally {
+            profileLoading = false
+        }
+    }
+
+    /** Contact sheet with no 1:1 yet. chatId 0: media, storage, and timers stay off. */
+    private suspend fun loadContactProfile(accountId: Long, contactId: Long, name: String, epoch: Int) {
+        val veltaCore = core ?: return
+        profileLoading = true
+        try {
+            val c = veltaCore.contact(accountId, contactId)
+            val addr = c.address
+            val contactName = contactDisplayName(c).ifBlank { name }
+            val fingerprint = identityFingerprintFromEncrInfo(
+                veltaCore.contactEncryptionInfo(accountId, contactId) ?: "",
+                contactAddr = addr,
+                contactName = contactName,
+            )
+            if (!profileLive(epoch) || this.accountId != accountId) return
+            profile = ProfileData(
+                chatId = 0L,
+                contactId = contactId,
+                chatName = contactName,
+                contactName = contactName,
+                addr = addr,
+                fingerprint = fingerprint,
+                lastSeenSeconds = c.lastSeen,
+                blocked = c.isBlocked,
+                muted = false,
+                ephemeralSecs = 0,
+                isSingle = true,
+                isSelfTalk = false,
+                isDeviceTalk = false,
+                photos = 0,
+                videos = 0,
+                audio = 0,
+                files = 0,
+                apps = 0,
+                chatType = "Single",
+                description = c.status,
+                avatarPath = c.profileImage?.takeIf { it.isNotBlank() },
+                color = c.color,
+            )
+            publishStorage(epoch, "—")
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            println("velta-kmp: contact profile $contactId failed: $t")
         } finally {
             profileLoading = false
         }

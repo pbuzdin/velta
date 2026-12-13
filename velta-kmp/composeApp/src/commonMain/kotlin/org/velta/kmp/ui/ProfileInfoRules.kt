@@ -20,6 +20,13 @@ fun formatStorageBytes(n: Long): String {
     return "${tenths / 10}.${tenths % 10} $unit"
 }
 
+/** get_chat_id_by_contact_id returns 0 when no 1:1 exists yet. */
+fun directChatIdOrNull(raw: Long): Long? = raw.takeIf { it > 0L }
+
+/** Send message creates a 1:1 only after a profile was opened over another chat and none exists. */
+fun profileSendCreatesChat(openedOverAnotherChat: Boolean, directChatId: Long): Boolean =
+    openedOverAnotherChat && directChatId <= 0L
+
 /** Web: the row exists for any non-group chat that has a contact, including Saved. */
 fun showsChatsInCommon(kind: String, contactId: Long?): Boolean =
     contactId != null && kind != "group" && kind != "channel"

@@ -413,6 +413,7 @@ internal object LangRu {
         "Open" to "Открыть",
         "Open it in Velta, or get the file here: {link}" to "Откройте в Velta или получите файл здесь: {link}",
         "Open link" to "Открыть ссылку",
+        "Open profile of {name}" to "Открыть профиль {name}",
         "Orange" to "Оранжевый",
         "Original" to "Исходный",
         "Others scan this to reach you with verified encryption" to "Отсканировав его, другие свяжутся с вами с проверенным шифрованием",
