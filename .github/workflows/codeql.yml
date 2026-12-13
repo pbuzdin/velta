@@ -1,0 +1,47 @@
+name: CodeQL
+
+# Advanced CodeQL setup for every language GitHub's default setup scanned
+# (actions, javascript-typescript, python) plus Rust. Replaces
+# codeql-rust.yml. While the default setup is enabled, GitHub rejects the
+# uploads of advanced configurations ("CodeQL analyses from advanced
+# configurations cannot be processed when the default setup is enabled"),
+# so the default setup must be switched off after this merges.
+
+on:
+  # Weekly only, plus a manual run: scan once every 7 days.
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, javascript-typescript, python, rust]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-and-quality
+          config-file: ./.github/codeql/codeql-config.yml
+
+      # The category stays /language:<lang>, the one the default setup and
+      # the old Rust workflow used, so alert history carries over.
+      - name: Analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
