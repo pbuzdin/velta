@@ -198,6 +198,13 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
 - **Last relay error:** `ui.velta.smtp_last_error` holds, per relay address,
   the last connect error or SMTP reply (300 chars at most). A successful
   connect or send clears that relay's entry. The Relays screen reads it.
+- **Retry on another relay (#394):** a failed bubble can re-queue that one
+  message on a chosen address (`Param::VeltaSmtpBind`). An empty choice
+  picks the next relay in this send order, skipping the address in Sent via,
+  paused relays, and refusing when strict pin is on. While the bind is set
+  the wake dials only that relay. A successful send clears it. The order is
+  this send order (pin first, or last during the 300s backoff), not the
+  reputation table from #393.
 - **Return to the pin:** when a connection is live on another transport
   (failover, or the user just pinned a different relay) and the pin is not
   backing off, the next send drops that connection and reconnects with the

@@ -958,6 +958,11 @@ impl Message {
         self.param.get(Param::VeltaSmtpErr).map(str::to_string)
     }
 
+    /// Velta patch (#394): relay address this send is bound to.
+    pub fn velta_smtp_bind(&self) -> Option<String> {
+        self.param.get(Param::VeltaSmtpBind).map(str::to_string)
+    }
+
     /// Return the ephemeral timer duration for a message.
     pub fn get_ephemeral_timer(&self) -> EphemeralTimer {
         self.ephemeral_timer

@@ -283,6 +283,10 @@ pub enum Param {
 
     /// Velta patch (#391): last SMTP reply, shown when the retry limit is hit.
     VeltaSmtpErr = b'%',
+
+    /// Velta patch (#394): relay address this message must be sent through.
+    /// Cleared after a successful send. Unset means the normal pin order.
+    VeltaSmtpBind = b'!',
 }
 
 /// An object for handling key=value parameter lists.

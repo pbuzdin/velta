@@ -76,6 +76,10 @@ pub(crate) struct Smtp {
     /// Transport `smtp_send` just used. Survives `disconnect`.
     pub(crate) velta_last_id: Option<u32>,
 
+    /// Velta patch (#394): when set, `connect_configured` dials only this
+    /// address, so a retry onto one relay does not rotate away from it.
+    pub(crate) velta_only: Option<String>,
+
     /// Velta patch (#391): how the last send attempt asked to be retried.
     /// `None` when it was not a reply the rotation classifies.
     pub(crate) velta_attempt: Option<VeltaAttempt>,
@@ -518,6 +522,144 @@ async fn record_failure(context: &Context, transport_id: u32) -> Result<()> {
     Ok(())
 }
 
+/// Velta patch (#394): send order for one wake. Paused relays are out.
+/// Strict pin keeps only the pin. Pin backoff matches `connect_configured`.
+pub(crate) async fn velta_send_candidates(
+    context: &Context,
+) -> Result<Vec<(u32, ConfiguredLoginParam)>> {
+    let disabled = crate::transport::velta_disabled_transports(context).await?;
+    let mut transports = upstream_sorted_transports(context).await?;
+    transports.retain(|(_, lp)| !disabled.contains(&lp.addr.to_lowercase()));
+    let pin = velta_pinned_transport(context).await?;
+    let mut failed = std::collections::BTreeMap::new();
+    velta_seed_send_failure(context, pin, &mut failed).await?;
+    velta_pin_first(&mut transports, pin, &failed);
+    let strict = pin.is_some()
+        && context
+            .get_ui_config(VELTA_SEND_STRICT_KEY)
+            .await?
+            .is_some_and(|v| v.trim() == "1");
+    if strict {
+        transports.retain(|(id, _)| Some(*id) == pin);
+    }
+    Ok(transports)
+}
+
+/// Velta patch (#394): the next relay after `failed_addr`, in send order.
+/// Strict pin has no other relay. With no failed address, skip the relay a
+/// normal retry would use first.
+pub(crate) async fn velta_other_relay(
+    context: &Context,
+    failed_addr: Option<&str>,
+) -> Result<String> {
+    if context
+        .get_ui_config(VELTA_SEND_STRICT_KEY)
+        .await?
+        .is_some_and(|v| v.trim() == "1")
+    {
+        bail!("Only the pinned relay can send.");
+    }
+    let mut transports = velta_send_candidates(context).await?;
+    let failed = failed_addr.unwrap_or("").trim().to_lowercase();
+    if !failed.is_empty() {
+        transports.retain(|(_, lp)| !lp.addr.eq_ignore_ascii_case(&failed));
+    } else if transports.len() > 1 {
+        transports.remove(0);
+    }
+    transports
+        .first()
+        .map(|(_, lp)| lp.addr.clone())
+        .context("No other relay is available.")
+}
+
+/// Velta patch (#394): re-queue `msg_id` bound to `addr`. An empty `addr`
+/// picks [velta_other_relay]. The bind is the transport address, stored on
+/// the message until that send succeeds.
+pub(crate) async fn velta_resend_via(context: &Context, msg_id: MsgId, addr: &str) -> Result<()> {
+    let mut msg = Message::load_from_db(context, msg_id).await?;
+    if msg.from_id != ContactId::SELF {
+        bail!("can resend only own messages");
+    }
+    let chosen = if addr.trim().is_empty() {
+        velta_other_relay(context, msg.velta_smtp_via().as_deref()).await?
+    } else {
+        let want = addr.trim();
+        if crate::transport::velta_disabled_transports(context)
+            .await?
+            .contains(&want.to_lowercase())
+        {
+            bail!("That relay is paused.");
+        }
+        if context
+            .get_ui_config(VELTA_SEND_STRICT_KEY)
+            .await?
+            .is_some_and(|v| v.trim() == "1")
+        {
+            bail!("Only the pinned relay can send.");
+        }
+        velta_send_candidates(context)
+            .await?
+            .into_iter()
+            .find(|(_, lp)| lp.addr.eq_ignore_ascii_case(want))
+            .map(|(_, lp)| lp.addr)
+            .context("That relay is not available.")?
+    };
+    msg.param.set(crate::param::Param::VeltaSmtpBind, chosen);
+    msg.update_param(context).await?;
+    crate::chat::resend_msgs(context, &[msg_id]).await
+}
+
+/// True when the bound relay is gone: the smtp row is dropped and the
+/// message is failed. Otherwise `smtp.velta_only` is set for this wake.
+async fn velta_prepare_bind(context: &Context, smtp: &mut Smtp, rowid: i64) -> Result<bool> {
+    smtp.velta_only = None;
+    let Some(msg_id) = context
+        .sql
+        .query_row_optional("SELECT msg_id FROM smtp2 WHERE id=?", (rowid,), |row| {
+            row.get::<_, MsgId>(0)
+        })
+        .await?
+    else {
+        return Ok(false);
+    };
+    let Some(msg) = Message::load_from_db_optional(context, msg_id).await? else {
+        return Ok(false);
+    };
+    let Some(bind) = msg.velta_smtp_bind().filter(|addr| !addr.trim().is_empty()) else {
+        return Ok(false);
+    };
+    let Some((id, _)) = velta_send_candidates(context)
+        .await?
+        .iter()
+        .find(|(_, lp)| lp.addr.eq_ignore_ascii_case(bind.trim()))
+        .map(|(id, lp)| (*id, lp.addr.clone()))
+    else {
+        context
+            .sql
+            .execute("DELETE FROM smtp2 WHERE id=?", (rowid,))
+            .await?;
+        if let Some(mut failed) = Message::load_from_db_optional(context, msg_id).await? {
+            message::set_msg_failed(context, &mut failed, "That relay is not available.").await?;
+        }
+        return Ok(true);
+    };
+    if smtp
+        .connection
+        .as_ref()
+        .is_some_and(|c| c.transport_id != id)
+    {
+        smtp.disconnect();
+    }
+    smtp.velta_only = Some(bind.trim().to_lowercase());
+    Ok(false)
+}
+
+fn velta_release_bind(smtp: &mut Smtp) {
+    if smtp.velta_only.take().is_some() {
+        smtp.disconnect();
+    }
+}
+
 impl Smtp {
     /// Create a new Smtp instances.
     pub fn new() -> Self {
@@ -634,6 +776,9 @@ impl Smtp {
             None
         };
         self.velta_connect_attempts = 0;
+        if let Some(addr) = &self.velta_only {
+            transports.retain(|(_, lp)| lp.addr.eq_ignore_ascii_case(addr));
+        }
         for (transport_id, lp) in transports {
             if self.velta_skip.contains(&transport_id) {
                 continue;
@@ -977,11 +1122,15 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
     // Velta patch (#391): a new wake may try every relay again. Inside one
     // wake, velta_skip stops a rejected relay from being dialed twice.
     smtp.velta_skip.clear();
+    if velta_prepare_bind(context, smtp, rowid).await? {
+        return Ok(());
+    }
     if let Err(err) = smtp
         .connect_configured(context)
         .await
         .context("SMTP connection failure")
     {
+        velta_release_bind(smtp);
         smtp.last_send_error = Some(format!("{err:#}"));
         return Err(err);
     }
@@ -1019,6 +1168,7 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
         })
         .await?
     else {
+        velta_release_bind(smtp);
         return Ok(());
     };
     if retries > 6 {
@@ -1034,6 +1184,7 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
                 .unwrap_or_else(|| "Number of retries exceeded the limit.".to_string());
             message::set_msg_failed(context, &mut msg, &text).await?;
         }
+        velta_release_bind(smtp);
         return Ok(());
     }
 
@@ -1135,6 +1286,12 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
                 .sql
                 .execute("DELETE FROM smtp2 WHERE id=?", (rowid,))
                 .await?;
+            if let Some(mut msg) = Message::load_from_db_optional(context, msg_id).await? {
+                if msg.param.get(crate::param::Param::VeltaSmtpBind).is_some() {
+                    msg.param.remove(crate::param::Param::VeltaSmtpBind);
+                    msg.update_param(context).await?;
+                }
+            }
 
             let sent_to_len = sent_to_set.len();
             debug_assert!(sent_to_len > 0);
@@ -1185,6 +1342,7 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
         }
     };
 
+    velta_release_bind(smtp);
     match status {
         SendResult::Retry => Err(format_err!("Retry")),
         SendResult::Success => {

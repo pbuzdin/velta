@@ -1003,6 +1003,19 @@ show "Sent via". KMP Relays has the same strict checkbox as the web. Tests:
 SMTP harness: the decision logic is tested, `velta_send_trying_relays` is not
 driven end to end. Re-anchor on core upgrades.
 
+### #394. Retry a failed message on another relay (core/src/smtp.rs)
+
+**Status: patched locally (quilt ops "#394 …").** `resend_message_via`
+stores the chosen address on the message (`Param::VeltaSmtpBind`) and
+re-queues it. An empty address picks the next candidate in send order
+(pin first, last during `VELTA_PIN_BACKOFF`), skipping the Sent via
+address and paused relays. Strict pin returns an error: only the pin may
+send. While the bind is set, that wake connects only to that address, so
+same-burst failover does not rotate away from it. A missing or paused
+bind fails the message with "That relay is not available." A successful
+send clears the bind. Reputation order is #393 and is not in this patch.
+Test: `test_velta_other_relay`. Re-anchor on core upgrades.
+
 ### #684. First-unread lookup is an N+1 walk (deltachat-jsonrpc/src/api.rs)
 
 **Status: patched locally (quilt ops "#684 …", 5 ops, 3 files).** The jsonrpc

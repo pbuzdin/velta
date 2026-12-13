@@ -1571,6 +1571,17 @@ html[data-theme="brutal"] .msg-fail-badge { color: #3d3405; background: rgba(229
   color: var(--danger); user-select: none;
 }
 .msg-fail-actions svg { width: var(--ico-2); height: var(--ico-2); display: block; }
+.relay-retry-list { display: flex; flex-direction: column; gap: 8px; }
+.relay-retry-hint { margin: 0; font-size: 14px; line-height: 1.35; color: var(--text); }
+.relay-retry-list button {
+  min-height: 44px; text-align: start; padding: 10px 12px;
+  border-radius: 12px; border: 1px solid var(--border, rgba(244,244,244,.16));
+  background: transparent; color: var(--text); font: inherit; cursor: pointer;
+}
+.relay-retry-list button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+  .relay-retry-list button:hover { background: var(--bg-hover); }
+}
 @media (hover: hover) and (pointer: fine) {
   .msg-fail-actions button:hover { background: rgba(229, 72, 77, .14); }
 }

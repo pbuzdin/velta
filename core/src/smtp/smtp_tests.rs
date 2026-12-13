@@ -304,6 +304,44 @@ async fn test_velta_rotation_failure_fails_the_message() -> Result<()> {
     Ok(())
 }
 
+/// Velta #394: the next relay skips the one that failed, paused relays, and
+/// refuses when strict pin is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_other_relay() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let t = &tcm.unconfigured().await;
+    transport::add_pseudo_transport(t, "foo@example.net").await?;
+    transport::add_pseudo_transport(t, "bar@example.net").await?;
+    transport::add_pseudo_transport(t, "baz@example.net").await?;
+    let transports = super::sorted_transports(t).await?;
+    let [(id_foo, _), (id_bar, _), (id_baz, _)] = transports[..] else {
+        panic!("Unexpected number of transports");
+    };
+    let _ = id_foo;
+    super::record_success(t, id_baz).await?;
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("bar@example.net"))
+        .await?;
+    assert_eq!(
+        super::velta_other_relay(t, Some("bar@example.net")).await?,
+        "baz@example.net"
+    );
+    t.set_ui_config(super::VELTA_SEND_STRICT_KEY, Some("1"))
+        .await?;
+    assert!(
+        super::velta_other_relay(t, Some("bar@example.net"))
+            .await
+            .is_err()
+    );
+    t.set_ui_config(super::VELTA_SEND_STRICT_KEY, None).await?;
+    crate::transport::velta_set_transport_enabled(t, "baz@example.net", false).await?;
+    assert_eq!(
+        super::velta_other_relay(t, Some("bar@example.net")).await?,
+        "foo@example.net"
+    );
+    let _ = id_bar;
+    Ok(())
+}
+
 async fn rows(t: &TestContext, table: &str, id: u32) -> Result<usize> {
     t.sql
         .count(

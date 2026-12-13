@@ -4825,6 +4825,12 @@ pub async fn resend_msgs(context: &Context, msg_ids: &[MsgId]) -> Result<()> {
     resend_msgs_ext(context, msg_ids, None).await
 }
 
+/// Velta patch (#394): resend one own message bound to `addr`. An empty
+/// `addr` asks SMTP for the next relay after the one that last failed.
+pub async fn resend_msg_via(context: &Context, msg_id: MsgId, addr: &str) -> Result<()> {
+    crate::smtp::velta_resend_via(context, msg_id, addr).await
+}
+
 /// Resends given messages to a contact with fingerprint `to_fingerprint` or, if it's `None`, to
 /// members of the corresponding chats.
 ///
