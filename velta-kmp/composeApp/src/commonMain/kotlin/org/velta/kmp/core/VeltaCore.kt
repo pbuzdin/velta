@@ -747,6 +747,16 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         } ?: emptyList()
     }
 
+    /** Existing 1:1 with this contact, or null. 0 from the core means none — do not create one. */
+    suspend fun chatIdByContactId(accountId: Long, contactId: Long): Long? {
+        val result = client.call(
+            "get_chat_id_by_contact_id",
+            RpcClient.params(RpcClient.param(accountId), RpcClient.param(contactId)),
+        )
+        val n = (result as? JsonPrimitive)?.content?.toLongOrNull() ?: return null
+        return n.takeIf { it > 0L }
+    }
+
     /** Contact ids of a chat (a 1:1 chat holds exactly the peer). */
     suspend fun chatContactIds(accountId: Long, chatId: Long): List<Long> {
         val result = client.call(
