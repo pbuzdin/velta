@@ -8445,8 +8445,16 @@ mod tests {
         a.resume_file(&b.to_string(), &id).unwrap();
         tokio::time::sleep(RESUME_WAIT + Duration::from_millis(500)).await;
         live_credits(&a, &b).add_permits(100);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let all = drain(&mut rb2);
+        // FileEnd follows the last chunk. A fixed 300ms drain missed it under
+        // CI load (chunks were all there, the end frame was not).
+        let mut all = Vec::new();
+        let mut guard = 0;
+        while !all.iter().any(|f| matches!(f, Frame::FileEnd { .. })) {
+            guard += 1;
+            assert!(guard < 40, "restarted file never ended");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            all.extend(drain(&mut rb2));
+        }
         assert!(matches!(all[0], Frame::FileQuery { .. }));
         assert_eq!(file_frames(&all), (1, 11, 1), "query, then the whole file");
     }
