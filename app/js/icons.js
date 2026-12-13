@@ -78,6 +78,7 @@ export const P = {
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',
   edit: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/>',
   resend: '<polyline points="2.5 5.5 2.5 11 8 11"/><path d="M4.2 14.5a8 8 0 1 0 1.5-8L2.5 10"/>',
+  otherRelay: '<path d="M7 7h11M15 4l3 3-3 3M17 17H6M9 20l-3-3 3-3"/>',
   share: '<path d="M12 14V4m0 0L8.5 7.5M12 4l3.5 3.5"/><path d="M5 11v8a1 1 0 001 1h12a1 1 0 001-1v-8"/>',
   dotsVertical: '<circle cx="12" cy="5.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.7" fill="currentColor" stroke="none"/>',
   openLink: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M19 14v4a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h4"/>',

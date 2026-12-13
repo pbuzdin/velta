@@ -182,8 +182,10 @@ private fun DeleteSheet(model: AppModel, ui: SchedUi.ConfirmDelete) {
     }
 }
 
+/** Title, scrolling content and a right-aligned button row. Shared with
+ *  the #394 retry-on-another-relay dialog (RelayRetry.kt). */
 @Composable
-private fun SchedDialog(
+internal fun SchedDialog(
     title: String,
     onDismiss: () -> Unit,
     buttons: @Composable RowScope.() -> Unit,

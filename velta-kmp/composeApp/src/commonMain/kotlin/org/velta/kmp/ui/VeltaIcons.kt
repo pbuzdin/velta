@@ -1669,6 +1669,36 @@ object VeltaIcons {
         }.build()
     }
 
+    /** app/js/icons.js P.otherRelay — house style: 24 grid, stroke 2, round caps. */
+    val otherRelay: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VeltaIcons.OtherRelay",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = PathData {
+        moveTo(7.0f, 7.0f)
+        horizontalLineToRelative(11.0f)
+        moveTo(15.0f, 4.0f)
+        lineToRelative(3.0f, 3.0f)
+        lineToRelative(-3.0f, 3.0f)
+        moveTo(17.0f, 17.0f)
+        horizontalLineTo(6.0f)
+        moveTo(9.0f, 20.0f)
+        lineToRelative(-3.0f, -3.0f)
+        lineToRelative(3.0f, -3.0f)
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+        }.build()
+    }
+
     /** app/js/icons.js P.share — house style: 24 grid, stroke 2, round caps. */
     val share: ImageVector by lazy {
         ImageVector.Builder(

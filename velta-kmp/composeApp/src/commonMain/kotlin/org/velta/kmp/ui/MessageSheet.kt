@@ -108,6 +108,7 @@ internal fun sheetCaption(a: SheetAction, pinnedLabel: Boolean = false): String 
     SheetAction.SelectText -> L.t("Select text")
     SheetAction.Forward -> L.t("Forward")
     SheetAction.Resend -> L.t("Resend")
+    SheetAction.RetryOtherRelay -> L.t("Retry with another relay")
     SheetAction.SaveToSaved -> L.t("Save")
     SheetAction.Select -> L.t("Select")
     SheetAction.Info -> L.t("Info")
@@ -136,6 +137,7 @@ internal fun sheetIcon(a: SheetAction): ImageVector = when (a) {
     SheetAction.SelectText -> VeltaIcons.selectText
     SheetAction.Forward -> VeltaIcons.forward
     SheetAction.Resend -> VeltaIcons.resend
+    SheetAction.RetryOtherRelay -> VeltaIcons.otherRelay
     SheetAction.SaveToSaved -> VeltaIcons.star
     SheetAction.Select -> VeltaIcons.selectCircle
     SheetAction.Info -> VeltaIcons.info
@@ -197,6 +199,7 @@ internal fun MessageSheetHost(model: AppModel) {
             SheetAction.SelectText -> model.startSelectText(m)
             SheetAction.Forward -> model.startForward(listOf(m.id))
             SheetAction.Resend -> model.resend(m)
+            SheetAction.RetryOtherRelay -> model.retryOtherRelay(m)
             SheetAction.SaveToSaved -> model.saveToSaved(listOf(m.id))
             SheetAction.Select -> model.enterSelection(m.id)
             SheetAction.Info -> model.showInfo(m)

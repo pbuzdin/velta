@@ -1,5 +1,6 @@
 // chat-view.js — virtualized message history (virtual-scroller) + composer
 import { canEditMsg } from "./msg-edit.js";
+import { otherRelayChoices } from "./relay-retry.js";
 import { prepareBuiltinXdc } from "./builtin-xdc.js";
 import { formatTime, formatDay, formatDateTime, formatServerUrl, messageInfoState, messageInfoReactions, formatBytes, timeTag, stampTime, formatDuration, serviceChipsHtml, isAvifAttachment } from "./format.js";
 import { withTimeout } from "./load-retry.js";
@@ -577,6 +578,7 @@ const ICO = {
   check: ICON.check,
   edit: ICON.edit,
   resend: ICON.resend,
+  otherRelay: ICON.otherRelay,
   pin: ICON.pin,
   share: ICON.share,
   dots: ICON.dotsVertical,
@@ -586,6 +588,13 @@ const ICO = {
 // Short human reason from the core's raw error text, e.g.
 // "Permanent SMTP error: permanent: 5.3.4 Error: message file too big"
 // → "Message file too big". Falls back to the raw text (first line).
+function failActionButtons(chat) {
+  const via = chat?.isP2p ? "" : `<button type="button" data-act="resend-via" title="${escapeHtml(t("Retry with another relay"))}" aria-label="${escapeHtml(t("Retry with another relay"))}">${ICO.otherRelay}</button>`;
+  return `<button type="button" data-act="resend" title="${escapeHtml(t("Retry"))}" aria-label="${escapeHtml(t("Retry sending"))}">${ICO.resend}</button>`
+    + via
+    + `<button type="button" data-act="fail-del" title="${escapeHtml(t("Remove"))}" aria-label="${escapeHtml(t("Remove message"))}">${ICO.trash}</button>`;
+}
+
 function failReason(error) {
   if (!error) return t("Not sent");
   let line = String(error).split("\n")[0];
@@ -1818,9 +1827,7 @@ export class ChatView {
     if (!actions) {
       actions = document.createElement("div");
       actions.className = "msg-fail-actions";
-      actions.innerHTML =
-        `<button type="button" data-act="resend" title="${escapeHtml(t("Retry"))}" aria-label="${escapeHtml(t("Retry sending"))}">${ICO.resend}</button>`
-        + `<button type="button" data-act="fail-del" title="${escapeHtml(t("Remove"))}" aria-label="${escapeHtml(t("Remove message"))}">${ICO.trash}</button>`;
+      actions.innerHTML = failActionButtons(this.chat);
       row.querySelector(".bubble")?.before(actions);
     }
   }
@@ -1851,6 +1858,60 @@ export class ChatView {
     } catch (err) {
       errToast(t("Resend failed: {why}", { why: err?.message || err }));
       diagnosticsSink.append("error", `resend ${m.id}: ${err?.message || err}`);
+    }
+  }
+
+  // #394: pick another relay. Empty addr is the core's next candidate.
+  // The composer tray (#392) is a different surface; this dialog is the
+  // failed bubble's manual choice.
+  async _retryOtherRelay(m) {
+    try {
+      const strict = await this.core.getConfig("ui.velta.send_strict");
+      if (String(strict || "").trim() === "1") {
+        toast(t("Only the pinned relay can send."));
+        return;
+      }
+      const [transports, states] = await Promise.all([
+        this.core.listTransports(),
+        this.core.listTransportStates().catch(() => []),
+      ]);
+      const choices = otherRelayChoices(transports, states, m.sentVia);
+      if (!choices.length) {
+        toast(t("No other relay is available."));
+        return;
+      }
+      const body = document.createElement("div");
+      body.className = "relay-retry-list";
+      if (m.sentVia) {
+        const hint = document.createElement("p");
+        hint.className = "relay-retry-hint";
+        hint.textContent = t("Failed via {addr}", { addr: m.sentVia });
+        body.append(hint);
+      }
+      const modal = showModal({ title: "Retry with another relay", body, compact: true });
+      const add = (label, addr) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.addEventListener("click", () => {
+          modal.close();
+          this._resendVia(m, addr);
+        });
+        body.append(button);
+      };
+      add(t("Next relay"), "");
+      for (const addr of choices) add(addr, addr);
+    } catch (err) {
+      errToast(t("Resend failed: {why}", { why: err?.message || err }));
+    }
+  }
+
+  async _resendVia(m, addr) {
+    try {
+      await this.core.resendMessageVia(m.id, addr);
+      this.onMsgState(m.chatId, m.id, "pending");
+    } catch (err) {
+      errToast(t("Resend failed: {why}", { why: err?.message || err }));
     }
   }
 
@@ -3031,9 +3092,7 @@ export class ChatView {
     let failActions = "";
     let failBadge = "";
     if (out && m.state === "failed") {
-      failActions = `<div class="msg-fail-actions">`
-        + `<button type="button" data-act="resend" title="${escapeHtml(t("Retry"))}" aria-label="${escapeHtml(t("Retry sending"))}">${ICO.resend}</button>`
-        + `<button type="button" data-act="fail-del" title="${escapeHtml(t("Remove"))}" aria-label="${escapeHtml(t("Remove message"))}">${ICO.trash}</button></div>`;
+      failActions = `<div class="msg-fail-actions">${failActionButtons(this.chat)}</div>`;
       const reason = failReason(m.error);
       failBadge = `<span class="msg-fail-badge" title="${escapeAttr(m.error || t("Not sent"))}">${escapeHtml(reason)}</span>`;
     }
@@ -3542,6 +3601,7 @@ export class ChatView {
         }
         else if (mediaAction.dataset.act === "open") this._openFile(m.filePath, m.fileName);
         else if (mediaAction.dataset.act === "resend") this._resendMessage(m);
+        else if (mediaAction.dataset.act === "resend-via") this._retryOtherRelay(m);
         else if (mediaAction.dataset.act === "fail-del") this._deleteFailed(m);
         else if (mediaAction.dataset.act === "lc-retry") this._lcRetryTransfer(m);
         else if (mediaAction.dataset.act === "lc-cancel") {
@@ -4058,6 +4118,12 @@ export class ChatView {
     // messages with an error, which _resendMessage toasts. P2P chats retry
     // through their own engine paths, not the core.
     if (!this.chat?.isP2p && m.from === 1) items.push({ label: "Resend", pair: "own", icon: ICO.resend, onClick: () => this._resendMessage(m) });
+    if (!this.chat?.isP2p && m.from === 1 && m.state === "failed") {
+      items.push({
+        label: "Retry with another relay", pair: "own", icon: ICO.otherRelay,
+        onClick: () => this._retryOtherRelay(m),
+      });
+    }
     if (!p2pg) items.push(
       { label: "Save to Saved Messages", short: t("Save"), pair: "keep", icon: ICO.star, onClick: async () => {
         try {

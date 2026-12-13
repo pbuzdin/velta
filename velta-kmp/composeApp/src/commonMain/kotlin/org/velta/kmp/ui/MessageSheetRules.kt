@@ -41,6 +41,7 @@ enum class SheetAction(val label: String, val short: String?, val pair: String?,
     SelectText("Select text", null, "text"),
     Forward("Forward", null, "send"),
     Resend("Resend", null, "own"),
+    RetryOtherRelay("Retry with another relay", null, "own"),
     SaveToSaved("Save to Saved Messages", "Save", "keep"),
     Select("Select", null, "meta"),
     Info("Info", null, "meta"),
@@ -75,6 +76,9 @@ data class SheetChat(
     /** Saved Messages (self talk). */
     val isSaved: Boolean = false,
     val isEncrypted: Boolean = true,
+    /** A Velta Loop chat. Stable's rule for retrying on another relay reads
+     *  it; the KMP Loop screen has no message sheet, so it is never set. */
+    val isP2p: Boolean = false,
 )
 
 /** admin-group.js adminCaps: who may pin / delete-for-all. */
@@ -144,6 +148,8 @@ fun messageSheetActions(m: MessageObject, ctx: SheetContext): List<SheetAction> 
     if (m.text.isNotEmpty() && ctx.touch) items += SheetAction.SelectText
     items += SheetAction.Forward
     if (own) items += SheetAction.Resend
+    // #394: an own failed message of a relay chat (stable state "failed").
+    if (own && m.state == 24 && !ctx.chat.isP2p) items += SheetAction.RetryOtherRelay
     items += SheetAction.SaveToSaved
     items += SheetAction.Select
     items += SheetAction.Info

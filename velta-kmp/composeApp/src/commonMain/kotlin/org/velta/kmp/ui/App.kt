@@ -3922,6 +3922,8 @@ private fun ChatScreen(
     }
     MessageInfoDialog(model) { id -> model.senderNames[id]?.name }
     DeleteMessagesDialog(model)
+    // #394: "Retry with another relay", opened from the sheet's own failed rows.
+    RelayRetryDialog(model)
 }
 
 /** Calls (P1b): ringing + in-call overlay above every screen. Audio-only

@@ -1584,6 +1584,13 @@ export class JsonRpcCore extends EventTarget {
     return result;
   }
 
+  // #394: re-queue on one relay. Empty addr lets the core pick the next one.
+  async resendMessageVia(msgId, addr) {
+    const result = await this._call("resend_message_via", this.accountId, msgId, addr || "");
+    this._trackSending(msgId);
+    return result;
+  }
+
   // Pin/unpin a message (core 2.59+ pinned-messages API; works in group and
   // private chats). MessagePinned/MessageUnpinned events arrive as
   // "pinned-changed".
