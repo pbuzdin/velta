@@ -19,6 +19,7 @@ import org.velta.kmp.ui.AppModel
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
@@ -36,6 +37,7 @@ class NotifyEventsTest {
         val cancelled = CopyOnWriteArrayList<Pair<Long, Long>>()
         val alerts = CopyOnWriteArrayList<Pair<Boolean, Boolean>>()
         var refreshes = 0
+        val redactions = CopyOnWriteArrayList<String>()
         override fun notifyIncoming(accountId: Long, chatId: Long, chatName: String, text: String) {
             posted += Triple(accountId, chatId, "$chatName|$text")
         }
@@ -47,6 +49,9 @@ class NotifyEventsTest {
         }
         override fun refreshIcons() {
             refreshes++
+        }
+        override fun redactPosted(hidden: String) {
+            redactions += hidden
         }
     }
 
@@ -124,6 +129,44 @@ class NotifyEventsTest {
         }
     }
 
+    @Test
+    fun hidingContentRedactsTheConversationsAlreadyPosted() = runBlocking {
+        val f = started(script())
+        try {
+            f.model.onSetNotifyShowContent(false)
+            assertEquals(listOf("New message"), f.notifier.redactions, "the cards on the shade still carry their bodies")
+            assertFalse(f.model.notifyPrefs.showContent)
+            // Back on reveals nothing: the replaced bodies are gone for good.
+            f.model.onSetNotifyShowContent(true)
+            assertEquals(listOf("New message"), f.notifier.redactions)
+            // The other switches do not touch the posted cards.
+            f.model.onSetNotifySounds(false)
+            f.model.onSetAppIcon(AppIconChoice.Badge)
+            assertEquals(listOf("New message"), f.notifier.redactions)
+        } finally {
+            f.scope.cancel()
+        }
+    }
+
+    @Test
+    fun aMessageAfterHidingContentIsPostedWithoutItsBody() = runBlocking {
+        val f = started(script())
+        try {
+            f.model.onAppForeground(false)
+            f.model.handleEvent(incoming(1))
+            withTimeout(5_000) { while (f.notifier.posted.isEmpty()) yield() }
+            assertEquals(Triple(1L, 5L, "Alice|hi"), f.notifier.posted.single())
+
+            f.model.onSetNotifyShowContent(false)
+            f.notifier.posted.clear()
+            f.model.handleEvent(incoming(1, msg = 43))
+            withTimeout(5_000) { while (f.notifier.posted.isEmpty()) yield() }
+            // Sender and chat stay (privacyNoticeText), the body does not.
+            assertEquals(Triple(1L, 5L, "Alice|New message"), f.notifier.posted.single())
+        } finally {
+            f.scope.cancel()
+        }
+    }
     @Test
     fun notificationKeysAreUniquePerAccountAndChat() {
         assertNotEquals(AppModel.notificationKey(1, 12), AppModel.notificationKey(2, 12))

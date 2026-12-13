@@ -29,6 +29,11 @@ import org.velta.kmp.ui.L
  * conversation title, the sender as the message's person with their avatar,
  * plain text, the chat avatar as large icon; consecutive messages of one chat
  * append to the same notification until it is read or cleared.
+ *
+ * The style kept for that appending holds the bodies it was posted with,
+ * so "Show message content" going off rebuilds every conversation on the
+ * shade with its bodies replaced ([redactPosted]) — the next message and
+ * an icon refresh would otherwise re-post them.
  */
 class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingNotifier {
 
@@ -85,7 +90,9 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         manager.notify(key, NOTIFICATION_ID, notification)
     }
 
-    /** Live conversation per chat key, so follow-ups append. */
+    /** Live conversation per chat key, so follow-ups append. Guarded by
+     *  itself: core events append from a coroutine while settings redact
+     *  from the UI thread. */
     private val styles = ConcurrentHashMap<String, NotificationCompat.MessagingStyle>()
 
     /** Chat avatar per live key — refreshIcons re-posts need it back. */
@@ -100,38 +107,32 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
             .setKey("${notice.accountId}:${notice.senderName}")
             .apply { decode(notice.senderAvatar)?.let { setIcon(IconCompat.createWithBitmap(it)) } }
             .build()
-        // Swiped away or tapped since: start a fresh conversation.
-        val showing = try {
-            manager.activeNotifications.any { it.tag == key && it.id == NOTIFICATION_ID }
-        } catch (_: RuntimeException) {
-            true
+        synchronized(styles) {
+            // Swiped away or tapped since: start a fresh conversation.
+            if (!showing(manager, key)) drop(key)
+            val style = styles.getOrPut(key) {
+                NotificationCompat.MessagingStyle(Person.Builder().setName(L.t("You")).build())
+            }
+            style.setGroupConversation(notice.isGroup)
+            style.conversationTitle = if (notice.isGroup) notice.chatName else null
+            style.addMessage(notice.text, notice.timestampMs, sender)
+            // Keep the conversation bounded (the system shows the last few).
+            while (style.messages.size > MAX_MESSAGES) style.messages.removeAt(0)
+            val builder = NotificationCompat.Builder(context, messageChannelId())
+                .setSmallIcon(context.appIconSmallIconRes(context.currentAppIcon()))
+                .setStyle(style)
+                .setContentIntent(openChat(notice.accountId, notice.chatId, key))
+                .setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setGroup("velta-msg.${notice.accountId}")
+                .setWhen(notice.timestampMs)
+                .setShowWhen(true)
+            decode(notice.chatAvatar)?.let {
+                builder.setLargeIcon(it)
+                largeIcons[key] = it
+            }
+            manager.notify(key, NOTIFICATION_ID, builder.build())
         }
-        if (!showing) {
-            styles.remove(key)
-            largeIcons.remove(key)
-        }
-        val style = styles.getOrPut(key) {
-            NotificationCompat.MessagingStyle(Person.Builder().setName(L.t("You")).build())
-        }
-        style.setGroupConversation(notice.isGroup)
-        style.conversationTitle = if (notice.isGroup) notice.chatName else null
-        style.addMessage(notice.text, notice.timestampMs, sender)
-        // Keep the conversation bounded (the system shows the last few).
-        while (style.messages.size > MAX_MESSAGES) style.messages.removeAt(0)
-        val builder = NotificationCompat.Builder(context, messageChannelId())
-            .setSmallIcon(context.appIconSmallIconRes(context.currentAppIcon()))
-            .setStyle(style)
-            .setContentIntent(openChat(notice.accountId, notice.chatId, key))
-            .setAutoCancel(true)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setGroup("velta-msg.${notice.accountId}")
-            .setWhen(notice.timestampMs)
-            .setShowWhen(true)
-        decode(notice.chatAvatar)?.let {
-            builder.setLargeIcon(it)
-            largeIcons[key] = it
-        }
-        manager.notify(key, NOTIFICATION_ID, builder.build())
     }
 
     override fun sending(on: Boolean) {
@@ -168,34 +169,120 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
 
     override fun cancel(accountId: Long, chatId: Long) {
         val key = AppModel.notificationKey(accountId, chatId)
-        styles.remove(key)
-        largeIcons.remove(key)
-        manager.cancel(key, NOTIFICATION_ID)
+        synchronized(styles) {
+            drop(key)
+            manager.cancel(key, NOTIFICATION_ID)
+        }
     }
 
     /** Re-post every live conversation with the current icon choice. The
      *  sync-service notification rebuilds itself on the next service start;
      *  these cards persist for hours and must not wait for a new message. */
     override fun refreshIcons() {
+        val manager = manager
         ensureChannel(manager)
-        val channelId = messageChannelId()
-        for ((key, style) in styles) {
-            val parts = key.split(":")
-            val accountId = parts.getOrNull(1)?.toLongOrNull() ?: continue
-            val chatId = parts.getOrNull(2)?.toLongOrNull() ?: continue
-            val builder = NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(context.appIconSmallIconRes(context.currentAppIcon()))
-                .setStyle(style)
-                .setContentIntent(openChat(accountId, chatId, key))
-                .setAutoCancel(true)
-                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-                .setWhen(style.messages.lastOrNull()?.timestamp ?: 0L)
-                .setShowWhen(true)
-                // Same messages re-posted: never re-alert on an icon refresh.
-                .setOnlyAlertOnce(true)
-            largeIcons[key]?.let { builder.setLargeIcon(it) }
-            manager.notify(key, NOTIFICATION_ID, builder.build())
+        synchronized(styles) {
+            for ((key, style) in styles) repost(manager, key, style)
         }
+    }
+
+    /** Show-content just went off. Every conversation on the shade was
+     *  posted with its bodies, so each is rebuilt with the body replaced —
+     *  from the style held here, or from the card itself when the process
+     *  died since (then the styles are gone and only the system still has
+     *  it). A card that cannot be rebuilt is removed instead: better gone
+     *  than readable. Nothing here alerts again. */
+    override fun redactPosted(hidden: String) {
+        val manager = manager
+        ensureChannel(manager)
+        val onShade = runCatching { manager.activeNotifications }.getOrDefault(emptyArray())
+            .filter { it.id == NOTIFICATION_ID }
+        synchronized(styles) {
+            for (post in onShade) {
+                val key = post.tag
+                val shown = styles[key] ?: recoverStyle(post.notification)
+                if (shown == null) {
+                    drop(key)
+                    manager.cancel(key, NOTIFICATION_ID)
+                    continue
+                }
+                val redacted = NotificationCompat.MessagingStyle(shown.user)
+                redacted.setGroupConversation(shown.isGroupConversation)
+                redacted.conversationTitle = shown.conversationTitle
+                for (message in shown.messages) redacted.addMessage(hidden, message.timestamp, message.person)
+                styles[key] = redacted
+                // A recovered card has no avatar here any more; keep the one
+                // it is showing. (Not `key !in largeIcons`: on a
+                // ConcurrentHashMap that is Java's contains, which looks at
+                // values.)
+                if (!largeIcons.containsKey(key)) postedAvatar(post.notification)?.let { largeIcons[key] = it }
+                try {
+                    repost(manager, key, redacted)
+                } catch (_: RuntimeException) {
+                    drop(key)
+                    manager.cancel(key, NOTIFICATION_ID)
+                }
+            }
+            // No longer on the shade (swiped away, tapped, cleared): nothing
+            // to re-post, and its bodies must not wait here for the next
+            // message to put them back.
+            for (key in styles.keys.toList()) {
+                if (onShade.none { it.tag == key }) drop(key)
+            }
+        }
+    }
+
+    /** Still on the shade; swiped away or tapped since means false. */
+    private fun showing(manager: NotificationManager, key: String): Boolean = try {
+        manager.activeNotifications.any { it.tag == key && it.id == NOTIFICATION_ID }
+    } catch (_: RuntimeException) {
+        true
+    }
+
+    private fun drop(key: String) {
+        styles.remove(key)
+        largeIcons.remove(key)
+    }
+
+    /** The conversation a posted card is showing, for a process that no
+     *  longer holds its style. */
+    private fun recoverStyle(notification: android.app.Notification): NotificationCompat.MessagingStyle? =
+        runCatching {
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+        }.getOrNull()
+
+    /** The avatar that card is showing. `Icon.loadBitmap` is not public
+     *  API, so its drawable is drawn once into a bitmap. */
+    private fun postedAvatar(notification: android.app.Notification): android.graphics.Bitmap? = runCatching {
+        val drawable = notification.getLargeIcon()?.loadDrawable(context) ?: return null
+        val bitmap = android.graphics.Bitmap.createBitmap(
+            drawable.intrinsicWidth.coerceAtLeast(1),
+            drawable.intrinsicHeight.coerceAtLeast(1),
+            android.graphics.Bitmap.Config.ARGB_8888,
+        )
+        drawable.setBounds(0, 0, bitmap.width, bitmap.height)
+        drawable.draw(android.graphics.Canvas(bitmap))
+        bitmap
+    }.getOrNull()
+
+    /** Re-post a live conversation as stored: same card, so never a new
+     *  alert. The icon refresh and a redaction both go through here. */
+    private fun repost(manager: NotificationManager, key: String, style: NotificationCompat.MessagingStyle) {
+        val parts = key.split(":")
+        val accountId = parts.getOrNull(1)?.toLongOrNull() ?: return
+        val chatId = parts.getOrNull(2)?.toLongOrNull() ?: return
+        val builder = NotificationCompat.Builder(context, messageChannelId())
+            .setSmallIcon(context.appIconSmallIconRes(context.currentAppIcon()))
+            .setStyle(style)
+            .setContentIntent(openChat(accountId, chatId, key))
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setWhen(style.messages.lastOrNull()?.timestamp ?: 0L)
+            .setShowWhen(true)
+            // Same messages re-posted: never re-alert on an icon refresh.
+            .setOnlyAlertOnce(true)
+        largeIcons[key]?.let { builder.setLargeIcon(it) }
+        manager.notify(key, NOTIFICATION_ID, builder.build())
     }
 
     private fun messageChannelId(): String = org.velta.kmp.ui.messageChannelFor(alertSound, alertVibrate)
