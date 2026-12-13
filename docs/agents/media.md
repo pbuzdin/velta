@@ -158,6 +158,25 @@ image, file and video captions do not (`receiveFetchesPreview`). Invite
 links, `deltachat.id`, and hosts with no dot are not fetched. Tests:
 `tests/link-preview-setting.test.mjs`.
 
+**KMP client** (`LinkPreviewFetch.kt`, shared by desktop and Android): the
+same caps and redirect limit, fetched with raw sockets on the IO pool.
+Three things the page does not have to deal with:
+
+- A fetch belongs to the URL, not to the composable that asked for it
+  (`LinkPreviewCache`). A caller cancelled mid-fetch — bubble scrolled out,
+  link replaced while typing — only stops waiting; the fetch finishes and
+  its result is cached. It used to swallow the cancellation and cache the
+  abandoned fetch as "no preview", which hid that link for the session and
+  sent it without its picture. A genuine failure is still a cached miss.
+- One 10 s budget per request (`DeadlineInputStream`): `soTimeout` bounds a
+  single read, so a server trickling bytes could hold the thread for as
+  long as it liked.
+- The baked card is written under `previewTempDir()`: the user's temp dir
+  on desktop, `cacheDir/link-preview` on Android. `java.io.tmpdir` is not
+  a place an app can write, so no card was ever saved there.
+
+Tests: `LinkPreviewCacheTest`, `DeadlineInputStreamTest` (desktopTest).
+
 ## Voice messages
 
 Attach → Voice message starts `MediaRecorder` (`getUserMedia({audio:true})`).
