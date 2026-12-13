@@ -170,7 +170,10 @@ class RpcClient(
     }
 
     private fun failAll(reason: String) {
-        val snapshot = pending.values.toList()
+        // Not pending.values.toList(): with one entry left, toList() calls
+        // iterator().next(), and a finally block removing that entry in
+        // between makes it throw NoSuchElementException out of close().
+        val snapshot = ArrayList(pending.values)
         pending.clear()
         for (call in snapshot) {
             call.deferred.completeExceptionally(IllegalStateException(reason))
