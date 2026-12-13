@@ -385,7 +385,7 @@ NOT safe; test db-open-on-old-core before shipping a risky upgrade).
 
 ```bash
 # Core RPC server (Windows sidecar / test rig) — native Windows build,
-# needs tools/strawberry-perl + tools/nasm first on PATH (AGENTS.md §4.3.1);
+# needs tools/strawberry-perl + tools/nasm first on PATH (docs/agents/build-recipes.md §4.3.1);
 # the recipe below writes to a separate target dir so it never fights the
 # WSL test runs over core/target:
 cd core && CARGO_TARGET_DIR=target-win cargo build -p deltachat-rpc-server --release
