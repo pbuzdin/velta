@@ -108,6 +108,17 @@ sends while a tab is open (the UI says so).
   app sends it (catch-up on start).
 - Catch-up on app start and on every resume (`velta-foreground`).
 
+**KMP client** (`velta-kmp/…/ui/ScheduledRules.kt`, `core/SchedAlarm.kt`; the
+same ops and the same item backoff): one alarm re-armed from the plain
+next-wake pref, so it works while the queue is sealed and the profile is
+locked (#809). A wake that could not even try is not an item attempt, so it
+has no item backoff of its own — profile locked, core never came up, no job
+slot. Those count a streak in `velta-scheduled-retries` and wait the same
+table (1, 5, 15, 60 min). A pass that ran clears the streak, and so does any
+re-arm while the queue is open. Until 2026-12-13 each such wake re-armed at
++60 s — and a refused `JobScheduler.schedule` at +1 s — for as long as the
+condition lasted.
+
 ### Doze behaviour
 
 - Exact + allow-while-idle: fires on time even in Doze (the OS rate-limits

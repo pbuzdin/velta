@@ -24,8 +24,9 @@ internal const val SCHED_MIN_LEAD_MS = 60_000L
 internal const val SCHED_INTERRUPT = "Interrupted while sending — check the chat before sending again"
 /** AlarmManager rejects a past trigger, and a past exact alarm fires at once. */
 internal const val SCHED_ALARM_PAD_MS = 1_000L
-/** Locked, or a wake that could not send: wait this long instead of looping. */
-internal const val SCHED_LOCK_RETRY_MS = 60_000L
+/** Plain pref: how many wakes in a row could not send (profile locked, core
+ *  down, no job slot). Plain like the next-wake pref: read while locked. */
+internal const val SCHED_RETRIES_KEY = "velta-scheduled-retries"
 
 internal val SCHED_PRESETS = listOf("hour", "tonight", "tomorrow", "monday")
 
@@ -83,6 +84,18 @@ internal fun backoffMs(attempts: Int): Long {
     val i = (attempts.coerceAtLeast(1) - 1).coerceAtMost(BACKOFF_MS.lastIndex)
     return BACKOFF_MS[i]
 }
+
+/** How long a wake that could not send still-due mail waits. It attempted
+ *  nothing (profile locked, core never came up, no job slot), so no item's
+ *  own backoff applies, and one fixed short wait woke the device every
+ *  minute for as long as the condition lasted. Same table as an item, one
+ *  step per wake of the streak; [retries] counts the wakes before this one. */
+internal fun schedRetryDelayMs(retries: Int): Long = backoffMs(retries + 1)
+
+/** The streak after a wake: back to zero once a pass ran, one longer when it could not. */
+internal fun schedRetriesAfter(sent: Boolean, retries: Int): Int = if (sent) 0 else retries + 1
+
+internal fun schedRetries(pref: String?): Int = pref?.toIntOrNull()?.coerceAtLeast(0) ?: 0
 
 internal fun isUncertainError(err: String?): Boolean = UNCERTAIN.containsMatchIn(err ?: "")
 
@@ -208,28 +221,29 @@ internal fun schedNextAt(doc: SchedDoc, now: Long): Long? =
     nextWake(doc) ?: if (doc.items.any { it.status == "sending" }) now + STALE_SENDING_MS else null
 
 /** When the alarm should fire for [next] (see [schedNextAt]). Null cancels it.
- *  A locked profile whose next item is already due waits [SCHED_LOCK_RETRY_MS]
- *  so setExact cannot tight-loop. */
-internal fun schedAlarmFor(next: Long?, enabled: Boolean, locked: Boolean, now: Long): Long? {
+ *  A locked profile whose next item is already due waits out the alarm
+ *  backoff ([schedRetryDelayMs]) so setExact cannot tight-loop. */
+internal fun schedAlarmFor(next: Long?, enabled: Boolean, locked: Boolean, now: Long, retries: Int = 0): Long? {
     if (!enabled) return null
     val at = next ?: return null
-    if (locked && at <= now + SCHED_ALARM_PAD_MS) return now + SCHED_LOCK_RETRY_MS
+    if (locked && at <= now + SCHED_ALARM_PAD_MS) return now + schedRetryDelayMs(retries)
     return at
 }
 
 internal fun schedAlarmAt(doc: SchedDoc, enabled: Boolean, locked: Boolean, now: Long): Long? =
     schedAlarmFor(schedNextAt(doc, now), enabled, locked, now)
 
-/** A wake that did not send still-due mail waits out the same retry. */
+/** A wake that did not send still-due mail waits out the same backoff. */
 internal fun schedAlarmAfterPassFor(
     next: Long?,
     enabled: Boolean,
     locked: Boolean,
     now: Long,
     sent: Boolean,
+    retries: Int = 0,
 ): Long? {
-    val at = schedAlarmFor(next, enabled, locked, now) ?: return null
-    if (!sent && at <= now + SCHED_ALARM_PAD_MS) return now + SCHED_LOCK_RETRY_MS
+    val at = schedAlarmFor(next, enabled, locked, now, retries) ?: return null
+    if (!sent && at <= now + SCHED_ALARM_PAD_MS) return now + schedRetryDelayMs(retries)
     return at
 }
 

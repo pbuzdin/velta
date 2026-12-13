@@ -552,6 +552,9 @@ class AppModel(
         val next = if (scheduledBook.locked) {
             schedNextFromPrefs(platform.pref(SCHED_NEXT_KEY), platform.pref(SCHED_KEY), now)
         } else {
+            // Open and readable: the next wake can try, whatever kept the
+            // earlier ones from sending.
+            if (platform.pref(SCHED_RETRIES_KEY) != null) platform.setPref(SCHED_RETRIES_KEY, null)
             schedNextAt(scheduledBook.doc, now)
         }
         armSched?.invoke(schedAlarmFor(next, sendLaterOn, platform.isAppLocked(), now))
