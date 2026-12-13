@@ -948,6 +948,16 @@ impl Message {
         self.param.get_bool(Param::VeltaClient).unwrap_or_default()
     }
 
+    /// Velta patch (#391): relay address that sent this message, or last tried.
+    pub fn velta_smtp_via(&self) -> Option<String> {
+        self.param.get(Param::VeltaSmtpVia).map(str::to_string)
+    }
+
+    /// Velta patch (#391): last SMTP reply stored for the retry-limit failure.
+    pub fn velta_smtp_err(&self) -> Option<String> {
+        self.param.get(Param::VeltaSmtpErr).map(str::to_string)
+    }
+
     /// Return the ephemeral timer duration for a message.
     pub fn get_ephemeral_timer(&self) -> EphemeralTimer {
         self.ephemeral_timer

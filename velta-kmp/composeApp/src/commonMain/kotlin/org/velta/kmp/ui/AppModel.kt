@@ -1068,6 +1068,8 @@ class AppModel(
     // ---- Relay management (P4) ----
     var relays by mutableStateOf<List<org.velta.kmp.core.RelayCard>>(emptyList())
     var relaysLoading by mutableStateOf(false)
+    /** #391 `ui.velta.send_strict`. Off until refreshRelays reads it. */
+    var sendStrict by mutableStateOf(false)
         private set
 
     /** One-line reason shown at the top of the Relays screen (e.g. the
@@ -3711,6 +3713,7 @@ class AppModel(
             relaysLoading = true
             try {
                 relays = veltaCore.relayCards(id)
+                sendStrict = runCatching { veltaCore.getConfig(id, "ui.velta.send_strict") == "1" }.getOrDefault(false)
             } catch (t: Throwable) {
                 println("velta-kmp: refreshRelays failed: $t")
             } finally {
@@ -3737,6 +3740,25 @@ class AppModel(
                 if (accountId == id) showToast(t.message ?: t.toString(), 4000)
             }
             if (accountId == id) refreshRelays()
+        }
+    }
+
+    /** #391: same key and meaning as the web "Only send via the pinned relay" checkbox.
+     *  Named updateSendStrict: the sendStrict property already owns setSendStrict on the JVM. */
+    fun updateSendStrict(on: Boolean) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        val prev = sendStrict
+        sendStrict = on
+        scope.launch {
+            try {
+                veltaCore.setConfig(id, "ui.velta.send_strict", if (on) "1" else null)
+            } catch (t: Throwable) {
+                if (accountId == id) {
+                    sendStrict = prev
+                    showToast(t.message ?: t.toString(), 4000)
+                }
+            }
         }
     }
 

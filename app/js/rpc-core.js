@@ -1068,6 +1068,7 @@ export class JsonRpcCore extends EventTarget {
       state: this._mapState(m.state),
       // Core error text for failed sends (e.g. "5.3.4 message file too big")
       error: m.error || null,
+      sentVia: m.sentVia || null,
       // Incoming and not yet seen — the chat view marks these seen as they
       // scroll into view (see ChatView._checkSeen).
       unread: !out && this._isUnreadState(m.state),

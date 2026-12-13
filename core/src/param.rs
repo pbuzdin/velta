@@ -277,6 +277,12 @@ pub enum Param {
 
     /// For (pre-)Message: File byte size of Post-Message attachment
     PostMessageFileBytes = b'9',
+
+    /// Velta patch (#391): relay address that sent this message, or last tried.
+    VeltaSmtpVia = b'Z',
+
+    /// Velta patch (#391): last SMTP reply, shown when the retry limit is hit.
+    VeltaSmtpErr = b'%',
 }
 
 /// An object for handling key=value parameter lists.

@@ -895,8 +895,10 @@ it) apply unconditionally.
 
 ### #480. One SQLite transaction for the imap rows of a fetch batch (core/src/imap.rs)
 
-**Status: patched locally (quilt ops "#480 …", 4 ops, 2 files; test
-`test_insert_imap_rows_batch` in core/src/imap/imap_tests.rs).** Upstream
+**Status: patched locally (quilt ops "#480 …", 14 ops, 4 files —
+core/src/imap.rs, core/src/imap/imap_tests.rs, core/src/context.rs,
+core/src/events/chatlist_events.rs; tests `test_insert_imap_rows_batch` and
+`test_velta_coalesce_fetch_events`).** Upstream
 inserts one `imap` row per prefetched message, each its own autocommit — 500
 transactions for a 500-message backlog. `fetch_new_msg_batch` now parses all
 responses first and collects the rows (`ImapRow`), writes them with
@@ -907,10 +909,31 @@ before that second pass and before `fetch_many_msgs`:
 `UPDATE imap SET target=…, rfc724_mid=… WHERE rfc724_mid=…` while the batch is
 downloaded — both need the row of the message being handled. `set_uid_next`
 and the fetch-error behaviour are untouched, so a failed batch is not marked
-done. No per-message event emission existed or was added: `IncomingMsgBunch`
-already fires once per batch (the consumer-side event sweep, #480's second
-half, is app-side follow-up work). No protocol or schema change. Re-anchor on
-core upgrades.
+done.
+
+The message rows themselves stay one `receive_imf` per message: that function
+awaits between writes, so it cannot share one SQLite transaction across the
+batch. What a multi-message fetch was still doing is one `MsgsChanged` or
+`IncomingMsg` (plus two chat-list events) per message. `fetch_many_msgs` for
+more than one UID now runs inside a task-local scope. Those emitters hold the
+events on that task only — a send finishing on another task still emits — and
+the scope's drop flushes one `ChatlistItemChanged` with no chat id, then the
+last fresh `IncomingMsg` of each chat that asked for a notification. One per
+chat, not one per batch: both clients notify per chat, so a reconnect burst
+that spans several chats must still notify each of them. The flush runs
+before `IncomingMsgBunch`; a guard held by the caller outlives the task-local
+scope, so a fetch cancelled mid-batch (a network change) still flushes instead
+of dropping the held events, and a second flush emits nothing. A one-message
+fetch is unchanged, so the live append path stays.
+`IncomingMsgBunch` still fires once per non-empty batch. Desktop (`rpc-core.js`
+treats `ChatlistItemChanged` without a chat as "all", and `IncomingMsgBunch`
+as `msgs-changed` for the open chat) and KMP (`ChatlistItemChanged` with a
+null chat reloads the list, `IncomingMsgBunch` reloads chats) already handle
+that, so no consumer edit. Test: `test_velta_coalesce_fetch_events` (several
+chats, a repeat flush, a cancelled fetch). There is no in-tree fake IMAP
+server, so no test drives `fetch_new_msg_batch` end to end and no backlog was
+timed. No
+protocol or schema change. Re-anchor on core upgrades.
 
 ### #483. Blob-less second-device backup transfer (core/src/imex.rs, core/src/imex/transfer.rs)
 
@@ -945,25 +968,40 @@ not `std::time::Instant`: `Instant::now()` panics on wasm32 (#331).
 
 ### #391. Send failover: next relay in-burst + dead-pin memory (core/src/smtp.rs)
 
-**Status: partial — connect-failure persistence shipped (1 of 3 acceptance
-items), follow-up: demotion only after a streak.** A failed connect used to
-call upstream's `record_failure` at once, which also deletes `smtp_success`:
-one flaky connect made core forget a working relay, and — with a pin — the
-surviving `smtp_failure` row backed the pin off for `VELTA_PIN_BACKOFF` (300 s)
-after every restart (`velta_seed_send_failure`). Now `Smtp` counts consecutive
-connect failures per transport in memory (`velta_connect_streak`, cleared on a
-successful connect); only the `VELTA_CONNECT_DEMOTE_AFTER`-th (3) failure in a
-row calls `record_failure`, so a connect-dead relay still stays deprioritized
-across restarts while a single blip changes nothing persistent. The in-memory
-`velta_connect_failed` backoff (#11) still covers the current burst, and
-send-time server rejections keep upstream's immediate `record_failure`.
-Test: `test_velta_connect_failure_demotes_after_streak`. The in-burst *connect*
-failover loop already existed. Deferred with reason: in-burst failover on
-*send* (DATA) relay-class errors — the message waits/re-queues today instead of
-rotating the transport in the same burst — needs a multi-transport
-SMTP-failure harness to verify. Last-SMTP-response "on the bubble" stamping is
-app/UI side (`last_send_error` already recorded on the connection). Re-anchor
-on core upgrades.
+**Status: patched locally (quilt ops "#391 …", 28 ops, 5 files).** Connect
+demotion after 3 failures in a row stays (`velta_connect_streak`,
+`test_velta_connect_failure_demotes_after_streak`). A relay-class send error
+(4xx, network drop, 5xx other than recipient 5.1/5.2) now tries the next
+relay in the same wake; already-tried transports are skipped so the dead one
+is not dialed again. Recipient 5.1/5.2 still fails that message. Strict pin
+is still the only candidate. During `VELTA_PIN_BACKOFF` the pin is last, not
+second.
+
+When nothing is left to dial, the wake ends one of two ways
+(`VeltaRotation`). If every attempt was a permanent reply about the relay (a
+single-relay account, strict pin, or every relay refusing), the message fails
+at once with the last reply, as upstream did on the first one; without that
+it would have been retried 7 times over 10–30 minutes before showing the same
+text. Anything else (a transient reply, a dropped connection, or a relay that
+merely could not be reached) keeps the message queued for the next wake. The
+reply that caused the rotation stays the last send error, so the connectivity
+status shows it instead of "Failed to connect to any SMTP server".
+`smtp_send` fails a message only for the `Failure` it returns itself, so
+the loop marks this one (`velta_fail_queued_msg`); the queue entry is
+removed by the caller either way.
+
+The relay address and the last SMTP reply are stored on the message
+(`Param::VeltaSmtpVia` / `VeltaSmtpErr`, the reply capped at 300 chars like
+the per-relay note); when retries run out the bubble shows that reply instead
+of "Number of retries exceeded the limit." Each relay's last error is also in
+`ui.velta.smtp_last_error` for the Relays screen. Web and KMP message info
+show "Sent via". KMP Relays has the same strict checkbox as the web. Tests:
+`test_velta_smtp_recipient_does_not_rotate`,
+`test_velta_rotation_fails_only_when_all_permanent`,
+`test_velta_rotation_failure_fails_the_message`, `test_velta_pin_backoff`,
+`test_velta_pin_yields_to_send_failure`. There is still no live two-relay
+SMTP harness: the decision logic is tested, `velta_send_trying_relays` is not
+driven end to end. Re-anchor on core upgrades.
 
 ### #684. First-unread lookup is an N+1 walk (deltachat-jsonrpc/src/api.rs)
 

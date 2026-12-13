@@ -135,10 +135,12 @@ async fn test_velta_pin_backoff() -> Result<()> {
 
     assert_eq!(order(Some(id_bar), &failed), [id_bar, id_baz, id_foo]);
 
-    // Just failed: behind the most recently successful transport.
+    // Just failed: after every other relay, not second.
     failed.insert(id_bar, crate::tools::Time::now());
     assert!(super::velta_pin_backed_off(&failed, id_bar));
-    assert_eq!(order(Some(id_bar), &failed), [id_baz, id_bar, id_foo]);
+    assert_eq!(order(Some(id_bar), &failed), [id_baz, id_foo, id_bar]);
+    failed.insert(id_foo, crate::tools::Time::now());
+    assert_eq!(order(Some(id_foo), &failed), [id_baz, id_bar, id_foo]);
 
     // Backoff expired: first again.
     let long_ago =
@@ -152,6 +154,153 @@ async fn test_velta_pin_backoff() -> Result<()> {
     failed.insert(upstream[0].0, crate::tools::Time::now());
     super::velta_pin_first(&mut only, Some(upstream[0].0), &failed);
     assert_eq!(only.len(), 1);
+    Ok(())
+}
+
+fn velta_reply(word: &str) -> async_smtp::response::Response {
+    async_smtp::response::Response::new(
+        async_smtp::response::Code {
+            severity: async_smtp::response::Severity::PermanentNegativeCompletion,
+            category: async_smtp::response::Category::MailSystem,
+            detail: async_smtp::response::Detail::One,
+        },
+        vec![word.to_string()],
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_smtp_recipient_does_not_rotate() -> Result<()> {
+    assert!(super::velta_smtp_recipient(&velta_reply(
+        "5.1.1 user unknown"
+    )));
+    assert!(super::velta_smtp_recipient(&velta_reply(
+        "5.2.2 mailbox full"
+    )));
+    assert!(!super::velta_smtp_recipient(&velta_reply("5.7.1 rejected")));
+    assert!(!super::velta_smtp_recipient(&velta_reply(
+        "5.5.0 Service unavailable"
+    )));
+    let mut params = crate::param::Params::new();
+    params.set(crate::param::Param::VeltaSmtpVia, "bar@example.net");
+    params.set(crate::param::Param::VeltaSmtpErr, "550 5.7.1 no");
+    let parsed: crate::param::Params = params.to_string().parse()?;
+    assert_eq!(
+        parsed.get(crate::param::Param::VeltaSmtpVia),
+        Some("bar@example.net")
+    );
+    assert_eq!(
+        parsed.get(crate::param::Param::VeltaSmtpErr),
+        Some("550 5.7.1 no")
+    );
+    Ok(())
+}
+
+/// Velta #391: a wake that ran out of relays fails the message only when
+/// every attempt was a permanent reply about the relay.
+#[test]
+fn test_velta_rotation_fails_only_when_all_permanent() {
+    use super::{VeltaAttempt, VeltaRejection, VeltaRotation, velta_rejection};
+    use async_smtp::response::{Category, Code, Detail, Response, Severity};
+
+    let reply = |word: &'static str, detail: Detail| {
+        Response::new(
+            Code {
+                severity: Severity::PermanentNegativeCompletion,
+                category: Category::MailSystem,
+                detail,
+            },
+            vec![word.to_string()],
+        )
+    };
+    let spam = || reply("5.7.1 rejected", Detail::One);
+    let fake = || reply("5.5.0 Service unavailable", Detail::Zero);
+    let unknown = || reply("5.1.1 user unknown", Detail::One);
+
+    // How a permanent reply sorts.
+    assert_eq!(
+        velta_rejection(&unknown(), false),
+        VeltaRejection::Recipient
+    );
+    assert_eq!(velta_rejection(&unknown(), true), VeltaRejection::Recipient);
+    assert_eq!(velta_rejection(&fake(), true), VeltaRejection::Retry);
+    assert_eq!(velta_rejection(&spam(), false), VeltaRejection::Rotate);
+    assert_eq!(velta_rejection(&spam(), true), VeltaRejection::Retry);
+
+    let permanent = Some("permanent: 550 5.7.1 rejected");
+    let transient = Some("transient: 450 4.7.1 try later");
+    let text = |failure: Option<anyhow::Error>| failure.map(|err| err.to_string());
+
+    // One relay, rejected for good: fail now with that reply.
+    let mut rotation = VeltaRotation::new();
+    rotation.note(Some(VeltaAttempt::PermanentRelay), permanent);
+    assert_eq!(
+        text(rotation.failure()),
+        Some("Permanent SMTP error: permanent: 550 5.7.1 rejected".to_string())
+    );
+
+    // Every relay rejected for good: the last reply is the failure.
+    let mut rotation = VeltaRotation::new();
+    rotation.note(Some(VeltaAttempt::PermanentRelay), permanent);
+    rotation.note(
+        Some(VeltaAttempt::PermanentRelay),
+        Some("permanent: 554 no"),
+    );
+    assert_eq!(
+        text(rotation.failure()),
+        Some("Permanent SMTP error: permanent: 554 no".to_string())
+    );
+
+    // Anything else in the wake keeps the message queued.
+    let kept: [Vec<(Option<VeltaAttempt>, Option<&str>)>; 4] = [
+        vec![(Some(VeltaAttempt::Other), transient)],
+        vec![(None, Some("io: connection reset"))],
+        vec![
+            (Some(VeltaAttempt::PermanentRelay), permanent),
+            (Some(VeltaAttempt::Other), transient),
+        ],
+        vec![
+            (Some(VeltaAttempt::Other), transient),
+            (Some(VeltaAttempt::PermanentRelay), permanent),
+        ],
+    ];
+    for attempts in kept {
+        let mut rotation = VeltaRotation::new();
+        for (attempt, error) in attempts.clone() {
+            rotation.note(attempt, error);
+        }
+        assert!(rotation.failure().is_none(), "{attempts:?}");
+    }
+}
+
+/// Velta #391: the failure the rotation returns marks the message, as
+/// `smtp_send` does for its own. The queue entry is the caller's to remove.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_rotation_failure_fails_the_message() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    let mut msg = crate::message::Message::new_text("hi".to_string());
+    assert!(
+        crate::chat::send_msg_sync(alice, chat_id, &mut msg)
+            .await
+            .is_err()
+    );
+    alice
+        .assert_warn("No SMTP connection candidates provided")
+        .await;
+    let queued = "SELECT COUNT(*) FROM smtp2 WHERE msg_id=?";
+    assert!(alice.sql.exists(queued, (msg.id,)).await?);
+
+    let err = anyhow::anyhow!("Permanent SMTP error: permanent: 554 5.7.1 no");
+    super::velta_fail_queued_msg(alice, msg.id, &err).await;
+    let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    assert_eq!(msg.state, crate::message::MessageState::OutFailed);
+    assert_eq!(msg.error, Some(err.to_string()));
+    alice
+        .assert_warn(&format!("{} failed: {err}", msg.id))
+        .await;
+    assert!(alice.sql.exists(queued, (msg.id,)).await?);
     Ok(())
 }
 
@@ -261,13 +410,13 @@ async fn test_velta_pin_yields_to_send_failure() -> Result<()> {
     };
 
     // Pin rejected a send: upstream records the failure, the send path
-    // backs the pin off -> fallback (most recently successful) goes first.
+    // backs the pin off -> the other relays go first, the pin last.
     super::record_failure(t, id_bar).await?;
     let mut failed = std::collections::BTreeMap::new();
     super::velta_note_send_failure(&mut failed, id_bar);
     assert_eq!(
         order(super::upstream_sorted_transports(t).await?, &failed),
-        [id_baz, id_bar, id_foo]
+        [id_baz, id_foo, id_bar]
     );
 
     // After a restart the backoff map is empty, but the smtp_failure row is
@@ -280,9 +429,10 @@ async fn test_velta_pin_yields_to_send_failure() -> Result<()> {
     );
     super::velta_seed_send_failure(t, pin, &mut fresh).await?;
     assert!(super::velta_pin_backed_off(&fresh, id_bar));
+    // the seeded pin is last
     assert_eq!(
         order(super::upstream_sorted_transports(t).await?, &fresh),
-        [id_baz, id_bar, id_foo]
+        [id_baz, id_foo, id_bar]
     );
 
     // Backoff expired: the pin is retried first again.
