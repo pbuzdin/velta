@@ -3098,6 +3098,13 @@ class AppModel(
          *  app-icon switch in settings re-posts the live ones (Android). */
         fun refreshIcons() {}
 
+        /** Show-message-content was just turned off. The cards already on
+         *  the shade were posted with their bodies: replace every body with
+         *  [hidden], and forget the conversations no longer showing.
+         *  Default no-op: a platform that cannot change a posted card
+         *  (desktop) only hides the ones that come next. */
+        fun redactPosted(hidden: String) {}
+
         /** Android channel sound/vibration. Called before each post and icon
          *  refresh so the channel matches the current drawer prefs. Default no-op. */
         fun setMessageAlerts(sound: Boolean, vibrate: Boolean) {}
@@ -4854,7 +4861,11 @@ class AppModel(
 
     fun onSetNotifyEnabled(on: Boolean) = setNotifyPref(PREF_NOTIFY, notifyOnPref(on)) { copy(enabled = on) }
     fun onSetNotifyMentionsOnly(on: Boolean) = setNotifyPref(PREF_NOTIFY_MENTIONS, notifyMentionsPref(on)) { copy(mentionsOnly = on) }
-    fun onSetNotifyShowContent(on: Boolean) = setNotifyPref(PREF_NOTIFY_TEXT, notifyOnPref(on)) { copy(showContent = on) }
+    fun onSetNotifyShowContent(on: Boolean) {
+        setNotifyPref(PREF_NOTIFY_TEXT, notifyOnPref(on)) { copy(showContent = on) }
+        // The cards already on the shade were posted with their bodies.
+        if (!on) notifier?.redactPosted(L.t("New message"))
+    }
     fun onSetNotifySystem(on: Boolean) = setNotifyPref(PREF_NOTIFY_SYSTEM, notifyOnPref(on)) { copy(system = on) }
     fun onSetNotifyVibration(on: Boolean) = setNotifyPref(PREF_NOTIFY_VIBRATION, notifyOnPref(on)) { copy(vibration = on) }
     fun onSetNotifySounds(on: Boolean) = setNotifyPref(PREF_NOTIFY_SOUNDS, notifyOnPref(on)) { copy(sounds = on) }
