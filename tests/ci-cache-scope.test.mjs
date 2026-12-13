@@ -205,19 +205,25 @@ test("bundle and APK caches are the only restores without a writer", () => {
   assert.deepEqual(restoreOnly.sort(), [...RESTORE_ONLY].sort());
 });
 
-test("the one cache family that grows on every master push has a prune job", () => {
+test("the cache families that grow on every master push have a prune job", () => {
   // setup-gradle ends every key with the commit SHA, so each master push
   // writes a new ~300 MB set (transforms, build cache, Gradle home) that no
-  // later master run reads. The Rust caches have prune-cache jobs already.
+  // later master run reads; the built shim's key hashes core/**, one 16 MB
+  // entry per merge that touches the core. The Rust caches have prune-cache
+  // jobs already.
   const workflow = read("build-kmp.yml");
   assert.ok(workflow.includes("\n  prune-cache:\n"), "build-kmp.yml has no prune-cache job");
   const job = workflow.slice(workflow.indexOf("\n  prune-cache:\n"));
   // Deleting needs the write scope, and only a master push may do it.
   assert.match(job, /^ {4}if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/master'$/m);
   assert.match(job, /^ {6}actions: write$/m);
-  assert.match(job, /--ref refs\/heads\/master \\\n {12}--key gradle-/);
-  // Newest first, and only what is past the kept ones.
-  assert.match(job, /--sort created_at --order desc/);
+  // Master entries only, newest first, and only the two growing families.
+  assert.match(job, /--ref refs\/heads\/master \\\n {14}--key "\$1" --sort created_at --order desc/);
+  assert.deepEqual(
+    [...job.matchAll(/^ {10}prune ([a-z0-9-]+)$/gm)].map((m) => m[1]),
+    ["gradle-", "kmp-shim-android-"],
+  );
+  // The family is the key without its commit-specific hash; six are kept.
   assert.match(job, /family=\$\{key%-\*\}/);
   assert.match(job, /if \[ "\$\{seen\[\$family\]\}" -gt 6 \]/);
 });

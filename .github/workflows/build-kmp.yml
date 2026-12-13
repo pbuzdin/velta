@@ -310,12 +310,13 @@ jobs:
         working-directory: velta-kmp
         run: ./gradlew :composeApp:packageDistributionForCurrentOS --no-daemon --stacktrace
 
-  # Keep the footprint inside the 10 GB repo limit: setup-gradle ends every
-  # key with the commit SHA, so each master push leaves a new ~300 MB set
-  # (transforms, build cache, Gradle home) and nothing deletes the old ones.
-  # A pull request reads the set of its base commit and, failing that, the
-  # newest entry of the same family — so after a successful master push keep
-  # the newest six master entries per family (two to three pushes).
+  # Keep the footprint inside the 10 GB repo limit. Two families grow with
+  # every master push and nothing else deletes the old ones: setup-gradle
+  # ends every key with the commit SHA (a new ~300 MB set: transforms, build
+  # cache, Gradle home), and the built shim's key hashes core/** (16 MB per
+  # merge that touches the core). A pull request reads the set of its base
+  # commit and, failing that, the newest entry of the same family — so after
+  # a successful master push keep the newest six master entries per family.
   prune-cache:
     needs: [shim, shim-test, test-jvm, test-android-unit, build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
@@ -324,21 +325,25 @@ jobs:
       actions: write
       contents: read
     steps:
-      - name: Delete older master Gradle caches
+      - name: Delete older master Gradle and shim caches
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          declare -A seen=()
-          gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/master \
-            --key gradle- --sort created_at --order desc --limit 100 \
-            --json id,key,sizeInBytes --jq '.[] | "\(.id) \(.sizeInBytes) \(.key)"' |
-          while read -r id size key; do
-            # The family is the key without its commit-specific hash.
-            family=${key%-*}
-            seen[$family]=$(( ${seen[$family]} + 1 ))
-            if [ "${seen[$family]}" -gt 6 ]; then
-              echo "delete $id ($size bytes) $key"
-              gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
-            fi
-          done
+          prune() {
+            declare -A seen=()
+            gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/master \
+              --key "$1" --sort created_at --order desc --limit 100 \
+              --json id,key,sizeInBytes --jq '.[] | "\(.id) \(.sizeInBytes) \(.key)"' |
+            while read -r id size key; do
+              # The family is the key without its commit-specific hash.
+              family=${key%-*}
+              seen[$family]=$(( ${seen[$family]} + 1 ))
+              if [ "${seen[$family]}" -gt 6 ]; then
+                echo "delete $id ($size bytes) $key"
+                gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
+              fi
+            done
+          }
+          prune gradle-
+          prune kmp-shim-android-
 
