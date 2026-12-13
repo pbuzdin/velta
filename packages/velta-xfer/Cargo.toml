@@ -5,6 +5,18 @@ edition = "2021"
 license = "GPL-3.0-only"
 description = "Velta Dash engine (iroh 0.35 file transfer), shared by the Tauri shell and the KMP rpc-shim"
 
+# Dependabot alerts on this lockfile (hickory-resolver, hickory-proto,
+# rustls-webpki 0.102.x, lru 0.12/0.13) cannot be fixed by `cargo update`:
+# iroh 0.35.0 (the last 0.35 release) hard-pins hickory 0.25.2, rustls-webpki
+# 0.102 and, through iroh-relay and pkarr, lru 0.12 / 0.13. The patched
+# versions (hickory 0.26.x, webpki 0.103.x, lru 0.16.3+) need iroh >= 0.91,
+# whose relay protocol is not wire-compatible with the chatmail relays, so
+# Dash relay transfers would break. Exposure matches the identical alerts
+# already dismissed for core, the Tauri shell and the KMP shim (#469): no
+# DNSSEC resolver, no CRL lists and no remote input to lru's IterMut. The
+# patched rustls-webpki 0.103.x copy in this tree is already current.
+# Revisit when chatmail relays move to iroh 1.x.
+
 [dependencies]
 anyhow = "1"
 data-encoding = "2"
