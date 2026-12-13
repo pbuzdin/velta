@@ -472,6 +472,7 @@ internal object LangFr {
         "Relay push support: unknown" to "Push côté relais : inconnu",
         "Relay removed" to "Relais retiré",
         "Relay resumed" to "Relais repris",
+        "Relay score {score} over the last 10 hours on this network" to "Score du relais {score} sur les 10 dernières heures, sur ce réseau",
         "Relay status" to "État des relais",
         "Relays" to "Relais",
         "Remove" to "Retirer",

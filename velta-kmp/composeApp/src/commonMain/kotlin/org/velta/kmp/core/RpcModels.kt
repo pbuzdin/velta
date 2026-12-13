@@ -240,6 +240,14 @@ internal fun relayKarma(json: String?): Map<String, Int> {
     return out
 }
 
+/** The score as the relay card shows it (#393; app.js `.relay-karma`): "+1" or "-8". */
+internal fun relayKarmaText(score: Int): String = if (score > 0) "+$score" else score.toString()
+
+/** What TalkBack reads for that mark: [spoken] is the translated
+ *  "Relay score {score} over the last 10 hours on this network". */
+internal fun relayKarmaLabel(score: Int, spoken: String): String =
+    spoken.replace("{score}", relayKarmaText(score))
+
 /**
  * Parsed QR (core `Qr` oneOf, tagged by `kind`). Only the fields the join
  * flow routes on are decoded; everything else stays ignored (lenient).

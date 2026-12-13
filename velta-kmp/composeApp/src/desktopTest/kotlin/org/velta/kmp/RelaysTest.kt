@@ -10,6 +10,8 @@ import kotlinx.coroutines.yield
 import org.velta.kmp.core.CorePlatform
 import org.velta.kmp.core.RpcTransport
 import org.velta.kmp.core.relayKarma
+import org.velta.kmp.core.relayKarmaLabel
+import org.velta.kmp.core.relayKarmaText
 import org.velta.kmp.ui.AppModel
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -19,7 +21,7 @@ import kotlin.test.assertTrue
 
 /**
  * P4 relay cards: `list_transports` (primary first, #164) merged with
- * `get_server_metadata` (#15) by address; missing metadata = "not known yet".
+ * `get_server_metadata` (#15) by address; missing metadata = "not yet known".
  */
 class RelaysTest {
 
@@ -30,6 +32,15 @@ class RelaysTest {
         assertFalse(scores.containsKey("b@example.org"))
         assertTrue(relayKarma(null).isEmpty())
         assertTrue(relayKarma("nope").isEmpty())
+    }
+
+    @Test
+    fun relayKarmaLabelSaysWhatTheBareScoreMeans() {
+        // The mark itself, then the web's aria-label sentence for TalkBack.
+        assertEquals("+1", relayKarmaText(1))
+        assertEquals("-8", relayKarmaText(-8))
+        assertEquals("Relay score -8 over the last 10 hours on this network",
+            relayKarmaLabel(-8, "Relay score {score} over the last 10 hours on this network"))
     }
 
     @Test
