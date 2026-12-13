@@ -284,6 +284,25 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         return rows.associate { it.addr to it.enabled }
     }
 
+    /** #394: the relays a failed message may be retried through. rpc-core
+     *  `listTransports` + `listTransportStates` and nothing else: no server
+     *  metadata fetch, the retry dialog opens on this. */
+    suspend fun relaySwitches(accountId: Long): List<RelayCard> {
+        val raw = client.call("list_transports", RpcClient.params(RpcClient.param(accountId)))
+        val addrs = (raw as? JsonArray)?.mapNotNull { element ->
+            runCatching {
+                client.json.decodeFromString(TransportLogin.serializer(), element.toString())
+            }.getOrNull()?.addr
+        } ?: emptyList()
+        val enabledByAddr = runCatching { transportStates(accountId) }.getOrNull()
+        return addrs.map { addr ->
+            RelayCard(
+                addr,
+                enabled = enabledByAddr?.entries?.firstOrNull { it.key.equals(addr, ignoreCase = true) }?.value ?: true,
+            )
+        }
+    }
+
     /** "Use for sending" (`rpc-core.js` setSendRelay). `configured_addr` is
      *  gone on newer cores ("unknown key"); the pin is what core patch #164 reads. */
     suspend fun setSendRelay(accountId: Long, addr: String) {
@@ -556,6 +575,15 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
     /** rpc-core resendMessage. */
     suspend fun resendMessages(accountId: Long, messageIds: List<Long>) {
         client.call("resend_messages", RpcClient.params(RpcClient.param(accountId), idArray(messageIds)))
+    }
+
+    /** rpc-core resendMessageVia (#394): re-queue one message on `addr`. An
+     *  empty `addr` lets the core pick the next relay in send order. */
+    suspend fun resendMessageVia(accountId: Long, messageId: Long, addr: String) {
+        client.call(
+            "resend_message_via",
+            RpcClient.params(RpcClient.param(accountId), RpcClient.param(messageId), RpcClient.param(addr)),
+        )
     }
 
     /** rpc-core editMessage. */

@@ -76,6 +76,19 @@ class MessageSheetRulesTest {
     }
 
     @Test
+    fun failedOwnMessageAddsRetryOnAnotherRelay() {
+        // #394 chat-view _msgContextMenu: own + failed (core state 24) + not a
+        // Loop chat. It follows Resend in the "own" bucket.
+        assertEquals(
+            listOf(Reply, Forward, Pin, SaveToSaved, Edit, Resend, RetryOtherRelay, CopyText, SelectText, Select, Info, Delete),
+            sheet(msg(fromId = 1, state = 24)),
+        )
+        assertFalse(RetryOtherRelay in sheet(msg(fromId = 1, state = 22)), "still sending: nothing failed")
+        assertFalse(RetryOtherRelay in sheet(msg(state = 24)), "someone else's message")
+        assertFalse(RetryOtherRelay in sheet(msg(fromId = 1, state = 24), SheetContext(chat = SheetChat(isP2p = true))))
+    }
+
+    @Test
     fun linkPressPutsLinkActionsInTheTextBucket() {
         val items = sheet(msg(text = "see https://example.com"), SheetContext(linkHref = "https://example.com"))
         assertEquals(

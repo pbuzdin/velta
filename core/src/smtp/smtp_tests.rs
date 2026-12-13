@@ -304,6 +304,132 @@ async fn test_velta_rotation_failure_fails_the_message() -> Result<()> {
     Ok(())
 }
 
+/// Velta #394: the next relay skips the one that failed, paused relays, and
+/// refuses when strict pin is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_other_relay() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let t = &tcm.unconfigured().await;
+    transport::add_pseudo_transport(t, "foo@example.net").await?;
+    transport::add_pseudo_transport(t, "bar@example.net").await?;
+    transport::add_pseudo_transport(t, "baz@example.net").await?;
+    let transports = super::sorted_transports(t).await?;
+    let [(id_foo, _), (id_bar, _), (id_baz, _)] = transports[..] else {
+        panic!("Unexpected number of transports");
+    };
+    let _ = id_foo;
+    super::record_success(t, id_baz).await?;
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("bar@example.net"))
+        .await?;
+    assert_eq!(
+        super::velta_other_relay(t, Some("bar@example.net")).await?,
+        "baz@example.net"
+    );
+    t.set_ui_config(super::VELTA_SEND_STRICT_KEY, Some("1"))
+        .await?;
+    assert!(
+        super::velta_other_relay(t, Some("bar@example.net"))
+            .await
+            .is_err()
+    );
+    t.set_ui_config(super::VELTA_SEND_STRICT_KEY, None).await?;
+    crate::transport::velta_set_transport_enabled(t, "baz@example.net", false).await?;
+    assert_eq!(
+        super::velta_other_relay(t, Some("bar@example.net")).await?,
+        "foo@example.net"
+    );
+    let _ = id_bar;
+    Ok(())
+}
+
+/// Velta #394: a bound row whose relay does not connect stays queued and
+/// counts toward the retry limit. Once they are spent the message fails
+/// with the connect error and the bind is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_bound_row_waits_then_fails() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    let mut msg = crate::message::Message::new_text("hi".to_string());
+    assert!(
+        crate::chat::send_msg_sync(alice, chat_id, &mut msg)
+            .await
+            .is_err()
+    );
+    alice
+        .assert_warn("No SMTP connection candidates provided")
+        .await;
+    let queued = "SELECT COUNT(*) FROM smtp2 WHERE msg_id=?";
+    let retries = "SELECT retries FROM smtp2 WHERE msg_id=?";
+    let mut msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    msg.param
+        .set(crate::param::Param::VeltaSmtpBind, "down@example.net");
+    msg.update_param(alice).await?;
+    let rowid: i64 = alice
+        .sql
+        .query_row("SELECT id FROM smtp2 WHERE msg_id=?", (msg.id,), |row| {
+            row.get(0)
+        })
+        .await?;
+    let err = Some("SMTP connection failure: Failed to connect to any SMTP server");
+
+    // Not spent: the wake counts, the row waits, the bind stays.
+    assert!(super::velta_bound_unreachable(alice, rowid, err).await?);
+    assert_eq!(alice.sql.count(retries, (msg.id,)).await?, 1);
+    assert!(alice.sql.exists(queued, (msg.id,)).await?);
+    let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    assert_eq!(msg.state, crate::message::MessageState::OutPending);
+    assert_eq!(msg.velta_smtp_bind().as_deref(), Some("down@example.net"));
+
+    // Spent: the row goes, the message fails with the connect error, and
+    // the relay is on the message like any other attempt.
+    alice
+        .sql
+        .execute("UPDATE smtp2 SET retries=6 WHERE id=?", (rowid,))
+        .await?;
+    assert!(!super::velta_bound_unreachable(alice, rowid, err).await?);
+    assert!(!alice.sql.exists(queued, (msg.id,)).await?);
+    let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    assert_eq!(msg.state, crate::message::MessageState::OutFailed);
+    assert_eq!(msg.error.as_deref(), err);
+    assert_eq!(msg.velta_smtp_via().as_deref(), Some("down@example.net"));
+    assert!(msg.velta_smtp_bind().is_none());
+    alice
+        .assert_warn(&format!("{} failed: {}", msg.id, err.unwrap_or_default()))
+        .await;
+    Ok(())
+}
+
+/// Velta #394: a plain retry drops the bind, also when the send that
+/// follows fails at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_plain_retry_drops_the_bind() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    let mut msg = crate::message::Message::new_text("hi".to_string());
+    assert!(
+        crate::chat::send_msg_sync(alice, chat_id, &mut msg)
+            .await
+            .is_err()
+    );
+    alice
+        .assert_warn("No SMTP connection candidates provided")
+        .await;
+    let mut msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    msg.param
+        .set(crate::param::Param::VeltaSmtpBind, "bar@example.net");
+    msg.update_param(alice).await?;
+
+    // Offline the resend gets no further than the queue.
+    let _ = crate::chat::resend_msgs(alice, &[msg.id]).await;
+    let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    assert!(msg.velta_smtp_bind().is_none());
+    Ok(())
+}
+
 async fn rows(t: &TestContext, table: &str, id: u32) -> Result<usize> {
     t.sql
         .count(

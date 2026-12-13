@@ -475,6 +475,11 @@ export class MockCore extends EventTarget {
     throw new Error("no such message");
   }
 
+  async resendMessageVia(msgId, addr) {
+    this._lastResendVia = addr || "";
+    return this.resendMessage(msgId);
+  }
+
   // ---- onboarding surface (mirrors rpc-core; demo mode is configured, so
   // the splash never shows — set localStorage "velta-mock-fresh" + reload to
   // get an unconfigured demo account and exercise the create flows) ----

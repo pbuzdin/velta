@@ -2628,6 +2628,18 @@ impl CommandApi {
         chat::resend_msgs(&ctx, &message_ids).await
     }
 
+    /// Velta #394: resend one message through `addr`. An empty `addr` picks
+    /// the next relay in send order, skipping the one that last failed.
+    async fn resend_message_via(
+        &self,
+        account_id: u32,
+        message_id: u32,
+        addr: String,
+    ) -> Result<()> {
+        let ctx = self.get_context(account_id).await?;
+        chat::resend_msg_via(&ctx, MsgId::new(message_id), &addr).await
+    }
+
     /// @deprecated as of 2026-04; use `send_msg` with `Viewtype::Sticker` instead.
     async fn send_sticker(
         &self,

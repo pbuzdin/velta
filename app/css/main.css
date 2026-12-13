@@ -1571,6 +1571,27 @@ html[data-theme="brutal"] .msg-fail-badge { color: #3d3405; background: rgba(229
   color: var(--danger); user-select: none;
 }
 .msg-fail-actions svg { width: var(--ico-2); height: var(--ico-2); display: block; }
+/* Touch: three stacked 30px buttons were 30px targets with 6px between
+   them. Under the bubble they are 44px each, side by side. A row with a
+   thread line keeps the stack, with 44px buttons. */
+@media (pointer: coarse) {
+  .msg-fail-actions button { width: 44px; height: 44px; padding: 12px; }
+  .msg-row:not(.has-thread) > .msg-fail-actions {
+    order: 2; flex-basis: 100%; flex-direction: row; justify-content: flex-end;
+    align-self: auto; gap: 4px; margin: 2px 0 0;
+  }
+}
+.relay-retry-list { display: flex; flex-direction: column; gap: 8px; }
+.relay-retry-hint { margin: 0; font-size: 14px; line-height: 1.35; color: var(--text); }
+.relay-retry-list button {
+  min-height: 44px; text-align: start; padding: 10px 12px;
+  border-radius: 12px; border: 1px solid var(--border, rgba(244,244,244,.16));
+  background: transparent; color: var(--text); font: inherit; cursor: pointer;
+}
+.relay-retry-list button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+  .relay-retry-list button:hover { background: var(--bg-hover); }
+}
 @media (hover: hover) and (pointer: fine) {
   .msg-fail-actions button:hover { background: rgba(229, 72, 77, .14); }
 }

@@ -4802,6 +4802,11 @@ class AppModel(
     var sheetChat by mutableStateOf(SheetChat())
         private set
 
+    /** #394 "Retry with another relay" dialog: the failed message and the
+     *  relays to offer (RelayRetry.kt); null = closed. */
+    var relayRetry by mutableStateOf<RelayRetry?>(null)
+        private set
+
     /** Read-only channel bar (ChannelBarRules): non-null replaces the
      *  composer with search / author / mute. Set optimistically at open from
      *  the list item's chat type, confirmed by the fullChat rights check in
@@ -5579,6 +5584,48 @@ class AppModel(
         scope.launch {
             try {
                 veltaCore.resendMessages(id, listOf(message.id))
+                reloadOpenChat()
+            } catch (t: Throwable) {
+                showToast(L.t("Resend failed: {why}").replace("{why}", t.message ?: t.toString()), 4000)
+            }
+        }
+    }
+
+    /** chat-view _retryOtherRelay (#394): strict pin has no other relay and
+     *  nothing to pick is a toast; else the dialog lists the relays. */
+    fun retryOtherRelay(message: MessageObject) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        scope.launch {
+            try {
+                val strict = veltaCore.getConfig(id, "ui.velta.send_strict").orEmpty().trim()
+                if (strict == "1") {
+                    showToast(L.t("Only the pinned relay can send."))
+                    return@launch
+                }
+                val choices = otherRelayChoices(veltaCore.relaySwitches(id), message.sentVia)
+                if (choices.isEmpty()) {
+                    showToast(L.t("No other relay is available."))
+                    return@launch
+                }
+                relayRetry = RelayRetry(message, choices)
+            } catch (t: Throwable) {
+                showToast(L.t("Resend failed: {why}").replace("{why}", t.message ?: t.toString()), 4000)
+            }
+        }
+    }
+
+    fun closeRelayRetry() { relayRetry = null }
+
+    /** chat-view _resendVia: an empty [addr] lets the core pick the next
+     *  relay in send order. */
+    fun resendVia(message: MessageObject, addr: String) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        relayRetry = null
+        scope.launch {
+            try {
+                veltaCore.resendMessageVia(id, message.id, addr)
                 reloadOpenChat()
             } catch (t: Throwable) {
                 showToast(L.t("Resend failed: {why}").replace("{why}", t.message ?: t.toString()), 4000)
