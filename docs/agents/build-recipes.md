@@ -382,4 +382,6 @@ searches PATH. CI fails if a .deb, AppImage or Arch file list contains
 `deltachat-rpc-server`, then installs ours next to the distro one. The PKGBUILD
 has no provides or conflicts entries. Windows, macOS and Android are unchanged.
 
+**AppImage on Ubuntu 22.04 (#797, unreleased v1.5.15):** the AppImage bundles Debian 12's Pango 1.50.12, which needs HarfBuzz 4 or newer, but linuxdeploy's excludelist leaves `libharfbuzz.so.0` to the host and Ubuntu 22.04 ships 2.7.4, so the app exited with `undefined symbol: hb_ot_layout_get_horizontal_baseline_tag_for_script` before any window. `tauri.linux.conf.json` now adds Debian 12's `libharfbuzz.so.0` to the AppImage through `bundle.linux.appimage.files` (the .deb is unchanged), the workflow checks the library is inside, and an `appimage-smoke` job on `ubuntu-22.04` launches the AppImage offline (`unshare -rn`) under Xvfb and requires a visible "Velta" window within 30 s (`tools/appimage-smoke.sh`). The smoke job is skipped on master warm runs.
+
 <!-- ASTRYX:START -->

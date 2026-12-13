@@ -12,6 +12,10 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 ---
 
+**Unreleased: v1.5.15 (untagged).** The version on master is 1.5.15; `v1.5.14` is the latest release. What landed since then is listed in [docs/agents/release-history.md](agents/release-history.md) ("Unreleased: v1.5.15") and, user-facing, in `.github/release-notes/v1.5.15.md`.
+
+---
+
 ## 1. Project overview
 
 **Velta** is a cross-platform Delta Chat client built as a Progressive Web App
@@ -48,7 +52,8 @@ build/test commands, and conventions as they actually exist in this checkout.
   Link previews follow the web choice: Off, Send a picture, or Load on this device, with a per-chat override and a composer draft card.
   Send later queues text on this device. Android arms one alarm so a due item can send while the app is closed. Desktop sends only while the window is open.
   Velta Dash offers a file over 6 MB to a proven 1:1 contact and can fetch a received card. Open unseals the blob. Android only, and only when the bundled shim includes Dash.
-  Desktop has no PIN.
+    Two-pane chat layout from 721dp on tablets and desktop windows, like the web (#805, web #801).
+Desktop has no PIN.
   `versionName` is 0.9.0. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
   from deltachat-android or ArcaneChat Android may be reused: keep
   copyright headers, add an upstream path and a commit comment, and list

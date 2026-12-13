@@ -282,6 +282,8 @@ Rules the caches live by — break one and the failure mode is below:
   has a blind spot — fix the key, never delete the check.
 - **Signed artifacts are never cached.** Signing reruns every time; only
   unsigned bundles are cached.
+- **Warm master runs (#793 macOS/Windows, #794 Linux/Android; unreleased v1.5.15).** Each release workflow builds the release set without packaging on master pushes that touch Cargo manifests, lockfiles, `.cargo/config.toml` or the workflow, and on a weekly cron, and saves its Rust (and sidecar, Gradle, tauri-cli) caches from master only, so tags and PRs restore them. `workflow_dispatch` with `warm_only` tests a warm run on a branch without saving.
+- **Checksum-pinned tauri-cli (#798).** The master/tag-only tauri-cli installs download the wrapper and the runner's platform package tarballs, check them with `sha256sum -c` against committed hashes, and install from the verified tarballs.
 - **Only master writes.** A cache entry is readable by the ref that saved
   it and by the default branch, nothing else: a PR or tag entry serves that
   one PR/tag alone and still counts against the repo's 10 GB. Every writer
@@ -305,7 +307,7 @@ Rules the caches live by — break one and the failure mode is below:
   `gh cache list --limit 100` first; a `warm_only` dispatch on master
   rebuilds the sidecar/Rust entries. `setup-gradle` ends every key with the
   commit SHA, so each master push leaves a new ~300 MB set: the
-  `prune-cache` job in `build-kmp.yml` keeps the newest six per key family.
+  `prune-cache` job in `build-kmp.yml` keeps the newest six per key family (Gradle sets, and since #825 the `kmp-shim-android-` sets, whose key hashes `core/**`).
 - When a cache key changes shape (as in #377's early-record fix), the first
   run after the change is a cold run that re-saves under the new key; the
   second run proves the hit path plus the identity checks.
