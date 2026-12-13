@@ -67,9 +67,13 @@ jobs:
           echo "NDK_VERSION=$(basename "$NDK")" >> "$GITHUB_ENV"
           echo "RUSTC_VERSION=$(rustc -vV | sed -n 's/^release: //p')" >> "$GITHUB_ENV"
 
+      # Restore-only: the Save step after the build writes it, and only from
+      # master (actions/cache has no save-if of its own). A PR save is
+      # private to that PR — no other run can read it — so it only takes
+      # space from the master entries that PRs and the APK job do read.
       - name: Restore built shim
         id: shim
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: jniLibs
           # crate + vendored core + shim path deps (attachment-crypto,
@@ -83,12 +87,17 @@ jobs:
         if: steps.shim.outputs.cache-hit != 'true'
         run: rustup target add aarch64-linux-android
 
+      # Saved from master only; PRs restore master's entry. A PR entry is
+      # private to that PR and this one is ~630 MB: four open PRs wrote
+      # four copies (2.5 GB) and pushed the repo past its 10 GB cache limit,
+      # which evicted the master entries the release builds read.
       - name: Rust cache
         if: steps.shim.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: velta-kmp/native/rpc-shim -> target
           key: android
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build shim (aarch64)
         if: steps.shim.outputs.cache-hit != 'true'
@@ -118,6 +127,14 @@ jobs:
           mkdir -p jniLibs/arm64-v8a
           cp "$SHIM_DIR/target/aarch64-linux-android/release/libvelta_rpc_shim.so" jniLibs/arm64-v8a/
 
+      # Never on a hit — that entry already exists.
+      - name: Save built shim (master only)
+        if: github.ref == 'refs/heads/master' && steps.shim.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: jniLibs
+          key: kmp-shim-android-aarch64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ hashFiles('velta-kmp/native/rpc-shim/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'packages/velta-xfer/**', 'packages/db-key-core/**', '.github/workflows/build-kmp.yml') }}
+
       - name: Check staged shim
         run: |
           set -euo pipefail
@@ -143,11 +160,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # Saved from master only, like the android entry in the shim job.
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: velta-kmp/native/rpc-shim -> target
           key: host
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: cargo test
         working-directory: ${{ env.SHIM_DIR }}
@@ -172,8 +191,12 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      # Read-only off master (the action's own default, written out so a
+      # bump cannot change it): a PR Gradle cache is private to that PR.
       - name: Set up Gradle (cache)
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/master' }}
 
       - name: Unit tests (desktopTest)
         working-directory: velta-kmp
@@ -197,8 +220,12 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      # Read-only off master (the action's own default, written out so a
+      # bump cannot change it): a PR Gradle cache is private to that PR.
       - name: Set up Gradle (cache)
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/master' }}
 
       - name: Android unit tests
         working-directory: velta-kmp
@@ -220,8 +247,12 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      # Read-only off master (the action's own default, written out so a
+      # bump cannot change it): a PR Gradle cache is private to that PR.
       - name: Set up Gradle (cache)
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/master' }}
 
       - name: Fetch the core shim into jniLibs
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -278,4 +309,36 @@ jobs:
       - name: Build desktop distribution
         working-directory: velta-kmp
         run: ./gradlew :composeApp:packageDistributionForCurrentOS --no-daemon --stacktrace
+
+  # Keep the footprint inside the 10 GB repo limit: setup-gradle ends every
+  # key with the commit SHA, so each master push leaves a new ~300 MB set
+  # (transforms, build cache, Gradle home) and nothing deletes the old ones.
+  # A pull request reads the set of its base commit and, failing that, the
+  # newest entry of the same family — so after a successful master push keep
+  # the newest six master entries per family (two to three pushes).
+  prune-cache:
+    needs: [shim, shim-test, test-jvm, test-android-unit, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Delete older master Gradle caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          declare -A seen=()
+          gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/master \
+            --key gradle- --sort created_at --order desc --limit 100 \
+            --json id,key,sizeInBytes --jq '.[] | "\(.id) \(.sizeInBytes) \(.key)"' |
+          while read -r id size key; do
+            # The family is the key without its commit-specific hash.
+            family=${key%-*}
+            seen[$family]=$(( ${seen[$family]} + 1 ))
+            if [ "${seen[$family]}" -gt 6 ]; then
+              echo "delete $id ($size bytes) $key"
+              gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
 
