@@ -14,9 +14,9 @@ import java.util.zip.GZIPInputStream
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * fetch_link_preview (lib.rs). HTTPS only, 10s, body 256 KB, image 512 KB,
@@ -27,41 +27,18 @@ import kotlinx.coroutines.withContext
  * returns null and does not fall back to a direct fetch.
  */
 
-private const val MAX_CACHE = 100
-private val stateLock = Any()
-private val cache = object : LinkedHashMap<String, LinkPreview?>(64, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LinkPreview?>?) = size > MAX_CACHE
-}
-private val inflight = HashMap<String, CompletableDeferred<LinkPreview?>>()
+private val cache = LinkPreviewCache(CoroutineScope(SupervisorJob() + Dispatchers.IO))
 
-actual fun cachedLinkPreview(url: String): LinkPreview? = synchronized(stateLock) { cache[url] }
+/** Time budget of one request, like the web fetch's 10 s. */
+private const val FETCH_BUDGET_NS = 10_000_000_000L
 
-actual fun linkPreviewCacheHas(url: String): Boolean = synchronized(stateLock) { cache.containsKey(url) }
+actual fun cachedLinkPreview(url: String): LinkPreview? = cache.cached(url)
+
+actual fun linkPreviewCacheHas(url: String): Boolean = cache.has(url)
 
 actual suspend fun fetchLinkPreview(url: String, proxy: String?): LinkPreview? {
     if (!url.startsWith("https://")) return null
-    val ready = synchronized(stateLock) { inflight[url] }
-    if (ready != null) return ready.await()
-    synchronized(stateLock) {
-        if (cache.containsKey(url)) return cache[url]
-    }
-    val mine = CompletableDeferred<LinkPreview?>()
-    val raced = synchronized(stateLock) {
-        if (cache.containsKey(url)) return cache[url]
-        inflight.putIfAbsent(url, mine)
-    }
-    if (raced != null) return raced.await()
-    val value = try {
-        withContext(Dispatchers.IO) { runCatching { fetchBlocking(url, proxy) }.getOrNull() }
-    } catch (_: Throwable) {
-        null
-    }
-    synchronized(stateLock) {
-        cache[url] = value
-        inflight.remove(url)
-    }
-    mine.complete(value)
-    return value
+    return cache.get(url) { runCatching { fetchBlocking(url, proxy) }.getOrNull() }
 }
 
 private fun fetchBlocking(url: String, proxy: String?): LinkPreview? {
@@ -117,6 +94,10 @@ private fun fetchDocument(
 private class Got(val code: Int, val location: String?, val text: String?, val dataUrl: String?)
 
 private fun getOnce(url: String, proxy: LinkProxy, cap: Int, image: Boolean): Got? {
+    // One budget for the whole request, headers and body alike. Connecting
+    // and the handshake have their own bounds; this one stops a server that
+    // keeps the connection open by trickling.
+    val deadline = System.nanoTime() + FETCH_BUDGET_NS
     val uri = try {
         URI(url)
     } catch (_: Exception) {
@@ -156,7 +137,7 @@ private fun getOnce(url: String, proxy: LinkProxy, cap: Int, image: Boolean): Go
             "Connection: close\r\n\r\n"
         out.write(req.toByteArray(Charsets.ISO_8859_1))
         out.flush()
-        val input = BufferedInputStream(ssl.inputStream)
+        val input = DeadlineInputStream(BufferedInputStream(ssl.inputStream), deadline)
         val status = readLine(input)
         val code = status.split(' ').getOrNull(1)?.toIntOrNull() ?: return null
         val headers = LinkedHashMap<String, String>()
@@ -415,11 +396,11 @@ private fun gunzip(raw: ByteArray, cap: Int): ByteArray? = try {
     null
 }
 
-private fun previewTempDir(): java.io.File =
-    java.io.File(System.getProperty("java.io.tmpdir"), "velta-link-preview")
+/** Where the baked card is written for the core to read. Null where there is none. */
+internal expect fun previewTempDir(): java.io.File?
 
 actual fun savePreviewJpeg(bytes: ByteArray): String? = runCatching {
-    val dir = previewTempDir().apply { mkdirs() }
+    val dir = previewTempDir()?.apply { mkdirs() }?.takeIf { it.isDirectory } ?: return null
     val dayAgo = System.currentTimeMillis() - 24 * 3600_000L
     dir.listFiles()?.forEach { f -> if (f.lastModified() < dayAgo) f.delete() }
     val out = java.io.File(dir, "lp-${System.currentTimeMillis()}.jpg")
@@ -429,7 +410,33 @@ actual fun savePreviewJpeg(bytes: ByteArray): String? = runCatching {
 
 actual fun deletePreviewJpeg(path: String) {
     runCatching {
+        val dir = previewTempDir()?.canonicalFile ?: return
         val file = java.io.File(path).canonicalFile
-        if (file.parentFile == previewTempDir().canonicalFile) file.delete()
+        if (file.parentFile == dir) file.delete()
+    }
+}
+
+/**
+ * Reads past [deadlineNanos] fail like a timeout. soTimeout bounds one
+ * wait; without this a server that trickles a byte at a time holds the
+ * thread for as long as it likes (the web fetch is 10 s in total).
+ */
+internal class DeadlineInputStream(
+    input: InputStream,
+    private val deadlineNanos: Long,
+    private val now: () -> Long = System::nanoTime,
+) : java.io.FilterInputStream(input) {
+    private fun check() {
+        if (now() > deadlineNanos) throw java.net.SocketTimeoutException("link preview: over the time budget")
+    }
+
+    override fun read(): Int {
+        check()
+        return `in`.read()
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        check()
+        return `in`.read(b, off, len)
     }
 }
