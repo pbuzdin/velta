@@ -5392,30 +5392,106 @@ fn main() {
 }
 """,
     ),
+
     dict(
-        id='#480 coalesce imports (context.rs)',
-        file='core/src/context.rs',
-        applied='use std::cell::Cell;\nuse std::collections::{BTreeMap, HashMap};',
-        anchor='use std::collections::{BTreeMap, HashMap};\nuse std::ffi::OsString;\nuse std::ops::Deref;\n',
-        where='replace',
-        text='use std::cell::Cell;\nuse std::collections::{BTreeMap, HashMap};\nuse std::ffi::OsString;\nuse std::future::Future;\nuse std::ops::Deref;\n',
+        id="#480 fetch-batch slot (context.rs)",
+        file="core/src/context.rs",
+        applied="struct VeltaFetchBatch {",
+        anchor="/// Builder for the [`Context`].\n",
+        where="before",
+        text="""/// Velta #480: events held for one multi-message IMAP fetch. A task-local
+/// slot points at it while the fetch runs and the caller keeps a second
+/// handle, so a fetch that is cancelled still flushes. Not process-wide: a
+/// send that finishes on another task emits while the backlog is applied.
+#[derive(Default)]
+pub(crate) struct VeltaFetchBatch {
+    hold: std::sync::atomic::AtomicBool,
+    any: std::sync::atomic::AtomicBool,
+    /// Last fresh message of each chat in the batch.
+    fresh: std::sync::Mutex<BTreeMap<u32, u32>>,
+}
+
+tokio::task_local! {
+    static VELTA_FETCH_BATCH: std::sync::Arc<VeltaFetchBatch>;
+}
+
+""",
     ),
+
+
+
     dict(
-        id='#480 fetch-batch slot (context.rs)',
-        file='core/src/context.rs',
-        applied='struct VeltaFetchBatch {',
-        anchor='/// Builder for the [`Context`].\n',
-        where='before',
-        text='/// Velta #480: per-task slot for one IMAP fetch batch. Not process-wide, so a\n/// send that finishes on another task still emits while the backlog is applied.\nstruct VeltaFetchBatch {\n    hold: Cell<bool>,\n    any: Cell<bool>,\n    chat: Cell<u32>,\n    msg: Cell<u32>,\n}\n\nimpl VeltaFetchBatch {\n    fn new() -> Self {\n        Self {\n            hold: Cell::new(true),\n            any: Cell::new(false),\n            chat: Cell::new(0),\n            msg: Cell::new(0),\n        }\n    }\n}\n\ntokio::task_local! {\n    static VELTA_FETCH_BATCH: VeltaFetchBatch;\n}\n\n/// Velta #480: true while this task is inside [`Context::velta_scope_fetch_batch`].\npub(crate) fn velta_in_fetch_batch() -> bool {\n    VELTA_FETCH_BATCH.try_with(|_| ()).is_ok()\n}\n\n',
+        id="#480 hold and flush helpers (context.rs)",
+        file="core/src/context.rs",
+        applied="fn velta_events_held(&self)",
+        anchor="    /// Emits a generic MsgsChanged event (without chat or message id)\n",
+        where="before",
+        text="""    /// Velta #480: true only on the task inside [`Context::velta_scope_fetch_batch`]
+    /// while it holds. Other tasks (a send finishing during the backlog) keep
+    /// their events.
+    pub(crate) fn velta_events_held(&self) -> bool {
+        VELTA_FETCH_BATCH
+            .try_with(|batch| {
+                if batch.hold.load(std::sync::atomic::Ordering::SeqCst) {
+                    batch.any.store(true, std::sync::atomic::Ordering::SeqCst);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false)
+    }
+
+    /// Velta #480: remember the last fresh message of its chat while events
+    /// are held.
+    pub(crate) fn velta_note_incoming(&self, chat: u32, msg: u32) {
+        let _ = VELTA_FETCH_BATCH.try_with(|batch| {
+            batch
+                .fresh
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .insert(chat, msg);
+        });
+    }
+
+    /// Velta #480: a batch that holds events until its first flush.
+    pub(crate) fn velta_fetch_batch(&self) -> std::sync::Arc<VeltaFetchBatch> {
+        std::sync::Arc::new(VeltaFetchBatch {
+            hold: std::sync::atomic::AtomicBool::new(true),
+            ..Default::default()
+        })
+    }
+
+    /// Velta #480: run `fut` on this task with per-message events held.
+    pub(crate) async fn velta_scope_fetch_batch<F: std::future::Future>(
+        &self,
+        batch: std::sync::Arc<VeltaFetchBatch>,
+        fut: F,
+    ) -> F::Output {
+        VELTA_FETCH_BATCH.scope(batch, fut).await
+    }
+
+    /// Velta #480: end of a multi-message fetch. One chat-list reload, then
+    /// the last fresh IncomingMsg of each chat: clients notify per chat, so a
+    /// burst that spans several chats must still notify every one of them.
+    /// A second flush emits nothing.
+    pub(crate) fn velta_flush_coalesced_events(&self, batch: &VeltaFetchBatch) {
+        batch.hold.store(false, std::sync::atomic::Ordering::SeqCst);
+        if !batch.any.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let fresh = std::mem::take(&mut *batch.fresh.lock().unwrap_or_else(|err| err.into_inner()));
+        self.emit_event(EventType::ChatlistItemChanged { chat_id: None });
+        for (chat, msg) in fresh {
+            self.emit_incoming_msg(ChatId::new(chat), MsgId::new(msg));
+        }
+    }
+
+""",
     ),
-    dict(
-        id='#480 hold and flush helpers (context.rs)',
-        file='core/src/context.rs',
-        applied='fn velta_events_held(&self)',
-        anchor='    /// Emits a generic MsgsChanged event (without chat or message id)\n',
-        where='before',
-        text='    /// Velta #480: true only on the task inside [`velta_scope_fetch_batch`].\n    /// Other tasks (a send finishing during the backlog) keep their events.\n    pub(crate) fn velta_events_held(&self) -> bool {\n        VELTA_FETCH_BATCH\n            .try_with(|batch| {\n                if batch.hold.get() {\n                    batch.any.set(true);\n                    true\n                } else {\n                    false\n                }\n            })\n            .unwrap_or(false)\n    }\n\n    /// Velta #480: remember the last fresh message while events are held.\n    pub(crate) fn velta_note_incoming(&self, chat: u32, msg: u32) {\n        let _ = VELTA_FETCH_BATCH.try_with(|batch| {\n            batch.chat.set(chat);\n            batch.msg.set(msg);\n        });\n    }\n\n    /// Velta #480: end of a multi-message fetch. One chat-list reload, and\n    /// the last fresh IncomingMsg if any message in the batch asked for one.\n    pub(crate) fn velta_flush_coalesced_events(&self) {\n        let (any, chat, msg) = VELTA_FETCH_BATCH\n            .try_with(|batch| {\n                batch.hold.set(false);\n                (\n                    batch.any.replace(false),\n                    batch.chat.replace(0),\n                    batch.msg.replace(0),\n                )\n            })\n            .unwrap_or((false, 0, 0));\n        if !any {\n            return;\n        }\n        self.emit_event(EventType::ChatlistItemChanged { chat_id: None });\n        if chat != 0 && msg != 0 {\n            self.emit_incoming_msg(ChatId::new(chat), MsgId::new(msg));\n        }\n    }\n\n    /// Velta #480: run `fut` on this task with per-message events held.\n    pub(crate) async fn velta_scope_fetch_batch<F: Future>(&self, fut: F) -> F::Output {\n        VELTA_FETCH_BATCH.scope(VeltaFetchBatch::new(), fut).await\n    }\n\n',
-    ),
+
+
+
     dict(
         id='#480 hold msgs-changed without ids (context.rs)',
         file='core/src/context.rs',
@@ -5457,37 +5533,200 @@ fn main() {
         text='/// order or content of chatlist changes (chat ids, not the actual chatlist item)\npub(crate) fn emit_chatlist_changed(context: &Context) {\n    if context.velta_events_held() {\n        return;\n    }\n    context.emit_event(EventType::ChatlistChanged);\n}\n\n/// Chatlist item of a specific chat changed\npub(crate) fn emit_chatlist_item_changed(context: &Context, chat_id: ChatId) {\n    if context.velta_events_held() {\n        return;\n    }\n    context.emit_event(EventType::ChatlistItemChanged {\n        chat_id: Some(chat_id),\n    });\n}\n\n',
     ),
     dict(
-        id='#480 scope a multi-message fetch (imap.rs)',
-        file='core/src/imap.rs',
-        applied='let velta_coalesce_batch = uids_fetch.len() > 1;',
-        anchor='        let actually_download_messages_future = async {\n            session\n                .fetch_many_msgs(context, folder, uids_fetch, &uid_message_ids, sender)\n                .await\n                .context("fetch_many_msgs")\n        };\n',
-        where='replace',
-        text='        // Velta #480: more than one message → hold per-message events on this\n        // task only. One message keeps the live append and the notification.\n        let velta_coalesce_batch = uids_fetch.len() > 1;\n        let actually_download_messages_future = async {\n            let fetch =\n                session.fetch_many_msgs(context, folder, uids_fetch, &uid_message_ids, sender);\n            let res = if velta_coalesce_batch {\n                context.velta_scope_fetch_batch(fetch).await\n            } else {\n                fetch.await\n            };\n            res.context("fetch_many_msgs")\n        };\n',
+        id="#480 scope a multi-message fetch (imap.rs)",
+        file="core/src/imap.rs",
+        applied="let velta_batch = (uids_fetch.len() > 1)",
+        anchor="""        let actually_download_messages_future = async {
+            session
+                .fetch_many_msgs(context, folder, uids_fetch, &uid_message_ids, sender)
+                .await
+                .context("fetch_many_msgs")
+        };
+
+        let (largest_uid_fetched, fetch_res) =
+            tokio::join!(update_uids_future, actually_download_messages_future);
+""",
+        where="replace",
+        text="""        // Velta #480: more than one message → hold per-message events on this
+        // task only. One message keeps the live append and the notification.
+        // The guard outlives the scope, so a cancelled fetch flushes too.
+        let velta_batch = (uids_fetch.len() > 1).then(|| context.velta_fetch_batch());
+        let _velta_flush = velta_batch
+            .clone()
+            .map(|batch| VeltaFetchCoalesce { context, batch });
+        let actually_download_messages_future = async {
+            let fetch =
+                session.fetch_many_msgs(context, folder, uids_fetch, &uid_message_ids, sender);
+            let res = if let Some(batch) = &velta_batch {
+                context.velta_scope_fetch_batch(batch.clone(), fetch).await
+            } else {
+                fetch.await
+            };
+            res.context("fetch_many_msgs")
+        };
+
+        let (largest_uid_fetched, fetch_res) =
+            tokio::join!(update_uids_future, actually_download_messages_future);
+        // Velta #480: flush before IncomingMsgBunch, the order the clients
+        // already handle. The guard's own flush after this is a no-op.
+        if let Some(batch) = &velta_batch {
+            context.velta_flush_coalesced_events(batch);
+        }
+""",
     ),
+
+
+
     dict(
-        id='#480 flush guard (imap.rs)',
-        file='core/src/imap.rs',
-        applied='struct VeltaFetchCoalesce<',
-        anchor='/// Velta patch (#480): one `imap` row of a prefetched batch.\n',
-        where='before',
-        text="/// Velta #480: clears the coalesce flag when the fetch returns, including\n/// on error, then flushes one list refresh and at most one IncomingMsg.\nstruct VeltaFetchCoalesce<'a> {\n    context: &'a Context,\n}\n\nimpl Drop for VeltaFetchCoalesce<'_> {\n    fn drop(&mut self) {\n        self.context.velta_flush_coalesced_events();\n    }\n}\n\n",
+        id="#480 flush guard (imap.rs)",
+        file="core/src/imap.rs",
+        applied="struct VeltaFetchCoalesce<",
+        anchor="/// Velta patch (#480): one `imap` row of a prefetched batch.\n",
+        where="before",
+        text="""/// Velta #480: flushes a fetch batch's held events when it goes out of scope:
+/// on return, on error, or when the fetch is cancelled. It lives in the
+/// caller, outside the task-local scope, so Drop can always reach the batch.
+struct VeltaFetchCoalesce<'a> {
+    context: &'a Context,
+    batch: std::sync::Arc<crate::context::VeltaFetchBatch>,
+}
+
+impl Drop for VeltaFetchCoalesce<'_> {
+    fn drop(&mut self) {
+        self.context.velta_flush_coalesced_events(&self.batch);
+    }
+}
+
+""",
     ),
+
+
+
+
     dict(
-        id='#480 arm the flush guard (imap.rs)',
-        file='core/src/imap.rs',
-        applied='let _velta_coalesce =',
-        anchor='        if request_uids.is_empty() {\n            return Ok(());\n        }\n\n',
-        where='replace',
-        text='        if request_uids.is_empty() {\n            return Ok(());\n        }\n        // The caller scopes a multi-message fetch. Drop flushes one list\n        // refresh even when this function returns early.\n        let _velta_coalesce =\n            crate::context::velta_in_fetch_batch().then_some(VeltaFetchCoalesce { context });\n\n',
+        id="#480 coalesce event test (imap_tests.rs)",
+        file="core/src/imap/imap_tests.rs",
+        applied="fn test_velta_coalesce_fetch_events()",
+        anchor="""            .count("SELECT COUNT(*) FROM imap WHERE target='' AND uid=1", ())
+            .await?,
+        1
+    );
+    Ok(())
+}
+""",
+        where="after",
+        text="""
+/// Velta patch (#480): a multi-message fetch holds per-message events and
+/// flushes one chat-list reload plus the last fresh IncomingMsg of each
+/// chat. Outside a batch nothing is held, a flush repeats nothing, and a
+/// fetch cancelled mid-batch still flushes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_coalesce_fetch_events() {
+    use crate::chat::ChatId;
+    use crate::events::EventType;
+    use crate::message::MsgId;
+
+    let t = TestContext::new_alice().await;
+    let drain = || {
+        let mut out = Vec::new();
+        while let Ok(ev) = t.evtracker.try_recv() {
+            out.push(ev.typ);
+        }
+        out
+    };
+    let incoming = |evs: &[EventType]| -> Vec<(ChatId, MsgId)> {
+        evs.iter()
+            .filter_map(|ev| match ev {
+                EventType::IncomingMsg { chat_id, msg_id } => Some((*chat_id, *msg_id)),
+                _ => None,
+            })
+            .collect()
+    };
+    let msgs_changed = |evs: &[EventType]| -> usize {
+        evs.iter()
+            .filter(|ev| matches!(ev, EventType::MsgsChanged { .. }))
+            .count()
+    };
+    let held = |evs: &[EventType]| -> bool {
+        evs.iter().any(|ev| {
+            matches!(
+                ev,
+                EventType::MsgsChanged { .. }
+                    | EventType::IncomingMsg { .. }
+                    | EventType::ChatlistChanged
+                    | EventType::ChatlistItemChanged { .. }
+            )
+        })
+    };
+
+    // Outside a batch nothing is held.
+    t.emit_msgs_changed(ChatId::new(1), MsgId::new(1));
+    assert_eq!(msgs_changed(&drain()), 1);
+
+    let batch = t.velta_fetch_batch();
+    let guard = crate::imap::VeltaFetchCoalesce {
+        context: &t,
+        batch: batch.clone(),
+    };
+    t.velta_scope_fetch_batch(batch.clone(), async {
+        t.emit_msgs_changed(ChatId::new(1), MsgId::new(2));
+        t.emit_incoming_msg(ChatId::new(2), MsgId::new(4));
+        t.emit_incoming_msg(ChatId::new(4), MsgId::new(5));
+        // The same chat again: only its last fresh message is flushed.
+        t.emit_incoming_msg(ChatId::new(2), MsgId::new(6));
+        assert!(!held(&drain()));
+        t.velta_flush_coalesced_events(&batch);
+        let flushed = drain();
+        assert_eq!(msgs_changed(&flushed), 0);
+        assert_eq!(
+            incoming(&flushed),
+            vec![
+                (ChatId::new(2), MsgId::new(6)),
+                (ChatId::new(4), MsgId::new(5)),
+            ]
+        );
+        assert!(
+            flushed
+                .iter()
+                .any(|ev| matches!(ev, EventType::ChatlistItemChanged { chat_id: None }))
+        );
+    })
+    .await;
+
+    // Events are not held any more, and a second flush emits nothing.
+    t.emit_msgs_changed(ChatId::new(1), MsgId::new(3));
+    assert_eq!(msgs_changed(&drain()), 1);
+    drop(guard);
+    assert!(drain().is_empty());
+
+    // A fetch cancelled mid-batch: the scope is dropped before it finishes,
+    // and the guard still flushes what was held.
+    let batch = t.velta_fetch_batch();
+    let guard = crate::imap::VeltaFetchCoalesce {
+        context: &t,
+        batch: batch.clone(),
+    };
+    let scoped = t.velta_scope_fetch_batch(batch.clone(), async {
+        t.emit_incoming_msg(ChatId::new(7), MsgId::new(9));
+        std::future::pending::<()>().await;
+    });
+    tokio::pin!(scoped);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        std::future::Future::poll(scoped.as_mut(), &mut cx).is_pending(),
+        "a fetch that never finishes stays inside the batch scope"
+    );
+    drop(scoped);
+    assert!(drain().is_empty());
+    drop(guard);
+    let flushed = drain();
+    assert_eq!(incoming(&flushed), vec![(ChatId::new(7), MsgId::new(9))]);
+}
+""",
     ),
-    dict(
-        id='#480 coalesce event test (imap_tests.rs)',
-        file='core/src/imap/imap_tests.rs',
-        applied='fn test_velta_coalesce_fetch_events()',
-        anchor='            .count("SELECT COUNT(*) FROM imap WHERE target=\'\' AND uid=1", ())\n            .await?,\n        1\n    );\n    Ok(())\n}\n',
-        where='after',
-        text='\n/// Velta patch (#480): a multi-message fetch holds per-message events and\n/// flushes one chat-list reload plus the last fresh IncomingMsg. A fetch\n/// that is not in the batch scope still emits immediately.\n#[tokio::test(flavor = "multi_thread", worker_threads = 2)]\nasync fn test_velta_coalesce_fetch_events() {\n    use crate::chat::ChatId;\n    use crate::events::EventType;\n    use crate::message::MsgId;\n\n    let t = TestContext::new_alice().await;\n    let drain = || {\n        let mut out = Vec::new();\n        while let Ok(ev) = t.evtracker.try_recv() {\n            out.push(ev.typ);\n        }\n        out\n    };\n\n    t.emit_msgs_changed(ChatId::new(1), MsgId::new(1));\n    assert_eq!(\n        drain()\n            .into_iter()\n            .filter(|ev| matches!(ev, EventType::MsgsChanged { .. }))\n            .count(),\n        1\n    );\n\n    t.velta_scope_fetch_batch(async {\n        t.emit_msgs_changed(ChatId::new(1), MsgId::new(2));\n        t.emit_incoming_msg(ChatId::new(2), MsgId::new(4));\n        t.emit_incoming_msg(ChatId::new(4), MsgId::new(5));\n        assert!(!drain().into_iter().any(|ev| {\n            matches!(\n                ev,\n                EventType::MsgsChanged { .. }\n                    | EventType::IncomingMsg { .. }\n                    | EventType::ChatlistChanged\n                    | EventType::ChatlistItemChanged { .. }\n            )\n        }));\n        t.velta_flush_coalesced_events();\n        let flushed = drain();\n        assert!(\n            !flushed\n                .iter()\n                .any(|ev| matches!(ev, EventType::MsgsChanged { .. }))\n        );\n        let incoming: Vec<_> = flushed\n            .iter()\n            .filter_map(|ev| match ev {\n                EventType::IncomingMsg { chat_id, msg_id } => Some((*chat_id, *msg_id)),\n                _ => None,\n            })\n            .collect();\n        assert_eq!(incoming, vec![(ChatId::new(4), MsgId::new(5))]);\n        assert!(\n            flushed\n                .iter()\n                .any(|ev| matches!(ev, EventType::ChatlistItemChanged { chat_id: None }))\n        );\n    })\n    .await;\n}\n',
-    ),
+
+
+
 ]
 
 

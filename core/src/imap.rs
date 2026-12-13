@@ -751,12 +751,16 @@ impl Imap {
 
         // Velta #480: more than one message → hold per-message events on this
         // task only. One message keeps the live append and the notification.
-        let velta_coalesce_batch = uids_fetch.len() > 1;
+        // The guard outlives the scope, so a cancelled fetch flushes too.
+        let velta_batch = (uids_fetch.len() > 1).then(|| context.velta_fetch_batch());
+        let _velta_flush = velta_batch
+            .clone()
+            .map(|batch| VeltaFetchCoalesce { context, batch });
         let actually_download_messages_future = async {
             let fetch =
                 session.fetch_many_msgs(context, folder, uids_fetch, &uid_message_ids, sender);
-            let res = if velta_coalesce_batch {
-                context.velta_scope_fetch_batch(fetch).await
+            let res = if let Some(batch) = &velta_batch {
+                context.velta_scope_fetch_batch(batch.clone(), fetch).await
             } else {
                 fetch.await
             };
@@ -765,6 +769,11 @@ impl Imap {
 
         let (largest_uid_fetched, fetch_res) =
             tokio::join!(update_uids_future, actually_download_messages_future);
+        // Velta #480: flush before IncomingMsgBunch, the order the clients
+        // already handle. The guard's own flush after this is a no-op.
+        if let Some(batch) = &velta_batch {
+            context.velta_flush_coalesced_events(batch);
+        }
 
         // Advance uid_next to the largest fetched UID plus 1.
         //
@@ -986,15 +995,17 @@ pub(crate) fn finish_walk_batch(
     }
 }
 
-/// Velta #480: clears the coalesce flag when the fetch returns, including
-/// on error, then flushes one list refresh and at most one IncomingMsg.
+/// Velta #480: flushes a fetch batch's held events when it goes out of scope:
+/// on return, on error, or when the fetch is cancelled. It lives in the
+/// caller, outside the task-local scope, so Drop can always reach the batch.
 struct VeltaFetchCoalesce<'a> {
     context: &'a Context,
+    batch: std::sync::Arc<crate::context::VeltaFetchBatch>,
 }
 
 impl Drop for VeltaFetchCoalesce<'_> {
     fn drop(&mut self) {
-        self.context.velta_flush_coalesced_events();
+        self.context.velta_flush_coalesced_events(&self.batch);
     }
 }
 
@@ -1286,10 +1297,6 @@ impl Session {
         if request_uids.is_empty() {
             return Ok(());
         }
-        // The caller scopes a multi-message fetch. Drop flushes one list
-        // refresh even when this function returns early.
-        let _velta_coalesce =
-            crate::context::velta_in_fetch_batch().then_some(VeltaFetchCoalesce { context });
 
         for (request_uids, set) in build_sequence_sets(&request_uids)? {
             info!(context, "Starting UID FETCH of message set \"{}\".", set);
