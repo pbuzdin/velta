@@ -476,6 +476,7 @@ internal object LangRu {
         "Relay push support: unknown" to "Поддержка push на релее: неизвестно",
         "Relay removed" to "Релей удалён",
         "Relay resumed" to "Реле возобновлено",
+        "Relay score {score} over the last 10 hours on this network" to "Оценка релея {score} за последние 10 часов в этой сети",
         "Relay status" to "Состояние релеев",
         "Relays" to "Релеи",
         "Remove" to "Убрать",

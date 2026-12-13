@@ -929,6 +929,7 @@
   "Stop using for sending": "Ne plus utiliser pour l'envoi",
   "· sending": "· envoi",
   "· sending (failover)": "· envoi (secours)",
+  "Relay score {score} over the last 10 hours on this network": "Score du relais {score} sur les 10 dernières heures, sur ce réseau",
   "Use for sending": "Utiliser pour l'envoi",
   "Send via {addr}?": "Envoyer via {addr} ?",
   "New messages go out through this relay first and carry its address. If it is unreachable, Velta falls back to your other relays and retries this one every few minutes. This choice applies to this device.": "Les nouveaux messages partent d'abord par ce relais et portent son adresse. S'il est injoignable, Velta se rabat sur vos autres relais et réessaie celui-ci toutes les quelques minutes. Ce choix vaut pour cet appareil.",
