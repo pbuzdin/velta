@@ -895,8 +895,10 @@ it) apply unconditionally.
 
 ### #480. One SQLite transaction for the imap rows of a fetch batch (core/src/imap.rs)
 
-**Status: patched locally (quilt ops "#480 …", 4 ops, 2 files; test
-`test_insert_imap_rows_batch` in core/src/imap/imap_tests.rs).** Upstream
+**Status: patched locally (quilt ops "#480 …", 14 ops, 4 files —
+core/src/imap.rs, core/src/imap/imap_tests.rs, core/src/context.rs,
+core/src/events/chatlist_events.rs; tests `test_insert_imap_rows_batch` and
+`test_velta_coalesce_fetch_events`).** Upstream
 inserts one `imap` row per prefetched message, each its own autocommit — 500
 transactions for a 500-message backlog. `fetch_new_msg_batch` now parses all
 responses first and collects the rows (`ImapRow`), writes them with
@@ -907,10 +909,31 @@ before that second pass and before `fetch_many_msgs`:
 `UPDATE imap SET target=…, rfc724_mid=… WHERE rfc724_mid=…` while the batch is
 downloaded — both need the row of the message being handled. `set_uid_next`
 and the fetch-error behaviour are untouched, so a failed batch is not marked
-done. No per-message event emission existed or was added: `IncomingMsgBunch`
-already fires once per batch (the consumer-side event sweep, #480's second
-half, is app-side follow-up work). No protocol or schema change. Re-anchor on
-core upgrades.
+done.
+
+The message rows themselves stay one `receive_imf` per message: that function
+awaits between writes, so it cannot share one SQLite transaction across the
+batch. What a multi-message fetch was still doing is one `MsgsChanged` or
+`IncomingMsg` (plus two chat-list events) per message. `fetch_many_msgs` for
+more than one UID now runs inside a task-local scope. Those emitters hold the
+events on that task only — a send finishing on another task still emits — and
+the scope's drop flushes one `ChatlistItemChanged` with no chat id, then the
+last fresh `IncomingMsg` of each chat that asked for a notification. One per
+chat, not one per batch: both clients notify per chat, so a reconnect burst
+that spans several chats must still notify each of them. The flush runs
+before `IncomingMsgBunch`; a guard held by the caller outlives the task-local
+scope, so a fetch cancelled mid-batch (a network change) still flushes instead
+of dropping the held events, and a second flush emits nothing. A one-message
+fetch is unchanged, so the live append path stays.
+`IncomingMsgBunch` still fires once per non-empty batch. Desktop (`rpc-core.js`
+treats `ChatlistItemChanged` without a chat as "all", and `IncomingMsgBunch`
+as `msgs-changed` for the open chat) and KMP (`ChatlistItemChanged` with a
+null chat reloads the list, `IncomingMsgBunch` reloads chats) already handle
+that, so no consumer edit. Test: `test_velta_coalesce_fetch_events` (several
+chats, a repeat flush, a cancelled fetch). There is no in-tree fake IMAP
+server, so no test drives `fetch_new_msg_batch` end to end and no backlog was
+timed. No
+protocol or schema change. Re-anchor on core upgrades.
 
 ### #483. Blob-less second-device backup transfer (core/src/imex.rs, core/src/imex/transfer.rs)
 
