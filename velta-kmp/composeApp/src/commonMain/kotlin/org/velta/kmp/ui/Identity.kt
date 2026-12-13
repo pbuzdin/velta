@@ -236,3 +236,9 @@ fun identityContrastText(rgb: IntArray): IntArray {
     val dark = (l + 0.05) / (luminance(28) + 0.05)
     return if (light >= dark) intArrayOf(244, 244, 244) else intArrayOf(28, 28, 28)
 }
+
+/** Web `<velta-avatar>`: photo-less 1:1 tiles wear the fingerprint glyph.
+ *  A photo (or a group/saved/device tile, or a key that has not arrived)
+ *  does not. */
+fun showsFingerprintBadge(kind: String?, hasKey: Boolean, hasPhoto: Boolean): Boolean =
+    kind == "single" && hasKey && !hasPhoto

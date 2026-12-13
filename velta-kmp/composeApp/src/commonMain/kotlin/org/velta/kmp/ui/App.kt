@@ -2483,6 +2483,9 @@ internal fun AvatarTile(
                     }
                 }
             }
+            if (showsFingerprintBadge(kind, cells != null, photo != null)) {
+                FingerprintBadge(size)
+            }
             when {
                 // Web <velta-avatar kind="single">: the photo is inset on the
                 // matrix, or on the contact color until the fingerprint arrives.
