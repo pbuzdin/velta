@@ -1650,7 +1650,7 @@ function settingsDiffModal(changes, parsed) {
     const { foot, cancel, ok } = footButtons("Apply", { okClass: "btn-text btn-primary" });
     const { close } = showModal({ title: "Apply these settings", body, foot, compact: true, onClose: () => resolve(false) });
     cancel.addEventListener("click", close);
-    // Settle before close (AGENTS.md §11): close() resolves false.
+    // Settle before close (docs/agents/agent-notes.md): close() resolves false.
     ok.addEventListener("click", () => { resolve(true); close(); });
   });
 }

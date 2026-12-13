@@ -158,7 +158,7 @@ export function normalizeDiagLevel(level) {
 }
 
 export function diagnosticLine(message) {
-  // 24-hour everywhere (AGENTS.md §5.1): a bare locale time string
+  // 24-hour everywhere (docs/agents/frontend-map.md): a bare locale time string
   // renders "03:21 AM" on en-US devices.
   const emoji = LEVEL_EMOJI[normalizeDiagLevel(message.level)] || "ℹ️";
   const text = String(message.text || "").replace(/^\[[A-Z]+\] /, "");

@@ -2,11 +2,17 @@ use crate::{EventType, chat::ChatId, contact::ContactId, context::Context};
 
 /// order or content of chatlist changes (chat ids, not the actual chatlist item)
 pub(crate) fn emit_chatlist_changed(context: &Context) {
+    if context.velta_events_held() {
+        return;
+    }
     context.emit_event(EventType::ChatlistChanged);
 }
 
 /// Chatlist item of a specific chat changed
 pub(crate) fn emit_chatlist_item_changed(context: &Context, chat_id: ChatId) {
+    if context.velta_events_held() {
+        return;
+    }
     context.emit_event(EventType::ChatlistItemChanged {
         chat_id: Some(chat_id),
     });

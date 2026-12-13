@@ -216,6 +216,113 @@ async fn test_insert_imap_rows_batch() -> Result<()> {
     Ok(())
 }
 
+/// Velta patch (#480): a multi-message fetch holds per-message events and
+/// flushes one chat-list reload plus the last fresh IncomingMsg of each
+/// chat. Outside a batch nothing is held, a flush repeats nothing, and a
+/// fetch cancelled mid-batch still flushes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_coalesce_fetch_events() {
+    use crate::chat::ChatId;
+    use crate::events::EventType;
+    use crate::message::MsgId;
+
+    let t = TestContext::new_alice().await;
+    let drain = || {
+        let mut out = Vec::new();
+        while let Ok(ev) = t.evtracker.try_recv() {
+            out.push(ev.typ);
+        }
+        out
+    };
+    let incoming = |evs: &[EventType]| -> Vec<(ChatId, MsgId)> {
+        evs.iter()
+            .filter_map(|ev| match ev {
+                EventType::IncomingMsg { chat_id, msg_id } => Some((*chat_id, *msg_id)),
+                _ => None,
+            })
+            .collect()
+    };
+    let msgs_changed = |evs: &[EventType]| -> usize {
+        evs.iter()
+            .filter(|ev| matches!(ev, EventType::MsgsChanged { .. }))
+            .count()
+    };
+    let held = |evs: &[EventType]| -> bool {
+        evs.iter().any(|ev| {
+            matches!(
+                ev,
+                EventType::MsgsChanged { .. }
+                    | EventType::IncomingMsg { .. }
+                    | EventType::ChatlistChanged
+                    | EventType::ChatlistItemChanged { .. }
+            )
+        })
+    };
+
+    // Outside a batch nothing is held.
+    t.emit_msgs_changed(ChatId::new(1), MsgId::new(1));
+    assert_eq!(msgs_changed(&drain()), 1);
+
+    let batch = t.velta_fetch_batch();
+    let guard = crate::imap::VeltaFetchCoalesce {
+        context: &t,
+        batch: batch.clone(),
+    };
+    t.velta_scope_fetch_batch(batch.clone(), async {
+        t.emit_msgs_changed(ChatId::new(1), MsgId::new(2));
+        t.emit_incoming_msg(ChatId::new(2), MsgId::new(4));
+        t.emit_incoming_msg(ChatId::new(4), MsgId::new(5));
+        // The same chat again: only its last fresh message is flushed.
+        t.emit_incoming_msg(ChatId::new(2), MsgId::new(6));
+        assert!(!held(&drain()));
+        t.velta_flush_coalesced_events(&batch);
+        let flushed = drain();
+        assert_eq!(msgs_changed(&flushed), 0);
+        assert_eq!(
+            incoming(&flushed),
+            vec![
+                (ChatId::new(2), MsgId::new(6)),
+                (ChatId::new(4), MsgId::new(5)),
+            ]
+        );
+        assert!(
+            flushed
+                .iter()
+                .any(|ev| matches!(ev, EventType::ChatlistItemChanged { chat_id: None }))
+        );
+    })
+    .await;
+
+    // Events are not held any more, and a second flush emits nothing.
+    t.emit_msgs_changed(ChatId::new(1), MsgId::new(3));
+    assert_eq!(msgs_changed(&drain()), 1);
+    drop(guard);
+    assert!(drain().is_empty());
+
+    // A fetch cancelled mid-batch: the scope is dropped before it finishes,
+    // and the guard still flushes what was held.
+    let batch = t.velta_fetch_batch();
+    let guard = crate::imap::VeltaFetchCoalesce {
+        context: &t,
+        batch: batch.clone(),
+    };
+    let scoped = t.velta_scope_fetch_batch(batch.clone(), async {
+        t.emit_incoming_msg(ChatId::new(7), MsgId::new(9));
+        std::future::pending::<()>().await;
+    });
+    tokio::pin!(scoped);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        std::future::Future::poll(scoped.as_mut(), &mut cx).is_pending(),
+        "a fetch that never finishes stays inside the batch scope"
+    );
+    drop(scoped);
+    assert!(drain().is_empty());
+    drop(guard);
+    let flushed = drain();
+    assert_eq!(incoming(&flushed), vec![(ChatId::new(7), MsgId::new(9))]);
+}
+
 /// Velta patch (#479): runs `plan_batch` / `finish_walk_batch` exactly as
 /// `fetch_new_msg_batch` does, against the real `imap_sync` table: the
 /// watermark is re-read before every batch and persisted with `set_uid_next`
