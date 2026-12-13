@@ -3164,8 +3164,6 @@ private fun SettingsSection(text: String) {
     )
 }
 
-/** P4 slice 2: relay cards — one card per configured transport (issue #192). */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StrictSendRow(model: AppModel) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -3185,6 +3183,8 @@ private fun StrictSendRow(model: AppModel) {
     }
 }
 
+/** P4 slice 2: relay cards — one card per configured transport (issue #192). */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RelaysScreen(model: AppModel) {
     Scaffold(
