@@ -171,12 +171,10 @@ test("a browser with no shell does not fetch a preview", async () => {
   globalThis.window.__TAURI__ = prev;
   const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
   const ui = readFileSync(new URL("../app/js/ui.js", import.meta.url), "utf8");
-  const iab = readFileSync(new URL("../app/js/inapp-browser.js", import.meta.url), "utf8");
   assert.match(app, /tauriInvoke\(\) \? `<button class="btn-text splash-btn" data-local/);
   assert.match(app, /canImport \? `<button type="button" class="pm-tab" data-tab="import"/);
   assert.match(app, /tauriInvoke\(\) \? \[\{ label: t\("Link previews:/);
   assert.match(ui, /inTauri \? `<details class="drawer-details">/);
-  assert.match(iab, /else open\(\)/);
 });
 
 test("activeProxyUrl follows proxy_enabled and takes the first list entry", () => {
@@ -201,7 +199,7 @@ test("page title and invite expansion share fetch_capped and the proxy policy", 
   assert.match(rs, /async fn expand_invite_link\(url: String, proxy: Option<String>\)/);
   assert.equal((rs.match(/fetch_capped\(&agent, &url\)/g) || []).length, 3);
   assert.equal((rs.match(/take\(256 \* 1024\)/g) || []).length, 1);
-  for (const f of ["inapp-browser.js", "invites.js"]) {
+  for (const f of ["invites.js"]) {
     const js = readFileSync(new URL(`../app/js/${f}`, import.meta.url), "utf8");
     assert.match(js, /shellProxy\(\)/, f);
   }

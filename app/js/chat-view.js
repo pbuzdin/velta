@@ -496,25 +496,12 @@ function extForMime(mime) {
   return "webm";
 }
 
-// Desktop: open a URL in the SYSTEM browser. wry swallows window.open /
-// target=_blank new-window requests, so this rides the opener plugin — the
-// same verified path as the update banner (plugin:opener|open_url,
-// opener:default capability). Bare window.open is the non-Tauri fallback.
-function openExternal(url) {
-  try {
-    const invoke = tauriInvoke();
-    if (invoke) return void invoke("plugin:opener|open_url", { url }).catch(() => window.open(url, "_blank", "noopener"));
-  } catch {}
-  window.open(url, "_blank", "noopener");
-}
-
+// Link opening (PWA new window, Tauri Android Custom Tab chain, Tauri desktop
+// system browser) lives in openInAppBrowser (inapp-browser.js).
 // Bubble links and HTML-mail links. Tracker params come off first (#89);
 // Undo opens the original once.
 function openHttp(href) {
-  const go = (url) => {
-    if (isAndroid()) openInAppBrowser(url);
-    else openExternal(url);
-  };
+  const go = (url) => openInAppBrowser(url);
   if (!trackingStripEnabled()) { go(href); return; }
   const cleaned = stripTrackingUrl(href);
   go(cleaned);
@@ -3545,7 +3532,7 @@ export class ChatView {
       // Bubble anchors (markdown links, link-preview cards): delegated, not
       // per-anchor wiring — the preview card's <a> is inserted ASYNC after
       // row build, so per-anchor wiring never sees it. Android WebView drops
-      // target=_blank → in-app browser overlay; desktop opens in the SYSTEM
+      // target=_blank → openHttp → openInAppBrowser; desktop opens in the SYSTEM
       // browser via the opener plugin (window.open is silently swallowed by
       // wry's new-window handling — it is NOT a working fallback path).
       const link = e.target.closest("a[href]");
