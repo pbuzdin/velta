@@ -111,8 +111,10 @@ function openIframeOverlay(url) {
 
   // Title: fetch_page_title is best-effort — keep the domain until it answers.
   const titleEl = wrap.querySelector("[data-title]");
-  const t = window.__TAURI__;
-  const titleInvoke = t?.core?.invoke || t?.invoke;
+  // Not named t: that would shadow the imported i18n t() for the whole
+  // function, and the template above would throw before the overlay opens.
+  const tauri = window.__TAURI__;
+  const titleInvoke = tauri?.core?.invoke || tauri?.invoke;
   // Through the configured proxy only (direct when none); an
   // unknown proxy setting means no title fetch, never a direct one.
   if (titleInvoke) import("./link-preview.js")
