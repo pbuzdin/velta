@@ -8061,8 +8061,12 @@ def fetch_upstream(version, dest):
         data = r.read()
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
         top = tar.getnames()[0].split("/")[0]
-        kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
-        tar.extractall(dest, **kw)
+        # Always use the "data" filter (PEP 706): the old fallback extracted
+        # without it on Pythons that lack the filter, which allowed tar-slip.
+        if not hasattr(tarfile, "data_filter"):
+            raise SystemExit("extracting the upstream core needs a Python with tarfile extraction filters "
+                             "(3.12+, or a 3.8-3.11 release that backported PEP 706)")
+        tar.extractall(dest, filter="data")
     return os.path.join(dest, top)
 
 

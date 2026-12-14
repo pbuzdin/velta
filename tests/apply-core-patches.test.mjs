@@ -61,3 +61,43 @@ test("#14 reply counts/ids skip hidden rows (send_edit_request's quoting copy is
   const chat = readFileSync(new URL("../core/src/chat.rs", import.meta.url), "utf8");
   for (const src of [tool, chat]) assert.equal((src.match(/'a=\*' AND replies\.hidden=0/g) || []).length, 2);
 });
+
+test("fetch_upstream extracts with the data filter and refuses a tar-slip member (CodeQL alert 37)", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "velta-tarslip-"));
+  try {
+    const code = [
+      "import importlib.util, io, os, sys, tarfile",
+      "spec = importlib.util.spec_from_file_location('quilt', sys.argv[1])",
+      "q = importlib.util.module_from_spec(spec); spec.loader.exec_module(q)",
+      "def archive(name):",
+      "    b = io.BytesIO()",
+      "    with tarfile.open(fileobj=b, mode='w:gz') as t:",
+      "        for n in ['core-1.0.0/Cargo.toml', name]:",
+      "            i = tarfile.TarInfo(n); i.size = 1; t.addfile(i, io.BytesIO(b'x'))",
+      "    return b.getvalue()",
+      "class Resp:",
+      "    def __init__(self, d): self.d = d",
+      "    def read(self): return self.d",
+      "    def __enter__(self): return self",
+      "    def __exit__(self, *a): pass",
+      "dest = sys.argv[2]",
+      "q.urllib.request.urlopen = lambda url, timeout=0: Resp(archive('core-1.0.0/src/lib.rs'))",
+      "top = q.fetch_upstream('1.0.0', os.path.join(dest, 'ok'))",
+      "assert os.path.isfile(os.path.join(top, 'src', 'lib.rs')), top",
+      "q.urllib.request.urlopen = lambda url, timeout=0: Resp(archive('core-1.0.0/../../escaped.txt'))",
+      "try:",
+      "    q.fetch_upstream('1.0.0', os.path.join(dest, 'bad'))",
+      "except tarfile.OutsideDestinationError:",
+      "    pass",
+      "else:",
+      "    raise SystemExit('tar-slip member was extracted')",
+      "assert not os.path.exists(os.path.join(dest, 'escaped.txt'))",
+      "print('ok')",
+    ].join("\n");
+    const r = spawnSync(python, ["-c", code, TOOL, scratch], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /ok/);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
