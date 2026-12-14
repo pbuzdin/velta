@@ -41,7 +41,7 @@ uniform shader contents;
 uniform float2 size;
 uniform float radius;
 uniform float strength;
-uniform float blur;
+uniform float cornerFade;
 uniform float plateMix;
 uniform float3 plate;
 
@@ -72,22 +72,28 @@ half4 main(float2 coord) {
   float amount = clamp(bend / 1.05, 0.0, 1.0);
   amount *= amount;
   float2 shift = n * (strength * amount);
+  // Top corners of a square header (radius 0): the SDF gradient is diagonal
+  // along the bisector, so the rim pulls backdrop pixels diagonally and
+  // leaves diagonal shards in the top-left and top-right corners. Fade the
+  // refraction out where the top edge meets a side edge; the frost blur
+  // stays. Bottom corners and the rounded composer are unchanged.
+  if (radius < 0.5) {
+    float sideDist = min(coord.x, size.x - coord.x);
+    float cornerR = max(cornerFade, 1.0);
+    float nearSide = 1.0 - smoothstep(0.0, cornerR, sideDist);
+    float nearTop = 1.0 - smoothstep(0.0, cornerR, coord.y);
+    shift *= 1.0 - nearSide * nearTop;
+  }
   // The plate raster ends at its own edges; refraction at the left/right
   // ends of a full-width bar would sample outside it (transparent garbage)
   // unless the sample point is clamped inside.
   float2 lo = float2(0.5);
   float2 hi = size - float2(0.5);
   float2 ref = clamp(coord - shift, lo, hi);
+  // Frost comes from the platform blur chained under this shader, so the
+  // input is already blurred; sparse ring taps here aliased sharp text
+  // into offset blocky copies.
   half4 glass = contents.eval(ref);
-  half3 acc = half3(glass.rgb);
-  // Frost: two rings of 8 taps around the refracted point (1 + 16 samples).
-  for (int i = 0; i < 8; i++) {
-    float a = 6.2831853 * (float(i) + 0.5) / 8.0;
-    float2 o = float2(cos(a), sin(a));
-    acc += half3(contents.eval(clamp(ref + o * blur, lo, hi)).rgb);
-    acc += half3(contents.eval(clamp(ref + o * blur * 0.55, lo, hi)).rgb);
-  }
-  glass.rgb = acc / 17.0;
   half4 cr = contents.eval(clamp(ref + shift * 0.08, lo, hi));
   half4 cb = contents.eval(clamp(ref - shift * 0.08, lo, hi));
   glass.r = mix(glass.r, cr.r, amount * 0.55);
@@ -139,6 +145,8 @@ internal actual fun GlassPlate(
             val density = LocalDensity.current
             val radiusPx = with(density) { radius.toPx() }
             val maxShiftPx = with(density) { 14.dp.toPx() }
+            val cornerFadePx = with(density) { 72.dp.toPx() }
+            val frostBlurPx = with(density) { 12.dp.toPx() }
             val mix = if (plate.luminance() < 0.5f) 0.22f else 0.12f
             Box(
                 Modifier
@@ -157,12 +165,21 @@ internal actual fun GlassPlate(
                             // a proportional one dragged crisp bubble edges from
                             // below the header into it as diagonal shards.
                             shader.setFloatUniform("strength", min(short * 0.30f, maxShiftPx))
-                            shader.setFloatUniform("blur", short * 0.045f)
+                            shader.setFloatUniform("cornerFade", cornerFadePx)
                             shader.setFloatUniform("plateMix", mix)
                             shader.setFloatUniform("plate", plate.red, plate.green, plate.blue)
-                            android.graphics.RenderEffect
-                                .createRuntimeShaderEffect(shader, "contents")
-                                .asComposeRenderEffect()
+                            // Blur first, then the lens refracts the blurred
+                            // backdrop. CLAMP repeats edge pixels, so the
+                            // plate edges don't fade to transparent.
+                            android.graphics.RenderEffect.createChainEffect(
+                                android.graphics.RenderEffect
+                                    .createRuntimeShaderEffect(shader, "contents"),
+                                android.graphics.RenderEffect.createBlurEffect(
+                                    frostBlurPx,
+                                    frostBlurPx,
+                                    android.graphics.Shader.TileMode.CLAMP,
+                                ),
+                            ).asComposeRenderEffect()
                         } else {
                             android.graphics.RenderEffect
                                 .createBlurEffect(28f, 28f, android.graphics.Shader.TileMode.CLAMP)
