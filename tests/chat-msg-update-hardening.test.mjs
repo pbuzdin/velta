@@ -187,6 +187,26 @@ test("a reaction-only tail refetch updates the open chat (#93)", async t => {
   assert.equal(bubble.querySelector(".msg-reactions").innerHTML.includes("👍"), true);
 });
 
+test("a tail refetch hydrates quote metadata that arrived after the row (#836)", async t => {
+  const { view, core, node } = setup(t);
+  await view.open(7);
+  const row = document.createElement("div");
+  row.dataset.msgid = "10";
+  node("history").appendChild(row);
+  view._rowCache.set("m10", row);
+  view._rowSigCache.set("m10", view._rowSignature(message(10, 7)));
+  view.tailRefetchGapMs = 0;
+  core.getMessages = async () => page(message(10, 7, {
+    quote: { id: 9, text: "original", fromContact: { name: "V" } },
+  }));
+
+  await view.onMsgsChanged(7, {});
+
+  assert.equal(view.msgIndex.get(10).msg.quote.id, 9);
+  assert.match(node("history").children[0].innerHTML, /msg-quote/);
+  assert.match(node("history").children[0].innerHTML, /original/);
+});
+
 test("a reaction on an unmounted cached row patches the cache and does not notify height", async t => {
   const { view } = setup(t);
   await view.open(7);
@@ -428,6 +448,24 @@ test("msgs-changed bursts collapse into one refetch per gap with fresh carried t
   await wait(120); // trailing refetch
   assert.equal(calls.length, 2, "exactly one trailing refetch runs after the burst");
   assert.equal(calls[1].fresh, true, "the trailing refetch inherits the freshest request");
+});
+
+test("msgs-changed loads the next contiguous page from a partial window (#836)", async t => {
+  const { view, core } = setup(t);
+  await view.open(7);
+  view.hasNewer = true;
+  view.tailRefetchGapMs = 0;
+  const calls = [];
+  core.getMessages = async (id, opts) => {
+    calls.push(opts);
+    return { messages: [message(11, id), message(12, id)], hasMore: true, hasNewer: false };
+  };
+
+  await view.onMsgsChanged(7, {});
+
+  assert.deepEqual(calls, [{ afterId: 10, limit: 40 }]);
+  assert.deepEqual([...view.msgIndex.keys()], [10, 11, 12]);
+  assert.equal(view.hasNewer, false);
 });
 
 test("a known chat's msgs-changed refetches without forcing fresh (#43)", async t => {

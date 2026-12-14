@@ -1667,9 +1667,6 @@ export class ChatView {
     debugLog(`chat-view onMsgsChanged chatId=${chatId} current=${this.chat?.id} fresh=${fresh}`);
     const session = this._session;
     if (!this._isCurrent(session) || !this.chat || (chatId && chatId !== this.chat.id)) return;
-    // A window that stops short of the tail has nothing to diff the tail
-    // against; paging down (_loadNewer) or the go-down jump fetches it.
-    if (this.hasNewer) return;
     const sinceLast = Date.now() - this._tailRefetchAt;
     if (sinceLast < this.tailRefetchGapMs) {
       const pending = this._pendingTailRefetch || (this._pendingTailRefetch = { fresh: false });
@@ -1685,6 +1682,8 @@ export class ChatView {
       return;
     }
     this._tailRefetchAt = Date.now();
+    // A partial window must catch up contiguously, not diff an unrelated tail.
+    if (this.hasNewer) { await this._loadNewer(); return; }
     const reload = ++session.reload;
     let maxId = 0;
     for (const it of this.items) if (it.type === "msg" && it.msg.id > maxId) maxId = it.msg.id;
@@ -1730,11 +1729,7 @@ export class ChatView {
         if (m.transfer && !m.transfer.failed && (m.transfer.pct || 0) < (live.pct || 0)) continue;
       }
       if (item?.msg && item.msg !== m
-        && (item.msg.downloadState !== m.downloadState || item.msg.viewtype !== m.viewtype
-          || item.msg.state !== m.state || item.msg.text !== m.text
-          || item.msg.filePath !== m.filePath
-          || this._transferKey(item.msg) !== this._transferKey(m)
-          || JSON.stringify(item.msg.reactions) !== JSON.stringify(m.reactions))) {
+        && this._rowSignature(item.msg) !== this._rowSignature(this._withReplies(m))) {
         this.onMsgUpdated(this.chat.id, m);
         updated++;
       }
@@ -1924,13 +1919,6 @@ export class ChatView {
     } catch (err) {
       errToast(t("Retry failed: {why}", { why: err?.message || err }));
     }
-  }
-
-  // Packing, direction, speed, and cancel flip the card without moving pct.
-  _transferKey(m) {
-    const t = m?.transfer;
-    if (!t) return "";
-    return [t.pct, !!t.failed, !!t.packing, t.dir || "", t.bps || 0, !!t.cancelled, t.members || 0].join("|");
   }
 
   _rowSignature(m) {
