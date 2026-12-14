@@ -203,7 +203,13 @@ internal fun ChatMenuHost(model: AppModel) {
     SharePickerHost(model)
     // The chat screen hosts its own toast above the composer; elsewhere
     // (chat list actions) the toast sits above the bottom bar.
-    if (model.screen !is AppModel.Screen.Chat && model.toast != null) {
+    // Settings and Profile draw their own toast in the Scaffold bottom bar,
+    // so the shared one would show a second copy (link-preview option toast).
+    val screen = model.screen
+    val hostsOwnToast = screen is AppModel.Screen.Chat ||
+        screen is AppModel.Screen.Settings ||
+        screen is AppModel.Screen.Profile
+    if (!hostsOwnToast && model.toast != null) {
         Box(Modifier.fillMaxSize().padding(bottom = 88.dp), contentAlignment = Alignment.BottomCenter) {
             ToastHost(model)
         }
