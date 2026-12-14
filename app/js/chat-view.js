@@ -1744,8 +1744,55 @@ export class ChatView {
     // stays behind the debug flag.
     if (newMsgs.length || updated) rustLog(`chat-view onMsgsChanged found ${newMsgs.length} new, ${updated} updated messages`);
     else debugLog(`chat-view onMsgsChanged found 0 new, 0 updated messages`);
-    if (!newMsgs.length) return;
-    this._insertItems(this._annotateMessages(newMsgs, this.items[this.items.length - 1]?.dayKey ?? null));
+    // Gap fill (Refs #836): the diff page above covers only the newest
+    // `limit` messages. A sync burst bigger than that outruns the page —
+    // while a chat is still downloading history the core already holds
+    // messages between the loaded window and the fetched tail. Appending
+    // just the page would glue the newest messages on across a silent
+    // hole: rows between the window and the tail surface only on reopen.
+    // Invariant: `items` is always a contiguous segment of the core's id
+    // list, so the diff page must CONNECT to the window (overlap it) —
+    // otherwise page forward from the seam (id-list order, so the fill
+    // lands in the core's canonical (timestamp, id) order) until it joins.
+    const seam = this.items[this.items.length - 1] || null;
+    const joined = () => !messages.length || messages.some(m => this.msgIndex.has(m.id));
+    if (!newMsgs.length && joined()) return;
+    if (!joined()) {
+      let seamId = seam?.msg?.id ?? null;
+      for (let i = 0; i < 3 && seamId != null && !joined(); i++) {
+        let fill;
+        try {
+          fill = await this.core.getMessages(session.chatId, { afterId: seamId, limit: 40 });
+        } catch { break; }
+        if (!this._isCurrent(session) || session.reload !== reload) return;
+        const fillNew = fill.messages.filter(m => !this.msgIndex.has(m.id));
+        if (fillNew.length) {
+          this._insertItems(this._annotateMessages(fillNew, this.items[this.items.length - 1]?.dayKey ?? null));
+          seamId = fillNew[fillNew.length - 1].id;
+        }
+        if (!fill.hasNewer) break;
+      }
+      if (!joined()) {
+        // The burst outran the per-event budget. Never append the diff
+        // page across the hole. A user parked at the bottom is watching
+        // the sync — give them the rebuilt tail (one page, contiguous by
+        // construction). A reader scrolled up keeps a contiguous prefix
+        // and gets the go-down machinery, which pages forward from the
+        // seam in order until it reaches the tail. Badge count is
+        // approximate (one bump per event, not per skipped row).
+        if (this._nearBottom()) {
+          this._reloadTail(session).then(ok => { if (ok) this._scrollBottomSettling(); }).catch(() => {});
+        } else {
+          this.hasNewer = true;
+          this._bumpGoDown(this.chat.id);
+        }
+        return;
+      }
+    }
+    const tailNew = newMsgs.filter(m => !this.msgIndex.has(m.id));
+    if (tailNew.length) {
+      this._insertItems(this._annotateMessages(tailNew, this.items[this.items.length - 1]?.dayKey ?? null));
+    }
     this.vs?.setItems(this.items);
     if (this._nearBottom()) {
       if (this._tracked) {
