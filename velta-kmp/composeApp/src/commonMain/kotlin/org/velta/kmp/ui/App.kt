@@ -81,6 +81,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
@@ -5557,7 +5558,11 @@ private fun MessageBubble(
                 // (surfaceVariant) and painted incoming text in
                 // onSurfaceVariant = --text-dim in dark/AMOLED/brutal.
                 contentColor = if (outgoing) tokens.textOut else tokens.text,
-                shape = bubbleShape,
+                // Stickers have no padding, so a group sender name starts in
+                // the top-left corner; the rounded clip cut off its first
+                // character. The sticker bubble is transparent, so it needs
+                // no rounded clip (the web does not clip it either).
+                shape = if (sticker) RectangleShape else bubbleShape,
                 shadowElevation = if (sticker) 0.dp else 1.dp,
                 modifier = Modifier
                     .widthIn(max = bubbleMax)
