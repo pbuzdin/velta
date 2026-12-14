@@ -132,15 +132,18 @@ fun MediaFromDisk(
     val bitmap = rememberCachedImage(path, maxSidePx)
     val tokens = Velta.tokens
     val decoded = bitmap
-    if (decoded != null) {
+    val mediaModifier = modifier
+        .widthIn(max = maxW)
+        .heightIn(max = maxH)
+        .clip(RoundedCornerShape(if (sticker) 0.dp else tokens.radiusMedia))
+    if (decoded != null && AnimatedImageIfAny(path, ContentScale.FillWidth, mediaModifier)) {
+        // Animated WebP / GIF: the platform plays the frames.
+    } else if (decoded != null) {
         Image(
             bitmap = decoded,
             contentDescription = null,
             contentScale = ContentScale.FillWidth,
-            modifier = modifier
-                .widthIn(max = maxW)
-                .heightIn(max = maxH)
-                .clip(RoundedCornerShape(if (sticker) 0.dp else tokens.radiusMedia)),
+            modifier = mediaModifier,
         )
     } else {
         // Reserve box: the web pins 320px wide at 4/3; use the core-reported
