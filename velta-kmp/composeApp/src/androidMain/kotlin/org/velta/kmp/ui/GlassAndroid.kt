@@ -42,6 +42,7 @@ uniform float2 size;
 uniform float radius;
 uniform float strength;
 uniform float blur;
+uniform float cornerFade;
 uniform float plateMix;
 uniform float3 plate;
 
@@ -72,6 +73,18 @@ half4 main(float2 coord) {
   float amount = clamp(bend / 1.05, 0.0, 1.0);
   amount *= amount;
   float2 shift = n * (strength * amount);
+  // Top corners of a square header (radius 0): the SDF gradient is diagonal
+  // along the bisector, so the rim pulls backdrop pixels diagonally and
+  // leaves diagonal shards in the top-left and top-right corners. Fade the
+  // refraction out where the top edge meets a side edge; the frost blur
+  // stays. Bottom corners and the rounded composer are unchanged.
+  if (radius < 0.5) {
+    float sideDist = min(coord.x, size.x - coord.x);
+    float cornerR = max(cornerFade, 1.0);
+    float nearSide = 1.0 - smoothstep(0.0, cornerR, sideDist);
+    float nearTop = 1.0 - smoothstep(0.0, cornerR, coord.y);
+    shift *= 1.0 - nearSide * nearTop;
+  }
   // The plate raster ends at its own edges; refraction at the left/right
   // ends of a full-width bar would sample outside it (transparent garbage)
   // unless the sample point is clamped inside.
@@ -139,6 +152,7 @@ internal actual fun GlassPlate(
             val density = LocalDensity.current
             val radiusPx = with(density) { radius.toPx() }
             val maxShiftPx = with(density) { 14.dp.toPx() }
+            val cornerFadePx = with(density) { 72.dp.toPx() }
             val mix = if (plate.luminance() < 0.5f) 0.22f else 0.12f
             Box(
                 Modifier
@@ -158,6 +172,7 @@ internal actual fun GlassPlate(
                             // below the header into it as diagonal shards.
                             shader.setFloatUniform("strength", min(short * 0.30f, maxShiftPx))
                             shader.setFloatUniform("blur", short * 0.045f)
+                            shader.setFloatUniform("cornerFade", cornerFadePx)
                             shader.setFloatUniform("plateMix", mix)
                             shader.setFloatUniform("plate", plate.red, plate.green, plate.blue)
                             android.graphics.RenderEffect
