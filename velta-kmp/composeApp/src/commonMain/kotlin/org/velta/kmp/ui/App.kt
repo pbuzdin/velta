@@ -3878,6 +3878,10 @@ private fun ChatScreen(
                 // Read-only channel (ChannelBarRules): no composer — search,
                 // contact the author, mute/unmute instead.
                 ChannelBottomBar(model)
+            } else if (model.chatHead?.kind == "device") {
+                // Device messages are read-only system posts: no composer and
+                // no reply card, as on the web (app.js hides #main-composer
+                // for chat.kind === "device").
             } else {
                 val threadOpen = model.threadParentId != null
                 val threadFancy = threadOpen && !rememberReducedMotion()
