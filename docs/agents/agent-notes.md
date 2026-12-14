@@ -398,8 +398,9 @@ do-not-regress rules; dates mark when the lesson was learned.
   1. `window.open`/target=_blank is silently swallowed by wry on desktop — nothing
   opens, no error. The working desktop path is the opener plugin (`plugin:opener|open_url`,
   `opener:default` capability; see `openExternal()` in chat-view.js and the update banner).
-  2. Do NOT route desktop links through the in-app iframe overlay — it is the Android
-  branch of `openInAppBrowser`; desktop links go to the system browser.
+  2. Tauri desktop links go to the system browser (`openInAppBrowser` uses the
+  opener plugin there). The in-app iframe overlay it once warned about is
+  removed (unreleased v1.5.15); the PWA opens links in a new window.
   3. DOM inserted ASYNC (link-preview cards) is invisible to per-anchor wiring
   done at row build — wire click handling by DELEGATION at the row level.
   4. The virtual scroller inline-writes `style.paddingTop/Bottom` onto `.history

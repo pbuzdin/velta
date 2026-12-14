@@ -37,10 +37,13 @@ on-device diagnosis.
    cleartext app-wide (1.4.13; the SPA never top-level-navigates and the
    CSP blocks plain-http subresources, so the shell's own cleartext stays
    the loopback media server).
-4. **JS iframe overlay** — last resort and dev only: sites sending
-   X-Frame-Options are blocked by Chromium
-   (`ERR_BLOCKED_BY_RESPONSE`); the bar's external-open button is the
-   escape hatch.
+4. **System browser** (unreleased v1.5.15) — `plugin:opener|open_url`,
+   then `window.open`. The JS iframe overlay that used to be the last
+   resort is removed: many sites refused framing, and the PWA already
+   opens links in a new window. Outside Tauri (`openInAppBrowser` in a
+   browser or installed PWA, any OS including Android Chrome)
+   `window.open(url, "_blank", "noopener")` is the only path. Only
+   http(s) URLs are opened.
 
 JNI gotcha: `find_class` for app classes is unreliable from Rust worker
 threads attached via `attach_current_thread` (boot classloader context), so

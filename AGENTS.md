@@ -752,7 +752,10 @@ Download. Host realtime wiring: docs/agents/webxdc.md.
 
 Message links open without leaving the app: Custom Tab (the user's default
 browser first, then any visible CustomTabsService provider) → native
-second-WebView overlay → JS iframe fallback. The full chain, its JNI and
+second-WebView overlay → system browser
+(opener plugin, then `window.open`). The PWA (no `__TAURI__`, Android Chrome
+included) opens http(s) links in a new window; the JS iframe overlay is
+removed (unreleased v1.5.15, Refs #830). The full chain, its JNI and
 launch-context gotchas and the `<queries>` requirements are documented in
 docs/agents/android-shell.md.
 
@@ -1302,9 +1305,9 @@ and account-switch cleared. Tests: `tests/lru-caches.test.mjs`.
     into the sandboxed srcdoc frame. The hash whitelists those EXACT bytes —
     change the snippet and the three CSP copies in one commit. Mail's own
     inline/remote scripts stay blocked.
-  - `frame-src https:` is LOAD-BEARING: the in-app browser overlay
-    (`open_webview_browser` fallback in inapp-browser.js) loads remote URLs
-    in a sandboxed iframe. V-06's fix (#64) is elsewhere: the HTML viewer's
+  - `frame-src https:` used to serve the JS iframe in-app browser, which is
+    removed (unreleased v1.5.15); no web UI code loads remote URLs in an
+    iframe any more. Check before narrowing it. V-06's fix (#64) is elsewhere: the HTML viewer's
     `onFrameLink` now verifies `e.source === frame.contentWindow`, so only
     the srcdoc mail frame can hand links to the open chain — do not replace
     that check with origin string matching (the srcdoc frame's origin is

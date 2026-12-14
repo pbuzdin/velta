@@ -873,8 +873,9 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   branch in the row click handler (`e.target.closest(`a[href]`)`) — the
   card's <a> is inserted async after row build, so per-anchor wiring
   never sees it. http(s) opens go through `openHttp()` (strip trackers,
-  then Android in-app browser / desktop `openExternal()` =
-  `plugin:opener|open_url`). See §5.5.
+  then `openInAppBrowser()` (PWA new
+  window, Android in-app browser chain, desktop `plugin:opener|open_url`).
+  See §5.5.
 - `app/js/trackers.js` — drop known tracking query params (#89). Drawer
   “Strip tracking from links” (localStorage `velta-strip-trackers`,
   missing = on, `"0"` = off). Paste into the composer and opening an
@@ -1014,8 +1015,8 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   `target=_blank` dies in the sandbox/wry, so the overlay injects a
   capture-phase interceptor (`HTML_VIEW_LINK_JS`) that preventDefaults
   anchor clicks and postMessages the href to the parent, which routes it
-  EXACTLY like chat bubble links (Android in-app browser chain / desktop
-  opener plugin). The snippet's bytes are hash-whitelisted in `script-src`
+  EXACTLY like chat bubble links (`openHttp` → `openInAppBrowser`: PWA new
+  window, Android in-app browser chain, desktop opener plugin). The snippet's bytes are hash-whitelisted in `script-src`
   (§8) — the parent cannot reach into the opaque frame any other way.
 
 - **Chat info actions** (1.4.41): the group/channel/1:1 sheet carries, in

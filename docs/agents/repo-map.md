@@ -70,7 +70,7 @@ The full annotated tree from AGENTS.md §2, per-file notes included (AGENTS.md k
 │   │   ├── lufi.js           # #138 Lufi client logic: SJCL slice encryption (Lufi-web compatible), upload state machine, expiry rules, deletion-token store (node-tested)
 │   │   ├── large-file.js     # #138 attach menu "Large file" flow: pick → expiry dialog → progress/cancel → link message; message-info delete
 │   │   ├── trackers.js       # drop known tracking query params on paste and on open (#89)
-│   │   ├── inapp-browser.js  # Telegram-style in-app browser overlay for message links (bar, history, JS bridge to the shell's Custom Tab)
+│   │   ├── inapp-browser.js  # opens http(s) message links: PWA new window; Tauri Android Custom Tab → native WebView → system browser; Tauri desktop system browser
 │   │   ├── notify-policy.js  # when an already-received message may raise an OS notification (Android posts from Rust; page stays quiet there; `web` flag = PWA path: hidden or unfocused)
 │   │   ├── wakelock.js       # screen wake lock for calls + QR scanning: wanters refcount, re-acquired on visibilitychange, silent no-op where unsupported (node-safe)
 │   │   ├── load-retry.js     # stall-safe list loads: last-good cache + "Couldn't load — Retry" banner; a failed/timed-out RPC never renders as an empty list (relays, Bots/People chips, chat list) (node-safe)
