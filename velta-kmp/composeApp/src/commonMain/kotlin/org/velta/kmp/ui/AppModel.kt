@@ -3564,7 +3564,7 @@ class AppModel(
                 val ids = (chat["contactIds"] as? kotlinx.serialization.json.JsonArray)
                     ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() }
                 sheetChat = SheetChat(
-                    readOnly = jstr(chat, "canSend") == "false",
+                    readOnly = jstr(chat, "canSend") == "false" || jstr(chat, "isDeviceChat") == "true",
                     groupAdminId = jstr(chat, "groupAdminId")?.toLongOrNull(),
                     isGroup = jstr(chat, "chatType") == "Group",
                     isSaved = jstr(chat, "isSelfTalk") == "true",
@@ -3623,7 +3623,8 @@ class AppModel(
         senderNames = emptyMap()
         pendingAttachment = null
         resetChatActions()
-        sheetChat = SheetChat(isGroup = item.chatType == "Group" || item.isGroup, isSaved = item.isSelfTalk, isEncrypted = item.isEncrypted)
+        // Device messages are read-only: no swipe/menu reply into a hidden composer.
+        sheetChat = SheetChat(readOnly = item.isDeviceTalk, isGroup = item.chatType == "Group" || item.isGroup, isSaved = item.isSelfTalk, isEncrypted = item.isEncrypted)
         // Channels open optimistic-read-only (the web's start-read-only-then-
         // flip); loadChatHead's canSend check confirms or clears the bar.
         channelBar = if (ChannelBarRules.isChannel(item.chatType)) ChannelBarState(muted = item.isMuted) else null
