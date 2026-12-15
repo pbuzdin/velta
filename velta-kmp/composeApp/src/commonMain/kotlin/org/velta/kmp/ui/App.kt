@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
@@ -570,7 +571,10 @@ private fun SecondDeviceSheet(model: AppModel) {
             .windowInsetsPadding(WindowInsets.statusBars)
             .padding(16.dp),
     ) {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Text(L.t("Add as a second device…"), fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.size(12.dp))
             val qr = model.secondDeviceQr
@@ -1383,7 +1387,7 @@ private fun QrView(model: AppModel) {
                 else "Others scan this to reach you with verified encryption",
             ),
         ) {
-            Column(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 if (scanAvailable) {
                     Row(
                         Modifier.fillMaxWidth().padding(bottom = 4.dp),
@@ -2347,6 +2351,14 @@ internal fun rewriteInviteHost(link: String, domain: String): String? {
     }
 }
 
+/** Largest side a shown QR code grows to, so wide screens keep it a readable square. */
+internal val QR_MAX_SIDE = 360.dp
+
+/** The square side for a QR in [maxWidth] x [maxHeight] of space; an
+ *  unbounded axis (Dp.Infinity, e.g. inside a scroll) doesn't constrain it. */
+internal fun qrSquareSide(maxWidth: Dp, maxHeight: Dp, maxSide: Dp = QR_MAX_SIDE): Dp =
+    minOf(maxWidth, maxHeight, maxSide).coerceAtLeast(0.dp)
+
 /**
  * The Tauri "My code" look (web brandedQrSvg, invite-domains.js:49-53):
  * a plain white 512×512 square — quiet zone 48px, the optimally-encoded
@@ -2359,39 +2371,45 @@ internal fun BrandedQrSquare(link: String, choice: AppIconChoice) {
     val density = LocalDensity.current
     var boxPx by remember { mutableIntStateOf(0) }
     val logoDp = with(density) { (boxPx * 84f / 512f).toDp() }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .onSizeChanged { boxPx = it.width },
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val s = size.width / 512f
-            drawRect(Color.White)
-            if (qr != null) {
-                val cell = 416f * s / qr.size
-                for (y in 0 until qr.size) for (x in 0 until qr.size) {
-                    if (qr[x, y]) {
-                        drawRect(
-                            Color.Black,
-                            topLeft = Offset(48f * s + x * cell, 48f * s + y * cell),
-                            size = androidx.compose.ui.geometry.Size(cell, cell),
-                        )
+    // Size from min(width, height) of the space offered, capped at
+    // QR_MAX_SIDE, so landscape and tablet layouts don't blow the square up
+    // to the full width. Inside a vertical scroll the height is unbounded,
+    // so only the width and the cap apply there.
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val side = qrSquareSide(maxWidth, maxHeight)
+        Box(
+            Modifier
+                .size(side)
+                .onSizeChanged { boxPx = it.width },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val s = size.width / 512f
+                drawRect(Color.White)
+                if (qr != null) {
+                    val cell = 416f * s / qr.size
+                    for (y in 0 until qr.size) for (x in 0 until qr.size) {
+                        if (qr[x, y]) {
+                            drawRect(
+                                Color.Black,
+                                topLeft = Offset(48f * s + x * cell, 48f * s + y * cell),
+                                size = androidx.compose.ui.geometry.Size(cell, cell),
+                            )
+                        }
                     }
                 }
+                // VELTA_QR_LOGO: white ring r56 + #1c1c1c disc r48 at (256,256).
+                drawCircle(Color.White, radius = 56f * s, center = Offset(256f * s, 256f * s))
+                drawCircle(Color(0xFF1C1C1C), radius = 48f * s, center = Offset(256f * s, 256f * s))
             }
-            // VELTA_QR_LOGO: white ring r56 + #1c1c1c disc r48 at (256,256).
-            drawCircle(Color.White, radius = 56f * s, center = Offset(256f * s, 256f * s))
-            drawCircle(Color(0xFF1C1C1C), radius = 48f * s, center = Offset(256f * s, 256f * s))
+            VeltaLogomark(
+                choice,
+                // The web v-logo.svg carries ~44% internal margins; our logomark
+                // viewport is crop-tight — 0.63 restores the web glyph-to-badge
+                // proportion (glyph ≈ 56% of the 84-unit badge, disc r48).
+                modifier = Modifier.size(logoDp * 0.63f),
+            )
         }
-        VeltaLogomark(
-            choice,
-            // The web v-logo.svg carries ~44% internal margins; our logomark
-            // viewport is crop-tight — 0.63 restores the web glyph-to-badge
-            // proportion (glyph ≈ 56% of the 84-unit badge, disc r48).
-            modifier = Modifier.size(logoDp * 0.63f),
-        )
     }
 }
 
