@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -253,7 +255,7 @@ private fun GroupInviteDialog(model: AppModel) {
     PlatformBackHandler { close() }
     val copied = L.t("Invite link copied")
     SheetModal(title = state.name, onClose = close) {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 L.t("Anyone scanning this code can join this group — the joiner is verified end-to-end automatically."),
                 fontSize = 14.5.sp,
