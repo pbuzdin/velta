@@ -11,6 +11,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
@@ -2121,12 +2122,22 @@ private fun ListBar(model: AppModel, menuOpen: Boolean, onMenu: () -> Unit, modi
                     .clickable(onClick = onMenu),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    VeltaIcons.menu,
-                    contentDescription = L.t("Menu"),
-                    modifier = Modifier.size(22.dp),
-                    tint = if (menuOpen) Velta.tokens.accent else Velta.tokens.text,
-                )
+                // Support report: the menu button turns into a cross while
+                // the drawer is open (a tap closes it). Short crossfade,
+                // instant with reduced motion.
+                val reduceMotion = rememberReducedMotion()
+                Crossfade(
+                    targetState = menuOpen,
+                    animationSpec = tween(if (reduceMotion) 0 else 160),
+                    label = "drawerMenuIcon",
+                ) { open ->
+                    Icon(
+                        if (open) VeltaIcons.close else VeltaIcons.menu,
+                        contentDescription = if (open) L.t("Close menu") else L.t("Open menu"),
+                        modifier = Modifier.size(22.dp),
+                        tint = if (open) Velta.tokens.accent else Velta.tokens.text,
+                    )
+                }
             }
         }
     }
@@ -2139,8 +2150,13 @@ private fun ListBar(model: AppModel, menuOpen: Boolean, onMenu: () -> Unit, modi
 @Composable
 private fun AppMenu(model: AppModel, onClose: () -> Unit) {
     var accountsOpen by remember { mutableStateOf(false) }
+    // Own name + identity tile: loaded from the profile itself, not the
+    // Profiles list (which is empty until that picker opens).
+    LaunchedEffect(model.accountId) { model.refreshSelfIdentity() }
+    val own = model.selfIdentity?.takeIf { it.accountId == model.accountId }
     val me = model.accounts.firstOrNull { it.id == model.accountId }
-    val name = me?.displayName?.takeIf { it.isNotBlank() }
+    val name = own?.name
+        ?: me?.displayName?.takeIf { it.isNotBlank() }
         ?: model.accountAddr?.takeIf { it.isNotBlank() }
         ?: L.t("Your name")
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -2156,7 +2172,14 @@ private fun AppMenu(model: AppModel, onClose: () -> Unit) {
                         .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    AvatarTile(name, null, "single", 56.dp)
+                    AvatarTile(
+                        name,
+                        own?.color,
+                        "single",
+                        56.dp,
+                        identityFpr = own?.fingerprint,
+                        avatarPath = own?.avatarPath,
+                    )
                     Spacer(Modifier.size(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(name, color = Color(0xFFF4F4F4), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

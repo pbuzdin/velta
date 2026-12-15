@@ -84,6 +84,42 @@ class AppModel(
         private set
     var accountAddr by mutableStateOf<String?>(null)
         private set
+
+    /** Drawer head identity (support report): the profile's own display
+     *  name, color, picture and key fingerprint. The account list is only
+     *  fetched for the Profiles picker, so the drawer used to fall back to
+     *  the address and a plain initials tile. */
+    data class SelfIdentity(
+        val accountId: Long,
+        val name: String?,
+        val color: String?,
+        val avatarPath: String?,
+        val fingerprint: String?,
+    )
+
+    var selfIdentity by mutableStateOf<SelfIdentity?>(null)
+        private set
+
+    fun refreshSelfIdentity() {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        scope.launch {
+            val self = runCatching { veltaCore.contact(id, 1L) }.getOrNull()
+            val cfgName = runCatching { veltaCore.getConfig(id, "displayname") }.getOrNull()
+            val cfgAvatar = runCatching { veltaCore.getConfig(id, "selfavatar") }.getOrNull()
+            val fpr = runCatching {
+                identityFingerprintFromEncrInfo(veltaCore.contactEncryptionInfo(id, 1L) ?: "", contactAddr = accountAddr)
+            }.getOrNull()
+            if (accountId != id) return@launch
+            selfIdentity = SelfIdentity(
+                accountId = id,
+                name = cfgName?.takeIf { it.isNotBlank() } ?: self?.displayName?.takeIf { it.isNotBlank() },
+                color = self?.color,
+                avatarPath = cfgAvatar?.takeIf { it.isNotBlank() } ?: self?.profileImage?.takeIf { it.isNotBlank() },
+                fingerprint = fpr,
+            )
+        }
+    }
     var loginBusy by mutableStateOf(false)
         private set
     var loginProgress by mutableStateOf<String?>(null)

@@ -413,6 +413,7 @@ internal object LangFr {
         "Open" to "Ouvrir",
         "Open it in Velta, or get the file here: {link}" to "Ouvrez-le dans Velta, ou récupérez le fichier ici : {link}",
         "Open link" to "Ouvrir le lien",
+        "Open menu" to "Ouvrir le menu",
         "Open profile of {name}" to "Ouvrir le profil de {name}",
         "Orange" to "Orange",
         "Original" to "Original",
