@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { installChatViewGlobals, installFakeDocument, installFakeFrames } from "./helpers/fake-dom.mjs";
+import { pageBounds } from "../app/js/format.js";
 
 // Regression tests for the event-storm hardening in ChatView:
 //  - duplicate msg updates must not loop re-render work for unmounted rows
@@ -20,6 +21,8 @@ const message = (id, chatId = 7, overrides = {}) => ({
   viewtype: "text", state: "sent", fromContact: { name: "Me" }, ...overrides,
 });
 const page = (...messages) => ({ messages, hasMore: true });
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+const loadedIds = view => view.items.filter(i => i.type === "msg").map(i => i.msg.id);
 // Ref'd on purpose: setup() swaps the global setTimeout for an unref'd one,
 // and ChatView's own interval timers (settle pin) are unref'd too, so a wait
 // built on the global would let the event loop drain mid-test.
@@ -1647,4 +1650,111 @@ test("closeChatUI keeps tearing the UI down when the view's close() throws", asy
   const fn = body.slice(0, body.indexOf("\n}\n"));
   assert.match(fn, /try\s*\{\s*chatView\?\.close\(\);\s*\}\s*catch/);
   assert.ok(fn.indexOf("catch") < fn.indexOf('classList.remove("chat-open")'), "chat-open is dropped after the guarded close");
+});
+
+/* Refs #836: a sync burst bigger than the 40-message tail diff page must not
+   leave a silent hole between the loaded window and the appended tail. */
+test("a sync burst bigger than the diff page leaves no silent gap", async t => {
+  const { view, core } = setup(t);
+  const db = [];
+  const add = (from, to) => { for (let i = from; i <= to; i++) db.push(message(i, 7)); };
+  add(1, 10);
+  const ids = () => db.map(m => m.id);
+  core.getMessages = async (chatId, opts = {}) => {
+    const { start, end } = pageBounds(ids(), opts);
+    return {
+      messages: ids().slice(start, end).map(id => db.find(m => m.id === id)),
+      hasMore: start > 0,
+      hasNewer: end < ids().length,
+    };
+  };
+  await view.open(7);
+  view.tailRefetchGapMs = 0;
+  view._nearBottom = () => false; // pin the scrolled-up branch
+  assert.deepEqual(loadedIds(view), range(1, 10), "sanity: the window starts at the tail");
+
+  // The chat syncs in a 250-message backlog while it is open.
+  add(11, 260);
+  await view.onMsgsChanged(7, {});
+  // Diff page = newest 40 (221..260); the page does not touch the view's
+  // tail (10), so the gap fill pages forward from the seam in id-list
+  // order: 11..50, 51..90, 91..130. One event caps at three fill pages;
+  // the remainder hands off to the go-down machinery instead of being
+  // dropped.
+  assert.deepEqual(loadedIds(view), range(1, 130), "no hole between the window and the tail");
+  assert.equal(view.hasNewer, true, "the overflow declares the window partial");
+  assert.equal(view.goDownBtn.hidden, false, "the go-down arrow surfaces the remaining backlog");
+
+  // Paging down closes the seam in order.
+  for (let i = 0; i < 4 && view.hasNewer; i++) await view._loadNewer();
+  assert.deepEqual(loadedIds(view), range(1, 260), "the seam closes contiguously");
+  assert.equal(view.hasNewer, false);
+});
+
+test("a burst within one diff page stays connected and leaves hasNewer alone", async t => {
+  const { view, core } = setup(t);
+  const db = [];
+  const add = (from, to) => { for (let i = from; i <= to; i++) db.push(message(i, 7)); };
+  add(1, 10);
+  const ids = () => db.map(m => m.id);
+  core.getMessages = async (chatId, opts = {}) => {
+    const { start, end } = pageBounds(ids(), opts);
+    return {
+      messages: ids().slice(start, end).map(id => db.find(m => m.id === id)),
+      hasMore: start > 0,
+      hasNewer: end < ids().length,
+    };
+  };
+  await view.open(7);
+  view.tailRefetchGapMs = 0;
+  view._nearBottom = () => false; // pin the scrolled-up branch
+
+  add(11, 45); // 35 new messages: the whole burst fits the diff page
+  await view.onMsgsChanged(7, {});
+  assert.deepEqual(loadedIds(view), range(1, 45));
+  assert.equal(view.hasNewer, false, "a connected page must not flag the window as partial");
+
+  // Steady state: an event with nothing new refetches the tail once and
+  // appends nothing (no fill pages — the page already touches the tail).
+  const calls = [];
+  const orig = core.getMessages;
+  core.getMessages = async (chatId, opts = {}) => { calls.push(opts); return orig(chatId, opts); };
+  await view.onMsgsChanged(7, {});
+  assert.equal(calls.length, 1, "the steady-state refetch is a single page");
+  assert.deepEqual(loadedIds(view), range(1, 45));
+});
+
+test("a burst that outruns the fill budget rebuilds the tail when parked at the bottom", async t => {
+  const { view, core } = setup(t);
+  const db = [];
+  const add = (from, to) => { for (let i = from; i <= to; i++) db.push(message(i, 7)); };
+  add(1, 10);
+  const ids = () => db.map(m => m.id);
+  core.getMessages = async (chatId, opts = {}) => {
+    const { start, end } = pageBounds(ids(), opts);
+    return {
+      messages: ids().slice(start, end).map(id => db.find(m => m.id === id)),
+      hasMore: start > 0,
+      hasNewer: end < ids().length,
+    };
+  };
+  await view.open(7);
+  view.tailRefetchGapMs = 0;
+  view._nearBottom = () => true; // pin the parked-at-the-bottom branch
+  view._scrollBottomSettling = () => {}; // no layout in the harness
+
+  add(11, 260);
+  await view.onMsgsChanged(7, {});
+  // Three fill pages (11..130) cannot join the diff page (221..260), so
+  // the window is rebuilt at the tail instead of gluing the tail on
+  // across a hole.
+  await wait(0); // let the _reloadTail promise land
+  assert.deepEqual(loadedIds(view), range(221, 260), "the rebuilt window is the contiguous tail");
+  assert.equal(view.hasNewer, false);
+
+  // The next event finds a connected window and appends normally.
+  add(261, 270);
+  await view.onMsgsChanged(7, {});
+  assert.deepEqual(loadedIds(view), range(221, 270));
+  assert.equal(view.hasNewer, false);
 });
