@@ -809,6 +809,19 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         return (result as? kotlinx.serialization.json.JsonPrimitive)?.content
     }
 
+    /** A vCard for the given contacts. `make_vcard([1])` carries our own
+     *  public key, which get_contact_encryption_info refuses for SELF. */
+    suspend fun makeVcard(accountId: Long, contactIds: List<Long>): String? {
+        val result = client.call(
+            "make_vcard",
+            RpcClient.params(
+                RpcClient.param(accountId),
+                buildJsonArray { contactIds.forEach { add(JsonPrimitive(it)) } },
+            ),
+        )
+        return (result as? JsonPrimitive)?.content
+    }
+
     /** The full chat record (contacts, mute, ephemeral timer, type). */
     suspend fun fullChat(accountId: Long, chatId: Long): kotlinx.serialization.json.JsonObject? {
         val result = client.call(
