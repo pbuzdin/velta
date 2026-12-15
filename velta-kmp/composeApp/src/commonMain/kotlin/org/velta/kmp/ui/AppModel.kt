@@ -107,9 +107,9 @@ class AppModel(
             val self = runCatching { veltaCore.contact(id, 1L) }.getOrNull()
             val cfgName = runCatching { veltaCore.getConfig(id, "displayname") }.getOrNull()
             val cfgAvatar = runCatching { veltaCore.getConfig(id, "selfavatar") }.getOrNull()
-            val fpr = runCatching {
-                identityFingerprintFromEncrInfo(veltaCore.contactEncryptionInfo(id, 1L) ?: "", contactAddr = accountAddr)
-            }.getOrNull()
+            // Core refuses get_contact_encryption_info for SELF (contact 1),
+            // so the own key comes from make_vcard like the web drawer.
+            val fpr = runCatching { selfFingerprintFromVcard(veltaCore.makeVcard(id, listOf(1L))) }.getOrNull()
             if (accountId != id) return@launch
             selfIdentity = SelfIdentity(
                 accountId = id,
