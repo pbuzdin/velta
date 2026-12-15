@@ -2609,11 +2609,14 @@ html[data-theme="light"] .msg-actions .ctx-item { background: #fff; box-shadow: 
   background: var(--bg-hover); color: var(--text); font: inherit; font-size: 14px;
 }
 .msg-emoji-tray .text-field { width: 100%; margin: 0 0 8px; }
+/* minmax(0, 1fr): plain 1fr keeps each column at the emoji button's
+   min-content width (~38px), so 8 columns were ~318px wide and the 280px
+   tablet popover scrolled sideways once the searchable tray opened. */
 .msg-emoji-grid {
-  display: grid; grid-template-columns: repeat(8, 1fr);
-  gap: 2px; max-height: 168px; overflow: auto;
+  display: grid; grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 2px; max-height: 168px; overflow: auto; overflow-x: hidden;
 }
-.msg-emoji { font-size: 24px; line-height: 1.2; padding: 4px; border-radius: 8px; }
+.msg-emoji { font-size: 24px; line-height: 1.2; padding: 4px; border-radius: 8px; min-width: 0; }
 .msg-emoji-empty { grid-column: 1 / -1; color: var(--text-dim); font-size: 14px; padding: 8px; }
 /* "Show links" (#161 mobile): real anchors — the WebView's own long-press
    menu (open / copy address / share) works on each. No user-select override:
