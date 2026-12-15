@@ -122,17 +122,21 @@ private fun LightboxStage(path: String, onClose: () -> Unit, modifier: Modifier)
         contentAlignment = Alignment.Center,
     ) {
         val b = bitmap
-        when {
-            b != null -> Image(
-                bitmap = b,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
+        val stageModifier = Modifier.fillMaxSize().graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                     translationX = offset.x
                     translationY = offset.y
-                },
+                }
+        when {
+            b != null && AnimatedImageIfAny(path, ContentScale.Fit, stageModifier) -> {
+                // Animated WebP / GIF plays in the viewer too.
+            }
+            b != null -> Image(
+                bitmap = b,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = stageModifier,
             )
             failed -> Text(L.t("Could not open file: ") + path.substringAfterLast('/'), color = LIGHTBOX_INK, fontSize = 14.sp)
             else -> CircularProgressIndicator(color = LIGHTBOX_INK, modifier = Modifier.size(32.dp))
