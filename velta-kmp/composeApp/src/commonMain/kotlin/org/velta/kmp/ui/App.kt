@@ -11,6 +11,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
@@ -2120,12 +2121,22 @@ private fun ListBar(model: AppModel, menuOpen: Boolean, onMenu: () -> Unit, modi
                     .clickable(onClick = onMenu),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    VeltaIcons.menu,
-                    contentDescription = L.t("Menu"),
-                    modifier = Modifier.size(22.dp),
-                    tint = if (menuOpen) Velta.tokens.accent else Velta.tokens.text,
-                )
+                // Support report: the menu button turns into a cross while
+                // the drawer is open (a tap closes it). Short crossfade,
+                // instant with reduced motion.
+                val reduceMotion = rememberReducedMotion()
+                Crossfade(
+                    targetState = menuOpen,
+                    animationSpec = tween(if (reduceMotion) 0 else 160),
+                    label = "drawerMenuIcon",
+                ) { open ->
+                    Icon(
+                        if (open) VeltaIcons.close else VeltaIcons.menu,
+                        contentDescription = if (open) L.t("Close menu") else L.t("Open menu"),
+                        modifier = Modifier.size(22.dp),
+                        tint = if (open) Velta.tokens.accent else Velta.tokens.text,
+                    )
+                }
             }
         }
     }
