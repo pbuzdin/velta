@@ -375,9 +375,8 @@ async fn test_velta_bound_row_waits_then_fails() -> Result<()> {
     let err = Some("SMTP connection failure: Failed to connect to any SMTP server");
 
     // Not spent: the wake counts, the row waits, the bind stays.
-    // The offline send already counted one connect miss (no bind yet).
     assert!(super::velta_bound_unreachable(alice, rowid, err).await?);
-    assert_eq!(alice.sql.count(retries, (msg.id,)).await?, 2);
+    assert_eq!(alice.sql.count(retries, (msg.id,)).await?, 1);
     assert!(alice.sql.exists(queued, (msg.id,)).await?);
     let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
     assert_eq!(msg.state, crate::message::MessageState::OutPending);
@@ -402,11 +401,12 @@ async fn test_velta_bound_row_waits_then_fails() -> Result<()> {
     Ok(())
 }
 
-/// Velta #394: a connect that never succeeds spends the retry budget even
-/// when the row is not bound to one relay. Otherwise retries stay at 0 and
-/// the message never becomes OutFailed.
+/// Velta #394/#856: a connect that never succeeds does not spend the retry
+/// budget when the row is not bound to one relay. Offline, every relay
+/// paused, and relay outage all look like this: retries stay at 0, the row
+/// stays queued, and the message goes out on reconnect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_velta_unbound_connect_fails_after_budget() -> Result<()> {
+async fn test_velta_unbound_connect_stays_pending() -> Result<()> {
     let mut tcm = TestContextManager::new();
     let alice = &tcm.alice().await;
     let bob = &tcm.bob().await;
@@ -430,27 +430,24 @@ async fn test_velta_unbound_connect_fails_after_budget() -> Result<()> {
         .await?;
     let err = Some("SMTP connection failure: Failed to connect to any SMTP server");
 
-    // The failed connect during send already counted. The message stays queued.
-    assert_eq!(alice.sql.count(retries, (msg.id,)).await?, 1);
+    // The failed connect during send did not count. Nothing fails the row.
+    assert_eq!(alice.sql.count(retries, (msg.id,)).await?, 0);
     assert!(alice.sql.exists(queued, (msg.id,)).await?);
     let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
     assert_eq!(msg.state, crate::message::MessageState::OutPending);
     assert!(msg.velta_smtp_bind().is_none());
     assert!(msg.velta_smtp_via().is_none());
 
+    // Even a stuffed counter cannot fail an unbound row: no bind, no spend.
     alice
         .sql
         .execute("UPDATE smtp2 SET retries=6 WHERE id=?", (rowid,))
         .await?;
     assert!(!super::velta_bound_unreachable(alice, rowid, err).await?);
-    assert!(!alice.sql.exists(queued, (msg.id,)).await?);
+    assert_eq!(alice.sql.count(retries, (msg.id,)).await?, 6);
+    assert!(alice.sql.exists(queued, (msg.id,)).await?);
     let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
-    assert_eq!(msg.state, crate::message::MessageState::OutFailed);
-    assert_eq!(msg.error.as_deref(), err);
-    assert!(msg.velta_smtp_via().is_none());
-    alice
-        .assert_warn(&format!("{} failed: {}", msg.id, err.unwrap_or_default()))
-        .await;
+    assert_eq!(msg.state, crate::message::MessageState::OutPending);
     Ok(())
 }
 

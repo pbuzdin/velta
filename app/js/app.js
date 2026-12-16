@@ -1321,6 +1321,8 @@ async function refreshRelayStatusInner() {
     const value = await core.getConnectivity();
     if (!accountIsCurrent(epoch)) return;
     relayConnectivity = value;
+    // The composer's stuck-send button hides while the core is known-offline.
+    chatView?._relayConnectivity?.(value);
     // #102: the core making progress again (IMAP/SMTP working, 3000+)
     // clears the delayed-send state; a fresh failure re-raises it.
     if (value >= 3000) relaySendErrorState.clear();

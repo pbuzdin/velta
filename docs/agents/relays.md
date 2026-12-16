@@ -208,11 +208,14 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
   retry drops it. If the bound relay does not connect, the row waits for
   the next wake like any other retry and the messages behind it are still
   sent. A connect that fails before any relay accepts the session spends
-  that same budget even when the row is not bound: `smtp2.retries` moves,
-  and after six wakes the message is `OutFailed` with the connect error, so
-  the failed bubble can offer another relay. Until then the composer shows
-  the same dialog once an own send in the open chat has been pending for
-  20 seconds (`#btn-other-relay`). A dial that never returns is still inside
+  no budget when the row is not bound: offline, all relays paused, and
+  relay outage all return one connect error, so the row stays queued with
+  `retries` at 0 and the message goes out on reconnect (#856); only a
+  bound row — and a relay rejection after a connect — moves the counter.
+  While the core is not known-offline the composer offers the same dialog
+  once an own send in the open chat has been pending for 20 seconds
+  (`#btn-other-relay`; hidden while `get_connectivity` is 1000). A dial
+  that never returns is still inside
   `connect`; the button's bind applies on the next wake. The order is this
   send order (pin first, or last during the 300s backoff), not the
   reputation table from #393. The always-on composer tray is not built.
