@@ -46,8 +46,8 @@ notes and quilt detail: `COREUPDATE.md` (top). Ratings use the legend above.
 - **rusqlite 0.43** (bundled SQLCipher 4.6.1 → 4.20.0, same file format):
   the Tauri shell, the KMP rpc-shim and `packages/db-key-core` follow so one
   SQLCipher is linked. Keyed open (#178) tests pass unchanged.
-- **Wasm series locks** stay stale until 0012 and the velta-wasm wrapper are
-  ported to sqlite-wasm-rs 0.6 (#261). The PWA keeps its current build.
+- **Wasm series** (opt-in PWA track): 0012 and the velta-wasm wrapper moved to
+  sqlite-wasm-rs 0.6, which rusqlite 0.43 requires; locks re-pinned.
 
 **Gains:**
 

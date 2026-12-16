@@ -12,7 +12,7 @@ Relationship to tools/apply-core-patches.py:
                               0011 carries the attachment-compatible memfs port;
                               0012 is the #331 plaintext backup path (VACUUM INTO);
                               0013 is the #331 blob loop without a Tokio runtime.
-                              Pinned PROVENANCE selects wasm-bindgen 0.2.130.
+                              Pinned PROVENANCE selects wasm-bindgen 0.2.128.
                               This series MUST stay opt-in.
 
 Safety:

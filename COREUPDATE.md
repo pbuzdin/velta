@@ -44,10 +44,10 @@ argument. New ops: #178 (quilt #22) hunk 33a — upstream's new QR overlay
 read the avatar with `tokio::fs::read`, which returns VLTA ciphertext for an
 encrypted profile; it now reads through `open_blob` (test hunk 33b). The
 #659 client-marker test and the #22 blobless-backup test were ported to the
-no-unencrypted core. Wasm series: 0002, 0007 and 0012 re-anchored (12/12
-apply on a copy); locks are NOT re-pinned — rusqlite 0.43 pulls
-sqlite-wasm-rs 0.6, whose memory-VFS API moved (0012 and the velta-wasm
-wrapper pin `=0.5.5`); follow-up in #261. Prior notes: 2.69.0 notes
+no-unencrypted core. Wasm series: 0002, 0007 and 0012 re-anchored; 0012
+and the velta-wasm wrapper ported to sqlite-wasm-rs 0.6 (rusqlite 0.43
+pulls it; the memory-VFS API moved to rsqlite_vfs); locks re-pinned
+(wasm-bindgen 0.2.128, from upstream's lock). Prior notes: 2.69.0 notes
 (2026-11-10; upstream released
 2026-11-09, hours after the 2.68.0 re-vendor): no DB migration, no config
 surface change, mostly chores — the pick-up matters for one fix: upstream
@@ -180,13 +180,12 @@ prebuilts are rebuilt.
 
 ## 0b. Opt-in: re-apply the wasm series (Architecture C track)
 
-> **Core 2.70.0 status (2026-12-16):** 0002, 0007 and 0012 re-anchored and
-> all 12 patches apply on a copy (`--no-pinned-lock`), but the locks are
-> stale: rusqlite 0.43 needs sqlite-wasm-rs 0.6, whose memory-VFS API moved
-> (0012 and the velta-wasm wrapper still pin `=0.5.5`). Port that, then
-> `refresh-lock` (#261).
+> **Core 2.70.0 refresh (2026-12-16):** 0002, 0007 and 0012 re-anchored;
+> 0012 and the velta-wasm wrapper moved to sqlite-wasm-rs 0.6.3; locks
+> re-pinned with wasm-bindgen 0.2.128 (upstream's lock). Details in
+> `docs/research/wasm-patches/README.md`.
 >
-> **Current series at core 2.69.0 (2026-11-10):** ten patch files
+> **Series at core 2.69.0 (2026-11-10):** ten patch files
 > — 0001–0008, 0010, and 0011. The 0009 gap is intentional: its test-only
 > changes were superseded by the production #22 attachment operations. Patch
 > 0011 carries the current blob sync_fs facade and memfs `open_blob` routing.

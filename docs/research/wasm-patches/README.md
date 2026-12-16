@@ -29,8 +29,10 @@ meaning a **Velta-owned forward-port of chatmail/core 2.62+** targeting
 | [`../wasm-core-landing-checklist.md`](../wasm-core-landing-checklist.md) | What must be green before **any** merge into production `core/` |
 
 Master `core/` stays on Velta’s production quilt (`tools/apply-core-patches.py`).
-The current core 2.69.0 quilt is **223 operations across 43 files**; historical
+The current core 2.70.0 quilt is **332 operations across 48 files**; historical
 baselines used 13 ops at 2.62, 21 at 2.63.0, 23 at 2.64.0, and 25 at 2.65.0.
+
+> **Refreshed for 2.70.0 (2026-12-16).** Three patches re-anchored. 0002: upstream's workspace rusqlite is 0.43 already (the 0.37 → 0.40 hunk is gone), wasm32 pgp follows rPGP 0.22.1, context moved around the new `hkdf` dep and url 2.5.9. 0007: key.rs `generate_keypair` timer (Autocrypt 2 branch) and the migrations.rs tools import. 0012: `export_database` now also scrubs the #393 relay karma in the wasm branch, and the memory-VFS helpers moved to sqlite-wasm-rs 0.6 (`MemVfsUtil` lives in rsqlite_vfs: unsafe `get()` after `sqlite3_initialize`, `DbTransfer` / `VfsFilesManager` traits); the velta-wasm wrapper got the same port and pins `=0.6.3`. Locks re-pinned via `refresh-lock`; wasm-bindgen follows upstream's lock to 0.2.128. apply-on-copy + verify-copy green; the wasm32 check runs in CI (this box has no clang for ring).
 
 > **Refreshed for 2.69.0 (2026-11-10).** One patch needed re-anchoring: 0006's blob.rs `BlobDirContents::new` hunk (upstream folded the first `filter_map` into an async closure and added a non-file-entry `filter_map` stage). 0001-0005, 0007, 0008, 0010, 0011 unchanged. Locks re-pinned via `refresh-lock` (wasm-bindgen stays 0.2.130); apply-on-copy + verify-copy green; wasm32 check clean.
 
@@ -146,7 +148,7 @@ would silently break the pinned `wasm-bindgen-cli`. So:
 - Master `core/Cargo.lock` is never written (CI asserts `git diff --exit-code -- core/`).
 - CI installs `wasm-bindgen-cli` at `wasm_bindgen_version` from `PROVENANCE`.
 
-Current `PROVENANCE` pins `wasm_bindgen_version=0.2.130`; CI and local builds
+Current `PROVENANCE` pins `wasm_bindgen_version=0.2.128`; CI and local builds
 must use the matching `wasm-bindgen-cli`. The Day 9 pin was wasm-bindgen
 0.2.129, rusqlite 0.40.2, libsqlite3-sys 0.38.2, and png 0.18.0; treat that
 paragraph as history and read `PROVENANCE` plus the pinned locks for the
