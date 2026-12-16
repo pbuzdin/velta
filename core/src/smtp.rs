@@ -999,10 +999,13 @@ impl std::fmt::Display for VeltaBoundPending {
 
 impl std::error::Error for VeltaBoundPending {}
 
-/// Velta patch (#394): a row's SMTP connect failed. The wake counts toward
-/// the retry limit whether or not the row is bound to one relay. Until the
-/// retries are spent the row stays queued (true). Then the message fails
-/// with the connect error and a bind, if any, is dropped (false).
+/// Velta patch (#394): the relay of a bound row did not connect. The wake
+/// counts toward the retry limit. Until the retries are spent the row stays
+/// queued (true). Then the message fails with the connect error and the
+/// bind is dropped (false). A row without a bind never gets here: an
+/// unbound connect that fails is offline, every relay paused, or every
+/// relay down — the budget does not move for it, the scheduler retries and
+/// the message goes out on reconnect (#856).
 async fn velta_bound_unreachable(context: &Context, rowid: i64, err: Option<&str>) -> Result<bool> {
     let Some(msg_id) = context
         .sql
@@ -1013,13 +1016,15 @@ async fn velta_bound_unreachable(context: &Context, rowid: i64, err: Option<&str
     else {
         return Ok(false);
     };
-    // Absent on a normal send. The counter still moves: a connect that never
-    // succeeds used to leave retries at 0, so the message stayed pending.
-    let addr = Message::load_from_db_optional(context, msg_id)
+    // Not bound any more: nothing here is left to do.
+    let Some(addr) = Message::load_from_db_optional(context, msg_id)
         .await?
         .and_then(|msg| msg.velta_smtp_bind())
         .map(|addr| addr.trim().to_string())
-        .filter(|addr| !addr.is_empty());
+        .filter(|addr| !addr.is_empty())
+    else {
+        return Ok(false);
+    };
     let spent = context
         .sql
         .execute(
@@ -1029,16 +1034,10 @@ async fn velta_bound_unreachable(context: &Context, rowid: i64, err: Option<&str
         .await?
         == 0;
     if !spent {
-        match addr.as_deref() {
-            Some(addr) => info!(
-                context,
-                "Relay {addr} did not connect for row {rowid}; retried after the idle."
-            ),
-            None => info!(
-                context,
-                "No relay connected for row {rowid}; retried after the idle."
-            ),
-        }
+        info!(
+            context,
+            "Relay {addr} did not connect for row {rowid}; retried after the idle."
+        );
         return Ok(true);
     }
     context
@@ -1046,20 +1045,13 @@ async fn velta_bound_unreachable(context: &Context, rowid: i64, err: Option<&str
         .execute("DELETE FROM smtp2 WHERE id=?", (rowid,))
         .await?;
     // The bubble shows why this relay never took the message.
-    if let Some(addr) = addr.as_deref() {
-        velta_stamp_attempt(context, Some(msg_id), addr, err).await;
-    }
+    velta_stamp_attempt(context, Some(msg_id), &addr, err).await;
     let Some(mut msg) = Message::load_from_db_optional(context, msg_id).await? else {
         return Ok(false);
     };
     let text = msg
         .velta_smtp_err()
         .filter(|text| !text.is_empty())
-        .or_else(|| {
-            err.map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-        })
         .unwrap_or_else(|| "Number of retries exceeded the limit.".to_string());
     message::set_msg_failed(context, &mut msg, &text).await?;
     velta_clear_bind(context, msg_id).await?;
@@ -1561,13 +1553,11 @@ pub(crate) async fn send_msg_to_smtp(context: &Context, smtp: &mut Smtp, rowid: 
             }
             return Ok(());
         }
-        // Connect never happened, so the post-connect retry counter never
-        // moved. Same budget as a bound row. Still queued: the scheduler
-        // retries. Spent: the message is already failed, so the batch goes on.
-        if velta_bound_unreachable(context, rowid, smtp.last_send_error.as_deref()).await? {
-            return Err(err);
-        }
-        return Ok(());
+        // Nothing connected: offline, every relay paused, or every relay
+        // down — all one connect error. The budget never moves for a
+        // connect that did not happen (#856): the row stays queued, the
+        // scheduler retries, the message goes out on reconnect.
+        return Err(err);
     }
 
     // Increase retry count as soon as we have an SMTP connection. This ensures that the message is
