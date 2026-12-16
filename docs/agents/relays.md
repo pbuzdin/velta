@@ -207,8 +207,15 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
   when the message is sent and when the send fails for good, and a plain
   retry drops it. If the bound relay does not connect, the row waits for
   the next wake like any other retry and the messages behind it are still
-  sent. The order is this send order (pin first, or last during the 300s
-  backoff), not the reputation table from #393.
+  sent. A connect that fails before any relay accepts the session spends
+  that same budget even when the row is not bound: `smtp2.retries` moves,
+  and after six wakes the message is `OutFailed` with the connect error, so
+  the failed bubble can offer another relay. Until then the composer shows
+  the same dialog once an own send in the open chat has been pending for
+  20 seconds (`#btn-other-relay`). A dial that never returns is still inside
+  `connect`; the button's bind applies on the next wake. The order is this
+  send order (pin first, or last during the 300s backoff), not the
+  reputation table from #393. The always-on composer tray is not built.
 - **Return to the pin:** when a connection is live on another transport
   (failover, or the user just pinned a different relay) and the pin is not
   backing off, the next send drops that connection and reconnects with the

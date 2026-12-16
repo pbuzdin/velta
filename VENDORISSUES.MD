@@ -1042,15 +1042,22 @@ relay returned. Now the wake counts toward the limit, the row stays
 queued, and `send_smtp_messages` goes on with the rows behind it and
 returns "Retry" at the end, which keeps the scheduler's 30 s cadence. When
 the retries are spent the message fails with the connect error
-(`velta_bound_unreachable`).
+(`velta_bound_unreachable`). An unbound connect failure used to return
+that error with `retries` still 0, so the scheduler retried forever and
+the message stayed `OutPending`. The same counter now moves on that path.
+While retries remain, the batch still stops on the error. When they are
+spent the message fails and the batch continues.
 
 Web: a third button on the failed bubble and a context-menu item open a
 modal with "Next relay" and each live relay's address
-(`app/js/relay-retry.js`). On touch the bubble's action buttons move under
+(`app/js/relay-retry.js`). The composer shows that dialog's button only
+after an own message in the open chat has been pending for 20 seconds.
+The always-on tray from #392 is not built. On touch the bubble's action buttons move under
 the bubble, 44px each. KMP has the same item in the message sheet and the
 same dialog (`RelayRetry.kt`); the RPC goes through the JSON-lines shim,
 which needed no change. Reputation order is #393 and is not in this patch.
 Tests: `test_velta_other_relay`, `test_velta_bound_row_waits_then_fails`,
+`test_velta_unbound_connect_fails_after_budget`,
 `test_velta_plain_retry_drops_the_bind`, `tests/relay-retry.test.mjs`,
 `RelayRetryRulesTest`. Nothing drives a bound send against an SMTP server.
 Re-anchor on core upgrades.
