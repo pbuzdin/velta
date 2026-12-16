@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta 1.5.15: tablets go two-pane, failed sends retry other relays, and the Android app catches up — Velta</title>
+  <meta name="description" content="Tablets in portrait get the two-pane chat list, a failed message can retry on another relay right from the bubble, and the Kotlin app gains Send later, Velta Dash, link previews, and notification privacy.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+    <p><a href="/news">News</a></p>
+    <p class="kicker">Release</p>
+    <h1>Velta 1.5.15: tablets go two-pane, failed sends retry other relays, and the Android app catches up</h1>
+    <p><time datetime="2026-12-16">16 December 2026</time> · 4 min read</p>
+    <p>Tablets in portrait get the two-pane chat list, a failed message can retry on another relay right from the bubble, and the Kotlin app gains Send later, Velta Dash, link previews, and notification privacy.</p>
+    <div class="body">
+<p>1.5.15 is a large release in three directions: the two-pane layout reaches portrait tablets, sending through relays learns to fail over and to retry elsewhere, and the Kotlin Android app closes most of its remaining gap with the web client.</p>
+<h2>Two-pane on portrait tablets</h2>
+<p><strong>The sidebar starts at 721 px.</strong> The two-pane layout — chat list beside the open chat — used to wait for a landscape-wide window, so a 768 px tablet in portrait got the phone overlay instead. The threshold is now 721 px on the web and desktop apps, and the Kotlin app gets the same layout from 721 dp, with a "Select a chat to start messaging" pane when no chat is open (<a href="https://github.com/pbuzdin/velta/pull/801">#801</a>, <a href="https://github.com/pbuzdin/velta/pull/805">#805</a>).</p>
+<p><strong>The crop dialog fills the window</strong> on desktop and tablet, and the selection carries a handle on all four corners instead of only the bottom-right one. On touch, every handle is a 44 px target (<a href="https://github.com/pbuzdin/velta/pull/821">#821</a>).</p>
+<h2>Sends that survive a bad relay</h2>
+<p><strong>Failover happens in the same pass.</strong> When a relay rejects a message or drops the connection, the next relay is tried immediately instead of after the next wake. A message fails at once only when every relay rejected it for good — and the failure then shows the relay's actual reply instead of "Number of retries exceeded the limit." (<a href="https://github.com/pbuzdin/velta/pull/813">#813</a>, <a href="https://github.com/pbuzdin/velta/issues/391">#391</a>).</p>
+<p><strong>Retry on another relay.</strong> On a failed bubble in a relay chat, a button beside Retry (and a menu item) opens a dialog: try the "Next relay", or pick one of the other live relays. It is not offered when sending is pinned to one relay. On touch the failed bubble's buttons are 44 px (<a href="https://github.com/pbuzdin/velta/pull/814">#814</a>, <a href="https://github.com/pbuzdin/velta/issues/394">#394</a>).</p>
+<p><strong>Relays earn a score.</strong> With two or more relays that may send, each relay is scored over the last 10 hours on the current network — success, timeouts, and refusals weigh differently — and relays with at least 3 attempts are ordered by that score after your pin. The Relays screen shows the mark (<a href="https://github.com/pbuzdin/velta/pull/812">#812</a>, <a href="https://github.com/pbuzdin/velta/issues/393">#393</a>). The scoring and retry logic are patches on top of the chatmail core, listed on <a href="/core/">velta.cc/core</a>.</p>
+<h2>The Kotlin app catches up</h2>
+<p><strong>Send later.</strong> Schedule a text message from presets or a date and time, with its reply quote. A per-chat chip and a drawer list offer Send now, Edit time, Edit text and Delete. On Android one alarm wakes the app for the next due message, also while the app is closed; the queue is sealed under a key derived from the database key, so it cannot be read while the app is locked (<a href="https://github.com/pbuzdin/velta/pull/804">#804</a>, <a href="https://github.com/pbuzdin/velta/pull/809">#809</a>, <a href="https://github.com/pbuzdin/velta/pull/824">#824</a>).</p>
+<p><strong>Velta Dash on Android.</strong> A file over 6 MB to a 1:1 contact who uses Velta is offered as a Dash card; a received card can Download, Open, Retry, or Ask for the email copy (<a href="https://github.com/pbuzdin/velta/pull/803">#803</a>).</p>
+<p><strong>Link previews</strong> arrive with the three web modes — Off, Send a picture, or Load on this device — plus the per-chat override in the chat menu and the draft card in the composer. A slow server cannot hold a fetch past 10 s, and a fetch cancelled by scrolling no longer counts as "no preview" (<a href="https://github.com/pbuzdin/velta/pull/802">#802</a>, <a href="https://github.com/pbuzdin/velta/pull/826">#826</a>).</p>
+<p><strong>Notification privacy</strong> gains the web switches: message alerts, replies only, show message content, system toasts, calls, and on Android vibration and sounds. Turning "Show message content" off also hides the text of notifications already on the shade, and a hidden or refreshed notification stays in its account's group (<a href="https://github.com/pbuzdin/velta/pull/806">#806</a>, <a href="https://github.com/pbuzdin/velta/pull/823">#823</a>, <a href="https://github.com/pbuzdin/velta/pull/828">#828</a>).</p>
+<p><strong>Relay cards act.</strong> Each relay card can pick the sending relay, pause or resume it, and Remove; the sending relay is marked <code>· sending</code> (<a href="https://github.com/pbuzdin/velta/pull/807">#807</a>). Smaller parity: tapping a sender's avatar opens the contact's profile without creating a 1:1 chat, photo-less avatars show the fingerprint glyph, animated WebP stickers and GIFs play, the drawer header shows your name and fingerprint avatar, and QR codes stay square on tablets (<a href="https://github.com/pbuzdin/velta/pull/819">#819</a>, <a href="https://github.com/pbuzdin/velta/pull/818">#818</a>, <a href="https://github.com/pbuzdin/velta/pull/839">#839</a>, <a href="https://github.com/pbuzdin/velta/pull/841">#841</a>, <a href="https://github.com/pbuzdin/velta/pull/843">#843</a>).</p>
+<h2>Fixes</h2>
+<ul>
+<li><strong>No silent gaps while a chat syncs.</strong> When a large sync arrived at once, the newest messages could appear with a gap above them that only showed up after reopening. The history now stays contiguous, or the go-down arrow leads to the missing part (<a href="https://github.com/pbuzdin/velta/pull/837">#837</a>, <a href="https://github.com/pbuzdin/velta/pull/838">#838</a>, <a href="https://github.com/pbuzdin/velta/issues/836">#836</a>).</li>
+<li><strong>Android backup export no longer fails at 99%</strong> with "Failed: Java exception was thrown" — saving a large backup ran out of memory. A failed export also reports the real error in the Diagnostics chat (<a href="https://github.com/pbuzdin/velta/pull/847">#847</a>).</li>
+<li><strong>The Linux AppImage starts on Ubuntu 22.04</strong> again: it now bundles the HarfBuzz build its Pango needs (<a href="https://github.com/pbuzdin/velta/pull/797">#797</a>).</li>
+<li><strong>A "Sending… / Receiving…" line no longer stays in a bubble</strong> after the send finished — the ticks and the media card already say it (<a href="https://github.com/pbuzdin/velta/pull/800">#800</a>).</li>
+<li><strong>The Loop switch's on/off word is readable again</strong> (WCAG AA) on the accent card in every theme and with custom accents (<a href="https://github.com/pbuzdin/velta/pull/808">#808</a>).</li>
+<li><strong>Links in the PWA open in a new browser window,</strong> on Android too — the iframe in-app browser is gone. The Kotlin app keeps its Custom Tab and falls back to the system browser.</li>
+<li><strong>The tablet emoji tray no longer scrolls sideways</strong> when the search field is shown (<a href="https://github.com/pbuzdin/velta/pull/842">#842</a>).</li>
+</ul>
+<h2>Platforms and under the hood</h2>
+<p>Everything except the Kotlin-only items applies to the web, desktop, and Kotlin apps alike. The chatmail core version stays at 2.69.0; the relay retry, relay scoring, and batched-fetch changes are our patches on top of it, listed on <a href="/core/">velta.cc/core</a>. Fetching several messages at once now sends one chat-list refresh and one incoming-message event per chat instead of one per message, which quiets large sync bursts (<a href="https://github.com/pbuzdin/velta/pull/815">#815</a>, <a href="https://github.com/pbuzdin/velta/issues/480">#480</a>).</p>
+<ul>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/v1.5.15">Release notes</a></li>
+<li><a href="https://github.com/pbuzdin/velta/compare/v1.5.14...v1.5.15">Compare 1.5.14 with 1.5.15</a></li>
+</ul>
+    </div>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Comparison</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
