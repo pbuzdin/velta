@@ -112,6 +112,12 @@ function newMsgIdCache() {
 }
 
 
+// ADMIN_GROUPS_DISABLED (#177): admin groups are disabled and archived since
+// core 2.71.0 (archive/admin-groups/README.md); the core has no
+// create_group_with_admin and FullChat has no groupAdminId. A request for an
+// "admin-group" creates an ordinary group.
+const ADMIN_GROUPS_RPC = false;
+
 export class JsonRpcCore extends EventTarget {
   /**
    * transport: {
@@ -894,7 +900,9 @@ export class JsonRpcCore extends EventTarget {
       muted: !!c.isMuted,
       archived: !!(c.archived ?? c.isArchived),
       verified: false,
-      encrypted: !!c.isEncrypted,
+      // Core 2.71 (chatmail/core#9006) removed isEncrypted: every chat is
+      // encrypted now, so a missing flag counts as encrypted (no open lock).
+      encrypted: c.isEncrypted !== false,
       unread: c.freshMessageCounter ?? 0,
       draft: null,
       avatarColor: c.color || null,
@@ -1768,7 +1776,7 @@ export class JsonRpcCore extends EventTarget {
     return {
       id: chatId, name: (contactId != null && this._botNames.get(contactId)) || info.name || "?", kind: this._chatKind(info), chatType: info.chatType || null,
       contactId, unread,
-      encrypted: !!info.isEncrypted, verified: false, muted: !!info.isMuted, pinned: !!info.pinned,
+      encrypted: info.isEncrypted !== false, verified: false, muted: !!info.isMuted, pinned: !!info.pinned,
       archived: !!info.archived, avatarColor: info.color || null, avatar: info.profileImage || null, contact: null, memberCount: 0,
     };
   }
@@ -2203,7 +2211,7 @@ export class JsonRpcCore extends EventTarget {
     } else if (kind === "channel") {
       // Outgoing broadcast. Recipients join later via the invite QR.
       chatId = await this._call("create_broadcast", accountId, name);
-    } else if (kind === "admin-group") {
+    } else if (kind === "admin-group" && ADMIN_GROUPS_RPC) {
       // #177 (core quilt #19): group ID = our fingerprint + ":" + random id;
       // only we may add/remove members or edit the group.
       chatId = await this._call("create_group_with_admin", accountId, name);
@@ -2241,6 +2249,9 @@ export class JsonRpcCore extends EventTarget {
   // #177: contact id of an admin group's admin (1 = this account), null for
   // regular groups and on cores without quilt #19 (field absent).
   async getGroupAdminId(chatId) {
+    // ADMIN_GROUPS_DISABLED (#177): archived since core 2.71.0 — every
+    // group is an ordinary group; skip the FullChat round-trip.
+    if (!ADMIN_GROUPS_RPC) return null;
     const full = await this._call("get_full_chat_by_id", this.accountId, chatId);
     const id = full?.groupAdminId;
     return Number.isInteger(id) && id > 0 ? id : null;

@@ -1,6 +1,6 @@
 [package]
 name = "deltachat"
-version = "2.70.0"
+version = "2.71.0"
 edition = "2024"
 license = "MPL-2.0"
 rust-version = "1.89"
@@ -142,10 +142,6 @@ members = [
 
 [[bench]]
 name = "create_account"
-harness = false
-
-[[bench]]
-name = "contacts"
 harness = false
 
 [[bench]]

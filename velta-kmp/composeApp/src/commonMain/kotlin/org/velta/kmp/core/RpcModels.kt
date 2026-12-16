@@ -53,7 +53,9 @@ data class ChatListItem(
     val isArchived: Boolean = false,
     val isPinned: Boolean = false,
     val isMuted: Boolean = false,
-    val isEncrypted: Boolean = false,
+    /** Core 2.71 (chatmail/core#9006) dropped this field: every chat is
+     *  encrypted now, so a missing flag counts as encrypted. */
+    val isEncrypted: Boolean = true,
     /** `ArchiveLink` fresh counter rides this field via kind != ChatListItem. */
     val error: String? = null,
 )

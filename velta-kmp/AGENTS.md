@@ -397,7 +397,8 @@ never run Gradle on the Windows side.
   it), Search (live name filter, min 2 chars, first 30 + the Archived tab
   = `get_chatlist_entries` with listFlags=1, DC_GCL_ARCHIVED_ONLY), and
   New chat ("Start something", web newChatOptions order — new chat
-  (single-pick), new group (multi-pick + name dialog + Admin group switch
+  (single-pick), new group (multi-pick + name dialog + Admin group switch, hidden while admin
+  groups are archived since core 2.71 (ADMIN_GROUPS_ENABLED, ui/AdminGroupsFlag.kt)
   → create_group_chat / create_group_with_admin + add_contact_to_chat),
   new channel (create_broadcast), join invite / add relay / add account →
   Join screen. "New local group (no relay)" shows when Velta Loop is on

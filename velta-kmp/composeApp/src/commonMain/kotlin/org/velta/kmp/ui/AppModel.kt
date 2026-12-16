@@ -944,7 +944,8 @@ class AppModel(
         pickedMembers = emptyList()
         scope.launch {
             try {
-                val chatId = if (admin) veltaCore.createGroupWithAdmin(id, name) else veltaCore.createGroupChat(id, name)
+                // ADMIN_GROUPS_DISABLED (#177): no create_group_with_admin since core 2.71.
+                val chatId = if (admin && ADMIN_GROUPS_ENABLED) veltaCore.createGroupWithAdmin(id, name) else veltaCore.createGroupChat(id, name)
                 members.forEach { veltaCore.addContactToChat(id, chatId, it.id) }
                 loadChats()
                 chats.firstOrNull { it.id == chatId }?.let { openChat(it) }
@@ -3503,7 +3504,7 @@ class AppModel(
                 files = veltaCore.chatMediaIds(id, chatId, "File", null, null).size,
                 apps = veltaCore.chatMediaIds(id, chatId, "Webxdc", null, null).size,
                 chatType = jstr(chat, "chatType") ?: "",
-                groupAdminId = jstr(chat, "groupAdminId")?.toLongOrNull(),
+                groupAdminId = groupAdminIdOf(jstr(chat, "groupAdminId")),
                 description = if (isSingle) description else try {
                     veltaCore.chatDescription(id, chatId)
                 } catch (t: kotlinx.coroutines.CancellationException) {
@@ -3602,7 +3603,7 @@ class AppModel(
                     ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() }
                 sheetChat = SheetChat(
                     readOnly = jstr(chat, "canSend") == "false" || (jstr(chat, "isDeviceTalk") ?: jstr(chat, "isDeviceChat")) == "true",
-                    groupAdminId = jstr(chat, "groupAdminId")?.toLongOrNull(),
+                    groupAdminId = groupAdminIdOf(jstr(chat, "groupAdminId")),
                     isGroup = jstr(chat, "chatType") == "Group",
                     isSaved = jstr(chat, "isSelfTalk") == "true",
                     isEncrypted = jstr(chat, "isEncrypted") != "false",

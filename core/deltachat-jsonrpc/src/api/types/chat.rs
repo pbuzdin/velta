@@ -1,9 +1,7 @@
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
-use deltachat::chat::{
-    self, ChatVisibility, get_admin_contact_id, get_chat_contacts, get_past_chat_contacts,
-};
+use deltachat::chat::{self, ChatVisibility, get_chat_contacts, get_past_chat_contacts};
 use deltachat::chat::{Chat, ChatId};
 use deltachat::constants::Chattype;
 use deltachat::contact::{Contact, ContactId};
@@ -21,29 +19,6 @@ pub struct FullChat {
     id: u32,
     name: String,
 
-    /// True if the chat is encrypted.
-    /// This means that all messages in the chat are encrypted,
-    /// and all contacts in the chat are "key-contacts",
-    /// i.e. identified by the PGP key fingerprint.
-    ///
-    /// False if the chat is unencrypted.
-    /// This means that all messages in the chat are unencrypted,
-    /// and all contacts in the chat are "address-contacts",
-    /// i.e. identified by the email address.
-    /// The UI should mark this chat e.g. with a mail-letter icon.
-    ///
-    /// Unencrypted groups are called "ad-hoc groups"
-    /// and the user can't add/remove members,
-    /// create a QR invite code,
-    /// or set an avatar.
-    /// These options should therefore be disabled in the UI.
-    ///
-    /// Note that it can happen that an encrypted chat
-    /// contains unencrypted messages that were received in core <= v1.159.*
-    /// and vice versa.
-    ///
-    /// See also `is_key_contact` on `Contact`.
-    is_encrypted: bool,
     profile_image: Option<String>, //BLOBS ?
     archived: bool,
     pinned: bool,
@@ -74,10 +49,6 @@ pub struct FullChat {
     ephemeral_timer: u32,
     can_send: bool,
     freshness: ContactFreshness,
-    mailing_list_address: Option<String>,
-
-    /// Contact ID of the group admin for admin-controlled groups, or `null` for regular groups.
-    group_admin_id: Option<u32>,
 }
 
 impl FullChat {
@@ -112,16 +83,9 @@ impl FullChat {
             ContactFreshness::Normal
         };
 
-        let mailing_list_address = chat.get_mailinglist_addr().map(|s| s.to_string());
-
-        let group_admin_id = get_admin_contact_id(context, &chat.grpid)
-            .await?
-            .map(|id| id.to_u32());
-
         Ok(FullChat {
             id: chat_id,
             name: chat.name.clone(),
-            is_encrypted: chat.is_encrypted(context).await?,
             profile_image, //BLOBS ?
             archived: chat.get_visibility() == chat::ChatVisibility::Archived,
             pinned: chat.get_visibility() == chat::ChatVisibility::Pinned,
@@ -139,8 +103,6 @@ impl FullChat {
             ephemeral_timer,
             can_send,
             freshness,
-            mailing_list_address,
-            group_admin_id,
         })
     }
 }
@@ -160,29 +122,6 @@ pub struct BasicChat {
     id: u32,
     name: String,
 
-    /// True if the chat is encrypted.
-    /// This means that all messages in the chat are encrypted,
-    /// and all contacts in the chat are "key-contacts",
-    /// i.e. identified by the PGP key fingerprint.
-    ///
-    /// False if the chat is unencrypted.
-    /// This means that all messages in the chat are unencrypted,
-    /// and all contacts in the chat are "address-contacts",
-    /// i.e. identified by the email address.
-    /// The UI should mark this chat e.g. with a mail-letter icon.
-    ///
-    /// Unencrypted groups are called "ad-hoc groups"
-    /// and the user can't add/remove members,
-    /// create a QR invite code,
-    /// or set an avatar.
-    /// These options should therefore be disabled in the UI.
-    ///
-    /// Note that it can happen that an encrypted chat
-    /// contains unencrypted messages that were received in core <= v1.159.*
-    /// and vice versa.
-    ///
-    /// See also `is_key_contact` on `Contact`.
-    is_encrypted: bool,
     profile_image: Option<String>, //BLOBS ?
     archived: bool,
     pinned: bool,
@@ -211,7 +150,6 @@ impl BasicChat {
         Ok(BasicChat {
             id: chat_id,
             name: chat.name.clone(),
-            is_encrypted: chat.is_encrypted(context).await?,
             profile_image, //BLOBS ?
             archived: chat.get_visibility() == chat::ChatVisibility::Archived,
             pinned: chat.get_visibility() == chat::ChatVisibility::Pinned,
@@ -276,7 +214,6 @@ impl JsonrpcChatVisibility {
 pub enum JsonrpcChatType {
     Single,
     Group,
-    Mailinglist,
     OutBroadcast,
     InBroadcast,
 }
@@ -286,7 +223,6 @@ impl From<Chattype> for JsonrpcChatType {
         match chattype {
             Chattype::Single => JsonrpcChatType::Single,
             Chattype::Group => JsonrpcChatType::Group,
-            Chattype::Mailinglist => JsonrpcChatType::Mailinglist,
             Chattype::OutBroadcast => JsonrpcChatType::OutBroadcast,
             Chattype::InBroadcast => JsonrpcChatType::InBroadcast,
         }
@@ -298,7 +234,6 @@ impl From<JsonrpcChatType> for Chattype {
         match chattype {
             JsonrpcChatType::Single => Chattype::Single,
             JsonrpcChatType::Group => Chattype::Group,
-            JsonrpcChatType::Mailinglist => Chattype::Mailinglist,
             JsonrpcChatType::OutBroadcast => Chattype::OutBroadcast,
             JsonrpcChatType::InBroadcast => Chattype::InBroadcast,
         }

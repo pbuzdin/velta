@@ -10,6 +10,13 @@ import { t } from "./i18n.js";
 
 export const SELF_ID = 1;
 
+// ADMIN_GROUPS_DISABLED (#177): admin groups are disabled and archived since
+// core 2.71.0 (archive/admin-groups/README.md). The core no longer creates
+// admin groups or reports groupAdminId, so existing admin groups behave as
+// ordinary groups. The rules below stay for a later restore; the new-group
+// switch is hidden while this is false.
+export const ADMIN_GROUPS_ENABLED = false;
+
 /** True when the chat is an admin group (groupAdminId known). */
 export function isAdminGroup(chat) {
   return !!chat && chat.kind === "group" && Number.isInteger(chat.groupAdminId) && chat.groupAdminId > 0;

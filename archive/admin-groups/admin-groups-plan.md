@@ -1,5 +1,9 @@
 # Core patch plan: admin groups (port from ArcaneChat)
 
+> **ARCHIVED (core 2.71.0, 2026-12-16).** Admin groups are disabled for now;
+> see [README.md](README.md) in this folder for what was archived, what still
+> runs (group-ID compat) and how to restore. This plan is kept as written.
+
 Status: shipped in v1.4.88 (#177; phases 1–4a and the admin chip done, 4b manual device interop and multiple admins still open). Target: vendored chatmail core 2.66.0 via `tools/apply-core-patches.py` (quilt patch #19, VENDORISSUES.MD §19).
 
 ## Checklist

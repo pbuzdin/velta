@@ -96,7 +96,7 @@ The full annotated tree from AGENTS.md §2, per-file notes included (AGENTS.md k
 │   ├── fuzz/                 # Fuzz targets
 │   ├── scripts/              # CI helper scripts (clippy, deny, tests, wheels)
 │   ├── test-data/            # fixtures for Rust tests
-│   ├── Cargo.toml            # workspace manifest, version 2.70.0
+│   ├── Cargo.toml            # workspace manifest, version 2.71.0
 │   ├── CMakeLists.txt        # CMake install wrapper for libdeltachat
 │   └── deny.toml             # cargo-deny policy
 │

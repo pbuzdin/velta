@@ -23,7 +23,28 @@ in Velta to benefit. ★★★★☆ = 4 of 5.
 
 ---
 
-## 0. Update 2.69.0 → 2.70.0 (2026-12-16): what breaks, what it buys
+## 0. Update 2.70.0 → 2.71.0 (2026-12-16): what breaks, what it buys
+
+Upstream v2.71.0 (2026-12-16) is a cleanup release: chatmail/core#9006 removes
+the APIs left over from unencrypted mail. No new DB migration (leftover
+mailing-list chats, type 140, become groups). Re-vendor notes: `COREUPDATE.md`.
+
+**Breaking, handled:**
+
+- **Encryption flags removed** (`isEncrypted` on chats, `showPadlock` on
+  messages). Every chat is encrypted; web/Tauri and KMP treat a missing flag
+  as encrypted, so the open-lock "Not encrypted" badge no longer shows.
+- **`FullChat.mailingListAddress` and `ChatType.Mailinglist` removed.** Velta's
+  Mailinglist checks are dead code now. The admin-groups jsonrpc ops anchored
+  on the removed field: **admin groups (#177) are disabled and archived**
+  (`archive/admin-groups/`); existing admin groups work as ordinary groups.
+- **`Contact.isKeyContact` / `e2eeAvail`, `Qr.FprOk` / `Qr.Addr`,
+  `create_contact`, `lookup_contact_id_by_addr`, vCard address-book import
+  removed.** Velta used none of them.
+
+**Buys:** nothing user-visible; a smaller API surface.
+
+## 0a. Update 2.69.0 → 2.70.0 (2026-12-16): what breaks, what it buys
 
 Upstream v2.70.0 (2026-12-15) is the "encryption only" release. Re-vendor
 notes and quilt detail: `COREUPDATE.md` (top). Ratings use the legend above.

@@ -29,8 +29,13 @@ meaning a **Velta-owned forward-port of chatmail/core 2.62+** targeting
 | [`../wasm-core-landing-checklist.md`](../wasm-core-landing-checklist.md) | What must be green before **any** merge into production `core/` |
 
 Master `core/` stays on Velta’s production quilt (`tools/apply-core-patches.py`).
-The current core 2.70.0 quilt is **332 operations across 48 files**; historical
+The current core 2.71.0 quilt is **290 operations across 44 files** (admin groups #177 archived); historical
 baselines used 13 ops at 2.62, 21 at 2.63.0, 23 at 2.64.0, and 25 at 2.65.0.
+
+> **Checked for 2.71.0 (2026-12-16).** All 12 patches apply unchanged on a
+> copy (verify-copy OK); `refresh-lock` re-pinned both locks for the new core
+> Cargo.lock (only the deltachat crate versions moved; wasm-bindgen stays
+> 0.2.128).
 
 > **Refreshed for 2.70.0 (2026-12-16).** Three patches re-anchored. 0002: upstream's workspace rusqlite is 0.43 already (the 0.37 → 0.40 hunk is gone), wasm32 pgp follows rPGP 0.22.1, context moved around the new `hkdf` dep and url 2.5.9. 0007: key.rs `generate_keypair` timer (Autocrypt 2 branch) and the migrations.rs tools import. 0012: `export_database` now also scrubs the #393 relay karma in the wasm branch, and the memory-VFS helpers moved to sqlite-wasm-rs 0.6. 0.6 hands out `MemVfsUtil` only through an unsafe `get()`, and core is `#![forbid(unsafe_code)]` (CI caught a direct call), so 0012 and the velta-wasm wrapper call the new safe support crate `support/crates/velta-wasm-memvfs`, which owns that unsafe call and pins sqlite-wasm-rs `=0.6.3` with its `wasm-bindgen` feature (0.6 moved the host hooks behind that feature; without it the wasm-pack link fails on undefined `rust_sqlite_wasm_host_*` symbols). Local check with zig as the clang stand-in: wasm32 `cargo check` and `wasm-pack build` both succeed. Locks re-pinned via `refresh-lock`; wasm-bindgen follows upstream's lock to 0.2.128. apply-on-copy + verify-copy green; the wasm32 check runs in CI (this box has no clang for ring).
 

@@ -6,7 +6,7 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 > **Scope note:** This repository is a Velta-specific workspace layered around a
 > copy of the upstream [Delta Chat core](https://github.com/chatmail/core)
-> (version `2.70.0`). The `core/` directory is effectively a vendored copy of
+> (version `2.71.0`). The `core/` directory is effectively a vendored copy of
 > that Rust project. Wrapper code for Velta's own clients lives in `app/`,
 > `velta-app/`, and `deltachat-backend/`.
 
@@ -230,7 +230,7 @@ quilt `tools/apply-core-patches.py`** (anchor + marker ops; never hand-edit
 `core/`, never apply the wasm series in `docs/research/wasm-patches/` to
 production `core/`). The 2.63.0 re-vendor (2aac743) silently dropped two
 hand-made core edits that were never quilt ops (#12, #13 below); v1.4.64
-shipped without them. Restored 2026-10-10. Current quilt at core 2.70.0 (332 ops, 48 files;
+shipped without them. Restored 2026-10-10. Current quilt at core 2.71.0 (290 ops, 44 files;
 intent in VENDORISSUES.MD):
 
 **Refer to core patches by their GitHub tracker issue (e.g. #250), not the quilt op number.** Quilt numbers (#20, #23…) are not clickable and collide with old issue numbers. Use them only where the applicator or series files need them (op ids, `VENDORISSUES.MD` section numbers), and put the issue next to them: "#250 (quilt #29)". Closed #178 still tracks the live quilt #20 and #22-attachment ops, and closed #189 tracks quilt #24. They stay closed because the feature shipped. Wasm series work is tracked in #112 (closed) and #261.
@@ -246,7 +246,7 @@ intent in VENDORISSUES.MD):
 | #168 (quilt #15) | `get_server_metadata` RPC: per-transport relay capabilities (TURN/calls, iroh relay, push, app versions) from IMAP METADATA the scheduler already fetches. 6 ops | transport.rs, deltachat-jsonrpc api.rs + types/login_param.rs |
 | #175 (quilt #17) | jsonrpc `maybe_network` clones the contexts under `accounts.read()` and awaits scheduler interrupts AFTER releasing it (#175, 1.4.85): a queued `start_io`/`stop_io` writer behind a stuck IO restart (dead proxy, up to 30 s per task) blocked every UI RPC, so chat switching "did nothing" on Android after a send. `proxy_android::maybe_network` does the same | deltachat-jsonrpc/src/api.rs |
 | #170 (quilt #16) | extends #15 (ops must stay after it): IMAP IDLE, COMPRESS=DEFLATE, and max SMTP recipients on that metadata. UI: D flag ("not known yet" until the relay has connected), recipient limit and "compressed connection" in the details line. 8 ops | imap.rs, transport.rs, api.rs, login_param.rs |
-| #177 (quilt #19) | admin groups (#177), ArcaneChat-compatible: grpid `ADMINFPR:randomid`, receivers enforce admin-only add / remove-others / name / description / avatar / timer / pins / delete-for-everyone; `create_group_with_admin` + `FullChat.groupAdminId` jsonrpc. 46 ops; receive_imf.rs ops are the fragile part on re-vendor. Plan + stock-DC interop: docs/core-patches/admin-groups-plan.md | chat.rs, receive_imf.rs, securejoin.rs, qr.rs, tools.rs, mimeparser.rs, ephemeral.rs, message.rs, jsonrpc api.rs + types/chat.rs, chat_tests.rs, tools_tests.rs |
+| #177 (quilt #19) | admin groups (#177) — **disabled and archived at core 2.71.0** (upstream 2.71 removed `mailing_list_address`, the anchor of the jsonrpc ops). 42 ops archived verbatim in `archive/admin-groups/core-patch-ops.py` (restore: `archive/admin-groups/README.md`). Live: 4 "#19 grpid compat" ops so `ADMINFPR:randomid` group IDs stay valid and pre-2.71 admin groups route as ordinary groups. No admin enforcement, no `create_group_with_admin`, no `FullChat.groupAdminId` | tools.rs, mimeparser.rs, tools_tests.rs |
 | #176 (quilt #18) | scheduler interrupts (`interrupt_inbox/smtp/ephemeral_task/location/recently_seen`, and since 1.4.90 `interrupt_inbox_idle` + `maybe_network_lost`) use `try_read()`: never wait behind an IO start/stop holding the scheduler lock (#176) | scheduler.rs |
 | #178 (quilt #20) | keyed SQLCipher open: `VELTA_DB_KEY` (`x'<64 hex>'`) in `Accounts::load_accounts`/`add_account` (#178). Unset env keeps upstream empty-passphrase behavior. 3 ops | accounts.rs |
 | #181 (quilt #21) | `start_io_for_all_accounts` / `stop_io_for_all_accounts` clone the contexts under a short `accounts.read()` and start/stop with NO account manager lock (stops in parallel) (#181, 1.4.90). They held `accounts.write()` across `Scheduler::stop` (up to 30 s per IMAP/SMTP task), freezing every RPC (`get_context`): the 30 s chat-open timeouts, worst with a saved DNS tunnel. Test hook `VELTA_TEST_STOP_IO_DELAY_MS` (no-op unset) for `tests/core-stall/stop_io_stall.py` | deltachat-jsonrpc/src/api.rs, scheduler.rs |
@@ -1123,13 +1123,17 @@ The default mirror is `https://apps.testrun.org`; extras are
 the next. A download is sent only when `isValidXdc` accepts it, from that
 mirror's `cache_relname`.
 
+Admin groups (#177, core quilt #19) are **disabled and archived since core 2.71.0** (`archive/admin-groups/README.md`):
+`ADMIN_GROUPS_ENABLED = false` hides the New group switch, `rpc-core.js` / `mock-core.js` never report an admin
+(`getGroupAdminId` → null), KMP's `groupAdminIdOf()` returns null; grep `ADMIN_GROUPS_DISABLED`. The text below
+describes the archived feature, whose rules stay in place for a restore.
 Admin groups (#177, core quilt #19, ArcaneChat-compatible): `app/js/admin-group.js` (`adminCaps(chat)`) decides
 which controls show from `chat.groupAdminId` (rpc-core `getGroupAdminId` → FullChat.groupAdminId; 1 = us,
 null = regular group). The chat info sheet and chat-view load it themselves. Non-admins never see edit/add/invite/
 pin/timer actions; the admin gets Remove on members and delete-for-everyone on any message. The receiving cores
 enforce the same rules, so the UI only mirrors them. Messages from the group admin carry an
 **Admin chip** in the sender line (after the bot chip; 88c1620), patched into already-rendered rows when
-`groupAdminId` loads late; mock demo via `?mockadmin=`. Shipped in 1.4.88. Plan, interop and limits: docs/core-patches/admin-groups-plan.md.
+`groupAdminId` loads late; mock demo via `?mockadmin=`. Shipped in 1.4.88. Plan, interop and limits: archive/admin-groups/admin-groups-plan.md.
 
 UI language (#129, `tests/i18n.test.mjs`): English in the source is the
 key. `app/locales/fr.json` and `ru.json` map that key to a translation; a

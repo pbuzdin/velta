@@ -596,7 +596,13 @@ maybe_network_lost …") switch them to `try_read()`.
 
 ### 19. Admin groups (port of ArcaneChat/core; chat.rs, receive_imf.rs, securejoin.rs, qr.rs, …)
 
-**Tracker: pbuzdin/velta#177. Status: patched locally (quilt ops "#19 admin groups …", 46 ops, 12 files incl. tests).**
+**Tracker: pbuzdin/velta#177. Status: DISABLED and ARCHIVED at core 2.71.0 (2026-12-16).** Upstream 2.71
+(chatmail/core#9006) removed `FullChat.mailing_list_address` / `get_mailinglist_addr()`, the anchors of the
+jsonrpc `groupAdminId` ops; the feature is off for now instead of re-anchored. 42 ops moved verbatim to
+`archive/admin-groups/core-patch-ops.py` (restore steps in `archive/admin-groups/README.md`). Still live: 4
+"#19 grpid compat" ops (tools.rs `validate_group_id`, mimeparser.rs `get_chat_group_id`, tools_tests.rs) so
+admin groups created before 2.71 keep routing as ordinary groups. Until 2.70 it was patched locally (quilt
+ops "#19 admin groups …", 46 ops, 12 files incl. tests); the text below describes that archived state.
 Port of ArcaneChat/core c9b9666 ("add group with admin"), a2683e9 ("allow
 admins to remove messages from others") and 9aa16dc ("ignore pinned messages
 changes from non-admins"); same wire format, so Velta ↔ ArcaneChat interoperate.
@@ -617,7 +623,7 @@ regular groups, and it checked the trash chat's grpid so admin deletes never
 matched on 2.66); `delete_msgs_ext` keeps the own-messages check for
 non-admins instead of commenting it out; no broadcast secret on creation.
 Rust tests: `test_velta_*` in chat_tests.rs / tools_tests.rs. Plan, interop
-with stock Delta Chat and limits: docs/core-patches/admin-groups-plan.md.
+with stock Delta Chat and limits: archive/admin-groups/admin-groups-plan.md.
 Single admin only (the creator); multiple admins need a new header that
 ArcaneChat would ignore.
 

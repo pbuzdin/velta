@@ -49,28 +49,6 @@ use crate::{ensure_and_debug_assert_eq, ensure_and_debug_assert_ne};
 
 pub(crate) const PARAM_BROADCAST_SECRET: Param = Param::Arg3;
 
-/// Separator between the admin's fingerprint and the random group ID in admin groups.
-///
-/// Must not be a URL-safe base64 character (`A-Za-z0-9-_`)
-pub(crate) const ADMIN_GROUP_ID_SEPARATOR: char = ':';
-
-/// Returns the admin fingerprint if this is an admin group.
-pub(crate) fn admin_group_fingerprint(grpid: &str) -> Option<&str> {
-    grpid
-        .split_once(ADMIN_GROUP_ID_SEPARATOR)
-        .map(|(fpr, _)| fpr)
-}
-
-/// Returns the base group ID (the random part after the fingerprint), for use in QR codes.
-///
-/// For regular groups, returns the full grpid unchanged.
-pub(crate) fn admin_group_base_id(grpid: &str) -> &str {
-    grpid
-        .split_once(ADMIN_GROUP_ID_SEPARATOR)
-        .map(|(_, id)| id)
-        .unwrap_or(grpid)
-}
-
 /// An chat item, such as a message or a marker.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ChatItem {
@@ -102,9 +80,6 @@ pub(crate) enum CantSendReason {
     /// The chat is a contact request, it needs to be accepted before sending a message.
     ContactRequest,
 
-    /// Mailing list without known List-Post header.
-    ReadOnlyMailingList,
-
     /// Incoming broadcast channel where the user can't send messages.
     InBroadcast,
 
@@ -124,9 +99,6 @@ impl fmt::Display for CantSendReason {
                 f,
                 "contact request chat should be accepted before sending messages"
             ),
-            Self::ReadOnlyMailingList => {
-                write!(f, "mailing list does not have a know post address")
-            }
             Self::InBroadcast => {
                 write!(f, "Broadcast channel is read-only")
             }
@@ -413,7 +385,7 @@ impl ChatId {
                 info!(context, "Can't block groups yet, deleting the chat.");
                 delete = true;
             }
-            Chattype::Mailinglist | Chattype::InBroadcast => {
+            Chattype::InBroadcast => {
                 if self.set_blocked(context, Blocked::Yes).await? {
                     context.emit_event(EventType::ChatModified(self));
                 }
@@ -484,9 +456,6 @@ impl ChatId {
                         ContactId::scaleup_origin(context, &[contact_id], origin).await?;
                     }
                 }
-            }
-            Chattype::Mailinglist => {
-                // If the message is from a mailing list, the contacts are not counted as "known"
             }
         }
 
@@ -1278,8 +1247,8 @@ pub struct Chat {
     /// Whether the chat is archived or pinned.
     pub visibility: ChatVisibility,
 
-    /// Group ID. For [`Chattype::Mailinglist`] -- mailing list address. Empty for single chats and
-    /// ad-hoc groups.
+    /// Group ID. Empty for single chats and
+    /// legacy ad-hoc groups.
     pub grpid: String,
 
     /// Whether the chat is blocked, unblocked or a contact request.
@@ -1368,11 +1337,6 @@ impl Chat {
         self.param.exists(Param::Devicetalk)
     }
 
-    /// Returns true if chat is a mailing list.
-    pub fn is_mailing_list(&self) -> bool {
-        self.typ == Chattype::Mailinglist
-    }
-
     /// Returns None if user can send messages to this chat.
     ///
     /// Otherwise returns a reason useful for logging.
@@ -1402,12 +1366,6 @@ impl Chat {
         }
         if self.is_contact_request() {
             let reason = ContactRequest;
-            if !skip_fn(&reason) {
-                return Ok(Some(reason));
-            }
-        }
-        if self.is_mailing_list() && self.get_mailinglist_addr().is_none_or_empty() {
-            let reason = ReadOnlyMailingList;
             if !skip_fn(&reason) {
                 return Ok(Some(reason));
             }
@@ -1451,7 +1409,7 @@ impl Chat {
     /// The function does not check if the chat type allows editing of concrete elements.
     pub async fn is_self_in_chat(&self, context: &Context) -> Result<bool> {
         match self.typ {
-            Chattype::Single | Chattype::OutBroadcast | Chattype::Mailinglist => Ok(true),
+            Chattype::Single | Chattype::OutBroadcast => Ok(true),
             Chattype::Group | Chattype::InBroadcast => {
                 is_contact_in_chat(context, self.id, ContactId::SELF).await
             }
@@ -1482,11 +1440,6 @@ impl Chat {
     /// Returns chat name.
     pub fn get_name(&self) -> &str {
         &self.name
-    }
-
-    /// Returns mailing list address where messages are sent to.
-    pub fn get_mailinglist_addr(&self) -> Option<&str> {
-        self.param.get(Param::ListPost)
     }
 
     /// Returns profile image path for the chat.
@@ -1628,7 +1581,6 @@ impl Chat {
                     // Do not encrypt ad-hoc groups.
                     !self.grpid.is_empty()
                 }
-                Chattype::Mailinglist => false,
                 Chattype::OutBroadcast | Chattype::InBroadcast => true,
             };
         Ok(is_encrypted)
@@ -2008,10 +1960,7 @@ impl Chat {
                 }
                 Ok(r)
             }
-            Chattype::OutBroadcast
-            | Chattype::InBroadcast
-            | Chattype::Group
-            | Chattype::Mailinglist => {
+            Chattype::OutBroadcast | Chattype::InBroadcast | Chattype::Group => {
                 if !self.grpid.is_empty() {
                     return Ok(Some(SyncId::Grpid(self.grpid.clone())));
                 }
@@ -3465,49 +3414,6 @@ pub async fn create_group(context: &Context, name: &str) -> Result<ChatId> {
     create_group_ext(context, Sync, create_id(), name).await
 }
 
-/// Creates an encrypted group chat with an admin.
-///
-/// The group ID is composed of the creator's fingerprint and a random ID separated by
-/// [`ADMIN_GROUP_ID_SEPARATOR`].
-/// Only the admin (creator) can add/remove members or change the group name, description,
-/// or avatar. Other members can send messages and leave the group.
-pub async fn create_group_with_admin(context: &Context, name: &str) -> Result<ChatId> {
-    let fingerprint = self_fingerprint(context).await?;
-    let base_grpid = create_id();
-    let grpid = format!("{fingerprint}{ADMIN_GROUP_ID_SEPARATOR}{base_grpid}");
-    create_group_ext(context, Sync, grpid, name).await
-}
-
-/// Returns the contact ID of the group admin for an admin group, or `None` for regular groups.
-///
-/// For admin groups (where `grpid` is `FINGERPRINT.GRPID`), this looks up the contact
-/// whose key fingerprint matches the fingerprint in the group ID.
-/// Returns [`ContactId::SELF`] if the admin is the current user.
-pub async fn get_admin_contact_id(context: &Context, grpid: &str) -> Result<Option<ContactId>> {
-    let Some(admin_fpr) = admin_group_fingerprint(grpid) else {
-        return Ok(None);
-    };
-
-    // Check self first (cheaper and handles the case where the contact is not yet in the DB).
-    use crate::key::self_fingerprint_opt;
-    if let Some(self_fpr) = self_fingerprint_opt(context).await?
-        && self_fpr == admin_fpr
-    {
-        return Ok(Some(ContactId::SELF));
-    }
-
-    // `admin_group_fingerprint` guarantees admin_fpr is non-empty.
-    let contact_id = context
-        .sql
-        .query_row_optional(
-            "SELECT id FROM contacts WHERE fingerprint=?",
-            (admin_fpr,),
-            |row| row.get::<_, ContactId>(0),
-        )
-        .await?;
-    Ok(contact_id)
-}
-
 /// Creates a group chat.
 ///
 /// * `sync` - Whether a multi-device synchronization message should be sent.
@@ -3862,15 +3768,6 @@ pub(crate) async fn add_contact_to_chat_ext(
         );
         return Ok(false);
     }
-
-    if let Some(admin_fpr) = admin_group_fingerprint(&chat.grpid) {
-        let self_fpr = self_fingerprint(context).await?;
-        ensure!(
-            self_fpr == admin_fpr,
-            "Only the group admin can add other members to this group"
-        );
-    }
-
     if from_handshake && chat.param.get_int(Param::Unpromoted).unwrap_or_default() == 1 {
         let now = time();
         chat.param
@@ -4134,16 +4031,6 @@ pub async fn remove_contact_from_chat(
         bail!("{err_msg}");
     }
 
-    if contact_id != ContactId::SELF
-        && let Some(admin_fpr) = admin_group_fingerprint(&chat.grpid)
-    {
-        let self_fpr = self_fingerprint(context).await?;
-        ensure!(
-            self_fpr == admin_fpr,
-            "Only the group admin can remove other members from this group"
-        );
-    }
-
     let mut sync = Nosync;
 
     let removed = if chat.is_promoted() && chat.typ != Chattype::OutBroadcast {
@@ -4254,14 +4141,6 @@ async fn set_chat_description_ext(
         bail!("Cannot set chat description; self not in group");
     }
 
-    if let Some(admin_fpr) = admin_group_fingerprint(&chat.grpid) {
-        let self_fpr = self_fingerprint(context).await?;
-        ensure!(
-            self_fpr == admin_fpr,
-            "Only the group admin can change the description of this group"
-        );
-    }
-
     let old_description = get_chat_description(context, chat_id).await?;
     if old_description == new_description {
         return Ok(());
@@ -4339,10 +4218,7 @@ async fn rename_ext(
     let chat = Chat::load_from_db(context, chat_id).await?;
     let mut msg = Message::new(Viewtype::default());
 
-    if chat.typ == Chattype::Group
-        || chat.typ == Chattype::Mailinglist
-        || chat.typ == Chattype::OutBroadcast
-    {
+    if chat.typ == Chattype::Group || chat.typ == Chattype::OutBroadcast {
         if chat.name == new_name {
             success = true;
         } else if !chat.is_self_in_chat(context).await? {
@@ -4350,13 +4226,6 @@ async fn rename_ext(
                 "Cannot set chat name; self not in group".into(),
             ));
         } else {
-            if let Some(admin_fpr) = admin_group_fingerprint(&chat.grpid) {
-                let self_fpr = self_fingerprint(context).await?;
-                ensure!(
-                    self_fpr == admin_fpr,
-                    "Only the group admin can rename this group"
-                );
-            }
             context
                 .sql
                 .execute(
@@ -4364,10 +4233,7 @@ async fn rename_ext(
                     (&new_name, normalize_text(&new_name), chat_id),
                 )
                 .await?;
-            if chat.is_promoted()
-                && !chat.is_mailing_list()
-                && sanitize_single_line(&chat.name) != new_name
-            {
+            if chat.is_promoted() && sanitize_single_line(&chat.name) != new_name {
                 msg.viewtype = Viewtype::Text;
                 msg.text = if chat.typ == Chattype::OutBroadcast {
                     stock_str::msg_broadcast_name_changed(context, &chat.name, &new_name)
@@ -4427,13 +4293,6 @@ pub async fn set_chat_profile_image(
             "Cannot set chat profile image; self not in group.".into(),
         ));
         bail!("Failed to set profile image");
-    }
-    if let Some(admin_fpr) = admin_group_fingerprint(&chat.grpid) {
-        let self_fpr = self_fingerprint(context).await?;
-        ensure!(
-            self_fpr == admin_fpr,
-            "Only the group admin can change the profile image of this group"
-        );
     }
     let mut msg = Message::new(Viewtype::Text);
     msg.param
