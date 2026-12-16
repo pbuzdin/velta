@@ -5878,14 +5878,14 @@ private fun MessageBubble(
                                 annotated,
                                 fontSize = fontPx.sp,
                                 lineHeight = (fontPx * VeltaType.msgLineHeight).sp,
-                                maxLines = if (expanded) Int.MAX_VALUE else READ_MORE_LINES,
+                                maxLines = bubbleMaxLines(message.hasHtml, expanded),
                                 overflow = TextOverflow.Ellipsis,
                                 style = bubbleTextStyle,
                                 onTextLayout = onBubbleTextLayout,
                                 modifier = bubbleTextMod,
                             )
                         }
-                        if (overLines) {
+                        if (overLines && bubbleFoldsLongText(message.hasHtml)) {
                             Text(
                                 if (expanded) L.t("Show less") else L.t("Read more"),
                                 color = if (outgoing) quoteName else tokens.accent,

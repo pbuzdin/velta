@@ -5,6 +5,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import org.velta.kmp.ui.READ_MORE_LINES
+import org.velta.kmp.ui.bubbleFoldsLongText
+import org.velta.kmp.ui.bubbleMaxLines
 import org.velta.kmp.ui.markdownAnnotated
 import org.velta.kmp.ui.messageInvites
 import org.velta.kmp.ui.parseInviteLink
@@ -23,6 +25,18 @@ class MarkdownTest {
     @Test
     fun readMoreCapIsTwelveLines() {
         assertEquals(12, READ_MORE_LINES)
+    }
+
+    @Test
+    fun storedOriginalShowsOnlyShowFullMessage() {
+        // Plain long text keeps the Read more fold.
+        assertTrue(bubbleFoldsLongText(hasHtml = false))
+        assertEquals(12, bubbleMaxLines(hasHtml = false, expanded = false))
+        assertEquals(Int.MAX_VALUE, bubbleMaxLines(hasHtml = false, expanded = true))
+        // A stored original: unclamped, no Read more / Show less.
+        assertEquals(false, bubbleFoldsLongText(hasHtml = true))
+        assertEquals(Int.MAX_VALUE, bubbleMaxLines(hasHtml = true, expanded = false))
+        assertEquals(Int.MAX_VALUE, bubbleMaxLines(hasHtml = true, expanded = true))
     }
 
     @Test

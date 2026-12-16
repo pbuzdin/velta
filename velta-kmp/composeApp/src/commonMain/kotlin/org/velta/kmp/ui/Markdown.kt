@@ -43,6 +43,17 @@ private val HAS_LETTER = Regex("\\p{L}")
 /** Visual lines a bubble shows before Read more. Layout overflow decides, not raw newlines. */
 internal const val READ_MORE_LINES = 12
 
+/**
+ * Read more / Show less is only for long plain bubbles. A message whose
+ * original the core kept (hasHtml) shows only "Show Full Message…",
+ * unclamped, like the web/Tauri bubble, so the two links never stack.
+ */
+internal fun bubbleFoldsLongText(hasHtml: Boolean): Boolean = !hasHtml
+
+/** maxLines for a bubble's text: no clamp once expanded or when it has a stored original. */
+internal fun bubbleMaxLines(hasHtml: Boolean, expanded: Boolean): Int =
+    if (expanded || !bubbleFoldsLongText(hasHtml)) Int.MAX_VALUE else READ_MORE_LINES
+
 internal fun markdownAnnotated(
     text: String,
     accent: Color,
