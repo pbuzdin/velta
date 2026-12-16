@@ -84,7 +84,7 @@ impl Summary {
     ) -> Result<Summary> {
         let is_broadcast = matches!(chat.typ, Chattype::InBroadcast | Chattype::OutBroadcast);
         if !is_broadcast
-            && velta_reaction_preview_enabled(context).await
+            && velta_reaction_preview_enabled(context).await?
             && let Some((reaction_msg, reaction_contact_id, reaction)) = chat
                 .get_last_reaction_if_newer_than(context, msg.timestamp_sort)
                 .await?

@@ -45,7 +45,7 @@ test("ReactionsChanged emits msg-updated with mapped reactions, no broad refetch
     "reactions-changed",
   ]);
   assert.deepEqual(got.msg.reactions, [{ emoji: "👍", count: 2, mine: false }]);
-  assert.deepEqual(noticeEv, { chatId: 4, msgId: 11, snippet: "hi" });
+  assert.deepEqual(noticeEv, { chatId: 4, msgId: 11 });
   assert.deepEqual(calls, [["get_message", 7, 11]]);
 });
 

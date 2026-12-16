@@ -291,10 +291,14 @@ class AppModel(
             .onFailure { println("velta-kmp: media_quality sync failed: $it") }
         runCatching { veltaCore.setConfig(id, "mdns_enabled", if (readReceipts) "1" else "0") }
             .onFailure { println("velta-kmp: mdns_enabled sync failed: $it") }
-        // #851: the core default is already "on" — only an explicit off needs
-        // mirroring (keeps fresh accounts at zero extra set_config calls).
-        if (!reactionPreview) {
-            runCatching { veltaCore.setConfig(id, "ui.velta.reaction_preview", "0") }
+        // #851: write only when the stored off-ness differs. Unset (fresh
+        // account) is already "on", so a preview that is on does not emit
+        // set_config. Off → switch → on must write "1" or the first account
+        // stays off.
+        val want = if (reactionPreview) "1" else "0"
+        val cur = runCatching { veltaCore.getConfig(id, "ui.velta.reaction_preview") }.getOrNull()
+        if ((want == "0") != (cur == "0")) {
+            runCatching { veltaCore.setConfig(id, "ui.velta.reaction_preview", want) }
                 .onFailure { println("velta-kmp: reaction_preview sync failed: $it") }
         }
     }
@@ -4192,6 +4196,11 @@ class AppModel(
         chatMessages = emptyList()
         chatHead = null
         loadedForChatId = null
+        noticeNames = emptyMap()
+        noticeSnips = emptyMap()
+        noticeStore = emptyMap()
+        noticeStoreAcct = null
+        reactionNotices = emptyList()
         hasMoreMessages = false
         pendingPrependCount = 0
         pendingJumpToId = null
@@ -6626,14 +6635,28 @@ class AppModel(
     var reactionNotices by mutableStateOf<List<ReactionNotice>>(emptyList())
         private set
 
-    /** Whole-account store {chatId → notices}, mirrored in the pref store. */
+    /** Whole-account store {chatId → notices}, mirrored in the pref store.
+     *  Ids + emoji only. Names and snippets live in memory and are resolved
+     *  at render so message text never lands in SharedPreferences. */
     private var noticeStore: Map<Long, List<ReactionNotice>> = emptyMap()
     private var noticeStoreAcct: Long? = null
+    private var noticeNames by mutableStateOf<Map<Long, String>>(emptyMap())
+    private var noticeSnips by mutableStateOf<Map<Long, String>>(emptyMap())
+
+    fun noticeActorName(contactId: Long): String =
+        noticeNames[contactId]?.takeIf { it.isNotBlank() } ?: L.t("Unknown")
+
+    fun noticedSnippet(msgId: Long): String = noticeSnips[msgId].orEmpty()
 
     private fun noticeStoreFor(acct: Long): Map<Long, List<ReactionNotice>> {
         if (noticeStoreAcct != acct) {
-            noticeStore = noticeStoreFromJson(platform.pref("$REACTION_NOTICES_KEY:$acct"))
+            val raw = platform.pref("$REACTION_NOTICES_KEY:$acct")
+            val loaded = noticeStoreFromJson(raw)
+            val pruned = pruneNoticeStore(loaded, System.currentTimeMillis())
+            noticeStore = pruned
             noticeStoreAcct = acct
+            val leaked = raw?.contains("\"name\"") == true || raw?.contains("\"snippet\"") == true
+            if (leaked || pruned != loaded) persistNoticeStore(acct)
         }
         return noticeStore
     }
@@ -6648,11 +6671,41 @@ class AppModel(
         reactionNotices =
             if (reactionNoticesOn) noticeStore[chatId].orEmpty().sortedBy { it.ts }
             else emptyList()
+        resolveNoticeFaces(acct, chatId)
+    }
+
+    /** Fill in-memory name/snippet maps for the open chat's notices. */
+    private fun resolveNoticeFaces(acct: Long, chatId: Long) {
+        val rows = reactionNotices
+        if (rows.isEmpty()) return
+        val veltaCore = core ?: return
+        scope.launch {
+            val names = noticeNames.toMutableMap()
+            var namesChanged = false
+            for (cid in rows.map { it.contactId }.distinct()) {
+                if (cid in names) continue
+                names[cid] = runCatching { veltaCore.contact(acct, cid).name }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: ""
+                namesChanged = true
+            }
+            val snips = noticeSnips.toMutableMap()
+            var snipsChanged = false
+            for (mid in rows.map { it.msgId }.distinct()) {
+                if (mid in snips) continue
+                val msg = chatMessages.firstOrNull { it.id == mid }
+                    ?: runCatching { veltaCore.messages(acct, listOf(mid)).firstOrNull() }.getOrNull()
+                    ?: continue
+                snips[mid] = noticeSnippetOf(msg.text, msg.fileName)
+                snipsChanged = true
+            }
+            if (accountId != acct) return@launch
+            if (namesChanged) noticeNames = names
+            if (snipsChanged) noticeSnips = snips
+        }
     }
 
     /** ReactionsChanged/IncomingReaction: diff the fresh per-contact state.
-     *  Names resolve through the message's own sender snapshot, then the
-     *  contact RPC. */
+     *  Names and the snippet stay in memory; the pref store keeps ids + emoji. */
     private fun syncReactionNotice(chatId: Long?, msgId: Long?) {
         if (!reactionNoticesOn || chatId == null || msgId == null || msgId == 0L) return
         val veltaCore = core ?: return
@@ -6664,15 +6717,13 @@ class AppModel(
                     ?: return@launch
                 if (!stillOn(acct, chatId)) return@launch
                 val by = reactionsByContactOf(msg.reactions).filterKeys { it != 1L }
-                val snippet = noticeSnippetOf(msg.text, msg.fileName)
-                // contact() is suspend — resolve actor names eagerly.
                 val names = by.keys.associateWith { cid ->
-                    runCatching { veltaCore.contact(acct, cid).name }.getOrNull()
-                        ?.takeIf { it.isNotBlank() } ?: L.t("Unknown")
+                    noticeNames[cid] ?: runCatching { veltaCore.contact(acct, cid).name }.getOrNull()
+                        ?.takeIf { it.isNotBlank() } ?: ""
                 }
-                val changed = updateNoticeStore(noticeStore, chatId, msgId, snippet, by, System.currentTimeMillis()) { cid ->
-                    names[cid] ?: L.t("Unknown")
-                }
+                if (names.isNotEmpty()) noticeNames = noticeNames + names
+                noticeSnips = noticeSnips + (msgId to noticeSnippetOf(msg.text, msg.fileName))
+                val changed = updateNoticeStore(noticeStore, chatId, msgId, by, System.currentTimeMillis())
                 noticeStore = changed
                 noticeStoreAcct = acct
                 persistNoticeStore(acct)

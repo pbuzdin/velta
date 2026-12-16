@@ -1,10 +1,11 @@
 // ReactionNotices.kt — in-chat "Name reacted 😉 to …" service rows (#851).
-// Port of app/js/reaction-notices.js: one notice per (message, reactor);
-// re-taps and emoji changes update the row and move it to the bottom, a
-// fully removed reaction drops it. Self (contact 1) never produces a notice.
-// The core never sees this — the store mirrors the per-contact reaction
-// state and is gated by the drawer switch (velta-reaction-notices, absent
-// = on), persisted per account in the platform pref store.
+// Port of app/js/reaction-notices.js: one notice per (message, reactor).
+// The same emoji leaves the row's timestamp put; an emoji change restamps
+// it so it sorts to the bottom. A fully removed reaction drops it. Self
+// (contact 1) never produces a notice. Persisted per account as ids + emoji
+// only — names and message text are resolved at render. A row older than a
+// day is dropped. Gated by the drawer switch (velta-reaction-notices,
+// absent = on).
 
 package org.velta.kmp.ui
 
@@ -26,18 +27,20 @@ const val REACTION_NOTICES_KEY = "velta-reaction-notices"
 /** Web reaction-notices.js MAX_PER_ACCOUNT: prune oldest across all chats. */
 const val REACTION_NOTICES_MAX = 100
 
-/** One row: who reacted with what to which message. */
+/** Web NOTICE_TTL_MS: a row older than a day is dropped. */
+const val REACTION_NOTICE_TTL_MS = 24L * 60L * 60L * 1000L
+
+/** One row: who reacted with what to which message. Text is not stored. */
 data class ReactionNotice(
     val msgId: Long,
     val chatId: Long,
     val contactId: Long,
-    val name: String,
     val emoji: String,
     val ts: Long,
-    val snippet: String,
 )
 
-/** Web snippetFor: first line, ~48 chars; files fall back to their name. */
+/** Web snippetFor: first line, ~48 chars; files fall back to their name.
+ *  Render-time only. */
 fun noticeSnippetOf(text: String?, fileName: String?): String {
     val raw = (text?.takeIf { it.isNotBlank() } ?: fileName ?: "").trim()
     val line = raw.split("\n").firstOrNull() ?: ""
@@ -57,32 +60,44 @@ fun reactionsByContactOf(reactions: JsonElement?): Map<Long, List<String>> {
     return out
 }
 
+/** Drop expired rows, then cap at [REACTION_NOTICES_MAX] newest. [now] is
+ *  the caller's clock (tests pass the event timestamp). */
+fun pruneNoticeStore(
+    store: Map<Long, List<ReactionNotice>>,
+    now: Long,
+): Map<Long, List<ReactionNotice>> {
+    val fresh = store.mapValues { (_, l) -> l.filter { now - it.ts <= REACTION_NOTICE_TTL_MS } }
+        .filterValues { it.isNotEmpty() }
+    val all = fresh.values.flatten()
+    if (all.size <= REACTION_NOTICES_MAX) return fresh
+    val keep = all.sortedByDescending { it.ts }.take(REACTION_NOTICES_MAX)
+        .map { it.msgId to it.contactId }.toSet()
+    return fresh.mapValues { (_, l) -> l.filter { (it.msgId to it.contactId) in keep } }
+        .filterValues { it.isNotEmpty() }
+}
+
 /** Diff one message's per-contact reaction state into the store (pure —
- *  desktopTest asserts the upsert / update-and-bump / drop rules). */
+ *  desktopTest asserts upsert / same-emoji stays / emoji-change bumps / drop). */
 fun updateNoticeStore(
     store: Map<Long, List<ReactionNotice>>,
     chatId: Long,
     msgId: Long,
-    snippet: String,
     byContact: Map<Long, List<String>>,
     ts: Long,
-    nameOf: (Long) -> String,
 ): Map<Long, List<ReactionNotice>> {
     val out = store.toMutableMap()
     val list = (out[chatId] ?: emptyList()).toMutableList()
     list.removeAll { it.msgId == msgId && it.contactId !in byContact }
     for ((contactId, emojis) in byContact) {
         if (contactId == 1L || emojis.isEmpty()) continue
-        list.removeAll { it.msgId == msgId && it.contactId == contactId }
-        list += ReactionNotice(msgId, chatId, contactId, nameOf(contactId), emojis.joinToString(""), ts, snippet)
+        val emoji = emojis.joinToString("")
+        val idx = list.indexOfFirst { it.msgId == msgId && it.contactId == contactId }
+        if (idx >= 0 && list[idx].emoji == emoji) continue
+        if (idx >= 0) list.removeAt(idx)
+        list += ReactionNotice(msgId, chatId, contactId, emoji, ts)
     }
     if (list.isEmpty()) out.remove(chatId) else out[chatId] = list
-    val all = out.values.flatten()
-    if (all.size <= REACTION_NOTICES_MAX) return out
-    val keep = all.sortedByDescending { it.ts }.take(REACTION_NOTICES_MAX)
-        .map { it.msgId to it.contactId }.toSet()
-    return out.mapValues { (_, l) -> l.filter { (it.msgId to it.contactId) in keep } }
-        .filterValues { it.isNotEmpty() }
+    return pruneNoticeStore(out, ts)
 }
 
 fun noticeStoreToJson(store: Map<Long, List<ReactionNotice>>): String {
@@ -93,10 +108,8 @@ fun noticeStoreToJson(store: Map<Long, List<ReactionNotice>>): String {
                     put("msgId", n.msgId)
                     put("chatId", n.chatId)
                     put("contactId", n.contactId)
-                    put("name", n.name)
                     put("emoji", n.emoji)
                     put("ts", n.ts)
-                    put("snippet", n.snippet)
                 })
             })
         }
@@ -104,6 +117,7 @@ fun noticeStoreToJson(store: Map<Long, List<ReactionNotice>>): String {
     return Json.encodeToString(JsonObject.serializer(), root)
 }
 
+/** Legacy `name` / `snippet` fields are ignored so a rewrite drops them. */
 fun noticeStoreFromJson(raw: String?): Map<Long, List<ReactionNotice>> {
     if (raw.isNullOrBlank()) return emptyMap()
     return runCatching {
@@ -120,10 +134,8 @@ fun noticeStoreFromJson(raw: String?): Map<Long, List<ReactionNotice>> {
                     msgId = msgId,
                     chatId = num("chatId") ?: id,
                     contactId = num("contactId") ?: return@mapNotNull null,
-                    name = str("name") ?: "",
                     emoji = str("emoji") ?: "",
                     ts = num("ts") ?: 0L,
-                    snippet = str("snippet") ?: "",
                 )
             }
             if (list.isNotEmpty()) out[id] = list

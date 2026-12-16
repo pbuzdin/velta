@@ -520,14 +520,17 @@ do-not-regress rules; dates mark when the lesson was learned.
   reactions never reorder or badge the chat list (hidden rows), their only
   list presence is the summary overlay; `ui.velta.reaction_preview`
   (quilt ops in `tools/apply-core-patches.py`, gate in
-  `Summary::new_with_reaction_details`) silences it, mirrored from the
-  web/KMP drawer "Reactions" section (`velta-reaction-preview`, written
-  through `set_config`, read per fetch — flipping needs no re-sync). KMP
-  mirrors "0" only when off: fresh accounts must stay at zero extra
-  set_config calls (`OnboardingTest` pins the exact call list). In-chat
-  notice rows (`velta-reaction-notices`, renderer-only) live in
+  `Summary::new_with_reaction_details`, the `Result` is `?`'d) silences it,
+  mirrored from the web/KMP drawer "Reactions" section
+  (`velta-reaction-preview`, written through `set_config`). `ConfigSynced`
+  cannot carry a `ui.*` key and `ChatlistChanged` only refreshes order, so
+  `set_ui_config` emits `ChatlistItemChanged { chat_id: None }` and both
+  clients refetch the rows. KMP writes the key only when the stored
+  off-ness differs: unset stays on (zero extra `set_config`, `OnboardingTest`
+  keeps its call list) and off → switch account → on writes `"1"` back.
+  In-chat notice rows (`velta-reaction-notices`, renderer-only) live in
   `app/js/reaction-notices.js` / KMP `ReactionNotices.kt` — one per
-  (message, reactor), self never produces one, capped at 100/account.
-  Caveat: the gate op is NOT in `apply-wasm-core-patches.py`, so the PWA
-  core still overlays previews until that series picks it up; the drawer
-  switch is inert there.
+  (message, reactor), ids + emoji only (name and snippet resolve at render),
+  same emoji keeps its timestamp, a day expires a row, capped at 100/account.
+  The preview switch is hidden when `backendKind === "worker-wasm"`; the
+  gate op is not in the wasm series, so the PWA core would ignore it.

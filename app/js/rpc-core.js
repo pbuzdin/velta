@@ -102,7 +102,7 @@ import { pageBounds, channelAuthorId, isAvifAttachment } from "./format.js";
 import { LruCache } from "./lru.js";
 import { reencodeCoreQrSvg, brandCoreQrSvg } from "./qr-encode.js";
 import { rustLog, tauriInvoke } from "./tauri.js";
-import { ReactionNotices, snippetFor as noticeSnippet } from "./reaction-notices.js";
+import { ReactionNotices } from "./reaction-notices.js";
 
 // Bounded (lru.js): message-id lists of the 20 most recently used chats, or
 // 2 MB (8 bytes per id), whichever first. A miss re-asks get_message_ids;
@@ -754,7 +754,7 @@ export class JsonRpcCore extends EventTarget {
             this._emitAccount("msg-updated", { chatId: m.chatId, msg: m }, accountEpoch);
             // #851: notice rows diff the new per-contact state (skips self);
             // snippet comes from the freshly fetched message.
-            this._emitAccount("reactions-changed", { chatId: m.chatId, msgId, snippet: noticeSnippet(m) }, accountEpoch);
+            this._emitAccount("reactions-changed", { chatId: m.chatId, msgId }, accountEpoch);
           }
         }
         break;

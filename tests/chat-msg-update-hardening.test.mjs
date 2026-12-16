@@ -453,6 +453,37 @@ test("msgs-changed bursts collapse into one refetch per gap with fresh carried t
   assert.equal(calls[1].fresh, true, "the trailing refetch inherits the freshest request");
 });
 
+test("a trailing notice still pages down from the last message (#851)", async t => {
+  const { view, core } = setup(t);
+  await view.open(7);
+  view.items.push({ type: "notice", key: "n1:5", notice: { msgId: 1, chatId: 7, contactId: 5, emoji: "😉", ts: Date.now() } });
+  view.hasNewer = true;
+  const calls = [];
+  core.getMessages = async (id, opts) => {
+    calls.push(opts);
+    return { messages: [message(11, id)], hasNewer: false };
+  };
+  await view._loadNewer();
+  assert.equal(calls[0].afterId, 10);
+  assert.deepEqual(loadedIds(view), [10, 11]);
+});
+
+test("a trailing notice still gap-fills from the last message (#851)", async t => {
+  const { view, core } = setup(t);
+  await view.open(7);
+  view.items.push({ type: "notice", key: "n1:5", notice: { msgId: 1, chatId: 7, contactId: 5, emoji: "😉", ts: Date.now() } });
+  view.hasNewer = false;
+  view.tailRefetchGapMs = 0;
+  const calls = [];
+  core.getMessages = async (id, opts) => {
+    calls.push(opts);
+    if (opts.afterId != null) return { messages: [message(11, id)], hasNewer: true };
+    return { messages: [message(80, id)] };
+  };
+  await view.onMsgsChanged(7, {});
+  assert.equal(calls.find(c => c.afterId != null)?.afterId, 10);
+});
+
 test("msgs-changed loads the next contiguous page from a partial window (#836)", async t => {
   const { view, core } = setup(t);
   await view.open(7);

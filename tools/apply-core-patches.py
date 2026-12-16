@@ -7586,7 +7586,7 @@ pub(crate) async fn velta_reaction_preview_enabled(context: &Context) -> Result<
     dict(
         id="#851 gate new_with_reaction_details (summary.rs)",
         file="core/src/summary.rs",
-        applied="&& velta_reaction_preview_enabled(context).await",
+        applied="&& velta_reaction_preview_enabled(context).await?",
         anchor="""        if !is_broadcast
             && let Some((reaction_msg, reaction_contact_id, reaction)) = chat
                 .get_last_reaction_if_newer_than(context, msg.timestamp_sort)
@@ -7594,11 +7594,34 @@ pub(crate) async fn velta_reaction_preview_enabled(context: &Context) -> Result<
 """,
         where="replace",
         text="""        if !is_broadcast
-            && velta_reaction_preview_enabled(context).await
+            && velta_reaction_preview_enabled(context).await?
             && let Some((reaction_msg, reaction_contact_id, reaction)) = chat
                 .get_last_reaction_if_newer_than(context, msg.timestamp_sort)
                 .await?
 """,
+    ),
+    # ConfigSynced.key is the Config enum, so a ui.* write cannot emit it.
+    # ChatlistChanged only refreshes order; None rerenders every visible row.
+    dict(
+        id="#851 refresh chatlist on reaction_preview (config.rs)",
+        file="core/src/config.rs",
+        applied="ui.velta.reaction_preview",
+        anchor="""    pub async fn set_ui_config(&self, key: &str, value: Option<&str>) -> Result<()> {
+        ensure!(key.starts_with(\"ui.\"), \"set_ui_config(): prefix missing.\");
+        self.sql.set_raw_config(key, value).await
+    }""",
+        where="replace",
+        text="""    pub async fn set_ui_config(&self, key: &str, value: Option<&str>) -> Result<()> {
+        ensure!(key.starts_with(\"ui.\"), \"set_ui_config(): prefix missing.\");
+        self.sql.set_raw_config(key, value).await?;
+        // #851: summaries read ui.velta.reaction_preview at fetch time.
+        // ConfigSynced.key is the Config enum, so a ui.* key cannot ride it,
+        // and ChatlistChanged only refreshes order. None = every visible row.
+        if key == \"ui.velta.reaction_preview\" {
+            self.emit_event(EventType::ChatlistItemChanged { chat_id: None });
+        }
+        Ok(())
+    }""",
     ),
 ]
 

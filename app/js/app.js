@@ -1700,9 +1700,8 @@ function refreshAfterSettingsApply(keys) {
       : (localStorage.getItem(lsKey) || dflt);
     core.setConfig?.(coreKey, v).catch(err => errToast(t("Couldn't save {key}: {why}", { key: k, why: err?.message || err })));
   }
-  // #851: previews re-render from the freshly mirrored core config; notice
-  // rows rebuild in open chats.
-  if (has("reaction-preview")) renderChatList();
+  // #851: set_config emits ChatlistItemChanged once the key is stored, which
+  // refetches previews. Notice rows rebuild in open chats.
   if (has("reaction-notices")) window.dispatchEvent(new Event("velta-reaction-notices-changed"));
   // Drawer labels/radios/switches read storage at build time.
   rebuildDrawer();
@@ -8706,14 +8705,14 @@ async function boot() {
     // #851: reaction notices. The store diffs the fresh per-contact state
     // (self skipped inside); an open chat re-syncs its notice rows.
     core.addEventListener("reactions-changed", async ev => {
-      const { chatId, msgId, snippet } = ev?.detail || {};
+      const { chatId, msgId } = ev?.detail || {};
       if (!chatId || !msgId || !core.reactionNotices) return;
       // getMessageReactions returns null when nobody reacts any more — that
       // is the "drop the notice" case, not an error (undefined = RPC failed).
       const reactions = await core.getMessageReactions(msgId).catch(() => undefined);
       if (reactions === undefined) return;
       const changed = core.reactionNotices.syncFrom(
-        chatId, msgId, snippet,
+        chatId, msgId,
         reactions || { reactionsByContact: {}, names: {} });
       if (changed) chatView?.onReactionNoticesUpdated?.(chatId);
     });

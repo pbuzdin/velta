@@ -4448,15 +4448,16 @@ private fun ReactionNoticeRow(model: AppModel, notice: ReactionNotice) {
                 .background(bg, RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 4.dp),
         ) {
+            val actor = model.noticeActorName(notice.contactId)
             Text(
-                notice.name,
+                actor,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.5.sp,
                 color = tokens.accent2,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .clickable(
-                        onClickLabel = L.t("Open profile of {name}").replace("{name}", notice.name),
+                        onClickLabel = L.t("Open profile of {name}").replace("{name}", actor),
                     ) { model.openNoticeContactProfile(notice.contactId) }
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             )
@@ -4467,7 +4468,7 @@ private fun ReactionNoticeRow(model: AppModel, notice: ReactionNotice) {
                 color = fg,
             )
             Text(
-                "“" + notice.snippet.ifBlank { L.t("a message") } + "”",
+                "“" + model.noticedSnippet(notice.msgId).ifBlank { L.t("a message") } + "”",
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.5.sp,
                 color = tokens.accent2,

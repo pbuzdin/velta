@@ -1,6 +1,6 @@
 // chat-view.js — virtualized message history (virtual-scroller) + composer
 import { canEditMsg } from "./msg-edit.js";
-import { noticesEnabled } from "./reaction-notices.js";
+import { noticesEnabled, snippetFor } from "./reaction-notices.js";
 import { otherRelayChoices } from "./relay-retry.js";
 import { prepareBuiltinXdc } from "./builtin-xdc.js";
 import { formatTime, formatDay, formatDateTime, formatServerUrl, messageInfoState, messageInfoReactions, formatBytes, timeTag, stampTime, formatDuration, serviceChipsHtml, isAvifAttachment } from "./format.js";
@@ -1757,7 +1757,7 @@ export class ChatView {
     // list, so the diff page must CONNECT to the window (overlap it) —
     // otherwise page forward from the seam (id-list order, so the fill
     // lands in the core's canonical (timestamp, id) order) until it joins.
-    const seam = this.items[this.items.length - 1] || null;
+    const seam = this._lastMsgItem();
     const joined = () => !messages.length || messages.some(m => this.msgIndex.has(m.id));
     if (!newMsgs.length && joined()) return;
     if (!joined()) {
@@ -2190,6 +2190,7 @@ export class ChatView {
     // #851: open() hands items straight to the scroller constructor —
     // derive the notice tail here, since setItems never runs on this path.
     this.items = this._itemsWithNotices();
+    void this._fillNoticeText();
     this._scheduleCoreReplyRefresh();
   }
 
@@ -2529,7 +2530,10 @@ export class ChatView {
   // Store diffed a reaction in chatId: re-derive the tail if it is the open
   // chat (row reuse is invalidated via _itemFlags on emoji/ts/name change).
   onReactionNoticesUpdated(chatId) {
-    if (this.chat && Number(chatId) === Number(this.chat.id) && this._isCurrent()) this._setVsItems();
+    if (this.chat && Number(chatId) === Number(this.chat.id) && this._isCurrent()) {
+      this._setVsItems();
+      void this._fillNoticeText();
+    }
   }
 
   // Day-chip continuation reads the last MESSAGE item: a trailing notice
@@ -2722,7 +2726,10 @@ export class ChatView {
   _itemFlags(item) {
     // Notice rows rebuild when their emoji/time/name changes (the ts moves a
     // re-tap to the bottom, so it is part of the identity).
-    if (item.type === "notice") return "n" + item.notice.emoji + item.notice.ts + item.notice.name;
+    if (item.type === "notice") {
+      const n = item.notice;
+      return "n" + n.emoji + n.ts + (this._noticeNames?.get(n.contactId) || "") + (this._noticeSnips?.get(n.msgId) || "");
+    }
     return `${item.dayFirst ? 1 : 0}${item.unreadFirst ? 1 : 0}${item.readMarker ? 1 : 0}`;
   }
 
@@ -2730,9 +2737,47 @@ export class ChatView {
   // actor's profile, the quoted snippet jumps to the reacted message. The
   // row carries data-notice-key, never data-msgid — a jump target must stay
   // unique so querySelector lands on the message row, not a notice.
+  // Names and snippets are not in the store. A loaded message supplies the
+  // snippet immediately; anything else is filled by _fillNoticeText.
+  _noticeFace(notice) {
+    const msg = this.msgIndex.get(notice.msgId)?.msg;
+    const snippet = msg ? snippetFor(msg) : (this._noticeSnips?.get(notice.msgId) || "");
+    const name = this._noticeNames?.get(notice.contactId) || t("Unknown");
+    return { name, snippet };
+  }
+
+  async _fillNoticeText() {
+    if (this._noticeFill) return this._noticeFill;
+    this._noticeFill = this._fillNoticeTextNow().finally(() => { this._noticeFill = null; });
+    return this._noticeFill;
+  }
+
+  async _fillNoticeTextNow() {
+    this._noticeNames ??= new Map();
+    this._noticeSnips ??= new Map();
+    const session = this._session;
+    const notices = this.items.filter(i => i.type === "notice").map(i => i.notice);
+    let changed = false;
+    for (const n of notices) {
+      if (!this._isCurrent(session)) return;
+      if (!this._noticeNames.has(n.contactId) && this.core.getContact) {
+        const c = await this.core.getContact(n.contactId).catch(() => null);
+        this._noticeNames.set(n.contactId, c?.name || c?.displayName || "");
+        changed = true;
+      }
+      if (!this.msgIndex.has(n.msgId) && !this._noticeSnips.has(n.msgId) && this.core.getMessage) {
+        const m = await this.core.getMessage(n.msgId).catch(() => null);
+        this._noticeSnips.set(n.msgId, m ? snippetFor(m) : "");
+        changed = true;
+      }
+    }
+    if (changed && this._isCurrent(session)) this._setVsItems();
+  }
+
   _renderNoticeRow(notice) {
     const chatId = this.chat.id;
     const alive = () => this._isCurrent() && this.chat?.id === chatId;
+    const face = this._noticeFace(notice);
     const row = document.createElement("div");
     row.className = "msg-row service";
     const bubble = document.createElement("div");
@@ -2740,11 +2785,11 @@ export class ChatView {
     const name = document.createElement("button");
     name.type = "button";
     name.className = "svc-chip";
-    name.textContent = notice.name;
-    name.setAttribute("aria-label", t("Open profile of {name}", { name: notice.name }));
+    name.textContent = face.name;
+    name.setAttribute("aria-label", t("Open profile of {name}", { name: face.name }));
     name.addEventListener("click", e => {
       e.stopPropagation();
-      if (alive()) avatarProfileOpener?.({ contactId: notice.contactId, name: notice.name });
+      if (alive()) avatarProfileOpener?.({ contactId: notice.contactId, name: face.name });
     });
     const mid = document.createElement("span");
     mid.className = "notice-mid";
@@ -2752,7 +2797,7 @@ export class ChatView {
     const jump = document.createElement("button");
     jump.type = "button";
     jump.className = "notice-jump";
-    jump.textContent = "“" + (notice.snippet || t("a message")) + "”";
+    jump.textContent = "“" + (face.snippet || t("a message")) + "”";
     jump.title = t("Show in chat");
     jump.setAttribute("aria-label", t("Jump to the reacted message"));
     jump.addEventListener("click", e => {
@@ -7347,7 +7392,8 @@ export class ChatView {
     const session = this._session;
     if (!this._isCurrent(session) || !this.chat || this.loadingNewer || !this.hasNewer || !this.items.length) return;
     this.loadingNewer = true;
-    const last = this.items[this.items.length - 1];
+    const last = this._lastMsgItem();
+    if (!last?.msg) { this.loadingNewer = false; this.hasNewer = false; return this._jumpToLatest(); }
     this._loadBar(true);
     try {
       const { messages, hasNewer = false } = await this.core.getMessages(session.chatId, { afterId: last.msg.id, limit: 40 });
