@@ -25,7 +25,7 @@ import { callAllowedForChat, callAllowedForChatId } from "./call-policy.js";
 import { initWebxdc, openWebxdc, prefetchInfo, appIconUrl } from "./webxdc-manager.js";
 import { initGroupCallUi } from "./group-call-ui.js";
 import { notePushDiagnostic, relaySupportsPush } from "./relay-push.js";
-import { diagnosticsSink, DiagnosticsStore, DIAGNOSTICS_CHAT_ID, diagnosticRow, wireDiagCopy, diagnosticLine, normalizeDiagLevel, parseDiagnosticsLink, diagnosticsShareLink, isSendFailureDiagnostic, createRelaySendErrorState, VELTA_DEBUG, debugLog } from "./diagnostics.js";
+import { diagnosticsSink, backupExportDiagnostic, DiagnosticsStore, DIAGNOSTICS_CHAT_ID, diagnosticRow, wireDiagCopy, diagnosticLine, normalizeDiagLevel, parseDiagnosticsLink, diagnosticsShareLink, isSendFailureDiagnostic, createRelaySendErrorState, VELTA_DEBUG, debugLog } from "./diagnostics.js";
 import { parseInviteLink, inviteLabel, bindInviteInterception, showInviteDomainsModal, isShortInviteLink, expandShortInvite } from "./invites.js";
 import { activeWsRelay, addWsRelay, listWsRelays, normalizeHost, probeC3Relay, probeDnsVia, useWsRelay } from "./ws-relays.js";
 import { getChoice as getMdChoice, recordChoice as recordMdChoice, markNotified as markMdNotified, classify as classifyMultiDevice, mdLabel, retryDelay as mdRetryDelay, offConfirmText as mdOffConfirmText, forgetAccount as forgetMdAccount, MD_REENABLED_NOTE } from "./multidevice.js";
@@ -5527,6 +5527,8 @@ function openProfileManagement() {
       else if (p >= 1000) tracker.set({ stage: "exporting", permille: 999 });
     };
     core.addEventListener("imex-progress", onProg);
+    // Which step failed goes to Diagnostics with the full error.
+    let exportStage = "export";
   try {
     if (pwaExport) {
       await runBackupExport(pass || null);
@@ -5534,9 +5536,12 @@ function openProfileManagement() {
       noteEl.textContent = t("Backup downloaded — check your browser downloads.");
       stampBackup();
     } else if (androidUri) {
+      exportStage = "scratch dir";
       const dir = await invoke("backup_scratch_dir");
+      exportStage = "core export";
       await core.exportBackup(dir, pass || null);
       tracker.set({ stage: "saving" });
+      exportStage = "save to chosen file";
       await invoke("publish_backup", { dir, uri: androidUri });
       tracker.finish(true);
       noteEl.textContent = t("Backup saved.");
@@ -5549,7 +5554,8 @@ function openProfileManagement() {
     }
   } catch (err) {
       tracker.finish(false, err?.message || err);
-      errToast(t("Export failed: ") + (err?.message || err));
+      diagnosticsSink.append("error", backupExportDiagnostic(exportStage, err));
+      toast(t("Export failed: ") + (err?.message || err), 3000);
     } finally {
       core.removeEventListener("imex-progress", onProg);
       exportBtn.disabled = false;

@@ -4241,7 +4241,10 @@ fn discard_backup_tars(dir: &std::path::Path) {
 
 #[cfg(target_os = "android")]
 fn publish_backup_blocking(dir: String, uri: String) -> Result<(), String> {
-    let src = newest_backup_tar(std::path::Path::new(&dir))?;
+    let src = newest_backup_tar(std::path::Path::new(&dir)).map_err(|e| {
+        log(&format!("publish_backup: {e}"));
+        e
+    })?;
     copy_path_to_content_uri(&src, &uri)?;
     discard_backup_tars(std::path::Path::new(&dir));
     Ok(())
@@ -4262,7 +4265,7 @@ fn jni_copy_stream(
         let n = env
             .call_method(input, "read", "([B)I", &[buf.into()])
             .and_then(|v| v.i())
-            .map_err(|e| format!("{read_label}.read: {e}"))?;
+            .map_err(|e| jni_error_text(env, &format!("{read_label}.read"), e))?;
         if n < 0 {
             return Ok(());
         }
@@ -4272,58 +4275,128 @@ fn jni_copy_stream(
             "([BII)V",
             &[buf.into(), jni::objects::JValue::Int(0), jni::objects::JValue::Int(n)],
         )
-        .map_err(|e| format!("{write_label}.write: {e}"))?;
+        .map_err(|e| jni_error_text(env, &format!("{write_label}.write"), e))?;
     }
+}
+
+/// Turn a jni error into text that names the real Java exception. jni 0.21
+/// only says "Java exception was thrown" and leaves the throwable pending, so
+/// take it, clear it (no JNI call is legal while one is pending) and describe
+/// its class, message and up to three causes.
+#[cfg(target_os = "android")]
+pub(crate) fn jni_error_text(env: &mut jni::JNIEnv<'_>, label: &str, err: jni::errors::Error) -> String {
+    if !matches!(err, jni::errors::Error::JavaException) {
+        return format!("{label}: {err}");
+    }
+    let Ok(throwable) = env.exception_occurred() else {
+        let _ = env.exception_clear();
+        return format!("{label}: {err}");
+    };
+    let _ = env.exception_clear();
+    if throwable.is_null() {
+        return format!("{label}: {err}");
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut current: jni::objects::JObject = throwable.into();
+    for _ in 0..4 {
+        if current.is_null() {
+            break;
+        }
+        let text = env
+            .call_method(&current, "toString", "()Ljava/lang/String;", &[])
+            .and_then(|v| v.l())
+            .ok()
+            .and_then(|o| {
+                let js = jni::objects::JString::from(o);
+                let out = env.get_string(&js).ok().map(String::from);
+                let _ = env.delete_local_ref(js);
+                out
+            });
+        let _ = env.exception_clear();
+        parts.push(text.unwrap_or_else(|| "unknown Java exception".into()));
+        let cause = env
+            .call_method(&current, "getCause", "()Ljava/lang/Throwable;", &[])
+            .and_then(|v| v.l());
+        let _ = env.exception_clear();
+        let _ = env.delete_local_ref(current);
+        match cause {
+            Ok(c) => current = c,
+            Err(_) => return format!("{label}: {}", parts.join(" <- caused by: ")),
+        }
+    }
+    if !current.is_null() {
+        let _ = env.delete_local_ref(current);
+    }
+    format!("{label}: {}", parts.join(" <- caused by: "))
 }
 
 #[cfg(target_os = "android")]
 pub(crate) fn copy_path_to_content_uri(src: &std::path::Path, uri: &str) -> Result<(), String> {
+    let result = copy_path_to_content_uri_inner(src, uri);
+    if let Err(e) = &result {
+        log(&format!("copy to content uri failed ({}): {e}", src.display()));
+    }
+    result
+}
+
+#[cfg(target_os = "android")]
+fn copy_path_to_content_uri_inner(src: &std::path::Path, uri: &str) -> Result<(), String> {
     with_android_env(|env, context| {
-        let uri_j = env.new_string(uri).map_err(|e| e.to_string())?;
-        let uri_class = env.find_class("android/net/Uri").map_err(|e| e.to_string())?;
+        let uri_j = env.new_string(uri).map_err(|e| jni_error_text(env, "Uri string", e))?;
+        let uri_class = env.find_class("android/net/Uri").map_err(|e| jni_error_text(env, "find android.net.Uri", e))?;
         let uri_obj = env
             .call_static_method(&uri_class, "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[(&uri_j).into()])
-            .map_err(|e| e.to_string())?
-            .l()
-            .map_err(|e| e.to_string())?;
+            .and_then(|v| v.l())
+            .map_err(|e| jni_error_text(env, "Uri.parse", e))?;
         let cr = env
             .call_method(context, "getContentResolver", "()Landroid/content/ContentResolver;", &[])
-            .map_err(|e| e.to_string())?
-            .l()
-            .map_err(|e| e.to_string())?;
+            .and_then(|v| v.l())
+            .map_err(|e| jni_error_text(env, "getContentResolver", e))?;
         let os = env
             .call_method(&cr, "openOutputStream", "(Landroid/net/Uri;)Ljava/io/OutputStream;", &[(&uri_obj).into()])
-            .map_err(|e| e.to_string())?
-            .l()
-            .map_err(|e| e.to_string())?;
-        if env.exception_check().map_err(|e| e.to_string())? || os.is_null() {
-            let _ = env.exception_clear();
-            return Err("openOutputStream failed for this save location".into());
+            .and_then(|v| v.l())
+            .map_err(|e| jni_error_text(env, "openOutputStream", e))?;
+        if os.is_null() {
+            return Err("openOutputStream returned no stream for this save location".into());
         }
 
+        // One reusable byte[]: a local ref per chunk is never freed on this
+        // Rust-attached thread, so a large backup filled the Java heap and
+        // NewByteArray threw OutOfMemoryError ("Java exception was thrown").
+        const CHUNK: usize = 64 * 1024;
         use std::io::Read;
-        let mut input = open_attachment(src)?;
         let copy_result = (|| {
-            let mut buf = [0u8; 64 * 1024];
+            let mut input = open_attachment(src)?;
+            let jbuf = env.new_byte_array(CHUNK as i32).map_err(|e| jni_error_text(env, "byte[] buffer", e))?;
+            let mut buf = vec![0u8; CHUNK];
+            let mut signed = vec![0i8; CHUNK];
             loop {
-                let n = input.read(&mut buf).map_err(|e| e.to_string())?;
+                let n = input.read(&mut buf).map_err(|e| format!("read backup file: {e}"))?;
                 if n == 0 {
                     return Ok(());
                 }
-                let bytes = env.byte_array_from_slice(&buf[..n]).map_err(|e| e.to_string())?;
-                let bytes: jni::objects::JObject = bytes.into();
-                env.call_method(&os, "write", "([B)V", &[(&bytes).into()])
-                    .map_err(|e| format!("OutputStream.write: {e}"))?;
+                for (d, s) in signed[..n].iter_mut().zip(&buf[..n]) {
+                    *d = *s as i8;
+                }
+                env.set_byte_array_region(&jbuf, 0, &signed[..n])
+                    .map_err(|e| jni_error_text(env, "byte[] fill", e))?;
+                env.call_method(
+                    &os,
+                    "write",
+                    "([BII)V",
+                    &[(&jbuf).into(), jni::objects::JValue::Int(0), jni::objects::JValue::Int(n as i32)],
+                )
+                .map_err(|e| jni_error_text(env, "OutputStream.write", e))?;
             }
         })();
         let flush = env
             .call_method(&os, "flush", "()V", &[])
             .map(|_| ())
-            .map_err(|e| format!("output stream flush: {e}"));
+            .map_err(|e| jni_error_text(env, "OutputStream.flush", e));
         let close = env
             .call_method(&os, "close", "()V", &[])
             .map(|_| ())
-            .map_err(|e| format!("output stream close: {e}"));
+            .map_err(|e| jni_error_text(env, "OutputStream.close", e));
         let _ = env.exception_clear();
         backup_copy_outcome(copy_result, flush, close)
     })

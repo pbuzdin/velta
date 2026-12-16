@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { backupExportDiagnostic } from "../app/js/diagnostics.js";
 
 const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
 
@@ -39,4 +40,39 @@ test("Android capability grants the save dialog the backup export calls", () => 
   const mobile = JSON.parse(readFileSync(new URL("../velta-app/src-tauri/capabilities/mobile.json", import.meta.url), "utf8"));
   const perms = mobile.permissions.map(p => (typeof p === "string" ? p : p.identifier));
   assert.ok(perms.includes("dialog:allow-save") || perms.includes("dialog:default"), "dialog save permitted on Android");
+});
+
+test("export failures go to Diagnostics with the step and the full error", () => {
+  const start = app.indexOf('exportBtn.addEventListener("click"');
+  const handler = app.slice(start, app.indexOf("/* -- import backup", start));
+  assert.match(handler, /exportStage = "core export";[\s\S]*core\.exportBackup\(dir/);
+  assert.match(handler, /exportStage = "save to chosen file";[\s\S]*invoke\("publish_backup"/);
+  assert.match(handler, /diagnosticsSink\.append\("error", backupExportDiagnostic\(exportStage, err\)\)/);
+});
+
+test("backupExportDiagnostic keeps the stage, code and cause chain", () => {
+  assert.equal(
+    backupExportDiagnostic("save to chosen file", "openOutputStream: java.io.FileNotFoundException: denied"),
+    "backup export failed at save to chosen file: openOutputStream: java.io.FileNotFoundException: denied");
+  const err = new Error("outer", { cause: Object.assign(new TypeError("inner"), { code: 7 }) });
+  assert.equal(backupExportDiagnostic("core export", err),
+    "backup export failed at core export: outer <- caused by: TypeError: inner (code 7)");
+  assert.equal(backupExportDiagnostic("core export", { message: "rpc", code: -1 }),
+    "backup export failed at core export: rpc (code -1)");
+  assert.equal(backupExportDiagnostic("export", null), "backup export failed at export: unknown error");
+});
+
+// A local ref per 64 KiB chunk is never freed on a Rust-attached JNI thread,
+// so a big backup ran the Java heap out at 99% ("Java exception was thrown").
+test("content-URI copy reuses one byte[] and names the Java exception", () => {
+  const rs = readFileSync(new URL("../velta-app/src-tauri/src/lib.rs", import.meta.url), "utf8");
+  const start = rs.indexOf("fn copy_path_to_content_uri_inner");
+  const body = rs.slice(start, rs.indexOf("// Android save dialog returns a content URI", start));
+  assert.ok(start !== -1);
+  assert.doesNotMatch(body, /byte_array_from_slice/);
+  assert.match(body, /new_byte_array\(CHUNK as i32\)/);
+  assert.match(body, /set_byte_array_region\(&jbuf, 0/);
+  assert.match(body, /"\(\[BII\)V"/);
+  assert.match(body, /jni_error_text\(env, "openOutputStream", e\)/);
+  assert.match(rs, /fn jni_error_text[\s\S]*?exception_occurred\(\)[\s\S]*?exception_clear\(\)[\s\S]*?getCause/);
 });
