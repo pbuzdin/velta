@@ -3495,7 +3495,8 @@ class AppModel(
                 ephemeralSecs = jstr(chat, "ephemeralTimer")?.toIntOrNull() ?: 0,
                 isSingle = isSingle,
                 isSelfTalk = jbool(chat, "isSelfTalk"),
-                isDeviceTalk = jbool(chat, "isDeviceChat"),
+                // core 2.70 (#7756): isDeviceChat is deprecated in favour of isDeviceTalk.
+                isDeviceTalk = jbool(chat, "isDeviceTalk") || jbool(chat, "isDeviceChat"),
                 photos = veltaCore.chatMediaIds(id, chatId, "Image", "Gif", null).size,
                 videos = veltaCore.chatMediaIds(id, chatId, "Video", null, null).size,
                 audio = veltaCore.chatMediaIds(id, chatId, "Audio", "Voice", null).size,
@@ -3600,7 +3601,7 @@ class AppModel(
                 val ids = (chat["contactIds"] as? kotlinx.serialization.json.JsonArray)
                     ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() }
                 sheetChat = SheetChat(
-                    readOnly = jstr(chat, "canSend") == "false" || jstr(chat, "isDeviceChat") == "true",
+                    readOnly = jstr(chat, "canSend") == "false" || (jstr(chat, "isDeviceTalk") ?: jstr(chat, "isDeviceChat")) == "true",
                     groupAdminId = jstr(chat, "groupAdminId")?.toLongOrNull(),
                     isGroup = jstr(chat, "chatType") == "Group",
                     isSaved = jstr(chat, "isSelfTalk") == "true",

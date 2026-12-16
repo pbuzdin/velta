@@ -663,7 +663,7 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   also stops seen-status sync between own devices), a multi-device
   ctx-item (#117, core `bcc_self` "1"=on, default "0"; the core is the
   source of truth — no localStorage copy of the value. With it off (and
-  `force_encryption` on, the default) core 2.63 deletes every downloaded
+  encryption forced — always since core 2.70 removed `force_encryption`) core 2.63+ deletes every downloaded
   message from every transport's relay (`ephemeral.rs`
   `should_delete_all_downloaded_messages`); there is no
   `delete_server_after` any more. State + helpers: `ensureMultiDevice` /

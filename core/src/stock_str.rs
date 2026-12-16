@@ -322,11 +322,6 @@ pub enum StockMessage {
     #[strum(props(fallback = "Member %1$s added."))]
     MsgAddMember = 173,
 
-    #[strum(props(
-        fallback = "⚠️ Your email provider %1$s requires end-to-end encryption which is not setup yet."
-    ))]
-    InvalidUnencryptedMail = 174,
-
     #[strum(props(fallback = "You reacted %1$s to \"%2$s\""))]
     MsgYouReacted = 176,
 
@@ -402,9 +397,6 @@ https://delta.chat/donate"))]
     ))]
     ProxyEnabledDescription = 221,
 
-    #[strum(props(fallback = "Messages in this chat use classic email and are not encrypted."))]
-    ChatUnencryptedExplanation = 230,
-
     #[strum(props(fallback = "Outgoing audio call"))]
     OutgoingAudioCall = 232,
 
@@ -437,6 +429,13 @@ https://delta.chat/donate"))]
 
     #[strum(props(fallback = "Message unpinned by %1$s."))]
     MsgMessageUnpinnedBy = 247,
+
+    #[strum(props(
+        fallback = "To improve security further, this app does not support sending and receiving unencrypted messages anymore.
+
+If you were using unencrypted chats in the past, they are not lost and remain readable. To keep sending and receiving unencrypted email in the future, use a regular email app."
+    ))]
+    NoMoreUnencrypted = 250,
 }
 
 impl StockMessage {
@@ -641,6 +640,12 @@ pub(crate) async fn msg_unpinned(context: &Context, by_contact: ContactId) -> St
         translated(context, StockMessage::MsgMessageUnpinnedBy)
             .replace1(&by_contact.get_stock_name(context).await)
     }
+}
+
+/// Device message explaining that unencrypted messages
+/// can't be sent or received anymore.
+pub(crate) fn no_more_unencrypted(context: &Context) -> String {
+    translated(context, StockMessage::NoMoreUnencrypted)
 }
 
 /// Stock string, one of:
@@ -1190,11 +1195,6 @@ pub(crate) fn part_of_total_used(context: &Context, part: &str, total: &str) -> 
         .replace2(total)
 }
 
-/// Stock string: `⚠️ Your email provider %1$s requires end-to-end encryption which is not setup yet. Tap to learn more.`.
-pub(crate) async fn unencrypted_email(context: &Context, provider: &str) -> String {
-    translated(context, StockMessage::InvalidUnencryptedMail).replace1(provider)
-}
-
 /// Stock string: `The attachment contains anonymous usage statistics, which helps us improve Delta Chat. Thank you!`
 pub(crate) fn stats_msg_body(context: &Context) -> String {
     translated(context, StockMessage::StatsMsgBody)
@@ -1232,11 +1232,6 @@ pub(crate) fn proxy_enabled(context: &Context) -> String {
 /// Stock string: `You are using a proxy. If you're having trouble connecting, try a different proxy.`.
 pub(crate) fn proxy_description(context: &Context) -> String {
     translated(context, StockMessage::ProxyEnabledDescription)
-}
-
-/// Stock string: `Messages in this chat use classic email and are not encrypted.`.
-pub(crate) fn chat_unencrypted_explanation(context: &Context) -> String {
-    translated(context, StockMessage::ChatUnencryptedExplanation)
 }
 
 impl Viewtype {

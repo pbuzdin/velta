@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use crate::pgp::minimize_autocrypt_certificate;
 use anyhow::{Context as _, Result, bail, ensure};
 use async_channel::{self as channel, Receiver, Sender};
 use base64::Engine as _;
@@ -310,7 +311,10 @@ pub async fn make_vcard(context: &Context, contacts: &[ContactId]) -> Result<Str
     let mut vcard_contacts = Vec::with_capacity(contacts.len());
     for id in contacts {
         let c = Contact::get_by_id(context, *id).await?;
-        let key = c.public_key(context).await?.map(|k| k.to_base64());
+        let key = c
+            .public_key(context)
+            .await?
+            .map(|k| minimize_autocrypt_certificate(&k).to_base64());
         let profile_image = match c.get_profile_image_ext(context, false).await? {
             None => None,
             Some(path) => read_file(context, &path)
@@ -357,6 +361,11 @@ pub(crate) async fn import_public_key(
         .context("Attempt to import broken public key")?;
 
     let fingerprint = public_key.dc_fingerprint().hex();
+
+    if fingerprint == self_fingerprint(context).await? {
+        // Do not store own key in the keystore.
+        return Ok(());
+    }
 
     let merged_public_key;
     let merged_public_key_ref = if let Some(public_key_bytes) = context
@@ -993,10 +1002,6 @@ impl Contact {
             "Can not add_or_lookup empty address"
         );
         ensure!(origin != Origin::Unknown, "Missing valid origin");
-
-        if context.is_configured().await? && context.is_self_addr(addr).await? {
-            return Ok((ContactId::SELF, sth_modified));
-        }
 
         if !fingerprint.is_empty() && context.is_configured().await? {
             let fingerprint_self = self_fingerprint(context)

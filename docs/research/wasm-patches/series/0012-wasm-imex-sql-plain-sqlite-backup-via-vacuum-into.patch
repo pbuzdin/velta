@@ -12,18 +12,20 @@ error. Native path unchanged.
 
 WASM-CORE: imex,sql.
 Native impact: none (cfg(target_arch = "wasm32") only).
+
+2.70 refresh: export_database re-anchored on the production quilt's #393 relay-karma scrub, which the wasm branch now runs too (karma stays out of browser backups as well).
 ---
  Cargo.toml   |   3 +
- src/imex.rs  |  67 ++++++++++++++++++-----
+ src/imex.rs  |  97 +++++++++++++++++++++++---------
  src/sql.rs   | 152 +++++++++++++++++++++++++++++++++++++--------------
  src/tools.rs |   9 ++-
- 4 files changed, 174 insertions(+), 57 deletions(-)
+ 4 files changed, 194 insertions(+), 67 deletions(-)
 
 diff --git a/Cargo.toml b/Cargo.toml
-index ffa9605..e834699 100644
+index cffe629..c4b38d5 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -137,6 +137,9 @@ wasm-bindgen-futures = "0.4"
+@@ -138,6 +138,9 @@ wasm-bindgen-futures = "0.4"
  web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Headers", "RequestInit", "RequestRedirect", "Response", "WorkerGlobalScope"] }
  ws_stream_wasm = "0.7"
  serde_urlencoded = "0.7.1"
@@ -34,10 +36,10 @@ index ffa9605..e834699 100644
  [dev-dependencies]
  anyhow = { workspace = true, features = ["backtrace"] } # Enable `backtrace` feature in tests.
 diff --git a/src/imex.rs b/src/imex.rs
-index c7867d2..5346a75 100644
+index 35faa89..1937502 100644
 --- a/src/imex.rs
 +++ b/src/imex.rs
-@@ -456,6 +456,11 @@ async fn export_backup(context: &Context, dir: &Path, passphrase: String) -> Res
+@@ -469,6 +469,11 @@ async fn export_backup(context: &Context, dir: &Path, passphrase: String) -> Res
      // get a fine backup file name (the name includes the date so that multiple backup instances are possible)
      let now = time();
      let fingerprint = self_fingerprint(context).await?;
@@ -49,7 +51,7 @@ index c7867d2..5346a75 100644
      let (temp_db_path, temp_path, dest_path) = get_next_backup_path(dir, fingerprint, now)?;
      let temp_db_path = TempPathGuard::new(temp_db_path);
      let temp_path = TempPathGuard::new(temp_path);
-@@ -475,7 +480,14 @@ async fn export_backup(context: &Context, dir: &Path, passphrase: String) -> Res
+@@ -488,7 +493,14 @@ async fn export_backup(context: &Context, dir: &Path, passphrase: String) -> Res
      let blobdir = BlobDirContents::new(context).await?;
  
      let mut file_size = 0;
@@ -65,7 +67,7 @@ index c7867d2..5346a75 100644
      for blob in blobdir.iter() {
          file_size += blob.plaintext_len(context)?
      }
-@@ -775,20 +787,45 @@ async fn export_database(context: &Context, dest: &Path, passphrase: String) ->
+@@ -811,30 +823,65 @@ async fn export_database(context: &Context, dest: &Path, passphrase: String) ->
              conn.execute("VACUUM;", ())
                  .map_err(|err| warn!(context, "Vacuum failed, exporting anyway {err}"))
                  .ok();
@@ -79,6 +81,16 @@ index c7867d2..5346a75 100644
 -                [],
 -            )
 -            .ok(); // Deprecated 2025-07. If verified_one_on_one_chats was not set, this errors, which we ignore
+-            // Velta patch (#393): karma is local. The table holds salted
+-            // hashes of the route address; the salt makes those hashes
+-            // reversible for an IPv4. Neither leaves in a backup.
+-            conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_karma", [])
+-                .context("failed to drop relay karma from backup")?;
+-            conn.execute(
+-                "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma')",
+-                [],
+-            )
+-            .context("failed to drop relay karma config from backup")?;
 -            conn.execute("DETACH DATABASE backup", [])
 -                .context("failed to detach backup database")?;
 -            res?;
@@ -100,6 +112,16 @@ index c7867d2..5346a75 100644
 +                    [],
 +                )
 +                .ok(); // Deprecated 2025-07. If verified_one_on_one_chats was not set, this errors, which we ignore
++                // Velta patch (#393): karma is local. The table holds salted
++                // hashes of the route address; the salt makes those hashes
++                // reversible for an IPv4. Neither leaves in a backup.
++                conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_karma", [])
++                    .context("failed to drop relay karma from backup")?;
++                conn.execute(
++                    "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma')",
++                    [],
++                )
++                .context("failed to drop relay karma config from backup")?;
 +                conn.execute("DETACH DATABASE backup", [])
 +                    .context("failed to detach backup database")?;
 +                sql::wasm_sqlite_export_to_memfs(dest)?;
@@ -117,6 +139,16 @@ index c7867d2..5346a75 100644
 +                    [],
 +                )
 +                .ok(); // Deprecated 2025-07. If verified_one_on_one_chats was not set, this errors, which we ignore
++                // Velta patch (#393): karma is local. The table holds salted
++                // hashes of the route address; the salt makes those hashes
++                // reversible for an IPv4. Neither leaves in a backup.
++                conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_karma", [])
++                    .context("failed to drop relay karma from backup")?;
++                conn.execute(
++                    "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma')",
++                    [],
++                )
++                .context("failed to drop relay karma config from backup")?;
 +                conn.execute("DETACH DATABASE backup", [])
 +                    .context("failed to detach backup database")?;
 +                res?;
@@ -126,10 +158,10 @@ index c7867d2..5346a75 100644
          .await
  }
 diff --git a/src/sql.rs b/src/sql.rs
-index 9a29607..da78b03 100644
+index 609dab7..480d4a0 100644
 --- a/src/sql.rs
 +++ b/src/sql.rs
-@@ -88,6 +88,51 @@ fn note_slow_sql(query_only: bool, wait_ms: u128, hold_ms: u128) {
+@@ -91,6 +91,51 @@ fn note_slow_sql(query_only: bool, wait_ms: u128, hold_ms: u128) {
      }
  }
  
@@ -181,7 +213,7 @@ index 9a29607..da78b03 100644
  impl Sql {
      /// Creates new SQL database.
      pub fn new(dbfile: PathBuf) -> Sql {
-@@ -150,11 +195,6 @@ pub(crate) async fn close(&self) {
+@@ -153,11 +198,6 @@ pub(crate) async fn close(&self) {
  
      /// Imports the database from a separate file with the given passphrase.
      pub(crate) async fn import(&self, path: &Path, passphrase: String) -> Result<()> {
@@ -193,7 +225,7 @@ index 9a29607..da78b03 100644
          // Keep `config_cache` locked all the time the db is imported so that nobody can use invalid
          // values from there. And clear it immediately so as not to forget in case of errors.
          let mut config_cache = self.config_cache.write().await;
-@@ -163,44 +203,74 @@ pub(crate) async fn import(&self, path: &Path, passphrase: String) -> Result<()>
+@@ -166,44 +206,74 @@ pub(crate) async fn import(&self, path: &Path, passphrase: String) -> Result<()>
          self.config_gen
              .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
  

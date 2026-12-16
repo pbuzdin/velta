@@ -71,7 +71,32 @@ test("create_qr_svg QRs carry the Velta logo, not the Delta Chat overlay", async
   assert.ok(out.includes('transform="translate(48,48)"'), "QR modules untouched");
   assert.equal(brandCoreQrSvg("<svg>other</svg>"), "<svg>other</svg>");
   const rpc = readFileSync(new URL("../app/js/rpc-core.js", import.meta.url), "utf8");
-  assert.ok(rpc.includes('brandCoreQrSvg(reencodeCoreQrSvg(await this._call("create_qr_svg", text), text))'));
+  assert.ok(rpc.includes('brandCoreQrSvg(reencodeCoreQrSvg(await this._call("create_qr_svg", this.accountId, text), text))'));
+});
+
+test("core 2.70 create_qr_svg overlays (avatar, icon, none) become the Velta logo", async () => {
+  const { brandCoreQrSvg, reencodeCoreQrSvg, VELTA_QR_LOGO } = await import("../app/js/qr-encode.js");
+  const head = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" xmlns:xlink="http://www.w3.org/1999/xlink"><rect x="0" y="0" width="512" height="512" style="fill:#ffffff"/><g transform="translate(48,48)"><path style="fill:#000000" d="M0,0h1v1h-1z" transform="scale(16)"/></g>';
+  const overlays = [
+    "", // Overlay::None (e.g. a local-chat ticket)
+    '<g transform="translate(202.19,202.19) scale(5.38)"><g transform="translate(2,2)"><path fill="#ffffff" d="M5"/></g></g>', // proxy shield icon
+    '<circle cx="256" cy="256" r="56.2" style="fill:#ffffff"/><circle cx="256" cy="256" r="47.2" style="fill:#aa3355"/><text y="277.48" x="256" text-anchor="middle" style="font-size:61px">A</text>', // letter avatar
+    '<circle cx="256" cy="256" r="56.2" style="fill:#ffffff"/><defs><clipPath id="avatar-cut"><circle cx="256" cy="256" r="47.2"/></clipPath></defs><image x="208.8" y="208.8" clip-path="url(#avatar-cut)" xlink:href="data:image/jpeg;base64,AAAA"/>', // image avatar
+  ];
+  for (const o of overlays) {
+    const out = brandCoreQrSvg(head + o + "</svg>");
+    assert.ok(out.includes(VELTA_QR_LOGO) && out.endsWith("</svg>"), o);
+    assert.ok(out.startsWith(head), "QR modules untouched");
+    assert.doesNotMatch(out, /avatar-cut|<text|scale\(5\.38\)/);
+    assert.equal(brandCoreQrSvg(out), out, "idempotent");
+  }
+  // The real core writer doubles spaces inside tags (tagger).
+  const real = '<svg  xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" xmlns:xlink="http://www.w3.org/1999/xlink" ><rect  x="0" y="0" width="512" height="512" style="fill:#ffffff" /><g  transform="translate(48,48)" ><path  style="fill:#000000" d="M0,0h1v1h-1z" transform="scale(16.64)" /></g><g  transform="translate(202.19,202.19) scale(5.38)" ><g transform="translate(2,2)"><path fill="#ffffff" d="M5"/></g></g></svg>';
+  const realOut = brandCoreQrSvg(real);
+  assert.ok(realOut.includes(VELTA_QR_LOGO) && !realOut.includes("scale(5.38)"));
+  // reencodeCoreQrSvg keeps the module path shape brandCoreQrSvg relies on.
+  const re = reencodeCoreQrSvg(head + overlays[1] + "</svg>", "https://example.org/proxy");
+  assert.ok(brandCoreQrSvg(re).includes(VELTA_QR_LOGO));
 });
 
 test("brandAnyQrSvg brands bare QRs at any viewBox and stays idempotent", async () => {

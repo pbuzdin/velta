@@ -23,6 +23,55 @@ in Velta to benefit. ★★★★☆ = 4 of 5.
 
 ---
 
+## 0. Update 2.69.0 → 2.70.0 (2026-12-16): what breaks, what it buys
+
+Upstream v2.70.0 (2026-12-15) is the "encryption only" release. Re-vendor
+notes and quilt detail: `COREUPDATE.md` (top). Ratings use the legend above.
+
+**Breaking, handled:**
+
+- **No more unencrypted mail** (upstream #8808). `force_encryption` is gone;
+  unencrypted incoming mail is dropped. DB migration 171 turns ad-hoc groups
+  and mailing lists into member-less read-only groups and hides
+  address-contacts (address appended to the name). **One-way: back up first,
+  no downgrade to a 2.69 build.** Velta never offered unencrypted chats, so
+  only legacy profiles imported from other clients see a change (plus one
+  device message if they had opted out of forced encryption).
+- **Ad-hoc groups and similar-chats APIs removed.** Velta called neither.
+- **`create_qr_svg(accountId, text)`** (upstream #8977): the account is
+  needed for the new avatar/icon overlay. `rpc-core.js` passes it;
+  `brandCoreQrSvg` replaces the overlay with the Velta logo (it also
+  tolerates the core writer's doubled spaces now). KMP renders its QR codes
+  locally and is unaffected.
+- **rusqlite 0.43** (bundled SQLCipher 4.6.1 → 4.20.0, same file format):
+  the Tauri shell, the KMP rpc-shim and `packages/db-key-core` follow so one
+  SQLCipher is linked. Keyed open (#178) tests pass unchanged.
+- **Wasm series locks** stay stale until 0012 and the velta-wasm wrapper are
+  ported to sqlite-wasm-rs 0.6 (#261). The PWA keeps its current build.
+
+**Gains:**
+
+- Autocrypt 2 groundwork (subkey merging/minimization, decrypt with the
+  selected key only), off by default ★★★☆☆ (effort: none now; a later
+  release switches it on).
+- Own key is no longer stored from Autocrypt/Gossip headers; no encryption to
+  keys that are not valid yet ★★★☆☆ (effort: none).
+- Post-messages download from one transport only (upstream #8939) — fewer
+  duplicate fetches on multi-relay profiles ★★★☆☆ (effort: none).
+- `ChatModified` when `can_send` flips during Secure-Join (upstream #7735)
+  — the composer unlocks without a reopen ★★☆☆☆ (effort: none).
+- Realtime webxdc in channels; webxdc info messages deleted with their app
+  ★★☆☆☆ (effort: none).
+- JSON-RPC naming cleanup (upstream #7756): `isDeviceTalk`, `profileImage`,
+  `archived`, `pinned` — web and KMP read the new names with a fallback
+  ★☆☆☆☆.
+
+**Verdict:** take it. The risk is the one-way migration, not the code: every
+Velta patch carried over (7 re-anchors, one new #178 op for the QR avatar
+reader).
+
+---
+
 ## 1. Update 2.59.0 → 2.60.0: what breaks, what to change
 
 ### 1.1 Breaking: relay removal is now immediate (`delete_transport`)

@@ -505,7 +505,7 @@ mod tests {
         let file = ctx0.get_blobdir().join("hello.txt");
         fs::write(&file, "i am attachment").await.unwrap();
         let mut msg = Message::new(Viewtype::File);
-        msg.set_file_and_deduplicate(&ctx0, &file, Some("hello.txt"), Some("text/plain"))
+        msg.set_file_and_deduplicate(&ctx0, &file, Some("hello.txt"))
             .unwrap();
         send_msg(&ctx0, self_chat.id, &mut msg).await.unwrap();
 
@@ -644,7 +644,7 @@ mod tests {
         let file = ctx0.get_blobdir().join("hello.txt");
         fs::write(&file, "i am attachment").await?;
         let mut msg = Message::new(Viewtype::File);
-        msg.set_file_and_deduplicate(&ctx0, &file, Some("hello.txt"), Some("text/plain"))?;
+        msg.set_file_and_deduplicate(&ctx0, &file, Some("hello.txt"))?;
         send_msg(&ctx0, self_chat.id, &mut msg).await?;
         assert!(
             fs::read_dir(ctx0.get_blobdir())

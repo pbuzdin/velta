@@ -7,9 +7,48 @@ undocumented JSON-RPC/event surface, and because core behavior changes
 (e.g. event emission rates, IMAP idle loops) surface as *frontend* symptoms:
 re-render storms, log spam, and battery drain rather than clean errors.
 
-Last updated for core `2.69.0` (see `core/Cargo.toml` `version` and the
+Last updated for core `2.70.0` (see `core/Cargo.toml` `version` and the
 statement in `README.md`; feature-by-feature notes per release live in
-`CORE-CAPABILITIES.MD`). 2.69.0 notes (2026-11-10; upstream released
+`CORE-CAPABILITIES.MD`). 2.70.0 notes (2026-12-16; upstream released
+2026-12-15): **DB migration 171 (`unencrypted_chats_migration`) is one-way —
+back up before the first 2.70 build, no downgrade.** Upstream removed
+unencrypted send and receive (upstream #8808): `force_encryption` is gone,
+incoming unencrypted mail is dropped ("Fetched unencrypted message,
+ignoring"), ad-hoc groups and mailing lists become member-less read-only
+groups, address-contacts get `Origin::Hidden` with the address appended to
+their name, and those chats and contacts lose their params (ListId, avatar
+timestamps) for a grey icon. Profiles that had `force_encryption=0` get one
+device message (new stock string 250; 174 and 230 are gone). Removed APIs:
+`create_group_chat_unencrypted` (ad-hoc groups, upstream #8974) and the
+similar-chats list; Velta used neither. JSON-RPC: `create_qr_svg` now takes
+`(accountId, text)` because it draws an avatar or icon overlay (upstream
+#8977) — `rpc-core.js` passes `this.accountId` and `brandCoreQrSvg` swaps
+the new overlay for the Velta logo; upstream #7756 adds `isDeviceTalk` and chat-list
+`profileImage` / `archived` / `pinned` (the old names are deprecated but
+still sent; web and KMP prefer the new ones). `set_file_and_deduplicate`
+ignores the MIME argument. Autocrypt 2 groundwork (off by default, config
+`autocrypt2`), public-key cache removed, rPGP 0.22.1, mailparse 0.19,
+rusqlite 0.43 → bundled SQLCipher 4.20.0 / SQLite 3.54.1 (was 4.6.1, same
+SQLCipher 4 file format): the hosts' own rusqlite (Tauri shell, KMP
+rpc-shim, `packages/db-key-core`) moved 0.37 → 0.43 in lockstep so cargo
+still links one SQLCipher. `add_or_lookup` no longer returns SELF for the own
+address (upstream #9019); `ChatModified` now fires when `can_send` changes
+during Secure-Join. Quilt 330 → 332 ops (48 files). Re-anchors: #177
+(quilt #19) chat.rs now anchors on the `create_group_ext` doc comment
+(upstream deleted `create_group_unencrypted`) and the ephemeral.rs import
+(upstream dropped `Config`); #178 (quilt #22) Cargo.lock (webpki-roots
+1.0.12), Cargo.toml (url 2.5.9), contact.rs `make_vcard` (upstream minimizes
+the Autocrypt certificate), mimefactory `build_body_file` (upstream dropped
+the webxdc MIME match); #480 `fetch_many_msgs` gained the fetch-lock guard
+argument. New ops: #178 (quilt #22) hunk 33a — upstream's new QR overlay
+read the avatar with `tokio::fs::read`, which returns VLTA ciphertext for an
+encrypted profile; it now reads through `open_blob` (test hunk 33b). The
+#659 client-marker test and the #22 blobless-backup test were ported to the
+no-unencrypted core. Wasm series: 0002, 0007 and 0012 re-anchored (12/12
+apply on a copy); locks are NOT re-pinned — rusqlite 0.43 pulls
+sqlite-wasm-rs 0.6, whose memory-VFS API moved (0012 and the velta-wasm
+wrapper pin `=0.5.5`); follow-up in #261. Prior notes: 2.69.0 notes
+(2026-11-10; upstream released
 2026-11-09, hours after the 2.68.0 re-vendor): no DB migration, no config
 surface change, mostly chores — the pick-up matters for one fix: upstream
 simplified the webxdc determination (mimefactory now resolves
@@ -71,7 +110,7 @@ upstream replaces the whole tree and wipes them. **The quilt
 `tools/apply-core-patches.py` is the single source of truth: every Velta
 change inside `core/` must be an op there** (anchor + marker); a hand edit
 that is not an op is lost on the next re-vendor — that is how #12 and #13
-vanished in 2.63.0. Current quilt at core 2.69.0 — **261 ops in 46 files**
+vanished in 2.63.0. Current quilt at core 2.70.0 — **332 ops in 48 files**
 (intent per patch in VENDORISSUES.MD; upstream status — none implemented,
 multi-relay heading "fully automatic" upstream, escalation posture — in
 VENDORISSUES.MD "Upstream status (assessed 2026-10-29)"):
@@ -110,7 +149,7 @@ Re-vendor steps:
 # 2. re-apply the quilt
 python3 tools/apply-core-patches.py apply                # CONFLICT = anchor moved; nothing is written
 # 3. prove it
-python3 tools/apply-core-patches.py verify               # must report 261/261 (any missing marker fails)
+python3 tools/apply-core-patches.py verify               # must report 332/332 (any missing marker fails)
 python3 tools/apply-core-patches.py tree-check --fetch   # pristine v<Cargo.toml version> + quilt == core/
 python3 tools/apply-core-patches.py self-test            # if you touched the tool
 # 4. build + targeted tests (WSL on Windows)
@@ -141,6 +180,12 @@ prebuilts are rebuilt.
 
 ## 0b. Opt-in: re-apply the wasm series (Architecture C track)
 
+> **Core 2.70.0 status (2026-12-16):** 0002, 0007 and 0012 re-anchored and
+> all 12 patches apply on a copy (`--no-pinned-lock`), but the locks are
+> stale: rusqlite 0.43 needs sqlite-wasm-rs 0.6, whose memory-VFS API moved
+> (0012 and the velta-wasm wrapper still pin `=0.5.5`). Port that, then
+> `refresh-lock` (#261).
+>
 > **Current series at core 2.69.0 (2026-11-10):** ten patch files
 > — 0001–0008, 0010, and 0011. The 0009 gap is intentional: its test-only
 > changes were superseded by the production #22 attachment operations. Patch

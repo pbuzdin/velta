@@ -81,7 +81,7 @@ getrandom = "0.2"
 socket2 = { version = "0.5", features = ["all"] }
 # #259 step 2: the plaintext → SQLCipher migration opens account databases
 # directly (same bundled SQLCipher the core links).
-rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
 # Velta Loop (#332): the engine lives in the shared crate — ONE
 # implementation for the desktop shell and this shim (the copies had
 # drifted: the shim was still on ALPN v2). LAN discovery only, no relay.

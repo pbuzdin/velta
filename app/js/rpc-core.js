@@ -888,15 +888,17 @@ export class JsonRpcCore extends EventTarget {
       chatType: c.chatType || null,
       contactId: c.dmChatContact ?? null,
       memberCount: 0,
-      pinned: !!c.isPinned,
+      // Core 2.70 (#7756) renamed isPinned/isArchived/avatarPath; the old
+      // names are deprecated but still sent.
+      pinned: !!(c.pinned ?? c.isPinned),
       muted: !!c.isMuted,
-      archived: !!c.isArchived,
+      archived: !!(c.archived ?? c.isArchived),
       verified: false,
       encrypted: !!c.isEncrypted,
       unread: c.freshMessageCounter ?? 0,
       draft: null,
       avatarColor: c.color || null,
-      avatar: c.avatarPath || null,
+      avatar: c.profileImage || c.avatarPath || null,
       lastMsg: lastMsg || null,
       lastTs: c.lastUpdated || 0, // core ChatListItem.lastUpdated is already ms
       lastFrom: outgoing ? 1 : null,
@@ -2418,8 +2420,10 @@ export class JsonRpcCore extends EventTarget {
   }
 
   // Renders arbitrary text (e.g. a local-chat invite ticket) as a QR SVG.
+  // Core 2.70 takes the account first (#8977: it looks the text up to draw
+  // an avatar or icon overlay, which brandCoreQrSvg swaps for the Velta logo).
   async createQrSvg(text) {
-    return brandCoreQrSvg(reencodeCoreQrSvg(await this._call("create_qr_svg", text), text));
+    return brandCoreQrSvg(reencodeCoreQrSvg(await this._call("create_qr_svg", this.accountId, text), text));
   }
 
   // Join a 1:1 or group chat from an i.delta.chat invite link / QR text.
