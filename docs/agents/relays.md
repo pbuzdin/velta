@@ -212,9 +212,12 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
   relay outage all return one connect error, so the row stays queued with
   `retries` at 0 and the message goes out on reconnect (#856); only a
   bound row — and a relay rejection after a connect — moves the counter.
-  While the core is not known-offline the composer offers the same dialog
+  While the platform reports a network the composer offers the same dialog
   once an own send in the open chat has been pending for 20 seconds
-  (`#btn-other-relay`; hidden while `get_connectivity` is 1000). A dial
+  (`#btn-other-relay`; hidden while `navigator.onLine` is false in the
+  webview). The core's `get_connectivity` is not the gate — relays
+  refusing and no network both land near 1000, and relays refusing is
+  when picking another relay helps. A dial
   that never returns is still inside
   `connect`; the button's bind applies on the next wake. The order is this
   send order (pin first, or last during the 300s backoff), not the
