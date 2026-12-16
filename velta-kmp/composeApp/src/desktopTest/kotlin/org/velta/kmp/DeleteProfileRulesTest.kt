@@ -143,6 +143,9 @@ class DeleteProfileRulesTest {
                     yield()
                 }
             }
+            // stop/start are recorded before accountId flips. setSyncOnly
+            // reads accountId; acting earlier stops the new profile instead.
+            withTimeout(10_000) { while (h.model.accountId != 2L) yield() }
 
             val off = h.transport.requests.size
             h.model.setSyncOnly(false)
