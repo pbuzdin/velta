@@ -1857,24 +1857,20 @@ export class ChatView {
 
   // #392 cut down to a button: hidden until an own send in this chat has
   // been pending for 20s, then the same dialog as the failed bubble.
-  // #856: also hidden while the core is known-offline — a retry cannot go
-  // out, so the 20s timer alone must not surface the button. No value yet
-  // (first seconds, old cores) keeps it.
+  // #856: also hidden while the platform reports no network at all
+  // (navigator.onLine in the webview — web, desktop, and PWA alike). The
+  // core's get_connectivity cannot be the gate: relays refusing and no
+  // network both land near 1000, and relays refusing is exactly when
+  // picking another relay helps. Unknown (onLine undefined) keeps it; the
+  // 1s _stuckTimer below picks the flips up.
   _syncStuckRelay() {
     const btn = document.getElementById("btn-other-relay");
     if (!btn) return;
     const open = this.chat && !this.chat.isP2p;
     const stuck = open ? stuckOutgoing(this.items, Date.now()) : null;
     this._stuckMsg = stuck;
-    const online = this._connectivity == null || this._connectivity >= 2000;
+    const online = navigator.onLine !== false;
     btn.hidden = !stuck || !online;
-  }
-
-  // app.js feeds every get_connectivity value here (connectivity-changed,
-  // boot refresh, slow poll).
-  _relayConnectivity(v) {
-    this._connectivity = v;
-    this._syncStuckRelay();
   }
 
   // Failed outgoing rows carry a red reason badge in the meta row + a

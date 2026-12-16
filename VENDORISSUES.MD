@@ -1053,8 +1053,11 @@ Web: a third button on the failed bubble and a context-menu item open a
 modal with "Next relay" and each live relay's address
 (`app/js/relay-retry.js`). The composer shows that dialog's button only
 after an own message in the open chat has been pending for 20 seconds and
-the core is not known-offline (`get_connectivity` >= 2000, or no value
-yet). The always-on tray from #392 is not built. On touch the bubble's action buttons move under
+the platform reports a network (`navigator.onLine` in the webview — web,
+desktop, and PWA alike). The core's `get_connectivity` is deliberately
+not the gate: relays refusing and no network both land near 1000, and
+relays refusing is exactly when picking another relay helps.
+The always-on tray from #392 is not built. On touch the bubble's action buttons move under
 the bubble, 44px each. KMP has the same item in the message sheet and the
 same dialog (`RelayRetry.kt`); the RPC goes through the JSON-lines shim,
 which needed no change. Reputation order is #393 and is not in this patch.

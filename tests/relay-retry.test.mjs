@@ -11,7 +11,6 @@ const transports = [
 
 const css = readFileSync(new URL("../app/css/main.css", import.meta.url), "utf8");
 const chatView = readFileSync(new URL("../app/js/chat-view.js", import.meta.url), "utf8");
-const appJs = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
 const html = readFileSync(new URL("../app/index.html", import.meta.url), "utf8");
 
 test("skips the relay that failed and paused relays", () => {
@@ -62,13 +61,14 @@ test("the composer button stays hidden until a send is stuck, then opens the dia
   assert.match(chatView, /if \(this\._stuckMsg\) this\._retryOtherRelay\(this\._stuckMsg\)/);
 });
 
-test("#856: the composer button hides while the core is known-offline", () => {
-  // get_connectivity 1000 (NOT_CONNECTED) hides; CONNECTING+ and "no value
-  // yet" keep the button. app.js feeds every value into chat-view.
-  assert.match(chatView, /const online = this\._connectivity == null \|\| this\._connectivity >= 2000;/);
+test("#856: the composer button hides only when the platform has no network", () => {
+  // navigator.onLine separates "no network" (hide) from "relays refusing"
+  // (show — picking another relay helps). get_connectivity cannot tell the
+  // two apart, so it is not the gate; the 1s _stuckTimer picks up flips.
+  assert.match(chatView, /const online = navigator\.onLine !== false;/);
   assert.match(chatView, /btn\.hidden = !stuck \|\| !online;/);
-  assert.match(chatView, /_relayConnectivity\(v\) \{\r?\n    this\._connectivity = v;/);
-  assert.match(appJs, /chatView\?\._relayConnectivity\?\.\(value\);/);
+  assert.doesNotMatch(chatView, /_relayConnectivity/);
+  assert.doesNotMatch(chatView, /_connectivity >= 2000/);
 });
 
 test("a Loop chat keeps two buttons; a relay chat gets the relay one", () => {
