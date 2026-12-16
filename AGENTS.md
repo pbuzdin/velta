@@ -12,7 +12,7 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 ---
 
-**Unreleased: v1.5.15 (untagged).** The version on master is 1.5.15; `v1.5.14` is the latest release. What landed since then is listed in [docs/agents/release-history.md](agents/release-history.md) ("Unreleased: v1.5.15") and, user-facing, in `.github/release-notes/v1.5.15.md`.
+**Unreleased: v1.5.16 (untagged).** The version on master is 1.5.16; `v1.5.15` is the latest release. What landed in that release is listed in [docs/agents/release-history.md](agents/release-history.md) and, user-facing, in `.github/release-notes/v1.5.15.md`.
 
 ---
 
@@ -54,7 +54,7 @@ build/test commands, and conventions as they actually exist in this checkout.
   Velta Dash offers a file over 6 MB to a proven 1:1 contact and can fetch a received card. Open unseals the blob. Android only, and only when the bundled shim includes Dash.
     Two-pane chat layout from 721dp on tablets and desktop windows, like the web (#805, web #801).
 Desktop has no PIN.
-  `versionName` is 0.9.0. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
+  `versionName` is 1.1.1. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
   from deltachat-android or ArcaneChat Android may be reused: keep
   copyright headers, add an upstream path and a commit comment, and list
   each source in `velta-kmp/THIRD_PARTY.md`. Next is N4 (release signing;
