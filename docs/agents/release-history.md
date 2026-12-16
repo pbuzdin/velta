@@ -2,11 +2,12 @@
 
 Extracted from AGENTS.md (top-of-file "Shipped in" block). Engineering summaries per release; user-facing notes live in `.github/release-notes/` and the website news posts.
 
-## Unreleased: v1.5.15 (untagged)
+## Shipped in v1.5.15
 
-The version on master is `1.5.15`, but there is no `v1.5.15` tag or release
-yet. `v1.5.14` (2026-12-10, `8b9b75a2`) is the latest release. This section
-lists what landed on master after it, through #829 (2026-12-13).
+`v1.5.15` was released on 2026-12-16 from master on core 2.69.0. It follows
+`v1.5.14` (2026-12-10, `8b9b75a2`). This section lists what landed on master
+after `v1.5.14`, through #848 (2026-12-16). Core 2.70.0 (#845) and 2.71.0
+(#849) are not part of it.
 
 User-facing notes are `.github/release-notes/v1.5.15.md`.
 
@@ -43,6 +44,20 @@ User-facing notes are `.github/release-notes/v1.5.15.md`.
 | CI: advanced CodeQL, weekly | #829 | One advanced workflow `.github/workflows/codeql.yml` scans actions, javascript-typescript, python and rust with `build-mode: none` and the security-and-quality queries, skipping `core/`, vendored and generated paths (`.github/codeql/codeql-config.yml`). It replaces `codeql-rust.yml`. Triggers: weekly (Mon 03:23 UTC) and manual dispatch only, no push or PR runs. After merge GitHub's default setup was switched to not-configured so uploads are accepted. Kotlin is not scanned (would need a full Android build). The v1.5.12 "CodeQL Rust" row below describes the old setup. |
 | Chat sync gap on open chats | #836 (Refs #836), #837 | `onMsgsChanged` diffed only the newest 40 messages and appended `id > maxId`, so a sync flush bigger than 40 (initial sync, backlog catch-up, restored account) glued the newest rows on across a silent hole: `hasNewer` stayed false, go-down never appeared, skipped rows surfaced only on reopen. The window is now kept a contiguous segment of the core id list: a diff page that does not connect to the window triggers a bounded seam fill (`afterId`, id-list order, 3 pages/event); what one event cannot bridge hands off — bottom-parked users get the rebuilt tail (`_reloadTail`), scrolled-up readers keep the contiguous prefix and the go-down/`_loadNewer` machinery pages forward in order. Steady state (bursts within one page) is unchanged and fetches no fill pages. `tests/chat-msg-update-hardening.test.mjs` pins the 250-message burst, the fits-one-page burst, and the budget-exceeded tail rebuild. |
 | PWA links in a new window; iframe in-app browser removed | #832 (Refs #830, supersedes #830) | `openInAppBrowser` (`app/js/inapp-browser.js`) is the single entry for http(s) links (bubble, HTML-mail, dontkillmyapp and push-section links). Without `__TAURI__` (PWA, any OS including Android Chrome) it calls `window.open(url, "_blank", "noopener")`. Tauri Android keeps Custom Tab (`open_in_app_browser`) → native WebView (`open_webview_browser`), then falls back to the system browser (`plugin:opener|open_url`, then `window.open`). Tauri desktop: opener plugin, then `window.open`. Non-http(s) URLs are ignored. `openIframeOverlay`, its styles, history entry and the ru/fr "Open in system browser" / "Loading page" strings are removed (`ICON.openExternal` stays: KMP's generated `VeltaIcons.kt` mirrors all of `icons.js`); `openHttp` in chat-view.js no longer branches on `isAndroid()` and its `openExternal` helper is gone. `fetch_page_title` stays in the shell, unused by the UI. `tests/inapp-browser.test.mjs`. |
+| CI: CodeQL data-filter extraction | #831 | `tools/apply-core-patches.py` always extracts the upstream core tarball with the `data` tar filter (CodeQL 37). |
+| KMP glass header corners and frost | #833 | The AGSL lens fades the refraction shift out within 72dp of the top-left and top-right corners of the square header plate, removing diagonal shards; the frost uses `RenderEffect.createChainEffect` with a 12dp Gaussian blur (`TileMode.CLAMP`) before the lens instead of 17 sparse ring samples, so content under the header no longer aliases into blocks (API 33+). |
+| KMP double toast on Settings/Profile | #834 | `ChatMenuHost` skips the shared toast on Settings and Profile as well as on the chat screen, so those screens no longer draw it twice. |
+| KMP device chat composer | #835 | The device messages chat draws no composer and no reply card; it is marked read-only in `sheetChat`, so swipe, menu and thread reply cannot target it. |
+| Partially synced message windows | #838 (Refs #836) | Follow-up to #837: a partial window (`hasNewer`) no longer skips `msgs-changed`; it continues catch-up through contiguous `afterId` pages (`_loadNewer`) within the burst limiter. Tail refreshes compare the canonical `_rowSignature` (with replies), so late quote metadata updates existing rows. |
+| KMP animated WebP stickers and GIFs | #839 | `AnimatedImageIfAny` plays animated files in a loop on Android 9+ (API 28, `ImageDecoder`/`AnimatedImageDrawable`) in bubbles and the image viewer, unsealing sealed blobs first; still images, Android 8.x and desktop keep the static bitmap. |
+| KMP sticker sender name clipped | #840 | The transparent sticker bubble uses `RectangleShape`, so the Material `Surface` no longer clips the first letter of the sender name at the rounded corner. |
+| KMP drawer header identity, menu button cross | #841 | New `selfIdentity` state loaded when the drawer opens (display name, `selfavatar`, self contact colour and picture); the head shows the profile name instead of the address. While the drawer is open the bottom-bar button crossfades to a close icon and its label becomes "Close menu". |
+| Tablet emoji tray horizontal scroll | #842 | `.msg-emoji-grid` uses `repeat(8, minmax(0, 1fr))`, `min-width: 0` on buttons and `overflow-x: hidden`, so the 8 columns fit the 280px tablet popover. |
+| KMP QR codes in landscape/tablet | #843 | `BrandedQrSquare` sizes the square to `min(width, height)`, capped at 360dp, centred; the second-device sheet, "Your QR code" and the group invite dialog scroll vertically. `QrSquareSideTest`. |
+| KMP drawer fingerprint avatar | #844 (Refs #841) | #841 read the own key with `get_contact_encryption_info(account, 1)`, which core refuses for SELF, so the fingerprint was always null. It now reads `make_vcard([1])` like the web drawer and computes the OpenPGP fingerprint (v4 SHA-1, v6 SHA-256). `SelfFingerprintTest`. |
+| Android backup export fails at 99% | #847 | `copy_path_to_content_uri` allocated a new JNI `byte[]` per 64 KiB chunk on a thread whose local refs are never released, exhausting the Java heap on large backups (`OutOfMemoryError`, reported as "Java exception was thrown"). It reuses one `byte[]`; `jni_error_text` reports class, message and causes, and export failures go to velta.log and the Diagnostics chat. |
+| KMP one expand link per bubble | #848 | A message with a stored original (`hasHtml`) is not clamped and shows only "Show Full Message…", matching web/Tauri; long plain text keeps "Read more" / "Show less". `bubbleFoldsLongText` / `bubbleMaxLines` in `Markdown.kt`, `MarkdownTest`. |
+
 
 ## Shipped in v1.5.13
 
