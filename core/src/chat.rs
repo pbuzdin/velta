@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use strum_macros::EnumIter;
 
 use crate::blob::BlobObject;
-use crate::chatlist::Chatlist;
 use crate::chatlist_events;
 use crate::color::str_to_color;
 use crate::config::Config;
@@ -315,6 +314,10 @@ impl ChatId {
         param: Option<String>,
         timestamp: i64,
     ) -> Result<Self> {
+        ensure!(
+            !grpid.is_empty(),
+            "Can't create {chattype} without group ID"
+        );
         let grpname = sanitize_single_line(grpname);
         let timestamp = cmp::min(timestamp, time());
         let row_id =
@@ -519,6 +522,7 @@ impl ChatId {
             None,
             None,
             None,
+            None,
         )
         .await?;
         Ok(())
@@ -537,6 +541,7 @@ impl ChatId {
             SystemMessage::Unknown,
             Some(sort_timestamp),
             time(),
+            None,
             None,
             None,
             None,
@@ -1012,122 +1017,6 @@ SELECT id, rfc724_mid, pre_rfc724_mid, timestamp, ?, 1 FROM msgs WHERE chat_id=?
         Ok(timestamp)
     }
 
-    /// Returns a list of active similar chat IDs sorted by similarity metric.
-    ///
-    /// Jaccard similarity coefficient is used to estimate similarity of chat member sets.
-    ///
-    /// Chat is considered active if something was posted there within the last 42 days.
-    #[expect(clippy::arithmetic_side_effects)]
-    pub async fn get_similar_chat_ids(self, context: &Context) -> Result<Vec<(ChatId, f64)>> {
-        // Count number of common members in this and other chats.
-        let intersection = context
-            .sql
-            .query_map_vec(
-                "SELECT y.chat_id, SUM(x.contact_id = y.contact_id)
-                 FROM chats_contacts as x
-                 JOIN chats_contacts as y
-                 WHERE x.contact_id > 9
-                   AND y.contact_id > 9
-                   AND x.add_timestamp >= x.remove_timestamp
-                   AND y.add_timestamp >= y.remove_timestamp
-                   AND x.chat_id=?
-                   AND y.chat_id<>x.chat_id
-                   AND y.chat_id>?
-                 GROUP BY y.chat_id",
-                (self, ChatId::LAST_SPECIAL),
-                |row| {
-                    let chat_id: ChatId = row.get(0)?;
-                    let intersection: f64 = row.get(1)?;
-                    Ok((chat_id, intersection))
-                },
-            )
-            .await
-            .context("failed to calculate member set intersections")?;
-
-        let chat_size: HashMap<ChatId, f64> = context
-            .sql
-            .query_map_collect(
-                "SELECT chat_id, count(*) AS n
-                 FROM chats_contacts
-                 WHERE contact_id > ? AND chat_id > ?
-                 AND add_timestamp >= remove_timestamp
-                 GROUP BY chat_id",
-                (ContactId::LAST_SPECIAL, ChatId::LAST_SPECIAL),
-                |row| {
-                    let chat_id: ChatId = row.get(0)?;
-                    let size: f64 = row.get(1)?;
-                    Ok((chat_id, size))
-                },
-            )
-            .await
-            .context("failed to count chat member sizes")?;
-
-        let our_chat_size = chat_size.get(&self).copied().unwrap_or_default();
-        let mut chats_with_metrics = Vec::new();
-        for (chat_id, intersection_size) in intersection {
-            if intersection_size > 0.0 {
-                let other_chat_size = chat_size.get(&chat_id).copied().unwrap_or_default();
-                let union_size = our_chat_size + other_chat_size - intersection_size;
-                let metric = intersection_size / union_size;
-                chats_with_metrics.push((chat_id, metric))
-            }
-        }
-        chats_with_metrics.sort_unstable_by(|(chat_id1, metric1), (chat_id2, metric2)| {
-            metric2
-                .partial_cmp(metric1)
-                .unwrap_or(chat_id2.cmp(chat_id1))
-        });
-
-        // Select up to five similar active chats.
-        let mut res = Vec::new();
-        let now = time();
-        for (chat_id, metric) in chats_with_metrics {
-            if let Some(chat_timestamp) = chat_id.get_timestamp(context).await?
-                && now > chat_timestamp + 42 * 24 * 3600
-            {
-                // Chat was inactive for 42 days, skip.
-                continue;
-            }
-
-            if metric < 0.1 {
-                // Chat is unrelated.
-                break;
-            }
-
-            let chat = Chat::load_from_db(context, chat_id).await?;
-            if chat.typ != Chattype::Group {
-                continue;
-            }
-
-            match chat.visibility {
-                ChatVisibility::Normal | ChatVisibility::Pinned => {}
-                ChatVisibility::Archived => continue,
-            }
-
-            res.push((chat_id, metric));
-            if res.len() >= 5 {
-                break;
-            }
-        }
-
-        Ok(res)
-    }
-
-    /// Returns similar chats as a [`Chatlist`].
-    ///
-    /// [`Chatlist`]: crate::chatlist::Chatlist
-    pub async fn get_similar_chatlist(self, context: &Context) -> Result<Chatlist> {
-        let chat_ids: Vec<ChatId> = self
-            .get_similar_chat_ids(context)
-            .await
-            .context("failed to get similar chat IDs")?
-            .into_iter()
-            .map(|(chat_id, _metric)| chat_id)
-            .collect();
-        let chatlist = Chatlist::from_chat_ids(context, &chat_ids).await?;
-        Ok(chatlist)
-    }
-
     pub(crate) async fn get_param(self, context: &Context) -> Result<Params> {
         let res: Option<String> = context
             .sql
@@ -1541,7 +1430,7 @@ impl Chat {
             let contact_ids = get_chat_contacts(context, self.id).await?;
             if let Some(contact_id) = contact_ids.first() {
                 let contact = Contact::get_by_id(context, *contact_id).await?;
-                if contact.is_key_contact() && contact.public_key(context).await?.is_none() {
+                if contact.public_key(context).await?.is_none() {
                     return Ok(Some(reason));
                 }
             }
@@ -2560,7 +2449,7 @@ async fn prepare_msg_blob(context: &Context, msg: &mut Message) -> Result<()> {
     // running numbers, etc.
     let filename: String = match viewtype_orig {
         Viewtype::Voice => format!(
-            "voice-messsage_{}.{suffix}",
+            "voice-message_{}.{suffix}",
             chrono::Utc
                 .timestamp_opt(msg.timestamp_sort, 0)
                 .single()
@@ -2708,7 +2597,9 @@ async fn prepare_send_msg(
             msg.param.get_int(Param::Reaction).unwrap_or_default() != 0
                 || matches!(
                     msg.param.get_cmd(),
-                    SystemMessage::MemberRemovedFromGroup | SystemMessage::SecurejoinMessage
+                    SystemMessage::MemberRemovedFromGroup
+                        | SystemMessage::SecurejoinMessage
+                        | SystemMessage::IrohNodeAddr
                 )
         }
         CantSendReason::MissingKey => msg
@@ -2781,7 +2672,7 @@ async fn prepare_send_msg(
 /// Pre-Message is a small message with metadata which announces a larger Post-Message.
 /// Post-Messages are not downloaded in the background.
 ///
-/// If pre-message is not nessesary, this returns `None` as the 0th value.
+/// If pre-message is not necessary, this returns `None` as the 0th value.
 async fn render_mime_message_and_pre_message(
     context: &Context,
     msg: &mut Message,
@@ -2859,8 +2750,7 @@ async fn create_send_msg_jobs(context: &Context, msg: &mut Message) -> Result<Ve
         || (!msg
             .param
             .get_bool(Param::ForcePlaintext)
-            .unwrap_or_default()
-            && context.get_config_bool(Config::ForceEncryption).await?);
+            .unwrap_or_default());
     let mimefactory = match MimeFactory::from_msg(context, msg.clone()).await {
         Ok(mf) => mf,
         Err(err) => {
@@ -2908,27 +2798,8 @@ async fn create_send_msg_jobs(context: &Context, msg: &mut Message) -> Result<Ve
     let (queued_msg, side_effects) = queued_msg_pair;
 
     if needs_encryption && !is_encrypted {
-        let addr = context.get_primary_self_addr().await?;
-        let text =
-            stock_str::unencrypted_email(context, addr.split('@').nth(1).unwrap_or_default()).await;
-        message::set_msg_failed(context, msg, &text).await?;
-        add_info_msg_with_cmd(
-            context,
-            msg.chat_id,
-            &text,
-            SystemMessage::InvalidUnencryptedMail,
-            Some(msg.timestamp_sort),
-            msg.timestamp_sort,
-            None,
-            None,
-            None,
-        )
-        .await?;
-        bail!(
-            "e2e encryption unavailable {} - {:?}",
-            msg.id,
-            needs_encryption
-        );
+        message::set_msg_failed(context, msg, "Can't send unencrypted messages.").await?;
+        bail!("Can't send unencrypted messages {}", msg.id);
     }
 
     msg.subject.clone_from(&side_effects.subject);
@@ -3637,27 +3508,18 @@ pub async fn get_admin_contact_id(context: &Context, grpid: &str) -> Result<Opti
     Ok(contact_id)
 }
 
-/// Creates an unencrypted group chat.
-pub async fn create_group_unencrypted(context: &Context, name: &str) -> Result<ChatId> {
-    create_group_ext(context, Sync, String::new(), name).await
-}
-
 /// Creates a group chat.
 ///
-/// * `sync` - Whether a multi-device synchronization message should be sent. Ignored for
-///   unencrypted chats currently.
-/// * `grpid` - Group ID. Iff nonempty, the chat is encrypted (with key-contacts).
+/// * `sync` - Whether a multi-device synchronization message should be sent.
+/// * `grpid` - ID that identifies this group. It is the same on all devices of all members.
 /// * `name` - Chat name.
-///
-/// NB: Unencrypted chats with similar names and the same members are merged on other devices, but
-/// usually users don't create such chats and look up the existing one instead, so chat split on the
-/// first device is acceptable.
 pub(crate) async fn create_group_ext(
     context: &Context,
     sync: sync::Sync,
     grpid: String,
     name: &str,
 ) -> Result<ChatId> {
+    ensure!(!grpid.is_empty(), "Can't create group without group ID");
     let mut chat_name = sanitize_single_line(name);
     if chat_name.is_empty() {
         // We can't just fail because the user would lose the work already done in the UI like
@@ -3690,24 +3552,17 @@ pub(crate) async fn create_group_ext(
     chatlist_events::emit_chatlist_changed(context);
     chatlist_events::emit_chatlist_item_changed(context, chat_id);
 
-    if !grpid.is_empty() {
-        // Add "Messages are end-to-end encrypted." message.
-        chat_id.add_e2ee_notice(context, timestamp).await?;
-    }
+    // Add "Messages are end-to-end encrypted." message.
+    chat_id.add_e2ee_notice(context, timestamp).await?;
 
     if !context.get_config_bool(Config::Bot).await?
         && !context.get_config_bool(Config::SkipStartMessages).await?
     {
-        let text = if !grpid.is_empty() {
-            // Add "Others will only see this group after you sent a first message." message.
-            stock_str::new_group_send_first_message(context)
-        } else {
-            // Add "Messages in this chat use classic email and are not encrypted." message.
-            stock_str::chat_unencrypted_explanation(context)
-        };
+        // Add "Others will only see this group after you sent a first message." message.
+        let text = stock_str::new_group_send_first_message(context);
         chat_id.add_start_info_message(context, &text).await?;
     }
-    if let (true, true) = (sync.into(), !grpid.is_empty()) {
+    if sync.into() {
         let id = SyncId::Grpid(grpid);
         let action = SyncAction::CreateGroupEncrypted(chat_name);
         self::sync(context, id, action).await.log_err(context).ok();
@@ -3929,7 +3784,7 @@ pub(crate) async fn remove_from_chat_contacts_table(
 ///
 /// Note that if we call this function,
 /// and then receive a message from another device
-/// that doesn't know that this this member was removed
+/// that doesn't know that this member was removed
 /// then the group membership algorithm will wrongly re-add this member.
 pub(crate) async fn remove_from_chat_contacts_table_without_trace(
     context: &Context,
@@ -4113,7 +3968,7 @@ ORDER BY timestamp DESC, id DESC -- final ORDER BY is needed as UNION does not g
             (
                 chat_id,
                 Viewtype::Webxdc,
-                constants::N_MSGS_TO_NEW_BROADCAST_MEMBER,
+                constants::N_MSGS_TO_NEW_BROADCAST_MEMBER as u32,
                 ContactId::INFO,
             ),
             |row: &rusqlite::Row| Ok(row.get::<_, MsgId>(0)?),
@@ -4879,7 +4734,7 @@ pub(crate) async fn resend_msgs_ext(
             msg.param.set(Param::Arg4, to_fingerprint.clone());
             if let Some(json) = broadcast_reactions::render_json(context, &[msg.id]).await? {
                 // The returned reaction array for the message may be empty,
-                // so rejoining members get reactions cleared as neccessary.
+                // so rejoining members get reactions cleared as necessary.
                 msg.param.set(Param::BroadcastReactions, json);
             }
         }
@@ -4950,6 +4805,7 @@ pub(crate) async fn get_chat_id_by_grpid(
     context: &Context,
     grpid: &str,
 ) -> Result<Option<(ChatId, Blocked)>> {
+    ensure!(!grpid.is_empty(), "Can't lookup empty group ID");
     context
         .sql
         .query_row_optional(
@@ -5192,8 +5048,10 @@ pub(crate) async fn add_info_msg_with_cmd(
     parent: Option<&Message>,
     from_id: Option<ContactId>,
     added_removed_id: Option<ContactId>,
+    // Message-ID to use or None to create one
+    rfc724_mid: Option<&str>,
 ) -> Result<MsgId> {
-    let rfc724_mid = create_outgoing_rfc724_mid();
+    let rfc724_mid = rfc724_mid.map_or_else(create_outgoing_rfc724_mid, str::to_string);
     let ephemeral_timer = chat_id.get_ephemeral_timer(context).await?;
 
     let mut param = Params::new();
@@ -5251,6 +5109,7 @@ pub(crate) async fn add_info_msg(context: &Context, chat_id: ChatId, text: &str)
         SystemMessage::Unknown,
         None,
         time(),
+        None,
         None,
         None,
         None,

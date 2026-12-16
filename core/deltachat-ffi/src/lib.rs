@@ -1338,33 +1338,6 @@ pub unsafe extern "C" fn dc_get_fresh_msg_cnt(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dc_get_similar_chatlist(
-    context: *mut dc_context_t,
-    chat_id: u32,
-) -> *mut dc_chatlist_t {
-    if context.is_null() {
-        eprintln!("ignoring careless call to dc_get_similar_chatlist()");
-        return ptr::null_mut();
-    }
-    let context = unsafe { &*context };
-
-    let chat_id = ChatId::new(chat_id);
-    match block_on(chat_id.get_similar_chatlist(context))
-        .context("failed to get similar chatlist")
-        .log_err(context)
-    {
-        Ok(list) => {
-            let ffi_list = ChatlistWrapper {
-                context: context.clone(),
-                list,
-            };
-            Box::into_raw(Box::new(ffi_list))
-        }
-        Err(_) => ptr::null_mut(),
-    }
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dc_estimate_deletion_cnt(
     context: *mut dc_context_t,
     from_server: libc::c_int,
@@ -2543,14 +2516,18 @@ pub unsafe extern "C" fn dc_get_locations(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dc_create_qr_svg(payload: *const libc::c_char) -> *mut libc::c_char {
-    if payload.is_null() {
+pub unsafe extern "C" fn dc_create_qr_svg(
+    context: *mut dc_context_t,
+    payload: *const libc::c_char,
+) -> *mut libc::c_char {
+    if context.is_null() || payload.is_null() {
         eprintln!("ignoring careless call to dc_create_qr_svg()");
         return "".strdup();
     }
+    let ctx = unsafe { &*context };
 
-    create_qr_svg(&to_string_lossy(payload))
-        .unwrap_or_else(|_| "".to_string())
+    block_on(create_qr_svg(ctx, &to_string_lossy(payload)))
+        .unwrap_or_log_default(ctx, "Failed to create QR code")
         .strdup()
 }
 
@@ -3682,7 +3659,7 @@ pub unsafe extern "C" fn dc_msg_set_file_and_deduplicate(
     msg: *mut dc_msg_t,
     file: *const libc::c_char,
     name: *const libc::c_char,
-    filemime: *const libc::c_char,
+    _filemime: *const libc::c_char,
 ) {
     if msg.is_null() || file.is_null() {
         eprintln!("ignoring careless call to dc_msg_set_file_and_deduplicate()");
@@ -3696,7 +3673,6 @@ pub unsafe extern "C" fn dc_msg_set_file_and_deduplicate(
             &ffi_msg.context,
             unsafe { as_path(file) },
             to_opt_string_lossy(name).as_deref(),
-            to_opt_string_lossy(filemime).as_deref(),
         )
         .context("Failed to set file")
         .log_err(&ffi_msg.context)

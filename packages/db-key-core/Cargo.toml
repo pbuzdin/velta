@@ -16,7 +16,7 @@ edition = "2021"
 # vendored OpenSSL) so cargo builds one SQLCipher for everything.
 
 [dependencies]
-rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -351,11 +351,19 @@ export function reencodeCoreQrSvg(svg, text) {
 // group, a 96px badge dead-centre. Swap it for the Velta logo on a dark
 // disc inside a white ring (quiet zone so the finder-free centre still
 // reads; ~6% of the QR area, well under the Medium-or-better ECC budget).
-const CORE_LOGO = /<g transform="translate\(208,208\) scale\(2\)">[\s\S]*<\/g>(\s*<\/svg>\s*)$/;
+const CORE_LOGO = /<g\s+transform="translate\(208,208\) scale\(2\)"\s*>[\s\S]*<\/g>(\s*<\/svg>\s*)$/;
 export const VELTA_QR_LOGO = '<g data-velta-logo><circle cx="256" cy="256" r="56" fill="#fff"/><circle cx="256" cy="256" r="48" fill="#1c1c1c"/><image href="./icons/v-logo.svg" x="232" y="234" width="48" height="48"/></g>';
+// Core 2.70+ (#8977) draws an avatar, an icon (proxy, backup) or nothing
+// after the QR group instead of the Delta Chat logo; that overlay is
+// replaced the same way so every create_qr_svg QR carries the Velta logo.
+// The core's SVG writer (tagger) emits doubled spaces (`<g  transform=... >`),
+// so these two logo patterns are whitespace-tolerant.
+const CORE_QR_OVERLAY = /(<g\s+transform="translate\(48,48\)"\s*>\s*<path\s+style="fill:#000000"[^>]*?\/?>(?:<\/path>)?\s*<\/g>)[\s\S]*?(\s*<\/svg>\s*)$/;
 export function brandCoreQrSvg(svg) {
-  if (!svg || !CORE_LOGO.test(svg)) return svg;
-  return svg.replace(CORE_LOGO, (_, tail) => VELTA_QR_LOGO + tail);
+  if (!svg) return svg;
+  if (CORE_LOGO.test(svg)) return svg.replace(CORE_LOGO, (_, tail) => VELTA_QR_LOGO + tail);
+  if (/data-velta-logo/.test(svg) || !/viewBox="0 0 512 512"/.test(svg)) return svg;
+  return svg.replace(CORE_QR_OVERLAY, (_, qr, tail) => qr + VELTA_QR_LOGO + tail);
 }
 
 // Brand ANY QR svg: core-branded ones swap via brandCoreQrSvg; bare ones

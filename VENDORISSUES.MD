@@ -687,6 +687,13 @@ not re-wrapped yet; no caller exists today (jsonrpc does not expose
 change_passphrase), and the feature that exposes it ships the re-wrap
 migration.
 
+Addendum (core 2.70.0, 2026-12-16): upstream's new QR-code overlay
+(`get_overlay`, upstream #8977) read the chat or contact avatar with
+`tokio::fs::read` and embedded the VLTA ciphertext as a JPEG. Op "#22 …
+qr_code_generator.rs, hunk 33a" reads it through `open_blob` (a missing file
+still degrades to the letter avatar with upstream's warning); hunk 33b tests
+a keyed avatar.
+
 ### 23. Automatic relay onboarding is opt-in (core configure + Relays modal)
 
 **Tracker: pbuzdin/velta#284. Status: patched locally (quilt ops "#23 autorelay opt-in …", 1 op, 1 file).**
@@ -1073,7 +1080,8 @@ already derives schemas and exposes `CommandApi::openrpc_specification()`,
 but the bindings build script only wrote TypeScript and Qt output. The build
 now writes `typescript/generated/openrpc.json` in the same pass and creates
 both generated directories when absent. The artifact contains 189 methods on
-core 2.69.0 and remains generated, not checked in. Upstream candidate: the
+core 2.69.0 (2.70.0 removed `get_similar_chat_ids` and
+`create_group_chat_unencrypted`) and remains generated, not checked in. Upstream candidate: the
 `fs::write` addition is runtime-neutral and can live upstream.
 
 ## #741 — periodic live refresh transfers every message ID

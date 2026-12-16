@@ -26,6 +26,8 @@ migrate_key_contacts - hunk obsolete. image_metadata refactor unchanged.
 WASM-CORE: prototype 0005, 0006, 0007, 0010 (MPL ideas).
 Native impact: mechanical call-site refactors, no behaviour change
 (full lib nextest 1135/1135 on the copy).
+
+2.70 refresh: key.rs generate_keypair re-anchored (upstream added the Autocrypt 2 branch after the timer) and the migrations.rs tools import re-anchored (upstream added ConnectionExt above it).
 ---
  deltachat-ratelimit/Cargo.toml |   1 +
  deltachat-ratelimit/src/lib.rs |  15 ++--
@@ -44,8 +46,7 @@ Native impact: mechanical call-site refactors, no behaviour change
  src/sql/migrations.rs          |   4 +-
  src/sql/pool/wal_checkpoint.rs |   8 +-
  src/tools.rs                   |  61 +++++++++++++-
- 18 files changed, 350 insertions(+), 50 deletions(-)
- create mode 100644 src/net/ws_tcp.rs
+ 17 files changed, 284 insertions(+), 27 deletions(-)
 
 diff --git a/deltachat-ratelimit/Cargo.toml b/deltachat-ratelimit/Cargo.toml
 index 9556177..a406230 100644
@@ -81,7 +82,7 @@ index 497cc83..bef63c4 100644
      }
  
      /// Returns a new rate limiter with given current time for testing purposes.
-@@ -58,7 +63,7 @@ impl Ratelimit {
+@@ -58,7 +63,7 @@ fn can_send_at(&self, now: SystemTime) -> bool {
      ///
      /// This method takes mutable reference
      pub fn can_send(&self) -> bool {
@@ -90,7 +91,7 @@ index 497cc83..bef63c4 100644
      }
  
      fn send_at(&mut self, now: SystemTime) {
-@@ -72,7 +77,7 @@ impl Ratelimit {
+@@ -72,7 +77,7 @@ fn send_at(&mut self, now: SystemTime) {
      /// by the user and should not be rate limited. However, sending messages when over quota
      /// further postpones the time when it will be allowed to send low priority messages.
      pub fn send(&mut self) {
@@ -99,7 +100,7 @@ index 497cc83..bef63c4 100644
      }
  
      fn until_can_send_at(&self, now: SystemTime) -> Duration {
-@@ -88,7 +93,7 @@ impl Ratelimit {
+@@ -88,7 +93,7 @@ fn until_can_send_at(&self, now: SystemTime) -> Duration {
  
      /// Calculates the time until `can_send` will return `true`.
      pub fn until_can_send(&self) -> Duration {
@@ -118,10 +119,10 @@ index 497cc83..bef63c4 100644
          let mut ratelimit = Ratelimit::new_at(Duration::new(60, 0), 3.0, now);
          assert!(ratelimit.can_send_at(now));
 diff --git a/src/context.rs b/src/context.rs
-index 7f7cdb5..40f3ef6 100644
+index 52cd72d..6508a51 100644
 --- a/src/context.rs
 +++ b/src/context.rs
-@@ -519,7 +519,7 @@ pub(crate) fn with_blobdir(
+@@ -527,7 +527,7 @@ pub(crate) fn with_blobdir(
              restart_io_after_fetch: AtomicBool::new(false),
              server_id: RwLock::new(None),
              metadata: RwLock::new(BTreeMap::new()),
@@ -130,7 +131,7 @@ index 7f7cdb5..40f3ef6 100644
              last_error: parking_lot::RwLock::new("".to_string()),
              migration_error: parking_lot::RwLock::new(None),
              push_subscriber,
-@@ -620,7 +620,7 @@ pub async fn background_fetch(&self) -> Result<()> {
+@@ -627,7 +627,7 @@ pub async fn background_fetch(&self) -> Result<()> {
              return Ok(());
          }
  
@@ -139,7 +140,7 @@ index 7f7cdb5..40f3ef6 100644
          info!(self, "background_fetch started.");
  
          if self.scheduler.is_running().await {
-@@ -822,7 +822,7 @@ pub async fn stop_ongoing(&self) {
+@@ -903,7 +903,7 @@ pub async fn stop_ongoing(&self) {
                  }
                  info!(self, "Signaling the ongoing process to stop ASAP.",);
                  *s = RunningState::ShallStop {
@@ -149,10 +150,10 @@ index 7f7cdb5..40f3ef6 100644
              }
              RunningState::ShallStop { .. } | RunningState::Stopped => {
 diff --git a/src/imap.rs b/src/imap.rs
-index d6aad8b..982d1f7 100644
+index 0c371f8..d76346a 100644
 --- a/src/imap.rs
 +++ b/src/imap.rs
-@@ -258,7 +258,7 @@ pub fn transport_id(&self) -> u32 {
+@@ -287,7 +287,7 @@ pub fn transport_id(&self) -> u32 {
      /// instead if you are going to actually use connection rather than trying connection
      /// parameters.
      pub(crate) async fn connect(&mut self, context: &Context) -> Result<Session> {
@@ -161,7 +162,7 @@ index d6aad8b..982d1f7 100644
          let until_can_send = max(
              min(self.conn_last_try, now)
                  .checked_add(Duration::from_millis(self.conn_backoff_ms))
-@@ -300,7 +300,7 @@ pub(crate) async fn connect(&mut self, context: &Context) -> Result<Session> {
+@@ -329,7 +329,7 @@ pub(crate) async fn connect(&mut self, context: &Context) -> Result<Session> {
          info!(context, "Connecting to IMAP server.");
          self.connectivity.set_connecting(context);
  
@@ -184,20 +185,20 @@ index ad1485f..f34488d 100644
          info!(context, "IMAP-fake-IDLEing folder={:?}", watch_folder);
  
 diff --git a/src/key.rs b/src/key.rs
-index 0c7d23b..457f1db 100644
+index df3d3a3..18e54e4 100644
 --- a/src/key.rs
 +++ b/src/key.rs
-@@ -476,7 +476,7 @@ async fn generate_keypair(context: &Context) -> Result<SignedSecretKey> {
+@@ -478,7 +478,7 @@ async fn generate_keypair(context: &Context) -> Result<SignedSecretKey> {
      match load_keypair(context).await? {
          Some(key_pair) => Ok(key_pair),
          None => {
 -            let start = tools::Time::now();
 +            let start = tools::time_now();
              info!(context, "Generating keypair.");
-             let keypair = Handle::current()
-                 .spawn_blocking(move || crate::pgp::create_keypair(addr))
+             let keypair = if context.get_config_bool(Config::Autocrypt2).await? {
+                 let now = pgp_time();
 diff --git a/src/net.rs b/src/net.rs
-index 254a1ac..156f5ac 100644
+index 8754ba0..333f8d3 100644
 --- a/src/net.rs
 +++ b/src/net.rs
 @@ -5,9 +5,11 @@
@@ -251,7 +252,7 @@ index 254a1ac..156f5ac 100644
      context: &Context,
      host: &str,
 diff --git a/src/net/dns.rs b/src/net/dns.rs
-index f4e6bec..b6bf59c 100644
+index 11716be..e03cf4b 100644
 --- a/src/net/dns.rs
 +++ b/src/net/dns.rs
 @@ -45,6 +45,7 @@
@@ -485,7 +486,7 @@ index 0000000..395a071
 +    Ok(ips)
 +}
 diff --git a/src/quota.rs b/src/quota.rs
-index 64fb971..6e3bbf7 100644
+index 069b629..3748946 100644
 --- a/src/quota.rs
 +++ b/src/quota.rs
 @@ -99,7 +99,7 @@ pub(crate) async fn update_recent_quota(
@@ -516,10 +517,10 @@ index 64fb971..6e3bbf7 100644
              );
              map
 diff --git a/src/scheduler.rs b/src/scheduler.rs
-index 64131ab..fc6a124 100644
+index ea2aa68..c9fbc8b 100644
 --- a/src/scheduler.rs
 +++ b/src/scheduler.rs
-@@ -672,7 +672,7 @@ async fn smtp_loop(
+@@ -720,7 +720,7 @@ async fn smtp_loop(ctx: Context, smtp_handlers: SmtpConnectionHandlers) {
              // again, we increase the timeout exponentially, in order not to do lots of
              // unnecessary retries.
              if let Some(t) = timeout {
@@ -529,10 +530,10 @@ index 64131ab..fc6a124 100644
                      ctx,
                      "SMTP has messages to retry, planning to retry {t} seconds later."
 diff --git a/src/smtp.rs b/src/smtp.rs
-index e52f65d..35de4fb 100644
+index a1a6088..dad99f0 100644
 --- a/src/smtp.rs
 +++ b/src/smtp.rs
-@@ -389,7 +389,7 @@ pub async fn connect(
+@@ -1288,7 +1288,7 @@ pub async fn connect(
                  transport,
                  from,
                  transport_id,
@@ -555,19 +556,19 @@ index 9156648..ecc64c6 100644
      }
  }
 diff --git a/src/sql/migrations.rs b/src/sql/migrations.rs
-index c341a65..26e22ff 100644
+index e270cc5..aa08594 100644
 --- a/src/sql/migrations.rs
 +++ b/src/sql/migrations.rs
-@@ -16,7 +16,7 @@
- use crate::log::warn;
+@@ -17,7 +17,7 @@
  
+ use crate::sql::ConnectionExt as _;
  use crate::sql::Sql;
 -use crate::tools::{self, Time, inc_and_check, time_elapsed};
 +use crate::tools::{self, inc_and_check, time_elapsed, time_now};
  use crate::transport::ConfiguredLoginParam;
  
  const DBVERSION: i32 = 68;
-@@ -695,7 +695,7 @@ pub(crate) async fn msgs_to_key_contacts(context: &Context) -> Result<()> {
+@@ -700,7 +700,7 @@ pub(crate) async fn msgs_to_key_contacts(context: &Context) -> Result<()> {
          .context("Update first_key_contacts_msg_id")?;
          Ok((msgs_migrated, first_key_contacts_msg_id))
      };
@@ -617,7 +618,7 @@ index 0d95be9..5185a4f 100644
          let blocked = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
              let blocked: i64 = row.get(0)?;
 diff --git a/src/tools.rs b/src/tools.rs
-index 381e1b6..1856fe8 100644
+index 7b92ee0..7c630b0 100644
 --- a/src/tools.rs
 +++ b/src/tools.rs
 @@ -18,13 +18,15 @@
@@ -638,7 +639,7 @@ index 381e1b6..1856fe8 100644
  pub use deltachat_time::SystemTimeTools as SystemTime;
  use mailparse::MailHeaderMap;
  use mailparse::dateparse;
-@@ -496,6 +498,45 @@ pub async fn read_file(context: &Context, path: &Path) -> Result<Vec<u8>> {
+@@ -514,6 +516,45 @@ pub async fn read_file(context: &Context, path: &Path) -> Result<Vec<u8>> {
      }
  }
  
@@ -684,7 +685,7 @@ index 381e1b6..1856fe8 100644
  pub(crate) fn time() -> i64 {
      SystemTime::now()
          .duration_since(SystemTime::UNIX_EPOCH)
-@@ -503,8 +544,22 @@ pub(crate) fn time() -> i64 {
+@@ -521,8 +562,22 @@ pub(crate) fn time() -> i64 {
          .as_secs() as i64
  }
  

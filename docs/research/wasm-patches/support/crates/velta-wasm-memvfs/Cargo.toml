@@ -1,0 +1,10 @@
+[package]
+name = "velta-wasm-memvfs"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+description = "Safe handle on sqlite-wasm-rs 0.6's in-memory VFS for the opt-in wasm core series (#331, #261): core forbids unsafe code, and 0.6's MemVfsUtil::get() is unsafe."
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sqlite-wasm-rs = { version = "=0.6.3", features = ["wasm-bindgen"] }

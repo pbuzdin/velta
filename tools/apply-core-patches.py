@@ -1577,9 +1577,9 @@ pub struct JsonrpcTransportServerMetadata {
         id="#19 admin groups 2 (chat.rs)",
         file="core/src/chat.rs",
         applied="pub async fn get_admin_contact_id(context: &Context, grpid: &str) -> Result<Option<ContactId>> {",
-        anchor="}\n\n/// Creates an unencrypted group chat.\npub async fn create_group_unencrypted(context: &Context, name: &str) -> Result<ChatId> {\n",
+        anchor='}\n\n/// Creates a group chat.\n///\n/// * `sync` - Whether a multi-device synchronization message should be sent.\n',
         where="replace",
-        text="}\n\n/// Creates an encrypted group chat with an admin.\n///\n/// The group ID is composed of the creator's fingerprint and a random ID separated by\n/// [`ADMIN_GROUP_ID_SEPARATOR`].\n/// Only the admin (creator) can add/remove members or change the group name, description,\n/// or avatar. Other members can send messages and leave the group.\npub async fn create_group_with_admin(context: &Context, name: &str) -> Result<ChatId> {\n    let fingerprint = self_fingerprint(context).await?;\n    let base_grpid = create_id();\n    let grpid = format!(\"{fingerprint}{ADMIN_GROUP_ID_SEPARATOR}{base_grpid}\");\n    create_group_ext(context, Sync, grpid, name).await\n}\n\n/// Returns the contact ID of the group admin for an admin group, or `None` for regular groups.\n///\n/// For admin groups (where `grpid` is `FINGERPRINT.GRPID`), this looks up the contact\n/// whose key fingerprint matches the fingerprint in the group ID.\n/// Returns [`ContactId::SELF`] if the admin is the current user.\npub async fn get_admin_contact_id(context: &Context, grpid: &str) -> Result<Option<ContactId>> {\n    let Some(admin_fpr) = admin_group_fingerprint(grpid) else {\n        return Ok(None);\n    };\n\n    // Check self first (cheaper and handles the case where the contact is not yet in the DB).\n    use crate::key::self_fingerprint_opt;\n    if let Some(self_fpr) = self_fingerprint_opt(context).await?\n        && self_fpr == admin_fpr\n    {\n        return Ok(Some(ContactId::SELF));\n    }\n\n    // `admin_group_fingerprint` guarantees admin_fpr is non-empty.\n    let contact_id = context\n        .sql\n        .query_row_optional(\n            \"SELECT id FROM contacts WHERE fingerprint=?\",\n            (admin_fpr,),\n            |row| row.get::<_, ContactId>(0),\n        )\n        .await?;\n    Ok(contact_id)\n}\n\n/// Creates an unencrypted group chat.\npub async fn create_group_unencrypted(context: &Context, name: &str) -> Result<ChatId> {\n",
+        text='}\n\n/// Creates an encrypted group chat with an admin.\n///\n/// The group ID is composed of the creator\'s fingerprint and a random ID separated by\n/// [`ADMIN_GROUP_ID_SEPARATOR`].\n/// Only the admin (creator) can add/remove members or change the group name, description,\n/// or avatar. Other members can send messages and leave the group.\npub async fn create_group_with_admin(context: &Context, name: &str) -> Result<ChatId> {\n    let fingerprint = self_fingerprint(context).await?;\n    let base_grpid = create_id();\n    let grpid = format!("{fingerprint}{ADMIN_GROUP_ID_SEPARATOR}{base_grpid}");\n    create_group_ext(context, Sync, grpid, name).await\n}\n\n/// Returns the contact ID of the group admin for an admin group, or `None` for regular groups.\n///\n/// For admin groups (where `grpid` is `FINGERPRINT.GRPID`), this looks up the contact\n/// whose key fingerprint matches the fingerprint in the group ID.\n/// Returns [`ContactId::SELF`] if the admin is the current user.\npub async fn get_admin_contact_id(context: &Context, grpid: &str) -> Result<Option<ContactId>> {\n    let Some(admin_fpr) = admin_group_fingerprint(grpid) else {\n        return Ok(None);\n    };\n\n    // Check self first (cheaper and handles the case where the contact is not yet in the DB).\n    use crate::key::self_fingerprint_opt;\n    if let Some(self_fpr) = self_fingerprint_opt(context).await?\n        && self_fpr == admin_fpr\n    {\n        return Ok(Some(ContactId::SELF));\n    }\n\n    // `admin_group_fingerprint` guarantees admin_fpr is non-empty.\n    let contact_id = context\n        .sql\n        .query_row_optional(\n            "SELECT id FROM contacts WHERE fingerprint=?",\n            (admin_fpr,),\n            |row| row.get::<_, ContactId>(0),\n        )\n        .await?;\n    Ok(contact_id)\n}\n\n/// Creates a group chat.\n///\n/// * `sync` - Whether a multi-device synchronization message should be sent.\n',
     ),
     dict(
         id="#19 admin groups 3 (chat.rs)",
@@ -1689,9 +1689,9 @@ pub struct JsonrpcTransportServerMetadata {
         id="#19 admin groups 1 (ephemeral.rs)",
         file="core/src/ephemeral.rs",
         applied="use crate::chat::{Chat, ChatId, ChatIdBlocked, admin_group_fingerprint, send_msg};",
-        anchor="use tokio::time::timeout;\n\nuse crate::chat::{ChatId, ChatIdBlocked, send_msg};\nuse crate::config::Config;\nuse crate::contact::ContactId;\n",
+        anchor='use tokio::time::timeout;\n\nuse crate::chat::{ChatId, ChatIdBlocked, send_msg};\nuse crate::contact::ContactId;\n',
         where="replace",
-        text="use tokio::time::timeout;\n\nuse crate::chat::{Chat, ChatId, ChatIdBlocked, admin_group_fingerprint, send_msg};\nuse crate::config::Config;\nuse crate::contact::ContactId;\n",
+        text='use tokio::time::timeout;\n\nuse crate::chat::{Chat, ChatId, ChatIdBlocked, admin_group_fingerprint, send_msg};\nuse crate::contact::ContactId;\n',
     ),
     dict(
         id="#19 admin groups 2 (ephemeral.rs)",
@@ -2120,10 +2120,10 @@ pub struct JsonrpcTransportServerMetadata {
     dict(
         id="#22 attachment encryption (core/Cargo.lock, hunk 1)",
         file='core/Cargo.lock',
-        applied=' "toml",\n "url",\n "uuid",\n "velta-attachment",\n "walkdir",\n "webpki-roots 1.0.11",\n]\n',
-        anchor=' "toml",\n "url",\n "uuid",\n "walkdir",\n "webpki-roots 1.0.11",\n]\n',
+        applied=' "toml",\n "url",\n "uuid",\n "velta-attachment",\n "walkdir",\n "webpki-roots 1.0.12",\n]\n',
+        anchor=' "toml",\n "url",\n "uuid",\n "walkdir",\n "webpki-roots 1.0.12",\n]\n',
         where="replace",
-        text=' "toml",\n "url",\n "uuid",\n "velta-attachment",\n "walkdir",\n "webpki-roots 1.0.11",\n]\n',
+        text=' "toml",\n "url",\n "uuid",\n "velta-attachment",\n "walkdir",\n "webpki-roots 1.0.12",\n]\n',
     ),
     dict(
         id="#22 attachment encryption (core/Cargo.lock, hunk 2)",
@@ -2144,10 +2144,10 @@ pub struct JsonrpcTransportServerMetadata {
     dict(
         id="#22 attachment encryption (core/Cargo.toml, hunk 4)",
         file='core/Cargo.toml',
-        applied='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\ntempfile = { workspace = true }\ntextwrap = "0.16.2"\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true, features = ["io"] }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2"\n',
-        anchor='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\ntextwrap = "0.16.2"\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2"\n',
+        applied='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\ntempfile = { workspace = true }\ntextwrap = "0.16.2"\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true, features = ["io"] }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2.5.9"\n',
+        anchor='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\ntextwrap = "0.16.2"\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2.5.9"\n',
         where="replace",
-        text='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\ntempfile = { workspace = true }\ntextwrap = "0.16.2"\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true, features = ["io"] }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2"\n',
+        text='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\ntempfile = { workspace = true }\ntextwrap = "0.16.2"\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true, features = ["io"] }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2.5.9"\n',
     ),
     dict(
         id="#22 attachment encryption (core/src/blob.rs, hunk 5)",
@@ -2313,10 +2313,10 @@ pub struct JsonrpcTransportServerMetadata {
     dict(
         id="#22 attachment encryption (core/src/contact.rs, hunk 15)",
         file='core/src/contact.rs',
-        applied='        let key = c.public_key(context).await?.map(|k| k.to_base64());\n        let profile_image = match c.get_profile_image_ext(context, false).await? {\n            None => None,\n            Some(path) => read_file(context, &path)\n                .await\n                .log_err(context)\n                .ok()\n',
-        anchor='        let key = c.public_key(context).await?.map(|k| k.to_base64());\n        let profile_image = match c.get_profile_image_ext(context, false).await? {\n            None => None,\n            Some(path) => tokio::fs::read(path)\n                .await\n                .log_err(context)\n                .ok()\n',
+        applied='        let key = c\n            .public_key(context)\n            .await?\n            .map(|k| minimize_autocrypt_certificate(&k).to_base64());\n        let profile_image = match c.get_profile_image_ext(context, false).await? {\n            None => None,\n            Some(path) => read_file(context, &path)\n                .await\n                .log_err(context)\n                .ok()\n',
+        anchor='        let key = c\n            .public_key(context)\n            .await?\n            .map(|k| minimize_autocrypt_certificate(&k).to_base64());\n        let profile_image = match c.get_profile_image_ext(context, false).await? {\n            None => None,\n            Some(path) => tokio::fs::read(path)\n                .await\n                .log_err(context)\n                .ok()\n',
         where="replace",
-        text='        let key = c.public_key(context).await?.map(|k| k.to_base64());\n        let profile_image = match c.get_profile_image_ext(context, false).await? {\n            None => None,\n            Some(path) => read_file(context, &path)\n                .await\n                .log_err(context)\n                .ok()\n',
+        text='        let key = c\n            .public_key(context)\n            .await?\n            .map(|k| minimize_autocrypt_certificate(&k).to_base64());\n        let profile_image = match c.get_profile_image_ext(context, false).await? {\n            None => None,\n            Some(path) => read_file(context, &path)\n                .await\n                .log_err(context)\n                .ok()\n',
     ),
     dict(
         id="#22 attachment encryption (core/src/context.rs, hunk 16)",
@@ -2425,10 +2425,10 @@ pub struct JsonrpcTransportServerMetadata {
     dict(
         id="#22 attachment encryption (core/src/mimefactory.rs, hunk 29)",
         file='core/src/mimefactory.rs',
-        applied='#[allow(clippy::unused_async)] // Velta #22: read_bytes() is sync; the async shape matches upstream\nasync fn build_body_file(context: &Context, msg: &Message) -> Result<MimePart<\'static>> {\n    let file_name = msg.get_filename().context("msg has no file")?;\n    let blob = msg\n        .param\n        .get_file_blob(context)?\n        .context("msg has no file")?;\n    let mime = match msg.viewtype {\n        Viewtype::Webxdc => Some("application/webxdc+zip"),\n        _ => msg.param.get(Param::MimeType),\n    };\n    let mimetype = mime.unwrap_or("application/octet-stream").to_string();\n    let body = blob.read_bytes(context)?;\n\n    // create mime part, for Content-Disposition, see RFC 2183.\n    // `Content-Disposition: attachment` seems not to make a difference to `Content-Disposition: inline`\n',
-        anchor='async fn build_body_file(context: &Context, msg: &Message) -> Result<MimePart<\'static>> {\n    let file_name = msg.get_filename().context("msg has no file")?;\n    let blob = msg\n        .param\n        .get_file_blob(context)?\n        .context("msg has no file")?;\n    let mime = match msg.viewtype {\n        Viewtype::Webxdc => Some("application/webxdc+zip"),\n        _ => msg.param.get(Param::MimeType),\n    };\n    let mimetype = mime.unwrap_or("application/octet-stream").to_string();\n    let body = fs::read(blob.to_abs_path()).await?;\n\n    // create mime part, for Content-Disposition, see RFC 2183.\n    // `Content-Disposition: attachment` seems not to make a difference to `Content-Disposition: inline`\n',
+        applied='#[allow(clippy::unused_async)] // Velta #22: read_bytes() is sync; the async shape matches upstream\nasync fn build_body_file(context: &Context, msg: &Message) -> Result<MimePart<\'static>> {\n    let file_name = msg.get_filename().context("msg has no file")?;\n    let blob = msg\n        .param\n        .get_file_blob(context)?\n        .context("msg has no file")?;\n    let mimetype = msg\n        .param\n        .get(Param::MimeType)\n        .unwrap_or("application/octet-stream")\n        .to_string();\n    let body = blob.read_bytes(context)?;\n\n    // create mime part, for Content-Disposition, see RFC 2183.\n    // `Content-Disposition: attachment` seems not to make a difference to `Content-Disposition: inline`\n',
+        anchor='async fn build_body_file(context: &Context, msg: &Message) -> Result<MimePart<\'static>> {\n    let file_name = msg.get_filename().context("msg has no file")?;\n    let blob = msg\n        .param\n        .get_file_blob(context)?\n        .context("msg has no file")?;\n    let mimetype = msg\n        .param\n        .get(Param::MimeType)\n        .unwrap_or("application/octet-stream")\n        .to_string();\n    let body = fs::read(blob.to_abs_path()).await?;\n\n    // create mime part, for Content-Disposition, see RFC 2183.\n    // `Content-Disposition: attachment` seems not to make a difference to `Content-Disposition: inline`\n',
         where="replace",
-        text='#[allow(clippy::unused_async)] // Velta #22: read_bytes() is sync; the async shape matches upstream\nasync fn build_body_file(context: &Context, msg: &Message) -> Result<MimePart<\'static>> {\n    let file_name = msg.get_filename().context("msg has no file")?;\n    let blob = msg\n        .param\n        .get_file_blob(context)?\n        .context("msg has no file")?;\n    let mime = match msg.viewtype {\n        Viewtype::Webxdc => Some("application/webxdc+zip"),\n        _ => msg.param.get(Param::MimeType),\n    };\n    let mimetype = mime.unwrap_or("application/octet-stream").to_string();\n    let body = blob.read_bytes(context)?;\n\n    // create mime part, for Content-Disposition, see RFC 2183.\n    // `Content-Disposition: attachment` seems not to make a difference to `Content-Disposition: inline`\n',
+        text='#[allow(clippy::unused_async)] // Velta #22: read_bytes() is sync; the async shape matches upstream\nasync fn build_body_file(context: &Context, msg: &Message) -> Result<MimePart<\'static>> {\n    let file_name = msg.get_filename().context("msg has no file")?;\n    let blob = msg\n        .param\n        .get_file_blob(context)?\n        .context("msg has no file")?;\n    let mimetype = msg\n        .param\n        .get(Param::MimeType)\n        .unwrap_or("application/octet-stream")\n        .to_string();\n    let body = blob.read_bytes(context)?;\n\n    // create mime part, for Content-Disposition, see RFC 2183.\n    // `Content-Disposition: attachment` seems not to make a difference to `Content-Disposition: inline`\n',
     ),
     dict(
         id="#22 attachment encryption (core/src/mimefactory.rs, hunk 30)",
@@ -2461,6 +2461,22 @@ pub struct JsonrpcTransportServerMetadata {
         anchor='    let avatar = match contact.get_profile_image(context).await? {\n        Some(path) => {\n            let avatar_blob = BlobObject::from_path(context, &path)?;\n            Some(tokio::fs::read(avatar_blob.to_abs_path()).await?)\n        }\n        None => None,\n    };\n',
         where="replace",
         text='    let avatar = match contact.get_profile_image(context).await? {\n        Some(path) => {\n            let avatar_blob = BlobObject::from_path(context, &path)?;\n            Some(avatar_blob.read_bytes(context)?)\n        }\n        None => None,\n    };\n',
+    ),
+    dict(
+        id='#22 attachment encryption (core/src/qr_code_generator.rs, hunk 33a)',
+        file='core/src/qr_code_generator.rs',
+        applied='Some(path) => crate::blob::open_blob(context, &path)',
+        anchor='        image: match image {\n            Some(path) => tokio::fs::read(path)\n                .await\n                .context("Cannot read avatar for QR code")\n',
+        where="replace",
+        text='        image: match image {\n            // Velta #22 (#178): avatars are encrypted at rest; read through the blob layer.\n            Some(path) => crate::blob::open_blob(context, &path)\n                .and_then(|reader| reader.read_all())\n                .context("Cannot read avatar for QR code")\n',
+    ),
+    dict(
+        id='#22 attachment encryption (core/src/qr_code_generator.rs, hunk 33b test)',
+        file='core/src/qr_code_generator.rs',
+        applied='fn test_velta_overlay_reads_keyed_avatar()',
+        anchor='    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]\n    async fn test_get_overlay_cannot_read_avatar() -> Result<()> {\n',
+        where="before",
+        text='    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]\n    async fn test_velta_overlay_reads_keyed_avatar() -> Result<()> {\n        // Velta #22 (#178): an avatar encrypted at rest reaches the QR overlay as plaintext.\n        let mut tcm = TestContextManager::new();\n        let alice = &tcm.alice().await;\n        let key =\n            crate::attachment::AttachmentKey::from_db_key(&format!("x\'{}\'", "42".repeat(32)))?\n                .unwrap();\n        *alice.attachment_key.write() = Some(key);\n        let file = alice.dir.path().join("avatar.png");\n        tokio::fs::write(&file, include_bytes!("../test-data/image/avatar64x64.png")).await?;\n        alice\n            .set_config(Config::Selfavatar, Some(file.to_str().unwrap()))\n            .await?;\n        let stored = alice.get_config(Config::Selfavatar).await?.unwrap();\n        assert!(tokio::fs::read(&stored).await?.starts_with(b"VLTA"));\n        let qr = securejoin::get_securejoin_qr(alice, None).await?;\n        let Overlay::Avatar {\n            image: Some(image), ..\n        } = get_overlay(alice, &qr).await?\n        else {\n            panic!("own contact QR code has no avatar");\n        };\n        assert!(image::load_from_memory(&image).is_ok());\n        Ok(())\n    }\n\n',
     ),
     dict(
         id="#22 attachment encryption (core/src/tools.rs, hunk 34)",
@@ -4746,7 +4762,7 @@ where
         let file = ctx0.get_blobdir().join("hello.txt");
         fs::write(&file, "i am attachment").await?;
         let mut msg = Message::new(Viewtype::File);
-        msg.set_file_and_deduplicate(&ctx0, &file, Some("hello.txt"), Some("text/plain"))?;
+        msg.set_file_and_deduplicate(&ctx0, &file, Some("hello.txt"))?;
         send_msg(&ctx0, self_chat.id, &mut msg).await?;
         assert!(
             fs::read_dir(ctx0.get_blobdir())
@@ -4994,19 +5010,9 @@ async fn test_velta_client_marker() -> Result<()> {
     assert!(!alice.recv_msg(&sent).await.is_from_velta());
     bob.set_ui_config("ui.velta.client_marker", None).await?;
 
-    // Unencrypted mail never carries it.
-    let carol = &TestContext::new().await;
-    carol.configure_addr("carol@example.org").await;
-    carol.allow_unencrypted().await?;
-    let plain = carol
-        .create_chat_with_contact("Dave", "dave@example.net")
-        .await;
-    let sent = carol.send_text(plain.id, "plain").await;
-    assert!(!sent.payload.contains("Chat-Velta-Client"));
-    assert!(sent.payload.contains("Chat-Version: 1.0"));
-
-    // A forged header in unencrypted mail is ignored.
-    alice.allow_unencrypted().await?;
+    // Core 2.70.0 (upstream #8808) no longer sends unencrypted mail at all.
+    // A forged header in received unencrypted mail is never trusted: the
+    // core drops the whole mail now.
     let forged = b"From: Mallory <mallory@example.net>\\r\\n\\
 To: alice@example.org\\r\\n\\
 Subject: hi\\r\\n\\
@@ -5016,10 +5022,18 @@ Chat-Velta-Client: 1\\r\\n\\
 Date: Sun, 22 Mar 2020 22:37:57 +0000\\r\\n\\
 \\r\\n\\
 forged\\r\\n";
-    let received = receive_imf(alice, forged, false).await?.unwrap();
-    let msg = Message::load_from_db(alice, received.msg_ids[0]).await?;
-    assert!(!msg.get_showpadlock());
-    assert!(!msg.is_from_velta());
+    let received = receive_imf(alice, forged, false).await?;
+    alice
+        .assert_warn("Fetched unencrypted message, ignoring")
+        .await;
+    if let Some(received) = received {
+        for id in received.msg_ids {
+            if let Some(msg) = Message::load_from_db_optional(alice, id).await? {
+                assert!(!msg.get_showpadlock());
+                assert!(!msg.is_from_velta());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -7673,7 +7687,14 @@ tokio::task_local! {
         applied="let velta_batch = (uids_fetch.len() > 1)",
         anchor="""        let actually_download_messages_future = async {
             session
-                .fetch_many_msgs(context, folder, uids_fetch, &uid_message_ids, sender)
+                .fetch_many_msgs(
+                    context,
+                    folder,
+                    uids_fetch,
+                    &uid_message_ids,
+                    sender,
+                    &_fetch_msgs_lock_guard,
+                )
                 .await
                 .context("fetch_many_msgs")
         };
@@ -7690,8 +7711,14 @@ tokio::task_local! {
             .clone()
             .map(|batch| VeltaFetchCoalesce { context, batch });
         let actually_download_messages_future = async {
-            let fetch =
-                session.fetch_many_msgs(context, folder, uids_fetch, &uid_message_ids, sender);
+            let fetch = session.fetch_many_msgs(
+                context,
+                folder,
+                uids_fetch,
+                &uid_message_ids,
+                sender,
+                &_fetch_msgs_lock_guard,
+            );
             let res = if let Some(batch) = &velta_batch {
                 context.velta_scope_fetch_batch(batch.clone(), fetch).await
             } else {

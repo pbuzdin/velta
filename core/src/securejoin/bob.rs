@@ -46,7 +46,7 @@ use crate::{chatlist_events, mimefactory};
 /// chat with Alice, for a SecureJoin QR this is the group chat.
 pub(super) async fn start_protocol(context: &Context, invite: QrInvite) -> Result<ChatId> {
     // A single chat is needed to send messages to Alice.  When joining a group this chat is
-    // hidden, if a user starts sending messages in it it will be unhidden in
+    // hidden, if a user starts sending messages in it will be unhidden in
     // receive_imf.
     let private_chat_id = private_chat_id(context, &invite).await?;
 
@@ -179,6 +179,7 @@ pub(super) async fn start_protocol(context: &Context, invite: QrInvite) -> Resul
                     None,
                     None,
                     None,
+                    None,
                 )
                 .await?;
             }
@@ -283,7 +284,11 @@ pub(super) async fn handle_auth_required_or_pubkey(
             .await?;
 
         match invite {
-            QrInvite::Contact { .. } | QrInvite::Broadcast { .. } => {}
+            QrInvite::Broadcast { .. } => {}
+            QrInvite::Contact { .. } => {
+                // This is to tell UI that Chat.can_send has changed
+                context.emit_event(EventType::ChatModified(chat_id));
+            }
             QrInvite::Group { .. } => {
                 // The message reads "Alice replied, waiting to be added to the group…",
                 // so only show it when joining a group and not for a single chat or broadcast channel.

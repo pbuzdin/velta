@@ -56,21 +56,6 @@ jobs:
       - name: Check with only default features
         run: cargo check --all-targets
 
-  cargo_deny:
-    name: cargo deny
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          show-progress: false
-          persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25
-        with:
-          arguments: --workspace --all-features --locked
-          command: check
-          command-arguments: "-Dwarnings"
-
   docs:
     name: Rust doc comments
     runs-on: ubuntu-latest
@@ -135,7 +120,7 @@ jobs:
           cache-bin: false
 
       - name: Install nextest
-        uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6
         with:
           tool: nextest
 
