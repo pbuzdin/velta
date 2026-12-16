@@ -224,7 +224,8 @@
       </div>
 
       <!-- One flex row at every width: attach, field, send. Apps, Commands,
-           Send later and Stickers open from the attach menu. -->
+           Send later and Stickers open from the attach menu. The other-relay
+           button stays hidden until an own send has been pending for 20s. -->
       <footer id="main-composer" class="composer">
         <button type="button" id="btn-attach" class="icon-btn" title="Attach" aria-label="Attach" data-i18n-label="Attach">
           <svg data-icon="attach"></svg>
@@ -232,6 +233,9 @@
         <div class="composer-input-wrap">
           <textarea id="composer-input" rows="1" placeholder="Message" aria-label="Message" data-i18n-placeholder="Message" data-i18n-aria="Message" enterkeyhint="send" autocapitalize="sentences" autocomplete="off"></textarea>
         </div>
+        <button type="button" id="btn-other-relay" class="icon-btn" hidden title="Retry with another relay" aria-label="Retry with another relay" data-i18n-label="Retry with another relay">
+          <svg data-icon="otherRelay"></svg>
+        </button>
         <button type="button" id="btn-send" class="icon-btn send-btn" title="Send" aria-label="Send" data-i18n-label="Send">
           <svg data-icon="send"></svg>
         </button>

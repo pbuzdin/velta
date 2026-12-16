@@ -1,7 +1,7 @@
 // chat-view.js — virtualized message history (virtual-scroller) + composer
 import { canEditMsg } from "./msg-edit.js";
 import { noticesEnabled, snippetFor } from "./reaction-notices.js";
-import { otherRelayChoices } from "./relay-retry.js";
+import { otherRelayChoices, stuckOutgoing } from "./relay-retry.js";
 import { prepareBuiltinXdc } from "./builtin-xdc.js";
 import { formatTime, formatDay, formatDateTime, formatServerUrl, messageInfoState, messageInfoReactions, formatBytes, timeTag, stampTime, formatDuration, serviceChipsHtml, isAvifAttachment } from "./format.js";
 import { withTimeout } from "./load-retry.js";
@@ -1523,6 +1523,7 @@ export class ChatView {
     this.listEl.style.paddingTop = "";
     this.listEl.style.paddingBottom = "";
     this.scrollEl.scrollTop = 0;
+    this._syncStuckRelay();
   }
 
   appendOutgoing(msg) {
@@ -1825,6 +1826,7 @@ export class ChatView {
     const session = this._session;
     debugLog(`chat-view startLive chat=${this.chat?.id}`);
     this._liveTicks = 0;
+    this._syncStuckRelay();
     this._liveTimer = setInterval(() => {
       if (this._isCurrent(session) && this.chat && !document.hidden) {
         // Regular ticks reuse the incrementally maintained id cache — the
@@ -1850,6 +1852,18 @@ export class ChatView {
     const ticks = row?.querySelector(".msg-meta .ticks-slot");
     if (ticks) ticks.innerHTML = ticksSvg(state, "ticks");
     this._syncFail(row, msgId, state);
+    this._syncStuckRelay();
+  }
+
+  // #392 cut down to a button: hidden until an own send in this chat has
+  // been pending for 20s, then the same dialog as the failed bubble.
+  _syncStuckRelay() {
+    const btn = document.getElementById("btn-other-relay");
+    if (!btn) return;
+    const open = this.chat && !this.chat.isP2p;
+    const stuck = open ? stuckOutgoing(this.items, Date.now()) : null;
+    this._stuckMsg = stuck;
+    btn.hidden = !stuck;
   }
 
   // Failed outgoing rows carry a red reason badge in the meta row + a
@@ -1906,8 +1920,8 @@ export class ChatView {
   }
 
   // #394: pick another relay. Empty addr is the core's next candidate.
-  // The composer tray (#392) is a different surface; this dialog is the
-  // failed bubble's manual choice.
+  // The composer button (#392) opens this same dialog for a send that has
+  // been pending for 20s. The always-on tray is not this surface.
   async _retryOtherRelay(m) {
     try {
       const strict = await this.core.getConfig("ui.velta.send_strict");
@@ -4959,6 +4973,12 @@ export class ChatView {
   _bindComposer() {
     const input = document.getElementById("composer-input");
     const send = document.getElementById("btn-send");
+    const other = document.getElementById("btn-other-relay");
+    other?.addEventListener("click", () => {
+      if (this._stuckMsg) this._retryOtherRelay(this._stuckMsg);
+    });
+    this._stuckTimer = setInterval(() => this._syncStuckRelay(), 1000);
+    this._stuckTimer.unref?.();
     const grow = () => sizeComposer(input);
     input.autocapitalize = "sentences";
     input.autocomplete = "off";
