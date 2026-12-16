@@ -2474,6 +2474,11 @@ class AppModel(
      */
     private suspend fun resumeSession(veltaCore: VeltaCore) {
         status = "looking for accounts"
+        // A mid-session reconnect (onCoreDead → connect) arrives with the UI
+        // already showing a chat. Only an open chat of the SAME account
+        // survives the resume; everything else follows the normal flow.
+        val keptChat = screen as? Screen.Chat
+        val keptAccount = accountId
         val ids = veltaCore.allAccountIds()
         val selectedId = runCatching { veltaCore.selectedAccountId() }.getOrNull()
         var configured: org.velta.kmp.core.Account? = null
@@ -2505,7 +2510,14 @@ class AppModel(
             // Sequential on purpose: the chat list is loaded BEFORE the screen
             // switches, so resume never flashes an empty list.
             loadChats()
-            screen = Screen.ChatList
+            // Keeping the open chat reads as nothing happening; dropping it to
+            // the list reads as the app closing the chat on its own. The kept
+            // chat's message window reloads against the fresh core.
+            if (keptChat != null && keptAccount == account.id) {
+                reloadOpenChat()
+            } else {
+                screen = Screen.ChatList
+            }
             refreshRelayLine()
             status = "resumed ${account.addr ?: ""}".trim()
             consumePendingOpen()
