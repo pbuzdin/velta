@@ -671,8 +671,13 @@ function openImageCropper(imageUrl) {
     const img = new Image();
     let box = null;   // selection in canvas coordinates { x, y, w, h }
     const drawSel = () => {
-      const r = canvas.getBoundingClientRect();
-      const k = r.width / canvas.width;
+      // Layout pixels, not getBoundingClientRect: the rect is scaled by the
+      // modalIn open animation (scale .97) and by the interface scale (CSS
+      // zoom), while style left/top/width are unscaled layout pixels. With
+      // the rect the frame was drawn too small, anchored top-left, leaving
+      // strips of the image on the right and bottom that the selection
+      // already covered, so it could not be moved or resized into them.
+      const k = canvas.offsetWidth / canvas.width;
       sel.style.left = (box.x * k) + "px";
       sel.style.top = (box.y * k) + "px";
       sel.style.width = (box.w * k) + "px";
