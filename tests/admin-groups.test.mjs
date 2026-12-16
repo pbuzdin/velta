@@ -11,7 +11,7 @@ globalThis.localStorage ??= {
   setItem: (k, v) => mem.set(k, String(v)),
   removeItem: k => mem.delete(k),
 };
-const { adminCaps, canRemoveMember, adminBadgeHtml, adminChipHtml, adminInfoText, isAdminGroup, selfIsAdmin } = await import("../app/js/admin-group.js");
+const { adminCaps, canRemoveMember, adminBadgeHtml, adminChipHtml, adminInfoText, isAdminGroup, selfIsAdmin, ADMIN_GROUPS_ENABLED } = await import("../app/js/admin-group.js");
 const { JsonRpcCore } = await import("../app/js/rpc-core.js");
 const { MockCore } = await import("../app/js/mock-core.js");
 const { ICON } = await import("../app/js/icons.js");
@@ -106,12 +106,19 @@ function rpcFixture(handlers) {
   return { core, calls };
 }
 
-test("rpc: createChat(admin-group) uses create_group_with_admin, then adds members", async () => {
-  const { core, calls } = rpcFixture({ create_group_with_admin: () => 42, add_contact_to_chat: () => true });
+// Admin groups are disabled and archived since core 2.71.0
+// (archive/admin-groups/README.md): the core has no create_group_with_admin
+// and FullChat has no groupAdminId. The rules above stay for a restore.
+test("disabled: the admin-groups flag is off", () => {
+  assert.equal(ADMIN_GROUPS_ENABLED, false);
+});
+
+test("rpc (disabled): createChat(admin-group) creates an ordinary group", async () => {
+  const { core, calls } = rpcFixture({ create_group_chat: () => 42, add_contact_to_chat: () => true });
   const id = await core.createChat("Mods", [10, 11], "admin-group");
   assert.equal(id, 42);
   assert.deepEqual(calls, [
-    ["create_group_with_admin", 3, "Mods"],
+    ["create_group_chat", 3, "Mods", false],
     ["add_contact_to_chat", 3, 42, 10],
     ["add_contact_to_chat", 3, 42, 11],
   ]);
@@ -123,14 +130,10 @@ test("rpc: plain groups still use create_group_chat", async () => {
   assert.deepEqual(calls[0], ["create_group_chat", 3, "Plain", false]);
 });
 
-test("rpc: getGroupAdminId reads FullChat.groupAdminId (null when absent)", async () => {
-  let full = { groupAdminId: 9 };
-  const { core } = rpcFixture({ get_full_chat_by_id: () => full });
-  assert.equal(await core.getGroupAdminId(5), 9);
-  full = { groupAdminId: null };
+test("rpc (disabled): getGroupAdminId is null without a FullChat round-trip", async () => {
+  const { core, calls } = rpcFixture({});
   assert.equal(await core.getGroupAdminId(5), null);
-  full = {}; // a core without quilt #19
-  assert.equal(await core.getGroupAdminId(5), null);
+  assert.deepEqual(calls, []);
 });
 
 test("rpc: removeChatMember calls remove_contact_from_chat", async () => {
@@ -139,13 +142,13 @@ test("rpc: removeChatMember calls remove_contact_from_chat", async () => {
   assert.deepEqual(calls, [["remove_contact_from_chat", 3, 5, 12]]);
 });
 
-test("mock: admin groups created by us are ours; Velta Devs demo is run by contact 4", async () => {
+test("mock (disabled): admin-group requests make ordinary groups; no demo admin", async () => {
   const core = new MockCore();
   core._simTimer?.unref();
   const id = await core.createChat("Mods", [2], "admin-group");
   assert.equal(core.chats.find(c => c.id === id).kind, "group");
-  assert.equal(await core.getGroupAdminId(id), 1);
-  assert.equal(await core.getGroupAdminId(15), 4);
+  assert.equal(await core.getGroupAdminId(id), null);
+  assert.equal(await core.getGroupAdminId(15), null);
   assert.equal(await core.getGroupAdminId(13), null);
   const before = (await core.getChatMembers(13)).length;
   await core.removeChatMember(13, 2);
@@ -156,6 +159,9 @@ test("UI wiring: switch in the new-group dialog, gated controls, badge", () => {
   const app = src("app/js/app.js");
   assert.match(app, /data-admin-group/);
   assert.match(app, /res\.admin \? "admin-group" : "group"/);
+  // Disabled: the switch only renders behind ADMIN_GROUPS_ENABLED.
+  assert.match(app, /\$\{!ADMIN_GROUPS_ENABLED \? "" : `\s*<label class="scale-opt admin-group-opt">/);
+  assert.match(app, /admin: !!adminBox\?\.checked/);
   assert.match(app, /caps\.canEditGroup \? `<div class="profile-actions"><button type="button" class="btn-text" data-pa="ep"|isGroup && !chat\.isP2pGroup && caps\.canEditGroup/);
   assert.match(app, /caps\.canAddMembers \? `<div class="profile-actions"><button type="button" class="btn-text" data-pa="add-members"/);
   assert.match(app, /if \(caps\.canSetTimer\) ephRow\.addEventListener/);
@@ -214,15 +220,13 @@ test("admin chip CSS mirrors .bot-chip at full opacity (WCAG AA)", () => {
   assert.doesNotMatch(rule, /opacity:/);
 });
 
-test("mock: ?mockadmin= picks the Velta Devs admin (bot-admin demo)", async () => {
+test("mock (disabled): ?mockadmin= no longer makes Velta Devs an admin group", async () => {
   const core = new MockCore();
   core._simTimer?.unref();
   const prev = globalThis.location;
   try {
     globalThis.location = { search: "?mockadmin=7" };
-    assert.equal(await core.getGroupAdminId(15), 7);
-    globalThis.location = { search: "" };
-    assert.equal(await core.getGroupAdminId(15), 4);
+    assert.equal(await core.getGroupAdminId(15), null);
   } finally { globalThis.location = prev; }
 });
 

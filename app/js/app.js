@@ -14,7 +14,7 @@ import { probeLock, unlockInteractive, prfSupported } from "./db-lock.js";
 import { deriveKekPassphrase, deriveKekPrf, prfCreate, prfEval, b64 } from "./db-crypt.js";
 import { fileUrl, setWasmBlobReader, redactMediaUrl } from "./media.js";
 import { mountMemberList } from "./member-list.js";
-import { adminCaps, adminBadgeHtml, adminInfoText, canRemoveMember } from "./admin-group.js";
+import { adminCaps, adminBadgeHtml, adminInfoText, canRemoveMember, ADMIN_GROUPS_ENABLED } from "./admin-group.js";
 import { mentionsMe, fprCode } from "./mentions.js";
 import { mutedChatAllows, mentionInMutedOn } from "./notify-policy.js";
 import { buildAvatarSvg, setFingerprintSource, fingerprintFor, fingerprintFromVcard, fingerprintGroups, cachedFingerprintIsDerived, relayAddresses } from "./avatar.js";
@@ -4990,15 +4990,17 @@ function askText(title, value, okLabel) {
 
 // Resolves { name, admin } or null. `admin` = the "Admin group" switch
 // (#177, core quilt #19): only the creator may then manage the group.
+// ADMIN_GROUPS_DISABLED (#177): the switch is not rendered while admin groups
+// are archived, so `admin` is always false.
 function askGroupName() {
   return new Promise(resolve => {
     const body = document.createElement("div");
-    body.innerHTML = `<input class="text-field" maxlength="60" placeholder="${escapeHtml(t("Group name"))}" value="${escapeHtml(t("New group"))}">
+    body.innerHTML = `<input class="text-field" maxlength="60" placeholder="${escapeHtml(t("Group name"))}" value="${escapeHtml(t("New group"))}">${!ADMIN_GROUPS_ENABLED ? "" : `
       <label class="scale-opt admin-group-opt">
         <input type="checkbox" role="switch" data-admin-group aria-describedby="admin-group-hint">
         <span class="admin-group-opt-text"><span class="admin-group-opt-title">${ICON.shieldCheck}${escapeHtml(t("Admin group"))}</span>
         <span class="admin-group-hint" id="admin-group-hint">${escapeHtml(t("Only you can add or remove members and edit the group. Protection works only in Velta and ArcaneChat."))}</span></span>
-      </label>`;
+      </label>`}`;
     const input = body.querySelector("input");
     const adminBox = body.querySelector("[data-admin-group]");
     // Fragment, not a wrapping div: the buttons land as direct children of
@@ -5007,7 +5009,7 @@ function askGroupName() {
     ok.style.width = "auto"; // btn-primary defaults to the full-width onboarding bar
     const done = value => { resolve(value); close(); };
     const { close, form } = showModal({ title: "New group", body, foot, form: true, onClose: () => resolve(null) });
-    form.addEventListener("submit", () => done({ name: input.value.trim() || t("New group"), admin: adminBox.checked }));
+    form.addEventListener("submit", () => done({ name: input.value.trim() || t("New group"), admin: !!adminBox?.checked }));
     cancel.addEventListener("click", () => done(null));
     setTimeout(() => { input.focus(); input.select(); }, 60);
   });

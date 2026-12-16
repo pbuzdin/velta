@@ -86,6 +86,10 @@ function mulberry32(a) {
   };
 }
 
+// ADMIN_GROUPS_DISABLED (#177): admin groups are archived since core 2.71.0;
+// the demo shows every group as an ordinary group, like rpc-core.
+const MOCK_ADMIN_GROUPS = false;
+
 export class MockCore extends EventTarget {
   constructor() {
     super();
@@ -687,6 +691,8 @@ export class MockCore extends EventTarget {
   // #177 demo: "Velta Devs" (15) is an admin group run by contact 4, so the
   // non-admin view (badge, hidden edit controls) shows without a real core.
   async getGroupAdminId(chatId) {
+    // ADMIN_GROUPS_DISABLED (#177): archived since core 2.71.0, like rpc-core.
+    if (!MOCK_ADMIN_GROUPS) return null;
     const chat = this.chats.find(c => c.id === chatId);
     if (!chat || chat.kind !== "group") return null;
     // ?mockadmin=7 (Delta Bot) or =1 (you) previews other admins in Velta Devs.
@@ -1180,7 +1186,7 @@ export class MockCore extends EventTarget {
     if (adminGroup) kind = "group";
     const chat = {
       id, name, kind, contactId: kind === "single" ? contactIds[0] : null,
-      groupAdminId: adminGroup ? 1 : null,
+      groupAdminId: adminGroup && MOCK_ADMIN_GROUPS ? 1 : null,
       chatType: kind === "channel" ? "OutBroadcast" : null,
       canPost: kind === "channel",
       memberCount: (contactIds?.length || 0) + 1, pinned: false, muted: false,

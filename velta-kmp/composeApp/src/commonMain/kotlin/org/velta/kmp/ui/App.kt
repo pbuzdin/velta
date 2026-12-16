@@ -1868,7 +1868,8 @@ private fun BatteryPromptDialog(model: AppModel) {
     }
 }
 
-/** Group name dialog (web askGroupName + #177 admin-group switch). */
+/** Group name dialog (web askGroupName + #177 admin-group switch; the switch
+ *  is hidden while admin groups are archived, ADMIN_GROUPS_ENABLED). */
 @Composable
 private fun GroupNameDialog(model: AppModel) {
     if (!model.showGroupNameDialog) return
@@ -1887,7 +1888,7 @@ private fun GroupNameDialog(model: AppModel) {
                 singleLine = true,
                 placeholder = { Text(L.t("Group name")) },
             )
-            Row(
+            if (ADMIN_GROUPS_ENABLED) Row(
                 Modifier.clickable { admin = !admin }.padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

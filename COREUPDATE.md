@@ -7,9 +7,33 @@ undocumented JSON-RPC/event surface, and because core behavior changes
 (e.g. event emission rates, IMAP idle loops) surface as *frontend* symptoms:
 re-render storms, log spam, and battery drain rather than clean errors.
 
-Last updated for core `2.70.0` (see `core/Cargo.toml` `version` and the
+Last updated for core `2.71.0` (see `core/Cargo.toml` `version` and the
 statement in `README.md`; feature-by-feature notes per release live in
-`CORE-CAPABILITIES.MD`). 2.70.0 notes (2026-12-16; upstream released
+`CORE-CAPABILITIES.MD`). 2.71.0 notes (2026-12-16; upstream released the
+same day): essentially one upstream change, chatmail/core#9006 "Remove APIs
+around unencrypted messages". **No new DB migration** (sql.rs only runs
+`UPDATE chats SET type=Group WHERE type=140`, turning leftover mailing-list
+chats into groups); 2.70's migration 171 caveat still applies to anyone
+jumping from 2.69. JSON-RPC removals: `FullChat/BasicChat/ChatListItem.isEncrypted`,
+`FullChat.mailingListAddress`, `ChatType.Mailinglist`, `Contact.isKeyContact`,
+`Contact.e2eeAvail`, `Message.showPadlock`, `Qr.FprOk`, `Qr.Addr`, and the
+deprecated `create_contact` / `lookup_contact_id_by_addr` (plus vCard
+address-book import). Consumers: web/Tauri `rpc-core.js` treats a missing
+`isEncrypted` as encrypted (`c.isEncrypted !== false`; `!!` would have put the
+open-lock "Not encrypted" badge on every 1:1 chat), `showPadlock !== false`
+already did; KMP's `ChatListItem.isEncrypted` now defaults to true (it fed
+`SheetChat.isEncrypted` and so delete-for-everyone), FullChat parsing already
+used `!= "false"` and `MessageObject.showPadlock` defaults to true. The
+`Mailinglist` chat-type checks in app/js and KMP are dead code now, left
+alone. **Admin groups (#177, quilt #19) disabled and archived:** three #19
+jsonrpc ops anchored on the removed `mailing_list_address`; 42 ops moved to
+`archive/admin-groups/core-patch-ops.py`, 4 "#19 grpid compat" ops stay so
+pre-2.71 admin groups keep routing as ordinary groups; UI switch and admin
+gating off in web/Tauri and KMP (`archive/admin-groups/README.md`). Quilt
+332 → 290 ops (48 → 44 files). Re-anchor: #479 receive_imf.rs "an explicit
+timer change records its timestamp" dropped its `is_group_admin_contact()`
+check (that helper was a #19 op). Every other op applied unchanged. Wasm
+series: 12/12 apply unchanged; locks re-pinned. 2.70.0 notes (2026-12-16; upstream released
 2026-12-15): **DB migration 171 (`unencrypted_chats_migration`) is one-way —
 back up before the first 2.70 build, no downgrade.** Upstream removed
 unencrypted send and receive (upstream #8808): `force_encryption` is gone,
@@ -110,7 +134,7 @@ upstream replaces the whole tree and wipes them. **The quilt
 `tools/apply-core-patches.py` is the single source of truth: every Velta
 change inside `core/` must be an op there** (anchor + marker); a hand edit
 that is not an op is lost on the next re-vendor — that is how #12 and #13
-vanished in 2.63.0. Current quilt at core 2.70.0 — **332 ops in 48 files**
+vanished in 2.63.0. Current quilt at core 2.71.0 — **290 ops in 44 files**
 (intent per patch in VENDORISSUES.MD; upstream status — none implemented,
 multi-relay heading "fully automatic" upstream, escalation posture — in
 VENDORISSUES.MD "Upstream status (assessed 2026-10-29)"):
@@ -127,7 +151,7 @@ VENDORISSUES.MD "Upstream status (assessed 2026-10-29)"):
 | #16 | 8 | imap.rs, transport.rs, deltachat-jsonrpc/src/api.rs, deltachat-jsonrpc/src/api/types/login_param.rs | extends #15: `update_metadata` records the session's IMAP IDLE + COMPRESS=DEFLATE and the `/shared/vendor/deltachat/maxsmtprecipients` limit into `ServerMetadata`; `get_server_metadata` returns `canIdle`/`canCompress`/`maxSmtpRcptTo` (`null` until the relay connected). Must apply after the #15 ops |
 | #17 | 1 | deltachat-jsonrpc/src/api.rs | `maybe_network` clones the contexts under `accounts.read()` and interrupts after releasing it — an IO restart holds the scheduler lock up to 30 s/task while tasks wind down, and the old lock-across-interrupt blocked every RPC on every account (Android chat-open stalls; trackers #175/#176) |
 | #18 | 7 | core/src/scheduler.rs | scheduler interrupts (`inbox`/`smtp`/`ephemeral_task`/`location`/`recently_seen`/`inbox_idle`/`maybe_network_lost`) use `try_read()` and skip while a start/stop holds the write lock |
-| #19 | 46 | chat.rs, receive_imf.rs, securejoin.rs, qr.rs, tools.rs, mimeparser.rs, ephemeral.rs, message.rs, jsonrpc, tests | admin groups (#177) |
+| #19 | 4 | tools.rs, mimeparser.rs, tools/tools_tests.rs | admin groups (#177): **disabled and archived at 2.71.0**; only the group-ID compat ops stay (42 ops in `archive/admin-groups/core-patch-ops.py`) |
 | #20 | 3 | accounts.rs | keyed SQLCipher open via `VELTA_DB_KEY` (#178) |
 | #21 | 2 | deltachat-jsonrpc/src/api.rs, scheduler.rs | start/stop_io_for_all_accounts release the account lock (#181) |
 | #22 (attachments) | 51 | blob.rs and blob consumers, Cargo.toml/lock, context.rs | native attachment encryption VLTA (#178), including attachment-key re-derivation on passphrase change |
@@ -149,7 +173,7 @@ Re-vendor steps:
 # 2. re-apply the quilt
 python3 tools/apply-core-patches.py apply                # CONFLICT = anchor moved; nothing is written
 # 3. prove it
-python3 tools/apply-core-patches.py verify               # must report 332/332 (any missing marker fails)
+python3 tools/apply-core-patches.py verify               # must report 290/290 (any missing marker fails)
 python3 tools/apply-core-patches.py tree-check --fetch   # pristine v<Cargo.toml version> + quilt == core/
 python3 tools/apply-core-patches.py self-test            # if you touched the tool
 # 4. build + targeted tests (WSL on Windows)
@@ -180,6 +204,9 @@ prebuilts are rebuilt.
 
 ## 0b. Opt-in: re-apply the wasm series (Architecture C track)
 
+> **Core 2.71.0 check (2026-12-16):** all 12 patches apply unchanged;
+> `refresh-lock` re-pinned both locks (deltachat crate versions only).
+>
 > **Core 2.70.0 refresh (2026-12-16):** 0002, 0007 and 0012 re-anchored;
 > 0012 and the velta-wasm wrapper moved to sqlite-wasm-rs 0.6.3; locks
 > re-pinned with wasm-bindgen 0.2.128 (upstream's lock). Details in

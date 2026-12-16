@@ -18,7 +18,7 @@ Velta shares one web frontend (`app/`) between:
 - **Android mobile** — the same Tauri 2 app, but the Delta Chat core runs in-process inside the APK. A foreground service keeps sync (and notifications) running after the app is backgrounded.
 - **Browser/PWA** — the same frontend as a static site with a WebAssembly build of the Delta Chat core in the tab. Mail rides a WebSocket proxy on a chatmail relay (the PWA origin and the proxy host can differ). A public build lives at [velta.cc/web](https://velta.cc/web); host your own: [docs/pwa-self-host.md](docs/pwa-self-host.md), one-command proxy: [docs/deploy-pwa-websocket-proxy.md](docs/deploy-pwa-websocket-proxy.md). Serving `app/` without the wasm dist falls back to a mock core (UI smoke test).
 
-The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.70.0`, vendored in `core/` and carried with Velta's patch series: 332 quilt operations across 48 files, in patches #10 onwards (relay controls, admin groups, encryption at rest, reply-thread and stall fixes, transfer and sync additions), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
+The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.71.0`, vendored in `core/` and carried with Velta's patch series: 290 quilt operations across 44 files, in patches #10 onwards (relay controls, encryption at rest, reply-thread and stall fixes, transfer and sync additions), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
 
 ## Screenshots
 
@@ -1260,8 +1260,7 @@ The chat info sheet carries the per-chat actions:
 - **Remove a member** (groups) — open the member's profile from the
   Members list, or right-click their row on desktop: the profile carries
   **Remove from group**, always behind a confirmation naming the person.
-  In regular groups any member may remove another; in admin groups only
-  the admin can.
+  Any member may remove another.
 - **Members list** (groups) — collapsed behind a "Members (n)" summary;
   each row shows which **relay** the member is on (hover/long-press for
   the full address).
@@ -1273,7 +1272,10 @@ The chat info sheet carries the per-chat actions:
   which jumps to and highlights that message. Audio rows (and audio
   bubbles in the chat) use Velta's own player: play, seek and
   "current / total", full width from the first render.
-- **Admin groups** (since 1.4.88) — turn on **Admin group** in the New
+- **Admin groups** — disabled for now (core 2.71.0). The New group dialog
+  no longer offers the switch, and admin groups created earlier keep
+  working as ordinary groups (everyone may edit them). Archived in
+  `archive/admin-groups/`. As shipped in 1.4.88: turn on **Admin group** in the New
   group dialog and you become the group's only admin: only you can add or
   remove members, change name, description, avatar, the disappearing
   timer and pins, and you can delete anyone's message for everyone. The
@@ -1834,7 +1836,7 @@ is hand-rolled for Velta.
 |---|---|---|
 | [virtual-scroller](https://github.com/catamphetamine/virtual-scroller) (`virtual-scroller-dom`) | Windowed rendering of the message history with variable-height rows, seamless prepends and scroll restoration | [catamphetamine/virtual-scroller](https://github.com/catamphetamine/virtual-scroller) |
 | [Tauri 2](https://github.com/tauri-apps/tauri) | Desktop/Android shell, deep links, sidecar process | [tauri-apps/tauri](https://github.com/tauri-apps/tauri) |
-| [Delta Chat core 2.70.0](https://github.com/chatmail/core) | The messaging engine (Rust): contacts, chats, e2e crypto, IMAP/SMTP | [chatmail/core](https://github.com/chatmail/core) |
+| [Delta Chat core 2.71.0](https://github.com/chatmail/core) | The messaging engine (Rust): contacts, chats, e2e crypto, IMAP/SMTP | [chatmail/core](https://github.com/chatmail/core) |
 The JS library is vendored under `app/vendor/` (no bundler, no `node_modules`
 at runtime). UI icons are individual SVGs from [SVG Repo](https://www.svgrepo.com/).
 

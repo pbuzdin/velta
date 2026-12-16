@@ -15,8 +15,7 @@ use mailparse::SingleInfo;
 use regex::{Regex, regex};
 
 use crate::chat::{
-    self, Chat, ChatId, ChatIdBlocked, ChatVisibility, admin_group_fingerprint, is_contact_in_chat,
-    save_broadcast_secret,
+    self, Chat, ChatId, ChatIdBlocked, ChatVisibility, is_contact_in_chat, save_broadcast_secret,
 };
 use crate::config::Config;
 use crate::constants::{Blocked, Chattype, EDITED_PREFIX};
@@ -1240,7 +1239,6 @@ async fn do_chat_assignment(
                         create_or_lookup_mailinglist_or_broadcast(
                             context,
                             allow_creation,
-                            create_blocked,
                             mailinglist_header,
                             from_id,
                             mime_parser,
@@ -1250,8 +1248,6 @@ async fn do_chat_assignment(
                     chat_id = Some(new_chat_id);
                     chat_id_blocked = new_chat_id_blocked;
                     chat_created = new_chat_created;
-
-                    apply_mailinglist_changes(context, mime_parser, new_chat_id).await?;
                 }
             }
             ChatAssignment::SingleChat => {}
@@ -1509,7 +1505,6 @@ async fn add_parts(
     let mut group_changes = match chat.typ {
         _ if chat.id.is_special() => GroupChangesInfo::default(),
         Chattype::Single => GroupChangesInfo::default(),
-        Chattype::Mailinglist => GroupChangesInfo::default(),
         Chattype::OutBroadcast => {
             apply_out_broadcast_changes(context, mime_parser, &mut chat, from_id).await?
         }
@@ -1565,8 +1560,6 @@ async fn add_parts(
     };
     let in_fresh = state == MessageState::InFresh;
 
-    let grpid = chat.grpid.clone();
-
     let sort_timestamp = chat_id
         .calc_sort_timestamp(context, mime_parser.timestamp_sent, sort_to_bottom)
         .await?;
@@ -1584,7 +1577,6 @@ async fn add_parts(
             BTreeSet::<ContactId>::from_iter(chat::get_chat_contacts(context, chat_id).await?);
         let is_from_in_chat =
             !chat_contacts.contains(&ContactId::SELF) || chat_contacts.contains(&from_id);
-        let sender_is_admin = is_group_admin_contact(context, &grpid, from_id).await?;
 
         info!(
             context,
@@ -1594,11 +1586,6 @@ async fn add_parts(
             warn!(
                 context,
                 "Ignoring ephemeral timer change to {ephemeral_timer:?} for chat {chat_id} because sender {from_id} is not a member.",
-            );
-        } else if !sender_is_admin {
-            warn!(
-                context,
-                "Ignoring ephemeral timer change to {ephemeral_timer:?} for chat {chat_id} because sender {from_id} is not the admin.",
             );
         } else if get_previous_message(context, mime_parser)
             .await?
@@ -1667,10 +1654,9 @@ async fn add_parts(
         // value still has to leave its timestamp behind. Otherwise the newest-first
         // sync applies "off" (no-op, nothing recorded) and then an older "1 hour"
         // change, which is newer than the stored timestamp 0, wins.
+        // (Admin groups #177 archived at core 2.71.0: no admin check here.)
         let members = chat::get_chat_contacts(context, chat_id).await?;
-        if (!members.contains(&ContactId::SELF) || members.contains(&from_id))
-            && is_group_admin_contact(context, &grpid, from_id).await?
-        {
+        if !members.contains(&ContactId::SELF) || members.contains(&from_id) {
             chat_id
                 .update_timestamp(
                     context,
@@ -1846,7 +1832,7 @@ async fn add_parts(
             BTreeSet::<ContactId>::from_iter(chat::get_chat_contacts(context, chat_id).await?);
         let is_from_in_chat =
             !chat_contacts.contains(&ContactId::SELF) || chat_contacts.contains(&from_id);
-        if is_from_in_chat && is_group_admin_contact(context, &grpid, from_id).await? {
+        if is_from_in_chat {
             let new_pinned_state = mime_parser.is_system_message == SystemMessage::MessagePinned;
             handle_pinned_state_from_wire(context, &msg_to_change, new_pinned_state).await?;
         }
@@ -2158,15 +2144,7 @@ async fn handle_edit_delete(
                 warn!(context, "Delete message: Database entry does not exist.");
                 continue;
             };
-            // Velta #19: the admin of an admin group may delete others' messages of
-            // that group, with a request sent to that group (regular groups: own only).
-            let admin_may_delete = msg.from_id != from_id && {
-                let msg_chat = Chat::load_from_db(context, msg.chat_id).await?;
-                admin_group_fingerprint(&msg_chat.grpid).is_some()
-                    && mime_parser.get_chat_group_id() == Some(msg_chat.grpid.as_str())
-                    && is_group_admin_contact(context, &msg_chat.grpid, from_id).await?
-            };
-            if msg.from_id != from_id && !admin_may_delete {
+            if msg.from_id != from_id {
                 warn!(context, "Delete message: Bad sender.");
                 continue;
             }
@@ -2393,18 +2371,6 @@ async fn create_group(
             // otherwise, a pending "quit" message may pop up
             && mime_parser.get_header(HeaderDef::ChatGroupMemberRemoved).is_none()
     {
-        // For admin groups the grpid encodes the admin's fingerprint.
-        // Only accept group creation if the sender is that admin;
-        // otherwise a non-admin could send a message with the admin-grpid
-        // and implicitly create the group on receivers that are not yet
-        // members, potentially manipulating group state.
-        if !is_group_admin_contact(context, grpid, from_id).await? {
-            info!(
-                context,
-                "Ignoring creation of admin group {grpid}: sender {from_id} is not the admin."
-            );
-            return Ok(None);
-        }
         // Group does not exist but should be created.
         let grpname = mime_parser
             .get_header(HeaderDef::ChatGroupName)
@@ -2608,9 +2574,6 @@ async fn apply_group_changes(
     let is_from_in_chat =
         !chat_contacts.contains(&ContactId::SELF) || chat_contacts.contains(&from_id);
 
-    // Velta #19: admin-only membership changes (apply_group_changes).
-    let sender_is_admin = is_group_admin_contact(context, &chat.grpid, from_id).await?;
-
     if let Some(removed_addr) = mime_parser.get_header(HeaderDef::ChatGroupMemberRemoved) {
         if !is_from_in_chat {
             better_msg = Some(String::new());
@@ -2624,23 +2587,13 @@ async fn apply_group_changes(
                 lookup_key_contact_by_address(context, removed_addr, Some(chat.id)).await?;
         }
         if let Some(id) = removed_id {
-            // In admin groups, non-admins can only remove themselves (leave the group)
-            if !sender_is_admin && id != from_id {
-                info!(
-                    context,
-                    "Ignoring member removal by non-admin in admin group {}", chat.id
-                );
-                removed_id = None;
-                better_msg = Some(String::new());
-            } else {
-                silent = id == from_id;
-                better_msg = Some(stock_str::msg_del_member_local(context, id, from_id).await);
-            }
+            silent = id == from_id;
+            better_msg = Some(stock_str::msg_del_member_local(context, id, from_id).await);
         } else {
             warn!(context, "Removed {removed_addr:?} has no contact id.")
         }
     } else if let Some(added_addr) = mime_parser.get_header(HeaderDef::ChatGroupMemberAdded) {
-        if !is_from_in_chat || !sender_is_admin {
+        if !is_from_in_chat {
             better_msg = Some(String::new());
         } else if let Some(key) = mime_parser.gossiped_keys.get(added_addr) {
             if !chat_contacts.contains(&from_id) {
@@ -2689,8 +2642,6 @@ async fn apply_group_changes(
         // Avoid insertion of `from_id` into a group with inappropriate encryption state.
         if from_is_key_contact != chat.grpid.is_empty()
             && chat.member_list_is_stale(context).await?
-            // Velta #19: only the admin's stale member list is applied.
-            && sender_is_admin
         {
             info!(context, "Member list is stale.");
             let mut new_members: BTreeSet<ContactId> =
@@ -2727,8 +2678,6 @@ async fn apply_group_changes(
             send_event_chat_modified = true;
         } else if let Some(ref chat_group_member_timestamps) =
             mime_parser.chat_group_member_timestamps()
-            // Velta #19: only the admin's member timestamps are applied.
-            && sender_is_admin
         {
             send_event_chat_modified |= update_chats_contacts_timestamps(
                 context,
@@ -2869,10 +2818,6 @@ async fn apply_chat_name_avatar_and_description_changes(
 ) -> Result<()> {
     // ========== Apply chat name changes ==========
 
-    let sender_is_admin = is_group_admin_contact(context, &chat.grpid, from_id).await?;
-    // For group state changes (name/description/avatar), treat non-admins as non-members.
-    let can_modify_group_state = is_from_in_chat && sender_is_admin;
-
     let group_name_timestamp = mime_parser
         .get_header(HeaderDef::ChatGroupNameTimestamp)
         .and_then(|s| s.parse::<i64>().ok());
@@ -2895,8 +2840,7 @@ async fn apply_chat_name_avatar_and_description_changes(
         let chat_group_name_timestamp = chat.param.get_i64(Param::GroupNameTimestamp).unwrap_or(0);
         let group_name_timestamp = group_name_timestamp.unwrap_or(mime_parser.timestamp_sent);
         // To provide group name consistency, compare names if timestamps are equal.
-        // Velta #19: admin-only group name.
-        if can_modify_group_state
+        if is_from_in_chat
             && (chat_group_name_timestamp, grpname) < (group_name_timestamp, &chat.name)
             && chat
                 .id
@@ -2918,8 +2862,7 @@ async fn apply_chat_name_avatar_and_description_changes(
             .get_header(HeaderDef::ChatGroupNameChanged)
             .is_some()
         {
-            // Velta #19: admin-only "name changed" message.
-            if can_modify_group_state {
+            if is_from_in_chat {
                 let old_name = &sanitize_single_line(old_name);
                 better_msg.get_or_insert(
                     if matches!(chat.typ, Chattype::InBroadcast | Chattype::OutBroadcast) {
@@ -2929,7 +2872,7 @@ async fn apply_chat_name_avatar_and_description_changes(
                     },
                 );
             } else {
-                // Attempt to change group name by non-member or non-admin, trash it.
+                // Attempt to change group name by non-member, trash it.
                 *better_msg = Some(String::new());
             }
         }
@@ -2954,8 +2897,7 @@ async fn apply_chat_name_avatar_and_description_changes(
 
         let new_timestamp = timestamp_in_header.unwrap_or(mime_parser.timestamp_sent);
         // To provide consistency, compare descriptions if timestamps are equal.
-        // Velta #19: admin-only group description.
-        if can_modify_group_state
+        if is_from_in_chat
             && (old_timestamp, &old_description) < (new_timestamp, &new_description)
             && chat
                 .id
@@ -2977,11 +2919,11 @@ async fn apply_chat_name_avatar_and_description_changes(
             .get_header(HeaderDef::ChatGroupDescriptionChanged)
             .is_some()
         {
-            if can_modify_group_state {
+            if is_from_in_chat {
                 better_msg
                     .get_or_insert(stock_str::msg_chat_description_changed(context, from_id).await);
             } else {
-                // Attempt to change group description by non-member or non-admin, trash it.
+                // Attempt to change group description by non-member, trash it.
                 *better_msg = Some(String::new());
             }
         }
@@ -2993,8 +2935,7 @@ async fn apply_chat_name_avatar_and_description_changes(
         && value == "group-avatar-changed"
         && let Some(avatar_action) = &mime_parser.group_avatar
     {
-        // Velta #19: admin-only explicit avatar change.
-        if can_modify_group_state {
+        if is_from_in_chat {
             // this is just an explicit message containing the group-avatar,
             // apart from that, the group-avatar is send along with various other messages
             better_msg.get_or_insert(
@@ -3012,13 +2953,13 @@ async fn apply_chat_name_avatar_and_description_changes(
                 },
             );
         } else {
-            // Attempt to change group avatar by non-member or non-admin, trash it.
+            // Attempt to change group avatar by non-member, trash it.
             *better_msg = Some(String::new());
         }
     }
 
     if let Some(avatar_action) = &mime_parser.group_avatar
-        && can_modify_group_state
+        && is_from_in_chat
         && chat
             .param
             .update_timestamp(Param::AvatarTimestamp, mime_parser.timestamp_sent)
@@ -3109,7 +3050,6 @@ fn mailinglist_header_listid(list_id_header: &str) -> Result<String> {
 async fn create_or_lookup_mailinglist_or_broadcast(
     context: &Context,
     allow_creation: bool,
-    create_blocked: Blocked,
     list_id_header: &str,
     from_id: ContactId,
     mime_parser: &MimeMessage,
@@ -3120,19 +3060,9 @@ async fn create_or_lookup_mailinglist_or_broadcast(
         return Ok(Some((chat_id, blocked, false)));
     }
 
-    let chattype = if mime_parser.was_encrypted() {
-        Chattype::InBroadcast
-    } else {
-        Chattype::Mailinglist
-    };
-
-    let name = if chattype == Chattype::InBroadcast {
-        mime_parser
-            .get_header(HeaderDef::ChatGroupName)
-            .unwrap_or("Broadcast Channel")
-    } else {
-        &compute_mailinglist_name(list_id_header, &listid, mime_parser)
-    };
+    let name = mime_parser
+        .get_header(HeaderDef::ChatGroupName)
+        .unwrap_or("Broadcast Channel");
 
     if allow_creation {
         // Broadcast channel / mailinglist does not exist but should be created
@@ -3144,38 +3074,27 @@ async fn create_or_lookup_mailinglist_or_broadcast(
 
         let chat_id = ChatId::create_multiuser_record(
             context,
-            chattype,
+            Chattype::InBroadcast,
             &listid,
             name,
-            if chattype == Chattype::InBroadcast {
-                // If we joined the broadcast, we have scanned a QR code.
-                // Even if a single chat does not exist or is in a contact request,
-                // create the channel as unblocked.
-                Blocked::Not
-            } else {
-                create_blocked
-            },
+            // If we joined the broadcast, we have scanned a QR code.
+            // Even if a single chat does not exist or is in a contact request,
+            // create the channel as unblocked.
+            Blocked::Not,
             param,
             mime_parser.timestamp_sent,
         )
         .await
         .with_context(|| format!("failed to create mailinglist '{name}' for grpid={listid}",))?;
 
-        if chattype == Chattype::InBroadcast {
-            chat::add_to_chat_contacts_table(
-                context,
-                mime_parser.timestamp_sent,
-                chat_id,
-                &[from_id],
-            )
+        chat::add_to_chat_contacts_table(context, mime_parser.timestamp_sent, chat_id, &[from_id])
             .await?;
-        }
 
         context.emit_event(EventType::ChatModified(chat_id));
         chatlist_events::emit_chatlist_changed(context);
         chatlist_events::emit_chatlist_item_changed(context, chat_id);
 
-        Ok(Some((chat_id, create_blocked, true)))
+        Ok(Some((chat_id, Blocked::Not, true)))
     } else {
         info!(context, "Creating list forbidden by caller.");
         Ok(None)
@@ -3246,78 +3165,6 @@ fn compute_mailinglist_name(
     }
 
     sanitize_single_line(&name)
-}
-
-/// Set ListId param on the contact and ListPost param the chat.
-/// Only called for incoming messages since outgoing messages never have a
-/// List-Post header, anyway.
-async fn apply_mailinglist_changes(
-    context: &Context,
-    mime_parser: &MimeMessage,
-    chat_id: ChatId,
-) -> Result<()> {
-    let Some(mailinglist_header) = mime_parser.get_mailinglist_header() else {
-        return Ok(());
-    };
-
-    let mut chat = Chat::load_from_db(context, chat_id).await?;
-    if chat.typ != Chattype::Mailinglist {
-        return Ok(());
-    }
-    let listid = &chat.grpid;
-
-    let new_name = compute_mailinglist_name(mailinglist_header, listid, mime_parser);
-    if chat.name != new_name
-        && chat_id
-            .update_timestamp(
-                context,
-                Param::GroupNameTimestamp,
-                mime_parser.timestamp_sent,
-            )
-            .await?
-    {
-        info!(context, "Updating listname for chat {chat_id}.");
-        context
-            .sql
-            .execute(
-                "UPDATE chats SET name=?, name_normalized=? WHERE id=?",
-                (&new_name, normalize_text(&new_name), chat_id),
-            )
-            .await?;
-        context.emit_event(EventType::ChatModified(chat_id));
-    }
-
-    let Some(list_post) = &mime_parser.list_post else {
-        return Ok(());
-    };
-
-    let list_post = match ContactAddress::new(list_post) {
-        Ok(list_post) => list_post,
-        Err(err) => {
-            warn!(context, "Invalid List-Post: {:#}.", err);
-            return Ok(());
-        }
-    };
-    let (contact_id, _) = Contact::add_or_lookup(context, "", &list_post, Origin::Hidden).await?;
-    let mut contact = Contact::get_by_id(context, contact_id).await?;
-    if contact.param.get(Param::ListId) != Some(listid) {
-        contact.param.set(Param::ListId, listid);
-        contact.update_param(context).await?;
-    }
-
-    if let Some(old_list_post) = chat.param.get(Param::ListPost) {
-        if list_post.as_ref() != old_list_post {
-            // Apparently the mailing list is using a different List-Post header in each message.
-            // Make the mailing list read-only because we wouldn't know which message the user wants to reply to.
-            chat.param.remove(Param::ListPost);
-            chat.update_param(context).await?;
-        }
-    } else {
-        chat.param.set(Param::ListPost, list_post);
-        chat.update_param(context).await?;
-    }
-
-    Ok(())
 }
 
 async fn apply_out_broadcast_changes(
@@ -3693,33 +3540,6 @@ async fn lookup_key_contact_by_address(
         }
     };
     Ok(contact_id)
-}
-
-async fn get_contact_fingerprint(
-    context: &Context,
-    contact_id: ContactId,
-) -> Result<Option<String>> {
-    if contact_id == ContactId::SELF {
-        Ok(self_fingerprint_opt(context).await?.map(|s| s.to_string()))
-    } else {
-        Ok(Contact::get_by_id(context, contact_id)
-            .await?
-            .fingerprint()
-            .map(|f| f.hex()))
-    }
-}
-
-async fn is_group_admin_contact(
-    context: &Context,
-    grpid: &str,
-    contact_id: ContactId,
-) -> Result<bool> {
-    if let Some(admin_fpr) = admin_group_fingerprint(grpid) {
-        let contact_fpr = get_contact_fingerprint(context, contact_id).await?;
-        Ok(contact_fpr.as_deref() == Some(admin_fpr))
-    } else {
-        Ok(true)
-    }
 }
 
 async fn lookup_key_contact_by_fingerprint(

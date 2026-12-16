@@ -986,9 +986,7 @@ impl Message {
 
         let contact = if self.from_id != ContactId::SELF {
             match chat.typ {
-                Chattype::Group | Chattype::Mailinglist => {
-                    Some(Contact::get_by_id(context, self.from_id).await?)
-                }
+                Chattype::Group => Some(Contact::get_by_id(context, self.from_id).await?),
                 Chattype::Single | Chattype::OutBroadcast | Chattype::InBroadcast => None,
             }
         } else {
@@ -1739,15 +1737,8 @@ pub async fn delete_msgs_ext(
 
     for &msg_id in msg_ids {
         let msg = Message::load_from_db(context, msg_id).await?;
-        // Velta #19: the admin of an admin group may delete others' messages there.
-        let is_admin_of_chat = if delete_for_all && msg.from_id != ContactId::SELF {
-            let chat = Chat::load_from_db(context, msg.chat_id).await?;
-            crate::chat::get_admin_contact_id(context, &chat.grpid).await? == Some(ContactId::SELF)
-        } else {
-            false
-        };
         ensure!(
-            !delete_for_all || msg.from_id == ContactId::SELF || is_admin_of_chat,
+            !delete_for_all || msg.from_id == ContactId::SELF,
             "Can delete only own messages for others"
         );
         let unique_and_created_locally = msg.get_info_type() == SystemMessage::WebxdcInfoMessage;

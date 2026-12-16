@@ -147,8 +147,9 @@ jobs:
         run: cargo check -p deltachat --lib --tests --locked
 
       # Patched modules only: smtp (#10/#11), scheduler/connectivity (#10),
-      # context/background_fetch (#12), imap/push (#13), admin groups (#19:
-      # test_velta_* plus securejoin/qr/ephemeral) — seconds
+      # context/background_fetch (#12), imap/push (#13), group-ID compat
+      # (#19, admin groups archived at 2.71: test_velta_validate_group_id)
+      # plus securejoin/qr/ephemeral — seconds
       # once built. The full suite needs real DNS/network for a few
       # configure/autorelay tests and ~18 min; run it locally per
       # COREUPDATE.md §4 on re-vendors. nextest, not cargo test:
