@@ -947,6 +947,10 @@ html[data-theme="light"] .service-msg { background: rgba(244,244,244,.8); color:
 .service-msg .svc-chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .service-msg .svc-chip.is-self { cursor: inherit; }
 .service-msg .svc-chip.is-self:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+/* #851 reaction notices: the quoted snippet jumps to the reacted message. */
+.service-msg .notice-jump { font: inherit; color: var(--accent); background: transparent; border: 0; padding: 0; margin: 0 .05em; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24em; vertical-align: bottom; }
+.service-msg .notice-jump:hover { text-decoration-color: var(--accent); }
+.service-msg .notice-jump:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; border-radius: 4px; }
 .service-msg.webxdc-info { cursor: pointer; }
 .service-msg.webxdc-info:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .service-msg .webxdc-info-icon { width: 1.25em; height: 1.25em; border-radius: 4px; object-fit: cover; vertical-align: -0.25em; margin-right: .35em; }

@@ -1,5 +1,6 @@
 // chat-view.js — virtualized message history (virtual-scroller) + composer
 import { canEditMsg } from "./msg-edit.js";
+import { noticesEnabled, snippetFor } from "./reaction-notices.js";
 import { otherRelayChoices } from "./relay-retry.js";
 import { prepareBuiltinXdc } from "./builtin-xdc.js";
 import { formatTime, formatDay, formatDateTime, formatServerUrl, messageInfoState, messageInfoReactions, formatBytes, timeTag, stampTime, formatDuration, serviceChipsHtml, isAvifAttachment } from "./format.js";
@@ -837,6 +838,13 @@ export class ChatView {
     // Rig/debug handle (like window.__veltaDiagnostics): lets cdp-eval probe
     // scroll-restore state without a module-global export.
     try { window.__veltaChatView = this; } catch {}
+    // #851: notice rows rebuild when the drawer switch flips (or the store
+    // diffs a reaction) — one window listener for the switch, a public hook
+    // for the store path.
+    this._onNoticesSettingChanged = () => {
+      if (this.chat && this._isCurrent()) this._setVsItems();
+    };
+    window.addEventListener("velta-reaction-notices-changed", this._onNoticesSettingChanged);
     this.chat = null;
     this._readOnly = false; // read-only chat: reply affordances hide (see readOnly)
     this.items = [];        // flattened items for the virtual scroller
@@ -1597,8 +1605,8 @@ export class ChatView {
     // whole batch at once would push it past the threshold). Read before
     // the insert so the scroller re-measure is the only layout write.
     const wasNearBottom = this._nearBottom();
-    this._insertItems(this._annotateMessages(order.map(e => e.msg), this.items[this.items.length - 1]?.dayKey ?? null));
-    this.vs?.setItems(this.items);
+    this._insertItems(this._annotateMessages(order.map(e => e.msg), this._lastMsgItem()?.dayKey ?? null));
+    this._setVsItems();
     // Follow down only when already near the tail (#71).
     if (wasNearBottom) {
       if (this._tracked || !incoming) {
@@ -1749,7 +1757,7 @@ export class ChatView {
     // list, so the diff page must CONNECT to the window (overlap it) —
     // otherwise page forward from the seam (id-list order, so the fill
     // lands in the core's canonical (timestamp, id) order) until it joins.
-    const seam = this.items[this.items.length - 1] || null;
+    const seam = this._lastMsgItem();
     const joined = () => !messages.length || messages.some(m => this.msgIndex.has(m.id));
     if (!newMsgs.length && joined()) return;
     if (!joined()) {
@@ -1762,7 +1770,7 @@ export class ChatView {
         if (!this._isCurrent(session) || session.reload !== reload) return;
         const fillNew = fill.messages.filter(m => !this.msgIndex.has(m.id));
         if (fillNew.length) {
-          this._insertItems(this._annotateMessages(fillNew, this.items[this.items.length - 1]?.dayKey ?? null));
+          this._insertItems(this._annotateMessages(fillNew, this._lastMsgItem()?.dayKey ?? null));
           seamId = fillNew[fillNew.length - 1].id;
         }
         if (!fill.hasNewer) break;
@@ -1786,9 +1794,9 @@ export class ChatView {
     }
     const tailNew = newMsgs.filter(m => !this.msgIndex.has(m.id));
     if (tailNew.length) {
-      this._insertItems(this._annotateMessages(tailNew, this.items[this.items.length - 1]?.dayKey ?? null));
+      this._insertItems(this._annotateMessages(tailNew, this._lastMsgItem()?.dayKey ?? null));
     }
-    this.vs?.setItems(this.items);
+    this._setVsItems();
     if (this._nearBottom()) {
       if (this._tracked) {
         requestAnimationFrame(() => { if (this._isCurrent(session)) { this._scrollBottomSettling(); this._scheduleSeenCheck(); } });
@@ -2179,6 +2187,10 @@ export class ChatView {
     this._unreadIds.clear();
     this._replyCounts = new Map(); // the store restarts — counts recount via _annotateMessages
     this._insertItems(this._annotateMessages(messages));
+    // #851: open() hands items straight to the scroller constructor —
+    // derive the notice tail here, since setItems never runs on this path.
+    this.items = this._itemsWithNotices();
+    void this._fillNoticeText();
     this._scheduleCoreReplyRefresh();
   }
 
@@ -2493,6 +2505,46 @@ export class ChatView {
     }
   }
 
+  // #851: reaction notice items ride at the array's tail — a reaction is
+  // "now", wherever its message sits in history. Appending (never
+  // prepending) keeps the scroller's prepend-prefix rule intact; stale
+  // notice items for dropped reactions are filtered out here so every
+  // setItems pass re-derives the tail from the store.
+  _itemsWithNotices() {
+    if (!this.chat) return this.items;
+    // Switch off (or no store): stale notice items still drop out — the
+    // toggle event re-derives through here.
+    if (!noticesEnabled() || !this.core?.reactionNotices) return this.items.filter(i => i.type !== "notice");
+    const notices = this.core.reactionNotices.noticesForChat(this.chat.id);
+    const byKey = new Map(notices.map(n => ["n" + n.msgId + ":" + n.contactId, n]));
+    const kept = this.items.filter(i => i.type !== "notice" || byKey.delete(i.key));
+    if (!notices.length) return kept;
+    return [...kept, ...[...byKey.values()].map(n => ({ type: "notice", key: "n" + n.msgId + ":" + n.contactId, notice: n }))];
+  }
+
+  _setVsItems(opts) {
+    this.items = this._itemsWithNotices();
+    this.vs?.setItems(this.items, opts);
+  }
+
+  // Store diffed a reaction in chatId: re-derive the tail if it is the open
+  // chat (row reuse is invalidated via _itemFlags on emoji/ts/name change).
+  onReactionNoticesUpdated(chatId) {
+    if (this.chat && Number(chatId) === Number(this.chat.id) && this._isCurrent()) {
+      this._setVsItems();
+      void this._fillNoticeText();
+    }
+  }
+
+  // Day-chip continuation reads the last MESSAGE item: a trailing notice
+  // item has no dayKey and must not force a spurious chip on the next batch.
+  _lastMsgItem() {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      if (this.items[i].type === "msg") return this.items[i];
+    }
+    return null;
+  }
+
   async _loadOlder() {
     const session = this._session;
     if (!this._isCurrent(session) || !this.chat || this.loadingMore || !this.hasMore || !this.items.length) return;
@@ -2521,7 +2573,7 @@ export class ChatView {
     const oldFirst = this.items[0];
     const out = this._annotateMessages(messages, oldFirst?.dayKey ?? null);
     this.items = [...out, ...this.items];
-    this.vs?.setItems(this.items, { preserveScrollPositionOnPrependItems: true });
+    this._setVsItems({ preserveScrollPositionOnPrependItems: true });
     // The previous first row loses its day chip when the batch ends on the
     // same day — rebuild it so the day isn't labelled twice.
     if (out.length && oldFirst?.type === "msg" && oldFirst.dayFirst
@@ -2672,7 +2724,90 @@ export class ChatView {
   }
 
   _itemFlags(item) {
+    // Notice rows rebuild when their emoji/time/name changes (the ts moves a
+    // re-tap to the bottom, so it is part of the identity).
+    if (item.type === "notice") {
+      const n = item.notice;
+      return "n" + n.emoji + n.ts + (this._noticeNames?.get(n.contactId) || "") + (this._noticeSnips?.get(n.msgId) || "");
+    }
     return `${item.dayFirst ? 1 : 0}${item.unreadFirst ? 1 : 0}${item.readMarker ? 1 : 0}`;
+  }
+
+  // #851: "Name reacted 😉 to “message”" service line. The name opens the
+  // actor's profile, the quoted snippet jumps to the reacted message. The
+  // row carries data-notice-key, never data-msgid — a jump target must stay
+  // unique so querySelector lands on the message row, not a notice.
+  // Names and snippets are not in the store. A loaded message supplies the
+  // snippet immediately; anything else is filled by _fillNoticeText.
+  _noticeFace(notice) {
+    const msg = this.msgIndex.get(notice.msgId)?.msg;
+    const snippet = msg ? snippetFor(msg) : (this._noticeSnips?.get(notice.msgId) || "");
+    const name = this._noticeNames?.get(notice.contactId) || t("Unknown");
+    return { name, snippet };
+  }
+
+  async _fillNoticeText() {
+    if (this._noticeFill) return this._noticeFill;
+    this._noticeFill = this._fillNoticeTextNow().finally(() => { this._noticeFill = null; });
+    return this._noticeFill;
+  }
+
+  async _fillNoticeTextNow() {
+    this._noticeNames ??= new Map();
+    this._noticeSnips ??= new Map();
+    const session = this._session;
+    const notices = this.items.filter(i => i.type === "notice").map(i => i.notice);
+    let changed = false;
+    for (const n of notices) {
+      if (!this._isCurrent(session)) return;
+      if (!this._noticeNames.has(n.contactId) && this.core.getContact) {
+        const c = await this.core.getContact(n.contactId).catch(() => null);
+        this._noticeNames.set(n.contactId, c?.name || c?.displayName || "");
+        changed = true;
+      }
+      if (!this.msgIndex.has(n.msgId) && !this._noticeSnips.has(n.msgId) && this.core.getMessage) {
+        const m = await this.core.getMessage(n.msgId).catch(() => null);
+        this._noticeSnips.set(n.msgId, m ? snippetFor(m) : "");
+        changed = true;
+      }
+    }
+    if (changed && this._isCurrent(session)) this._setVsItems();
+  }
+
+  _renderNoticeRow(notice) {
+    const chatId = this.chat.id;
+    const alive = () => this._isCurrent() && this.chat?.id === chatId;
+    const face = this._noticeFace(notice);
+    const row = document.createElement("div");
+    row.className = "msg-row service";
+    const bubble = document.createElement("div");
+    bubble.className = "service-msg notice-msg";
+    const name = document.createElement("button");
+    name.type = "button";
+    name.className = "svc-chip";
+    name.textContent = face.name;
+    name.setAttribute("aria-label", t("Open profile of {name}", { name: face.name }));
+    name.addEventListener("click", e => {
+      e.stopPropagation();
+      if (alive()) avatarProfileOpener?.({ contactId: notice.contactId, name: face.name });
+    });
+    const mid = document.createElement("span");
+    mid.className = "notice-mid";
+    mid.textContent = " " + t("reacted {emoji} to", { emoji: notice.emoji }) + " ";
+    const jump = document.createElement("button");
+    jump.type = "button";
+    jump.className = "notice-jump";
+    jump.textContent = "“" + (face.snippet || t("a message")) + "”";
+    jump.title = t("Show in chat");
+    jump.setAttribute("aria-label", t("Jump to the reacted message"));
+    jump.addEventListener("click", e => {
+      e.stopPropagation();
+      if (alive()) this._jumpToMessage(notice.msgId);
+    });
+    bubble.append(name, mid, jump);
+    row.appendChild(bubble);
+    row.dataset.noticeKey = "n" + notice.msgId + ":" + notice.contactId;
+    return row;
   }
 
   _buildItem(item) {
@@ -2809,6 +2944,7 @@ export class ChatView {
   }
 
   _renderMsgItem(item, { inThread = false } = {}) {
+    if (item.type === "notice") return this._renderNoticeRow(item.notice);
     const raw = item.msg;
     // #310: attachment-shaped rows without any file metadata are plain text;
     // never invent a hidden/downloadable attachment for them.
@@ -7256,7 +7392,8 @@ export class ChatView {
     const session = this._session;
     if (!this._isCurrent(session) || !this.chat || this.loadingNewer || !this.hasNewer || !this.items.length) return;
     this.loadingNewer = true;
-    const last = this.items[this.items.length - 1];
+    const last = this._lastMsgItem();
+    if (!last?.msg) { this.loadingNewer = false; this.hasNewer = false; return this._jumpToLatest(); }
     this._loadBar(true);
     try {
       const { messages, hasNewer = false } = await this.core.getMessages(session.chatId, { afterId: last.msg.id, limit: 40 });
@@ -7269,7 +7406,7 @@ export class ChatView {
       }
       this.hasNewer = !!hasNewer;
       this._insertItems(this._annotateMessages(newMsgs, last.dayKey));
-      this.vs?.setItems(this.items);
+      this._setVsItems();
     } catch (err) {
       if (this._isCurrent(session)) toast(t("Couldn't load newer messages: ") + (err.message || err));
     } finally {

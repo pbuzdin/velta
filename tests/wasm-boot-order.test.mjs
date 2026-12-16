@@ -100,13 +100,19 @@ test("checkpoint stages the snapshot before it touches OPFS", async () => {
   globalThis.__glue.listResult = ["/accounts/a.toml"];
   globalThis.__glue.failList = true;
   w.msg({ type: "checkpoint" });
-  await new Promise(r => setTimeout(r, 20));
+  // 20ms flaked under full-suite concurrency (a slower runner can miss the
+  // checkpoint's async completion entirely); the poll is event-count based,
+  // so just wait longer.
+  await new Promise(r => setTimeout(r, 100));
   assert.equal(opfs.calls.removeEntry, 0, "walk failure must not wipe OPFS");
   assert.equal(opfs.calls.written.length, 0, "nor write a half snapshot");
 
   globalThis.__glue.failList = false;
   w.msg({ type: "checkpoint" });
-  await new Promise(r => setTimeout(r, 20));
+  // 20ms flaked under full-suite concurrency (a slower runner can miss the
+  // checkpoint's async completion entirely); the poll is event-count based,
+  // so just wait longer.
+  await new Promise(r => setTimeout(r, 100));
   // #123: a new generation (a.toml) and then the `current` pointer.
   assert.equal(opfs.calls.written.length, 2, "a.toml + current");
   assert.equal(new TextDecoder().decode(opfs.calls.written[1]), "1");

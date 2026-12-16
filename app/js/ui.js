@@ -1469,7 +1469,7 @@ function notifyChecked(storageKey) {
 
 const IS_ANDROID = isAndroid();
 
-export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = null, onSetTheme, onOpenChat, onInvite, onProfile, onEditProfile, onInviteDomains, onWsRelays, p2pAvailable = false, p2pOn = false, onLoop, onP2pToggle, onRelays, accounts = [], currentAccountId = null, onAccountTap, theme, barHidden = [], onBarToggle, catsHidden = [], onCatToggle, mediaQuality = "0", onMediaQuality, downloadLimit = "0", onDownloadLimit, onReadReceipts, onClientMarker, onNewestFirst, onLowBatteryToggle, multiDeviceState = "loading", multiDeviceReenabled = false, onMultiDevice, onMultiDeviceKeep, onDrawerOpen, identityBackupAvailable = false, onIdentityBackup, onProxy = null, proxyLabel = "", onWsTransport = null, wsTransportLabel = "", onDiagnostics = null, onPushSection = null, onWebPushSection = null, backendKind = null, onExportSettings = null, onScheduled = null }) {
+export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = null, onSetTheme, onOpenChat, onInvite, onProfile, onEditProfile, onInviteDomains, onWsRelays, p2pAvailable = false, p2pOn = false, onLoop, onP2pToggle, onRelays, accounts = [], currentAccountId = null, onAccountTap, theme, barHidden = [], onBarToggle, catsHidden = [], onCatToggle, mediaQuality = "0", onMediaQuality, downloadLimit = "0", onDownloadLimit, onReadReceipts, onClientMarker, onNewestFirst, onLowBatteryToggle, onReactionPreview, onReactionNotices, multiDeviceState = "loading", multiDeviceReenabled = false, onMultiDevice, onMultiDeviceKeep, onDrawerOpen, identityBackupAvailable = false, onIdentityBackup, onProxy = null, proxyLabel = "", onWsTransport = null, wsTransportLabel = "", onDiagnostics = null, onPushSection = null, onWebPushSection = null, backendKind = null, onExportSettings = null, onScheduled = null }) {
   const inTauri = isTauri();
   const androidApp = IS_ANDROID && inTauri;
   const drawer = document.createElement("div");
@@ -1635,6 +1635,13 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
       <div class="bar-opts-hint ctx-hint">${escapeHtml(t(CLIENT_MARKER_HINT))}</div>
       <label class="ctx-item" title="${escapeHtml(t(NEWEST_FIRST_HINT))}">${ICON.download}<span>${t("Sync latest messages first")}</span><span class="ctx-state">${t(localStorage.getItem("velta-newest-first") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="newest-first"${localStorage.getItem("velta-newest-first") === "0" ? "" : " checked"}></label>
       <div class="bar-opts-hint ctx-hint">${escapeHtml(t(NEWEST_FIRST_HINT))}</div>
+      <details class="drawer-details">
+        <summary>${ICON.smileyOutline}<span>${t("Reactions")}</span></summary>
+        ${backendKind === "worker-wasm" ? "" : `<label class="ctx-item" title="${escapeHtml(t("Off keeps reaction activity out of the chat list: the preview stays the last message."))}">${ICON.downloadBar}<span>${t("Show reactions in chat list previews")}</span><span class="ctx-state">${t(localStorage.getItem("velta-reaction-preview") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="reaction-preview"${localStorage.getItem("velta-reaction-preview") === "0" ? "" : " checked"}></label>
+        <div class="bar-opts-hint ctx-hint">${escapeHtml(t("Off keeps reaction activity out of the chat list: the preview stays the last message."))}</div>`}
+        <label class="ctx-item" title="${escapeHtml(t("Adds a quiet service line when someone reacts. The name opens the profile, the message scrolls to it."))}">${ICON.smileyOutline}<span>${t("Show reaction notices in chats")}</span><span class="ctx-state">${t(localStorage.getItem("velta-reaction-notices") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="reaction-notices"${localStorage.getItem("velta-reaction-notices") === "0" ? "" : " checked"}></label>
+        <div class="bar-opts-hint ctx-hint">${escapeHtml(t("Adds a quiet service line when someone reacts. The name opens the profile, the message scrolls to it."))}</div>
+      </details>
       <label class="ctx-item" title="${escapeHtml(t("Copies messages you send to your other devices and syncs state between them"))}">${ICON.devices}<span>${t("Multi-device")}</span><span class="ctx-state" data-md-state>${escapeHtml(mdLabel(multiDeviceState))}</span><input type="checkbox" role="switch" data-toggle="multidevice"${multiDeviceState === "on" ? " checked" : ""}${multiDeviceState === "on" || multiDeviceState === "off" ? "" : ' aria-checked="mixed"'}></label>
       <div class="bar-opts-hint ctx-hint" data-md-hint>${escapeHtml(t(MD_HINT))}</div>
       <div class="bar-opts-hint ctx-hint md-note" data-md-note${multiDeviceReenabled ? "" : " hidden"}><span>${escapeHtml(t(MD_REENABLED_NOTE))}</span> <span class="md-note-acts"><button type="button" class="btn-text" data-md-off>${t("Turn off again")}</button><button type="button" class="btn-text" data-md-keep>${t("Keep on")}</button></span></div>
@@ -1848,6 +1855,25 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     setToggleUi("newest-first", on);
     onNewestFirst?.(on);
     toast(toggleText("Sync latest messages first", on ? "on" : "off"));
+  });
+  drawer.querySelector('[data-toggle="reaction-preview"]')?.addEventListener("change", e => {
+    const on = e.target.checked;
+    if (on) localStorage.removeItem("velta-reaction-preview");
+    else localStorage.setItem("velta-reaction-preview", "0");
+    setToggleUi("reaction-preview", on);
+    onReactionPreview?.(on);
+    toast(toggleText("Show reactions in chat list previews", on ? "on" : "off"));
+  });
+  drawer.querySelector('[data-toggle="reaction-notices"]')?.addEventListener("change", e => {
+    const on = e.target.checked;
+    if (on) localStorage.removeItem("velta-reaction-notices");
+    else localStorage.setItem("velta-reaction-notices", "0");
+    setToggleUi("reaction-notices", on);
+    onReactionNotices?.(on);
+    // Open chats rebuild their items on this so notice rows appear/disappear
+    // without switching chats (#851).
+    window.dispatchEvent(new Event("velta-reaction-notices-changed"));
+    toast(toggleText("Show reaction notices in chats", on ? "on" : "off"));
   });
   drawer.querySelector('[data-toggle="read-receipts"]')?.addEventListener("change", e => {
     const on = e.target.checked;

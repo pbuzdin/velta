@@ -515,3 +515,22 @@ do-not-regress rules; dates mark when the lesson was learned.
   check passed, the content was already corrupted; caught by an external
   PR). Read AND write with explicit UTF-8, or use the edit tools / WSL.
 
+
+- **Reaction surfacing is switchable per device (#851, 2026-12-16)** —
+  reactions never reorder or badge the chat list (hidden rows), their only
+  list presence is the summary overlay; `ui.velta.reaction_preview`
+  (quilt ops in `tools/apply-core-patches.py`, gate in
+  `Summary::new_with_reaction_details`, the `Result` is `?`'d) silences it,
+  mirrored from the web/KMP drawer "Reactions" section
+  (`velta-reaction-preview`, written through `set_config`). `ConfigSynced`
+  cannot carry a `ui.*` key and `ChatlistChanged` only refreshes order, so
+  `set_ui_config` emits `ChatlistItemChanged { chat_id: None }` and both
+  clients refetch the rows. KMP writes the key only when the stored
+  off-ness differs: unset stays on (zero extra `set_config`, `OnboardingTest`
+  keeps its call list) and off → switch account → on writes `"1"` back.
+  In-chat notice rows (`velta-reaction-notices`, renderer-only) live in
+  `app/js/reaction-notices.js` / KMP `ReactionNotices.kt` — one per
+  (message, reactor), ids + emoji only (name and snippet resolve at render),
+  same emoji keeps its timestamp, a day expires a row, capped at 100/account.
+  The preview switch is hidden when `backendKind === "worker-wasm"`; the
+  gate op is not in the wasm series, so the PWA core would ignore it.

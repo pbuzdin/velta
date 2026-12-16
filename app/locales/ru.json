@@ -1854,5 +1854,13 @@
   "Your encrypted messages carry a small note that they came from Velta, so contacts on Velta see a Velta logo next to the time. Turn off to stop sending it.": "Зашифрованные сообщения несут небольшую пометку, что они отправлены из Velta, и контакты в Velta видят логотип Velta рядом со временем. Выключите, чтобы не отправлять её.",
   "Options": "Параметры",
   "Sync latest messages first": "Сначала синхронизировать свежие сообщения",
-  "While your chats are still syncing, the newest messages arrive first and older ones fill in behind them. Turn off to sync oldest first.": "Пока чаты ещё синхронизируются, сначала приходят самые новые сообщения, а старые догружаются следом. Выключите, чтобы синхронизировать с самых старых."
+  "While your chats are still syncing, the newest messages arrive first and older ones fill in behind them. Turn off to sync oldest first.": "Пока чаты ещё синхронизируются, сначала приходят самые новые сообщения, а старые догружаются следом. Выключите, чтобы синхронизировать с самых старых.",
+  "Reactions": "Реакции",
+  "Show reactions in chat list previews": "Показывать реакции в превью списка чатов",
+  "Off keeps reaction activity out of the chat list: the preview stays the last message.": "Выключено — активность реакций не попадает в список чатов: превью остаётся последним сообщением.",
+  "Show reaction notices in chats": "Показывать заметки о реакциях в чатах",
+  "Adds a quiet service line when someone reacts. The name opens the profile, the message scrolls to it.": "Добавляет спокойную служебную строку при чьей-то реакции. Имя открывает профиль, сообщение прокручивает к нему.",
+  "reacted {emoji} to": "отреагировал(а) {emoji} на",
+  "a message": "сообщение",
+  "Jump to the reacted message": "Перейти к сообщению с реакцией"
 }

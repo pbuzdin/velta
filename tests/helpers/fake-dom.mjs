@@ -98,7 +98,14 @@ export function installChatViewGlobals() {
   globalThis.HTMLElement = FakeElement;
   const elements = new Map();
   globalThis.customElements = { get: name => elements.get(name), define: (name, el) => elements.set(name, el) };
-  globalThis.window = { addEventListener() {}, removeEventListener() {} };
+  // Window-level custom events (e.g. the #851 notices switch) need a real
+  // dispatch; the listener map backs add/removeEventListener.
+  const winListeners = new Map();
+  globalThis.window = {
+    addEventListener(name, fn) { if (!winListeners.has(name)) winListeners.set(name, new Set()); winListeners.get(name).add(fn); },
+    removeEventListener(name, fn) { winListeners.get(name)?.delete(fn); },
+    dispatchEvent(e) { for (const f of [...(winListeners.get(e.type) || [])]) f(e); return true; },
+  };
   globalThis.history = { state: null, pushState() {}, back() {}, replaceState() {} };
   globalThis.innerHeight = 800;
   globalThis.innerWidth = 1200;

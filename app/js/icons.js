@@ -91,6 +91,9 @@ export const P = {
   failedMark: '<path d="M12 4v9"/><circle cx="12" cy="18.8" r="2" fill="currentColor" stroke="none"/>',
   openExternal: '<path d="M14 4h6v6M20 4l-9 9M18 13v6a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h6"/>',
   smiley: '<circle cx="12" cy="12" r="9"/><path d="M8 14.2c1.2 1.1 2.5 1.6 4 1.6s2.8-.5 4-1.6"/><circle cx="9" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1" fill="currentColor" stroke="none"/>',
+  // #851 drawer glyph: same face, outline dots (drawer icons are pure
+  // outline — filled shapes are banned there).
+  smileyOutline: '<circle cx="12" cy="12" r="9"/><path d="M8 14.2c1.2 1.1 2.5 1.6 4 1.6s2.8-.5 4-1.6"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/>',
   chatAppearance: '<path d="M4 5h16a1 1 0 011 1v9a1 1 0 01-1 1h-9l-5 4v-4H4a1 1 0 01-1-1V6a1 1 0 011-1z"/><path d="M7 9.5h7M7 12.5h4"/>',
   profile: PROFILE,
   // person shifted left, smaller plus: >= 2 units clear of the head

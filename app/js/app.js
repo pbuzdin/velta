@@ -1690,15 +1690,19 @@ function refreshAfterSettingsApply(keys) {
     renderChatList();
   }
   // Per-account core mirrors (same calls as the drawer handlers).
-  const cfg = [["image-quality", "media_quality", "velta-media-quality", "0"], ["auto-download-limit", "download_limit", "velta-download-limit", "204800"], ["read-receipts", "mdns_enabled", "velta-mdns", null], ["client-marker", "ui.velta.client_marker", "velta-client-marker", null], ["newest-first", "ui.velta.fetch_newest_first", "velta-newest-first", null]];
+  const cfg = [["image-quality", "media_quality", "velta-media-quality", "0"], ["auto-download-limit", "download_limit", "velta-download-limit", "204800"], ["read-receipts", "mdns_enabled", "velta-mdns", null], ["client-marker", "ui.velta.client_marker", "velta-client-marker", null], ["newest-first", "ui.velta.fetch_newest_first", "velta-newest-first", null], ["reaction-preview", "ui.velta.reaction_preview", "velta-reaction-preview", null]];
   for (const [k, coreKey, lsKey, dflt] of cfg) {
     if (!has(k)) continue;
     const v = lsKey === "velta-mdns" ? (localStorage.getItem(lsKey) === "0" ? "0" : "1")
       : lsKey === "velta-client-marker" ? clientMarkerValue()
       : lsKey === "velta-newest-first" ? newestFirstValue()
+      : lsKey === "velta-reaction-preview" ? (localStorage.getItem(lsKey) === "0" ? "0" : "1")
       : (localStorage.getItem(lsKey) || dflt);
     core.setConfig?.(coreKey, v).catch(err => errToast(t("Couldn't save {key}: {why}", { key: k, why: err?.message || err })));
   }
+  // #851: set_config emits ChatlistItemChanged once the key is stored, which
+  // refetches previews. Notice rows rebuild in open chats.
+  if (has("reaction-notices")) window.dispatchEvent(new Event("velta-reaction-notices-changed"));
   // Drawer labels/radios/switches read storage at build time.
   rebuildDrawer();
 }
@@ -6817,6 +6821,7 @@ function rebuildDrawer() {
     core.syncConfig?.("mdns_enabled", savedMdns),
     core.syncConfig?.("ui.velta.client_marker", clientMarkerValue()),
     core.syncConfig?.("ui.velta.fetch_newest_first", newestFirstValue()),
+    core.syncConfig?.("ui.velta.reaction_preview", localStorage.getItem("velta-reaction-preview") === "0" ? "0" : "1"),
   ]).catch(err => diagnostics.append("warning", `settings boot sync failed: ${err?.message || err}`));
   drawer = buildDrawer({
     account: state.account,
@@ -6865,6 +6870,17 @@ function rebuildDrawer() {
       // fetch batch; nothing is lost either way.
       core.setConfig?.("ui.velta.fetch_newest_first", on ? "1" : "0").catch(err =>
         errToast(t("Couldn't save {key}: {why}", { key: t("Sync latest messages first"), why: err?.message || err })));
+    },
+    onReactionPreview: (on) => {
+      // #851: device-wide switch (velta-reaction-preview) mirrored into the
+      // core's ui config; the chatlist overlay gate reads it per fetch.
+      core.setConfig?.("ui.velta.reaction_preview", on ? "1" : "0").catch(err =>
+        errToast(t("Couldn't save {key}: {why}", { key: t("Show reactions in chat list previews"), why: err?.message || err })));
+    },
+    onReactionNotices: (on) => {
+      // Renderer-only: notice rows live in localStorage per account, the core
+      // never sees this switch. Open chats rebuild on the event the drawer
+      // dispatches.
     },
     onReadReceipts: (on) => {
       // localStorage mirror + per-account core config (same pattern as
@@ -8692,6 +8708,20 @@ async function boot() {
     // cores (mock) keep the full refresh on the coarse events.
     core.addEventListener("chatlist-changed", () => scheduleChatListUpdate({ order: true }));
     core.addEventListener("chatlist-item-changed", ev => scheduleChatListUpdate({ chatId: ev?.detail?.chatId || 0 }));
+    // #851: reaction notices. The store diffs the fresh per-contact state
+    // (self skipped inside); an open chat re-syncs its notice rows.
+    core.addEventListener("reactions-changed", async ev => {
+      const { chatId, msgId } = ev?.detail || {};
+      if (!chatId || !msgId || !core.reactionNotices) return;
+      // getMessageReactions returns null when nobody reacts any more — that
+      // is the "drop the notice" case, not an error (undefined = RPC failed).
+      const reactions = await core.getMessageReactions(msgId).catch(() => undefined);
+      if (reactions === undefined) return;
+      const changed = core.reactionNotices.syncFrom(
+        chatId, msgId,
+        reactions || { reactionsByContact: {}, names: {} });
+      if (changed) chatView?.onReactionNoticesUpdated?.(chatId);
+    });
     // New mail may bring placeholder attachments over the download limit —
     // the #478 queue drains them newest-chat-first (5s debounce, coalesced).
     core.addEventListener("chatlist-changed", () => mediaCatchup().schedule());

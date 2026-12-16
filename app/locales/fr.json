@@ -1854,5 +1854,13 @@
   "Your encrypted messages carry a small note that they came from Velta, so contacts on Velta see a Velta logo next to the time. Turn off to stop sending it.": "Vos messages chiffrés portent une petite mention indiquant qu'ils viennent de Velta : vos contacts sur Velta voient un logo Velta à côté de l'heure. Désactivez pour ne plus l'envoyer.",
   "Options": "Options",
   "Sync latest messages first": "Synchroniser d’abord les derniers messages",
-  "While your chats are still syncing, the newest messages arrive first and older ones fill in behind them. Turn off to sync oldest first.": "Pendant la synchronisation de vos discussions, les messages les plus récents arrivent d’abord et les plus anciens suivent. Désactivez pour synchroniser du plus ancien au plus récent."
+  "While your chats are still syncing, the newest messages arrive first and older ones fill in behind them. Turn off to sync oldest first.": "Pendant la synchronisation de vos discussions, les messages les plus récents arrivent d’abord et les plus anciens suivent. Désactivez pour synchroniser du plus ancien au plus récent.",
+  "Reactions": "Réactions",
+  "Show reactions in chat list previews": "Afficher les réactions dans les aperçus de la liste des chats",
+  "Off keeps reaction activity out of the chat list: the preview stays the last message.": "Désactivé, l'activité des réactions reste hors de la liste des chats : l'aperçu reste le dernier message.",
+  "Show reaction notices in chats": "Afficher les avis de réaction dans les chats",
+  "Adds a quiet service line when someone reacts. The name opens the profile, the message scrolls to it.": "Ajoute une discrète ligne de service quand quelqu'un réagit. Le nom ouvre le profil, le message y amène.",
+  "reacted {emoji} to": "a réagi {emoji} à",
+  "a message": "un message",
+  "Jump to the reacted message": "Aller au message réagi"
 }

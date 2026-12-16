@@ -78,11 +78,15 @@ jobs:
             exit 0
           fi
           # Two shallow commits give `git diff` both trees — no full-history
-          # clone (~1 GiB) on every PR. The head rides refs/pull/N/head so
-          # fork PRs resolve; base.sha is the merge base and always reachable.
+          # clone (~1 GiB) on every PR. Fetch the event SHAs into named refs:
+          # refs/pull/N/head can lag HEAD_SHA, and `git diff` then dies with
+          # "bad object". The pull ref is the fallback for fork PRs whose
+          # head sha is not on this repo. base.sha is the merge base.
           git init -q "$RUNNER_TEMP/gate"
-          git -C "$RUNNER_TEMP/gate" fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY" "refs/pull/$PR_NUMBER/head" "$BASE_SHA"
-          git -C "$RUNNER_TEMP/gate" diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed.txt"
+          git -C "$RUNNER_TEMP/gate" fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY" "$BASE_SHA:refs/tags/base"
+          git -C "$RUNNER_TEMP/gate" fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY" "$HEAD_SHA:refs/tags/head" \
+            || git -C "$RUNNER_TEMP/gate" fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY" "refs/pull/$PR_NUMBER/head:refs/tags/head"
+          git -C "$RUNNER_TEMP/gate" diff --name-only base head > "$RUNNER_TEMP/changed.txt"
           cat "$RUNNER_TEMP/changed.txt"
           if grep -Eq '^(app/|core/|packages/(attachment-crypto|db-key-core|velta-p2p|velta-xfer)/|scripts/build-tauri-frontend\.mjs$|velta-app/package(-lock)?\.json$|velta-kmp/native/rpc-shim/|\.github/workflows/build-windows\.yml$)' "$RUNNER_TEMP/changed.txt" ||
              grep -E '^velta-app/src-tauri/' "$RUNNER_TEMP/changed.txt" |

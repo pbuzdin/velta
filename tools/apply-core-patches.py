@@ -7553,6 +7553,76 @@ async fn test_velta_coalesce_fetch_events() {
 }
 """,
     ),
+
+    # ---- VENDORISSUES #851: ui.velta.reaction_preview gates the chatlist
+    # reaction overlay. Reactions never reorder or badge (hidden rows), the
+    # only list surfacing is Summary::new_with_reaction_details rewriting the
+    # preview to "X reacted 👍 to …" while LastReactionTimestamp is fresher
+    # than the last message. The gate sits before the lookup so the whole
+    # overlay path is skipped when the switch is off. Web + KMP mirror the
+    # key via set_config (client_marker #659 precedent).
+    dict(
+        id="#851 helper key + fn (summary.rs)",
+        file="core/src/summary.rs",
+        applied="pub(crate) const VELTA_REACTION_PREVIEW_KEY",
+        anchor="use crate::tools::truncate;\n",
+        where="after",
+        text="""
+/// Velta patch (#851): ui config key of the "Reactions in chat list
+/// previews" switch. Unset or anything but "0" means on.
+pub(crate) const VELTA_REACTION_PREVIEW_KEY: &str = "ui.velta.reaction_preview";
+
+/// Velta patch (#851): whether a fresh reaction may overlay the chatlist
+/// summary. When off, the summary stays the last message's own.
+pub(crate) async fn velta_reaction_preview_enabled(context: &Context) -> Result<bool> {
+    Ok(context
+        .get_ui_config(VELTA_REACTION_PREVIEW_KEY)
+        .await?
+        .as_deref()
+        != Some("0"))
+}
+""",
+    ),
+    dict(
+        id="#851 gate new_with_reaction_details (summary.rs)",
+        file="core/src/summary.rs",
+        applied="&& velta_reaction_preview_enabled(context).await?",
+        anchor="""        if !is_broadcast
+            && let Some((reaction_msg, reaction_contact_id, reaction)) = chat
+                .get_last_reaction_if_newer_than(context, msg.timestamp_sort)
+                .await?
+""",
+        where="replace",
+        text="""        if !is_broadcast
+            && velta_reaction_preview_enabled(context).await?
+            && let Some((reaction_msg, reaction_contact_id, reaction)) = chat
+                .get_last_reaction_if_newer_than(context, msg.timestamp_sort)
+                .await?
+""",
+    ),
+    # ConfigSynced.key is the Config enum, so a ui.* write cannot emit it.
+    # ChatlistChanged only refreshes order; None rerenders every visible row.
+    dict(
+        id="#851 refresh chatlist on reaction_preview (config.rs)",
+        file="core/src/config.rs",
+        applied="ui.velta.reaction_preview",
+        anchor="""    pub async fn set_ui_config(&self, key: &str, value: Option<&str>) -> Result<()> {
+        ensure!(key.starts_with(\"ui.\"), \"set_ui_config(): prefix missing.\");
+        self.sql.set_raw_config(key, value).await
+    }""",
+        where="replace",
+        text="""    pub async fn set_ui_config(&self, key: &str, value: Option<&str>) -> Result<()> {
+        ensure!(key.starts_with(\"ui.\"), \"set_ui_config(): prefix missing.\");
+        self.sql.set_raw_config(key, value).await?;
+        // #851: summaries read ui.velta.reaction_preview at fetch time.
+        // ConfigSynced.key is the Config enum, so a ui.* key cannot ride it,
+        // and ChatlistChanged only refreshes order. None = every visible row.
+        if key == \"ui.velta.reaction_preview\" {
+            self.emit_event(EventType::ChatlistItemChanged { chat_id: None });
+        }
+        Ok(())
+    }""",
+    ),
 ]
 
 

@@ -2124,6 +2124,65 @@ object VeltaIcons {
         }.build()
     }
 
+    /** app/js/icons.js P.smileyOutline — house style: 24 grid, stroke 2, round caps. */
+    val smileyOutline: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VeltaIcons.SmileyOutline",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = PathData {
+        moveTo(21.0f, 12.0f)
+        arcTo(9.0f, 9.0f, 0.0f, true, true, 3.0f, 12.0f)
+        arcTo(9.0f, 9.0f, 0.0f, true, true, 21.0f, 12.0f)
+        close()
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+            addPath(
+                pathData = PathData {
+        moveTo(8.0f, 14.2f)
+        curveToRelative(1.2f, 1.1f, 2.5f, 1.6f, 4.0f, 1.6f)
+        reflectiveCurveToRelative(2.8f, -0.5f, 4.0f, -1.6f)
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+            addPath(
+                pathData = PathData {
+        moveTo(10.0f, 10.0f)
+        arcTo(1.0f, 1.0f, 0.0f, true, true, 8.0f, 10.0f)
+        arcTo(1.0f, 1.0f, 0.0f, true, true, 10.0f, 10.0f)
+        close()
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+            addPath(
+                pathData = PathData {
+        moveTo(16.0f, 10.0f)
+        arcTo(1.0f, 1.0f, 0.0f, true, true, 14.0f, 10.0f)
+        arcTo(1.0f, 1.0f, 0.0f, true, true, 16.0f, 10.0f)
+        close()
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+        }.build()
+    }
+
     /** app/js/icons.js P.chatAppearance — house style: 24 grid, stroke 2, round caps. */
     val chatAppearance: ImageVector by lazy {
         ImageVector.Builder(
