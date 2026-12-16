@@ -102,6 +102,7 @@ import { pageBounds, channelAuthorId, isAvifAttachment } from "./format.js";
 import { LruCache } from "./lru.js";
 import { reencodeCoreQrSvg, brandCoreQrSvg } from "./qr-encode.js";
 import { rustLog, tauriInvoke } from "./tauri.js";
+import { ReactionNotices, snippetFor as noticeSnippet } from "./reaction-notices.js";
 
 // Bounded (lru.js): message-id lists of the 20 most recently used chats, or
 // 2 MB (8 bytes per id), whichever first. A miss re-asks get_message_ids;
@@ -142,6 +143,7 @@ export class JsonRpcCore extends EventTarget {
     this._botNames = new Map();
     this._msgIdGen = 0; // bumped by every id-cache invalidation (see getMessageIds)
     this._sendingIds = new Set(); // msgIds handed to the core, not yet delivered/failed
+    this._reactionNotices = null;
     this._sendingBackstopTimer = null;
     // Latest known delivery state per outgoing msgId (MsgDelivered/MsgRead/
     // MsgFailed) — lets a just-inserted sent row reconcile past events.
@@ -342,6 +344,17 @@ export class JsonRpcCore extends EventTarget {
   // so every IO path honors it.
   get syncOnlyActive() { return this._syncOnlyActive === true; }
   set syncOnlyActive(v) { this._syncOnlyActive = v === true; }
+
+  // #851: per-account store behind the "reaction notices in chat" rows.
+  // Lazy + re-created on account switch so the localStorage namespace and
+  // the store's contents always match this.accountId.
+  get reactionNotices() {
+    const id = String(this.accountId);
+    if (!this._reactionNotices || this._reactionNotices.accountId !== id) {
+      this._reactionNotices = new ReactionNotices(id);
+    }
+    return this._reactionNotices;
+  }
 
   async _startIo() {
     if (this.syncOnlyActive) await this._call("start_io", this.accountId);
@@ -737,7 +750,12 @@ export class JsonRpcCore extends EventTarget {
         this._invalidateChat(chatId || 0, accountEpoch);
         if (msgId) {
           const m = await this._getDecoratedMessage(msgId, accountId);
-          if (m) this._emitAccount("msg-updated", { chatId: m.chatId, msg: m }, accountEpoch);
+          if (m) {
+            this._emitAccount("msg-updated", { chatId: m.chatId, msg: m }, accountEpoch);
+            // #851: notice rows diff the new per-contact state (skips self);
+            // snippet comes from the freshly fetched message.
+            this._emitAccount("reactions-changed", { chatId: m.chatId, msgId, snippet: noticeSnippet(m) }, accountEpoch);
+          }
         }
         break;
       case "MsgDelivered":

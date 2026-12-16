@@ -775,6 +775,20 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   `@media (hover: hover) and (pointer: fine)` — touch devices report
   `hover: none` and hover states stick after taps. `:active` press feedback
   and non-hover states (`.relay-detail.pull-open`) stay reachable on touch.
+- `app/js/reaction-notices.js` — #851 in-chat reaction notices: per-account
+  store (`velta-reaction-notices:<acct>` localStorage, capped 100/account) of
+  one notice per (message, reactor); self never produces one. rpc-core owns
+  the instance (lazy per accountId), emits `reactions-changed` from
+  `ReactionsChanged` with the snippet, app.js diffs it against
+  `getMessageReactions` and pokes `chatView.onReactionNoticesUpdated`.
+  chat-view appends `{type:"notice"}` items at the array tail (keyed
+  `n<msgId>:<contactId>`, flags carry emoji/ts/name so re-taps rebuild the
+  cached row); rows are `.msg-row.service` with an `.svc-chip` name →
+  avatarProfileOpener and an `.notice-jump` snippet → `_jumpToMessage`, and
+  carry `data-notice-key`, never `data-msgid`. Drawer switch
+  `velta-reaction-notices` (absent = on) gates the store + rendering via the
+  `velta-reaction-notices-changed` window event. Tests:
+  `tests/reaction-notices.test.mjs`.
 - `app/js/diagnostics.js` is the in-app diagnostics store ("Velta
    Diagnostics" chat): console-style rows (shared `diagnosticRow()` helper),
    identical consecutive entries collapsed into one counted row, ring-capped

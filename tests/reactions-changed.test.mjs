@@ -28,16 +28,24 @@ test("ReactionsChanged emits msg-updated with mapped reactions, no broad refetch
   const { core, calls } = probe({ 11: msg(11) });
   const names = [];
   let got = null;
-  for (const name of ["msg-updated", "msgs-changed", "chat-updated"]) {
-    core.addEventListener(name, e => { names.push(name); if (name === "msg-updated") got = e.detail; });
+  let noticeEv = null;
+  for (const name of ["msg-updated", "msgs-changed", "chat-updated", "reactions-changed"]) {
+    core.addEventListener(name, e => {
+      names.push(name);
+      if (name === "msg-updated") got = e.detail;
+      if (name === "reactions-changed") noticeEv = e.detail;
+    });
   }
   await core._handleCoreEvent({ kind: "ReactionsChanged", chatId: 4, msgId: 11, contactId: 9 }, 7);
   assert.deepEqual(names, [
     "chat-updated",
     // No msgs-changed — chat-view patches the chips in place via onMsgUpdated.
     "msg-updated",
+    // #851: notice rows diff the fresh per-contact state from this event.
+    "reactions-changed",
   ]);
   assert.deepEqual(got.msg.reactions, [{ emoji: "👍", count: 2, mine: false }]);
+  assert.deepEqual(noticeEv, { chatId: 4, msgId: 11, snippet: "hi" });
   assert.deepEqual(calls, [["get_message", 7, 11]]);
 });
 

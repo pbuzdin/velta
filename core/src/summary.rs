@@ -20,6 +20,20 @@ use crate::stock_str;
 use crate::stock_str::msg_reacted;
 use crate::tools::truncate;
 
+/// Velta patch (#851): ui config key of the "Reactions in chat list
+/// previews" switch. Unset or anything but "0" means on.
+pub(crate) const VELTA_REACTION_PREVIEW_KEY: &str = "ui.velta.reaction_preview";
+
+/// Velta patch (#851): whether a fresh reaction may overlay the chatlist
+/// summary. When off, the summary stays the last message's own.
+pub(crate) async fn velta_reaction_preview_enabled(context: &Context) -> Result<bool> {
+    Ok(context
+        .get_ui_config(VELTA_REACTION_PREVIEW_KEY)
+        .await?
+        .as_deref()
+        != Some("0"))
+}
+
 /// Prefix displayed before message and separated by ":" in the chatlist.
 #[derive(Debug)]
 pub enum SummaryPrefix {
@@ -70,6 +84,7 @@ impl Summary {
     ) -> Result<Summary> {
         let is_broadcast = matches!(chat.typ, Chattype::InBroadcast | Chattype::OutBroadcast);
         if !is_broadcast
+            && velta_reaction_preview_enabled(context).await
             && let Some((reaction_msg, reaction_contact_id, reaction)) = chat
                 .get_last_reaction_if_newer_than(context, msg.timestamp_sort)
                 .await?

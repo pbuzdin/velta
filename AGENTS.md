@@ -1044,7 +1044,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 278 files, 1846 tests as of 2026-12-10 (1839 pass, 7 skip)
+whole set — 284 files, 1894 tests as of 2026-12-16 (1887 pass, 7 skip)
 without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is

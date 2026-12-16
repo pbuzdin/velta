@@ -209,6 +209,7 @@ import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.jetbrains.compose.resources.painterResource
@@ -2800,6 +2801,12 @@ private sealed interface ChatRow {
     data object UnreadSep : ChatRow {
         override val key: String get() = "unread-sep"
     }
+
+    /** #851 in-chat reaction notice (web reaction-notices.js rows) — rides
+     *  at the tail, "now", wherever the reacted message sits in history. */
+    data class NoticeRow(val notice: ReactionNotice) : ChatRow {
+        override val key: String get() = "rn:${notice.msgId}:${notice.contactId}"
+    }
 }
 
 private val FLAG_ON = androidx.compose.ui.graphics.Color(0xFF2ECC71)
@@ -2983,6 +2990,22 @@ private fun SettingsScreen(model: AppModel) {
                     }
                 }
                 SettingsHint(L.t("Some launchers take a moment to update the icon, or may close the app."))
+            }
+            // #851: reaction surfacing — chat-list preview overlay (mirrored
+            // into the core's ui.velta.reaction_preview) + in-chat notice rows.
+            SettingsDetails("Reactions") {
+                SettingsToggleRow(
+                    "Show reactions in chat list previews",
+                    model.reactionPreview,
+                    model::onSetReactionPreview,
+                    sub = L.t("Off keeps reaction activity out of the chat list: the preview stays the last message."),
+                )
+                SettingsToggleRow(
+                    "Show reaction notices in chats",
+                    model.reactionNoticesOn,
+                    model::onSetReactionNotices,
+                    sub = L.t("Adds a quiet service line when someone reacts. The name opens the profile, the message scrolls to it."),
+                )
             }
             SettingsDetails("Notifications") {
                 SettingsToggleRow("Notifications", model.notifyPrefs.enabled, model::onSetNotifyEnabled)
@@ -3535,8 +3558,8 @@ private fun ChatScreen(
     // effects and per scroll frame in the seen-watermark flow below. Build it
     // once per message-window change; effects that must observe live state
     // mid-flight (quote jump) still recompute from model.chatMessages.
-    val rows = remember(model.chatMessages, model.unreadLineId) {
-        chatRows(model.chatMessages, model.unreadLineId)
+    val rows = remember(model.chatMessages, model.unreadLineId, model.reactionNotices) {
+        chatRows(model.chatMessages, model.unreadLineId, model.reactionNotices)
     }
     val messageIds = remember(model.chatMessages) { model.chatMessages.map { it.id } }
     // Paging (#223): near the top (oldest end) fetch the page before the
@@ -3556,7 +3579,7 @@ private fun ChatScreen(
         if (model.pendingPrependCount > 0) {
             withTimeoutOrNull(1000) { snapshotFlow { model.pendingPrependCount }.first { it == 0 } }
         }
-        val rows = chatRows(model.chatMessages, model.unreadLineId)
+        val rows = chatRows(model.chatMessages, model.unreadLineId, model.reactionNotices)
         val idx = rows.indexOfFirst { it is ChatRow.Message && it.message.id == wanted }
         if (idx >= 0) listState.animateScrollToItem(idx)
         model.pendingJumpToId = null
@@ -3777,6 +3800,7 @@ private fun ChatScreen(
                     when (row) {
                         is ChatRow.Header -> "header"
                         ChatRow.UnreadSep -> "unread"
+                        is ChatRow.NoticeRow -> "notice"
                         is ChatRow.Message -> if (row.message.isInfo) "service" else "bubble"
                     }
                 },
@@ -3784,6 +3808,7 @@ private fun ChatScreen(
                 when (row) {
                     is ChatRow.Header -> DayHeader(row.text)
                     ChatRow.UnreadSep -> UnreadSeparator()
+                    is ChatRow.NoticeRow -> ReactionNoticeRow(model, row.notice)
                     // Web .service-msg: system/info messages are mono pills,
                     // not bubbles.
                     is ChatRow.Message if row.message.isInfo -> ServiceMessage(row.message)
@@ -3968,7 +3993,7 @@ private fun ChatScreen(
             ) {
                 model.catchUp()
                 goDownScope.launch {
-                    val n = chatRows(model.chatMessages, model.unreadLineId).size
+                    val n = chatRows(model.chatMessages, model.unreadLineId, model.reactionNotices).size
                     if (n > 0) listState.animateScrollToItem(n - 1)
                 }
             }
@@ -4318,7 +4343,11 @@ private fun chatHeadStatus(head: AppModel.ChatHead?): String? {
 }
 
 /** Group messages by local calendar date, inserting a header where the day changes. */
-private fun chatRows(messages: List<MessageObject>, unreadLineId: Long? = null): List<ChatRow> {
+private fun chatRows(
+    messages: List<MessageObject>,
+    unreadLineId: Long? = null,
+    notices: List<ReactionNotice> = emptyList(),
+): List<ChatRow> {
     val rows = mutableListOf<ChatRow>()
     var lastDay: String? = null
     for (message in messages) {
@@ -4331,6 +4360,8 @@ private fun chatRows(messages: List<MessageObject>, unreadLineId: Long? = null):
         if (message.id == unreadLineId) rows += ChatRow.UnreadSep
         rows += ChatRow.Message(message)
     }
+    // #851: notice rows at the tail, oldest first — a reaction is "now".
+    rows += notices.map { ChatRow.NoticeRow(it) }
     return rows
 }
 
@@ -4398,6 +4429,58 @@ private fun ServiceMessage(message: MessageObject) {
                 .background(bg, RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 4.dp),
         )
+    }
+}
+
+/** #851: "Name reacted 😉 to “message”" service pill (web _renderNoticeRow).
+ *  The name opens the actor's 1:1 profile, the quoted snippet jumps to the
+ *  reacted message — same accent-chip + underlined-quote styling as the web
+ *  .svc-chip / .notice-jump pair. */
+@Composable
+private fun ReactionNoticeRow(model: AppModel, notice: ReactionNotice) {
+    val tokens = Velta.tokens
+    val bg = if (tokens.isDark) Color(0x47101016) else Color(0xCCF4F4F4)
+    val fg = if (tokens.isDark) Color(0xFFD7D7DE) else Color(0xFF464B55)
+    Box(Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = Alignment.Center) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .background(bg, RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        ) {
+            Text(
+                notice.name,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.5.sp,
+                color = tokens.accent2,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(
+                        onClickLabel = L.t("Open profile of {name}").replace("{name}", notice.name),
+                    ) { model.openNoticeContactProfile(notice.contactId) }
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+            Text(
+                " " + L.t("reacted {emoji} to").replace("{emoji}", notice.emoji) + " ",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.5.sp,
+                color = fg,
+            )
+            Text(
+                "“" + notice.snippet.ifBlank { L.t("a message") } + "”",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.5.sp,
+                color = tokens.accent2,
+                textDecoration = TextDecoration.Underline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .widthIn(max = 280.dp)
+                    .clickable(onClickLabel = L.t("Jump to the reacted message")) {
+                        model.jumpToNoticedMessage(notice.msgId)
+                    },
+            )
+        }
     }
 }
 

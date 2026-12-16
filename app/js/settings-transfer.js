@@ -166,6 +166,8 @@ export const SETTINGS = [
   onByDefault("read-receipts", "Read receipts", "velta-mdns"),
   onByDefault("client-marker", "Tell contacts I use Velta", "velta-client-marker"),
   onByDefault("newest-first", "Sync latest messages first", "velta-newest-first"),
+  onByDefault("reaction-preview", "Show reactions in chat list previews", "velta-reaction-preview"),
+  onByDefault("reaction-notices", "Show reaction notices in chats", "velta-reaction-notices"),
   onByDefault("remember-scroll", "Remember scroll position", "velta-remember-scroll"),
   onByDefault("local-chat-typing", "Local chat typing hints", "velta-p2p-typing"),
   onByDefault("loop-seal-media", "Encrypt stored media", "velta-p2p-seal"),

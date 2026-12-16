@@ -515,3 +515,19 @@ do-not-regress rules; dates mark when the lesson was learned.
   check passed, the content was already corrupted; caught by an external
   PR). Read AND write with explicit UTF-8, or use the edit tools / WSL.
 
+
+- **Reaction surfacing is switchable per device (#851, 2026-12-16)** —
+  reactions never reorder or badge the chat list (hidden rows), their only
+  list presence is the summary overlay; `ui.velta.reaction_preview`
+  (quilt ops in `tools/apply-core-patches.py`, gate in
+  `Summary::new_with_reaction_details`) silences it, mirrored from the
+  web/KMP drawer "Reactions" section (`velta-reaction-preview`, written
+  through `set_config`, read per fetch — flipping needs no re-sync). KMP
+  mirrors "0" only when off: fresh accounts must stay at zero extra
+  set_config calls (`OnboardingTest` pins the exact call list). In-chat
+  notice rows (`velta-reaction-notices`, renderer-only) live in
+  `app/js/reaction-notices.js` / KMP `ReactionNotices.kt` — one per
+  (message, reactor), self never produces one, capped at 100/account.
+  Caveat: the gate op is NOT in `apply-wasm-core-patches.py`, so the PWA
+  core still overlays previews until that series picks it up; the drawer
+  switch is inert there.
