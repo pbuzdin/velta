@@ -37,6 +37,32 @@ export const diagnosticsSink = {
   },
 };
 
+// Backup export failure line for the Diagnostics chat: the step that failed
+// plus the whole underlying error (message, code, cause chain), not just the
+// short toast text. Android save errors already name the Java exception.
+export function backupExportDiagnostic(stage, err) {
+  const seen = new Set();
+  const parts = [];
+  let cur = err;
+  while (cur != null && parts.length < 4 && !seen.has(cur)) {
+    seen.add(cur);
+    if (typeof cur === "object") {
+      const name = cur.name && cur.name !== "Error" ? cur.name + ": " : "";
+      const code = cur.code != null ? " (code " + cur.code + ")" : "";
+      parts.push(name + String(cur.message || safeJson(cur)) + code);
+      cur = cur.cause;
+    } else {
+      parts.push(String(cur));
+      cur = null;
+    }
+  }
+  return "backup export failed at " + stage + ": " + (parts.join(" <- caused by: ") || "unknown error");
+}
+
+function safeJson(value) {
+  try { return JSON.stringify(value); } catch { return String(value); }
+}
+
 // OPFS checkpoint failures (wasm PWA): checkpoints are best-effort, but
 // once they fail (quota exceeded, storage evicted) NOTHING is being saved
 // — every swallow-until-now meant "profile updated" could be data loss
