@@ -10,6 +10,10 @@ on:
 
 permissions:
   contents: write
+  # The called build workflows' prune-cache jobs request actions: write
+  # (#793, #794, #822); a called workflow cannot exceed the caller's grant,
+  # which made the v1.5.15 tag run fail at startup.
+  actions: write
 
 concurrency:
   group: release-${{ github.ref }}
