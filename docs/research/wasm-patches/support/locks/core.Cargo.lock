@@ -1413,7 +1413,6 @@ dependencies = [
  "sha2",
  "shadowsocks",
  "smallvec",
- "sqlite-wasm-rs",
  "strum 0.28.0",
  "strum_macros 0.28.0",
  "tagger",
@@ -1430,6 +1429,7 @@ dependencies = [
  "uuid",
  "velta-attachment",
  "velta-tokio-wasm",
+ "velta-wasm-memvfs",
  "walkdir",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -6900,6 +6900,13 @@ dependencies = [
  "tokio",
  "wasm-bindgen-futures",
  "wasmtimer",
+]
+
+[[package]]
+name = "velta-wasm-memvfs"
+version = "0.1.0"
+dependencies = [
+ "sqlite-wasm-rs",
 ]
 
 [[package]]

@@ -80,21 +80,8 @@ pub async fn vfs_list(path: String) -> Result<js_sys::Array, JsValue> {
 // database in sqlite-wasm-rs's in-memory VFS. Without these bindings the
 // OPFS snapshot saved only accounts.toml and the blob dirs, so a reload came
 // back with the account listed but its dc.db empty (unconfigured) — #123/#126.
-use sqlite_wasm_rs::vfs::{VfsFilesManager as _, memvfs::MemVfsUtil, transfer::DbTransfer as _};
-
-/// sqlite-wasm-rs 0.6: the memory VFS is installed by `sqlite3_os_init`
-/// (run by `sqlite3_initialize`), so make sure it ran before the first
-/// connection opens (`sqlite_import` is called before core init).
-fn mem_vfs() -> Result<MemVfsUtil, JsValue> {
-    // SAFETY: the wasm worker is single-threaded; nothing else touches the
-    // SQLite VFS registry concurrently.
-    unsafe {
-        if sqlite_wasm_rs::sqlite3_initialize() != sqlite_wasm_rs::SQLITE_OK {
-            return Err(JsValue::from_str("sqlite3_initialize failed"));
-        }
-        MemVfsUtil::get().map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-}
+// sqlite-wasm-rs 0.6 only hands out its memory VFS through an unsafe
+// get(); velta-wasm-memvfs wraps it safely (same helper 0012 uses in core).
 
 fn is_db_side_file(name: &str) -> bool {
     name.ends_with("-journal") || name.ends_with("-wal") || name.ends_with("-shm")
@@ -104,10 +91,7 @@ fn is_db_side_file(name: &str) -> bool {
 #[wasm_bindgen]
 pub fn sqlite_list() -> js_sys::Array {
     let arr = js_sys::Array::new();
-    let names = mem_vfs()
-        .ok()
-        .and_then(|util| util.names().ok())
-        .unwrap_or_default();
+    let names = velta_wasm_memvfs::names().unwrap_or_default();
     for name in names {
         if !is_db_side_file(&name) {
             arr.push(&JsValue::from_str(&name));
@@ -120,23 +104,19 @@ pub fn sqlite_list() -> js_sys::Array {
 /// transaction never spans an await on the single-threaded worker).
 #[wasm_bindgen]
 pub fn sqlite_export(name: String) -> Result<js_sys::Uint8Array, JsValue> {
-    let bytes = mem_vfs()?
-        .export_db(&name)
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let bytes = velta_wasm_memvfs::export_db(&name).map_err(|e| JsValue::from_str(&e))?;
     Ok(js_sys::Uint8Array::from(bytes.as_slice()))
 }
 
 /// Put a saved database back before core init opens it.
 #[wasm_bindgen]
 pub fn sqlite_import(name: String, data: &[u8]) -> Result<(), JsValue> {
-    let util = mem_vfs()?;
-    let _ = util.remove(&name);
-    match util.import_db(&name, data) {
+    let _ = velta_wasm_memvfs::remove(&name);
+    match velta_wasm_memvfs::import_db(&name, data) {
         Ok(()) => Ok(()),
         // Not a plain SQLite header (SQLCipher): keep the bytes as they are.
-        Err(_) => util
-            .import_db_unchecked(&name, data)
-            .map_err(|e| JsValue::from_str(&e.to_string())),
+        Err(_) => velta_wasm_memvfs::import_db_unchecked(&name, data)
+            .map_err(|e| JsValue::from_str(&e)),
     }
 }
 

@@ -23,7 +23,7 @@ js-sys = "0.3"
 console_error_panic_hook = "0.1"
 futures-core = "0.3"
 # Same version rusqlite already pulls in (pinned lock); used for the db snapshot.
-sqlite-wasm-rs = "=0.6.3"
+velta-wasm-memvfs = { path = "../../../crates/velta-wasm-memvfs" }
 
 [patch.crates-io]
 async-imap = { path = "../../../vendor-crates/async-imap" }

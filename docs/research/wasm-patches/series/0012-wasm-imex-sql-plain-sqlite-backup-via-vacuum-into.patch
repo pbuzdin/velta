@@ -15,16 +15,16 @@ Native impact: none (cfg(target_arch = "wasm32") only).
 
 2.70 refresh: export_database re-anchored on the production quilt's #393 relay-karma scrub, which the wasm branch now runs too (karma stays out of browser backups as well).
 
-sqlite-wasm-rs 0.6 (pulled by rusqlite 0.43 at core 2.70): MemVfsUtil moved to rsqlite_vfs (unsafe get(), DbTransfer / VfsFilesManager traits); the helpers go through wasm_mem_vfs(), which runs sqlite3_initialize so the VFS is installed.
+sqlite-wasm-rs 0.6 (pulled by rusqlite 0.43 at core 2.70): MemVfsUtil moved to rsqlite_vfs (unsafe get()). Core forbids unsafe code, so the helpers call the safe support crate velta-wasm-memvfs, which owns the unsafe get() after sqlite3_initialize.
 ---
- Cargo.toml   |   3 +
- src/imex.rs  |  97 +++++++++++++++++++++--------
- src/sql.rs   | 172 +++++++++++++++++++++++++++++++++++++++------------
- src/tools.rs |   9 ++-
- 4 files changed, 214 insertions(+), 67 deletions(-)
+ Cargo.toml   |   3 ++
+ src/imex.rs  |  97 ++++++++++++++++++++++++---------
+ src/sql.rs   | 150 +++++++++++++++++++++++++++++++++++++--------------
+ src/tools.rs |   9 +++-
+ 4 files changed, 192 insertions(+), 67 deletions(-)
 
 diff --git a/Cargo.toml b/Cargo.toml
-index cffe629..eacb292 100644
+index cffe629..4359f31 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -138,6 +138,9 @@ wasm-bindgen-futures = "0.4"
@@ -33,7 +33,7 @@ index cffe629..eacb292 100644
  serde_urlencoded = "0.7.1"
 +# #331: copy a VACUUM INTO snapshot out of sqlite-wasm-rs MemVfs into
 +# tokio memfs (and the reverse on import). Same version as velta-wasm.
-+sqlite-wasm-rs = "=0.6.3"
++velta-wasm-memvfs = { path = "../crates/velta-wasm-memvfs" }
  
  [dev-dependencies]
  anyhow = { workspace = true, features = ["backtrace"] } # Enable `backtrace` feature in tests.
@@ -160,10 +160,10 @@ index 35faa89..1937502 100644
          .await
  }
 diff --git a/src/sql.rs b/src/sql.rs
-index 609dab7..a799a3e 100644
+index 609dab7..f57ad59 100644
 --- a/src/sql.rs
 +++ b/src/sql.rs
-@@ -91,6 +91,71 @@ fn note_slow_sql(query_only: bool, wait_ms: u128, hold_ms: u128) {
+@@ -91,6 +91,49 @@ fn note_slow_sql(query_only: bool, wait_ms: u128, hold_ms: u128) {
      }
  }
  
@@ -171,35 +171,14 @@ index 609dab7..a799a3e 100644
 +#[cfg(target_arch = "wasm32")]
 +const SQLITE_PLAIN_HEADER: &[u8] = b"SQLite format 3\0";
 +
-+#[cfg(target_arch = "wasm32")]
-+use sqlite_wasm_rs::vfs::{VfsFilesManager as _, memvfs::MemVfsUtil, transfer::DbTransfer as _};
-+
-+/// Handle on sqlite-wasm-rs's memory VFS (0.6 API). `sqlite3_initialize` runs
-+/// `sqlite3_os_init`, which installs the VFS, so this also works before the
-+/// first connection opens. The wasm worker is single-threaded, which is the
-+/// threading contract `MemVfsUtil::get` asks for.
-+#[cfg(target_arch = "wasm32")]
-+fn wasm_mem_vfs() -> Result<MemVfsUtil> {
-+    // SAFETY: single-threaded wasm worker; SQLite VFS registration is not
-+    // touched concurrently.
-+    unsafe {
-+        if sqlite_wasm_rs::sqlite3_initialize() != sqlite_wasm_rs::SQLITE_OK {
-+            bail!("sqlite3_initialize failed");
-+        }
-+        MemVfsUtil::get().map_err(|e| anyhow::anyhow!("sqlite memory vfs unavailable: {e}"))
-+    }
-+}
-+
 +/// Copy a database from sqlite-wasm-rs's memory VFS into tokio memfs, then
 +/// drop the VFS copy. `VACUUM INTO` and `ATTACH` write only to the SQLite
 +/// VFS; the backup tar packer reads tokio memfs.
 +#[cfg(target_arch = "wasm32")]
 +pub(crate) fn wasm_sqlite_export_to_memfs(dest: &str) -> Result<()> {
-+    let util = wasm_mem_vfs()?;
-+    let bytes = util
-+        .export_db(dest)
++    let bytes = velta_wasm_memvfs::export_db(dest)
 +        .map_err(|e| anyhow::anyhow!("failed to export backup database from sqlite vfs: {e}"))?;
-+    let _ = util.remove(dest);
++    let _ = velta_wasm_memvfs::remove(dest);
 +    if let Some(parent) = Path::new(dest).parent() {
 +        tokio::fs::sync_create_dir_all(parent)
 +            .with_context(|| format!("failed to create backup directory {}", parent.display()))?;
@@ -218,16 +197,15 @@ index 609dab7..a799a3e 100644
 +            "This backup is encrypted and cannot be imported in the browser. Restore it in the desktop or Android app, or export an unencrypted backup."
 +        );
 +    }
-+    let util = wasm_mem_vfs()?;
 +    for file in [
 +        name.to_string(),
 +        format!("{name}-wal"),
 +        format!("{name}-shm"),
 +        format!("{name}-journal"),
 +    ] {
-+        let _ = util.remove(&file);
++        let _ = velta_wasm_memvfs::remove(&file);
 +    }
-+    util.import_db(name, data)
++    velta_wasm_memvfs::import_db(name, data)
 +        .map_err(|e| anyhow::anyhow!("failed to import backup database into sqlite vfs: {e}"))?;
 +    Ok(())
 +}
@@ -235,7 +213,7 @@ index 609dab7..a799a3e 100644
  impl Sql {
      /// Creates new SQL database.
      pub fn new(dbfile: PathBuf) -> Sql {
-@@ -153,11 +218,6 @@ pub(crate) async fn close(&self) {
+@@ -153,11 +196,6 @@ pub(crate) async fn close(&self) {
  
      /// Imports the database from a separate file with the given passphrase.
      pub(crate) async fn import(&self, path: &Path, passphrase: String) -> Result<()> {
@@ -247,7 +225,7 @@ index 609dab7..a799a3e 100644
          // Keep `config_cache` locked all the time the db is imported so that nobody can use invalid
          // values from there. And clear it immediately so as not to forget in case of errors.
          let mut config_cache = self.config_cache.write().await;
-@@ -166,44 +226,74 @@ pub(crate) async fn import(&self, path: &Path, passphrase: String) -> Result<()>
+@@ -166,44 +204,74 @@ pub(crate) async fn import(&self, path: &Path, passphrase: String) -> Result<()>
          self.config_gen
              .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
  
@@ -324,12 +302,12 @@ index 609dab7..a799a3e 100644
 +                res.and_then(|_| {
 +                    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_RESET_DATABASE, true)
 +                        .context("failed to set SQLITE_DBCONFIG_RESET_DATABASE")
-                 })
--                .context("failed to import from attached backup database")
++                })
 +                .and_then(|_| {
 +                    conn.execute("VACUUM", [])
 +                        .context("failed to vacuum the database")
-+                })
+                 })
+-                .context("failed to import from attached backup database")
 +                .and(
 +                    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_RESET_DATABASE, false)
 +                        .context("failed to unset SQLITE_DBCONFIG_RESET_DATABASE"),
