@@ -7,6 +7,7 @@ use std::pin::Pin;
 use anyhow::{Context as _, Result, bail, ensure, format_err};
 use futures::TryStreamExt;
 use futures_lite::FutureExt;
+use pgp::types::KeyDetails;
 use pin_project::pin_project;
 
 use tokio::fs::{self, File};
@@ -30,7 +31,6 @@ use crate::tools::{
 
 mod transfer;
 
-use ::pgp::types::KeyDetails;
 pub(crate) use transfer::maybe_readd_backup_transfer_msg;
 pub use transfer::{BackupProvider, get_backup};
 
@@ -461,6 +461,154 @@ fn get_next_backup_path(
     bail!("could not create backup file, disk full?");
 }
 
+/// Imports secret key from a file.
+async fn import_secret_key(context: &Context, path: &Path) -> Result<()> {
+    let buf = read_file(context, path).await?;
+    let armored = std::string::String::from_utf8_lossy(&buf);
+    set_self_key(context, &armored).await?;
+    Ok(())
+}
+
+/// Imports secret keys from the provided file or directory.
+///
+/// If provided path is a file, ASCII-armored secret key is read from the file
+/// and set as the default key.
+///
+/// If provided path is a directory, all files with .asc extension
+/// containing secret keys are imported and the last successfully
+/// imported which does not contain the string "legacy" in its filename
+/// is set as the default.
+#[expect(clippy::arithmetic_side_effects)]
+async fn import_self_keys(context: &Context, path: &Path) -> Result<()> {
+    let attr = tokio::fs::metadata(path).await?;
+
+    if attr.is_file() {
+        info!(
+            context,
+            "Importing secret key from {} as the default key.",
+            path.display()
+        );
+        import_secret_key(context, path).await?;
+        return Ok(());
+    }
+
+    let mut imported_cnt = 0;
+
+    let mut dir_handle = tokio::fs::read_dir(&path).await?;
+    while let Ok(Some(entry)) = dir_handle.next_entry().await {
+        let entry_fn = entry.file_name();
+        let name_f = entry_fn.to_string_lossy();
+        let path_plus_name = path.join(&entry_fn);
+        if let Some(suffix) = get_filesuffix_lc(&name_f) {
+            if suffix != "asc" {
+                continue;
+            }
+        } else {
+            continue;
+        };
+        info!(
+            context,
+            "Considering key file: {}.",
+            path_plus_name.display()
+        );
+
+        if let Err(err) = import_secret_key(context, &path_plus_name).await {
+            warn!(
+                context,
+                "Failed to import secret key from {}: {:#}.",
+                path_plus_name.display(),
+                err
+            );
+            continue;
+        }
+
+        imported_cnt += 1;
+    }
+    ensure!(
+        imported_cnt > 0,
+        "No private keys found in {}.",
+        path.display()
+    );
+    Ok(())
+}
+
+#[expect(clippy::arithmetic_side_effects)]
+async fn export_self_keys(context: &Context, dir: &Path) -> Result<()> {
+    let mut export_errors = 0;
+
+    let keys = context
+        .sql
+        .query_map_vec(
+            "SELECT id, private_key, id=(SELECT value FROM config WHERE keyname='key_id') FROM keypairs;",
+            (),
+            |row| {
+                let id = row.get(0)?;
+                let private_key_blob: Vec<u8> = row.get(1)?;
+                let private_key = SignedSecretKey::from_slice(&private_key_blob);
+                let is_default: i32 = row.get(2)?;
+
+                Ok((id, private_key, is_default))
+            },
+        )
+        .await?;
+    for (id, private_key, is_default) in keys {
+        let id = (is_default == 0).then_some(id);
+
+        let Ok(private_key) = private_key else {
+            export_errors += 1;
+            continue;
+        };
+
+        if let Err(err) = export_key_to_asc_file(context, dir, id, &private_key).await {
+            error!(context, "Failed to export private key: {:#}.", err);
+            export_errors += 1;
+        }
+
+        let public_key = private_key.to_public_key();
+
+        if let Err(err) = export_key_to_asc_file(context, dir, id, &public_key).await {
+            error!(context, "Failed to export public key: {:#}.", err);
+            export_errors += 1;
+        }
+    }
+
+    ensure!(export_errors == 0, "errors while exporting keys");
+    Ok(())
+}
+
+/// Returns the exported key file name inside `dir`.
+async fn export_key_to_asc_file<T>(
+    context: &Context,
+    dir: &Path,
+    id: Option<i64>,
+    key: &T,
+) -> Result<String>
+where
+    T: DcKey,
+{
+    let file_name = {
+        let kind = match T::is_private() {
+            false => "public",
+            true => "private",
+        };
+        let id = id.map_or("default".into(), |i| i.to_string());
+        let fp = key.dc_fingerprint().hex();
+        format!("{kind}-key-{id}-{fp}.asc")
+    };
+    let path = dir.join(&file_name);
+    info!(context, "Exporting key to {}.", path.display());
+
+    // Delete the file if it already exists.
+    delete_file(context, &path).await.ok();
+
+    let content = key.to_asc().into_bytes();
+    write_file(context, &path, &content)
+        .await
+        .with_context(|| format!("cannot write key to {}", path.display()))?;
+    context.emit_event(EventType::ImexFileWritten(path));
+    Ok(file_name)
+}
+
 /// Exports the database to a separate file with the given passphrase.
 ///
 /// Set passphrase to empty string to export the database unencrypted.
@@ -632,154 +780,6 @@ where
 
     builder.finish().await?;
     Ok(())
-}
-
-/// Imports secret key from a file.
-async fn import_secret_key(context: &Context, path: &Path) -> Result<()> {
-    let buf = read_file(context, path).await?;
-    let armored = std::string::String::from_utf8_lossy(&buf);
-    set_self_key(context, &armored).await?;
-    Ok(())
-}
-
-/// Imports secret keys from the provided file or directory.
-///
-/// If provided path is a file, ASCII-armored secret key is read from the file
-/// and set as the default key.
-///
-/// If provided path is a directory, all files with .asc extension
-/// containing secret keys are imported and the last successfully
-/// imported which does not contain "legacy" in its filename
-/// is set as the default.
-#[expect(clippy::arithmetic_side_effects)]
-async fn import_self_keys(context: &Context, path: &Path) -> Result<()> {
-    let attr = tokio::fs::metadata(path).await?;
-
-    if attr.is_file() {
-        info!(
-            context,
-            "Importing secret key from {} as the default key.",
-            path.display()
-        );
-        import_secret_key(context, path).await?;
-        return Ok(());
-    }
-
-    let mut imported_cnt = 0;
-
-    let mut dir_handle = tokio::fs::read_dir(&path).await?;
-    while let Ok(Some(entry)) = dir_handle.next_entry().await {
-        let entry_fn = entry.file_name();
-        let name_f = entry_fn.to_string_lossy();
-        let path_plus_name = path.join(&entry_fn);
-        if let Some(suffix) = get_filesuffix_lc(&name_f) {
-            if suffix != "asc" {
-                continue;
-            }
-        } else {
-            continue;
-        };
-        info!(
-            context,
-            "Considering key file: {}.",
-            path_plus_name.display()
-        );
-
-        if let Err(err) = import_secret_key(context, &path_plus_name).await {
-            warn!(
-                context,
-                "Failed to import secret key from {}: {:#}.",
-                path_plus_name.display(),
-                err
-            );
-            continue;
-        }
-
-        imported_cnt += 1;
-    }
-    ensure!(
-        imported_cnt > 0,
-        "No private keys found in {}.",
-        path.display()
-    );
-    Ok(())
-}
-
-#[expect(clippy::arithmetic_side_effects)]
-async fn export_self_keys(context: &Context, dir: &Path) -> Result<()> {
-    let mut export_errors = 0;
-
-    let keys = context
-        .sql
-        .query_map_vec(
-            "SELECT id, private_key, id=(SELECT value FROM config WHERE keyname='key_id') FROM keypairs;",
-            (),
-            |row| {
-                let id = row.get(0)?;
-                let private_key_blob: Vec<u8> = row.get(1)?;
-                let private_key = SignedSecretKey::from_slice(&private_key_blob);
-                let is_default: i32 = row.get(2)?;
-
-                Ok((id, private_key, is_default))
-            },
-        )
-        .await?;
-    for (id, private_key, is_default) in keys {
-        let id = (is_default == 0).then_some(id);
-
-        let Ok(private_key) = private_key else {
-            export_errors += 1;
-            continue;
-        };
-
-        if let Err(err) = export_key_to_asc_file(context, dir, id, &private_key).await {
-            error!(context, "Failed to export private key: {:#}.", err);
-            export_errors += 1;
-        }
-
-        let public_key = private_key.to_public_key();
-
-        if let Err(err) = export_key_to_asc_file(context, dir, id, &public_key).await {
-            error!(context, "Failed to export public key: {:#}.", err);
-            export_errors += 1;
-        }
-    }
-
-    ensure!(export_errors == 0, "errors while exporting keys");
-    Ok(())
-}
-
-/// Returns the exported key file name inside `dir`.
-async fn export_key_to_asc_file<T>(
-    context: &Context,
-    dir: &Path,
-    id: Option<i64>,
-    key: &T,
-) -> Result<String>
-where
-    T: DcKey,
-{
-    let file_name = {
-        let kind = match T::is_private() {
-            false => "public",
-            true => "private",
-        };
-        let id = id.map_or("default".into(), |i| i.to_string());
-        let fp = key.dc_fingerprint().hex();
-        format!("{kind}-key-{id}-{fp}.asc")
-    };
-    let path = dir.join(&file_name);
-    info!(context, "Exporting key to {}.", path.display());
-
-    // Delete the file if it already exists.
-    delete_file(context, &path).await.ok();
-
-    let content = key.to_asc().into_bytes();
-    write_file(context, &path, &content)
-        .await
-        .with_context(|| format!("cannot write key to {}", path.display()))?;
-    context.emit_event(EventType::ImexFileWritten(path));
-    Ok(file_name)
 }
 
 /// Exports the database to *dest*, encrypted using *passphrase*.

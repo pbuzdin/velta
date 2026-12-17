@@ -212,7 +212,7 @@ def lock_inputs() -> dict[str, str]:
         + [ROOT / "packages" / "velta-wasm" / "rust" / "Cargo.toml"]
     )
     for m in manifests:
-        h.update(str(m.relative_to(ROOT)).encode() + b"\0" + m.read_bytes() + b"\0")
+        h.update(m.relative_to(ROOT).as_posix().encode() + b"\0" + m.read_bytes() + b"\0")
     return {
         "master_core_cargo_lock_sha256": _sha256_file(MASTER_CORE / "Cargo.lock"),
         "series_sha256": series_sha,

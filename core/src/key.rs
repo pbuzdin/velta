@@ -341,22 +341,11 @@ pub(crate) async fn load_self_public_key(context: &Context) -> Result<SignedPubl
 ///
 /// Normally the private key is generated when the first message is
 /// sent but in a few locations there are no such guarantees,
-/// e.g. when exporting keys, and calling this function ensures a
+/// e.g. when exporting a backup, and calling this function ensures a
 /// private key will be present.
 pub async fn ensure_secret_key_exists(context: &Context) -> Result<()> {
     load_self_public_key(context).await?;
     Ok(())
-}
-
-/// Returns our own public keyring.
-///
-/// No keys are generated and at most one key is returned.
-pub(crate) async fn load_self_public_keyring(context: &Context) -> Result<Vec<SignedPublicKey>> {
-    if let Some(public_key) = load_self_public_key_opt(context).await? {
-        Ok(vec![public_key])
-    } else {
-        Ok(vec![])
-    }
 }
 
 /// Returns own public key fingerprint in (not human-readable) hex representation.

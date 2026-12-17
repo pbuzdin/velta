@@ -301,7 +301,7 @@ on a `target/debug` sidecar still at v2.63 (pre-`VELTA_DB_KEY`): the PIN
 unlock "succeeded" yet every profile stayed "locked". Kill the running
 sidecar before the copy (Windows locks a running exe). Verify the swap by
 piping a `get_system_info` JSON-RPC request into the exe's stdin —
-it must report the vendored core's version (v2.71.0 since the 2026-12-16
+it must report the vendored core's version (v2.72.0 since the 2026-12-18
 re-vendor; v2.69.0 since the 2026-11-10 re-vendor; v2.66.0 since the 2026-10-29 re-vendor, shipped in 1.4.79; v2.64.0 in the 2026-10-20 interim; v2.63.0 since 1.4.63; the
 previous prebuilt was silently v2.59.0, which the drawer footer exposed).
 `.github/workflows/build-windows.yml` does the same via

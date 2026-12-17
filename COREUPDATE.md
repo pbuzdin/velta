@@ -7,9 +7,13 @@ undocumented JSON-RPC/event surface, and because core behavior changes
 (e.g. event emission rates, IMAP idle loops) surface as *frontend* symptoms:
 re-render storms, log spam, and battery drain rather than clean errors.
 
-Last updated for core `2.71.0` (see `core/Cargo.toml` `version` and the
+Last updated for core `2.72.0` (see `core/Cargo.toml` `version` and the
 statement in `README.md`; feature-by-feature notes per release live in
-`CORE-CAPABILITIES.MD`). 2.71.0 notes (2026-12-16; upstream released the
+`CORE-CAPABILITIES.MD`). 2.72.0 notes (2026-12-18; upstream tag 2026-12-17):
+small release. Upstream removed `export_self_keys` / `import_self_keys`;
+the quilt puts them back because identity backup still calls them.
+`open()` gained an encrypted-database warning; the attachment-key derivation
+stays. No new DB migration. 2.71.0 notes (2026-12-16; upstream released the
 same day): essentially one upstream change, chatmail/core#9006 "Remove APIs
 around unencrypted messages". **No new DB migration** (sql.rs only runs
 `UPDATE chats SET type=Group WHERE type=140`, turning leftover mailing-list
@@ -134,7 +138,7 @@ upstream replaces the whole tree and wipes them. **The quilt
 `tools/apply-core-patches.py` is the single source of truth: every Velta
 change inside `core/` must be an op there** (anchor + marker); a hand edit
 that is not an op is lost on the next re-vendor — that is how #12 and #13
-vanished in 2.63.0. Current quilt at core 2.71.0 — **290 ops in 44 files**
+vanished in 2.63.0. Current quilt at core 2.72.0 — **315 ops in 46 files**
 (intent per patch in VENDORISSUES.MD; upstream status — none implemented,
 multi-relay heading "fully automatic" upstream, escalation posture — in
 VENDORISSUES.MD "Upstream status (assessed 2026-10-29)"):
@@ -173,7 +177,7 @@ Re-vendor steps:
 # 2. re-apply the quilt
 python3 tools/apply-core-patches.py apply                # CONFLICT = anchor moved; nothing is written
 # 3. prove it
-python3 tools/apply-core-patches.py verify               # must report 290/290 (any missing marker fails)
+python3 tools/apply-core-patches.py verify               # must report 315/315 (any missing marker fails)
 python3 tools/apply-core-patches.py tree-check --fetch   # pristine v<Cargo.toml version> + quilt == core/
 python3 tools/apply-core-patches.py self-test            # if you touched the tool
 # 4. build + targeted tests (WSL on Windows)
