@@ -141,7 +141,7 @@ function loadShim() {
   const ctx = { window: win, location: { search: "" }, document: { documentElement: { style: {} } }, URLSearchParams, Map, Promise, Uint8Array, Blob: class {}, atob, console };
   win.window = win;
   vm.runInNewContext(readFileSync(new URL("../velta-app/src-tauri/src/webxdc-shim.js", import.meta.url), "utf8"), ctx);
-  const deliver = (data) => listeners.forEach(f => f({ data }));
+  const deliver = (data) => listeners.forEach(f => f({ data, source: win.parent }));
   const answer = () => { for (const m of posted) if (m.id && m.id !== "info" && !m.answered) { m.answered = true; deliver({ type: "velta-webxdc-response", id: m.id, result: {} }); } };
   return { wx: win.webxdc, posted, deliver, answer };
 }

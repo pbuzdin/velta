@@ -81,7 +81,9 @@ async function run({ blob, size, plan }) {
   post({ type: "done", bytes: buf, width: dims.width, height: dims.height }, [buf]);
 }
 
-self.onmessage = ({ data: m }) => {
+self.onmessage = (e) => {
+  if (typeof e.origin === "string" && e.origin !== "" && e.origin !== self.location?.origin) return;
+  const m = e.data;
   if (!m) return;
   if (m.type === "data") {
     const p = pending.get(m.id);

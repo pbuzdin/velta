@@ -178,4 +178,8 @@ test("worker mints Chatmail credentials over the full-path WebSocket proxy", () 
   const failed = api.chatmailNewFetch(pending);
   FakeWS.instances.at(-1).serve("<html>not json</html>");
   await assert.rejects(failed, /WebSocket proxy failed/);
+
+  const before = FakeWS.instances.length;
+  await assert.rejects(api.chatmailNewFetch("wss://evil.example/own"), /WebSocket proxy failed/);
+  assert.equal(FakeWS.instances.length, before);
 }));
