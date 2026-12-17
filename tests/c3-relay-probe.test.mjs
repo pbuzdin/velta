@@ -162,7 +162,7 @@ test("worker mints Chatmail credentials over the full-path WebSocket proxy", () 
   const src = readFileSync(new URL("../app/js/worker-wasm.js", import.meta.url), "utf8");
   const page = { href: "https://pwa.example.org/web/worker-wasm.js", origin: "https://pwa.example.org", hostname: "pwa.example.org" };
   const self = { postMessage() {}, location: page, WebSocket: FakeWS };
-  const api = new Function("self", "navigator", "setInterval", src + "\nreturn { chatmailNewUrl, chatmailNewWsUrl, chatmailNewFetch, relayBaseFromWsUrl };")(self, {}, () => ({}));
+  const api = new Function("self", "navigator", "setInterval", src + "\nreturn { chatmailNewUrl, chatmailNewWsUrl, chatmailNewFetch, relayBaseFromWsUrl, vettedChatmailWsUrl };")(self, {}, () => ({}));
   const relay = api.relayBaseFromWsUrl("wss://proxy.example.org/vp-test");
   const proxied = api.chatmailNewUrl("https://mail.example.org/new", { method: "POST" }, page, relay);
   assert.equal(api.chatmailNewWsUrl(proxied, relay), "wss://proxy.example.org/vp-test/cm-new/mail.example.org");
@@ -182,4 +182,10 @@ test("worker mints Chatmail credentials over the full-path WebSocket proxy", () 
   const before = FakeWS.instances.length;
   await assert.rejects(api.chatmailNewFetch("wss://evil.example/own"), /WebSocket proxy failed/);
   assert.equal(FakeWS.instances.length, before);
+  assert.equal(
+    api.vettedChatmailWsUrl("wss://proxy.example.org/vp-test/cm-new/mail.example.org?t=abc"),
+    "wss://proxy.example.org/vp-test/cm-new/mail.example.org?t=abc",
+  );
+  assert.equal(api.vettedChatmailWsUrl("wss://user:pass@proxy.example.org/cm-new/mail.example.org"), "");
+  assert.equal(api.vettedChatmailWsUrl("https://proxy.example.org/cm-new/mail.example.org"), "");
 }));
