@@ -324,11 +324,34 @@ class NotifyEventsTest {
                 "42":{"kind":"message","id":42,"chatId":5,"fromId":1,"text":"mine","viewType":"Text","state":26,"timestamp":1700000002},
                 "43":{"kind":"message","id":43,"chatId":5,"fromId":2,"text":"old","viewType":"Text","state":16,"timestamp":1700000003},
                 "44":{"kind":"message","id":44,"chatId":5,"fromId":2,"text":"new","viewType":"Text","state":10,"timestamp":1700000004}}"""
+            // A real new message is in get_message_ids. The one extra read is
+            // the hidden-mail filter, not a window reload.
+            f.transport.dynamic["get_message_ids"] = "[41,42,43,44]"
             val idLoads = count(f.transport, "get_message_ids")
+            val msgLoads = count(f.transport, "get_messages")
             f.model.handleEvent(incoming(1, msg = 44))
             withTimeout(5_000) { while (f.model.chatMessages.none { it.id == 44L }) yield() }
             assertEquals(listOf(41L, 42L, 43L, 44L), f.model.chatMessages.map { it.id })
-            assertEquals(idLoads, count(f.transport, "get_message_ids"), "an append must not refetch the window (#507)")
+            assertEquals(idLoads + 1, count(f.transport, "get_message_ids"), "one id-list read filters hidden mails (#871)")
+            assertEquals(msgLoads + 1, count(f.transport, "get_messages"), "an append must not refetch the window (#507)")
+            val last = f.transport.requests.last { "\"get_messages\"" in it }
+            assertTrue("[44]" in last, "append fetches only the new message: $last")
+        } finally {
+            f.scope.cancel()
+        }
+    }
+
+    @Test
+    fun hiddenMailIsNotAppended() = runBlocking {
+        val f = started(script())
+        try {
+            f.openChat5()
+            f.transport.dynamic["get_messages"] = """{
+                "45":{"kind":"message","id":45,"chatId":5,"fromId":2,"text":"👍","viewType":"Text","state":10,"timestamp":1700000005}}"""
+            val idLoads = count(f.transport, "get_message_ids")
+            f.model.handleEvent(incoming(1, msg = 45))
+            withTimeout(5_000) { while (count(f.transport, "get_message_ids") <= idLoads) yield() }
+            assertEquals(listOf(41L, 42L, 43L), f.model.chatMessages.map { it.id })
         } finally {
             f.scope.cancel()
         }

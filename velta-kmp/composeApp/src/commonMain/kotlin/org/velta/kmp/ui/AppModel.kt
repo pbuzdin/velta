@@ -7313,8 +7313,18 @@ class AppModel(
                 val touchesWindow = loaded.any { it.id in msgIds }
                 val maxLoaded = loaded.lastOrNull()?.id ?: 0L
                 val loadedIds = loaded.mapTo(HashSet()) { it.id }
+                val fetchedIds = fetched.map { it.id }
+                // Hidden reaction and edit mails come back from get_messages by id
+                // and are absent from get_message_ids. Ask for the id list only
+                // when a fetched id would otherwise append past the window.
+                val visible = if (fetchedIds.none { it !in loadedIds && it > maxLoaded }) {
+                    emptySet()
+                } else {
+                    veltaCore.messageIds(id, chatId).toSet()
+                }
+                val appendIds = visibleAppends(loadedIds, maxLoaded, fetchedIds, visible).toSet()
                 val appended = fetched
-                    .filter { it.id !in loadedIds && it.id > maxLoaded }
+                    .filter { it.id in appendIds }
                     .sortedBy { it.sortTimestamp ?: it.timestamp }
                 if (!touchesWindow && appended.isEmpty()) return@launch
                 val swapped = loaded.mapNotNull { m -> if (m.id in msgIds) byId[m.id] else m }
