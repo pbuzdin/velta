@@ -61,21 +61,34 @@ function chatmailNewWsUrl(proxied, relay) {
   return relay.ws + url.pathname + url.search;
 }
 
-// Rebuilds the signup socket so a chatmail hostname can only occupy one
-// /cm-new/ path segment on a ws(s) URL with no userinfo. The proxy host
-// itself is the page's configured relay, and onmessage drops other origins.
+// The scheme is a literal and every host, port, and path segment passes
+// through encodeURIComponent. The query is appended after a literal "?",
+// so a chatmail name or a query cannot retarget the proxy. Returning
+// u.href here would keep the boot message's taint on the WebSocket URL.
 function vettedChatmailWsUrl(url) {
   try {
     const u = new URL(url);
-    if (u.protocol !== "wss:" && u.protocol !== "ws:") return "";
-    if (u.username || u.password) return "";
-    if (!/\/cm-new\/[a-z0-9.-]+$/.test(u.pathname)) return "";
-    return u.protocol + "//" + u.host + u.pathname + u.search;
+    let scheme = "";
+    if (u.protocol === "wss:") scheme = "wss://";
+    else if (u.protocol === "ws:") scheme = "ws://";
+    if (!scheme || u.username || u.password) return "";
+    if (!/^[a-z0-9.-]+$/.test(u.hostname)) return "";
+    const parts = u.pathname.split("/").filter((seg) => seg !== "");
+    const mailHost = parts.pop() || "";
+    if (parts.pop() !== "cm-new" || !/^[A-Za-z0-9.-]+$/.test(mailHost)) return "";
+    let path = "";
+    for (const seg of parts) {
+      if (!/^[A-Za-z0-9._~-]+$/.test(seg)) return "";
+      path += "/" + encodeURIComponent(seg);
+    }
+    const port = u.port ? ":" + encodeURIComponent(u.port) : "";
+    const base = scheme + encodeURIComponent(u.hostname) + port + path + "/cm-new/" + encodeURIComponent(mailHost);
+    if (!u.search) return base;
+    return base + "?" + u.search.slice(1);
   } catch {
     return "";
   }
 }
-globalThis.vettedChatmailWsUrl = vettedChatmailWsUrl;
 
 // The proxy returns the same JSON body as stock POST /new. Invite credentials
 // ride in the WebSocket subprotocols installed below, never in this URL.
@@ -95,7 +108,7 @@ function chatmailNewFetch(url, signal) {
       cleanup();
       reject(new TypeError("Chatmail signup through the WebSocket proxy failed"));
     };
-    const vetted = globalThis.vettedChatmailWsUrl(url);
+    const vetted = vettedChatmailWsUrl(url);
     if (!vetted) return fail();
     const aborted = () => fail();
     timer = setTimeout(fail, 25000);

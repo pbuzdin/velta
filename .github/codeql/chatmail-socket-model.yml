@@ -1,9 +1,0 @@
-extensions:
-  - addsTo:
-      pack: codeql/javascript-all
-      extensible: barrierModel
-    data:
-      # vettedChatmailWsUrl rebuilds a ws(s) URL with no userinfo whose path
-      # ends in /cm-new/<dns-name>. The proxy host is the page's own relay;
-      # onmessage refuses a different origin before that relay is stored.
-      - ["global", "Member[vettedChatmailWsUrl].ReturnValue", "request-forgery"]
