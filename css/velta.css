@@ -42,7 +42,8 @@
   --accent: #3390ec;
   --accent-fg: #10141a;
   --accent-hover: #5aabf2;
-  --link: #1a6fbe;
+  /* link: 5.12:1 on bg, 4.71:1 on surface-2 — AA on every surface it renders on */
+  --link: #1869b5;
   --surface: #ffffff;
   --surface-2: #e7ebf0;
   --line: rgba(16, 16, 16, 0.1);
