@@ -73,8 +73,19 @@ function loadWorker(navigator_) {
     posted,
     boot: async (extra = {}) => { await self.onmessage({ data: { type: "boot", glueUrl: glueUrl(), ...extra } }); },
     msg: (data) => self.onmessage({ data }),
+    event: (e) => self.onmessage(e),
   };
 }
+
+test("a message from another origin does not boot the worker", async () => {
+  const opfs = fakeOpfs({ accounts: { dir: {} } });
+  const w = loadWorker({ storage: { getDirectory: async () => opfs.root } });
+  await w.event({
+    data: { type: "boot", glueUrl: glueUrl(), persist: true },
+    origin: "https://evil.example",
+  });
+  assert.deepEqual(w.posted, []);
+});
 
 test("boot restores the OPFS snapshot before the core init answers RPC", async () => {
   const opfs = fakeOpfs({ accounts: { dir: { "x.toml": new Uint8Array([9]) } } });

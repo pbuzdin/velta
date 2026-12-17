@@ -79,7 +79,7 @@ function loadShim() {
     URLSearchParams, Promise, Map, Uint8Array, Blob, atob, Array, Math, Number, Object, Error, String, JSON };
   vm.createContext(ctx);
   vm.runInContext(src("velta-app/src-tauri/src/webxdc-shim.js"), ctx);
-  const send = (d) => handlers.forEach(h => h({ data: d }));
+  const send = (d, source = win.parent) => handlers.forEach(h => h({ data: d, source }));
   return { webxdc: win.webxdc, posted, send };
 }
 
@@ -98,6 +98,18 @@ test("shim: setUpdateListener delivers stored updates, keeps listening, no fake 
   send({ type: "velta-webxdc-status-updates", updates: [{ serial: 3, payload: "c" }], serial: 3, done: true });
   assert.deepEqual(got.map(u => u.payload), ["a", "b", "c"]);
   assert.ok(got.every(u => "payload" in u));
+});
+
+test("shim: a message from another window is ignored", async () => {
+  const { webxdc, posted, send } = loadShim();
+  const got = [];
+  const p = webxdc.setUpdateListener((u) => got.push(u.serial), 0);
+  const req = posted.find(m => m.method === "getStatusUpdates");
+  send({ type: "velta-webxdc-response", id: req.id, result: { updates: [{ serial: 1 }] } }, { not: "parent" });
+  send({ type: "velta-webxdc-status-updates", updates: [{ serial: 9 }] }, { not: "parent" });
+  send({ type: "velta-webxdc-response", id: req.id, result: { updates: [{ serial: 2 }] } });
+  await p;
+  assert.deepEqual(got, [2]);
 });
 
 test("shim: startSerial skips already-known updates", async () => {

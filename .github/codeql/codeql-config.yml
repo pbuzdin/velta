@@ -1,5 +1,8 @@
 name: Velta CodeQL config
 
+extensions:
+  - .github/codeql/chatmail-socket-model.yml
+
 # Skip code Velta does not maintain: the vendored chatmail core (changed only
 # through tools/apply-core-patches.py), generated files, vendored third-party
 # code, and build output.

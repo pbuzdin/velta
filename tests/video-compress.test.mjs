@@ -216,6 +216,7 @@ test("feature detection: no WebCodecs, or no H.264 encoder, means unsupported", 
 test("wiring: worker uses the vendored, pinned Mediabunny; send path compresses before the blocked check", () => {
   const worker = readFileSync(new URL("../app/js/video-compress-worker.js", import.meta.url), "utf8");
   assert.match(worker, /from "\.\.\/vendor\/mediabunny\.js"/);
+  assert.match(worker, /e\.origin !== self\.location\?\.origin\) return/);
   assert.match(worker, /VideoEncoder\.isConfigSupported/);
   assert.match(worker, /discardedTracks/);
   assert.match(worker, /hardwareAcceleration: accel/);

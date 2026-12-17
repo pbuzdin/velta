@@ -61,6 +61,22 @@ function chatmailNewWsUrl(proxied, relay) {
   return relay.ws + url.pathname + url.search;
 }
 
+// Rebuilds the signup socket so a chatmail hostname can only occupy one
+// /cm-new/ path segment on a ws(s) URL with no userinfo. The proxy host
+// itself is the page's configured relay, and onmessage drops other origins.
+function vettedChatmailWsUrl(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "wss:" && u.protocol !== "ws:") return "";
+    if (u.username || u.password) return "";
+    if (!/\/cm-new\/[a-z0-9.-]+$/.test(u.pathname)) return "";
+    return u.protocol + "//" + u.host + u.pathname + u.search;
+  } catch {
+    return "";
+  }
+}
+globalThis.vettedChatmailWsUrl = vettedChatmailWsUrl;
+
 // The proxy returns the same JSON body as stock POST /new. Invite credentials
 // ride in the WebSocket subprotocols installed below, never in this URL.
 function chatmailNewFetch(url, signal) {
@@ -79,11 +95,13 @@ function chatmailNewFetch(url, signal) {
       cleanup();
       reject(new TypeError("Chatmail signup through the WebSocket proxy failed"));
     };
+    const vetted = globalThis.vettedChatmailWsUrl(url);
+    if (!vetted) return fail();
     const aborted = () => fail();
     timer = setTimeout(fail, 25000);
     if (signal?.aborted) return fail();
     signal?.addEventListener?.("abort", aborted, { once: true });
-    try { ws = new self.WebSocket(url); } catch { return fail(); }
+    try { ws = new self.WebSocket(vetted); } catch { return fail(); }
     ws.onerror = fail;
     ws.onclose = () => fail();
     ws.onmessage = ev => {
@@ -420,6 +438,9 @@ function installWsInvite(scope, base, token, device) {
 }
 
 self.onmessage = async (e) => {
+  // A real MessageEvent from another origin is dropped. Empty or missing
+  // origin is the dedicated-worker / webview / harness case.
+  if (typeof e.origin === "string" && e.origin !== "" && e.origin !== self.location?.origin) return;
   const d = e.data;
   // Anything that is not a pure read can mutate the store — mark the next
   // interval tick dirty. (read-file/list-dir happen on every media render;

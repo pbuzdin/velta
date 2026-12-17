@@ -109,6 +109,9 @@
   }
 
   window.addEventListener("message", function (ev) {
+    // Sandboxed webxdc has an opaque origin, so the host posts with "*".
+    // Only the parent frame is that host.
+    if (ev.source !== window.parent) return;
     var d = ev.data || {};
     if (d.type === "velta-webxdc-response" && d.id === "info") {
       if (d.result) Object.assign(info, d.result); // the eager getInfo below
