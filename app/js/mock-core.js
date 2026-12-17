@@ -800,6 +800,11 @@ export class MockCore extends EventTarget {
   async getBackup() {}
   async stopOngoingProcess() { this._cancelProvide?.(); }
   async addAccountWithBackup() { return this.accountId; }
+  async beginAcceptBackup() {
+    return { targetId: this.accountId, prevId: this.accountId, created: false, pending: new Promise(() => {}), text: "DCACCEPT1:demo", svg: await this.createQrSvg("DCACCEPT1:demo") };
+  }
+  async abortAcceptBackup() {}
+  async sendBackup() {}
 
   // #100 twin — the demo has exactly one profile, so the delete tab's
   // last-profile refusal is the only reachable path; same error as rpc-core.

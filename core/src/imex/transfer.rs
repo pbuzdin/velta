@@ -25,6 +25,12 @@
 //! Getter receives the backup and acknowledges successful reception
 //! by sending a single byte.
 //! Provider closes the endpoint after receiving an acknowledgment.
+//!
+//! The accept flow reverses who listens. [`BackupAcceptor`] (an unconfigured
+//! account) binds, and its `DCACCEPT` QR is what the other device scans.
+//! [`send_backup`] on the configured account connects and writes the same
+//! size prefix plus tar. The scanner confirms first: this uploads the
+//! profile, including keys.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -32,7 +38,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail, format_err};
+use anyhow::{Context as _, Result, bail, ensure, format_err};
 use futures_lite::FutureExt;
 use iroh::{Endpoint, RelayMode};
 use tokio::fs;
@@ -58,6 +64,9 @@ use super::{
 
 /// ALPN protocol identifier for the backup transfer protocol.
 const BACKUP_ALPN: &[u8] = b"/deltachat/backup";
+
+/// ALPN for the reversed transfer: the listener is empty and receives a push.
+const ACCEPT_ALPN: &[u8] = b"/deltachat/backup-accept";
 
 /// Minimum time after a backup transfer before we check
 /// whether the "second device added" device message still exists.
@@ -476,6 +485,295 @@ pub async fn get_backup(context: &Context, qr: Qr) -> Result<()> {
     Ok(())
 }
 
+/// Listens on an unconfigured account so another device can push its profile.
+///
+/// The QR from [`BackupAcceptor::qr`] is shown on this device. The other
+/// device scans it and calls [`send_backup`].
+#[derive(Debug)]
+pub struct BackupAcceptor {
+    /// iroh endpoint.
+    _endpoint: Endpoint,
+
+    /// iroh address.
+    node_addr: iroh::NodeAddr,
+
+    /// Authentication token the sender must present.
+    auth_token: String,
+
+    /// Handle for the task accepting the pushed backup.
+    handle: JoinHandle<Result<()>>,
+
+    /// Guard to cancel the acceptor on drop.
+    _drop_guard: tokio_util::sync::DropGuard,
+}
+
+impl BackupAcceptor {
+    /// Binds a listener. The account must be unconfigured and idle.
+    pub async fn prepare(context: &Context) -> Result<Self> {
+        ensure!(
+            !context.is_configured().await?,
+            "Cannot receive a profile into an account in use"
+        );
+        let endpoint = Box::pin(
+            Endpoint::builder()
+                .tls_x509()
+                .alpns(vec![ACCEPT_ALPN.to_vec()])
+                .relay_mode(RelayMode::Disabled)
+                .bind(),
+        )
+        .await?;
+        let node_addr = endpoint.node_addr().await?;
+        let cancel_token = context.alloc_ongoing().await?;
+        let auth_token = create_id();
+        let drop_token = CancellationToken::new();
+        let handle = {
+            let context = context.clone();
+            let drop_token = drop_token.clone();
+            let endpoint = endpoint.clone();
+            let auth_token = auth_token.clone();
+            tokio::spawn(async move {
+                let res =
+                    Self::accept_loop(context.clone(), endpoint, auth_token, cancel_token, drop_token)
+                        .await;
+                info!(context, "Finished accept-backup loop.");
+                res
+            })
+        };
+        Ok(Self {
+            _endpoint: endpoint,
+            node_addr,
+            auth_token,
+            handle,
+            _drop_guard: drop_token.drop_guard(),
+        })
+    }
+
+    /// `Ok(true)` once a backup was imported. `Ok(false)` on a bad token so
+    /// the listener keeps waiting. A wrong guess must not finish the transfer.
+    async fn handle_connection(
+        context: Context,
+        conn: iroh::endpoint::Connecting,
+        auth_token: String,
+    ) -> Result<bool> {
+        let conn = conn.await?;
+        let (mut send_stream, mut recv_stream) = conn.accept_bi().await?;
+        let mut received_auth_token = vec![0u8; auth_token.len()];
+        recv_stream.read_exact(&mut received_auth_token).await?;
+        if received_auth_token.as_slice() != auth_token.as_bytes() {
+            warn!(context, "Received wrong backup authentication token.");
+            return Ok(false);
+        }
+        info!(context, "Received valid backup authentication token.");
+        context.emit_event(EventType::ImexProgress(1));
+        let mut file_size_buf = [0u8; 8];
+        recv_stream.read_exact(&mut file_size_buf).await?;
+        let file_size = u64::from_be_bytes(file_size_buf);
+        import_backup_stream(&context, recv_stream, file_size, String::new())
+            .await
+            .context("Failed to import backup from QUIC stream")?;
+        info!(context, "Finished importing pushed backup.");
+        context.emit_event(EventType::ImexProgress(1000));
+        // The profile is already imported. Keep the stream until the sender
+        // has read the ack; closing first surfaces as "closed by peer".
+        send_stream.write_all(b".").await.ok();
+        send_stream.finish().ok();
+        _ = send_stream.stopped().await;
+        Ok(true)
+    }
+
+    async fn accept_loop(
+        context: Context,
+        endpoint: Endpoint,
+        auth_token: String,
+        cancel_token: async_channel::Receiver<()>,
+        drop_token: CancellationToken,
+    ) -> Result<()> {
+        let mut result = Ok(());
+        loop {
+            tokio::select! {
+                biased;
+
+                conn = endpoint.accept() => {
+                    if let Some(conn) = conn {
+                        let conn = match conn.accept() {
+                            Ok(conn) => conn,
+                            Err(err) => {
+                                warn!(context, "Failed to accept iroh connection: {err:#}.");
+                                continue;
+                            }
+                        };
+                        let context = context.clone();
+                        let auth_token = auth_token.clone();
+                        match Self::handle_connection(context.clone(), conn, auth_token).race(
+                            async {
+                                cancel_token.recv().await.ok();
+                                Err(format_err!("Backup reception canceled"))
+                            }
+                        ).race(
+                            async {
+                                drop_token.cancelled().await;
+                                Err(format_err!("Backup acceptor dropped"))
+                            }
+                        ).await {
+                            Ok(true) => {
+                                info!(context, "Pushed backup imported.");
+                                break;
+                            }
+                            Ok(false) => continue,
+                            Err(err) => {
+                                error!(context, "Error while receiving pushed backup: {err:#}.");
+                                context.emit_event(EventType::ImexProgress(0));
+                                result = Err(err);
+                                break;
+                            }
+                        }
+                    } else {
+                        result = Err(format_err!("Backup acceptor endpoint closed"));
+                        break;
+                    }
+                }
+                _ = cancel_token.recv() => {
+                    info!(context, "Accept-backup canceled, stopping accept loop.");
+                    context.emit_event(EventType::ImexProgress(0));
+                    result = Err(format_err!("Backup reception canceled"));
+                    break;
+                }
+                _ = drop_token.cancelled() => {
+                    info!(context, "Accept-backup dropped, stopping accept loop.");
+                    context.emit_event(EventType::ImexProgress(0));
+                    result = Err(format_err!("Backup acceptor dropped"));
+                    break;
+                }
+            }
+        }
+        context.free_ongoing().await;
+        result
+    }
+
+    /// QR the waiting device shows. Pass it to [`send_backup`] on the sender.
+    pub fn qr(&self) -> Qr {
+        Qr::AcceptBackup {
+            node_addr: self.node_addr.clone(),
+            auth_token: self.auth_token.clone(),
+        }
+    }
+}
+
+impl Future for BackupAcceptor {
+    type Output = Result<()>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.handle).poll(cx)?
+    }
+}
+
+/// Pushes this configured account's profile to a device showing a DCACCEPT QR.
+///
+/// Stops IO for the duration of the export, same as [`BackupProvider`].
+/// Cancel with the ongoing-process token.
+pub async fn send_backup(context: &Context, qr: Qr) -> Result<()> {
+    let (node_addr, auth_token) = match qr {
+        Qr::AcceptBackup {
+            node_addr,
+            auth_token,
+        } => (node_addr, auth_token),
+        _ => bail!("QR code for sending a profile must be of type DCACCEPT"),
+    };
+    ensure!(
+        context.is_configured().await?,
+        "This device has no profile to send"
+    );
+    let cancel_token = context.alloc_ongoing().await?;
+    let paused_guard = context.scheduler.pause(context).await?;
+    let res = send_backup_inner(context, node_addr, auth_token)
+        .race(async {
+            cancel_token.recv().await.ok();
+            Err(format_err!("Backup send canceled"))
+        })
+        .await;
+    drop(paused_guard);
+    if let Err(ref res) = res {
+        error!(context, "{:#}", res);
+        context.emit_event(EventType::ImexProgress(0));
+    }
+    context.free_ongoing().await;
+    res
+}
+
+async fn send_backup_inner(
+    context: &Context,
+    node_addr: iroh::NodeAddr,
+    auth_token: String,
+) -> Result<()> {
+    key::ensure_secret_key_exists(context)
+        .await
+        .context("Cannot create private key or private key not available")?;
+
+    let context_dir = context
+        .get_blobdir()
+        .parent()
+        .context("Context dir not found")?;
+    let dbfile = context_dir.join(DBFILE_BACKUP_NAME);
+    if fs::metadata(&dbfile).await.is_ok() {
+        fs::remove_file(&dbfile).await?;
+    }
+    let dbfile = TempPathGuard::new(dbfile);
+    export_database(context, &dbfile, String::new())
+        .await
+        .context("Database export failed")?;
+
+    let blobdir = BlobDirContents::new(context).await?;
+    let mut file_size = dbfile.metadata()?.len();
+    for blob in blobdir.iter() {
+        file_size = file_size
+            .checked_add(blob.plaintext_len(context)?)
+            .context("File size overflow")?;
+    }
+
+    let mut transport_config = iroh::endpoint::TransportConfig::default();
+    transport_config.max_idle_timeout(Some(Duration::from_secs(60).try_into()?));
+    let endpoint = Box::pin(
+        Endpoint::builder()
+            .tls_x509()
+            .relay_mode(RelayMode::Disabled)
+            .transport_config(transport_config)
+            .bind(),
+    )
+    .await?;
+    let conn = endpoint.connect(node_addr, ACCEPT_ALPN).await?;
+    let (mut send_stream, mut recv_stream) = conn.open_bi().await?;
+    info!(context, "Sending backup authentication token.");
+    send_stream.write_all(auth_token.as_bytes()).await?;
+    send_stream.write_all(&file_size.to_be_bytes()).await?;
+    context.emit_event(EventType::ImexProgress(1));
+    export_backup_stream(context, &dbfile, blobdir, send_stream, file_size)
+        .await
+        .context("Failed to write backup into QUIC stream")?;
+    info!(context, "Waiting for acknowledgment.");
+    let mut buf = [0u8; 1];
+    recv_stream.read_exact(&mut buf).await?;
+    info!(context, "Received backup reception acknowledgement.");
+    context.emit_event(EventType::ImexProgress(1000));
+
+    let timestamp = time();
+    let mut msg = Message::new_text(backup_transfer_msg_body(context));
+    let msg_id =
+        add_device_msg_with_importance(context, None, Some(&mut msg), false, timestamp).await?;
+    context
+        .set_config_internal(
+            Config::BackupTransferTimestamp,
+            Some(&timestamp.to_string()),
+        )
+        .await?;
+    context
+        .set_config_internal(
+            Config::BackupTransferMsgId,
+            Some(&msg_id.to_u32().to_string()),
+        )
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -488,6 +786,36 @@ mod tests {
     use crate::tools::SystemTime;
 
     use super::*;
+
+    /// Empty device shows the QR. The device that has the profile scans and pushes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_accept_backup() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let ctx0 = tcm.alice().await;
+        let self_chat = ctx0.get_self_chat().await;
+        let mut msg = Message::new_text("from the phone".to_string());
+        send_msg(&ctx0, self_chat.id, &mut msg).await.unwrap();
+
+        let ctx1 = tcm.unconfigured().await;
+        let acceptor = BackupAcceptor::prepare(&ctx1).await.unwrap();
+        let text = crate::qr::format_accept(&acceptor.qr()).unwrap();
+        assert!(text.starts_with("DCACCEPT1:"));
+        let parsed = crate::qr::check_qr(&ctx0, &text).await.unwrap();
+        send_backup(&ctx0, parsed).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(30), acceptor)
+            .await
+            .expect("timed out")
+            .expect("error in acceptor");
+
+        let self_chat = ctx1.get_self_chat().await;
+        let msgs = get_chat_msgs(&ctx1, self_chat.id).await.unwrap();
+        let ChatItem::Message { msg_id } = msgs.first().unwrap() else {
+            panic!("wrong chat item");
+        };
+        let msg = Message::load_from_db(&ctx1, *msg_id).await.unwrap();
+        assert_eq!(msg.get_text(), "from the phone");
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_send_receive() -> Result<()> {

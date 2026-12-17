@@ -1552,6 +1552,15 @@ class AppModel(
                         screen = Screen.ChatList
                         refreshRelayLine()
                     }
+                    qr.isAcceptBackup -> {
+                        if (!veltaCore.isConfigured(id)) {
+                            joinError = L.t("This device has no profile to send")
+                        } else {
+                            veltaCore.sendBackup(id, raw)
+                            screen = Screen.ChatList
+                            showToast(L.t("Profile sent"))
+                        }
+                    }
                     qr.isSecureJoin -> {
                         // The core returns the existing chat when we are already in it.
                         startMailIo(veltaCore, id)

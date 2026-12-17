@@ -73,6 +73,13 @@ pub enum QrObject {
         /// Iroh node address.
         node_addr: String,
     },
+    /// Empty device is waiting. The scanner should push its profile.
+    AcceptBackup {
+        /// Authentication token.
+        auth_token: String,
+        /// Iroh node address of the waiting device.
+        node_addr: String,
+    },
     BackupTooNew {},
     /// Ask the user if they want to use the given service for video chats.
     WebrtcInstance {
@@ -270,6 +277,13 @@ impl From<Qr> for QrObject {
                 ref node_addr,
                 auth_token,
             } => QrObject::Backup2 {
+                node_addr: serde_json::to_string(node_addr).unwrap_or_default(),
+                auth_token,
+            },
+            Qr::AcceptBackup {
+                ref node_addr,
+                auth_token,
+            } => QrObject::AcceptBackup {
                 node_addr: serde_json::to_string(node_addr).unwrap_or_default(),
                 auth_token,
             },

@@ -270,6 +270,9 @@ data class CoreQr(
     val isLoginInvite: Boolean get() = kind == "login"
     val isSecureJoin: Boolean
         get() = kind == "askVerifyContact" || kind == "askVerifyGroup" || kind == "askJoinBroadcast"
+
+    /** DCACCEPT: the other device is showing a QR because it wants this profile. */
+    val isAcceptBackup: Boolean get() = kind == "acceptBackup"
 }
 
 /**

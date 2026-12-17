@@ -48,6 +48,7 @@ impl Lot {
                 Qr::AskJoinBroadcast { name, .. } => Some(Cow::Borrowed(name)),
                 Qr::Account { domain } => Some(Cow::Borrowed(domain)),
                 Qr::Backup2 { .. } => None,
+                Qr::AcceptBackup { .. } => None,
                 Qr::BackupTooNew { .. } => None,
                 Qr::Proxy { host, port, .. } => Some(Cow::Owned(format!("{host}:{port}"))),
                 Qr::Url { url } => Some(Cow::Borrowed(url)),
@@ -94,6 +95,9 @@ impl Lot {
                 Qr::AskJoinBroadcast { .. } => LotState::QrAskJoinBroadcast,
                 Qr::Account { .. } => LotState::QrAccount,
                 Qr::Backup2 { .. } => LotState::QrBackup2,
+                // Not a pull backup. TooNew makes an old FFI client refuse it
+                // instead of calling get_backup on a push ticket.
+                Qr::AcceptBackup { .. } => LotState::QrBackupTooNew,
                 Qr::BackupTooNew { .. } => LotState::QrBackupTooNew,
                 Qr::Proxy { .. } => LotState::QrProxy,
                 Qr::Url { .. } => LotState::QrUrl,
@@ -119,6 +123,7 @@ impl Lot {
                 Qr::AskJoinBroadcast { .. } => Default::default(),
                 Qr::Account { .. } => Default::default(),
                 Qr::Backup2 { .. } => Default::default(),
+                Qr::AcceptBackup { .. } => Default::default(),
                 Qr::BackupTooNew { .. } => Default::default(),
                 Qr::Proxy { .. } => Default::default(),
                 Qr::Url { .. } => Default::default(),

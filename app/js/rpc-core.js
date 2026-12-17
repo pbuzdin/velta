@@ -2577,6 +2577,75 @@ export class JsonRpcCore extends EventTarget {
     return text ? reencodeCoreQrSvg(svg, text) : svg;
   }
 
+  // Empty device: listen and show a DCACCEPT QR. The phone scans it and
+  // pushes its profile. Same account switch as beginBackupImport — the
+  // import has to land in an unconfigured profile. `pending` is the
+  // listener; the QR is ready when this returns.
+  async beginAcceptBackup() {
+    const prevId = this.accountId;
+    this._beginAccountChange();
+    let failed = true;
+    let targetId = this.accountId;
+    let created = false;
+    try {
+      const acc = await this._call("get_account_info", this.accountId);
+      if (acc.kind !== "Unconfigured") {
+        targetId = await this._call("add_account");
+        created = true;
+        await this._call("select_account", targetId);
+        this.accountId = targetId;
+      }
+      await this._call("stop_io", targetId).catch(() => {});
+      const pending = this._callWithTimeout(BACKUP_TRANSFER_TIMEOUT_MS, "accept_backup", targetId);
+      pending.then(async () => {
+        await this._proxyReapply();
+        if (!this.syncOnlyActive || String(this.accountId) === String(targetId)) {
+          await this._call("start_io", targetId).catch(() => {});
+        }
+        if (String(this.accountId) === String(targetId)) {
+          this._emit("account-changed", { accountId: this.accountId, accountEpoch: this.accountEpoch });
+        }
+      }).catch(() => {});
+      const [svg, text] = await Promise.all([
+        this._call("get_accept_backup_qr_svg", targetId),
+        this._call("get_accept_backup_qr", targetId),
+      ]);
+      failed = false;
+      return {
+        targetId, prevId, created, pending,
+        text,
+        svg: text ? reencodeCoreQrSvg(svg, text) : svg,
+      };
+    } catch (err) {
+      try { await this._call("stop_ongoing_process", targetId); } catch { /* not listening */ }
+      if (created) {
+        try { await this._call("select_account", prevId); this.accountId = prevId; } catch { /* reconcile below */ }
+        try { await this._call("remove_account", targetId); } catch { /* stray empty profile */ }
+      } else if (this.accountId !== prevId) {
+        try { await this._call("select_account", prevId); } catch { /* reconcile below */ }
+      }
+      throw err;
+    } finally {
+      await this._finishAccountChange(failed);
+    }
+  }
+
+  // Give up a receive-QR listener and, if we created an empty profile for
+  // it, return to the previous one.
+  async abortAcceptBackup({ targetId, prevId, created }) {
+    try { await this._call("stop_ongoing_process", targetId); } catch { /* already finished */ }
+    if (!created || String(this.accountId) !== String(targetId)) return;
+    await this.switchAccount(prevId);
+    try { await this._call("remove_account", targetId); } catch { /* stray empty profile */ }
+  }
+
+  // Phone: push this profile to a desktop that is showing a DCACCEPT QR.
+  // The shell proxy is left out of the copy, same as provideBackup.
+  async sendBackup(qrContent) {
+    return this._withoutShellProxy(() =>
+      this._callWithTimeout(BACKUP_TRANSFER_TIMEOUT_MS, "send_backup", this.accountId, String(qrContent || "").trim()));
+  }
+
   // Full-profile backup export (ImexMode::ExportBackup): writes messages,
   // contacts and keys into <destination>/<file>.tar. Progress rides
   // "imex-progress" (0..1000).

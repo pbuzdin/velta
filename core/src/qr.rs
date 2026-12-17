@@ -38,6 +38,14 @@ pub(crate) const DCBACKUP_SCHEME_PREFIX: &str = "DCBACKUP";
 /// Imports will fail when they have a larger version.
 pub(crate) const DCBACKUP_VERSION: i32 = 5;
 
+/// Receiver-shows-QR transfer. The device that displays this code is empty
+/// and waiting. The device that scans it pushes its profile. Not a DCBACKUP:
+/// that scheme is the opposite direction (the shower is the profile).
+pub(crate) const DCACCEPT_SCHEME_PREFIX: &str = "DCACCEPT";
+
+/// Version written into DCACCEPT QR codes.
+pub(crate) const DCACCEPT_VERSION: i32 = 1;
+
 /// Scanned QR code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Qr {
@@ -133,6 +141,17 @@ pub enum Qr {
         node_addr: iroh::NodeAddr,
 
         /// Authentication token.
+        auth_token: String,
+    },
+
+    /// An empty device is listening. The scanner should push its profile
+    /// ([`crate::imex::send_backup`]). The listener imports it
+    /// ([`crate::imex::BackupAcceptor`]).
+    AcceptBackup {
+        /// Iroh node address of the device waiting to receive.
+        node_addr: iroh::NodeAddr,
+
+        /// Authentication token the sender must present.
         auth_token: String,
     },
 
@@ -344,6 +363,8 @@ pub async fn check_qr(context: &Context, qr: &str) -> Result<Qr> {
         decode_tg_socks_proxy(context, qr)?
     } else if qr.starts_with(SHADOWSOCKS_SCHEME) {
         decode_shadowsocks_proxy(qr)?
+    } else if starts_with_ignore_case(qr, DCACCEPT_SCHEME_PREFIX) {
+        decode_accept(qr)?
     } else if starts_with_ignore_case(qr, DCBACKUP_SCHEME_PREFIX) {
         let qr_fixed = fix_add_second_device_qr(qr);
         decode_backup2(&qr_fixed)?
@@ -412,6 +433,22 @@ pub fn format_backup(qr: &Qr) -> Result<String> {
             ))
         }
         _ => Err(anyhow!("Not a backup QR code")),
+    }
+}
+
+/// Formats the text of the [`Qr::AcceptBackup`] variant.
+pub fn format_accept(qr: &Qr) -> Result<String> {
+    match qr {
+        Qr::AcceptBackup {
+            node_addr,
+            auth_token,
+        } => {
+            let node_addr = serde_json::to_string(node_addr)?;
+            Ok(format!(
+                "{DCACCEPT_SCHEME_PREFIX}{DCACCEPT_VERSION}:{auth_token}&{node_addr}"
+            ))
+        }
+        _ => Err(anyhow!("Not an accept-backup QR code")),
     }
 }
 
@@ -748,6 +785,34 @@ fn decode_backup2(qr: &str) -> Result<Qr> {
         .context("Invalid node addr in backup QR code")?;
 
     Ok(Qr::Backup2 {
+        node_addr,
+        auth_token,
+    })
+}
+
+/// Decodes a `DCACCEPT` QR code (receiver is showing it, sender scans).
+fn decode_accept(qr: &str) -> Result<Qr> {
+    let prefix = DCACCEPT_SCHEME_PREFIX.to_ascii_lowercase();
+    let version_and_payload = qr
+        .get(prefix.len()..)
+        .filter(|_| qr.to_ascii_lowercase().starts_with(&prefix))
+        .ok_or_else(|| anyhow!("Invalid DCACCEPT scheme"))?;
+    let (version, payload) = version_and_payload
+        .split_once(':')
+        .context("DCACCEPT scheme separator missing")?;
+    let version: i32 = version.parse().context("Not a valid number")?;
+    if version > DCACCEPT_VERSION {
+        return Ok(Qr::BackupTooNew {});
+    }
+
+    let (auth_token, node_addr) = payload
+        .split_once('&')
+        .context("Accept QR code has no separator")?;
+    let auth_token = auth_token.to_string();
+    let node_addr = serde_json::from_str::<iroh::NodeAddr>(node_addr)
+        .context("Invalid node addr in accept QR code")?;
+
+    Ok(Qr::AcceptBackup {
         node_addr,
         auth_token,
     })

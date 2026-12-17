@@ -2624,6 +2624,7 @@ function renderQrView() {
         if (!kind) { toast(t("That QR code isn't a Velta or Delta Chat invite")); return false; }
         setListView("chats"); // stops the camera and leaves the screen; the confirmation modal takes over
         if (kind === "invite" || kind === "short") joinFromInvite(raw.trim());
+        else if (kind === "accept") sendProfileToShownQr(raw.trim());
         else handleDeeplinkFromUrl(raw.trim());
         return true;
       },
@@ -5107,6 +5108,7 @@ function openProfileManagement() {
       <p class="p2p-hint">${escapeHtml(t("Move this profile to a new device, or receive a profile from another one. Both devices must be on the same network."))}</p>
       <div class="pm-actions pm-col">
         <button type="button" class="btn-text btn-primary" data-old>${escapeHtml(t("Show QR on this device"))}</button>
+        <button type="button" class="btn-text" data-recv>${escapeHtml(t("Show a QR to receive a profile"))}</button>
         <button type="button" class="btn-text" data-new>${escapeHtml(t("Receive a profile on this device…"))}</button>
       </div>
       <div data-transfer-pane></div>
@@ -5429,6 +5431,11 @@ function openProfileManagement() {
       if (accountIsCurrent(epoch)) transferPane.querySelector(".qr-box").innerHTML =
         `<div class="qr-loading">${escapeHtml(t("Couldn't prepare the transfer:"))}<br>${escapeHtml(String(err?.message || err))}</div>`;
     });
+  });
+  panes.device.querySelector("[data-recv]").addEventListener("click", () => {
+    if (!accountIsCurrent(epoch)) return;
+    // Own sheet. Account switch inside beginAcceptBackup closes this modal.
+    showReceiveQr(epoch);
   });
   panes.device.querySelector("[data-new]").addEventListener("click", () => {
     if (!accountIsCurrent(epoch)) return;
@@ -6081,6 +6088,12 @@ function extractBackupLink(rawUrl = location.href) {
   return m ? m[0] : null;
 }
 
+// DCACCEPT: the other device is showing a QR because it wants this profile.
+function extractAcceptLink(rawUrl = location.href) {
+  const m = /^dcaccept\d*:.*$/i.exec((rawUrl || "").trim());
+  return m ? m[0] : null;
+}
+
 // Notification tap (issue #20): velta://chat?account=<id>&chat=<id>&t=<token>,
 // built by the Android notification intent (Notifications.kt) and the Windows
 // toast activation (notify_incoming in lib.rs). account is optional; 0 means
@@ -6166,6 +6179,12 @@ async function handleDeeplinkFromUrl(rawUrl, { clearUrl = false } = {}) {
   }
   const velta = extractVeltaLink(rawUrl);
   if (velta) rawUrl = velta;
+  const acceptLink = extractAcceptLink(rawUrl);
+  if (acceptLink) {
+    if (clearUrl) history.replaceState(null, "", location.pathname);
+    await sendProfileToShownQr(acceptLink);
+    return true;
+  }
   const backupLink = extractBackupLink(rawUrl);
   if (backupLink) {
     if (clearUrl) history.replaceState(null, "", location.pathname);
@@ -8301,6 +8320,93 @@ function trackPhases(phases, addStep) {
   };
   core.addEventListener("configure-progress", onProg);
   return () => core.removeEventListener("configure-progress", onProg);
+}
+
+// Desktop (or any device) shows a QR because it wants a profile. The phone
+// scans that QR and pushes. Lands in a fresh profile; cancel deletes it.
+async function showReceiveQr() {
+  if (!core.beginAcceptBackup) {
+    toast(t("Second-device setup is not available on this backend"));
+    return;
+  }
+  let job;
+  try { job = await core.beginAcceptBackup(); }
+  catch (err) {
+    errToast(t("Couldn't prepare the transfer:") + " " + (err?.message || err));
+    return;
+  }
+  const body = document.createElement("div");
+  body.innerHTML = `
+    <div class="qr-box" style="margin-top:10px">${job.svg || ""}</div>
+    <div data-xfer></div>
+    <p class="p2p-hint">${escapeHtml(t("On the phone, scan this code with the camera and confirm sending the profile. Both devices must be on the same network and stay open until the transfer finishes. This device gets a copy; the phone stays signed in."))}</p>
+    <div style="margin-top:8px"><button type="button" class="btn-text" data-cancel>${escapeHtml(t("Cancel"))}</button></div>`;
+  body.querySelector(".qr-box")?.insertAdjacentHTML("beforeend",
+    `<div class="qr-self"><img src="./icons/v-logo.svg" alt=""></div>`);
+  let settled = false;
+  const tracker = createTransferTracker({ core, kind: "receive", invoke: tauriInvoke() })
+    .attach(body.querySelector("[data-xfer]"));
+  const finish = async (ok, err) => {
+    if (settled) return;
+    settled = true;
+    core.removeEventListener("imex-progress", onProg);
+    tracker.finish(ok, err || "");
+    close();
+    if (ok) toast(t("Profile received"));
+    else await core.abortAcceptBackup(job);
+  };
+  const { close } = showModal({
+    title: "Receive a profile",
+    body,
+    onClose: () => { finish(false, t("Cancelled")); },
+  });
+  const onProg = (e) => {
+    const p = e.detail?.progress || 0;
+    if (p >= 1000) finish(true);
+    else if (p > 0) tracker.set({ stage: "receiving", permille: p, seen: true });
+    else if (tracker.state?.seen) finish(false, t("Transfer failed"));
+  };
+  core.addEventListener("imex-progress", onProg);
+  body.querySelector("[data-cancel]").addEventListener("click", () => finish(false, t("Cancelled")));
+  job.pending.catch((err) => finish(false, err?.message || t("Transfer failed")));
+}
+
+// Phone scanned a DCACCEPT QR. Confirm, then push this profile. The other
+// device is the one that showed the code.
+async function sendProfileToShownQr(code) {
+  const qr = String(code || "").trim();
+  if (!/^dcaccept\d*:/i.test(qr)) return;
+  if (!state.account?.configured || !core.sendBackup) {
+    toast(t("This device has no profile to send"));
+    return;
+  }
+  const ok = await confirmModal(
+    t("Send this profile"),
+    t("The other device asked to receive a copy of this profile, including messages, contacts and keys. Send it? Only continue if you showed that QR yourself, or you are looking at the device that did."),
+    t("Send profile"),
+    false);
+  if (!ok) return;
+  const body = document.createElement("div");
+  body.innerHTML = `<div data-xfer></div>`;
+  const tracker = createTransferTracker({ core, kind: "send", invoke: tauriInvoke() })
+    .attach(body.querySelector("[data-xfer]"));
+  showModal({ title: "Sending profile", body });
+  const onProg = (e) => {
+    const p = e.detail?.progress || 0;
+    if (p >= 1000) tracker.finish(true);
+    else if (p > 0) tracker.set({ stage: "sending", permille: p, seen: true });
+  };
+  core.addEventListener("imex-progress", onProg);
+  try {
+    await core.sendBackup(qr);
+    tracker.finish(true);
+    toast(t("Profile sent"));
+  } catch (err) {
+    tracker.finish(false, err?.message || err);
+    toast(t("Transfer failed: ") + (err?.message || err));
+  } finally {
+    core.removeEventListener("imex-progress", onProg);
+  }
 }
 
 // Receive a profile on this device from another device's DCBACKUP<n>: code
