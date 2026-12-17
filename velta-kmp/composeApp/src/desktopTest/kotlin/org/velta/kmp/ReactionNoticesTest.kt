@@ -1,7 +1,7 @@
 package org.velta.kmp
 
 // #851 reaction notice store rules (app/js/reaction-notices.js parity):
-// one notice per (message, reactor), self skipped, same emoji stays put,
+// one notice per (message, reactor), self included, same emoji stays put,
 // an emoji change restamps, full removal drops, cap prunes oldest, a day
 // expires a row, and persisted JSON is ids + emoji only.
 
@@ -12,6 +12,7 @@ import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import org.velta.kmp.ui.REACTION_NOTICE_TTL_MS
 import org.velta.kmp.ui.ReactionNotice
+import org.velta.kmp.ui.noticeContactLabel
 import org.velta.kmp.ui.noticeSnippetOf
 import org.velta.kmp.ui.noticeStoreFromJson
 import org.velta.kmp.ui.noticeStoreToJson
@@ -30,11 +31,20 @@ class ReactionNoticesTest {
     }
 
     @Test
-    fun `upsert skips self`() {
+    fun `upsert includes self`() {
         val store = updateNoticeStore(emptyMap(), 7, 11, mapOf(1L to listOf("👍"), 5L to listOf("😉")), 100)
         val list = store[7].orEmpty()
-        assertEquals(1, list.size, "contact 1 (self) never produces a notice")
-        assertEquals(ReactionNotice(11, 7, 5, "😉", 100), list.single())
+        assertEquals(
+            listOf(ReactionNotice(11, 7, 1, "👍", 100), ReactionNotice(11, 7, 5, "😉", 100)),
+            list,
+        )
+    }
+
+    @Test
+    fun `contact label prefers displayName`() {
+        assertEquals("Mara", noticeContactLabel("Mara", ""))
+        assertEquals("Mara", noticeContactLabel("", "Mara"))
+        assertEquals(null, noticeContactLabel(" ", ""))
     }
 
     @Test

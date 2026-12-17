@@ -2,7 +2,7 @@
 // Port of app/js/reaction-notices.js: one notice per (message, reactor).
 // The same emoji leaves the row's timestamp put; an emoji change restamps
 // it so it sorts to the bottom. A fully removed reaction drops it. Self
-// (contact 1) never produces a notice. Persisted per account as ids + emoji
+// (contact 1) produces a notice too. Persisted per account as ids + emoji
 // only — names and message text are resolved at render. A row older than a
 // day is dropped. Gated by the drawer switch (velta-reaction-notices,
 // absent = on).
@@ -41,6 +41,10 @@ data class ReactionNotice(
 
 /** Web snippetFor: first line, ~48 chars; files fall back to their name.
  *  Render-time only. */
+/** Name to show on a notice. Core `name` is often blank; `displayName` is the label. */
+fun noticeContactLabel(displayName: String?, name: String?): String? =
+    displayName?.takeIf { it.isNotBlank() } ?: name?.takeIf { it.isNotBlank() }
+
 fun noticeSnippetOf(text: String?, fileName: String?): String {
     val raw = (text?.takeIf { it.isNotBlank() } ?: fileName ?: "").trim()
     val line = raw.split("\n").firstOrNull() ?: ""
@@ -77,7 +81,8 @@ fun pruneNoticeStore(
 }
 
 /** Diff one message's per-contact reaction state into the store (pure —
- *  desktopTest asserts upsert / same-emoji stays / emoji-change bumps / drop). */
+ *  desktopTest asserts upsert / same-emoji stays / emoji-change bumps / drop).
+ *  Contact 1 (self) is included. */
 fun updateNoticeStore(
     store: Map<Long, List<ReactionNotice>>,
     chatId: Long,
@@ -89,7 +94,7 @@ fun updateNoticeStore(
     val list = (out[chatId] ?: emptyList()).toMutableList()
     list.removeAll { it.msgId == msgId && it.contactId !in byContact }
     for ((contactId, emojis) in byContact) {
-        if (contactId == 1L || emojis.isEmpty()) continue
+        if (emojis.isEmpty()) continue
         val emoji = emojis.joinToString("")
         val idx = list.indexOfFirst { it.msgId == msgId && it.contactId == contactId }
         if (idx >= 0 && list[idx].emoji == emoji) continue

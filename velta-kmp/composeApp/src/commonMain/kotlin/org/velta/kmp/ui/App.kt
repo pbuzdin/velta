@@ -4432,10 +4432,8 @@ private fun ServiceMessage(message: MessageObject) {
     }
 }
 
-/** #851: "Name reacted 😉 to “message”" service pill (web _renderNoticeRow).
- *  The name opens the actor's 1:1 profile, the quoted snippet jumps to the
- *  reacted message — same accent-chip + underlined-quote styling as the web
- *  .svc-chip / .notice-jump pair. */
+/** #851 / #873: "Name reacted 😉 to a message" service pill (web _renderNoticeRow).
+ *  The name opens the actor's profile. "a message" jumps to that message. */
 @Composable
 private fun ReactionNoticeRow(model: AppModel, notice: ReactionNotice) {
     val tokens = Velta.tokens
@@ -4468,7 +4466,7 @@ private fun ReactionNoticeRow(model: AppModel, notice: ReactionNotice) {
                 color = fg,
             )
             Text(
-                "“" + model.noticedSnippet(notice.msgId).ifBlank { L.t("a message") } + "”",
+                L.t("a message"),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.5.sp,
                 color = tokens.accent2,

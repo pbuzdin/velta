@@ -2763,8 +2763,8 @@ export class ChatView {
     return `${item.dayFirst ? 1 : 0}${item.unreadFirst ? 1 : 0}${item.readMarker ? 1 : 0}`;
   }
 
-  // #851: "Name reacted 😉 to “message”" service line. The name opens the
-  // actor's profile, the quoted snippet jumps to the reacted message. The
+  // #851 / #873: "Name reacted 😉 to a message" service line. The name opens
+  // the actor's profile, "a message" jumps to the reacted message. The
   // row carries data-notice-key, never data-msgid — a jump target must stay
   // unique so querySelector lands on the message row, not a notice.
   // Names and snippets are not in the store. A loaded message supplies the
@@ -2772,7 +2772,8 @@ export class ChatView {
   _noticeFace(notice) {
     const msg = this.msgIndex.get(notice.msgId)?.msg;
     const snippet = msg ? snippetFor(msg) : (this._noticeSnips?.get(notice.msgId) || "");
-    const name = this._noticeNames?.get(notice.contactId) || t("Unknown");
+    const stored = this._noticeNames?.get(notice.contactId);
+    const name = stored || (notice.contactId === 1 ? t("You") : t("Unknown"));
     return { name, snippet };
   }
 
@@ -2792,7 +2793,7 @@ export class ChatView {
       if (!this._isCurrent(session)) return;
       if (!this._noticeNames.has(n.contactId) && this.core.getContact) {
         const c = await this.core.getContact(n.contactId).catch(() => null);
-        this._noticeNames.set(n.contactId, c?.name || c?.displayName || "");
+        this._noticeNames.set(n.contactId, c?.displayName || c?.name || "");
         changed = true;
       }
       if (!this.msgIndex.has(n.msgId) && !this._noticeSnips.has(n.msgId) && this.core.getMessage) {
@@ -2827,7 +2828,7 @@ export class ChatView {
     const jump = document.createElement("button");
     jump.type = "button";
     jump.className = "notice-jump";
-    jump.textContent = "“" + (face.snippet || t("a message")) + "”";
+    jump.textContent = t("a message");
     jump.title = t("Show in chat");
     jump.setAttribute("aria-label", t("Jump to the reacted message"));
     jump.addEventListener("click", e => {

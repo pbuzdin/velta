@@ -80,7 +80,7 @@ export class ReactionNotices {
 
   // Diff one message's current per-contact reaction state into the store.
   // `reactions` is core.getMessageReactions()'s result. Contact 1 (self)
-  // never produces a notice. Same emoji keeps ts (the row stays put).
+  // produces a notice too. Same emoji keeps ts (the row stays put).
   // Returns whether anything changed.
   syncFrom(chatId, msgId, reactions) {
     if (!noticesEnabled()) return false;
@@ -92,7 +92,7 @@ export class ReactionNotices {
     const wanted = new Map();
     for (const [cid, emojis] of Object.entries(by)) {
       const contactId = Number(cid);
-      if (contactId === 1 || !Array.isArray(emojis) || !emojis.length) continue;
+      if (!Array.isArray(emojis) || !emojis.length) continue;
       wanted.set(msgId + ":" + contactId, {
         msgId, chatId: chatIdN, contactId, emoji: emojis.join(""), ts: now,
       });
