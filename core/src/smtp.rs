@@ -885,6 +885,12 @@ pub(crate) async fn velta_other_relay(
 /// picks [velta_other_relay]. The bind is the transport address, stored on
 /// the message until that send is over: it goes when the message is sent and
 /// when the send fails for good, and a plain retry drops it.
+///
+/// A message already in `smtp2` is not queued again. The extra row was sent
+/// on the live relay, and that send's success dropped the bind, so the
+/// button left the sending relay unchanged. `retries` restarts at 0. The
+/// in-flight attempt is aborted and idle is woken, so this row dials the
+/// bound relay.
 pub(crate) async fn velta_resend_via(context: &Context, msg_id: MsgId, addr: &str) -> Result<()> {
     let mut msg = Message::load_from_db(context, msg_id).await?;
     if msg.from_id != ContactId::SELF {
@@ -916,8 +922,18 @@ pub(crate) async fn velta_resend_via(context: &Context, msg_id: MsgId, addr: &st
     };
     msg.param.set(crate::param::Param::VeltaSmtpBind, chosen);
     msg.update_param(context).await?;
-    // The plain resend_msgs drops a bind; this one was just set.
-    crate::chat::resend_msgs_ext(context, &[msg_id], None).await
+    if msg_has_pending_smtp_job(context, msg_id).await? {
+        context
+            .sql
+            .execute("UPDATE smtp2 SET retries=0 WHERE msg_id=?", (msg_id,))
+            .await?;
+    } else {
+        // The plain resend_msgs drops a bind; this one was just set.
+        crate::chat::resend_msgs_ext(context, &[msg_id], None).await?;
+    }
+    context.scheduler.velta_kick_smtp();
+    context.scheduler.interrupt_smtp().await;
+    Ok(())
 }
 
 /// True when the bound relay is gone: the smtp row is dropped and the
@@ -1147,6 +1163,20 @@ impl Smtp {
                     .is_some_and(|c| c.transport_id == *id)
             })
             .map(|(_, lp)| lp.addr.to_lowercase());
+        // A live connection returns before the velta_only filter below, so a
+        // bind onto another relay would keep sending on this one.
+        if let Some(only) = &self.velta_only {
+            let same = bound_addr
+                .as_deref()
+                .is_some_and(|addr| addr.eq_ignore_ascii_case(only));
+            if self.is_connected() && !same {
+                info!(
+                    context,
+                    "Velta: live SMTP relay is not the bound relay {only}, reconnecting."
+                );
+                self.disconnect();
+            }
+        }
         if self.is_connected()
             && let Some(addr) = bound_addr
             && velta_disabled.contains(&addr)

@@ -45,6 +45,11 @@ pub(crate) struct SchedulerState {
     /// start/stop held the lock) is delivered on the next start instead of
     /// being lost.
     velta_wake_pending: std::sync::atomic::AtomicBool,
+    /// Velta #394: abort an in-flight SMTP send so a per-message bind is
+    /// read before that attempt can finish on the relay it was already using.
+    /// `notify_waiters` stores no permit, so a kick during idle does not
+    /// cancel the next send.
+    velta_smtp_kick: tokio::sync::Notify,
 }
 
 impl SchedulerState {
@@ -304,6 +309,11 @@ impl SchedulerState {
         if let InnerSchedulerState::Started(ref scheduler) = *inner {
             scheduler.interrupt_smtp();
         }
+    }
+
+    /// Velta #394: drop the SMTP attempt already on the wire.
+    pub(crate) fn velta_kick_smtp(&self) {
+        self.velta_smtp_kick.notify_waiters();
     }
 
     #[allow(clippy::unused_async)] // Velta #18: try_read() removed the only await; upstream callers .await this
@@ -686,21 +696,37 @@ async fn smtp_loop(ctx: Context, smtp_handlers: SmtpConnectionHandlers) {
 
         let mut timeout = None;
         loop {
-            if let Err(err) = send_smtp_messages(&ctx, &mut connection).await {
-                warn!(ctx, "send_smtp_messages failed: {:#}.", err);
-                timeout = Some(timeout.unwrap_or(30));
-            } else {
-                timeout = None;
-                let duration_until_can_send = ctx.ratelimit.read().await.until_can_send();
-                if !duration_until_can_send.is_zero() {
-                    info!(
-                        ctx,
-                        "smtp got rate limited, waiting for {} until can send again",
-                        duration_to_str(duration_until_can_send)
-                    );
-                    tokio::time::sleep(duration_until_can_send).await;
-                    continue;
+            // Velta #394: a bind must win over the attempt already inside
+            // send_smtp_messages. That attempt would finish on the live
+            // relay and then drop the bind.
+            let velta_kicked = tokio::select! {
+                biased;
+                _ = ctx.scheduler.velta_smtp_kick.notified() => true,
+                res = send_smtp_messages(&ctx, &mut connection) => {
+                    if let Err(err) = res {
+                        warn!(ctx, "send_smtp_messages failed: {:#}.", err);
+                        timeout = Some(timeout.unwrap_or(30));
+                    } else {
+                        timeout = None;
+                        let duration_until_can_send = ctx.ratelimit.read().await.until_can_send();
+                        if !duration_until_can_send.is_zero() {
+                            info!(
+                                ctx,
+                                "smtp got rate limited, waiting for {} until can send again",
+                                duration_to_str(duration_until_can_send)
+                            );
+                            tokio::time::sleep(duration_until_can_send).await;
+                            continue;
+                        }
+                    }
+                    false
                 }
+            };
+            if velta_kicked {
+                connection.disconnect();
+                info!(ctx, "SMTP send aborted: message bound to another relay.");
+                timeout = None;
+                continue;
             }
 
             stats::maybe_update_message_stats(&ctx)

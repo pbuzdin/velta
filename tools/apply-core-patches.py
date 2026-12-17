@@ -6595,6 +6595,12 @@ pub(crate) async fn velta_other_relay(
 /// picks [velta_other_relay]. The bind is the transport address, stored on
 /// the message until that send is over: it goes when the message is sent and
 /// when the send fails for good, and a plain retry drops it.
+///
+/// A message already in `smtp2` is not queued again. The extra row was sent
+/// on the live relay, and that send's success dropped the bind, so the
+/// button left the sending relay unchanged. `retries` restarts at 0. The
+/// in-flight attempt is aborted and idle is woken, so this row dials the
+/// bound relay.
 pub(crate) async fn velta_resend_via(context: &Context, msg_id: MsgId, addr: &str) -> Result<()> {
     let mut msg = Message::load_from_db(context, msg_id).await?;
     if msg.from_id != ContactId::SELF {
@@ -6626,8 +6632,18 @@ pub(crate) async fn velta_resend_via(context: &Context, msg_id: MsgId, addr: &st
     };
     msg.param.set(crate::param::Param::VeltaSmtpBind, chosen);
     msg.update_param(context).await?;
-    // The plain resend_msgs drops a bind; this one was just set.
-    crate::chat::resend_msgs_ext(context, &[msg_id], None).await
+    if msg_has_pending_smtp_job(context, msg_id).await? {
+        context
+            .sql
+            .execute("UPDATE smtp2 SET retries=0 WHERE msg_id=?", (msg_id,))
+            .await?;
+    } else {
+        // The plain resend_msgs drops a bind; this one was just set.
+        crate::chat::resend_msgs_ext(context, &[msg_id], None).await?;
+    }
+    context.scheduler.velta_kick_smtp();
+    context.scheduler.interrupt_smtp().await;
+    Ok(())
 }
 
 /// True when the bound relay is gone: the smtp row is dropped and the
@@ -7128,6 +7144,46 @@ async fn test_velta_plain_retry_drops_the_bind() -> Result<()> {
     let _ = crate::chat::resend_msgs(alice, &[msg.id]).await;
     let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
     assert!(msg.velta_smtp_bind().is_none());
+    Ok(())
+}
+
+/// Velta #394: rebinding a queued message keeps the one smtp row and
+/// restarts its retry count. A second row would be sent on the live relay,
+/// and that send's success would drop the bind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_resend_via_keeps_one_row() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    let mut msg = crate::message::Message::new_text("hi".to_string());
+    assert!(
+        crate::chat::send_msg_sync(alice, chat_id, &mut msg)
+            .await
+            .is_err()
+    );
+    alice
+        .assert_warn("No SMTP connection candidates provided")
+        .await;
+    crate::transport::add_pseudo_transport(alice, "other@example.net").await?;
+    let queued = "SELECT COUNT(*) FROM smtp2 WHERE msg_id=?";
+    assert_eq!(alice.sql.count(queued, (msg.id,)).await?, 1);
+    alice
+        .sql
+        .execute("UPDATE smtp2 SET retries=4 WHERE msg_id=?", (msg.id,))
+        .await?;
+    super::velta_resend_via(alice, msg.id, "other@example.net").await?;
+    assert_eq!(alice.sql.count(queued, (msg.id,)).await?, 1);
+    assert_eq!(
+        alice
+            .sql
+            .count("SELECT retries FROM smtp2 WHERE msg_id=?", (msg.id,))
+            .await?,
+        0
+    );
+    let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    assert_eq!(msg.velta_smtp_bind().as_deref(), Some("other@example.net"));
+    assert_eq!(msg.state, crate::message::MessageState::OutPending);
     Ok(())
 }
 
@@ -7679,6 +7735,125 @@ pub(crate) async fn velta_reaction_preview_enabled(context: &Context) -> Result<
         }
         Ok(())
     }""",
+    ),
+    dict(
+        id="#394 abort-send flag (scheduler.rs)",
+        file="core/src/scheduler.rs",
+        applied="velta_smtp_kick: tokio::sync::Notify,",
+        anchor="    velta_wake_pending: std::sync::atomic::AtomicBool,\n",
+        where="after",
+        text="""    /// Velta #394: abort an in-flight SMTP send so a per-message bind is
+    /// read before that attempt can finish on the relay it was already using.
+    /// `notify_waiters` stores no permit, so a kick during idle does not
+    /// cancel the next send.
+    velta_smtp_kick: tokio::sync::Notify,
+""",
+    ),
+    dict(
+        id="#394 kick the in-flight SMTP send (scheduler.rs)",
+        file="core/src/scheduler.rs",
+        applied="fn velta_kick_smtp(",
+        anchor="""    pub(crate) async fn interrupt_smtp(&self) {
+        // Velta #18 (interrupt_smtp): never wait behind an IO start/stop (#176).
+        let Ok(inner) = self.inner.try_read() else {
+            // Velta #27 (interrupt_smtp): remember the wake for the next start.
+            self.velta_wake_pending.store(true, Ordering::SeqCst);
+            return;
+        };
+        if let InnerSchedulerState::Started(ref scheduler) = *inner {
+            scheduler.interrupt_smtp();
+        }
+    }
+
+""",
+        where="after",
+        text="""    /// Velta #394: drop the SMTP attempt already on the wire.
+    pub(crate) fn velta_kick_smtp(&self) {
+        self.velta_smtp_kick.notify_waiters();
+    }
+
+""",
+    ),
+    dict(
+        id="#394 abort the live SMTP attempt (scheduler.rs)",
+        file="core/src/scheduler.rs",
+        applied="SMTP send aborted: message bound to another relay.",
+        anchor="""            if let Err(err) = send_smtp_messages(&ctx, &mut connection).await {
+                warn!(ctx, "send_smtp_messages failed: {:#}.", err);
+                timeout = Some(timeout.unwrap_or(30));
+            } else {
+                timeout = None;
+                let duration_until_can_send = ctx.ratelimit.read().await.until_can_send();
+                if !duration_until_can_send.is_zero() {
+                    info!(
+                        ctx,
+                        "smtp got rate limited, waiting for {} until can send again",
+                        duration_to_str(duration_until_can_send)
+                    );
+                    tokio::time::sleep(duration_until_can_send).await;
+                    continue;
+                }
+            }
+""",
+        where="replace",
+        text="""            // Velta #394: a bind must win over the attempt already inside
+            // send_smtp_messages. That attempt would finish on the live
+            // relay and then drop the bind.
+            let velta_kicked = tokio::select! {
+                biased;
+                _ = ctx.scheduler.velta_smtp_kick.notified() => true,
+                res = send_smtp_messages(&ctx, &mut connection) => {
+                    if let Err(err) = res {
+                        warn!(ctx, "send_smtp_messages failed: {:#}.", err);
+                        timeout = Some(timeout.unwrap_or(30));
+                    } else {
+                        timeout = None;
+                        let duration_until_can_send = ctx.ratelimit.read().await.until_can_send();
+                        if !duration_until_can_send.is_zero() {
+                            info!(
+                                ctx,
+                                "smtp got rate limited, waiting for {} until can send again",
+                                duration_to_str(duration_until_can_send)
+                            );
+                            tokio::time::sleep(duration_until_can_send).await;
+                            continue;
+                        }
+                    }
+                    false
+                }
+            };
+            if velta_kicked {
+                connection.disconnect();
+                info!(ctx, "SMTP send aborted: message bound to another relay.");
+                timeout = None;
+                continue;
+            }
+""",
+    ),
+    dict(
+        id="#394 drop a live connection that is not the bind (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="live SMTP relay is not the bound relay",
+        anchor="""        if self.is_connected()
+            && let Some(addr) = bound_addr
+            && velta_disabled.contains(&addr)
+""",
+        where="before",
+        text="""        // A live connection returns before the velta_only filter below, so a
+        // bind onto another relay would keep sending on this one.
+        if let Some(only) = &self.velta_only {
+            let same = bound_addr
+                .as_deref()
+                .is_some_and(|addr| addr.eq_ignore_ascii_case(only));
+            if self.is_connected() && !same {
+                info!(
+                    context,
+                    "Velta: live SMTP relay is not the bound relay {only}, reconnecting."
+                );
+                self.disconnect();
+            }
+        }
+""",
     ),
 ]
 
