@@ -6048,6 +6048,18 @@ private fun MessageBubble(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
                     ) {
+                        if (message.isEdited) {
+                            Text(
+                                L.t("edited"),
+                                fontSize = VeltaType.msgMetaSize,
+                                color = metaColor,
+                            )
+                            Text(
+                                " · ",
+                                fontSize = VeltaType.msgMetaSize,
+                                color = metaColor,
+                            )
+                        }
                         Text(
                             formatTimestamp(message.timestamp),
                             fontSize = VeltaType.msgMetaSize,
