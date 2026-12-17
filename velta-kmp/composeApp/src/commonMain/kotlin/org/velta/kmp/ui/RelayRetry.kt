@@ -41,8 +41,9 @@ internal fun otherRelayChoices(cards: List<RelayCard>, sentVia: String?): List<S
 data class RelayRetry(val message: MessageObject, val choices: List<String>)
 
 /** chat-view `_retryOtherRelay`'s modal: "Failed via" when the message names
- *  a relay, then "Next relay" (the core's next candidate, an empty address)
- *  and one full-width row per other live relay. */
+ *  a relay, then a line that the pick also sends new messages, then
+ *  "Next relay" (the core's next candidate, an empty address) and one
+ *  full-width row per other live relay. */
 @Composable
 internal fun RelayRetryDialog(model: AppModel) {
     val ui = model.relayRetry ?: return
@@ -62,6 +63,12 @@ internal fun RelayRetryDialog(model: AppModel) {
             )
             Spacer(Modifier.height(8.dp))
         }
+        Text(
+            L.t("New messages also go out through the relay you pick."),
+            style = MaterialTheme.typography.bodyMedium,
+            color = Velta.tokens.textDim,
+        )
+        Spacer(Modifier.height(8.dp))
         val row = Modifier.fillMaxWidth().heightIn(min = 44.dp)
         TextButton(onClick = { model.resendVia(ui.message, "") }, modifier = row) { Text(L.t("Next relay")) }
         for (addr in ui.choices) {

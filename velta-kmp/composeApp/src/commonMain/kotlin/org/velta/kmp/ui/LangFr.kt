@@ -362,6 +362,7 @@ internal object LangFr {
         "New local group" to "Nouveau groupe local",
         "New local group (no relay)" to "Nouveau groupe local (sans relais)",
         "New message" to "Nouveau message",
+        "New messages also go out through the relay you pick." to "Les nouveaux messages partent aussi par le relais choisi.",
         "New messages go out through this relay first and carry its address. If it is unreachable, Velta falls back to your other relays and retries this one every few minutes. This choice applies to this device." to "Les nouveaux messages partent d'abord par ce relais et portent son adresse. S'il est injoignable, Velta se rabat sur vos autres relais et réessaie celui-ci toutes les quelques minutes. Ce choix vaut pour cet appareil.",
         "Next relay" to "Relais suivant",
         "No app can open this file" to "Aucune application ne peut ouvrir ce fichier",

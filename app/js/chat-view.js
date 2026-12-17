@@ -1953,6 +1953,10 @@ export class ChatView {
         hint.textContent = t("Failed via {addr}", { addr: m.sentVia });
         body.append(hint);
       }
+      const pin = document.createElement("p");
+      pin.className = "relay-retry-hint";
+      pin.textContent = t("New messages also go out through the relay you pick.");
+      body.append(pin);
       const modal = showModal({ title: "Retry with another relay", body, compact: true });
       const add = (label, addr) => {
         const button = document.createElement("button");

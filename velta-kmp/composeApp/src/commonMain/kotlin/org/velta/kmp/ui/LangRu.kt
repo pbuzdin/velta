@@ -362,6 +362,7 @@ internal object LangRu {
         "New local group" to "Новая локальная группа",
         "New local group (no relay)" to "Новая локальная группа (без релея)",
         "New message" to "Новое сообщение",
+        "New messages also go out through the relay you pick." to "Новые сообщения тоже уходят через выбранный релей.",
         "New messages go out through this relay first and carry its address. If it is unreachable, Velta falls back to your other relays and retries this one every few minutes. This choice applies to this device." to "Новые сообщения сначала уходят через этот релей и несут его адрес. Если он недоступен, Velta переключается на другие ваши релеи и каждые несколько минут пробует этот снова. Выбор действует на этом устройстве.",
         "Next relay" to "Следующий релей",
         "No app can open this file" to "Нет приложения для открытия этого файла",

@@ -1011,6 +1011,7 @@
   "Retry with another relay": "Повторить через другой релей",
   "Next relay": "Следующий релей",
   "Failed via {addr}": "Не отправлено через {addr}",
+  "New messages also go out through the relay you pick.": "Новые сообщения тоже уходят через выбранный релей.",
   "Only the pinned relay can send.": "Отправка только через закреплённый релей.",
   "No other relay is available.": "Другого релея нет.",
   "Remove message": "Удалить сообщение",

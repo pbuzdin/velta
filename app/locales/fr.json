@@ -1011,6 +1011,7 @@
   "Retry with another relay": "Réessayer via un autre relais",
   "Next relay": "Relais suivant",
   "Failed via {addr}": "Échec via {addr}",
+  "New messages also go out through the relay you pick.": "Les nouveaux messages partent aussi par le relais choisi.",
   "Only the pinned relay can send.": "Seul le relais épinglé peut envoyer.",
   "No other relay is available.": "Aucun autre relais n'est disponible.",
   "Remove message": "Supprimer le message",

@@ -480,6 +480,54 @@ async fn test_velta_plain_retry_drops_the_bind() -> Result<()> {
     Ok(())
 }
 
+/// Velta #394: rebinding a queued message keeps the one smtp row,
+/// restarts its retry count, and pins the chosen relay for later sends.
+/// A second row would be sent on the live relay, and that send's success
+/// would drop the bind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_resend_via_keeps_one_row() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    let mut msg = crate::message::Message::new_text("hi".to_string());
+    assert!(
+        crate::chat::send_msg_sync(alice, chat_id, &mut msg)
+            .await
+            .is_err()
+    );
+    alice
+        .assert_warn("No SMTP connection candidates provided")
+        .await;
+    crate::transport::add_pseudo_transport(alice, "other@example.net").await?;
+    let queued = "SELECT COUNT(*) FROM smtp2 WHERE msg_id=?";
+    assert_eq!(alice.sql.count(queued, (msg.id,)).await?, 1);
+    alice
+        .sql
+        .execute("UPDATE smtp2 SET retries=4 WHERE msg_id=?", (msg.id,))
+        .await?;
+    super::velta_resend_via(alice, msg.id, "other@example.net").await?;
+    assert_eq!(alice.sql.count(queued, (msg.id,)).await?, 1);
+    assert_eq!(
+        alice
+            .sql
+            .count("SELECT retries FROM smtp2 WHERE msg_id=?", (msg.id,))
+            .await?,
+        0
+    );
+    let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    assert_eq!(msg.velta_smtp_bind().as_deref(), Some("other@example.net"));
+    assert_eq!(msg.state, crate::message::MessageState::OutPending);
+    assert_eq!(
+        alice
+            .get_ui_config(super::VELTA_SEND_TRANSPORT_KEY)
+            .await?
+            .as_deref(),
+        Some("other@example.net")
+    );
+    Ok(())
+}
+
 async fn rows(t: &TestContext, table: &str, id: u32) -> Result<usize> {
     t.sql
         .count(

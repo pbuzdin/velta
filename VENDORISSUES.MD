@@ -1018,9 +1018,14 @@ driven end to end. Re-anchor on core upgrades.
 
 ### #394. Retry a failed message on another relay (core/src/smtp.rs)
 
-**Status: patched locally (quilt ops "#394 …", 18 ops, 6 files).**
+**Status: patched locally (quilt ops "#394 …", 22 ops, 7 files).**
 `resend_message_via` stores the chosen address on the message
-(`Param::VeltaSmtpBind`) and re-queues it. An empty address picks the next
+(`Param::VeltaSmtpBind`) and re-queues it. A message already in `smtp2`
+is not queued again: the extra row was sent on the live relay and that
+send's success cleared the bind, so the button left the sending relay
+unchanged. `retries` restarts at 0, the in-flight SMTP attempt is aborted,
+and the same row dials the bound relay. The chosen address is also stored
+as `ui.velta.send_transport`, so later messages try that relay first. An empty address picks the next
 candidate in send order (pin first, last during `VELTA_PIN_BACKOFF`),
 skipping the Sent via address and paused relays. Strict pin returns an
 error: only the pin may send. While the bind is set, that wake connects
@@ -1063,7 +1068,8 @@ same dialog (`RelayRetry.kt`); the RPC goes through the JSON-lines shim,
 which needed no change. Reputation order is #393 and is not in this patch.
 Tests: `test_velta_other_relay`, `test_velta_bound_row_waits_then_fails`,
 `test_velta_unbound_connect_stays_pending`,
-`test_velta_plain_retry_drops_the_bind`, `tests/relay-retry.test.mjs`,
+`test_velta_plain_retry_drops_the_bind`,
+`test_velta_resend_via_keeps_one_row`, `tests/relay-retry.test.mjs`,
 `RelayRetryRulesTest`. Nothing drives a bound send against an SMTP server.
 Re-anchor on core upgrades.
 
