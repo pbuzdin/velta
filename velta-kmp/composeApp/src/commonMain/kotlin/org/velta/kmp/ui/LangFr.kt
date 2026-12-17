@@ -719,6 +719,7 @@ internal object LangFr {
         "compressed connection" to "connexion compressée",
         "connection lost" to "connexion perdue",
         "current" to "actuel",
+        "edited" to "modifié",
         "exempt — background sync survives battery savers" to "sans restriction — la synchronisation en arrière-plan résiste aux économiseurs de batterie",
         "install one for instant delivery." to "installez-en une pour la livraison instantanée.",
         "iroh relay: helps Beam and peer-to-peer transfers" to "Relais iroh : aide Beam et les transferts pair à pair",

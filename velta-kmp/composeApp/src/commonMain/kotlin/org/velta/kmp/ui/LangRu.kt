@@ -719,6 +719,7 @@ internal object LangRu {
         "compressed connection" to "сжатое соединение",
         "connection lost" to "соединение потеряно",
         "current" to "текущий",
+        "edited" to "изменено",
         "exempt — background sync survives battery savers" to "без ограничений — фоновая синхронизация работает и при экономии заряда",
         "install one for instant delivery." to "установите его для мгновенной доставки.",
         "iroh relay: helps Beam and peer-to-peer transfers" to "Релей iroh: помогает Beam и прямым передачам",
