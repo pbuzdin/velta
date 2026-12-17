@@ -7307,14 +7307,19 @@ class AppModel(
                 if ((screen as? Screen.Chat)?.chatId != chatId) return@launch
                 val fetched = veltaCore.messages(id, msgIds.toList())
                 if ((screen as? Screen.Chat)?.chatId != chatId) return@launch
+                // Hidden reaction and edit mails are in this fetch (get_messages
+                // by id) and absent from get_message_ids. Appending them is the
+                // "reaction / edit showed up as a new message" bug.
+                val visible = veltaCore.messageIds(id, chatId).toSet()
                 for (m in fetched) noteBotContact(m.sender)
                 val byId = fetched.associateBy { it.id }
                 val loaded = chatMessages
                 val touchesWindow = loaded.any { it.id in msgIds }
                 val maxLoaded = loaded.lastOrNull()?.id ?: 0L
                 val loadedIds = loaded.mapTo(HashSet()) { it.id }
+                val appendIds = visibleAppends(loadedIds, maxLoaded, fetched.map { it.id }, visible).toSet()
                 val appended = fetched
-                    .filter { it.id !in loadedIds && it.id > maxLoaded }
+                    .filter { it.id in appendIds }
                     .sortedBy { it.sortTimestamp ?: it.timestamp }
                 if (!touchesWindow && appended.isEmpty()) return@launch
                 val swapped = loaded.mapNotNull { m -> if (m.id in msgIds) byId[m.id] else m }
