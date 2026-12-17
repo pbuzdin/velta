@@ -890,7 +890,8 @@ pub(crate) async fn velta_other_relay(
 /// on the live relay, and that send's success dropped the bind, so the
 /// button left the sending relay unchanged. `retries` restarts at 0. The
 /// in-flight attempt is aborted and idle is woken, so this row dials the
-/// bound relay.
+/// bound relay. The chosen address is also written to
+/// `ui.velta.send_transport`, so later messages try that relay first.
 pub(crate) async fn velta_resend_via(context: &Context, msg_id: MsgId, addr: &str) -> Result<()> {
     let mut msg = Message::load_from_db(context, msg_id).await?;
     if msg.from_id != ContactId::SELF {
@@ -920,6 +921,11 @@ pub(crate) async fn velta_resend_via(context: &Context, msg_id: MsgId, addr: &st
             .map(|(_, lp)| lp.addr)
             .context("That relay is not available.")?
     };
+    // After the checks: a refused retry must not move the pin. `chosen` is
+    // the listed address, including when the dialog passed an empty "Next relay".
+    context
+        .set_ui_config(VELTA_SEND_TRANSPORT_KEY, Some(&chosen))
+        .await?;
     msg.param.set(crate::param::Param::VeltaSmtpBind, chosen);
     msg.update_param(context).await?;
     if msg_has_pending_smtp_job(context, msg_id).await? {

@@ -1024,7 +1024,8 @@ driven end to end. Re-anchor on core upgrades.
 is not queued again: the extra row was sent on the live relay and that
 send's success cleared the bind, so the button left the sending relay
 unchanged. `retries` restarts at 0, the in-flight SMTP attempt is aborted,
-and the same row dials the bound relay. An empty address picks the next
+and the same row dials the bound relay. The chosen address is also stored
+as `ui.velta.send_transport`, so later messages try that relay first. An empty address picks the next
 candidate in send order (pin first, last during `VELTA_PIN_BACKOFF`),
 skipping the Sent via address and paused relays. Strict pin returns an
 error: only the pin may send. While the bind is set, that wake connects

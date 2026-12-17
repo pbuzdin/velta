@@ -220,7 +220,9 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
   when picking another relay helps. A message already queued is not
   queued again: a second copy would finish on the live relay and drop the
   bind, so the button would leave the sending relay unchanged. The live
-  SMTP attempt is aborted and that same row dials the bound relay. The order is this
+  SMTP attempt is aborted and that same row dials the bound relay. The
+  chosen address is also stored as the send pin, so new messages try that
+  relay first. The order is this
   send order (pin first, or last during the 300s backoff), not the
   reputation table from #393. The always-on composer tray is not built.
 - **Return to the pin:** when a connection is live on another transport

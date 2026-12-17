@@ -480,9 +480,10 @@ async fn test_velta_plain_retry_drops_the_bind() -> Result<()> {
     Ok(())
 }
 
-/// Velta #394: rebinding a queued message keeps the one smtp row and
-/// restarts its retry count. A second row would be sent on the live relay,
-/// and that send's success would drop the bind.
+/// Velta #394: rebinding a queued message keeps the one smtp row,
+/// restarts its retry count, and pins the chosen relay for later sends.
+/// A second row would be sent on the live relay, and that send's success
+/// would drop the bind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_velta_resend_via_keeps_one_row() -> Result<()> {
     let mut tcm = TestContextManager::new();
@@ -517,6 +518,13 @@ async fn test_velta_resend_via_keeps_one_row() -> Result<()> {
     let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
     assert_eq!(msg.velta_smtp_bind().as_deref(), Some("other@example.net"));
     assert_eq!(msg.state, crate::message::MessageState::OutPending);
+    assert_eq!(
+        alice
+            .get_ui_config(super::VELTA_SEND_TRANSPORT_KEY)
+            .await?
+            .as_deref(),
+        Some("other@example.net")
+    );
     Ok(())
 }
 
