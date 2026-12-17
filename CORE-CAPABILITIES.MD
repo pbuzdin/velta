@@ -23,7 +23,29 @@ in Velta to benefit. ★★★★☆ = 4 of 5.
 
 ---
 
-## 0. Update 2.70.0 → 2.71.0 (2026-12-16): what breaks, what it buys
+## 0. Update 2.71.0 → 2.72.0 (2026-12-18): what breaks, what it buys
+
+Upstream v2.72.0 (2026-12-17) is a small release. No new DB migration.
+Re-vendor notes: `COREUPDATE.md`.
+
+**Breaking, restored:**
+
+- **`export_self_keys` / `import_self_keys` removed** (chatmail/core#9020),
+  including `ImexMode::ExportSelfKeys` / `ImportSelfKeys`. Velta identity
+  backup still calls those RPCs, so the quilt puts the 2.71 functions back
+  (`DcKey::to_asc`, `write_file`, the JSON-RPC methods, and the imex tests).
+
+**Kept from upstream:**
+
+- Opening an encrypted database warns that the next core will not open it
+  (chatmail/core#9022). Velta still derives the attachment key in `open()`.
+- Public-key load ignores the `addr=` attribute.
+- Stickers sort most-recently-added first.
+
+Quilt anchors that moved: `context.rs` `open()` (and its `chat` import) and
+the imex permille test. 315 ops, 46 files.
+
+## 0b. Update 2.70.0 → 2.71.0 (2026-12-16): what breaks, what it buys
 
 Upstream v2.71.0 (2026-12-16) is a cleanup release: chatmail/core#9006 removes
 the APIs left over from unencrypted mail. No new DB migration (leftover

@@ -14,15 +14,15 @@ use ratelimit::Ratelimit;
 use tokio::sync::{Mutex, Notify, RwLock};
 
 use crate::attachment::AttachmentKey;
-use crate::chat::{ChatId, get_chat_cnt};
+use crate::chat::{self, ChatId, get_chat_cnt};
 use crate::config::Config;
 use crate::constants::{self, DC_VERSION_STR};
 use crate::contact::{Contact, ContactId};
 use crate::events::{Event, EventEmitter, EventType, Events};
 use crate::imap::ServerMetadata;
-use crate::log::warn;
+use crate::log::{LogExt, warn};
 use crate::logged_debug_assert;
-use crate::message::{self, MessageState, MsgId};
+use crate::message::{self, Message, MessageState, MsgId};
 use crate::net::tls::{SpkiHashStore, TlsSessionStore};
 use crate::peer_channels::Iroh;
 use crate::push::PushSubscriber;
@@ -443,6 +443,7 @@ impl Context {
     #[deprecated(since = "TBD")]
     pub async fn open(&self, passphrase: String) -> Result<bool> {
         if self.sql.check_passphrase(passphrase.clone()).await? {
+            let encrypted = !passphrase.is_empty();
             self.sql.open(self, passphrase.clone()).await?;
             let key = AttachmentKey::from_db_key(&passphrase)?;
             *self.attachment_key.write() = key;
@@ -453,6 +454,28 @@ impl Context {
                         warn!(context, "Attachment migration failed: {err:#}.");
                     }
                 });
+            }
+            if encrypted {
+                let mut msg = Message::new_text(
+                    "⚠️ This profile uses experimental database encryption \
+                     that is no longer supported. The next version of Delta Chat will not open it.\n\n\
+                     👉 To keep your chats:\n\n\
+                     - Export a backup via \"Settings / Chats / Export Backup\"\n\n\
+                     - In the profile switcher, choose \"Add Profile / I Already Have a Profile / Restore from Backup\" and select the backup\n\n\
+                     - Only if this was successful, delete the old profile"
+                        .to_string(),
+                );
+                let important = true; // Show a notification to the user
+                chat::add_device_msg_with_importance(
+                    self,
+                    Some("encrypted-db-unsupported"),
+                    Some(&mut msg),
+                    important,
+                    time(),
+                )
+                .await
+                .log_err(self)
+                .ok();
             }
             Ok(true)
         } else {
