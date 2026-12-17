@@ -81,10 +81,12 @@ internal fun parseResendRequest(text: String): String? {
     return hash.takeIf { HASH_RE.matches(it) }
 }
 
-/** Composer caption that is not the explainer or the ticket. */
+/** Composer caption that is not the explainer or the ticket. Lines that
+ *  merely point at velta.cc/dash (a release post) stay: they are prose,
+ *  not offer machinery, and dropping them ate the post text. */
 internal fun dashCaption(text: String): String =
     text.lineSequence()
-        .filter { line -> line.isNotBlank() && findTicket(line) == null && !looksLikeXferExplainer(line) }
+        .filter { line -> line.isNotBlank() && findTicket(line) == null && !looksLikeXferSentence(line) }
         .joinToString("\n")
         .trim()
 

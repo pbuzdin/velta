@@ -273,6 +273,24 @@ class MarkdownTest {
         val beam = "Offering Screenshot_1.jpg (576.7 KB) — open \"Velta Beam\" to receive\n$ticket"
         assertEquals("📎 film.mp4 · 6.7 MB", markdownAnnotated(beam, accent, bg, ink).text)
     }
+
+    @Test
+    fun dashMentionKeepsThePostText() {
+        // A release post that only points at the dash page is ordinary text:
+        // the bubble must not collapse it to the "Velta Dash" placeholder
+        // (the web bubble never does; only real tickets draw the card).
+        val post = "Что нового в Velta к версии v1.5.14\n" +
+            "• Velta Dash карточки в чате теперь за пределами Velta выглядят как линки на velta.cc/dash,\n" +
+            "• исправлены мелкие баги.\n" +
+            "Скачать: https://github.com/pbuzdin/velta/releases/tag/v1.5.14"
+        assertEquals(post, markdownAnnotated(post, accent, bg, ink).text)
+        // The post's links stay clickable.
+        assertTrue(
+            markdownAnnotated(post, accent, bg, ink)
+                .getStringAnnotations("URL", 0, post.length)
+                .any { it.item.contains("github.com/pbuzdin/velta/releases") },
+        )
+    }
 }
 
 /** AnnotatedString.getUrlAnnotations exists on newer Compose; provide a
