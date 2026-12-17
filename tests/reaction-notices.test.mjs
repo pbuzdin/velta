@@ -10,12 +10,13 @@ const store = (ls, acct = "A") => {
   try { return JSON.parse(ls.getItem(`velta-reaction-notices:${acct}`) || "{}"); } catch { return {}; }
 };
 
-test("syncFrom upserts one notice per actor+message, skipping self (#851)", () => {
+test("syncFrom upserts one notice per actor+message, including self (#873)", () => {
   const n = new ReactionNotices("A");
   n.syncFrom(7, 11, { reactionsByContact: { 1: ["👍"], 5: ["😉"] } });
   const list = n.noticesForChat(7);
-  assert.equal(list.length, 1, "self (contact 1) never produces a notice");
-  assert.deepEqual(list[0], { msgId: 11, chatId: 7, contactId: 5, emoji: "😉", ts: list[0].ts });
+  assert.equal(list.length, 2, "self (contact 1) produces a notice too");
+  assert.deepEqual(list.find(r => r.contactId === 1), { msgId: 11, chatId: 7, contactId: 1, emoji: "👍", ts: list[0].ts });
+  assert.deepEqual(list.find(r => r.contactId === 5), { msgId: 11, chatId: 7, contactId: 5, emoji: "😉", ts: list[1].ts });
   const raw = globalThis.localStorage.getItem("velta-reaction-notices:A");
   assert.ok(!raw.includes("name") && !raw.includes("snippet"));
 });
@@ -117,7 +118,7 @@ test("drawer switch gates the store and the rows", async (t) => {
   const name = row.querySelector(".svc-chip");
   const jump = row.querySelector(".notice-jump");
   assert.equal(name.textContent, "Mara");
-  assert.ok(jump.textContent.includes("haha nice"));
+  assert.equal(jump.textContent, "a message");
 
   let jumped = null;
   view._jumpToMessage = (id) => { jumped = id; };

@@ -6656,7 +6656,8 @@ class AppModel(
     private var noticeSnips by mutableStateOf<Map<Long, String>>(emptyMap())
 
     fun noticeActorName(contactId: Long): String =
-        noticeNames[contactId]?.takeIf { it.isNotBlank() } ?: L.t("Unknown")
+        noticeNames[contactId]?.takeIf { it.isNotBlank() }
+            ?: if (contactId == 1L) L.t("You") else L.t("Unknown")
 
     fun noticedSnippet(msgId: Long): String = noticeSnips[msgId].orEmpty()
 
@@ -6696,8 +6697,10 @@ class AppModel(
             var namesChanged = false
             for (cid in rows.map { it.contactId }.distinct()) {
                 if (cid in names) continue
-                names[cid] = runCatching { veltaCore.contact(acct, cid).name }.getOrNull()
-                    ?.takeIf { it.isNotBlank() } ?: ""
+                names[cid] = runCatching {
+                    val c = veltaCore.contact(acct, cid)
+                    noticeContactLabel(c.displayName, c.name)
+                }.getOrNull().orEmpty()
                 namesChanged = true
             }
             val snips = noticeSnips.toMutableMap()
