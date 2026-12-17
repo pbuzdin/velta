@@ -66,9 +66,12 @@ internal fun markdownAnnotated(
     // textColor is the bubble ink; emphasis uses the default span color.
     if (text.isBlank()) return AnnotatedString(text)
     val builder = AnnotatedString.Builder()
-    // Velta Dash (#470): quotes, the list, and search show the short line.
-    // The bubble itself draws the file row when the text is a card.
-    val source = xferDisplayText(text) ?: text
+    // Velta Dash (#470): quotes, the list, and search collapse at their own
+    // call sites (xferVisibleText). Here only a real ticket collapses to the
+    // short line — its bubble draws DashOfferRow instead of this string. A
+    // post that merely mentions velta.cc/dash is ordinary text; the web
+    // bubble never collapses it.
+    val source = parseFileCard(text)?.let { "📎 ${it.name} · ${fmtXferSize(it.size)}" } ?: text
     val lines = source.split("\n")
         .filter { !it.startsWith("VXFER1:") && !it.startsWith("VXFER-RESEND:") }
         .ifEmpty { source.split("\n") }

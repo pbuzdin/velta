@@ -13,6 +13,7 @@ import org.velta.kmp.ui.XFER_EMAIL_MAX
 import org.velta.kmp.ui.XFER_THRESHOLD
 import org.velta.kmp.ui.chooseRoute
 import org.velta.kmp.ui.dashAutoFetchAllowed
+import org.velta.kmp.ui.dashCaption
 import org.velta.kmp.ui.decodeXferTicket
 import org.velta.kmp.ui.fileCardText
 import org.velta.kmp.ui.offerFailureSendsFile
@@ -68,6 +69,30 @@ class DashRulesTest {
     @Test
     fun peerCapabilityKeyNamesTheContact() {
         assertEquals("ui.velta.xfer.peer.42", peerCapabilityKey(42))
+    }
+
+    @Test
+    fun dashCaptionKeepsProseThatMerelyMentionsTheDashPage() {
+        val ticket = "VXFER1:eyJ2IjoxLCJoYXNoIjoiY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZCIsInNpemUiOjcwMDAwMDAsIm5hbWUiOiJmaWxtLm1wNCJ9"
+        val post = "Что нового в Velta к версии v1.5.14\n" +
+            "• Velta Dash карточки в чате теперь за пределами Velta выглядят как линки на velta.cc/dash,\n" +
+            "• исправлены мелкие баги.\n" +
+            "Velta dev diary — подписаться:\n" +
+            "https://velta.cc/dash/#transfer=$ticket"
+        // The prose bullets survive; only the ticket line goes.
+        assertEquals(
+            "Что нового в Velta к версии v1.5.14\n" +
+                "• Velta Dash карточки в чате теперь за пределами Velta выглядят как линки на velta.cc/dash,\n" +
+                "• исправлены мелкие баги.\n" +
+                "Velta dev diary — подписаться:",
+            dashCaption(post),
+        )
+        // Real offer machinery still goes.
+        val offer = "📦 film.mp4 (6.7 MB) was sent with Velta Dash, which sends files " +
+            "up to 2 GB straight between Velta apps.\n" +
+            "Open it in Velta, or get the file here: https://velta.cc/dash/#transfer=$ticket\n" +
+            "my caption"
+        assertEquals("my caption", dashCaption(offer))
     }
 
     @Test

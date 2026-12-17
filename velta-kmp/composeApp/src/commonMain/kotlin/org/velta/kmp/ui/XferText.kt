@@ -90,10 +90,16 @@ private fun ticketNameSize(ticket: String): Pair<String, Long>? {
 }
 
 internal fun looksLikeXferExplainer(text: String): Boolean {
+    if (text.contains("velta.cc/dash", ignoreCase = true)) return true
+    return looksLikeXferSentence(text)
+}
+
+/** The offer machinery wordings without the bare dash-page mention: a
+ *  prose line that only points at velta.cc/dash (a release post saying
+ *  "find it on velta.cc/dash") is ordinary text, not an offer. */
+internal fun looksLikeXferSentence(text: String): Boolean {
     if (text.isEmpty()) return false
-    if (text.contains(XFER_TICKET_PREFIX) || text.contains(XFER_RESEND_PREFIX) ||
-        text.contains("velta.cc/dash", ignoreCase = true)
-    ) return true
+    if (text.contains(XFER_TICKET_PREFIX) || text.contains(XFER_RESEND_PREFIX)) return true
     if (Regex("sent with Velta Dash|envoyé avec Velta Dash|отправлено через Velta Dash", RegexOption.IGNORE_CASE)
             .containsMatchIn(text)
     ) return true
