@@ -58,10 +58,10 @@
 <!-- CMS:START -->
 <p class="kicker">Project</p>
 <h1>Velta Core</h1>
-<p><time datetime="2026-12-17">Last updated: 17 Dec 2026</time></p>
-<p>The messaging engine inside every Velta app is the <a href="https://github.com/chatmail/core">chatmail core</a> — the same open-source library that powers Delta Chat — vendored in our tree as <code>core/</code>. The copy we ship today is <strong>2.71.0</strong> (upstream license MPL-2.0). On top of that tag we keep a numbered patch series, re-applied every time we take a new upstream release.</p>
+<p><time datetime="2026-12-18">Last updated: 18 Dec 2026</time></p>
+<p>The messaging engine inside every Velta app is the <a href="https://github.com/chatmail/core">chatmail core</a> — the same open-source library that powers Delta Chat — vendored in our tree as <code>core/</code>. The copy we ship today is <strong>2.72.0</strong> (upstream license MPL-2.0). On top of that tag we keep a numbered patch series, re-applied every time we take a new upstream release.</p>
 <p>This page is a stable map of what those patches do and why they exist. The living source of truth is on GitHub: <a href="https://github.com/pbuzdin/velta/blob/master/VENDORISSUES.MD">VENDORISSUES.MD</a> documents each patch, and <a href="https://github.com/pbuzdin/velta/blob/master/tools/apply-core-patches.py"><code>tools/apply-core-patches.py</code></a> is the quilt that applies them. <a href="https://github.com/pbuzdin/velta/blob/master/COREUPDATE.md">COREUPDATE.md</a> is the upgrade checklist. We do not edit <code>core/</code> by hand — a re-vendor would silently drop a fix that is not in the quilt.</p>
-<p>The current series is <a href="https://github.com/pbuzdin/velta/blob/master/tools/apply-core-patches.py">293 operations</a> as of 17 Dec 2026. When upstream ships the same behavior, we drop the patch. That has happened twice: an animated-WebP fix (#7) came out of our quilt when chatmail core 2.63.0 included it, and the admin-groups series (#19) was archived and switched off when core 2.71.0 removed the upstream anchor it was built on. For the relay software, see <a href="/relay/">Velta Relay</a>.</p>
+<p>The current series is <a href="https://github.com/pbuzdin/velta/blob/master/tools/apply-core-patches.py">315 operations</a> as of 18 Dec 2026. When upstream ships the same behavior, we drop the patch. That has happened twice: an animated-WebP fix (#7) came out of our quilt when chatmail core 2.63.0 included it, and the admin-groups series (#19) was archived and switched off when core 2.71.0 removed the upstream anchor it was built on. For the relay software, see <a href="/relay/">Velta Relay</a>.</p>
 
 <h2>Relays you choose</h2>
 <p>Velta lets you keep more than one relay, pick which one sends, pause one without deleting it, and see what each relay can do. These patches make that product work.</p>
@@ -180,6 +180,9 @@
   <dt><a href="https://github.com/pbuzdin/velta/pull/851">#851</a> — Reaction preview gate</dt>
   <dd><strong>What.</strong> <code>ui.velta.reaction_preview</code> (on unless set to <code>"0"</code>) gates the chat-list overlay that rewrites a row to “X reacted 👍 to …” when a reaction is newer than the last message. The gate is checked before the lookup, so switching it off skips the work entirely; the web and KMP apps mirror the key per account.</dd>
   <dd><strong>Why.</strong> A reaction is activity, and some people want a chat list that stays silent about it.</dd>
+  <dt>Identity backup key export kept at core 2.72.0</dt>
+  <dd><strong>What.</strong> Upstream 2.72.0 removed <code>export_self_keys</code> / <code>import_self_keys</code> (<a href="https://github.com/chatmail/core/pull/9020">chatmail/core#9020</a>); the quilt restores the 2.71 functions, their <code>ImexMode</code> variants and the JSON-RPC methods.</dd>
+  <dd><strong>Why.</strong> Velta identity backup still exports and imports the armored self keys through those RPCs.</dd>
 </dl>
 
 <h2>Fixes</h2>
