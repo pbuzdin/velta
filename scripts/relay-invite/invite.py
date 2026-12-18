@@ -172,15 +172,16 @@ def interstitial(token):
             "used": "This invite has already been used up.",
         }[state]
         body = f"<p>{msg}</p><p class='small'>Ask the operator for a fresh link.</p>"
-        return respond(200, "text/html; charset=utf-8",
-                       PAGE.format(domain=html.escape(domain), body=body))
+        respond(200, "text/html; charset=utf-8",
+                PAGE.format(domain=html.escape(domain), body=body))
+        return
     dclogin_note = ""
     body = f"""
 <p>{html.escape(inv.get("note") or "A private chatmail relay for end-to-end encrypted messaging.")}</p>
 <p><a class="btn" href="{PWA_JOIN}{html.escape(token, quote=True)}">Continue — set up your profile</a></p>
 <p class="small">Opens the Velta web app on this relay. Uses {inv.get("uses", 1)} of your invite remaining.</p>{dclogin_note}"""
-    return respond(200, "text/html; charset=utf-8",
-                   PAGE.format(domain=html.escape(domain), body=body))
+    respond(200, "text/html; charset=utf-8",
+            PAGE.format(domain=html.escape(domain), body=body))
 
 
 def main():
@@ -196,11 +197,14 @@ def main():
         query = os.environ.get("QUERY_STRING", "")
         invite = parse_qs(query).get("t", [""])[0].strip()
         if not invite:
-            return respond_json(400, {"error": "Missing invite token."}, no_store=True)
+            respond_json(400, {"error": "Missing invite token."}, no_store=True)
+            return
         status, body = claim(invite)
-        return respond_json(status, body, no_store=True)
+        respond_json(status, body, no_store=True)
+        return
     if token:
-        return interstitial(token)
+        interstitial(token)
+        return
     respond_json(404, {"error": "Not found."})
 
 

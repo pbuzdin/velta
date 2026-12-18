@@ -23,10 +23,8 @@ icon is art/velta-kmp-icon-badge.svg, emitted with --prefix ic_launcher_badge.
 from __future__ import annotations
 
 import io
-import math
 import os
 import re
-import sys
 import xml.etree.ElementTree as ET
 
 import cairosvg
@@ -315,7 +313,6 @@ def tile_svg(icon, typ):
 
 def adapt_svg(icon, typ):
     """108-unit canvas: full-bleed background + the 1024 tile in the inner 72/108."""
-    inner = tile_svg(icon, typ)
     # Drop the inner background rect so we don't double-paint; keep V+badge.
     # Easier: wrap the whole tile (including its bg) in the adaptive transform
     # and also paint a full-canvas bg so the 18/108 bleed matches.
@@ -394,26 +391,30 @@ def main():
 
     os.makedirs(f"{res}/drawable", exist_ok=True)
     os.makedirs(f"{res}/mipmap-anydpi-v26", exist_ok=True)
-    open(f"{res}/drawable/{prefix}_background.xml", "w").write(
-        vd(
-            f'    <path android:pathData="M0,0h1024v1024h-1024z" android:fillColor="{argb(icon["bg"])}"/>\n'
+    with open(f"{res}/drawable/{prefix}_background.xml", "w") as fh:
+        fh.write(
+            vd(
+                f'    <path android:pathData="M0,0h1024v1024h-1024z" android:fillColor="{argb(icon["bg"])}"/>\n'
+            )
         )
-    )
     for name, (typ, _) in variants.items():
-        open(f"{res}/drawable/{name}_foreground.xml", "w").write(
-            vd(foreground_groups(icon, typ, mono=False), extra_ns='\n    xmlns:aapt="http://schemas.android.com/aapt"')
-        )
-        open(f"{res}/drawable/{name}_monochrome.xml", "w").write(
-            vd(foreground_groups(icon, typ, mono=True))
-        )
-        open(f"{res}/mipmap-anydpi-v26/{name}.xml", "w").write(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-            '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
-            f'    <background android:drawable="@drawable/{prefix}_background"/>\n'
-            f'    <foreground android:drawable="@drawable/{name}_foreground"/>\n'
-            f'    <monochrome android:drawable="@drawable/{name}_monochrome"/>\n'
-            "</adaptive-icon>\n"
-        )
+        with open(f"{res}/drawable/{name}_foreground.xml", "w") as fh:
+            fh.write(
+                vd(foreground_groups(icon, typ, mono=False), extra_ns='\n    xmlns:aapt="http://schemas.android.com/aapt"')
+            )
+        with open(f"{res}/drawable/{name}_monochrome.xml", "w") as fh:
+            fh.write(
+                vd(foreground_groups(icon, typ, mono=True))
+            )
+        with open(f"{res}/mipmap-anydpi-v26/{name}.xml", "w") as fh:
+            fh.write(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                f'    <background android:drawable="@drawable/{prefix}_background"/>\n'
+                f'    <foreground android:drawable="@drawable/{name}_foreground"/>\n'
+                f'    <monochrome android:drawable="@drawable/{name}_monochrome"/>\n'
+                "</adaptive-icon>\n"
+            )
 
     views = {name: visible(render(adapt_svg(icon, typ), 1080)) for name, (typ, _) in variants.items()}
     for dens, px in (("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)):
@@ -430,28 +431,6 @@ def main():
             t = Image.new("RGBA", (P, P), (0, 0, 0, 0))
             t.paste(img.resize((P, P), Image.Resampling.LANCZOS), (0, 0), mask(kind, P))
             return t
-
-        def themed(name, typ):
-            # Render monochrome as a themed preview (blue on ice).
-            mono_svg = (
-                '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">'
-                '<rect width="1024" height="1024" fill="#D2E4FF"/>'
-                f'<g transform="translate({ADAPT_T:.4f},{ADAPT_T:.4f}) scale({ADAPT_S:.6f})">'
-                + re.sub(
-                    r'fill="[^"]+"',
-                    'fill="#143C78"',
-                    re.sub(
-                        r"stop-color=\"#[0-9A-Fa-f]{6}\"",
-                        'stop-color="#143C78"',
-                        tile_svg(icon, typ)[tile_svg(icon, typ).find(">") + 1 : -6],
-                    ),
-                )
-                + "</g></svg>"
-            )
-            # Simpler: use the visible crop of a white-on-transparent mono and tint.
-            # Fall back to a circle crop of the colour view — the monochrome XML is
-            # what Android uses; this preview just shows the cut-out K.
-            return tile(views[name], "circle")
 
         rows = [
             (prefix, [tile(views[prefix], k) for k in ("squircle", "rounded", "circle")]),

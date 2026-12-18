@@ -96,9 +96,8 @@ try {
     const best = vals.filter((e) => e?.lastMessage).sort((a, b) => (b.lastMessage?.id ?? 0) - (a.lastMessage?.id ?? 0))[0];
     chatId = best?.id ?? entries[0];
   }
-  let window = [];
   for (let r = 0; r < ROUNDS; r++) {
-    window = await phase(`get_message_list_items[${r}]`, () =>
+    await phase(`get_message_list_items[${r}]`, () =>
       call("get_message_list_items", accountId, chatId, false, true));
   }
   for (let r = 0; r < ROUNDS; r++) {
