@@ -8433,6 +8433,777 @@ pub(crate) async fn write_file(
 """,
     ),
 
+    dict(
+        id='#accept core/src/imex.rs #1',
+        file='core/src/imex.rs',
+        applied='pub use transfer::{BackupAcceptor, BackupProvider, get_backup, send_backup};',
+        anchor="""pub use transfer::{BackupProvider, get_backup};
+""",
+        where='replace',
+        text="""pub use transfer::{BackupAcceptor, BackupProvider, get_backup, send_backup};
+""",
+    ),
+    dict(
+        id='#accept core/src/qr.rs #1',
+        file='core/src/qr.rs',
+        applied='/// Receiver-shows-QR transfer. The device that displays this code is empty',
+        anchor="""/// Backup transfer based on iroh-net.
+pub(crate) const DCBACKUP_SCHEME_PREFIX: &str = "DCBACKUP";
+
+/// Version written to Backups and Backup-QR-Codes.
+/// Imports will fail when they have a larger version.
+pub(crate) const DCBACKUP_VERSION: i32 = 5;
+""",
+        where='after',
+        text="""
+/// Receiver-shows-QR transfer. The device that displays this code is empty
+/// and waiting. The device that scans it pushes its profile. Not a DCBACKUP:
+/// that scheme is the opposite direction (the shower is the profile).
+pub(crate) const DCACCEPT_SCHEME_PREFIX: &str = "DCACCEPT";
+
+/// Version written into DCACCEPT QR codes.
+pub(crate) const DCACCEPT_VERSION: i32 = 1;
+""",
+    ),
+    dict(
+        id='#accept core/src/qr.rs #2',
+        file='core/src/qr.rs',
+        applied='/// An empty device is listening. The scanner should push its profile',
+        anchor="""    /// Provides a backup that can be retrieved using iroh-net based backup transfer protocol.
+    Backup2 {
+        /// Iroh node address.
+        node_addr: iroh::NodeAddr,
+
+        /// Authentication token.
+""",
+        where='after',
+        text="""        auth_token: String,
+    },
+
+    /// An empty device is listening. The scanner should push its profile
+    /// ([`crate::imex::send_backup`]). The listener imports it
+    /// ([`crate::imex::BackupAcceptor`]).
+    AcceptBackup {
+        /// Iroh node address of the device waiting to receive.
+        node_addr: iroh::NodeAddr,
+
+        /// Authentication token the sender must present.
+""",
+    ),
+    dict(
+        id='#accept core/src/qr.rs #3',
+        file='core/src/qr.rs',
+        applied='} else if starts_with_ignore_case(qr, DCACCEPT_SCHEME_PREFIX) {',
+        anchor="""    } else if starts_with_ignore_case(qr, DCLOGIN_SCHEME) {
+        dclogin_scheme::decode_login(qr)?
+    } else if starts_with_ignore_case(qr, TG_SOCKS_SCHEME) {
+        decode_tg_socks_proxy(context, qr)?
+    } else if qr.starts_with(SHADOWSOCKS_SCHEME) {
+        decode_shadowsocks_proxy(qr)?
+""",
+        where='after',
+        text="""    } else if starts_with_ignore_case(qr, DCACCEPT_SCHEME_PREFIX) {
+        decode_accept(qr)?
+""",
+    ),
+    dict(
+        id='#accept core/src/qr.rs #4',
+        file='core/src/qr.rs',
+        applied='/// Formats the text of the [`Qr::AcceptBackup`] variant.',
+        anchor="""            let node_addr = serde_json::to_string(node_addr)?;
+            Ok(format!(
+                "{DCBACKUP_SCHEME_PREFIX}{DCBACKUP_VERSION}:{auth_token}&{node_addr}"
+            ))
+        }
+        _ => Err(anyhow!("Not a backup QR code")),
+""",
+        where='after',
+        text="""    }
+}
+
+/// Formats the text of the [`Qr::AcceptBackup`] variant.
+pub fn format_accept(qr: &Qr) -> Result<String> {
+    match qr {
+        Qr::AcceptBackup {
+            node_addr,
+            auth_token,
+        } => {
+            let node_addr = serde_json::to_string(node_addr)?;
+            Ok(format!(
+                "{DCACCEPT_SCHEME_PREFIX}{DCACCEPT_VERSION}:{auth_token}&{node_addr}"
+            ))
+        }
+        _ => Err(anyhow!("Not an accept-backup QR code")),
+""",
+    ),
+    dict(
+        id='#accept core/src/qr.rs #5',
+        file='core/src/qr.rs',
+        applied='/// Decodes a `DCACCEPT` QR code (receiver is showing it, sender scans).',
+        anchor="""    Ok(Qr::Backup2 {
+        node_addr,
+        auth_token,
+    })
+}
+
+""",
+        where='after',
+        text="""/// Decodes a `DCACCEPT` QR code (receiver is showing it, sender scans).
+fn decode_accept(qr: &str) -> Result<Qr> {
+    let prefix = DCACCEPT_SCHEME_PREFIX.to_ascii_lowercase();
+    let version_and_payload = qr
+        .get(prefix.len()..)
+        .filter(|_| qr.to_ascii_lowercase().starts_with(&prefix))
+        .ok_or_else(|| anyhow!("Invalid DCACCEPT scheme"))?;
+    let (version, payload) = version_and_payload
+        .split_once(':')
+        .context("DCACCEPT scheme separator missing")?;
+    let version: i32 = version.parse().context("Not a valid number")?;
+    if version > DCACCEPT_VERSION {
+        return Ok(Qr::BackupTooNew {});
+    }
+
+    let (auth_token, node_addr) = payload
+        .split_once('&')
+        .context("Accept QR code has no separator")?;
+    let auth_token = auth_token.to_string();
+    let node_addr = serde_json::from_str::<iroh::NodeAddr>(node_addr)
+        .context("Invalid node addr in accept QR code")?;
+
+    Ok(Qr::AcceptBackup {
+        node_addr,
+        auth_token,
+    })
+}
+
+""",
+    ),
+    dict(
+        id='#accept core/src/imex/transfer.rs #1',
+        file='core/src/imex/transfer.rs',
+        applied='//! The accept flow reverses who listens. [`BackupAcceptor`] (an unconfigured',
+        anchor="""//! Provider verifies received authentication token,
+//! sends the size of all files in a backup (database and all blobs)
+//! as an unsigned 64-bit big endian integer and streams the backup in tar format.
+//! Getter receives the backup and acknowledges successful reception
+//! by sending a single byte.
+//! Provider closes the endpoint after receiving an acknowledgment.
+""",
+        where='after',
+        text="""//!
+//! The accept flow reverses who listens. [`BackupAcceptor`] (an unconfigured
+//! account) binds, and its `DCACCEPT` QR is what the other device scans.
+//! [`send_backup`] on the configured account connects and writes the same
+//! size prefix plus tar. The scanner confirms first: this uploads the
+//! profile, including keys.
+""",
+    ),
+    dict(
+        id='#accept core/src/imex/transfer.rs #2',
+        file='core/src/imex/transfer.rs',
+        applied='use anyhow::{Context as _, Result, bail, ensure, format_err};',
+        anchor="""use anyhow::{Context as _, Result, bail, format_err};
+""",
+        where='replace',
+        text="""use anyhow::{Context as _, Result, bail, ensure, format_err};
+""",
+    ),
+    dict(
+        id='#accept core/src/imex/transfer.rs #3',
+        file='core/src/imex/transfer.rs',
+        applied='/// ALPN for the reversed transfer: the listener is empty and receives a push.',
+        anchor="""    DBFILE_BACKUP_NAME, export_backup_stream, export_database, export_database_stream,
+    import_backup_stream,
+};
+
+/// ALPN protocol identifier for the backup transfer protocol.
+const BACKUP_ALPN: &[u8] = b"/deltachat/backup";
+""",
+        where='after',
+        text="""
+/// ALPN for the reversed transfer: the listener is empty and receives a push.
+const ACCEPT_ALPN: &[u8] = b"/deltachat/backup-accept";
+""",
+    ),
+    dict(
+        id='#accept core/src/imex/transfer.rs #4',
+        file='core/src/imex/transfer.rs',
+        applied='/// Listens on an unconfigured account so another device can push its profile.',
+        anchor="""        }
+        _ => bail!("QR code for backup must be of type DCBACKUP2"),
+    }
+    Ok(())
+}
+
+""",
+        where='after',
+        text="""/// Listens on an unconfigured account so another device can push its profile.
+///
+/// The QR from [`BackupAcceptor::qr`] is shown on this device. The other
+/// device scans it and calls [`send_backup`].
+#[derive(Debug)]
+pub struct BackupAcceptor {
+    /// iroh endpoint.
+    _endpoint: Endpoint,
+
+    /// iroh address.
+    node_addr: iroh::NodeAddr,
+
+    /// Authentication token the sender must present.
+    auth_token: String,
+
+    /// Handle for the task accepting the pushed backup.
+    handle: JoinHandle<Result<()>>,
+
+    /// Guard to cancel the acceptor on drop.
+    _drop_guard: tokio_util::sync::DropGuard,
+}
+
+impl BackupAcceptor {
+    /// Binds a listener. The account must be unconfigured and idle.
+    pub async fn prepare(context: &Context) -> Result<Self> {
+        ensure!(
+            !context.is_configured().await?,
+            "Cannot receive a profile into an account in use"
+        );
+        let endpoint = Box::pin(
+            Endpoint::builder()
+                .tls_x509()
+                .alpns(vec![ACCEPT_ALPN.to_vec()])
+                .relay_mode(RelayMode::Disabled)
+                .bind(),
+        )
+        .await?;
+        let node_addr = endpoint.node_addr().await?;
+        let cancel_token = context.alloc_ongoing().await?;
+        let auth_token = create_id();
+        let drop_token = CancellationToken::new();
+        let handle = {
+            let context = context.clone();
+            let drop_token = drop_token.clone();
+            let endpoint = endpoint.clone();
+            let auth_token = auth_token.clone();
+            tokio::spawn(async move {
+                let res = Self::accept_loop(
+                    context.clone(),
+                    endpoint,
+                    auth_token,
+                    cancel_token,
+                    drop_token,
+                )
+                .await;
+                info!(context, "Finished accept-backup loop.");
+                res
+            })
+        };
+        Ok(Self {
+            _endpoint: endpoint,
+            node_addr,
+            auth_token,
+            handle,
+            _drop_guard: drop_token.drop_guard(),
+        })
+    }
+
+    /// `Ok(true)` once a backup was imported. `Ok(false)` on a bad token so
+    /// the listener keeps waiting. A wrong guess must not finish the transfer.
+    async fn handle_connection(
+        context: Context,
+        conn: iroh::endpoint::Connecting,
+        auth_token: String,
+    ) -> Result<bool> {
+        let conn = conn.await?;
+        let (mut send_stream, mut recv_stream) = conn.accept_bi().await?;
+        let mut received_auth_token = vec![0u8; auth_token.len()];
+        recv_stream.read_exact(&mut received_auth_token).await?;
+        if received_auth_token.as_slice() != auth_token.as_bytes() {
+            warn!(context, "Received wrong backup authentication token.");
+            return Ok(false);
+        }
+        info!(context, "Received valid backup authentication token.");
+        context.emit_event(EventType::ImexProgress(1));
+        let mut file_size_buf = [0u8; 8];
+        recv_stream.read_exact(&mut file_size_buf).await?;
+        let file_size = u64::from_be_bytes(file_size_buf);
+        import_backup_stream(&context, recv_stream, file_size, String::new())
+            .await
+            .context("Failed to import backup from QUIC stream")?;
+        info!(context, "Finished importing pushed backup.");
+        context.emit_event(EventType::ImexProgress(1000));
+        // The profile is already imported. Keep the stream until the sender
+        // has read the ack; closing first surfaces as "closed by peer".
+        send_stream.write_all(b".").await.ok();
+        send_stream.finish().ok();
+        _ = send_stream.stopped().await;
+        Ok(true)
+    }
+
+    async fn accept_loop(
+        context: Context,
+        endpoint: Endpoint,
+        auth_token: String,
+        cancel_token: async_channel::Receiver<()>,
+        drop_token: CancellationToken,
+    ) -> Result<()> {
+        let mut result = Ok(());
+        loop {
+            tokio::select! {
+                biased;
+
+                conn = endpoint.accept() => {
+                    if let Some(conn) = conn {
+                        let conn = match conn.accept() {
+                            Ok(conn) => conn,
+                            Err(err) => {
+                                warn!(context, "Failed to accept iroh connection: {err:#}.");
+                                continue;
+                            }
+                        };
+                        let context = context.clone();
+                        let auth_token = auth_token.clone();
+                        match Self::handle_connection(context.clone(), conn, auth_token).race(
+                            async {
+                                cancel_token.recv().await.ok();
+                                Err(format_err!("Backup reception canceled"))
+                            }
+                        ).race(
+                            async {
+                                drop_token.cancelled().await;
+                                Err(format_err!("Backup acceptor dropped"))
+                            }
+                        ).await {
+                            Ok(true) => {
+                                info!(context, "Pushed backup imported.");
+                                break;
+                            }
+                            Ok(false) => continue,
+                            Err(err) => {
+                                error!(context, "Error while receiving pushed backup: {err:#}.");
+                                context.emit_event(EventType::ImexProgress(0));
+                                result = Err(err);
+                                break;
+                            }
+                        }
+                    } else {
+                        result = Err(format_err!("Backup acceptor endpoint closed"));
+                        break;
+                    }
+                }
+                _ = cancel_token.recv() => {
+                    info!(context, "Accept-backup canceled, stopping accept loop.");
+                    context.emit_event(EventType::ImexProgress(0));
+                    result = Err(format_err!("Backup reception canceled"));
+                    break;
+                }
+                _ = drop_token.cancelled() => {
+                    info!(context, "Accept-backup dropped, stopping accept loop.");
+                    context.emit_event(EventType::ImexProgress(0));
+                    result = Err(format_err!("Backup acceptor dropped"));
+                    break;
+                }
+            }
+        }
+        context.free_ongoing().await;
+        result
+    }
+
+    /// QR the waiting device shows. Pass it to [`send_backup`] on the sender.
+    pub fn qr(&self) -> Qr {
+        Qr::AcceptBackup {
+            node_addr: self.node_addr.clone(),
+            auth_token: self.auth_token.clone(),
+        }
+    }
+}
+
+impl Future for BackupAcceptor {
+    type Output = Result<()>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.handle).poll(cx)?
+    }
+}
+
+/// Pushes this configured account's profile to a device showing a DCACCEPT QR.
+///
+/// Stops IO for the duration of the export, same as [`BackupProvider`].
+/// Cancel with the ongoing-process token.
+pub async fn send_backup(context: &Context, qr: Qr) -> Result<()> {
+    let (node_addr, auth_token) = match qr {
+        Qr::AcceptBackup {
+            node_addr,
+            auth_token,
+        } => (node_addr, auth_token),
+        _ => bail!("QR code for sending a profile must be of type DCACCEPT"),
+    };
+    ensure!(
+        context.is_configured().await?,
+        "This device has no profile to send"
+    );
+    let cancel_token = context.alloc_ongoing().await?;
+    let paused_guard = context.scheduler.pause(context).await?;
+    let res = send_backup_inner(context, node_addr, auth_token)
+        .race(async {
+            cancel_token.recv().await.ok();
+            Err(format_err!("Backup send canceled"))
+        })
+        .await;
+    drop(paused_guard);
+    if let Err(ref res) = res {
+        error!(context, "{:#}", res);
+        context.emit_event(EventType::ImexProgress(0));
+    }
+    context.free_ongoing().await;
+    res
+}
+
+async fn send_backup_inner(
+    context: &Context,
+    node_addr: iroh::NodeAddr,
+    auth_token: String,
+) -> Result<()> {
+    key::ensure_secret_key_exists(context)
+        .await
+        .context("Cannot create private key or private key not available")?;
+
+    let context_dir = context
+        .get_blobdir()
+        .parent()
+        .context("Context dir not found")?;
+    let dbfile = context_dir.join(DBFILE_BACKUP_NAME);
+    if fs::metadata(&dbfile).await.is_ok() {
+        fs::remove_file(&dbfile).await?;
+    }
+    let dbfile = TempPathGuard::new(dbfile);
+    export_database(context, &dbfile, String::new())
+        .await
+        .context("Database export failed")?;
+
+    let blobdir = BlobDirContents::new(context).await?;
+    let mut file_size = dbfile.metadata()?.len();
+    for blob in blobdir.iter() {
+        file_size = file_size
+            .checked_add(blob.plaintext_len(context)?)
+            .context("File size overflow")?;
+    }
+
+    let mut transport_config = iroh::endpoint::TransportConfig::default();
+    transport_config.max_idle_timeout(Some(Duration::from_secs(60).try_into()?));
+    let endpoint = Box::pin(
+        Endpoint::builder()
+            .tls_x509()
+            .relay_mode(RelayMode::Disabled)
+            .transport_config(transport_config)
+            .bind(),
+    )
+    .await?;
+    let conn = endpoint.connect(node_addr, ACCEPT_ALPN).await?;
+    let (mut send_stream, mut recv_stream) = conn.open_bi().await?;
+    info!(context, "Sending backup authentication token.");
+    send_stream.write_all(auth_token.as_bytes()).await?;
+    send_stream.write_all(&file_size.to_be_bytes()).await?;
+    context.emit_event(EventType::ImexProgress(1));
+    export_backup_stream(context, &dbfile, blobdir, send_stream, file_size)
+        .await
+        .context("Failed to write backup into QUIC stream")?;
+    info!(context, "Waiting for acknowledgment.");
+    let mut buf = [0u8; 1];
+    recv_stream.read_exact(&mut buf).await?;
+    info!(context, "Received backup reception acknowledgement.");
+    context.emit_event(EventType::ImexProgress(1000));
+
+    let timestamp = time();
+    let mut msg = Message::new_text(backup_transfer_msg_body(context));
+    let msg_id =
+        add_device_msg_with_importance(context, None, Some(&mut msg), false, timestamp).await?;
+    context
+        .set_config_internal(
+            Config::BackupTransferTimestamp,
+            Some(&timestamp.to_string()),
+        )
+        .await?;
+    context
+        .set_config_internal(
+            Config::BackupTransferMsgId,
+            Some(&msg_id.to_u32().to_string()),
+        )
+        .await?;
+    Ok(())
+}
+
+""",
+    ),
+    dict(
+        id='#accept core/src/imex/transfer.rs #5',
+        file='core/src/imex/transfer.rs',
+        applied='/// Empty device shows the QR. The device that has the profile scans and pushes.',
+        anchor="""    use crate::message::{Viewtype, delete_msgs};
+    use crate::sql::housekeeping;
+    use crate::test_utils::TestContextManager;
+    use crate::tools::SystemTime;
+
+    use super::*;
+""",
+        where='after',
+        text="""
+    /// Empty device shows the QR. The device that has the profile scans and pushes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_accept_backup() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let ctx0 = tcm.alice().await;
+        let self_chat = ctx0.get_self_chat().await;
+        let mut msg = Message::new_text("from the phone".to_string());
+        send_msg(&ctx0, self_chat.id, &mut msg).await.unwrap();
+
+        let ctx1 = tcm.unconfigured().await;
+        let acceptor = BackupAcceptor::prepare(&ctx1).await.unwrap();
+        let text = crate::qr::format_accept(&acceptor.qr()).unwrap();
+        assert!(text.starts_with("DCACCEPT1:"));
+        let parsed = crate::qr::check_qr(&ctx0, &text).await.unwrap();
+        send_backup(&ctx0, parsed).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(30), acceptor)
+            .await
+            .expect("timed out")
+            .expect("error in acceptor");
+
+        let self_chat = ctx1.get_self_chat().await;
+        let msgs = get_chat_msgs(&ctx1, self_chat.id).await.unwrap();
+        let ChatItem::Message { msg_id } = msgs.first().unwrap() else {
+            panic!("wrong chat item");
+        };
+        let msg = Message::load_from_db(&ctx1, *msg_id).await.unwrap();
+        assert_eq!(msg.get_text(), "from the phone");
+        Ok(())
+    }
+""",
+    ),
+    dict(
+        id='#accept core/deltachat-jsonrpc/src/api.rs #1',
+        file='core/deltachat-jsonrpc/src/api.rs',
+        applied='/// The QR for the current [`CommandApi::accept_backup`] call.',
+        anchor="""struct AccountState {
+    /// The Qr code for current [`CommandApi::provide_backup`] call.
+    ///
+    /// If there is currently is a call to [`CommandApi::provide_backup`] this will be
+    /// `Some`, otherwise `None`.
+    backup_provider_qr: watch::Sender<Option<Qr>>,
+""",
+        where='after',
+        text="""
+    /// The QR for the current [`CommandApi::accept_backup`] call.
+    accept_backup_qr: watch::Sender<Option<Qr>>,
+""",
+    ),
+    dict(
+        id='#accept core/deltachat-jsonrpc/src/api.rs #2',
+        file='core/deltachat-jsonrpc/src/api.rs',
+        applied='accept_backup_qr: watch::Sender::new(None),',
+        anchor="""
+impl Default for AccountState {
+    fn default() -> Self {
+        let tx = watch::Sender::new(None);
+        Self {
+            backup_provider_qr: tx,
+""",
+        where='after',
+        text="""            accept_backup_qr: watch::Sender::new(None),
+""",
+    ),
+    dict(
+        id='#accept core/deltachat-jsonrpc/src/api.rs #3',
+        file='core/deltachat-jsonrpc/src/api.rs',
+        applied='async fn inner_get_accept_backup_qr(&self, account_id: u32) -> Result<Qr> {',
+        anchor="""        loop {
+            if let Some(qr) = receiver.borrow_and_update().clone() {
+                return Ok(qr);
+            }
+            if receiver.changed().await.is_err() {
+                bail!("No backup being provided (account state dropped)");
+""",
+        where='after',
+        text="""            }
+        }
+    }
+
+    async fn inner_get_accept_backup_qr(&self, account_id: u32) -> Result<Qr> {
+        let mut receiver = self
+            .with_state(account_id, |state| state.accept_backup_qr.subscribe())
+            .await;
+
+        loop {
+            if let Some(qr) = receiver.borrow_and_update().clone() {
+                return Ok(qr);
+            }
+            if receiver.changed().await.is_err() {
+                bail!("No profile being accepted (account state dropped)");
+""",
+    ),
+    dict(
+        id='#accept core/deltachat-jsonrpc/src/api.rs #4',
+        file='core/deltachat-jsonrpc/src/api.rs',
+        applied='/// Listens on this unconfigured account and shows a QR the other device scans',
+        anchor="""        let ctx = self.get_context(account_id).await?;
+        let qr = qr::check_qr(&ctx, &qr_text).await?;
+        imex::get_backup(&ctx, qr).await?;
+        Ok(())
+    }
+
+""",
+        where='after',
+        text="""    /// Listens on this unconfigured account and shows a QR the other device scans
+    /// to push its profile here.
+    ///
+    /// The account must not already be configured. Success or failure is the
+    /// `ImexProgress` event (`1000` or `0`). Returns once a profile has been
+    /// imported, or the process is canceled.
+    ///
+    /// Call [`CommandApi::start_io`] after a successful import.
+    async fn accept_backup(&self, account_id: u32) -> Result<()> {
+        let ctx = self.get_context(account_id).await?;
+        let acceptor = imex::BackupAcceptor::prepare(&ctx).await?;
+        self.with_state(account_id, |state| {
+            state.accept_backup_qr.send_replace(Some(acceptor.qr()));
+        })
+        .await;
+        let res = acceptor.await;
+        self.with_state(account_id, |state| {
+            state.accept_backup_qr.send_replace(None);
+        })
+        .await;
+        res
+    }
+
+    /// Text of the QR for the running [`CommandApi::accept_backup`].
+    ///
+    /// Blocks until the listener is ready, then fails after 60 seconds.
+    async fn get_accept_backup_qr(&self, account_id: u32) -> Result<String> {
+        let qr = tokio::time::timeout(
+            Duration::from_secs(60),
+            self.inner_get_accept_backup_qr(account_id),
+        )
+        .await
+        .context("Accept-backup listener did not start in time")?
+        .context("Failed to get accept-backup QR code")?;
+        qr::format_accept(&qr)
+    }
+
+    /// SVG of the QR for the running [`CommandApi::accept_backup`].
+    async fn get_accept_backup_qr_svg(&self, account_id: u32) -> Result<String> {
+        let ctx = self.get_context(account_id).await?;
+        let qr = tokio::time::timeout(
+            Duration::from_secs(60),
+            self.inner_get_accept_backup_qr(account_id),
+        )
+        .await
+        .context("Accept-backup listener did not start in time")?
+        .context("Failed to get accept-backup QR code")?;
+        let text = qr::format_accept(&qr)?;
+        create_qr_svg(&ctx, &text).await
+    }
+
+    /// Pushes this account's profile to a device showing a DCACCEPT QR.
+    ///
+    /// The account must already be configured. This stops IO while the
+    /// export runs and starts it again afterwards.
+    async fn send_backup(&self, account_id: u32, qr_text: String) -> Result<()> {
+        let ctx = self.get_context(account_id).await?;
+        let qr = qr::check_qr(&ctx, &qr_text).await?;
+        imex::send_backup(&ctx, qr).await?;
+        Ok(())
+    }
+
+""",
+    ),
+    dict(
+        id='#accept core/deltachat-jsonrpc/src/api/types/qr.rs #1',
+        file='core/deltachat-jsonrpc/src/api/types/qr.rs',
+        applied='/// Empty device is waiting. The scanner should push its profile.',
+        anchor="""    },
+    /// Provides a backup that can be retrieved using iroh-net based backup transfer protocol.
+    Backup2 {
+        /// Authentication token.
+        auth_token: String,
+        /// Iroh node address.
+""",
+        where='after',
+        text="""        node_addr: String,
+    },
+    /// Empty device is waiting. The scanner should push its profile.
+    AcceptBackup {
+        /// Authentication token.
+        auth_token: String,
+        /// Iroh node address of the waiting device.
+""",
+    ),
+    dict(
+        id='#accept core/deltachat-jsonrpc/src/api/types/qr.rs #2',
+        file='core/deltachat-jsonrpc/src/api/types/qr.rs',
+        applied='Qr::AcceptBackup {',
+        anchor="""                ref node_addr,
+                auth_token,
+            } => QrObject::Backup2 {
+                node_addr: serde_json::to_string(node_addr).unwrap_or_default(),
+                auth_token,
+            },
+""",
+        where='after',
+        text="""            Qr::AcceptBackup {
+                ref node_addr,
+                auth_token,
+            } => QrObject::AcceptBackup {
+                node_addr: serde_json::to_string(node_addr).unwrap_or_default(),
+                auth_token,
+            },
+""",
+    ),
+    dict(
+        id='#accept core/deltachat-ffi/src/lot.rs #1',
+        file='core/deltachat-ffi/src/lot.rs',
+        applied='Qr::AcceptBackup { .. } => None,',
+        anchor="""            Self::Qr(qr) => match qr {
+                Qr::AskVerifyContact { .. } => None,
+                Qr::AskVerifyGroup { grpname, .. } => Some(Cow::Borrowed(grpname)),
+                Qr::AskJoinBroadcast { name, .. } => Some(Cow::Borrowed(name)),
+                Qr::Account { domain } => Some(Cow::Borrowed(domain)),
+                Qr::Backup2 { .. } => None,
+""",
+        where='after',
+        text="""                Qr::AcceptBackup { .. } => None,
+""",
+    ),
+    dict(
+        id='#accept core/deltachat-ffi/src/lot.rs #2',
+        file='core/deltachat-ffi/src/lot.rs',
+        applied='// Not a pull backup. TooNew makes an old FFI client refuse it',
+        anchor="""            Self::Qr(qr) => match qr {
+                Qr::AskVerifyContact { .. } => LotState::QrAskVerifyContact,
+                Qr::AskVerifyGroup { .. } => LotState::QrAskVerifyGroup,
+                Qr::AskJoinBroadcast { .. } => LotState::QrAskJoinBroadcast,
+                Qr::Account { .. } => LotState::QrAccount,
+                Qr::Backup2 { .. } => LotState::QrBackup2,
+""",
+        where='after',
+        text="""                // Not a pull backup. TooNew makes an old FFI client refuse it
+                // instead of calling get_backup on a push ticket.
+                Qr::AcceptBackup { .. } => LotState::QrBackupTooNew,
+""",
+    ),
+    dict(
+        id='#accept core/deltachat-ffi/src/lot.rs #3',
+        file='core/deltachat-ffi/src/lot.rs',
+        applied='Qr::AcceptBackup { .. } => Default::default(),',
+        anchor="""            Self::Qr(qr) => match qr {
+                Qr::AskVerifyContact { contact_id, .. } => contact_id.to_u32(),
+                Qr::AskVerifyGroup { .. } => Default::default(),
+                Qr::AskJoinBroadcast { .. } => Default::default(),
+                Qr::Account { .. } => Default::default(),
+                Qr::Backup2 { .. } => Default::default(),
+""",
+        where='after',
+        text="""                Qr::AcceptBackup { .. } => Default::default(),
+""",
+    ),
+
 ]
 
 

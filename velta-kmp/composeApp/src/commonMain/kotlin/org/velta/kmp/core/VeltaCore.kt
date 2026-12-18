@@ -424,6 +424,16 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         )
     }
 
+    /** Push this profile to a device showing a DCACCEPT QR. Blocks until the
+     *  transfer finishes. The account must already be configured. */
+    suspend fun sendBackup(accountId: Long, qr: String) {
+        client.call(
+            "send_backup",
+            RpcClient.params(RpcClient.param(accountId), RpcClient.param(qr)),
+            timeoutMs = null,
+        )
+    }
+
     /** This device offers its profile. Blocks until another device takes it. */
     suspend fun provideBackup(accountId: Long) {
         client.call("provide_backup", RpcClient.params(RpcClient.param(accountId)), timeoutMs = null)

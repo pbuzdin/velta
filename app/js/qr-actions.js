@@ -50,10 +50,12 @@ export async function shareLink(link, { ua, invoke, webShare, title = t("Velta i
 //   invite  — SecureJoin contact/group invite (any registered host, OPENPGP4FPR:)
 //   short   — deltachat.id style short invite link
 //   relay   — dcaccount: / dclogin: relay or account invite
-//   backup  — dcbackup: second-device transfer
+//   backup  — dcbackup: second-device transfer (scanner receives)
+//   accept  — dcaccept: the shower is empty; this device should push its profile
 export function classifyScannedCode(code, { parseInviteLink, isShortInviteLink }) {
   const s = String(code || "").trim();
   if (!s) return null;
+  if (/^dcaccept\d*:/i.test(s)) return "accept";
   if (/^dcbackup\d*:/i.test(s)) return "backup";
   if (/^(dcaccount|dclogin):/i.test(s)) return "relay";
   if (/^velta:\/\/proxy/i.test(s)) return "tunnel"; // SOCKS5 proxy setup (proxy.js), same deep-link path

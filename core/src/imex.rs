@@ -32,7 +32,7 @@ use crate::tools::{
 mod transfer;
 
 pub(crate) use transfer::maybe_readd_backup_transfer_msg;
-pub use transfer::{BackupProvider, get_backup};
+pub use transfer::{BackupAcceptor, BackupProvider, get_backup, send_backup};
 
 // Name of the database file in the backup.
 const DBFILE_BACKUP_NAME: &str = "dc_database_backup.sqlite";

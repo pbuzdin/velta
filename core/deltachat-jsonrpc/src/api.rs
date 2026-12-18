@@ -76,6 +76,9 @@ struct AccountState {
     /// If there is currently is a call to [`CommandApi::provide_backup`] this will be
     /// `Some`, otherwise `None`.
     backup_provider_qr: watch::Sender<Option<Qr>>,
+
+    /// The QR for the current [`CommandApi::accept_backup`] call.
+    accept_backup_qr: watch::Sender<Option<Qr>>,
 }
 
 impl Default for AccountState {
@@ -83,6 +86,7 @@ impl Default for AccountState {
         let tx = watch::Sender::new(None);
         Self {
             backup_provider_qr: tx,
+            accept_backup_qr: watch::Sender::new(None),
         }
     }
 }
@@ -150,6 +154,21 @@ impl CommandApi {
             }
             if receiver.changed().await.is_err() {
                 bail!("No backup being provided (account state dropped)");
+            }
+        }
+    }
+
+    async fn inner_get_accept_backup_qr(&self, account_id: u32) -> Result<Qr> {
+        let mut receiver = self
+            .with_state(account_id, |state| state.accept_backup_qr.subscribe())
+            .await;
+
+        loop {
+            if let Some(qr) = receiver.borrow_and_update().clone() {
+                return Ok(qr);
+            }
+            if receiver.changed().await.is_err() {
+                bail!("No profile being accepted (account state dropped)");
             }
         }
     }
@@ -2206,6 +2225,68 @@ impl CommandApi {
         let ctx = self.get_context(account_id).await?;
         let qr = qr::check_qr(&ctx, &qr_text).await?;
         imex::get_backup(&ctx, qr).await?;
+        Ok(())
+    }
+
+    /// Listens on this unconfigured account and shows a QR the other device scans
+    /// to push its profile here.
+    ///
+    /// The account must not already be configured. Success or failure is the
+    /// `ImexProgress` event (`1000` or `0`). Returns once a profile has been
+    /// imported, or the process is canceled.
+    ///
+    /// Call [`CommandApi::start_io`] after a successful import.
+    async fn accept_backup(&self, account_id: u32) -> Result<()> {
+        let ctx = self.get_context(account_id).await?;
+        let acceptor = imex::BackupAcceptor::prepare(&ctx).await?;
+        self.with_state(account_id, |state| {
+            state.accept_backup_qr.send_replace(Some(acceptor.qr()));
+        })
+        .await;
+        let res = acceptor.await;
+        self.with_state(account_id, |state| {
+            state.accept_backup_qr.send_replace(None);
+        })
+        .await;
+        res
+    }
+
+    /// Text of the QR for the running [`CommandApi::accept_backup`].
+    ///
+    /// Blocks until the listener is ready, then fails after 60 seconds.
+    async fn get_accept_backup_qr(&self, account_id: u32) -> Result<String> {
+        let qr = tokio::time::timeout(
+            Duration::from_secs(60),
+            self.inner_get_accept_backup_qr(account_id),
+        )
+        .await
+        .context("Accept-backup listener did not start in time")?
+        .context("Failed to get accept-backup QR code")?;
+        qr::format_accept(&qr)
+    }
+
+    /// SVG of the QR for the running [`CommandApi::accept_backup`].
+    async fn get_accept_backup_qr_svg(&self, account_id: u32) -> Result<String> {
+        let ctx = self.get_context(account_id).await?;
+        let qr = tokio::time::timeout(
+            Duration::from_secs(60),
+            self.inner_get_accept_backup_qr(account_id),
+        )
+        .await
+        .context("Accept-backup listener did not start in time")?
+        .context("Failed to get accept-backup QR code")?;
+        let text = qr::format_accept(&qr)?;
+        create_qr_svg(&ctx, &text).await
+    }
+
+    /// Pushes this account's profile to a device showing a DCACCEPT QR.
+    ///
+    /// The account must already be configured. This stops IO while the
+    /// export runs and starts it again afterwards.
+    async fn send_backup(&self, account_id: u32, qr_text: String) -> Result<()> {
+        let ctx = self.get_context(account_id).await?;
+        let qr = qr::check_qr(&ctx, &qr_text).await?;
+        imex::send_backup(&ctx, qr).await?;
         Ok(())
     }
 

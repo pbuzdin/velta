@@ -879,11 +879,12 @@ private fun JoinScreen(model: AppModel) {
                     checked.isLoginInvite -> L.t("Sign-in code: {host}").replace("{host}", host)
                     checked.isSecureJoin && checked.grpname != null -> L.t("Join group") + " — " + checked.grpname
                     checked.isSecureJoin -> L.t("Velta invite")
+                    checked.isAcceptBackup -> L.t("Send this profile to the device showing the QR. This copies messages, contacts and keys.")
                     checked.kind == "text" -> L.t("Not a Delta Chat QR — just text")
                     else -> L.t("That QR code isn't a Velta or Delta Chat invite")
                 }
                 Text(summary, textAlign = TextAlign.Center)
-                if (checked.isAccountInvite || checked.isLoginInvite || checked.isSecureJoin) {
+                if (checked.isAccountInvite || checked.isLoginInvite || checked.isSecureJoin || checked.isAcceptBackup) {
                     Spacer(Modifier.size(16.dp))
                     Button(
                         onClick = { model.join() },
@@ -893,6 +894,7 @@ private fun JoinScreen(model: AppModel) {
                             when {
                                 checked.isAccountInvite -> L.t("Create an account on {host}").replace("{host}", host)
                                 checked.isLoginInvite -> L.t("Sign in")
+                                checked.isAcceptBackup -> L.t("Send profile")
                                 else -> L.t("Join")
                             },
                         )

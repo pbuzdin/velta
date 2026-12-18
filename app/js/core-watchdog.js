@@ -25,6 +25,7 @@ export const LONG_RPC_METHODS = new Set([
   "add_or_update_transport", "add_transport_from_qr", "configure", "set_config_from_qr",
   "secure_join", "get_http_response", "get_connectivity_html", "check_qr",
   "import_backup", "export_backup", "get_backup", "provide_backup", "get_backup_qr",
+  "accept_backup", "get_accept_backup_qr", "get_accept_backup_qr_svg", "send_backup",
   "import_self_keys", "export_self_keys", "accounts_background_fetch",
   "send_webxdc_realtime_advertisement", "send_webxdc_realtime_data", "ice_servers",
   "place_outgoing_call", "accept_incoming_call",

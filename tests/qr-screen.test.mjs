@@ -90,6 +90,8 @@ test("classifyScannedCode: only invites, relay invites and backups are acted on"
   assert.equal(c("dcaccount:https://nine.testrun.org/new"), "relay");
   assert.equal(c("DCLOGIN:imap://x"), "relay");
   assert.equal(c("dcbackup2:abc"), "backup");
+  assert.equal(c("DCACCEPT1:tok&addr"), "accept");
+  assert.equal(c("dcaccept1:tok"), "accept");
   assert.equal(c("  https://i.delta.chat/#AAAA  "), "invite");
   // everything else is ignored — in particular no deep-link scheme can ride a QR
   for (const bad of ["", "   ", null, "https://example.com", "velta://chat?account=1&chat=2&t=x", "javascript:alert(1)",
