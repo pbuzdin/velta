@@ -532,9 +532,14 @@ impl BackupAcceptor {
             let endpoint = endpoint.clone();
             let auth_token = auth_token.clone();
             tokio::spawn(async move {
-                let res =
-                    Self::accept_loop(context.clone(), endpoint, auth_token, cancel_token, drop_token)
-                        .await;
+                let res = Self::accept_loop(
+                    context.clone(),
+                    endpoint,
+                    auth_token,
+                    cancel_token,
+                    drop_token,
+                )
+                .await;
                 info!(context, "Finished accept-backup loop.");
                 res
             })
