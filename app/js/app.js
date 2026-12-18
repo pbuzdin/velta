@@ -7527,6 +7527,7 @@ function showSplash() {
       <p class="splash-tag">${escapeHtml(t("End-to-end encrypted messaging built on Delta Chat — no phone number, no central server. Pick how to set up your profile:"))}</p>
       <div class="splash-actions" data-actions>
         <button class="btn-primary splash-btn" data-create type="button">${escapeHtml(t("Create an account"))}</button>
+        <button class="btn-text splash-btn" data-recv type="button">${escapeHtml(t("Show a QR to receive a profile"))}</button>
         <button class="btn-text splash-btn" data-second type="button">${escapeHtml(t("Add as a second device…"))}</button>
         ${tauriInvoke() || (!window.__TAURI__ && !window.VeltaBridge && (window.VELTA_PWA?.wasmCore || localStorage.getItem("velta-wasm") === "1")) ? `<button class="btn-text splash-btn" data-restore type="button">${escapeHtml(t("Restore from a backup…"))}</button>` : ""}
         ${identityBackupAvailable() ? `<button class="btn-text splash-btn" data-identity-restore type="button">${escapeHtml(t("Restore an identity backup…"))}</button>` : ""}
@@ -7614,6 +7615,11 @@ function showSplash() {
       finishOk();
     }
     else showActions();
+  });
+
+  // This PC has no camera: it shows the QR, the phone scans and pushes.
+  el.querySelector("[data-recv]")?.addEventListener("click", () => {
+    showReceiveQr(() => finishOk());
   });
 
   // --- enter local chat ---
@@ -8324,7 +8330,8 @@ function trackPhases(phases, addStep) {
 
 // Desktop (or any device) shows a QR because it wants a profile. The phone
 // scans that QR and pushes. Lands in a fresh profile; cancel deletes it.
-async function showReceiveQr() {
+async function showReceiveQr(onDone) {
+  if (typeof onDone !== "function") onDone = null;
   if (!core.beginAcceptBackup) {
     toast(t("Second-device setup is not available on this backend"));
     return;
@@ -8352,8 +8359,10 @@ async function showReceiveQr() {
     core.removeEventListener("imex-progress", onProg);
     tracker.finish(ok, err || "");
     close();
-    if (ok) toast(t("Profile received"));
-    else await core.abortAcceptBackup(job);
+    if (ok) {
+      toast(t("Profile received"));
+      onDone?.();
+    } else await core.abortAcceptBackup(job);
   };
   const { close } = showModal({
     title: "Receive a profile",
