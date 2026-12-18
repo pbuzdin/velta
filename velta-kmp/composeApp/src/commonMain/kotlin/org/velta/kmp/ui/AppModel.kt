@@ -48,6 +48,9 @@ class AppModel(
         /** #57 chip bar (web index.html:48-54, in order). */
         val CHAT_CATEGORIES = listOf("all", "unread", "people", "groups", "channels", "bots", "system")
 
+        /** Chat-list reaction overlay. Absent or anything but "0" is on. */
+        private const val REACTION_PREVIEW_KEY = "velta-reaction-preview"
+
         /** Invite-link domains (web BUILTIN_HOSTS, invites.js:15 — velta.cc
          * default-first; mirrors AndroidManifest intent filters). */
         val INVITE_HOSTS = BUILTIN_INVITE_HOSTS
@@ -470,17 +473,6 @@ class AppModel(
             runCatching { veltaCore.setConfig(id, "ui.velta.reaction_preview", if (on) "1" else "0") }
                 .onFailure { println("velta-kmp: reaction_preview sync failed: $it") }
         }
-    }
-
-    /** Stable `velta-reaction-notices` (#851): in-chat service rows. */
-    var reactionNoticesOn by mutableStateOf(platform.pref(REACTION_NOTICES_KEY) != "0")
-        private set
-
-    fun onSetReactionNotices(on: Boolean) {
-        if (on == reactionNoticesOn) return
-        reactionNoticesOn = on
-        platform.setPref(REACTION_NOTICES_KEY, if (on) null else "0")
-        if (!on) reactionNotices = emptyList()
     }
 
     fun onSetStripTrackers(on: Boolean) {
@@ -4217,11 +4209,6 @@ class AppModel(
         chatMessages = emptyList()
         chatHead = null
         loadedForChatId = null
-        noticeNames = emptyMap()
-        noticeSnips = emptyMap()
-        noticeStore = emptyMap()
-        noticeStoreAcct = null
-        reactionNotices = emptyList()
         hasMoreMessages = false
         pendingPrependCount = 0
         pendingJumpToId = null
@@ -6650,126 +6637,6 @@ class AppModel(
         }
     }
 
-    // ── Reaction notices (#851, app/js/reaction-notices.js) ──
-
-    /** Notices for the OPEN chat, oldest first — the tail rows of the list. */
-    var reactionNotices by mutableStateOf<List<ReactionNotice>>(emptyList())
-        private set
-
-    /** Whole-account store {chatId → notices}, mirrored in the pref store.
-     *  Ids + emoji only. Names and snippets live in memory and are resolved
-     *  at render so message text never lands in SharedPreferences. */
-    private var noticeStore: Map<Long, List<ReactionNotice>> = emptyMap()
-    private var noticeStoreAcct: Long? = null
-    private var noticeNames by mutableStateOf<Map<Long, String>>(emptyMap())
-    private var noticeSnips by mutableStateOf<Map<Long, String>>(emptyMap())
-
-    fun noticeActorName(contactId: Long): String =
-        noticeNames[contactId]?.takeIf { it.isNotBlank() }
-            ?: if (contactId == 1L) L.t("You") else L.t("Unknown")
-
-    fun noticedSnippet(msgId: Long): String = noticeSnips[msgId].orEmpty()
-
-    private fun noticeStoreFor(acct: Long): Map<Long, List<ReactionNotice>> {
-        if (noticeStoreAcct != acct) {
-            val raw = platform.pref("$REACTION_NOTICES_KEY:$acct")
-            val loaded = noticeStoreFromJson(raw)
-            val pruned = pruneNoticeStore(loaded, System.currentTimeMillis())
-            noticeStore = pruned
-            noticeStoreAcct = acct
-            val leaked = raw?.contains("\"name\"") == true || raw?.contains("\"snippet\"") == true
-            if (leaked || pruned != loaded) persistNoticeStore(acct)
-        }
-        return noticeStore
-    }
-
-    private fun persistNoticeStore(acct: Long) {
-        platform.setPref("$REACTION_NOTICES_KEY:$acct", noticeStoreToJson(noticeStore))
-    }
-
-    /** Chat open: surface this chat's notices (chat-view _itemsWithNotices). */
-    private fun loadReactionNotices(acct: Long, chatId: Long) {
-        noticeStoreFor(acct)
-        reactionNotices =
-            if (reactionNoticesOn) noticeStore[chatId].orEmpty().sortedBy { it.ts }
-            else emptyList()
-        resolveNoticeFaces(acct, chatId)
-    }
-
-    /** Fill in-memory name/snippet maps for the open chat's notices. */
-    private fun resolveNoticeFaces(acct: Long, chatId: Long) {
-        val rows = reactionNotices
-        if (rows.isEmpty()) return
-        val veltaCore = core ?: return
-        scope.launch {
-            val names = noticeNames.toMutableMap()
-            var namesChanged = false
-            for (cid in rows.map { it.contactId }.distinct()) {
-                if (cid in names) continue
-                names[cid] = runCatching {
-                    val c = veltaCore.contact(acct, cid)
-                    noticeContactLabel(c.displayName, c.name)
-                }.getOrNull().orEmpty()
-                namesChanged = true
-            }
-            val snips = noticeSnips.toMutableMap()
-            var snipsChanged = false
-            for (mid in rows.map { it.msgId }.distinct()) {
-                if (mid in snips) continue
-                val msg = chatMessages.firstOrNull { it.id == mid }
-                    ?: runCatching { veltaCore.messages(acct, listOf(mid)).firstOrNull() }.getOrNull()
-                    ?: continue
-                snips[mid] = noticeSnippetOf(msg.text, msg.fileName)
-                snipsChanged = true
-            }
-            if (accountId != acct) return@launch
-            if (namesChanged) noticeNames = names
-            if (snipsChanged) noticeSnips = snips
-        }
-    }
-
-    /** ReactionsChanged/IncomingReaction: diff the fresh per-contact state.
-     *  Names and the snippet stay in memory; the pref store keeps ids + emoji. */
-    private fun syncReactionNotice(chatId: Long?, msgId: Long?) {
-        if (!reactionNoticesOn || chatId == null || msgId == null || msgId == 0L) return
-        val veltaCore = core ?: return
-        val acct = accountId ?: return
-        scope.launch {
-            runCatching {
-                val msg = chatMessages.firstOrNull { it.id == msgId }
-                    ?: veltaCore.messages(acct, listOf(msgId)).firstOrNull()
-                    ?: return@launch
-                if (!stillOn(acct, chatId)) return@launch
-                val by = reactionsByContactOf(msg.reactions).filterKeys { it != 1L }
-                val names = by.keys.associateWith { cid ->
-                    noticeNames[cid] ?: runCatching { veltaCore.contact(acct, cid).name }.getOrNull()
-                        ?.takeIf { it.isNotBlank() } ?: ""
-                }
-                if (names.isNotEmpty()) noticeNames = noticeNames + names
-                noticeSnips = noticeSnips + (msgId to noticeSnippetOf(msg.text, msg.fileName))
-                val changed = updateNoticeStore(noticeStore, chatId, msgId, by, System.currentTimeMillis())
-                noticeStore = changed
-                noticeStoreAcct = acct
-                persistNoticeStore(acct)
-                if ((screen as? Screen.Chat)?.chatId == chatId) {
-                    reactionNotices = changed[chatId].orEmpty().sortedBy { it.ts }
-                }
-            }.onFailure { println("velta-kmp: reaction notice sync failed: $it") }
-        }
-    }
-
-    /** Notice name tap: the actor's 1:1 chat profile when one exists. */
-    fun openNoticeContactProfile(contactId: Long) {
-        val chat = chats.firstOrNull { chatKindOf(it) == "single" && it.dmChatContact == contactId } ?: return
-        openProfile(chat.id, chat.name)
-    }
-
-    /** Notice snippet tap — same path as quote taps (loads history if the
-     *  message sits above the window). */
-    fun jumpToNoticedMessage(msgId: Long) {
-        jumpToMessage(msgId)
-    }
-
     /** Stable _jumpToMessage: scroll to [msgId]; when it is older than the
      *  loaded window, load history down to it first. */
     fun jumpToMessage(msgId: Long) {
@@ -7143,7 +7010,6 @@ class AppModel(
                 hasMoreMessages = from > 0
                 chatLoading = false
                 chatMessages = sorted
-                loadReactionNotices(id, chatId)
                 for (m in sorted) noteBotContact(m.sender)
                 watchDash(sorted, chatId, isGroup)
                 if (followBottom && !opening && (screen as? Screen.Chat)?.chatId == chatId) {
@@ -7431,10 +7297,7 @@ class AppModel(
             -> if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())
             // #851: reactions also diff the notice store (self skipped there).
             "ReactionsChanged", "IncomingReaction",
-            -> if (forCurrent) {
-                scheduleMsgUpdate(chatId, event.msgId())
-                syncReactionNotice(chatId, event.msgId())
-            }
+            -> if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())
             "ChatEphemeralTimerModified" -> if (forCurrent) scheduleChatReload(chatId)
             "ChatModified" -> if (forCurrent) {
                 scheduleChatReload(chatId, head = chatId != null && (screen as? Screen.Chat)?.chatId == chatId)

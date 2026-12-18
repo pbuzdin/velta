@@ -1701,8 +1701,7 @@ function refreshAfterSettingsApply(keys) {
     core.setConfig?.(coreKey, v).catch(err => errToast(t("Couldn't save {key}: {why}", { key: k, why: err?.message || err })));
   }
   // #851: set_config emits ChatlistItemChanged once the key is stored, which
-  // refetches previews. Notice rows rebuild in open chats.
-  if (has("reaction-notices")) window.dispatchEvent(new Event("velta-reaction-notices-changed"));
+  // refetches previews.
   // Drawer labels/radios/switches read storage at build time.
   rebuildDrawer();
 }
@@ -6896,11 +6895,6 @@ function rebuildDrawer() {
       core.setConfig?.("ui.velta.reaction_preview", on ? "1" : "0").catch(err =>
         errToast(t("Couldn't save {key}: {why}", { key: t("Show reactions in chat list previews"), why: err?.message || err })));
     },
-    onReactionNotices: (on) => {
-      // Renderer-only: notice rows live in localStorage per account, the core
-      // never sees this switch. Open chats rebuild on the event the drawer
-      // dispatches.
-    },
     onReadReceipts: (on) => {
       // localStorage mirror + per-account core config (same pattern as
       // media quality); pushed from rebuildDrawer on boot/account switch.
@@ -8823,20 +8817,6 @@ async function boot() {
     // cores (mock) keep the full refresh on the coarse events.
     core.addEventListener("chatlist-changed", () => scheduleChatListUpdate({ order: true }));
     core.addEventListener("chatlist-item-changed", ev => scheduleChatListUpdate({ chatId: ev?.detail?.chatId || 0 }));
-    // #851: reaction notices. The store diffs the fresh per-contact state
-    // (self skipped inside); an open chat re-syncs its notice rows.
-    core.addEventListener("reactions-changed", async ev => {
-      const { chatId, msgId } = ev?.detail || {};
-      if (!chatId || !msgId || !core.reactionNotices) return;
-      // getMessageReactions returns null when nobody reacts any more — that
-      // is the "drop the notice" case, not an error (undefined = RPC failed).
-      const reactions = await core.getMessageReactions(msgId).catch(() => undefined);
-      if (reactions === undefined) return;
-      const changed = core.reactionNotices.syncFrom(
-        chatId, msgId,
-        reactions || { reactionsByContact: {}, names: {} });
-      if (changed) chatView?.onReactionNoticesUpdated?.(chatId);
-    });
     // New mail may bring placeholder attachments over the download limit —
     // the #478 queue drains them newest-chat-first (5s debounce, coalesced).
     core.addEventListener("chatlist-changed", () => mediaCatchup().schedule());
