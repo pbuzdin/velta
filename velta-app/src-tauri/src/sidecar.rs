@@ -109,6 +109,22 @@ fn find_sidecar(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
     candidates.into_iter().flatten().find(|c| c.is_file())
 }
 
+#[cfg(not(target_os = "android"))]
+pub(crate) fn sidecar_binary_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    find_sidecar(app)
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn stop_sidecar() {
+    let _spawn_guard = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_attachment_db_key(None);
+    if let Some(mut child) = SIDECAR_CHILD.lock().unwrap().take() {
+        crate::log("stopping sidecar");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// Spawn (or respawn) the rpc-server sidecar with `key` as its env. The
 /// reader thread rides each spawn; the child stays in SIDECAR_CHILD so the
 /// next spawn (lock/unlock respawn) can kill it — never hand it to a

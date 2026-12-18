@@ -1871,5 +1871,22 @@
   "Adds a quiet service line when someone reacts. The name opens the profile, the message scrolls to it.": "Добавляет спокойную служебную строку при чьей-то реакции. Имя открывает профиль, сообщение прокручивает к нему.",
   "reacted {emoji} to": "отреагировал(а) {emoji} на",
   "a message": "сообщение",
-  "Jump to the reacted message": "Перейти к сообщению с реакцией"
+  "Jump to the reacted message": "Перейти к сообщению с реакцией",
+  "Backup confidentiality: a passphrase encrypts the exported database, while attachments inside the TAR remain plaintext. For confidential backup storage, encrypt the whole archive externally (for example with age or GPG) or store it on encrypted media.": "Конфиденциальность резервной копии: парольная фраза шифрует экспортированную базу данных, но вложения внутри TAR остаются незашифрованными. Для конфиденциального хранения зашифруйте весь архив внешним инструментом (например, age или GPG) или храните его на зашифрованном носителе.",
+  "Standard upstream-compatible storage": "Стандартное совместимое с Delta Chat хранилище",
+  "Velta-only encrypted storage": "Шифрованное хранилище только для Velta",
+  "Profiles use standard SQLite and attachment formats readable by stock Delta Chat, relying on OS or full-disk encryption (BitLocker, FileVault, LUKS, or OS file-based encryption) below the app.": "Профили используют стандартные форматы SQLite и вложений, совместимые со стандартным Delta Chat, опираясь на шифрование ОС или диска (BitLocker, FileVault, LUKS или файловое шифрование ОС).",
+  "Velta-only encrypted storage — moving this profile to another client requires backup/restore migration. Velta still supports and opens this profile.": "Шифрованное хранилище только для Velta — перенос этого профиля в другой клиент требует миграции через резервную копию и восстановление. Velta по-прежнему поддерживает и открывает этот профиль.",
+  "Convert to upstream-compatible storage": "Перейти на стандартное совместимое хранилище",
+  "Switch to Velta-only encrypted storage": "Переключиться на шифрованное хранилище Velta",
+  "Previous encrypted profiles": "Прежние зашифрованные профили",
+  "Your previous Velta-only encrypted profiles are still kept on disk ({size}). Only after verifying your chats and attachments in standard storage, delete the old encrypted copy.": "Ваши прежние зашифрованные профили Velta сохранены на диске ({size}). Удалите старую копию только после того, как убедитесь, что чаты и вложения в стандартном хранилище в порядке.",
+  "Delete old encrypted profiles": "Удалить старые зашифрованные профили",
+  "Starting non-destructive conversion…": "Запуск безопасного преобразования…",
+  "Converted {count} profile(s) to upstream-compatible storage. Your old encrypted profiles were preserved until you delete them.": "Преобразовано профилей в стандартное хранилище: {count}. Старые зашифрованные профили сохранены, пока вы не удалите их вручную.",
+  "Cancelling… original profiles will remain untouched.": "Отмена… исходные профили останутся без изменений.",
+  "Switch to Velta-only encrypted storage? Moving an encrypted profile to another client requires backup/restore migration.": "Переключиться на шифрованное хранилище только для Velta? Перенос зашифрованного профиля в другой клиент потребует резервного копирования и восстановления.",
+  "Switched to Velta-only encrypted storage.": "Включено шифрованное хранилище только для Velta.",
+  "Permanently delete the old Velta-only encrypted profiles? Only do this after verifying your messages, attachments, and keys in standard storage.": "Удалить старые зашифрованные профили Velta навсегда? Делайте это только после проверки сообщений, вложений и ключей в стандартном хранилище.",
+  "Deleted old encrypted profiles ({size} freed).": "Старые зашифрованные профили удалены (освобождено {size})."
 }
