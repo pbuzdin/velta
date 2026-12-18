@@ -13,7 +13,6 @@
 //                   as a padded rounded square (photo contacts)
 //   • withCaptions=true — color-name captions per cell (profile view), the
 //                   only surface where the color names are shown.
-import { diagnosticsSink } from "./diagnostics.js";
 import { LruCache } from "./lru.js";
 
 // Single-word CSS color keywords with sRGB triples for contrast math.

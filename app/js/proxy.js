@@ -491,7 +491,7 @@ export function proxyListHtml(list) {
 /** Settings sheet: saved proxies (use / stop / rename / share / delete) and
  * the add-a-link form. */
 export async function openProxySettings(deps) {
-  const { showModal, confirmModal, askText, toast, errToast, onChange, renderQr, invoke = tauriInvoke() } = deps;
+  const { showModal, confirmModal, toast, errToast, onChange, invoke = tauriInvoke() } = deps;
   if (!invoke) return;
   const s = await refreshProxyStatus(invoke);
   let list;

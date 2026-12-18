@@ -92,7 +92,6 @@ for (const app of ['send-direct', 'group-call']) for (const scheme of ['dark', '
   const cta = await page.locator('#velta-cta').isVisible()
   const res = await page.evaluate(audit)
   const bad = res.filter(r => !r.ok); checked += res.length; fail += bad.length
-  const min = Math.min(...res.map(r => r.ratio / r.need * (r.need)))
   const label = (process.env.SHOT_PREFIX || '') + `${app === 'send-direct' ? 'beam' : 'circle'}-${scheme}-${velta ? 'in-velta' : 'not-in-velta'}`
   report.push(`${label}: ${res.length} text nodes, min ${Math.min(...res.map(r => r.ratio))}:1, cta ${cta ? 'shown' : 'hidden'}, ${bad.length} violations`)
   for (const b of bad) report.push(`  FAIL ${b.el} "${b.text}" ${b.ratio} < ${b.need}`)

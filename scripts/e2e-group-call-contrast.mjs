@@ -31,7 +31,6 @@ let failed = 0
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++ }
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] })
 const toBottom = async (page) => { for (let i = 0; i < 6; i++) { await page.evaluate(() => { for (const e of document.querySelectorAll('*')) if (e.scrollHeight > e.clientHeight + 50 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = e.scrollHeight }); await page.waitForTimeout(300) } }
-const shot = async (page, name) => { await page.evaluate(() => document.querySelectorAll('.toasts > *, .toast').forEach((t) => t.remove())).catch(() => {}); await page.locator('.msg-groupcall').first().evaluate((e) => e.scrollIntoView({ block: 'center' })).catch(() => {}); await page.waitForTimeout(200); if (shots) { await page.screenshot({ path: `${shots}/${name}.png` }); console.log(`  shot ${shots}/${name}.png`) } }
 const CASES = [
   { name: 'dark', theme: 'dark' }, { name: 'light', theme: 'light' }, { name: 'brutal', theme: 'brutal' },
   { name: 'yellow-dark', theme: 'dark', accent: '#f5d000' }, { name: 'yellow-light', theme: 'light', accent: '#f5d000' },

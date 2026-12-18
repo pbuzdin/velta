@@ -1388,7 +1388,6 @@ function handler(prop) {
         // simulate one in the no-shell preview.
         if (file) {
           const name = filename || String(file).split(/[\/]/).pop() || "file";
-          const viewtype = viewtypeFor(name);
           if (sendError) return pushFailedFile(p, text, name, file, sendError);
           if (isTauri()) {
             if (p.online === false) {

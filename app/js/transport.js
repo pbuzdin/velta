@@ -10,7 +10,7 @@
 import { JsonRpcCore } from "./rpc-core.js";
 import { WorkerWasmTransport } from "./transport-worker-wasm.js";
 import { wsProxyDevice, wsProxyToken, wsProxyUrl } from "./ws-relays.js";
-import { invoke as shellInvoke, rustLog, tauriInvoke } from "./tauri.js";
+import { invoke as shellInvoke, rustLog } from "./tauri.js";
 
 
 // Architecture C (PWA): opt-in wasm core hosted in a worker. Enabled by

@@ -4,7 +4,7 @@
 // payload is refused; a plaintext SQLite tar is imported without the
 // "no such function: sqlcipher_export" crash.
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -79,12 +79,6 @@ page.on('console', (m) => {
 page.on('pageerror', (e) => console.error('[pageerror]', e.message))
 
 let failed = false
-const errText = (e) => {
-  if (e == null) return ''
-  if (typeof e === 'string') return e
-  if (e.message) return String(e.message)
-  try { return JSON.stringify(e) } catch { return String(e) }
-}
 
 try {
   await page.goto(`http://127.0.0.1:${port}/example/index.html`)

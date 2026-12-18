@@ -75,15 +75,6 @@ function walkPoints(d, eat) {
 // the only group attrs the committed vectors use — asserted below).
 function parseVector(xml) {
   const stack = [{ tx: 0, ty: 0, sx: 1, sy: 1 }];
-  const apply = (p) => {
-    let { x, y } = p;
-    for (let i = stack.length - 1; i >= 0; i--) {
-      const g = stack[i];
-      x = g.sx * x + g.tx;
-      y = g.sy * y + g.ty;
-    }
-    return { x, y };
-  };
   const paths = [];
   let pending = null;
   let grad = null;
