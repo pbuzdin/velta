@@ -67,7 +67,7 @@ const makeManager = (t, extra = {}) => {
 };
 
 test("outgoing call: offer placed through the core, answer connects, end hangs up", async (t) => {
-  const { mgr, emit, calls, flush } = makeManager(t);
+  const { mgr, emit, calls } = makeManager(t);
   const started = await mgr.startOutgoing(7, "Alice");
   assert.equal(started, true);
   assert.equal(mgr.state, "outgoing");
@@ -121,7 +121,7 @@ test("acceptance on another device stands an incoming ring down", async (t) => {
 });
 
 test("mute toggles the local track", async (t) => {
-  const { mgr, flush } = makeManager(t);
+  const { mgr } = makeManager(t);
   await mgr.startOutgoing(7, "Alice");
   const track = mgr.localStream.getAudioTracks()[0];
   assert.equal(track.enabled, true);
@@ -132,7 +132,7 @@ test("mute toggles the local track", async (t) => {
 });
 
 test("a call-ended for another msgId does not touch the active call", async (t) => {
-  const { mgr, emit, flush } = makeManager(t);
+  const { mgr, emit } = makeManager(t);
   await mgr.startOutgoing(7, "Alice");
   emit("outgoing-call-accepted", { msgId: 4321, chatId: 7, acceptCallInfo: "answer-sdp" });
   await Promise.resolve(); await Promise.resolve();
