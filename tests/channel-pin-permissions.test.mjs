@@ -71,7 +71,6 @@ test("writable chat: pin tray ✕ and menu Pin chip stay", async (t) => {
   view.readOnly = false;
 
   await view._refreshPinnedBar();
-  const tray = view.pinnedBar;
   assert.equal((view.pinnedBar.innerHTML.match(/data-unpin/g) || []).length, 2, "own chat keeps the unpin buttons");
 
   view._msgContextMenu(view.msgIndex.get(11), 10, 10);

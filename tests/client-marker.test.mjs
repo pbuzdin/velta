@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JsonRpcCore } from "../app/js/rpc-core.js";
-import { P, ICON } from "../app/js/icons.js";
+import { P } from "../app/js/icons.js";
 import { readSettings, applySettings, parseSettings, serializeSettings } from "../app/js/settings-transfer.js";
 import fr from "../app/locales/fr.json" with { type: "json" };
 import ru from "../app/locales/ru.json" with { type: "json" };

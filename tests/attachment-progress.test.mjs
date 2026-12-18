@@ -39,8 +39,8 @@ test("ordinary text and settled attachments do not get a progress overlay", () =
 // viewtype may emit it in any state — asserted on the built HTML string
 // (the harness Element stub does not parse innerHTML into children).
 test("attachment rows never render a send-progress line, in any state", async t => {
-  const node = installFakeDocument();
-  const frames = installFakeFrames();
+  installFakeDocument();
+  installFakeFrames();
   const timer = globalThis.setTimeout;
   t.mock.method(globalThis, "setTimeout", (...args) => timer(...args).unref());
   window.__TAURI__ = null;
