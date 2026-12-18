@@ -682,7 +682,7 @@ management…** row in the settings list.
   25 MB).
 - **Export backup** — writes the whole profile (messages, contacts, keys)
   into a timestamped `.tar` in a folder you choose, with an optional
-  passphrase (min 6 chars). The profile stays signed in; import via the
+  passphrase (min 6 chars). Note on backup confidentiality: the passphrase encrypts the exported database, while attachments inside the TAR remain plaintext — for confidential backup storage, encrypt the whole archive externally (for example with `age` or GPG) or store it on encrypted media. The profile stays signed in; import via the
   restore option on the splash. A failed or empty import removes the new
   profile. The app reloads only after the core has saved the imported state.
   On Android the backup file is kept unless the write finishes. In the browser PWA there is no folder
@@ -1821,7 +1821,8 @@ by value with their integration notes — lives in
 │           ├── lib.rs          # Tauri commands + Android in-process core
 │           ├── sidecar.rs      # Windows/macOS rpc-server spawn + JSON-RPC routing
 │           ├── push.rs         # UnifiedPush JNI (endpoint, wakeup, status)
-│           ├── db_key.rs       # VELTA_DB_KEY install_env + DEK
+│           ├── db_key.rs       # storage mode (standard vs Velta-only) + DEK
+│           ├── standard_migration.rs # non-destructive migration to standard storage (#889)
 │           ├── log.rs          # bounded logger; default off; boot: always writes
 │           ├── p2p.rs          # local chat engine (iroh QUIC pairing + 1:1 chat)
 │           ├── proxy.rs        # saved SOCKS5 proxies + shared proxy_url keeper

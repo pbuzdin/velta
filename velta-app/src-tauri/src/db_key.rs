@@ -24,6 +24,10 @@ use std::time::Instant;
 
 // The shared migration core (12-02 audit finding 5: the shell and the shim
 // carried two drifting copies of this code — one implementation now).
+pub use velta_dbkey::{
+    inspect_profile, resolve_storage_mode, verify_standard_migration,
+    write_storage_mode, ProfileVerification, StorageMode,
+};
 use velta_dbkey::{opens, prepare_dbs_with_progress, sync_dir};
 #[cfg(any(target_os = "android", test))]
 use velta_dbkey::prepare_dbs;
@@ -341,6 +345,120 @@ fn startup_decision(
 /// a Windows Hello wrap is the key root: the session starts LOCKED (keyless
 /// sidecar) until `pin_unlock` or `hello_unlock`.
 /// Desktop startup with one callback per checked or migrated database.
+
+// ---- Storage mode & legacy encrypted archive (#889) -----------------------
+
+pub const LEGACY_ENCRYPTED_DIR: &str = "velta-encrypted-legacy";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct LegacyEncryptedInfo {
+    pub exists: bool,
+    pub path: Option<String>,
+    pub created_at: Option<String>,
+    pub accounts: Vec<String>,
+    pub size_bytes: u64,
+}
+
+pub fn legacy_encrypted_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(LEGACY_ENCRYPTED_DIR)
+}
+
+pub fn dir_size_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&p));
+        } else if let Ok(meta) = entry.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+pub fn legacy_encrypted_info(data_dir: &Path) -> LegacyEncryptedInfo {
+    let dir = legacy_encrypted_dir(data_dir);
+    if !dir.is_dir() {
+        return LegacyEncryptedInfo {
+            exists: false,
+            path: None,
+            created_at: None,
+            accounts: Vec::new(),
+            size_bytes: 0,
+        };
+    }
+    let meta_raw = std::fs::read_to_string(dir.join("migration-meta.json")).ok();
+    let meta: Option<serde_json::Value> = meta_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let created_at = meta
+        .as_ref()
+        .and_then(|m| m.get("created_at"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let accounts = meta
+        .as_ref()
+        .and_then(|m| m.get("accounts"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    LegacyEncryptedInfo {
+        exists: true,
+        path: Some(dir.to_string_lossy().into_owned()),
+        created_at,
+        accounts,
+        size_bytes: dir_size_bytes(&dir),
+    }
+}
+
+/// Separate explicit action (#889): delete the preserved old Velta-only
+/// encrypted profiles after the user has verified the converted standard
+/// profiles. Never called automatically.
+pub fn delete_legacy_encrypted(data_dir: &Path) -> Result<u64, String> {
+    let dir = legacy_encrypted_dir(data_dir);
+    if !dir.is_dir() {
+        return Ok(0);
+    }
+    let freed = dir_size_bytes(&dir);
+    std::fs::remove_dir_all(&dir)
+        .map_err(|e| format!("failed to delete old encrypted profiles: {e}"))?;
+    log(&format!("deleted legacy encrypted profiles ({freed} bytes freed)"));
+    Ok(freed)
+}
+
+/// Effective storage mode for this install (#889).
+#[cfg(not(target_os = "android"))]
+pub fn storage_mode(data_dir: &Path) -> StorageMode {
+    resolve_storage_mode(
+        data_dir,
+        has_encrypted_any(data_dir),
+        hello_locked(data_dir) || pin_locked(data_dir),
+    )
+}
+
+#[cfg(target_os = "android")]
+pub fn storage_mode(data_dir: &Path) -> StorageMode {
+    resolve_storage_mode(data_dir, has_encrypted(data_dir), false)
+}
+
+/// Whether any encrypted database currently exists under this install.
+#[cfg(not(target_os = "android"))]
+pub fn has_encrypted_profiles(data_dir: &Path) -> bool {
+    has_encrypted_any(data_dir)
+}
+
+#[cfg(target_os = "android")]
+pub fn has_encrypted_profiles(data_dir: &Path) -> bool {
+    has_encrypted(data_dir)
+}
+
 #[cfg(not(target_os = "android"))]
 pub fn startup_with_progress(
     accounts_data_dir: &Path,
@@ -348,6 +466,12 @@ pub fn startup_with_progress(
     progress: &dyn Fn(usize, usize),
 ) -> (Option<String>, Option<KeyIssue>, bool) {
     let t0 = Instant::now();
+    // #889: standard upstream-compatible storage runs without VELTA_DB_KEY
+    // or VLTA attachment encryption, relying on OS / full-disk encryption.
+    if storage_mode(accounts_data_dir) == StorageMode::Standard {
+        log("storage mode: standard (upstream-compatible); starting keyless");
+        return (None, None, false);
+    }
     // A wrap is the key root (the keychain item was removed when it was
     // set): no keychain read at all, no new key ever.
     if hello_locked(accounts_data_dir) || pin_locked(accounts_data_dir) {
@@ -412,6 +536,10 @@ fn startup(accounts_data_dir: &Path, identity: &str) -> (Option<String>, Option<
 /// again — nothing is recreated over them.
 #[cfg(target_os = "android")]
 pub fn android_startup(accounts_root: &Path) -> Option<String> {
+    if storage_mode(accounts_root) == StorageMode::Standard {
+        log("storage mode: standard (upstream-compatible); starting keyless");
+        return None;
+    }
     let t0 = Instant::now();
     let hex = crate::android_keystore_dek();
     let report = prepare(accounts_root, hex.as_deref());

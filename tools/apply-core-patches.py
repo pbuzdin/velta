@@ -9204,6 +9204,15 @@ impl Default for AccountState {
 """,
     ),
 
+    dict(
+        id="#889 Velta-specific encrypted storage guidance (core/src/context.rs)",
+        file="core/src/context.rs",
+        applied="This profile uses Velta-only encrypted storage",
+        anchor='                let mut msg = Message::new_text(\n                    "⚠️ This profile uses experimental database encryption \\\n                     that is no longer supported. The next version of Delta Chat will not open it.\\n\\n\\\n                     👉 To keep your chats:\\n\\n\\\n                     - Export a backup via \\"Settings / Chats / Export Backup\\"\\n\\n\\\n                     - In the profile switcher, choose \\"Add Profile / I Already Have a Profile / Restore from Backup\\" and select the backup\\n\\n\\\n                     - Only if this was successful, delete the old profile"\n                        .to_string(),\n                );',
+        where="replace",
+        text='                // Velta patch (#889): replace upstream\'s misleading experimental\n                // DB encryption warning with Velta-specific guidance.\n                let mut msg = Message::new_text(\n                    "ℹ️ This profile uses Velta-only encrypted storage (SQLCipher database + encrypted attachments).\\n\\n\\\n                     Velta still supports and opens this profile, and recommends keeping a recent full backup.\\n\\n\\\n                     Because Velta-only encrypted storage is not directly readable by stock Delta Chat, moving this profile to another client requires backup/restore migration.\\n\\n\\\n                     👉 To switch to standard upstream-compatible storage (relying on OS/disk encryption):\\n\\n\\\n                     - Open \\"Privacy & security\\" → \\"Convert to upstream-compatible storage\\"\\n\\n\\\n                     - Only after verifying your chats and attachments in the converted profile, delete the old encrypted profile as a separate step"\n                        .to_string(),\n                );',
+    ),
+
 ]
 
 
