@@ -1348,7 +1348,6 @@ export class ChatView {
     const hist = document.getElementById("history");
     hist?.querySelectorAll(`.msg-row[data-from="${chat.groupAdminId}"] .msg-meta`).forEach(meta => {
       if (meta.querySelector(".admin-chip")) return;
-      const bot = meta.querySelector(".bot-chip");
       // Same slot as the render: after edited / star / bot chip.
       let anchor = meta.firstChild;
       while (anchor && anchor.nodeType === 1 && anchor.matches(".edited, .star-ico, .bot-chip")) anchor = anchor.nextSibling;
@@ -6310,7 +6309,6 @@ export class ChatView {
       filters = [{ name: t("All files"), extensions: ["*"] }];
     }
 
-    const tauri = window.__TAURI__;
     const invoke = tauriInvoke();
     if (!invoke) {
       const file = await this._pickLocalFile(kind);

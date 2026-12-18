@@ -2076,7 +2076,7 @@ export class JsonRpcCore extends EventTarget {
   // page is entirely older than the cutoff everything beyond is too, but
   // the ids are still needed), then deletes in chunks. Returns the count.
   async deleteMessagesOlderThan(chatId, cutoffMs, { onProgress = () => {} } = {}) {
-    const { accountId, accountEpoch } = this;
+    const { accountEpoch } = this;
     const ids = [];
     let beforeId = null;
     let hasMore = true;

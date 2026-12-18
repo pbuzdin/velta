@@ -11,9 +11,7 @@
 // Stamp: the commit of app/css/main.css itself (git log -1 -- app/css/main.css)
 // — stable until the CSS changes, so the file is not self-referential.
 import { readFileSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { execSync } from "node:child_process";
 
 const ROOT_URL = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, ROOT_URL), "utf8");

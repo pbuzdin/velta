@@ -80,7 +80,6 @@ const waitFor = async (pred) => { for (let i = 0; i < 200; i++) { const hit = po
 
 const DB = "/accounts/uuid-1/dc.db";
 const bytes = (s) => new TextEncoder().encode(s);
-const text = (b) => new TextDecoder().decode(b);
 const reads = () => store.reads || 0;
 
 async function boot() {
