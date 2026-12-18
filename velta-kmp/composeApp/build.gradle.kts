@@ -99,7 +99,7 @@ android {
         // downgrades. Every build is a strict upgrade, which vivo's Super
         // Care gate expects from an unknown source. Int-safe until ~5960.
         versionCode = (System.currentTimeMillis() / 60_000L).toInt()
-        versionName = "1.1.1"
+        versionName = "1.1.1-preview"
         buildConfigField("String", "VAPID_KEY", quoted(veltaVapidKey))
     }
 

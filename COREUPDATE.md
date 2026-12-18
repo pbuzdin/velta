@@ -12,6 +12,8 @@ statement in `README.md`; feature-by-feature notes per release live in
 `CORE-CAPABILITIES.MD`). 2.72.0 notes (2026-12-18; upstream tag 2026-12-17):
 small release. Upstream removed `export_self_keys` / `import_self_keys`;
 the quilt puts them back because identity backup still calls them.
+Accept-backup (#881) and the ops after the 2.72 re-anchor bring the live
+quilt to 335 operations across 49 files.
 `open()` gained an encrypted-database warning; the attachment-key derivation
 stays. No new DB migration. 2.71.0 notes (2026-12-16; upstream released the
 same day): essentially one upstream change, chatmail/core#9006 "Remove APIs
@@ -138,7 +140,7 @@ upstream replaces the whole tree and wipes them. **The quilt
 `tools/apply-core-patches.py` is the single source of truth: every Velta
 change inside `core/` must be an op there** (anchor + marker); a hand edit
 that is not an op is lost on the next re-vendor — that is how #12 and #13
-vanished in 2.63.0. Current quilt at core 2.72.0 — **315 ops in 46 files**
+vanished in 2.63.0. Current quilt at core 2.72.0 — **335 ops in 49 files**
 (intent per patch in VENDORISSUES.MD; upstream status — none implemented,
 multi-relay heading "fully automatic" upstream, escalation posture — in
 VENDORISSUES.MD "Upstream status (assessed 2026-10-29)"):

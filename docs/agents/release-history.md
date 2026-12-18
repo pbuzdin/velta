@@ -2,6 +2,31 @@
 
 Extracted from AGENTS.md (top-of-file "Shipped in" block). Engineering summaries per release; user-facing notes live in `.github/release-notes/` and the website news posts.
 
+## Shipped in v1.5.16
+
+`v1.5.16` was released on 2026-12-18 from master on core 2.72.0. It follows
+`v1.5.15` (2026-12-16). Core 2.70.0, 2.71.0, and 2.72.0 are in this tag.
+The quilt is 335 operations across 49 files.
+
+User-facing notes are `.github/release-notes/v1.5.16.md`. News:
+`https://velta.cc/news/v1-5-16.html`.
+
+The Kotlin preview is `versionName` 1.1.1-preview, package `org.velta.kmp`.
+It installs beside the Tauri app. The desktop package version stays `1.1.1`
+because the installer version cannot carry a suffix.
+
+| Area | Issue / change | Landed solution and regression constraint |
+|---|---|---|
+| Receive a profile by showing a QR | #881, #883 | The empty device shows `DCACCEPT1:` and listens. The phone scans and calls `send_backup`. The phone confirms, stays signed in, and keeps the profile. Same network. The old pull stays: the device that has the profile shows `DCBACKUP` and the new device scans. Do not swap those directions. The welcome button is "Show a QR to receive a profile". |
+| QR V mark | #884 | `.qr-self` stays at 50% / 43.65% of the card. The glyph is `width: 74%` and `translateY(4%)` so the point is not on the rim. Do not move the circle to 50%. |
+| Chat-list reaction preview | #851, #885 | The preview toggle and `ui.velta.reaction_preview` stay. In-chat reaction notice rows, the notice toggle, and `ReactionNotices.kt` are gone. `REACTION_PREVIEW_KEY` lives on `AppModel`. |
+| Edited mark, hidden reaction mail | #872, #871 | KMP marks an edited message. A reaction or edit mail is not appended as its own row. |
+| Relay retry follow-ups | #856, #857, #858, #864 | The relay chosen by "retry on another relay" is pinned for that send and the live SMTP attempt is aborted. An unbound connect miss spends no retry budget. A blocked relay fails after the budget. The web stuck-send gate reads the platform network state. |
+| Crop frame | #850 | The frame is placed in layout pixels so it covers the image at any interface scale. |
+| KMP chat across reconnect | #854 | The open chat is kept when the core reconnects. An account switch waits out before sync-only. |
+| Dash mention text | #862 | A post that mentions a dash link keeps its text. |
+| Core 2.70–2.72 | #845, #849, #875 | 2.71 archives admin groups (#177): those chats route as ordinary groups. 2.72 keeps `export_self_keys` / `import_self_keys` for identity backup. No new DB migration in 2.72. |
+
 ## Shipped in v1.5.15
 
 `v1.5.15` was released on 2026-12-16 from master on core 2.69.0. It follows

@@ -12,7 +12,7 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 ---
 
-**Unreleased: v1.5.16 (untagged).** The version on master is 1.5.16; `v1.5.15` is the latest release. What landed in that release is listed in [docs/agents/release-history.md](agents/release-history.md) and, user-facing, in `.github/release-notes/v1.5.15.md`.
+**Shipped in v1.5.16** (2026-12-18). It is everything on master after `v1.5.15` (2026-12-16), including core 2.72.0. User-facing notes are `.github/release-notes/v1.5.16.md`. The engineering summary is [docs/agents/release-history.md](docs/agents/release-history.md). The Kotlin preview is `versionName` 1.1.1-preview (`org.velta.kmp`), installed beside the Tauri app.
 
 ---
 
@@ -54,7 +54,7 @@ build/test commands, and conventions as they actually exist in this checkout.
   Velta Dash offers a file over 6 MB to a proven 1:1 contact and can fetch a received card. Open unseals the blob. Android only, and only when the bundled shim includes Dash.
     Two-pane chat layout from 721dp on tablets and desktop windows, like the web (#805, web #801).
 Desktop has no PIN.
-  `versionName` is 1.1.1. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
+  `versionName` is 1.1.1-preview. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
   from deltachat-android or ArcaneChat Android may be reused: keep
   copyright headers, add an upstream path and a commit comment, and list
   each source in `velta-kmp/THIRD_PARTY.md`. Next is N4 (release signing;
@@ -230,7 +230,7 @@ quilt `tools/apply-core-patches.py`** (anchor + marker ops; never hand-edit
 `core/`, never apply the wasm series in `docs/research/wasm-patches/` to
 production `core/`). The 2.63.0 re-vendor (2aac743) silently dropped two
 hand-made core edits that were never quilt ops (#12, #13 below); v1.4.64
-shipped without them. Restored 2026-10-10. Current quilt at core 2.72.0 (315 ops, 46 files;
+shipped without them. Restored 2026-10-10. Current quilt at core 2.72.0 (335 ops, 49 files;
 intent in VENDORISSUES.MD):
 
 **Refer to core patches by their GitHub tracker issue (e.g. #250), not the quilt op number.** Quilt numbers (#20, #23…) are not clickable and collide with old issue numbers. Use them only where the applicator or series files need them (op ids, `VENDORISSUES.MD` section numbers), and put the issue next to them: "#250 (quilt #29)". Closed #178 still tracks the live quilt #20 and #22-attachment ops, and closed #189 tracks quilt #24. They stay closed because the feature shipped. Wasm series work is tracked in #112 (closed) and #261.

@@ -120,6 +120,13 @@ a profile already exists: `beginBackupImport` adds an unconfigured account
 again if the import fails. The receive path is `receiveSecondDeviceProfile`,
 shared with the splash.
 
+Since v1.5.16 a device with no camera can do the opposite (#881, #883).
+The empty device shows `DCACCEPT1:` ("Show a QR to receive a profile") and
+listens. The phone scans that QR and calls `send_backup`. The phone confirms,
+because the copy includes keys, and stays signed in. Same network. Do not
+describe this as the computer scanning the phone. The V on the card circle
+is `.qr-self` at 50% / 43.65%, glyph at 74% width (#884).
+
 ## Notification permission hang (do not regress)
 
 `tauri-plugin-notification`'s `requestPermission()` can hang forever on

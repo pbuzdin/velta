@@ -8,6 +8,20 @@ A cross-platform **Delta Chat** client built as a single PWA-ish web app wrapped
 
 Android needs an arm64 phone; you can also get it and its updates through F-Droid from [our own repository](#install). Windows is the x64 installer. macOS is a universal test build that isn't notarized yet: install it with `brew install --cask pbuzdin/velta/velta`, or see [Install](#install) before the first launch of the DMG. Linux is x86_64 and needs glibc 2.36 or newer (Debian 12, Ubuntu 23.04, Arch); it does not self-update yet — see [Install](#install). Other files and older versions are on the [releases page](https://github.com/pbuzdin/velta/releases).
 
+## What's in 1.5.16
+
+Notes: [.github/release-notes/v1.5.16.md](.github/release-notes/v1.5.16.md). News: [velta.cc/news/v1-5-16](https://velta.cc/news/v1-5-16.html).
+
+A computer with no camera can show a QR code. The phone scans it and copies the profile onto the computer. The phone asks first and stays signed in. The V mark sits inside that QR's circle. The older direction still works: the device that already has the profile shows its QR, and the new device scans it.
+
+The chat list can show who reacted to the latest message. Edited messages are marked in the Kotlin app. A reaction or an edit no longer shows up as its own message.
+
+Chatmail core is 2.72.0. Admin-group controls from earlier builds are off; those chats are ordinary groups. Identity backup still exports and imports your own keys.
+
+A retry on another relay stays on that relay. A relay that never connects does not use up the retry count, and a blocked relay fails once the budget is spent.
+
+The Kotlin Android app is a preview, version 1.1.1-preview. It installs beside Velta, not over it: [Velta KMP 1.1.1-preview](https://github.com/pbuzdin/velta/releases/tag/kmp-1.1.1-preview).
+
 ## What it is
 
 Velta shares one web frontend (`app/`) between:
@@ -18,7 +32,7 @@ Velta shares one web frontend (`app/`) between:
 - **Android mobile** — the same Tauri 2 app, but the Delta Chat core runs in-process inside the APK. A foreground service keeps sync (and notifications) running after the app is backgrounded.
 - **Browser/PWA** — the same frontend as a static site with a WebAssembly build of the Delta Chat core in the tab. Mail rides a WebSocket proxy on a chatmail relay (the PWA origin and the proxy host can differ). A public build lives at [velta.cc/web](https://velta.cc/web); host your own: [docs/pwa-self-host.md](docs/pwa-self-host.md), one-command proxy: [docs/deploy-pwa-websocket-proxy.md](docs/deploy-pwa-websocket-proxy.md). Serving `app/` without the wasm dist falls back to a mock core (UI smoke test).
 
-The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.72.0`, vendored in `core/` and carried with Velta's patch series: 315 quilt operations across 46 files, in patches #10 onwards (relay controls, encryption at rest, reply-thread and stall fixes, transfer and sync additions), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
+The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.72.0`, vendored in `core/` and carried with Velta's patch series: 335 quilt operations across 49 files, in patches #10 onwards (relay controls, encryption at rest, reply-thread and stall fixes, transfer and sync additions), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
 
 ## Screenshots
 
