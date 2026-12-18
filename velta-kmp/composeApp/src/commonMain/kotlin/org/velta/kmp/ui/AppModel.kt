@@ -48,6 +48,9 @@ class AppModel(
         /** #57 chip bar (web index.html:48-54, in order). */
         val CHAT_CATEGORIES = listOf("all", "unread", "people", "groups", "channels", "bots", "system")
 
+        /** Chat-list reaction overlay. Absent or anything but "0" is on. */
+        private const val REACTION_PREVIEW_KEY = "velta-reaction-preview"
+
         /** Invite-link domains (web BUILTIN_HOSTS, invites.js:15 — velta.cc
          * default-first; mirrors AndroidManifest intent filters). */
         val INVITE_HOSTS = BUILTIN_INVITE_HOSTS
