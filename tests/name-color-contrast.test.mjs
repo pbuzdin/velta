@@ -20,7 +20,7 @@ const hue = rgb => { const [r, g, b] = rgb.map(v => v / 255), mx = Math.max(r, g
   if (!d) return null; const h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; return (h * 60 + 360) % 360 };
 const hueDist = (a, b) => a == null || b == null ? 0 : Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
 // names whose hash lands on every hue
-const NAMES = []; { const seen = new Set(); for (let i = 0; seen.size < 360 && i < 200000; i++) { const n = "p" + i; let h = 0; for (const ch of n) h = (h * 31 + ch.charCodeAt(0)) >>> 0; if (!seen.has(h % 360)) { seen.add(h % 360); NAMES.push(n) } } }
+const NAMES = []; { const seen = new Set(); for (let i = 0; seen.size < 360 && i < 200000; i++) { const n = "p" + i; let h = 0; for (const ch of n) h = (h * 31 + ch.charCodeAt(0)) >>> 0; if (!seen.has(h % 360)) { seen.add(h % 360); NAMES.push(n); } } }
 const GRID = []; for (let h = 0; h < 360; h += 15) for (const l of [35, 45, 55, 65, 75]) GRID.push(`hsl(${h} 55% ${l}%)`);
 const MOCK = ["#c6853f", "#3f8fc6", "#6a5acd", "#4fae4f", "#c65a8e", "#7d8a99", "#5aa2e6", "#777"];
 

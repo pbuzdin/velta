@@ -511,7 +511,7 @@ test("Send never waits forever: a stalled route check, health call or offer time
   let offer = hang;  // xfer_offer
   ui.initXferUi({
     core,
-    invoke: async (cmd, args) => (cmd === "xfer_health" ? health(args) : cmd === "xfer_offer" ? offer(args) : null),
+    invoke: async (cmd, args) => (cmd === "xfer_health" ? health() : cmd === "xfer_offer" ? offer() : null),
     sendText: async () => ({}), sendFile: async () => {},
     metadata: hang, // get_server_metadata: core lock held, or a dead network
     listen: async () => {},

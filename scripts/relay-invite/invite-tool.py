@@ -51,7 +51,8 @@ def domain():
     # chatmail.ini is TOML-ish (bare top-level keys) — regex the one key we
     # need instead of pulling in a parser or the chatmaild venv
     import re
-    text = open("/usr/local/lib/chatmaild/chatmail.ini").read()
+    with open("/usr/local/lib/chatmaild/chatmail.ini") as fh:
+        text = fh.read()
     m = re.search(r'^mail_domain\s*=\s*["\']?([^"\'\n#]+)', text, re.M)
     return m.group(1).strip() if m else ""
 

@@ -3,6 +3,7 @@
 // browser (the rig re-runs the round-trip in Chromium via the same module).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   wrapIdentityBundle,
   unwrapIdentityBundle,
@@ -87,7 +88,6 @@ test("base64 helpers round-trip binary bytes", () => {
 //     marks the account configured and would short-circuit the login proof).
 const appSrc = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8")
   .replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
-import { readFileSync } from "node:fs";
 
 test("restore flow ordering: unwrap-first, configure-before-keys, stray rollback", () => {
   const start = appSrc.indexOf("async function runIdentityRestore(");
