@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta 1.5.16: a computer shows a QR, the phone sends the profile — Velta</title>
+  <meta name="description" content="A computer with no camera shows a QR code. The phone scans it and copies the profile across, then stays signed in. Chatmail core is 2.72.0, and a Kotlin preview installs beside the main app.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+    <p><a href="/news">News</a></p>
+    <p class="kicker">Release</p>
+    <h1>Velta 1.5.16: a computer shows a QR, the phone sends the profile</h1>
+    <p><time datetime="2026-12-18">18 December 2026</time> · 3 min read</p>
+    <p>A computer with no camera shows a QR code. The phone scans it and copies the profile across, then stays signed in. Chatmail core is 2.72.0, and a Kotlin preview installs beside the main app.</p>
+    <div class="body">
+<p>1.5.16 follows 1.5.15. The new way to add a second device starts on the computer, because a desktop often has no camera. The chatmail core moves from 2.69.0 to 2.72.0.</p>
+<h2>Show a QR, receive a profile</h2>
+<p><strong>The empty device shows the code.</strong> On a computer with no camera, an empty profile can show a QR code. The phone scans it and copies messages, contacts, and keys onto that computer. The phone asks before it sends, because the copy includes the keys, and the phone stays signed in. Both devices need to be on the same network. On the welcome screen the button is "Show a QR to receive a profile" (<a href="https://github.com/pbuzdin/velta/pull/881">#881</a>, <a href="https://github.com/pbuzdin/velta/pull/883">#883</a>).</p>
+<p><strong>The older way still works.</strong> The device that already has the profile shows its QR, and the new device scans it.</p>
+<p><strong>The V sits in the circle.</strong> The mark on that QR is the cropped logo, so it used to stretch to the rim of the circle. It is inset now (<a href="https://github.com/pbuzdin/velta/pull/884">#884</a>).</p>
+<h2>Reactions, edits, and relays</h2>
+<p><strong>The chat list can show a reaction.</strong> Settings can show who reacted to the latest message in the chat list. The separate in-chat "someone reacted" lines are not in this release (<a href="https://github.com/pbuzdin/velta/pull/851">#851</a>, <a href="https://github.com/pbuzdin/velta/pull/885">#885</a>).</p>
+<p><strong>Edited messages are marked</strong> in the Kotlin app (<a href="https://github.com/pbuzdin/velta/pull/872">#872</a>). A reaction or an edit no longer appears as its own message (<a href="https://github.com/pbuzdin/velta/pull/871">#871</a>).</p>
+<h2>A retry that stays put</h2>
+<p><strong>Retry stays on the relay you picked.</strong> "Retry on another relay" pins that relay for the rest of the send and drops the live attempt on the old one (<a href="https://github.com/pbuzdin/velta/pull/864">#864</a>). A relay that never connects does not use up the retry count. A relay that accepts the connection and then stalls still fails once the budget is spent, instead of hanging (<a href="https://github.com/pbuzdin/velta/pull/856">#856</a>, <a href="https://github.com/pbuzdin/velta/pull/857">#857</a>). In the browser, the stuck-send check uses the real network state (<a href="https://github.com/pbuzdin/velta/pull/858">#858</a>).</p>
+<h2>Core 2.72.0</h2>
+<p>Chatmail core is 2.72.0 (<a href="https://github.com/pbuzdin/velta/pull/845">#845</a>, <a href="https://github.com/pbuzdin/velta/pull/849">#849</a>, <a href="https://github.com/pbuzdin/velta/pull/875">#875</a>). Admin-group controls from earlier builds are off; those chats are ordinary groups. Identity backup still exports and imports your own keys. The patch series is listed on <a href="/core/">velta.cc/core</a>.</p>
+<h2>Kotlin preview</h2>
+<p><strong>Velta for Android (Kotlin) 1.1.1-preview</strong> installs beside the main Velta app (<code>org.velta.kmp</code>), not over it. It can scan the receive QR and send the profile. An open chat stays open when the core reconnects (<a href="https://github.com/pbuzdin/velta/pull/854">#854</a>). The preview build is on <a href="https://github.com/pbuzdin/velta/releases/tag/kmp-1.1.1-preview">Velta KMP 1.1.1-preview</a>.</p>
+<h2>Also in this release</h2>
+<ul>
+<li><strong>The crop frame stays on the picture</strong> when the interface scale is not 100% (<a href="https://github.com/pbuzdin/velta/pull/850">#850</a>).</li>
+<li><strong>A Dash post that mentions the dash link keeps its text</strong> (<a href="https://github.com/pbuzdin/velta/pull/862">#862</a>).</li>
+</ul>
+<ul>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/v1.5.16">Release notes</a></li>
+<li><a href="https://github.com/pbuzdin/velta/compare/v1.5.15...v1.5.16">Compare 1.5.15 with 1.5.16</a></li>
+</ul>
+    </div>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Comparison</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
