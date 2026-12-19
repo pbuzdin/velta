@@ -63,14 +63,18 @@ const ALPN_V2: &[u8] = b"/velta/p2p/2";
 /// Protocol 3: v2 frames, plus raw 1:1 file chunks (no base64 JSON). A peer
 /// that only offers v2 or v1 never sees the raw marker.
 const ALPN_V3: &[u8] = b"/velta/p2p/3";
+/// Protocol 4 (#891): v3 frames, plus raw binary group-media chunks (marker
+/// 0x02). A peer that only offers v3, v2 or v1 never sees that marker.
+const ALPN_V4: &[u8] = b"/velta/p2p/4";
 /// ALPNs this build accepts and offers, preferred first. The first entry is
 /// the primary ALPN of an outgoing dial, the rest are fallbacks.
 fn default_alpns() -> Vec<Vec<u8>> {
-    vec![ALPN_V3.to_vec(), ALPN_V2.to_vec(), ALPN_V1.to_vec()]
+    vec![ALPN_V4.to_vec(), ALPN_V3.to_vec(), ALPN_V2.to_vec(), ALPN_V1.to_vec()]
 }
 /// Protocol number of an established connection (negotiated ALPN).
 fn proto_of(conn: &Connection) -> u8 {
     match conn.alpn() {
+        a if a == ALPN_V4 => 4,
         a if a == ALPN_V3 => 3,
         a if a == ALPN_V2 => 2,
         _ => 1,
@@ -236,6 +240,12 @@ enum Frame {
     GroupFileBegin { gid: String, id: String, ts: u64, name: String, size: u64, mime: String, #[serde(default)] caption: String },
     GroupFileChunk { gid: String, id: String, data: String },
     GroupFileEnd { gid: String, id: String },
+    /// #891: raw group chunk on the session channel. Protocol 4 writes it as
+    /// a length-prefixed blob (marker 0x02); it is never JSON on the wire and
+    /// a v2/v3 session gets a base64 [`Frame::GroupFileChunk`] instead.
+    /// Internal only: skipped by serde, so a JSON line naming it is `Unknown`.
+    #[serde(skip)]
+    GroupFileBytes { gid: String, id: String, data: Vec<u8> },
     /// "The largest group I understand" (sent once per v2 session, right after
     /// the opening Ping). A 1.4.56/57 peer skips it as an unknown frame and
     /// never sends one, so a missing value means "at most 4".
@@ -262,6 +272,7 @@ impl Frame {
                 | Frame::Typing { gid: Some(_), .. }
                 | Frame::GroupFileBegin { .. }
                 | Frame::GroupFileChunk { .. }
+                | Frame::GroupFileBytes { .. }
                 | Frame::GroupFileEnd { .. }
         )
     }
@@ -271,7 +282,10 @@ impl Frame {
     fn is_group_file(&self) -> bool {
         matches!(
             self,
-            Frame::GroupFileBegin { .. } | Frame::GroupFileChunk { .. } | Frame::GroupFileEnd { .. }
+            Frame::GroupFileBegin { .. }
+                | Frame::GroupFileChunk { .. }
+                | Frame::GroupFileBytes { .. }
+                | Frame::GroupFileEnd { .. }
         )
     }
 }
@@ -437,6 +451,22 @@ const GROUP_FILE_CHUNK: usize = 96 * 1024;
 /// path and still one frame). Older peers stay at [`GROUP_FILE_CHUNK`] so the
 /// base64 line fits in [`MAX_FRAME`].
 const FILE_CHUNK_RAW: usize = 192 * 1024;
+
+/// Raw bytes per group chunk on this session: 192 KiB raw on protocol 4,
+/// 96 KiB base64 JSON on v2/v3.
+fn group_chunk_raw(proto: u8) -> usize {
+    if proto >= 4 { FILE_CHUNK_RAW } else { GROUP_FILE_CHUNK }
+}
+
+/// The group chunk frame for this session. Only protocol 4 carries the raw
+/// frame (written with marker 0x02); v2/v3 keep base64 `GroupFileChunk`.
+fn group_chunk_frame(proto: u8, gid: &str, id: &str, raw: &[u8]) -> Frame {
+    if proto >= 4 {
+        Frame::GroupFileBytes { gid: gid.to_string(), id: id.to_string(), data: raw.to_vec() }
+    } else {
+        Frame::GroupFileChunk { gid: gid.to_string(), id: id.to_string(), data: BASE64.encode(raw) }
+    }
+}
 
 fn chunk_raw(proto: u8) -> usize {
     if proto >= 3 { FILE_CHUNK_RAW } else { GROUP_FILE_CHUNK }
@@ -817,7 +847,7 @@ struct PeersFile {
 struct LiveHandle {
     id: u64,
     tx: mpsc::UnboundedSender<Frame>,
-    /// Negotiated protocol of this session (1, 2, or 3).
+    /// Negotiated protocol of this session (1, 2, 3, or 4).
     proto: u8,
     /// Backpressure for bulk group media: see [`GROUP_FILE_CREDITS`].
     credits: Arc<tokio::sync::Semaphore>,
@@ -2494,6 +2524,25 @@ impl P2p {
                         credits.add_permits(1);
                         continue;
                     }
+                    if let Frame::GroupFileBytes { gid, id, data } = frame {
+                        // #891: raw group chunks only ever go out on a v4
+                        // session. The group sender picks the frame from the
+                        // link's protocol; should a raw frame still reach an
+                        // older session's queue, it is downgraded to the
+                        // base64 JSON chunk that session understands.
+                        let n = data.len() as u64;
+                        let ok = if proto >= 4 {
+                            write_raw_group_chunk(&mut send, &gid, &id, &data).await.is_ok()
+                        } else {
+                            write_json(&mut send, &Frame::GroupFileChunk { gid, id: id.clone(), data: BASE64.encode(&data) }).await.is_ok()
+                        };
+                        if !ok {
+                            break;
+                        }
+                        credits.add_permits(1);
+                        self.group_file_wrote(node_id, &id, n);
+                        continue;
+                    }
                     if let Frame::FileBegin { id, size, .. } = &frame {
                         send_progress.lock().unwrap().insert(id.clone(), (0, *size));
                     }
@@ -2887,6 +2936,7 @@ impl P2p {
             | Frame::GroupCaps { .. }
             | Frame::GroupFileBegin { .. }
             | Frame::GroupFileChunk { .. }
+            | Frame::GroupFileBytes { .. }
             | Frame::GroupFileEnd { .. } => {}
             // A newer peer's frame type: ignore it, keep the session.
             Frame::Unknown => {}
@@ -5062,7 +5112,8 @@ impl P2p {
             link.tx
                 .send(Frame::GroupFileBegin { gid: gid.clone(), id: id.clone(), ts, name, size, mime, caption })
                 .map_err(|_| closed())?;
-            let mut buf = vec![0u8; GROUP_FILE_CHUNK];
+            // Per member session: raw 192 KiB chunks on v4, base64 96 KiB on v2/v3.
+            let mut buf = vec![0u8; group_chunk_raw(link.proto)];
             let mut total = 0u64;
             loop {
                 let mut n = 0;
@@ -5083,7 +5134,7 @@ impl P2p {
                 let permit = link.credits.acquire().await.map_err(|_| closed())?;
                 permit.forget();
                 link.tx
-                    .send(Frame::GroupFileChunk { gid: gid.clone(), id: id.clone(), data: BASE64.encode(&buf[..n]) })
+                    .send(group_chunk_frame(link.proto, &gid, &id, &buf[..n]))
                     .map_err(|_| closed())?;
             }
             if total != size {
@@ -5193,28 +5244,74 @@ impl P2p {
         }
     }
 
+    /// Drops the inbound group transfer `key` of group `gid` and its partial.
+    fn drop_group_chunk_transfer(&self, key: &(NodeId, String), gid: &str) {
+        let mut rx = self.rx_files.lock().unwrap();
+        if rx.get(key).is_some_and(|t| t.gid.as_deref() == Some(gid)) {
+            let t = rx.remove(key).expect("present");
+            let _ = std::fs::remove_file(&t.partial);
+        }
+    }
+
+    /// Common validated receive path of one decoded group chunk, whether it
+    /// arrived as base64 `GroupFileChunk` (v2/v3) or raw `GroupFileBytes`
+    /// (v4, #891): gid/transfer-id keying, the declared-size bound, the
+    /// partial write, progress, and cleanup of the partial on any failure.
+    fn recv_group_chunk(&self, key: &(NodeId, String), gid: &str, node: &str, id: String, bytes: &[u8]) {
+        let mut rx = self.rx_files.lock().unwrap();
+        let Some(t) = rx.get_mut(key).filter(|t| t.gid.as_deref() == Some(gid)) else { return };
+            if t.got + bytes.len() as u64 > t.size {
+                let t = rx.remove(key).expect("present");
+                let _ = std::fs::remove_file(&t.partial);
+                return;
+            }
+            use std::io::Write;
+            let wrote = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&t.partial)
+                .and_then(|mut f| f.write_all(bytes))
+                .is_ok();
+            if !wrote {
+                let t = rx.remove(key).expect("present");
+                let _ = std::fs::remove_file(&t.partial);
+                return;
+            }
+            t.got += bytes.len() as u64;
+            self.sink.emit(json!({
+                "kind": "group-file-progress", "gid": gid, "from": node, "id": id,
+                "dir": "recv", "got": t.got, "size": t.size,
+            }));
+    }
+
     /// Receive path of a group media frame. Same hygiene as 1:1 (safe ids,
     /// per-peer and global limits, sanitized names, size check on completion)
     /// with the smaller cap, and only from a live protocol-2 session of a
     /// current member of a group we are still in.
     fn on_group_file(&self, from: NodeId, frame: Frame, tx: &FrameTx) {
         let gid = match &frame {
-            Frame::GroupFileBegin { gid, .. } | Frame::GroupFileChunk { gid, .. } | Frame::GroupFileEnd { gid, .. } => {
-                gid.clone()
-            }
+            Frame::GroupFileBegin { gid, .. }
+            | Frame::GroupFileChunk { gid, .. }
+            | Frame::GroupFileBytes { gid, .. }
+            | Frame::GroupFileEnd { gid, .. } => gid.clone(),
             _ => return,
         };
-        let allowed = {
+        let proto = {
             let inner = self.inner.lock().unwrap();
-            let proto = inner
+            inner
                 .peers
                 .get(&from)
                 .and_then(|p| p.live.iter().find(|h| h.tx.same_channel(tx)))
-                .map_or(0, |h| h.proto);
+                .map_or(0, |h| h.proto)
+        };
+        let allowed = {
+            let inner = self.inner.lock().unwrap();
             proto >= 2 && inner.groups.get(&gid).is_some_and(|r| !r.removed && r.state.contains(&from))
         };
         let fid = match &frame {
-            Frame::GroupFileBegin { id, .. } | Frame::GroupFileChunk { id, .. } | Frame::GroupFileEnd { id, .. } => id.clone(),
+            Frame::GroupFileBegin { id, .. }
+            | Frame::GroupFileChunk { id, .. }
+            | Frame::GroupFileBytes { id, .. }
+            | Frame::GroupFileEnd { id, .. } => id.clone(),
             _ => return,
         };
         if !allowed {
@@ -5266,37 +5363,24 @@ impl P2p {
                 }
             }
             Frame::GroupFileChunk { id, data, .. } => {
-                let mut rx = self.rx_files.lock().unwrap();
-                let Some(t) = rx.get_mut(&key).filter(|t| t.gid.as_deref() == Some(gid.as_str())) else { return };
                 let bytes = match BASE64.decode(data.as_bytes()) {
                     Ok(b) => b,
                     Err(_) => {
-                        let t = rx.remove(&key).expect("present");
-                        let _ = std::fs::remove_file(&t.partial);
+                        self.drop_group_chunk_transfer(&key, &gid);
                         return;
                     }
                 };
-                if t.got + bytes.len() as u64 > t.size {
-                    let t = rx.remove(&key).expect("present");
-                    let _ = std::fs::remove_file(&t.partial);
+                self.recv_group_chunk(&key, &gid, &node, id, &bytes);
+            }
+            Frame::GroupFileBytes { id, data, .. } => {
+                // #891: the raw group marker is a protocol-4 feature. The
+                // session reader already refuses it below v4; this guards
+                // the frame path too.
+                if proto < 4 {
+                    self.drop_group_chunk_transfer(&key, &gid);
                     return;
                 }
-                use std::io::Write;
-                let wrote = std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&t.partial)
-                    .and_then(|mut f| f.write_all(&bytes))
-                    .is_ok();
-                if !wrote {
-                    let t = rx.remove(&key).expect("present");
-                    let _ = std::fs::remove_file(&t.partial);
-                    return;
-                }
-                t.got += bytes.len() as u64;
-                self.sink.emit(json!({
-                    "kind": "group-file-progress", "gid": gid, "from": node, "id": id,
-                    "dir": "recv", "got": t.got, "size": t.size,
-                }));
+                self.recv_group_chunk(&key, &gid, &node, id, &data);
             }
             Frame::GroupFileEnd { id, .. } => {
                 let t = {
@@ -5465,13 +5549,23 @@ impl Framer {
         self.read_json_frame(recv).await.map(Some)
     }
 
-    /// JSON frames, or a protocol-3 raw file chunk (leading 0x01).
+    /// JSON frames, a protocol-3+ raw 1:1 file chunk (leading 0x01), or a
+    /// protocol-4 raw group chunk (leading 0x02, #891).
     async fn read_session(&mut self, recv: &mut RecvStream, proto: u8) -> Result<Option<Frame>> {
         if self.buf.is_empty() {
             self.pull(recv).await?;
         }
         if proto >= 3 && self.buf.first() == Some(&RAW_CHUNK_MARK) {
             return self.read_raw_chunk(recv).await.map(Some);
+        }
+        if self.buf.first() == Some(&RAW_GROUP_CHUNK_MARK) {
+            // The group raw marker is only defined on v4 sessions; on an
+            // older session it is a protocol violation and ends the session
+            // (its inbound partials are dropped with it).
+            if proto < 4 {
+                bail!("raw group chunk on a pre-v4 session");
+            }
+            return self.read_raw_group_chunk(recv).await.map(Some);
         }
         self.read_json_frame(recv).await.map(Some)
     }
@@ -5504,6 +5598,16 @@ impl Framer {
 }
 
 const RAW_CHUNK_MARK: u8 = 0x01;
+/// #891: raw group chunk marker, protocol 4 only. Layout (lengths as in the
+/// 0x01 format): `0x02 | gid_len: u8 | gid | id_len: u8 | id | len: u32 BE | payload`.
+const RAW_GROUP_CHUNK_MARK: u8 = 0x02;
+/// Longest gid / transfer id in a raw group chunk (ids are at most 64 bytes).
+const MAX_RAW_GROUP_ID: usize = 64;
+
+/// A gid or transfer id of a raw group chunk: 1..=64 bytes of UTF-8.
+fn raw_group_id_ok(b: &[u8]) -> bool {
+    !b.is_empty() && b.len() <= MAX_RAW_GROUP_ID && std::str::from_utf8(b).is_ok()
+}
 
 async fn write_raw_chunk(send: &mut SendStream, id: &str, data: &[u8]) -> Result<()> {
     let idb = id.as_bytes();
@@ -5517,6 +5621,92 @@ async fn write_raw_chunk(send: &mut SendStream, id: &str, data: &[u8]) -> Result
     hdr[2..n].copy_from_slice(idb);
     hdr[n..n + 4].copy_from_slice(&(data.len() as u32).to_be_bytes());
     send.write_all(&hdr[..n + 4]).await?;
+    send.write_all(data).await?;
+    Ok(())
+}
+
+/// Parses one raw group chunk (leading 0x02) from the front of `buf`.
+/// `Ok(None)`: the chunk is not complete yet. Every length is checked as soon
+/// as its field is present, before the bytes it describes are waited for or
+/// copied, so a malformed header never makes the reader buffer or allocate
+/// more than one maximal chunk.
+fn parse_raw_group_chunk(buf: &[u8]) -> Result<Option<(Frame, usize)>> {
+    if buf.len() < 2 {
+        return Ok(None);
+    }
+    if buf[0] != RAW_GROUP_CHUNK_MARK {
+        bail!("bad group chunk marker");
+    }
+    let gid_len = buf[1] as usize;
+    if gid_len == 0 || gid_len > MAX_RAW_GROUP_ID {
+        bail!("bad group chunk gid");
+    }
+    if buf.len() < 3 + gid_len {
+        return Ok(None);
+    }
+    let id_len = buf[2 + gid_len] as usize;
+    if id_len == 0 || id_len > MAX_RAW_GROUP_ID {
+        bail!("bad group chunk id");
+    }
+    let id_at = 3 + gid_len;
+    let len_at = id_at + id_len;
+    if buf.len() < len_at + 4 {
+        return Ok(None);
+    }
+    let gid = std::str::from_utf8(&buf[2..2 + gid_len]).context("group chunk gid")?.to_string();
+    let id = std::str::from_utf8(&buf[id_at..len_at]).context("group chunk id")?.to_string();
+    let len = u32::from_be_bytes(buf[len_at..len_at + 4].try_into().unwrap()) as usize;
+    if len > FILE_CHUNK_RAW {
+        bail!("group chunk too large");
+    }
+    let start = len_at + 4;
+    let total = start + len;
+    if buf.len() < total {
+        return Ok(None);
+    }
+    let data = buf[start..total].to_vec();
+    Ok(Some((Frame::GroupFileBytes { gid, id, data }, total)))
+}
+
+/// Bytes of one raw group chunk header + payload, as written on the wire.
+#[cfg(test)]
+fn raw_group_chunk_bytes(gid: &[u8], id: &[u8], declared: u32, payload: &[u8]) -> Vec<u8> {
+    let mut v = vec![RAW_GROUP_CHUNK_MARK, gid.len() as u8];
+    v.extend_from_slice(gid);
+    v.push(id.len() as u8);
+    v.extend_from_slice(id);
+    v.extend_from_slice(&declared.to_be_bytes());
+    v.extend_from_slice(payload);
+    v
+}
+
+impl Framer {
+    /// Reads one raw group chunk (leading 0x02 already in the buffer).
+    async fn read_raw_group_chunk(&mut self, recv: &mut RecvStream) -> Result<Frame> {
+        loop {
+            if let Some((frame, total)) = parse_raw_group_chunk(&self.buf)? {
+                self.buf.drain(..total);
+                return Ok(frame);
+            }
+            self.pull(recv).await?;
+        }
+    }
+}
+
+/// Writes one raw group chunk (protocol 4 sessions only).
+async fn write_raw_group_chunk(send: &mut SendStream, gid: &str, id: &str, data: &[u8]) -> Result<()> {
+    let (gb, ib) = (gid.as_bytes(), id.as_bytes());
+    if !raw_group_id_ok(gb) || !raw_group_id_ok(ib) || data.len() > FILE_CHUNK_RAW {
+        bail!("bad raw group chunk");
+    }
+    let mut hdr = Vec::with_capacity(3 + gb.len() + ib.len() + 4);
+    hdr.push(RAW_GROUP_CHUNK_MARK);
+    hdr.push(gb.len() as u8);
+    hdr.extend_from_slice(gb);
+    hdr.push(ib.len() as u8);
+    hdr.extend_from_slice(ib);
+    hdr.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    send.write_all(&hdr).await?;
     send.write_all(data).await?;
     Ok(())
 }
@@ -6284,10 +6474,10 @@ mod tests {
         wait_for(b_rx, 20, |e| e["kind"] == "ack" && e["id"] == m2["id"]);
     }
 
-    /// Two current builds negotiate ALPN v3, remember it per session and per
-    /// persisted peer, and 1:1 chat works exactly as before.
+    /// Two current builds negotiate ALPN v4 (#891), remember it per session
+    /// and per persisted peer, and 1:1 chat works exactly as before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn existing_pair_and_chat_still_passes_on_alpn_v3() {
+    async fn existing_pair_and_chat_still_passes_on_alpn_v4() {
         let (alice, alice_rx) = start("alice-v3").await;
         let (bob, bob_rx) = start("bob-v3").await;
         let (alice_id, bob_id) = (alice.node_id(), bob.node_id());
@@ -6297,13 +6487,13 @@ mod tests {
         wait_for(&alice_rx, 15, |e| e["kind"] == "pairing");
         chat_roundtrip(&alice, &alice_rx, &bob, &bob_rx).await;
 
-        assert_eq!(proto_seen(&bob, &alice_id), (3, 3), "dialer side");
-        assert_eq!(proto_seen(&alice, &bob_id), (3, 3), "accepting side");
+        assert_eq!(proto_seen(&bob, &alice_id), (4, 4), "dialer side");
+        assert_eq!(proto_seen(&alice, &bob_id), (4, 4), "accepting side");
         let live_protos = |p: &Arc<P2p>, o: &NodeId| -> Vec<u8> {
             p.inner.lock().unwrap().peers[o].live.iter().map(|h| h.proto).collect()
         };
-        assert!(live_protos(&alice, &bob_id).iter().all(|p| *p == 3));
-        assert!(live_protos(&bob, &alice_id).iter().all(|p| *p == 3));
+        assert!(live_protos(&alice, &bob_id).iter().all(|p| *p == 4));
+        assert!(live_protos(&bob, &alice_id).iter().all(|p| *p == 4));
     }
 
     /// A released 1.4.x build only knows ALPN v1. Pairing and chat must keep
@@ -9054,4 +9244,355 @@ mod tests {
         };
         assert!(!got_cap, "capped row must not reach the peer via the timer");
     }
+
+    // ---- #891: protocol v4 raw binary group-media chunks ----
+
+    /// Starts an engine that speaks at most ALPN `max`: stands in for a
+    /// released build that only knows v1, v2 or v3.
+    async fn start_upto(tag: &str, max: u8) -> (Arc<P2p>, std_mpsc::Receiver<Value>) {
+        let all = [ALPN_V1, ALPN_V2, ALPN_V3, ALPN_V4];
+        let alpns = all[..max as usize].iter().rev().map(|a| a.to_vec()).collect();
+        let (tx, rx) = std_mpsc::channel();
+        let p2p = P2p::start_with_alpns(temp_dir(tag), temp_dir(&format!("{tag}-blobs")), Sink::Test(tx), alpns)
+            .await
+            .unwrap();
+        p2p.set_name(tag.to_string()).unwrap();
+        set_seal_media(false);
+        (p2p, rx)
+    }
+
+    fn live_proto(engine: &Arc<P2p>, other: &NodeId) -> u8 {
+        engine.inner.lock().unwrap().peers[other].live.iter().map(|h| h.proto).max().unwrap_or(0)
+    }
+
+    fn partials_in(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with("partial-"))
+            .collect()
+    }
+
+    fn gid_of_group(engine: &Arc<P2p>) -> String {
+        engine.groups()[0]["gid"].as_str().unwrap().to_string()
+    }
+
+    /// Arbitrary binary content: every byte value, zeros, non-UTF8.
+    fn binary_blob(len: usize) -> Vec<u8> {
+        (0..len).map(|i| if i % 7 == 0 { 0 } else { (i % 256) as u8 }).collect()
+    }
+
+    #[test]
+    fn v4_alpn_is_offered_first_and_group_chunk_choice_follows_the_session() {
+        assert_eq!(default_alpns(), vec![ALPN_V4.to_vec(), ALPN_V3.to_vec(), ALPN_V2.to_vec(), ALPN_V1.to_vec()]);
+        assert_eq!(group_chunk_raw(4), 192 * 1024);
+        assert_eq!((group_chunk_raw(3), group_chunk_raw(2)), (GROUP_FILE_CHUNK, GROUP_FILE_CHUNK));
+        assert!(matches!(group_chunk_frame(4, "g", "i", b"\0\xff"), Frame::GroupFileBytes { .. }));
+        for p in [1, 2, 3] {
+            match group_chunk_frame(p, "g", "i", b"\0\xff") {
+                Frame::GroupFileChunk { data, .. } => assert_eq!(data, BASE64.encode(b"\0\xff")),
+                other => panic!("v{p} must keep base64 JSON chunks, got {other:?}"),
+            }
+        }
+        let raw = Frame::GroupFileBytes { gid: "g".into(), id: "i".into(), data: vec![1] };
+        assert!(raw.is_group() && raw.is_group_file());
+        // Internal only: never JSON, and a JSON line naming it is unknown.
+        assert!(serde_json::to_value(&raw).is_err());
+        let back: Frame = serde_json::from_str(r#"{"type":"groupfilebytes","gid":"g","id":"i","data":[1]}"#).unwrap();
+        assert!(matches!(back, Frame::Unknown));
+    }
+
+    #[test]
+    fn raw_group_chunk_codec_round_trips_and_rejects_malformed_headers() {
+        let gid = "ab".repeat(16);
+        let payload = binary_blob(1000);
+        let wire = raw_group_chunk_bytes(gid.as_bytes(), b"t1", payload.len() as u32, &payload);
+        assert_eq!(wire[0], 0x02);
+        assert_eq!(wire.len(), 1 + 1 + 32 + 1 + 2 + 4 + 1000, "no base64 expansion");
+        let mut with_next = wire.clone();
+        with_next.extend_from_slice(b"{\"type\":\"ping\"}\n");
+        match parse_raw_group_chunk(&with_next).unwrap() {
+            Some((Frame::GroupFileBytes { gid: g, id, data }, used)) => {
+                assert_eq!((g.as_str(), id.as_str()), (gid.as_str(), "t1"));
+                assert_eq!(data, payload);
+                assert_eq!(used, wire.len(), "stops at the end of this chunk");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Every truncation is "incomplete", never a frame or an allocation.
+        for cut in 0..wire.len() {
+            assert!(parse_raw_group_chunk(&wire[..cut]).unwrap().is_none(), "cut at {cut}");
+        }
+        // Empty payload is fine.
+        assert!(matches!(parse_raw_group_chunk(&raw_group_chunk_bytes(b"g", b"i", 0, b"")).unwrap(), Some((_, _))));
+
+        let bad: Vec<(&str, Vec<u8>)> = vec![
+            ("wrong marker", { let mut v = wire.clone(); v[0] = 0x01; v }),
+            ("zero gid len", raw_group_chunk_bytes(b"", b"i", 1, b"x")),
+            ("zero id len", raw_group_chunk_bytes(b"g", b"", 1, b"x")),
+            ("gid too long", raw_group_chunk_bytes(&[b'g'; 65], b"i", 1, b"x")),
+            ("id too long", raw_group_chunk_bytes(b"g", &[b'i'; 65], 1, b"x")),
+            ("gid not utf8", raw_group_chunk_bytes(&[0xff, 0xfe], b"i", 1, b"x")),
+            ("id not utf8", raw_group_chunk_bytes(b"g", &[b'a', 0xc3, 0x28], 1, b"x")),
+            ("payload over the raw chunk size", raw_group_chunk_bytes(b"g", b"i", FILE_CHUNK_RAW as u32 + 1, b"")),
+            ("payload length u32::MAX", raw_group_chunk_bytes(b"g", b"i", u32::MAX, b"")),
+        ];
+        for (what, bytes) in bad {
+            assert!(parse_raw_group_chunk(&bytes).is_err(), "{what} must be rejected");
+        }
+        // An oversized declared length is rejected from the header alone,
+        // before any payload byte arrives.
+        let hdr = raw_group_chunk_bytes(b"g", b"i", u32::MAX, b"");
+        assert!(parse_raw_group_chunk(&hdr).is_err());
+        // Max-size ids and payload are accepted.
+        let max = raw_group_chunk_bytes(&[b'g'; 64], &[b'i'; 64], FILE_CHUNK_RAW as u32, &vec![7u8; FILE_CHUNK_RAW]);
+        assert!(matches!(parse_raw_group_chunk(&max).unwrap(), Some((_, n)) if n == max.len()));
+    }
+
+    /// Acceptance 6: payload accounting for the same file, headers excluded.
+    #[test]
+    fn v4_raw_group_chunks_carry_about_25_percent_fewer_payload_bytes_than_base64() {
+        let size = MAX_GROUP_FILE_BYTES as usize;
+        let account = |chunk: usize, base64: bool| -> usize {
+            (0..size).step_by(chunk).map(|off| {
+                let n = chunk.min(size - off);
+                if base64 { BASE64.encode(&vec![0u8; n]).len() } else { n }
+            }).sum()
+        };
+        let legacy = account(GROUP_FILE_CHUNK, true);
+        let v4 = account(FILE_CHUNK_RAW, false);
+        assert_eq!(v4, size);
+        let saved = 1.0 - v4 as f64 / legacy as f64;
+        eprintln!("group chunk payload for {size} bytes: base64 {legacy}, raw v4 {v4}, saved {:.1}%", saved * 100.0);
+        assert!((0.24..0.26).contains(&saved), "saved {saved}");
+    }
+
+    /// Acceptance 1: two v4 engines round-trip a group file of arbitrary
+    /// binary bytes, and the raw path uses 192 KiB chunks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn v4_group_file_with_arbitrary_binary_bytes_round_trips() {
+        let (a, a_rx) = start("v4bin-a").await;
+        let (b, b_rx) = start("v4bin-b").await;
+        pair(&a, &a_rx, &b).await;
+        let g = a.group_create("Bin", &ids(&[b.node_id()])).unwrap();
+        let gid = g["gid"].as_str().unwrap().to_string();
+        until(20, "B has the group", || !b.groups().is_empty()).await;
+        until(30, "session up", || live_proto(&a, &b.node_id()) != 0 && live_proto(&b, &a.node_id()) != 0).await;
+        assert_eq!((live_proto(&a, &b.node_id()), live_proto(&b, &a.node_id())), (4, 4));
+        let data = binary_blob(1_000_003); // 6 raw chunks of 192 KiB, not a chunk multiple
+        assert!(data.contains(&0) && std::str::from_utf8(&data).is_err());
+        let path = a.dir.join("bin.dat");
+        std::fs::write(&path, &data).unwrap();
+        let r = a.group_send_file(&gid, &path.to_string_lossy(), "bin.dat", "raw").unwrap();
+        let id = r["id"].as_str().unwrap().to_string();
+        let ev = wait_for(&b_rx, 30, |e| e["kind"] == "group-message" && e["id"] == id.as_str());
+        assert_eq!(std::fs::read(ev["file"]["path"].as_str().unwrap()).unwrap(), data);
+        until(20, "delivered", || a.group_xfers.lock().unwrap()[&id].members.values().all(|m| m.state == "done")).await;
+        assert!(partials_in(&b.blobs_dir.join(format!("g-{gid}"))).is_empty());
+    }
+
+    /// Acceptance 2: a mixed group. The v4 sender streams raw 192 KiB chunks
+    /// to v4 members and base64 96 KiB chunks to v3 and v2 members.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn mixed_v4_v3_v2_group_members_each_get_the_file_in_their_own_format() {
+        let (a, a_rx) = start("mix4-a").await;
+        let (b4, b4_rx) = start("mix4-b").await;
+        let (c3, c3_rx) = start_upto("mix4-c3", 3).await;
+        let (d2, d2_rx) = start_upto("mix4-d2", 2).await;
+        for (p, rx) in [(&b4, &b4_rx), (&c3, &c3_rx), (&d2, &d2_rx)] {
+            pair(&a, &a_rx, p).await;
+            let _ = rx;
+        }
+        let g = a.group_create("Mixed", &ids(&[b4.node_id(), c3.node_id(), d2.node_id()])).unwrap();
+        let gid = g["gid"].as_str().unwrap().to_string();
+        until(30, "rosters", || [&b4, &c3, &d2].iter().all(|e| !e.groups().is_empty())).await;
+        until(40, "sessions", || {
+            live_proto(&a, &b4.node_id()) != 0 && live_proto(&a, &c3.node_id()) != 0 && live_proto(&a, &d2.node_id()) != 0
+        })
+        .await;
+        assert_eq!(live_proto(&a, &b4.node_id()), 4);
+        assert_eq!(live_proto(&a, &c3.node_id()), 3, "v3 peer negotiates v3");
+        assert_eq!(live_proto(&a, &d2.node_id()), 2, "v2 peer negotiates v2");
+        assert_eq!(gid_of_group(&c3), gid);
+
+        let data = binary_blob(1_000_000);
+        let path = a.dir.join("mixed.bin");
+        std::fs::write(&path, &data).unwrap();
+        let r = a.group_send_file(&gid, &path.to_string_lossy(), "mixed.bin", "").unwrap();
+        let id = r["id"].as_str().unwrap().to_string();
+        for rx in [&b4_rx, &c3_rx, &d2_rx] {
+            let ev = wait_for(rx, 40, |e| e["kind"] == "group-message" && e["id"] == id.as_str());
+            assert_eq!(std::fs::read(ev["file"]["path"].as_str().unwrap()).unwrap(), data);
+        }
+        until(20, "all delivered", || a.group_xfers.lock().unwrap()[&id].members.values().all(|m| m.state == "done")).await;
+
+        // The legacy members then send a group file back over their own
+        // (v3 / v2) sessions to the v4 engine: base64 path still received.
+        for (p, tag) in [(&c3, "fromc3"), (&d2, "fromd2")] {
+            let back = binary_blob(250_000);
+            let bp = p.dir.join(format!("{tag}.bin"));
+            std::fs::write(&bp, &back).unwrap();
+            let rr = p.group_send_file(&gid, &bp.to_string_lossy(), &format!("{tag}.bin"), "").unwrap();
+            let bid = rr["id"].as_str().unwrap().to_string();
+            let ev = wait_for(&a_rx, 40, |e| e["kind"] == "group-message" && e["id"] == bid.as_str());
+            assert_eq!(std::fs::read(ev["file"]["path"].as_str().unwrap()).unwrap(), back, "{tag}");
+        }
+    }
+
+    /// Acceptance 2 (sender side, frame level): per-member sessions pick
+    /// their own chunk format and size.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn group_sender_uses_raw_chunks_only_on_v4_member_sessions() {
+        let (a, _rx) = start("gfile-v4pick").await;
+        let m4 = add_fake_peer(&a, PeerKind::Paired, 4);
+        let m3 = add_fake_peer(&a, PeerKind::Paired, 3);
+        let m2 = add_fake_peer(&a, PeerKind::Paired, 2);
+        let gid = a.group_create("Pick", &ids(&[m4, m3, m2])).unwrap()["gid"].as_str().unwrap().to_string();
+        let (_t4, mut r4) = attach_live(&a, m4, 4);
+        let (_t3, mut r3) = attach_live(&a, m3, 3);
+        let (_t2, mut r2) = attach_live(&a, m2, 2);
+        let data = binary_blob(1_000_000);
+        let path = a.dir.join("pick.bin");
+        std::fs::write(&path, &data).unwrap();
+        a.group_send_file(&gid, &path.to_string_lossy(), "pick.bin", "").unwrap();
+        let collect = |rx: &mut mpsc::UnboundedReceiver<Frame>| drain(rx);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut f4 = collect(&mut r4);
+        let mut f3 = collect(&mut r3);
+        let mut f2 = collect(&mut r2);
+        // Fake sessions have no writer, so credits never come back: only the
+        // first GROUP_FILE_CREDITS chunks are queued per member.
+        f4.extend(drain(&mut r4));
+        f3.extend(drain(&mut r3));
+        f2.extend(drain(&mut r2));
+        let raw: Vec<usize> = f4.iter().filter_map(|f| if let Frame::GroupFileBytes { data, .. } = f { Some(data.len()) } else { None }).collect();
+        // 1 000 000 bytes = 6 raw chunks of 192 KiB (the last one short).
+        assert_eq!(raw, vec![FILE_CHUNK_RAW; 5].into_iter().chain([1_000_000 - 5 * FILE_CHUNK_RAW]).collect::<Vec<_>>());
+        assert!(f4.iter().any(|f| matches!(f, Frame::GroupFileEnd { .. })), "whole file queued: fewer, bigger chunks");
+        assert!(!f4.iter().any(|f| matches!(f, Frame::GroupFileChunk { .. })));
+        let mut joined = Vec::new();
+        for f in &f4 {
+            if let Frame::GroupFileBytes { data, .. } = f { joined.extend_from_slice(data); }
+        }
+        assert_eq!(joined, data[..joined.len()]);
+        for (p, frames) in [(3, &f3), (2, &f2)] {
+            assert!(!frames.iter().any(|f| matches!(f, Frame::GroupFileBytes { .. })), "v{p} session got a raw group frame");
+            let chunks: Vec<&String> = frames.iter().filter_map(|f| if let Frame::GroupFileChunk { data, .. } = f { Some(data) } else { None }).collect();
+            assert_eq!(chunks.len(), GROUP_FILE_CREDITS, "v{p}: paced at 8 queued 96 KiB chunks");
+            assert!(chunks.iter().all(|c| BASE64.decode(c.as_bytes()).unwrap().len() == GROUP_FILE_CHUNK));
+        }
+    }
+
+    /// Acceptance 3 + 4: raw GroupFileBytes go through the same validated
+    /// receive path as base64 chunks (gid keying, size bound, cleanup), and
+    /// are refused on sessions below v4.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn raw_group_chunks_share_the_receive_validation_and_cleanup_path() {
+        let (me, ev, cr, _d, gid) = unit_member("gfile-raw-rx").await;
+        let sender = cr.node_id();
+        let (tx, _r) = attach_live(&me, sender, 4);
+        let rx_len = || me.rx_files.lock().unwrap().len();
+        let blobs = me.blobs_dir.join(format!("g-{gid}"));
+        let raw = |g: &str, id: &str, data: &[u8]| Frame::GroupFileBytes { gid: g.into(), id: id.into(), data: data.to_vec() };
+        let binary = [0u8, 0xff, 0xfe, b'\n', b'{', 0x80, 0, 1, 2, 3];
+
+        // Round trip with raw binary bytes, mixed with a base64 chunk.
+        me.handle_frame(sender, gfile_begin(&gid, "r1", 15, "r.bin"), &tx);
+        me.handle_frame(sender, raw(&gid, "r1", &binary), &tx);
+        me.handle_frame(sender, gfile_chunk(&gid, "r1", &binary[..5]), &tx);
+        me.handle_frame(sender, gfile_end(&gid, "r1"), &tx);
+        let e = wait_for(&ev, 5, |e| e["kind"] == "group-message" && e["id"] == "r1");
+        let mut want = binary.to_vec();
+        want.extend_from_slice(&binary[..5]);
+        assert_eq!(std::fs::read(e["file"]["path"].as_str().unwrap()).unwrap(), want);
+
+        // Wrong gid: not from a group we share, so the transfer is dropped
+        // with its partial (same rule as a base64 chunk).
+        for chunk_is_raw in [true, false] {
+            me.handle_frame(sender, gfile_begin(&gid, "r2", 4, "r.bin"), &tx);
+            assert_eq!(rx_len(), 1);
+            let other = "00".repeat(16);
+            let f = if chunk_is_raw { raw(&other, "r2", b"ab") } else { gfile_chunk(&other, "r2", b"ab") };
+            me.handle_frame(sender, f, &tx);
+            assert_eq!(rx_len(), 0, "wrong gid (raw={chunk_is_raw})");
+            assert!(partials_in(&blobs).is_empty());
+        }
+        me.handle_frame(sender, gfile_begin(&gid, "r2", 4, "r.bin"), &tx);
+        // 1:1 raw chunk with the same id cannot feed it.
+        me.handle_frame(sender, Frame::FileBytes { id: "r2".into(), data: b"abcd".to_vec() }, &tx);
+        assert_eq!(rx_len(), 1);
+
+        // Oversized: more than declared drops the transfer and its partial.
+        me.handle_frame(sender, raw(&gid, "r2", b"abcde"), &tx);
+        assert_eq!(rx_len(), 0);
+        assert!(partials_in(&blobs).is_empty(), "partial removed after overflow");
+
+        // Short end after raw chunks: discarded.
+        me.handle_frame(sender, gfile_begin(&gid, "r3", 10, "r.bin"), &tx);
+        me.handle_frame(sender, raw(&gid, "r3", b"abc"), &tx);
+        me.handle_frame(sender, gfile_end(&gid, "r3"), &tx);
+        assert_eq!(rx_len(), 0);
+        assert!(partials_in(&blobs).iter().all(|n| !n.ends_with("-r3")));
+
+        // Concurrency limit still applies to transfers fed by raw chunks.
+        for i in 0..(MAX_INBOUND_FILES_PER_PEER + 1) {
+            me.handle_frame(sender, gfile_begin(&gid, &format!("q{i}"), 4, "c.bin"), &tx);
+        }
+        assert_eq!(rx_len(), MAX_INBOUND_FILES_PER_PEER);
+        me.drop_group_inbound(|_, _| true);
+
+        // Raw group frames on v3 / v2 sessions are refused and drop the partial.
+        for p in [3u8, 2] {
+            let (tp, _rp) = attach_live(&me, sender, p);
+            let fid = format!("legacy{p}");
+            me.handle_frame(sender, gfile_begin(&gid, &fid, 10, "r.bin"), &tp);
+            assert_eq!(rx_len(), 1);
+            me.handle_frame(sender, raw(&gid, &fid, b"abc"), &tp);
+            assert_eq!(rx_len(), 0, "v{p}: raw group chunk refused");
+            assert!(partials_in(&blobs).is_empty(), "v{p}: partial removed");
+            // The base64 path still works on that session.
+            me.handle_frame(sender, gfile_begin(&gid, &fid, 3, "r.bin"), &tp);
+            me.handle_frame(sender, gfile_chunk(&gid, &fid, b"abc"), &tp);
+            me.handle_frame(sender, gfile_end(&gid, &fid), &tp);
+            wait_for(&ev, 5, |e| e["kind"] == "group-message" && e["id"] == fid.as_str());
+        }
+    }
+
+
+    /// Acceptance 4/5 on v4: credit pacing still bounds a raw 192 KiB stream,
+    /// and a stored copy that changed (shrank) while sending fails that
+    /// member without an End.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn v4_group_file_stream_is_paced_and_a_changed_file_fails_the_member() {
+        let (a, _rx) = start("gfile-v4pace").await;
+        let b = add_fake_peer(&a, PeerKind::Paired, 4);
+        let gid = a.group_create("Pace4", &ids(&[b])).unwrap()["gid"].as_str().unwrap().to_string();
+        let (_tb, mut rb) = attach_live(&a, b, 4);
+        let path = a.dir.join("pace.bin");
+        std::fs::write(&path, binary_blob(2_000_000)).unwrap(); // 11 raw chunks
+        let id = a.group_send_file(&gid, &path.to_string_lossy(), "pace.bin", "").unwrap()["id"].as_str().unwrap().to_string();
+        until(10, "first credits used", || rb.len() > GROUP_FILE_CREDITS).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let first = drain(&mut rb);
+        let raw = first.iter().filter(|f| matches!(f, Frame::GroupFileBytes { .. })).count();
+        assert_eq!(raw, GROUP_FILE_CREDITS, "only the credits worth of raw chunks while the writer is idle");
+        assert!(!first.iter().any(|f| matches!(f, Frame::GroupFileEnd { .. })));
+        // The stored copy shrinks mid-stream: the member's send fails.
+        let stored = a.group_xfers.lock().unwrap()[&id].path.clone();
+        std::fs::write(&stored, b"short").unwrap();
+        let credits = live_credits(&a, &b);
+        for _ in 0..40 {
+            credits.add_permits(GROUP_FILE_CREDITS);
+            let _ = drain(&mut rb);
+            if a.group_xfers.lock().unwrap()[&id].members[&b.to_string()].state == "failed" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(a.group_xfers.lock().unwrap()[&id].members[&b.to_string()].state, "failed");
+        assert!(!drain(&mut rb).iter().any(|f| matches!(f, Frame::GroupFileEnd { .. })));
+    }
+
 }
