@@ -59,12 +59,13 @@ iroh (QUIC, `RelayMode::Disabled`, optional mDNS re-discovery via the
   (background connect retries) go to the Diagnostics chat, never toasts —
   several queued connects can fail at once and the store collapses
   identical consecutive entries into one counted row.
-- Protocol versions: the endpoint accepts and dials ALPN `/velta/p2p/3`
-  first, then `/velta/p2p/2`, then `/velta/p2p/1` (`connect_with_opts` +
+- Protocol versions: the endpoint accepts and dials ALPN `/velta/p2p/4`
+  first, then `/velta/p2p/3`, then `/velta/p2p/2`, then `/velta/p2p/1` (`connect_with_opts` +
   `additional_alpns`); the negotiated ALPN is read from the connection
   (`proto_of`) and stored per live session (`LiveHandle.proto`) and per peer
   in `peers.json` (`proto`, `#[serde(default)]`, 0 = unknown; also reported
-  as `proto` by `p2p_status`). v3 is v2 plus raw 1:1 file chunks. v2 carries
+  as `proto` by `p2p_status`). v4 is v3 plus raw binary group-media chunks
+  (#891, see "Media in groups"). v3 is v2 plus raw 1:1 file chunks. v2 carries
   the same JSON frames as v1. KEEP: a frame that only a newer protocol
   understands must never be sent on an older session — the ALPN decides, not
   a flag inside a frame. `Frame` and `Hello` have `#[serde(other)] Unknown`,
@@ -121,8 +122,8 @@ Research: https://github.com/pbuzdin/velta/issues/31#issuecomment-5887003522.
 
 - Media goes over FileBegin / chunk / FileEnd frames in `p2p.rs`. On ALPN v3
   a 1:1 chunk is a raw length-prefixed blob (`FileBytes`, 192 KiB), not a
-  base64 JSON line. v1 and v2 still send `FileChunk` base64 at 96 KiB, and
-  every group chunk stays that base64 frame. The sender streams plaintext
+  base64 JSON line. v1 and v2 still send `FileChunk` base64 at 96 KiB;
+  group chunks are raw only on v4 (see "Media in groups"). The sender streams plaintext
   from disk (a sealed upload is announced at `open_plain`'s length, never
   `metadata().len()` of the ciphertext — that mismatch bailed before FileEnd
   and left the bar at 98% or 99%). Chunks are credit-paced
@@ -242,7 +243,7 @@ Research: https://github.com/pbuzdin/velta/issues/31#issuecomment-5887003522.
   `messages`/`remove_peer` refuse them, and `handle_frame` drops every
   non-group frame from them. `rebuild_introduced`/`gc_introduced` keep them
   in step with the rosters. KEEP: group frames go only on sessions with
-  `proto >= 2` (v2 and v3; the helper is still `v2_tx`); invitees must be
+  `proto >= 2` (v2, v3 and v4; the helper is still `v2_tx`); invitees must be
   Paired and have `proto >= 2`. First contact for a group is accepted only from its creator
   if paired; later states from any member (relay).
 - Local groups, messages over the mesh (Phase 2). Frames (`proto >= 2` only,
@@ -374,7 +375,31 @@ Research: https://github.com/pbuzdin/velta/issues/31#issuecomment-5887003522.
 - Wire (v2 sessions only, lowercase tags `groupfilebegin|groupfilechunk|
   groupfileend`, each with `gid` + transfer `id`; the sender is the session's
   authenticated node, never a field). Cap `MAX_GROUP_FILE_BYTES` = 32 MiB, 96 KB
-  raw chunks (base64 < `MAX_FRAME`). Files are delivered LIVE to members that
+  raw chunks (base64 < `MAX_FRAME`).
+- v4 wire rule (#891): on an ALPN `/velta/p2p/4` session a group chunk is a
+  raw length-prefixed blob instead of base64 JSON, marker `0x02`:
+  `0x02 | gid_len (u8) | gid | id_len (u8) | id | payload_len (u32 BE) | payload`,
+  with 192 KiB raw chunks (internal frame `GroupFileBytes`, never JSON; a JSON
+  line naming it parses as `Unknown`). The `0x01` 1:1 `FileBytes` format is
+  unchanged. Each member session picks its own format from its negotiated
+  ALPN: v4 gets raw `0x02` chunks, v3 and v2 keep 96 KiB base64
+  `GroupFileChunk`, v1 gets no group frames. A `0x02` marker on a v1/v2/v3
+  session is a protocol violation and ends that session. The reader checks
+  the marker, gid/id lengths (1..=64) and UTF-8, and the declared payload
+  length (<= 192 KiB) before it waits for or copies the payload. After the
+  optional base64 decode, `GroupFileChunk` and `GroupFileBytes` share one
+  receive path (`recv_group_chunk`): gid/transfer-id keying, declared-size
+  bound, partial write, progress and partial cleanup. Credits, limits,
+  retry and at-rest sealing are unchanged. Payload bytes drop by 25%
+  versus base64 (32 MiB file: 44 739 244 -> 33 554 432 bytes).
+- v4 tests: `v4_group_file_with_arbitrary_binary_bytes_round_trips`,
+  `mixed_v4_v3_v2_group_members_each_get_the_file_in_their_own_format`,
+  `group_sender_uses_raw_chunks_only_on_v4_member_sessions`,
+  `raw_group_chunks_share_the_receive_validation_and_cleanup_path`,
+  `raw_group_chunk_codec_round_trips_and_rejects_malformed_headers`,
+  `v4_raw_group_chunks_carry_about_25_percent_fewer_payload_bytes_than_base64`,
+  `v4_group_file_stream_is_paced_and_a_changed_file_fails_the_member`.
+- Files are delivered LIVE to members that
   are online (v2 session, in the roster, not `gone`) when the file is sent; they
   are not queued, not replayed, not part of the seq stream (a replay window
   must not wait for a file an offline member can never get).
