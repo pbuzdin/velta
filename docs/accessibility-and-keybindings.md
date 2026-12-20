@@ -385,7 +385,7 @@ Status counts each DC action once:
 | D35 | Quit | macOS: Tauri's default app menu (⌘Q). Win/Linux: none (Alt+F4 from the OS) | partial | Leave as is | – |
 | D36 | Close window | macOS default menu ⌘W | partial | Leave as is | – |
 | D37 | Minimize | macOS default menu ⌘M | partial | Leave as is | – |
-| D38 | DevTools | WebView2 F12 / Ctrl+Shift+I when the `devtools` feature is on (`Cargo.toml:35`), behind the Diagnostics DevTools switch (`app.js:203`) | partial | Keep behind the Diagnostics switch | – |
+| D38 | DevTools | WebView2 F12 / Ctrl+Shift+I when the `devtools` feature is on (`Cargo.toml:35`); the Diagnostics DevTools switch was removed (see `archive/devtools/`) | partial | – | – |
 | D39 | Scoped Ctrl+A | – (selects the whole UI) | missing | Same as DC: no-op outside fields, or select the message's text (K7) | P1 |
 | D40 | Mod+F in the group dialog | No member search | missing | When a member filter exists (native-elements §4), Mod+F focuses it | P4 |
 | D41 | ↓ from search into the list | – (`pickContactModal`, `app.js:2850+`) | missing | ↓ moves into the list | P1 |

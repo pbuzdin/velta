@@ -423,7 +423,7 @@ What a developer can see on the device:
 | Velta Diagnostics chat | In-app console. `diagnostics.js` `diagnosticsSink.append`. Startup, core errors, `errToast` paths. Visible in a screenshot. No adb required. | Pinned chat id `DIAGNOSTICS_CHAT_ID` in `app/js/diagnostics.js`. Rows stay in the page. |
 | `velta.log` | Rust log writer (`lib.rs` `log` / `ensure_log_writer`) plus `js_log` from the page. The Diagnostics "Logging" switch (`set_logging_enabled`) freezes the file. The in-app chat keeps recording. | Windows: `%LOCALAPPDATA%\Velta\logs\velta.log`. macOS and Linux: `app_log_dir()` (`~/Library/Logs/org.velta` on macOS). Android: `app_local_data_dir()/logs`, mirrored to `/storage/emulated/0/Android/data/org.velta/files/logs`. |
 | `sidecar-stderr.log` | Desktop sidecar stderr | Same log directory as `velta.log`. |
-| DevTools switch | WebView inspector on Windows, `chrome://inspect` over USB on Android | Diagnostics action bar. Off unless the user turns it on. |
+| DevTools switch | WebView inspector on Windows, `chrome://inspect` over USB on Android | Removed; archived in `archive/devtools/`. |
 | `VELTA_DEBUG` | Verbose console and `js_log` | Off unless `localStorage["velta-debug"]` is `"1"` or the URL has `?debug`. |
 | Logcat | Android process logs from Kotlin (`UnifiedPushService`, `BackgroundFetchJob`, `InAppBrowser`) | `adb logcat`. Not uploaded. |
 | Boot banner | `#boot-error` before `app.js` is alive | `app/js/boot-net.js`. On screen, not on a server. |

@@ -818,10 +818,9 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
    still has a trail. The renderer pushes the persisted choice at boot
    so the shell never logs the rest unless the user opted in — the
    Diagnostics chat itself keeps working when off, it never passes through
-   `log()`) and **DevTools** (`set_devtools`: desktop opens/closes the
-   WebView inspector, Android flips `WebView.setWebContentsDebuggingEnabled`
-   via JNI for chrome://inspect; persisted in `velta-devtools`, applied at
-   boot; with no UI switch left it stays at its persisted value). The bar
+   `log()`). The old **DevTools** switch (`set_devtools` and
+   `org/velta/DevTools.kt`) is removed and archived in `archive/devtools/`.
+   The bar
    has **Errors / Warnings / Info** checkboxes (default all on; `warn`
    rows count as warnings). A `velta://diagnostics` link is
    `velta://diagnostics?show=error,warning&copy=1` for the checked levels.
