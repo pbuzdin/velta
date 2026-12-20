@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-const { parseProxyLink, buildProxyLink, buildProxyLinkV1, normalizeProxyHost, base32Encode, base32Decode, extractProxyLink, acceptProxyLink, proxyConfirmText, openProxyShare, PROXY_LINK_MAX } = await import("../app/js/proxy.js");
+const { parseProxyLink, buildProxyLink, buildProxyLinkV1, base32Encode, base32Decode, extractProxyLink, acceptProxyLink, proxyConfirmText, openProxyShare, PROXY_LINK_MAX } = await import("../app/js/proxy.js");
 const { encodeQr } = await import("../app/js/qr-encode.js");
 
 const base = (extra = "") => `velta://proxy?v=1&h=proxy.example.org&p=1080${extra}`;

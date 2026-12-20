@@ -5,8 +5,8 @@ import { installChatViewGlobals, installFakeDocument, installFakeFrames } from "
 // #97 share-in: ChatView.receiveShare against the shared stub DOM
 // (tests/helpers/fake-dom.mjs, only the surface ChatView touches).
 installChatViewGlobals();
-const { ChatView, voiceFileExt } = await import("../app/js/chat-view.js");
-const { closeAllPopups, confirmModal, confirmDeleteMessagesModal, showModal } = await import("../app/js/ui.js");
+const { ChatView } = await import("../app/js/chat-view.js");
+const { closeAllPopups } = await import("../app/js/ui.js");
 
 
 const message = (id, chatId = 7) => ({ id, chatId, from: 1, text: `message ${id}`, ts: 1700000000000, viewtype: "text", fromContact: { name: "Me" } });

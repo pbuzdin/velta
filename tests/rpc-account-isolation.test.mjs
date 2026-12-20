@@ -145,7 +145,7 @@ test("history keeps the entry account across RPCs and cannot contaminate B or a 
 });
 
 test("current history still caches and paginates normally", async () => {
-  const { core, calls } = fixture({
+  const { core } = fixture({
     get_message_ids: () => [20, 21, 22],
     get_messages: (_, ids) => Object.fromEntries(ids.map(id => [id, message(id)])),
   });

@@ -7,7 +7,6 @@ const B = 2;
 const CHAT = 10;
 const MSG = 20;
 
-const wait = ms => new Promise(r => setTimeout(r, ms));
 
 function deferred() {
   let resolve, reject;
@@ -59,7 +58,7 @@ const delivered = { contextId: A, event: { kind: "MsgDelivered", chatId: CHAT, m
 const read = { contextId: A, event: { kind: "MsgRead", chatId: CHAT, msgId: MSG } };
 
 test("a late response to an expired long poll is dispatched, not dropped", async t => {
-  const { core, transport, events, diagnostics, respond, park } = setup(t);
+  const { core, transport, events, diagnostics, park } = setup(t);
   void core._pollEvents();
 
   // Backstop fires: the poll re-issues while the backend still holds the
@@ -103,7 +102,7 @@ test("a live long-poll response is dispatched exactly once, not twice", async t 
 });
 
 test("salvaged events still respect account attribution and the epoch", async t => {
-  const { core, transport, events, respond, park } = setup(t);
+  const { core, transport, events, park } = setup(t);
   void core._pollEvents();
   await eventually(() => transport.sent.length >= 2);
 
@@ -139,7 +138,7 @@ test("salvaged events still respect account attribution and the epoch", async t 
 });
 
 test("reconnect fails parked and salvaged polls and the loop recovers", async t => {
-  const { core, transport, diagnostics, respond, park } = setup(t);
+  const { core, transport, diagnostics, park } = setup(t);
   void core._pollEvents();
   await eventually(() => transport.sent.length >= 2);
 
@@ -312,7 +311,7 @@ test("forwarded core-event batch notifications are dispatched in order, with acc
 });
 
 test("PinnedMessagesChanged maps to pinned-changed (pin, unpin and pin deletion)", async t => {
-  const { core, transport, respond, park } = setup(t);
+  const { core, transport, park } = setup(t);
   const pins = [];
   core.addEventListener("pinned-changed", e => pins.push(e.detail));
   void core._pollEvents();

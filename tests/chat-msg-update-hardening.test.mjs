@@ -36,7 +36,7 @@ async function held(promise) {
 
 function setup(t) {
   const node = installFakeDocument();
-  const frames = installFakeFrames();
+  installFakeFrames();
   const timer = globalThis.setTimeout;
   t.mock.method(globalThis, "setTimeout", (...args) => timer(...args).unref());
   window.__TAURI__ = null;
