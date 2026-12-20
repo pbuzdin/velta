@@ -436,10 +436,11 @@ function bindEarlyRecoveryActions() {
     diagnostics.append("info", "UI reconnect requested during startup");
     if (!core) {
       diagnostics.append("info", "Core has not completed initialization; retrying the UI");
+      let booted = false;
       if (coreStartupPromise) {
-        try { await coreStartupPromise; } catch {}
+        try { await coreStartupPromise; booted = true; } catch {}
       }
-      if (!core) location.reload();
+      if (!booted || !core) { location.reload(); return; }
       return;
     }
     try {
@@ -5757,7 +5758,7 @@ async function askBatteryExemption() {
   if (sessionStorage.getItem("velta-battery-opt-asked")) return;
   const invoke = tauriInvoke();
   if (!invoke) return;
-  let exempt = true;
+  let exempt;
   try {
     exempt = await invoke("battery_optimization_exempt");
   } catch {

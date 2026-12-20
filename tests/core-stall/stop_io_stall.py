@@ -46,7 +46,7 @@ class Blackhole:
                 try:
                     c.sendall(self.greet)  # then never answer again
                 except OSError:
-                    pass
+                    pass  # peer vanished mid-greet; a stall server owes no answer
 
 
     @staticmethod
@@ -55,7 +55,7 @@ class Blackhole:
         try:
             hdr = c.recv(2)
             c.recv(hdr[1])
-            c.sendall(b"\x05\x02" if True else b"")  # user/pass auth
+            c.sendall(b"\x05\x02")  # user/pass auth
             sub = c.recv(2)
             c.recv(sub[1])
             plen = c.recv(1)[0]
@@ -63,7 +63,7 @@ class Blackhole:
             c.sendall(b"\x01\x00")  # auth ok
             c.recv(512)  # CONNECT request: never answered
         except (OSError, IndexError):
-            pass
+            pass  # truncated/closed CONNECT: the tunnel never answers anyway
 
 
 class Rpc:
