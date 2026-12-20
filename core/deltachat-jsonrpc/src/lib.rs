@@ -97,12 +97,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_jsonrpc_reaction_note_and_event() -> anyhow::Result<()> {
-        use std::collections::BTreeMap;
         use super::api::types::events::EventType as JsonrpcEventType;
         use super::api::types::reactions::JsonrpcReactions;
         use deltachat::EventType as CoreEventType;
         use deltachat::contact::ContactId;
         use deltachat::reaction::{Reaction, ReactionFrequency, Reactions};
+        use std::collections::BTreeMap;
 
         // 1. IncomingReaction JSON omits note when None and carries it when Some.
         let ev_plain: JsonrpcEventType = CoreEventType::IncomingReaction {
@@ -196,8 +196,14 @@ mod tests {
         // Missing message ID returns an application error (-1), NOT MethodNotFound (-32601)
         // or InvalidParams (-32602).
         let code = resp["error"]["code"].as_i64().unwrap_or(0);
-        assert_ne!(code, -32601, "send_reaction_with_note must be registered: {resp}");
-        assert_ne!(code, -32602, "send_reaction_with_note params must deserialize: {resp}");
+        assert_ne!(
+            code, -32601,
+            "send_reaction_with_note must be registered: {resp}"
+        );
+        assert_ne!(
+            code, -32602,
+            "send_reaction_with_note params must deserialize: {resp}"
+        );
 
         Ok(())
     }

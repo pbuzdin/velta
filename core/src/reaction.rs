@@ -1604,9 +1604,13 @@ Content-Transfer-Encoding: 7bit\r
         // 1. Plain reaction omits Chat-Reaction-Note header (upstream-compatible).
         send_reaction(bob, bob_msg.id, "👍").await?;
         let plain_sent = bob.pop_sent_msg().await;
-        let plain_mime = crate::mimeparser::MimeMessage::from_bytes(alice, plain_sent.payload().as_bytes()).await?;
+        let plain_mime =
+            crate::mimeparser::MimeMessage::from_bytes(alice, plain_sent.payload().as_bytes())
+                .await?;
         assert!(
-            plain_mime.get_header(crate::headerdef::HeaderDef::ChatReactionNote).is_none(),
+            plain_mime
+                .get_header(crate::headerdef::HeaderDef::ChatReactionNote)
+                .is_none(),
             "plain reaction must not emit Chat-Reaction-Note header"
         );
         assert!(plain_mime.reaction_note.is_none());
@@ -1615,23 +1619,42 @@ Content-Transfer-Encoding: 7bit\r
             .evtracker
             .get_matching(|evt| matches!(evt, EventType::IncomingReaction { .. }))
             .await;
-        assert!(matches!(ev1, EventType::IncomingReaction { note: None, .. }));
+        assert!(matches!(
+            ev1,
+            EventType::IncomingReaction { note: None, .. }
+        ));
         let r = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
         assert!(r.notes_by_contact.is_empty());
 
         // 2. Reaction with note carries Chat-Reaction-Note, preserves emoji-only body,
         //    emits IncomingReaction with note, and appears in chatlist summary.
-        send_reaction_with_note(bob, bob_msg.id, "🔥", Some("  Love   this!
-So clean  ")).await?;
+        send_reaction_with_note(
+            bob,
+            bob_msg.id,
+            "🔥",
+            Some(
+                "  Love   this!
+So clean  ",
+            ),
+        )
+        .await?;
         let note_sent = bob.pop_sent_msg().await;
-        let note_mime = crate::mimeparser::MimeMessage::from_bytes(alice, note_sent.payload().as_bytes()).await?;
-        assert_eq!(note_mime.reaction_note.as_deref(), Some("Love this! So clean"));
+        let note_mime =
+            crate::mimeparser::MimeMessage::from_bytes(alice, note_sent.payload().as_bytes())
+                .await?;
+        assert_eq!(
+            note_mime.reaction_note.as_deref(),
+            Some("Love this! So clean")
+        );
         assert_eq!(note_mime.parts.len(), 1);
         assert!(note_mime.parts[0].is_reaction);
         assert_eq!(note_mime.parts[0].msg.trim(), "🔥");
         let bob_r = get_msg_reactions(bob, bob_msg.id).await?;
         assert_eq!(
-            bob_r.notes_by_contact.get(&ContactId::SELF).map(String::as_str),
+            bob_r
+                .notes_by_contact
+                .get(&ContactId::SELF)
+                .map(String::as_str),
             Some("Love this! So clean")
         );
 
@@ -1641,9 +1664,7 @@ So clean  ")).await?;
             .get_matching(|evt| matches!(evt, EventType::IncomingReaction { .. }))
             .await;
         match ev {
-            EventType::IncomingReaction {
-                reaction, note, ..
-            } => {
+            EventType::IncomingReaction { reaction, note, .. } => {
                 assert_eq!(reaction.as_str(), "🔥");
                 assert_eq!(note.as_deref(), Some("Love this! So clean"));
             }
@@ -1657,7 +1678,10 @@ So clean  ")).await?;
             Some("🔥")
         );
         assert_eq!(
-            alice_r.notes_by_contact.get(&bob_contact_id).map(String::as_str),
+            alice_r
+                .notes_by_contact
+                .get(&bob_contact_id)
+                .map(String::as_str),
             Some("Love this! So clean")
         );
 
@@ -1714,7 +1738,10 @@ So clean  ")).await?;
 
         let bob_r = get_msg_reactions(bob, bob_msg.id).await?;
         let alice_id = bob.add_or_lookup_contact_id(alice).await;
-        assert_eq!(bob_r.by_contact.get(&alice_id).map(|x| x.as_str()), Some("👏"));
+        assert_eq!(
+            bob_r.by_contact.get(&alice_id).map(|x| x.as_str()),
+            Some("👏")
+        );
         assert_eq!(
             bob_r.notes_by_contact.get(&alice_id).map(String::as_str),
             Some("First!")
