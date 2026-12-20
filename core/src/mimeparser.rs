@@ -110,6 +110,9 @@ pub(crate) struct MimeMessage {
     /// accumulated reaction updates sent by a broadcast channel owner.
     pub(crate) broadcast_reactions: Option<String>,
 
+    /// Velta patch (#852): parsed `Chat-Reaction-Note` header, if any.
+    pub(crate) reaction_note: Option<String>,
+
     /// Standard USENET signature, if any.
     ///
     /// `None` means no text part was received, empty string means a text part without a footer is
@@ -637,6 +640,7 @@ impl MimeMessage {
             user_avatar: None,
             group_avatar: None,
             broadcast_reactions: None,
+            reaction_note: None,
             footer: None,
             is_mime_modified: false,
             decoded_data: Vec::new(),
@@ -781,6 +785,13 @@ impl MimeMessage {
             .map(|s| s.to_string());
     }
 
+    /// Velta patch (#852): parse optional short text note for a hidden reaction.
+    fn parse_reaction_note_header(&mut self) {
+        self.reaction_note = self
+            .get_header(HeaderDef::ChatReactionNote)
+            .and_then(crate::reaction::sanitize_reaction_note);
+    }
+
     /// Squashes mutitpart chat messages with attachment into single-part messages.
     ///
     /// Delta Chat sends attachments, such as images, in two-part messages, with the first message
@@ -863,6 +874,7 @@ impl MimeMessage {
         self.parse_avatar_headers(context)?;
         self.parse_videochat_headers();
         self.parse_broadcast_reactions_header();
+        self.parse_reaction_note_header();
         self.squash_attachment_parts();
 
         if !context.get_config_bool(Config::Bot).await?

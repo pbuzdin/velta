@@ -130,6 +130,10 @@ pub enum HeaderDef {
     /// See broadcast_reactions.rs for the wire format.
     ChatBroadcastStates,
 
+    /// Velta patch (#852): optional short text note attached to a hidden reaction.
+    /// Ignored by stock Delta Chat peers.
+    ChatReactionNote,
+
     /// [Autocrypt](https://autocrypt.org/) header.
     Autocrypt,
     AutocryptGossip,

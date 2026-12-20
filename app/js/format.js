@@ -159,13 +159,15 @@ export function messageInfoReactions(payload) {
   const list = payload?.reactions;
   if (!Array.isArray(list) || !list.length) return "";
   const by = payload.reactionsByContact || {};
+  const notesBy = payload.notesByContact || {};
   const names = payload.names || {};
   const who = new Map();
   for (const [id, emojis] of Object.entries(by)) {
     const name = names[id] || (String(id) === "1" ? t("You") : t("Contact"));
+    const note = notesBy[id] || "";
     for (const emoji of emojis || []) {
       if (!who.has(emoji)) who.set(emoji, []);
-      who.get(emoji).push(name);
+      who.get(emoji).push({ name, note });
     }
   }
   return list.map((r) => {
@@ -173,7 +175,10 @@ export function messageInfoReactions(payload) {
     const people = who.get(emoji) || [];
     const mine = !!(r.isFromSelf || r.mine);
     const count = Number(r.count) || people.length || 0;
-    const body = people.map((n) => `<div class="info-react-who">${escapeHtml(n)}</div>`).join("");
+    const body = people.map((p) => {
+      const noteHtml = p.note ? ` <span class="info-react-note">— ${escapeHtml(p.note)}</span>` : "";
+      return `<div class="info-react-who">${escapeHtml(p.name)}${noteHtml}</div>`;
+    }).join("");
     return `<details open class="info-react"><summary><button type="button" class="reaction-chip${mine ? " mine" : ""}" aria-pressed="${mine ? "true" : "false"}" data-react="${escapeHtml(emoji)}">${escapeHtml(emoji)} ${count}</button></summary>${body}</details>`;
   }).join("");
 }

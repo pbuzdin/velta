@@ -1835,6 +1835,18 @@ impl MimeFactory {
             ));
         }
 
+        // Velta patch (#852): optional short text note on a hidden reaction message.
+        // Plain emoji reactions omit this header completely for upstream compatibility.
+        if msg.param.get_int(Param::Reaction).unwrap_or_default() != 0
+            && let Some(reaction_note) = msg.param.get(Param::VeltaReactionNote)
+            && !reaction_note.is_empty()
+        {
+            headers.push((
+                "Chat-Reaction-Note",
+                mail_builder::headers::raw::Raw::new(b_encode(reaction_note)).into(),
+            ));
+        }
+
         if msg.viewtype == Viewtype::Voice
             || msg.viewtype == Viewtype::Audio
             || msg.viewtype == Viewtype::Video

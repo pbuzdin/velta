@@ -1146,14 +1146,19 @@ export class MockCore extends EventTarget {
     this._emit("msg-updated", { chatId, msg: this._decorate(m) });
   }
 
-  async setReaction(chatId, msgId, emojis) {
+  async setReaction(chatId, msgId, emojis, note = null) {
     const c = this.chats.find(x => x.id === chatId);
     const m = c?.messages.find(x => x.id === msgId);
     if (!m) return;
-    let list = (m.reactions || []).map(r => r.mine ? { ...r, mine: false, count: r.count - 1 } : r).filter(r => r.count > 0);
+    let list = (m.reactions || []).map(r => r.mine
+      ? { ...r, mine: false, count: r.count - 1, notes: (r.notes || []).filter(n => !n.mine) }
+      : r
+    ).filter(r => r.count > 0);
+    const noteEntry = note ? [{ contactId: 1, note: String(note).trim(), mine: true }] : [];
     for (const e of emojis || []) {
       const r = list.find(x => x.emoji === e);
-      if (r) { r.count++; r.mine = true; } else list.push({ emoji: e, count: 1, mine: true });
+      if (r) { r.count++; r.mine = true; r.notes = [...noteEntry, ...(r.notes || []).filter(n => !n.mine)]; }
+      else list.push({ emoji: e, count: 1, mine: true, notes: noteEntry });
     }
     m.reactions = list;
     this._emit("msg-updated", { chatId, msg: this._decorate(m) });

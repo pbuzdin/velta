@@ -6027,10 +6027,16 @@ private fun MessageBubble(
                         Spacer(Modifier.size(2.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             reactions.forEach { chip ->
+                                val base = if (chip.count > 1) "${chip.emoji} ${chip.count}" else chip.emoji
+                                val firstNote = chip.notes.firstOrNull()?.note
+                                val extra = if (chip.notes.size > 1) " +${chip.notes.size - 1}" else ""
+                                val label = if (firstNote != null) "$base · $firstNote$extra" else base
                                 Text(
-                                    if (chip.count > 1) "${chip.emoji} ${chip.count}" else chip.emoji,
+                                    label,
                                     fontSize = 13.sp,
                                     color = tokens.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(

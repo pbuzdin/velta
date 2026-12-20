@@ -186,7 +186,7 @@ import { initXferUi, maybeSend as xferMaybeSend, noteCard as xferNoteCard, planS
 import { THRESHOLD as XFER_THRESHOLD, fileKind, xferVisibleText } from "./iroh-xfer.js";
 import { planVideoCompression, webCodecsSupported, compressVideo } from "./video-compress.js";
 import { probeVideo, playLabel } from "./composer-video.js";
-import { reactionToggle, myReaction } from "./reactions.js";
+import { reactionToggle, myReaction, myReactionNote } from "./reactions.js";
 import { senderColorVars } from "./name-color.js";
 
 // Why the strip offers no video compression (planVideoCompression reasons →
@@ -248,9 +248,15 @@ import { langCardCode, langCardHtml, stripLangLink, markLangCardDone } from "./l
 import { adminCaps, isAdminGroup, adminChipHtml } from "./admin-group.js";
 
 function reactionChipsHtml(reactions) {
-  return (reactions || []).map(r =>
-    `<button type="button" class="reaction-chip${r.mine ? " mine" : ""}" aria-pressed="${r.mine ? "true" : "false"}" aria-label="${escapeAttr(r.emoji)} ${Number(r.count) || 0}${r.mine ? escapeAttr(t(", your reaction, tap to remove")) : ""}" data-react="${escapeAttr(r.emoji)}">${escapeHtml(r.emoji)} ${Number(r.count) || 0}</button>`
-  ).join("");
+  return (reactions || []).map(r => {
+    const notes = Array.isArray(r.notes) ? r.notes.filter(n => n && n.note) : [];
+    const firstNote = notes[0]?.note || "";
+    const extra = notes.length > 1 ? ` +${notes.length - 1}` : "";
+    const noteHtml = firstNote ? `<span class="reaction-chip-note">${escapeHtml(firstNote)}${extra}</span>` : "";
+    const titleAttr = notes.length ? ` title="${escapeAttr(notes.map(n => n.note).join(" · "))}"` : "";
+    const noteAria = firstNote ? `, ${escapeAttr(firstNote)}` : "";
+    return `<button type="button" class="reaction-chip${r.mine ? " mine" : ""}${firstNote ? " has-note" : ""}"${titleAttr} aria-pressed="${r.mine ? "true" : "false"}" aria-label="${escapeAttr(r.emoji)} ${Number(r.count) || 0}${noteAria}${r.mine ? escapeAttr(t(", your reaction, tap to remove")) : ""}" data-react="${escapeAttr(r.emoji)}">${escapeHtml(r.emoji)} ${Number(r.count) || 0}${noteHtml}</button>`;
+  }).join("");
 }
 
 
@@ -4245,7 +4251,8 @@ export class ChatView {
     showMessageSheet({
       reactions: canReact ? SHEET_REACTIONS : [],
       selected: myReaction(m.reactions),
-      onReact: (emoji) => { if (this._isCurrent(session)) return this._toggleReaction(session.chatId, m.id, emoji); },
+      selectedNote: myReactionNote(m.reactions),
+      onReact: (emoji, note) => { if (this._isCurrent(session)) return this._toggleReaction(session.chatId, m.id, emoji, note); },
       items: [...SHEET_PAIRS.flatMap(k => buckets.get(k)), ...tail],
       links: links.length && !(links.length === 1 && links[0] === pressedClean) ? links : [],
       onOpenLink: (url) => openHttp(url),
@@ -4299,7 +4306,8 @@ export class ChatView {
       items: barItems,
       reactions: canReact ? SHEET_REACTIONS : [],
       selected: myReaction(m.reactions),
-      onReact: (emoji) => { if (this._isCurrent(session)) return this._toggleReaction(session.chatId, m.id, emoji); },
+      selectedNote: myReactionNote(m.reactions),
+      onReact: (emoji, note) => { if (this._isCurrent(session)) return this._toggleReaction(session.chatId, m.id, emoji, note); },
       anchor,
       own: rowEl?.classList.contains("out") || false,
       scrollEl: this.scrollEl,
@@ -4310,16 +4318,19 @@ export class ChatView {
 
   // Own-reaction toggle with optimistic chips. Same emoji removes ours
   // (send_reaction []), another replaces it. On error the chips roll back.
-  async _toggleReaction(chatId, msgId, emoji) {
+  async _toggleReaction(chatId, msgId, emoji, note = null) {
     const session = this._session;
     const item = this.msgIndex.get(msgId);
     const before = item?.msg;
-    const plan = reactionToggle(before?.reactions, emoji);
+    const plan = reactionToggle(before?.reactions, emoji, note);
     const live = () => this._isCurrent(session) && this.chat?.id === chatId && this.msgIndex.get(msgId)?.msg;
     if (before) this.onMsgUpdated(chatId, { ...before, reactions: plan.reactions });
     try {
-      if (this.core.setReaction) await this.core.setReaction(chatId, msgId, plan.send);
-      else if (plan.removing) await this.core.clearReaction(msgId);
+      if (this.core.setReaction) {
+        if (plan.note) await this.core.setReaction(chatId, msgId, plan.send, plan.note);
+        else await this.core.setReaction(chatId, msgId, plan.send);
+      } else if (plan.removing) await this.core.clearReaction(msgId);
+      else if (plan.note) await this.core.addReaction(chatId, msgId, emoji, plan.note);
       else await this.core.addReaction(chatId, msgId, emoji);
     } catch (err) {
       const cur = live();

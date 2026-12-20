@@ -1871,5 +1871,7 @@
   "Adds a quiet service line when someone reacts. The name opens the profile, the message scrolls to it.": "Добавляет спокойную служебную строку при чьей-то реакции. Имя открывает профиль, сообщение прокручивает к нему.",
   "reacted {emoji} to": "отреагировал(а) {emoji} на",
   "a message": "сообщение",
-  "Jump to the reacted message": "Перейти к сообщению с реакцией"
+  "Jump to the reacted message": "Перейти к сообщению с реакцией",
+  "Add a note (optional)…": "Добавить заметку (необязательно)…",
+  "Reaction note": "Заметка к реакции"
 }

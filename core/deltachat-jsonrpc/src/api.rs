@@ -31,7 +31,7 @@ use deltachat::peer_channels::{
 };
 use deltachat::qr::{self, Qr};
 use deltachat::qr_code_generator::{create_qr_svg, generate_backup_qr, get_securejoin_qr_svg};
-use deltachat::reaction::{get_msg_reactions, send_reaction};
+use deltachat::reaction::{get_msg_reactions, send_reaction, send_reaction_with_note};
 use deltachat::securejoin;
 use deltachat::stock_str::StockMessage;
 use deltachat::storage_usage::{get_blobdir_storage_usage, get_storage_usage};
@@ -2704,6 +2704,25 @@ impl CommandApi {
     ) -> Result<u32> {
         let ctx = self.get_context(account_id).await?;
         let message_id = send_reaction(&ctx, MsgId::new(message_id), &reaction.join(" ")).await?;
+        Ok(message_id.to_u32())
+    }
+
+    /// Velta patch (#852): sends a reaction with an optional short text note.
+    async fn send_reaction_with_note(
+        &self,
+        account_id: u32,
+        message_id: u32,
+        reaction: Vec<String>,
+        note: Option<String>,
+    ) -> Result<u32> {
+        let ctx = self.get_context(account_id).await?;
+        let message_id = send_reaction_with_note(
+            &ctx,
+            MsgId::new(message_id),
+            &reaction.join(" "),
+            note.as_deref(),
+        )
+        .await?;
         Ok(message_id.to_u32())
     }
 

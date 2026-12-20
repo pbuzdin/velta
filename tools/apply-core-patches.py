@@ -9204,6 +9204,1598 @@ impl Default for AccountState {
 """,
     ),
 
+    # ── #852 Reaction with short text note ("super-reaction") ──
+    dict(
+        id="#852 Param::VeltaReactionNote (param.rs)",
+        file="core/src/param.rs",
+        applied="VeltaReactionNote = b'#',",
+        anchor="""    /// Velta patch (#394): relay address this message must be sent through.
+    /// Cleared when that send is over, sent or failed for good; a plain
+    /// retry drops it. Unset means the normal pin order.
+    VeltaSmtpBind = b'!',
+""",
+        where="after",
+        text="""
+    /// Velta patch (#852): optional short text note carried on a hidden reaction
+    /// message and serialized into the `Chat-Reaction-Note:` MIME header.
+    VeltaReactionNote = b'#',
+""",
+    ),
+    dict(
+        id="#852 HeaderDef::ChatReactionNote (headerdef.rs)",
+        file="core/src/headerdef.rs",
+        applied="ChatReactionNote,",
+        anchor="""    /// Broadcasted reactions for this or other chat messages.
+    /// See broadcast_reactions.rs for the wire format.
+    ChatBroadcastStates,
+""",
+        where="after",
+        text="""
+    /// Velta patch (#852): optional short text note attached to a hidden reaction.
+    /// Ignored by stock Delta Chat peers.
+    ChatReactionNote,
+""",
+    ),
+    dict(
+        id="#852 emit Chat-Reaction-Note header (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied='"Chat-Reaction-Note",',
+        anchor="""        if let Some(broadcast_reactions) = msg.param.get(Param::BroadcastReactions) {
+            headers.push((
+                "Chat-Broadcast-States",
+                mail_builder::headers::raw::Raw::new(b_encode(broadcast_reactions)).into(),
+            ));
+        }
+""",
+        where="after",
+        text="""
+        // Velta patch (#852): optional short text note on a hidden reaction message.
+        // Plain emoji reactions omit this header completely for upstream compatibility.
+        if msg.param.get_int(Param::Reaction).unwrap_or_default() != 0
+            && let Some(reaction_note) = msg.param.get(Param::VeltaReactionNote)
+            && !reaction_note.is_empty()
+        {
+            headers.push((
+                "Chat-Reaction-Note",
+                mail_builder::headers::raw::Raw::new(b_encode(reaction_note)).into(),
+            ));
+        }
+""",
+    ),
+    dict(
+        id="#852 reaction_note field (mimeparser.rs)",
+        file="core/src/mimeparser.rs",
+        applied="pub(crate) reaction_note: Option<String>,",
+        anchor="""    /// Parsed `Chat-Broadcast-States` header, if any:
+    /// accumulated reaction updates sent by a broadcast channel owner.
+    pub(crate) broadcast_reactions: Option<String>,
+""",
+        where="after",
+        text="""
+    /// Velta patch (#852): parsed `Chat-Reaction-Note` header, if any.
+    pub(crate) reaction_note: Option<String>,
+""",
+    ),
+    dict(
+        id="#852 reaction_note init (mimeparser.rs)",
+        file="core/src/mimeparser.rs",
+        applied="reaction_note: None,",
+        anchor="""            broadcast_reactions: None,
+""",
+        where="after",
+        text="""            reaction_note: None,
+""",
+    ),
+    dict(
+        id="#852 parse_reaction_note_header (mimeparser.rs)",
+        file="core/src/mimeparser.rs",
+        applied="fn parse_reaction_note_header(&mut self)",
+        anchor="""    fn parse_broadcast_reactions_header(&mut self) {
+        self.broadcast_reactions = self
+            .get_header(HeaderDef::ChatBroadcastStates)
+            .map(|s| s.to_string());
+    }
+""",
+        where="after",
+        text="""
+    /// Velta patch (#852): parse optional short text note for a hidden reaction.
+    fn parse_reaction_note_header(&mut self) {
+        self.reaction_note = self
+            .get_header(HeaderDef::ChatReactionNote)
+            .and_then(crate::reaction::sanitize_reaction_note);
+    }
+""",
+    ),
+    dict(
+        id="#852 call parse_reaction_note_header (mimeparser.rs)",
+        file="core/src/mimeparser.rs",
+        applied="self.parse_reaction_note_header();",
+        anchor="""        self.parse_broadcast_reactions_header();
+""",
+        where="after",
+        text="""        self.parse_reaction_note_header();
+""",
+    ),
+    dict(
+        id="#852 EventType::IncomingReaction note field (events/payload.rs)",
+        file="core/src/events/payload.rs",
+        applied="/// Velta patch (#852): optional short text note accompanying the reaction.",
+        anchor="""        /// The reaction.
+        reaction: Reaction,
+    },
+""",
+        where="replace",
+        text="""        /// The reaction.
+        reaction: Reaction,
+
+        /// Velta patch (#852): optional short text note accompanying the reaction.
+        note: Option<String>,
+    },
+""",
+    ),
+    dict(
+        id="#852 reaction note helpers & Reactions.notes_by_contact (reaction.rs)",
+        file="core/src/reaction.rs",
+        applied="pub const MAX_REACTION_NOTE_CHARS: usize = 160;",
+        anchor="""/// Structure representing all reactions to a particular message.
+#[derive(Debug)]
+pub struct Reactions {
+    /// Unique reactions and their frequencies.
+    pub frequencies: Vec<ReactionFrequency>,
+
+    /// Map from a contact to its reaction to message.
+    /// For channels subscribers, this map is empty or contains `ContactId::SELF` only.
+    pub by_contact: BTreeMap<ContactId, Reaction>,
+}
+""",
+        where="replace",
+        text="""/// Velta patch (#852): maximum length of a reaction note in Unicode scalar values.
+pub const MAX_REACTION_NOTE_CHARS: usize = 160;
+
+/// Velta patch (#852): normalizes an optional reaction text note.
+///
+/// Control characters (including newlines and tabs) are collapsed into single
+/// spaces, surrounding whitespace is trimmed, and the result is bounded to
+/// [`MAX_REACTION_NOTE_CHARS`] characters. Returns `None` when empty.
+pub fn sanitize_reaction_note(note: &str) -> Option<String> {
+    let mut cleaned = String::new();
+    let mut prev_space = true;
+    for ch in note.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bounded: String = trimmed.chars().take(MAX_REACTION_NOTE_CHARS).collect();
+    let bounded = bounded.trim_end();
+    if bounded.is_empty() {
+        None
+    } else {
+        Some(bounded.to_string())
+    }
+}
+
+/// Velta patch (#852): fork-safe storage for reaction notes, initialized lazily
+/// without colliding with upstream SQLite MIGRATIONS numbers.
+async fn velta_reaction_notes_ensure(context: &Context) -> Result<()> {
+    context
+        .sql
+        .execute(
+            "CREATE TABLE IF NOT EXISTS velta_reaction_notes (
+                msg_id INTEGER NOT NULL,
+                contact_id INTEGER NOT NULL,
+                note TEXT NOT NULL,
+                PRIMARY KEY (msg_id, contact_id)
+            )",
+            (),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Velta patch (#852): fork-safe storage for pending out-of-order reaction notes.
+async fn velta_pending_reaction_notes_ensure(context: &Context) -> Result<()> {
+    context
+        .sql
+        .execute(
+            "CREATE TABLE IF NOT EXISTS velta_pending_reaction_notes (
+                rfc724_mid TEXT NOT NULL,
+                contact_id INTEGER NOT NULL,
+                note TEXT NOT NULL,
+                PRIMARY KEY (rfc724_mid, contact_id)
+            )",
+            (),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Velta patch (#852): returns the stored reaction note for `(msg_id, contact_id)`, if any.
+pub(crate) async fn get_msg_reaction_note(
+    context: &Context,
+    msg_id: MsgId,
+    contact_id: ContactId,
+) -> Result<Option<String>> {
+    velta_reaction_notes_ensure(context).await?;
+    let note: Option<String> = context
+        .sql
+        .query_get_value(
+            "SELECT note FROM velta_reaction_notes WHERE msg_id=? AND contact_id=?",
+            (msg_id, contact_id),
+        )
+        .await?;
+    Ok(note.and_then(|n| sanitize_reaction_note(&n)))
+}
+
+/// Structure representing all reactions to a particular message.
+#[derive(Debug)]
+pub struct Reactions {
+    /// Unique reactions and their frequencies.
+    pub frequencies: Vec<ReactionFrequency>,
+
+    /// Map from a contact to its reaction to message.
+    /// For channels subscribers, this map is empty or contains `ContactId::SELF` only.
+    pub by_contact: BTreeMap<ContactId, Reaction>,
+
+    /// Velta patch (#852): optional short text note per contact for this message.
+    pub notes_by_contact: BTreeMap<ContactId, String>,
+}
+""",
+    ),
+    dict(
+        id="#852 set_msg_id_reaction note support (reaction.rs)",
+        file="core/src/reaction.rs",
+        applied="INSERT INTO velta_reaction_notes (msg_id, contact_id, note)",
+        anchor="""async fn set_msg_id_reaction(
+    context: &Context,
+    msg_id: MsgId,
+    chat_id: ChatId,
+    contact_id: ContactId,
+    timestamp: i64,
+    reaction: &Reaction,
+) -> Result<()> {
+    let mut chat = Chat::load_from_db(context, chat_id).await?;
+    let old_reactions = get_msg_reactions(context, msg_id).await?;
+    let old_self_reaction = old_reactions.by_contact.get(&ContactId::SELF);
+
+    if matches!(chat.typ, Chattype::OutBroadcast | Chattype::InBroadcast)
+        && !is_allowed_reaction(reaction)
+    {
+        info!(context, "Reaction {} filtered.", reaction.as_str());
+        return Ok(());
+    }
+
+    if reaction.is_empty() {
+        // Simply remove the record instead of setting it to empty string.
+        context
+            .sql
+            .execute(
+                "DELETE FROM reactions
+                 WHERE msg_id = ?1
+                 AND contact_id = ?2",
+                (msg_id, contact_id),
+            )
+            .await?;
+    } else {
+        context
+            .sql
+            .execute(
+                "INSERT INTO reactions (msg_id, contact_id, reaction)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(msg_id, contact_id)
+                 DO UPDATE SET reaction=excluded.reaction",
+                (msg_id, contact_id, reaction.as_str()),
+            )
+            .await?;
+        if chat
+            .param
+            .update_timestamp(Param::LastReactionTimestamp, timestamp)
+        {
+            chat.param
+                .set_i64(Param::LastReactionMsgId, i64::from(msg_id.to_u32()));
+            chat.param
+                .set_i64(Param::LastReactionContactId, i64::from(contact_id.to_u32()));
+            chat.update_param(context).await?;
+        }
+    }
+""",
+        where="replace",
+        text="""async fn set_msg_id_reaction(
+    context: &Context,
+    msg_id: MsgId,
+    chat_id: ChatId,
+    contact_id: ContactId,
+    timestamp: i64,
+    reaction: &Reaction,
+    note: Option<&str>,
+) -> Result<()> {
+    let mut chat = Chat::load_from_db(context, chat_id).await?;
+    let old_reactions = get_msg_reactions(context, msg_id).await?;
+    let old_self_reaction = old_reactions.by_contact.get(&ContactId::SELF);
+
+    if matches!(chat.typ, Chattype::OutBroadcast | Chattype::InBroadcast)
+        && !is_allowed_reaction(reaction)
+    {
+        info!(context, "Reaction {} filtered.", reaction.as_str());
+        return Ok(());
+    }
+
+    velta_reaction_notes_ensure(context).await?;
+    let clean_note = if reaction.is_empty() {
+        None
+    } else {
+        note.and_then(sanitize_reaction_note)
+    };
+
+    if reaction.is_empty() {
+        // Simply remove the record instead of setting it to empty string.
+        context
+            .sql
+            .execute(
+                "DELETE FROM reactions
+                 WHERE msg_id = ?1
+                 AND contact_id = ?2",
+                (msg_id, contact_id),
+            )
+            .await?;
+        context
+            .sql
+            .execute(
+                "DELETE FROM velta_reaction_notes
+                 WHERE msg_id = ?1
+                 AND contact_id = ?2",
+                (msg_id, contact_id),
+            )
+            .await?;
+    } else {
+        context
+            .sql
+            .execute(
+                "INSERT INTO reactions (msg_id, contact_id, reaction)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(msg_id, contact_id)
+                 DO UPDATE SET reaction=excluded.reaction",
+                (msg_id, contact_id, reaction.as_str()),
+            )
+            .await?;
+        if let Some(ref note_text) = clean_note {
+            context
+                .sql
+                .execute(
+                    "INSERT INTO velta_reaction_notes (msg_id, contact_id, note)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(msg_id, contact_id)
+                     DO UPDATE SET note=excluded.note",
+                    (msg_id, contact_id, note_text),
+                )
+                .await?;
+        } else {
+            context
+                .sql
+                .execute(
+                    "DELETE FROM velta_reaction_notes
+                     WHERE msg_id = ?1
+                     AND contact_id = ?2",
+                    (msg_id, contact_id),
+                )
+                .await?;
+        }
+        if chat
+            .param
+            .update_timestamp(Param::LastReactionTimestamp, timestamp)
+        {
+            chat.param
+                .set_i64(Param::LastReactionMsgId, i64::from(msg_id.to_u32()));
+            chat.param
+                .set_i64(Param::LastReactionContactId, i64::from(contact_id.to_u32()));
+            chat.update_param(context).await?;
+        }
+    }
+""",
+    ),
+    dict(
+        id="#852 pending & send_reaction_with_note & set_msg_reaction_with_note (reaction.rs)",
+        file="core/src/reaction.rs",
+        applied="pub async fn send_reaction_with_note(",
+        anchor="""/// Adds or updates a pending reaction to `pending_reactions` table.
+async fn set_pending_reaction(
+    context: &Context,
+    rfc724_mid: &str,
+    contact_id: ContactId,
+    timestamp: i64,
+    reaction: &Reaction,
+) -> Result<()> {
+    if reaction.is_empty() {
+        context
+            .sql
+            .execute(
+                "DELETE FROM pending_reactions
+                 WHERE rfc724_mid = ?1
+                 AND contact_id = ?2",
+                (rfc724_mid, contact_id),
+            )
+            .await?;
+    } else {
+        context
+            .sql
+            .execute(
+                "INSERT INTO pending_reactions (rfc724_mid, contact_id, reaction, timestamp)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(rfc724_mid, contact_id)
+                 DO UPDATE SET reaction=excluded.reaction, timestamp=excluded.timestamp",
+                (rfc724_mid, contact_id, reaction.as_str(), timestamp),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// Sends a reaction to message `msg_id`, overriding previously sent reactions.
+///
+/// `reaction` is a string consisting of a single emoji. Use
+/// empty string to retract a reaction.
+pub async fn send_reaction(context: &Context, msg_id: MsgId, reaction: &str) -> Result<MsgId> {
+    let reaction = Reaction::new(reaction);
+    let msg = Message::load_from_db(context, msg_id).await?;
+    let chat_id = msg.chat_id;
+    let chat = Chat::load_from_db(context, chat_id).await?;
+
+    if matches!(chat.typ, Chattype::OutBroadcast | Chattype::InBroadcast)
+        && !is_allowed_reaction(&reaction)
+    {
+        bail!("Reaction not allowed: {}", reaction.as_str());
+    }
+
+    let mut reaction_msg = Message::new_text(reaction.as_str().to_string());
+    reaction_msg.set_reaction();
+    reaction_msg.in_reply_to = Some(msg.rfc724_mid);
+    reaction_msg.hidden = true;
+
+    // Send message first.
+    let reaction_msg_id = send_msg(context, chat_id, &mut reaction_msg).await?;
+
+    // Only set reaction if we successfully sent the message.
+    set_msg_id_reaction(
+        context,
+        msg_id,
+        msg.chat_id,
+        ContactId::SELF,
+        reaction_msg.timestamp_sort,
+        &reaction,
+    )
+    .await?;
+    Ok(reaction_msg_id)
+}
+
+/// Updates reaction of `contact_id` on the message with `in_reply_to`
+/// Message-ID. If no such message is found in the database, reaction
+/// is ignored.
+///
+/// `reaction` is string representing the emoji. It can be empty
+/// if contact wants to remove the reaction.
+///
+/// Delegates to [`set_msg_reaction_if_present`],
+/// and if message is not present, fallbacks to [`set_pending_reaction`].
+pub(crate) async fn set_msg_reaction(
+    context: &Context,
+    in_reply_to: &str,
+    chat_id: ChatId,
+    contact_id: ContactId,
+    timestamp: i64,
+    reaction: Reaction,
+    is_incoming_fresh: bool,
+) -> Result<()> {
+    if !set_msg_reaction_if_present(
+        context,
+        in_reply_to,
+        chat_id,
+        contact_id,
+        timestamp,
+        &reaction,
+        is_incoming_fresh,
+    )
+    .await?
+    {
+        info!(
+            context,
+            "Can't assign reaction to unknown message with Message-ID {}; inserting into pending table.",
+            in_reply_to
+        );
+        let rfc724_mid = in_reply_to.trim_start_matches('<').trim_end_matches('>');
+        set_pending_reaction(context, rfc724_mid, contact_id, timestamp, &reaction).await?
+    }
+    Ok(())
+}
+
+/// Similar to [`set_msg_reaction`],
+/// but does not create a row in `pending_messages` if message is not present.
+///
+/// Returns `Ok(true)` if message was present and `Ok(false)` if not.
+pub(crate) async fn set_msg_reaction_if_present(
+    context: &Context,
+    in_reply_to: &str,
+    chat_id: ChatId,
+    contact_id: ContactId,
+    timestamp: i64,
+    reaction: &Reaction,
+    is_incoming_fresh: bool,
+) -> Result<bool> {
+    if let Some(msg_id) = rfc724_mid_exists(context, in_reply_to).await? {
+        set_msg_id_reaction(context, msg_id, chat_id, contact_id, timestamp, reaction).await?;
+
+        if is_incoming_fresh
+            && !reaction.is_empty()
+            && msg_id.get_state(context).await?.is_outgoing()
+        {
+            context.emit_event(EventType::IncomingReaction {
+                chat_id,
+                contact_id,
+                msg_id,
+                reaction: reaction.clone(),
+            });
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+""",
+        where="replace",
+        text="""/// Adds or updates a pending reaction to `pending_reactions` table.
+async fn set_pending_reaction(
+    context: &Context,
+    rfc724_mid: &str,
+    contact_id: ContactId,
+    timestamp: i64,
+    reaction: &Reaction,
+    note: Option<&str>,
+) -> Result<()> {
+    velta_pending_reaction_notes_ensure(context).await?;
+    let clean_note = if reaction.is_empty() {
+        None
+    } else {
+        note.and_then(sanitize_reaction_note)
+    };
+    if reaction.is_empty() {
+        context
+            .sql
+            .execute(
+                "DELETE FROM pending_reactions
+                 WHERE rfc724_mid = ?1
+                 AND contact_id = ?2",
+                (rfc724_mid, contact_id),
+            )
+            .await?;
+        context
+            .sql
+            .execute(
+                "DELETE FROM velta_pending_reaction_notes
+                 WHERE rfc724_mid = ?1
+                 AND contact_id = ?2",
+                (rfc724_mid, contact_id),
+            )
+            .await?;
+    } else {
+        context
+            .sql
+            .execute(
+                "INSERT INTO pending_reactions (rfc724_mid, contact_id, reaction, timestamp)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(rfc724_mid, contact_id)
+                 DO UPDATE SET reaction=excluded.reaction, timestamp=excluded.timestamp",
+                (rfc724_mid, contact_id, reaction.as_str(), timestamp),
+            )
+            .await?;
+        if let Some(ref note_text) = clean_note {
+            context
+                .sql
+                .execute(
+                    "INSERT INTO velta_pending_reaction_notes (rfc724_mid, contact_id, note)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(rfc724_mid, contact_id)
+                     DO UPDATE SET note=excluded.note",
+                    (rfc724_mid, contact_id, note_text),
+                )
+                .await?;
+        } else {
+            context
+                .sql
+                .execute(
+                    "DELETE FROM velta_pending_reaction_notes
+                     WHERE rfc724_mid = ?1
+                     AND contact_id = ?2",
+                    (rfc724_mid, contact_id),
+                )
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Sends a reaction to message `msg_id`, overriding previously sent reactions.
+///
+/// `reaction` is a string consisting of a single emoji. Use
+/// empty string to retract a reaction.
+pub async fn send_reaction(context: &Context, msg_id: MsgId, reaction: &str) -> Result<MsgId> {
+    send_reaction_with_note(context, msg_id, reaction, None).await
+}
+
+/// Velta patch (#852): sends a reaction to message `msg_id` with an optional
+/// short text note, overriding previously sent reactions and notes.
+pub async fn send_reaction_with_note(
+    context: &Context,
+    msg_id: MsgId,
+    reaction: &str,
+    note: Option<&str>,
+) -> Result<MsgId> {
+    let reaction = Reaction::new(reaction);
+    let clean_note = if reaction.is_empty() {
+        None
+    } else {
+        note.and_then(sanitize_reaction_note)
+    };
+    let msg = Message::load_from_db(context, msg_id).await?;
+    let chat_id = msg.chat_id;
+    let chat = Chat::load_from_db(context, chat_id).await?;
+
+    if matches!(chat.typ, Chattype::OutBroadcast | Chattype::InBroadcast)
+        && !is_allowed_reaction(&reaction)
+    {
+        bail!("Reaction not allowed: {}", reaction.as_str());
+    }
+
+    let mut reaction_msg = Message::new_text(reaction.as_str().to_string());
+    reaction_msg.set_reaction();
+    if let Some(ref note_text) = clean_note {
+        reaction_msg.param.set(Param::VeltaReactionNote, note_text);
+    }
+    reaction_msg.in_reply_to = Some(msg.rfc724_mid);
+    reaction_msg.hidden = true;
+
+    // Send message first.
+    let reaction_msg_id = send_msg(context, chat_id, &mut reaction_msg).await?;
+
+    // Only set reaction if we successfully sent the message.
+    set_msg_id_reaction(
+        context,
+        msg_id,
+        msg.chat_id,
+        ContactId::SELF,
+        reaction_msg.timestamp_sort,
+        &reaction,
+        clean_note.as_deref(),
+    )
+    .await?;
+    Ok(reaction_msg_id)
+}
+
+/// Updates reaction of `contact_id` on the message with `in_reply_to`
+/// Message-ID. If no such message is found in the database, reaction
+/// is ignored.
+///
+/// `reaction` is string representing the emoji. It can be empty
+/// if contact wants to remove the reaction.
+///
+/// Delegates to [`set_msg_reaction_if_present`],
+/// and if message is not present, fallbacks to [`set_pending_reaction`].
+#[allow(dead_code)]
+pub(crate) async fn set_msg_reaction(
+    context: &Context,
+    in_reply_to: &str,
+    chat_id: ChatId,
+    contact_id: ContactId,
+    timestamp: i64,
+    reaction: Reaction,
+    is_incoming_fresh: bool,
+) -> Result<()> {
+    set_msg_reaction_with_note(
+        context,
+        in_reply_to,
+        chat_id,
+        contact_id,
+        timestamp,
+        reaction,
+        None,
+        is_incoming_fresh,
+    )
+    .await
+}
+
+/// Velta patch (#852): like [`set_msg_reaction`] with an optional short text note.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn set_msg_reaction_with_note(
+    context: &Context,
+    in_reply_to: &str,
+    chat_id: ChatId,
+    contact_id: ContactId,
+    timestamp: i64,
+    reaction: Reaction,
+    note: Option<&str>,
+    is_incoming_fresh: bool,
+) -> Result<()> {
+    if !set_msg_reaction_if_present(
+        context,
+        in_reply_to,
+        chat_id,
+        contact_id,
+        timestamp,
+        &reaction,
+        note,
+        is_incoming_fresh,
+    )
+    .await?
+    {
+        info!(
+            context,
+            "Can't assign reaction to unknown message with Message-ID {}; inserting into pending table.",
+            in_reply_to
+        );
+        let rfc724_mid = in_reply_to.trim_start_matches('<').trim_end_matches('>');
+        set_pending_reaction(context, rfc724_mid, contact_id, timestamp, &reaction, note).await?
+    }
+    Ok(())
+}
+
+/// Similar to [`set_msg_reaction`],
+/// but does not create a row in `pending_messages` if message is not present.
+///
+/// Returns `Ok(true)` if message was present and `Ok(false)` if not.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn set_msg_reaction_if_present(
+    context: &Context,
+    in_reply_to: &str,
+    chat_id: ChatId,
+    contact_id: ContactId,
+    timestamp: i64,
+    reaction: &Reaction,
+    note: Option<&str>,
+    is_incoming_fresh: bool,
+) -> Result<bool> {
+    if let Some(msg_id) = rfc724_mid_exists(context, in_reply_to).await? {
+        let clean_note = if reaction.is_empty() {
+            None
+        } else {
+            note.and_then(sanitize_reaction_note)
+        };
+        set_msg_id_reaction(
+            context,
+            msg_id,
+            chat_id,
+            contact_id,
+            timestamp,
+            reaction,
+            clean_note.as_deref(),
+        )
+        .await?;
+
+        if is_incoming_fresh
+            && !reaction.is_empty()
+            && msg_id.get_state(context).await?.is_outgoing()
+        {
+            context.emit_event(EventType::IncomingReaction {
+                chat_id,
+                contact_id,
+                msg_id,
+                reaction: reaction.clone(),
+                note: clean_note,
+            });
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+""",
+    ),
+    dict(
+        id="#852 apply_pending_reactions notes (reaction.rs)",
+        file="core/src/reaction.rs",
+        applied="SELECT contact_id, note FROM velta_pending_reaction_notes WHERE rfc724_mid=?",
+        anchor="""    if pending_reactions.is_empty() {
+        return Ok(());
+    }
+
+    info!(
+        context,
+        "Applying {} pending reactions to {}.",
+        pending_reactions.len(),
+        rfc724_mid
+    );
+
+    for (contact_id, (reaction, timestamp)) in pending_reactions {
+        // We know whether the reaction message is incoming,
+        // but it is unclear whether it's still fresh (i.e. unnoticed by the user).
+        // To be safe, always count it as fresh, to notify the user rather once too often than once too few.
+        // This is only relevant in edge cases, anyway.
+        let is_incoming_fresh = contact_id != ContactId::SELF;
+        if !set_msg_reaction_if_present(
+            context,
+            rfc724_mid,
+            chat_id,
+            contact_id,
+            timestamp,
+            &reaction,
+            is_incoming_fresh,
+        )
+        .await?
+        {
+            bail!("Message {rfc724_mid} is not present, can't apply pending reactions");
+        }
+    }
+
+    // Note: race condition can't happen here,
+    // as at this point the message is already added to the DB,
+    // so no new pending reactions with this rfc724_mid will be added in meantime.
+    // (Assuming this function is used after receiving the message.)
+    context
+        .sql
+        .execute(
+            "DELETE FROM pending_reactions WHERE rfc724_mid=?",
+            (rfc724_mid,),
+        )
+        .await?;
+""",
+        where="replace",
+        text="""    if pending_reactions.is_empty() {
+        return Ok(());
+    }
+
+    velta_pending_reaction_notes_ensure(context).await?;
+    let pending_notes: BTreeMap<ContactId, String> = context
+        .sql
+        .query_map_collect(
+            "SELECT contact_id, note FROM velta_pending_reaction_notes WHERE rfc724_mid=?",
+            (rfc724_mid,),
+            |row| Ok((row.get::<_, ContactId>(0)?, row.get::<_, String>(1)?)),
+        )
+        .await?;
+
+    info!(
+        context,
+        "Applying {} pending reactions to {}.",
+        pending_reactions.len(),
+        rfc724_mid
+    );
+
+    for (contact_id, (reaction, timestamp)) in pending_reactions {
+        // We know whether the reaction message is incoming,
+        // but it is unclear whether it's still fresh (i.e. unnoticed by the user).
+        // To be safe, always count it as fresh, to notify the user rather once too often than once too few.
+        // This is only relevant in edge cases, anyway.
+        let is_incoming_fresh = contact_id != ContactId::SELF;
+        let note = pending_notes.get(&contact_id).map(|s| s.as_str());
+        if !set_msg_reaction_if_present(
+            context,
+            rfc724_mid,
+            chat_id,
+            contact_id,
+            timestamp,
+            &reaction,
+            note,
+            is_incoming_fresh,
+        )
+        .await?
+        {
+            bail!("Message {rfc724_mid} is not present, can't apply pending reactions");
+        }
+    }
+
+    // Note: race condition can't happen here,
+    // as at this point the message is already added to the DB,
+    // so no new pending reactions with this rfc724_mid will be added in meantime.
+    // (Assuming this function is used after receiving the message.)
+    context
+        .sql
+        .execute(
+            "DELETE FROM pending_reactions WHERE rfc724_mid=?",
+            (rfc724_mid,),
+        )
+        .await?;
+    context
+        .sql
+        .execute(
+            "DELETE FROM velta_pending_reaction_notes WHERE rfc724_mid=?",
+            (rfc724_mid,),
+        )
+        .await?;
+""",
+    ),
+    dict(
+        id="#852 get_msg_reactions loads notes_by_contact (reaction.rs)",
+        file="core/src/reaction.rs",
+        applied="SELECT contact_id, note FROM velta_reaction_notes WHERE msg_id=?",
+        anchor="""    Ok(Reactions {
+        frequencies,
+        by_contact,
+    })
+""",
+        where="replace",
+        text="""    velta_reaction_notes_ensure(context).await?;
+    let mut notes_by_contact: BTreeMap<ContactId, String> = context
+        .sql
+        .query_map_collect(
+            "SELECT contact_id, note FROM velta_reaction_notes WHERE msg_id=?",
+            (msg_id,),
+            |row| Ok((row.get::<_, ContactId>(0)?, row.get::<_, String>(1)?)),
+        )
+        .await?;
+    notes_by_contact.retain(|contact, note| {
+        by_contact.contains_key(contact) && sanitize_reaction_note(note).is_some()
+    });
+
+    Ok(Reactions {
+        frequencies,
+        by_contact,
+        notes_by_contact,
+    })
+""",
+    ),
+    dict(
+        id="#852 expect_incoming_reaction_event note pattern (reaction.rs)",
+        file="core/src/reaction.rs",
+        applied="note: _,\n            } => {",
+        anchor="""            EventType::IncomingReaction {
+                chat_id,
+                msg_id,
+                contact_id,
+                reaction,
+            } => {
+""",
+        where="replace",
+        text="""            EventType::IncomingReaction {
+                chat_id,
+                msg_id,
+                contact_id,
+                reaction,
+                note: _,
+            } => {
+""",
+    ),
+    dict(
+        id="#852 reaction note unit tests (reaction.rs)",
+        file="core/src/reaction.rs",
+        applied="async fn test_reaction_note_mime_roundtrip_and_clear()",
+        anchor="""        // MDN request was ignored, but reaction was not.
+        let reactions = get_msg_reactions(bob, bob_msg.id).await?;
+        assert_eq!(reactions.by_contact.len(), 1);
+        assert_eq!(reactions.frequencies.len(), 1);
+        assert_eq!(reactions.frequencies[0].reaction.as_str(), "👀");
+        assert_eq!(reactions.frequencies[0].count, 1);
+
+        Ok(())
+    }
+}
+""",
+        where="replace",
+        text="""        // MDN request was ignored, but reaction was not.
+        let reactions = get_msg_reactions(bob, bob_msg.id).await?;
+        assert_eq!(reactions.by_contact.len(), 1);
+        assert_eq!(reactions.frequencies.len(), 1);
+        assert_eq!(reactions.frequencies[0].reaction.as_str(), "👀");
+        assert_eq!(reactions.frequencies[0].count, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_reaction_note_sanitize_bounds() {
+        assert_eq!(sanitize_reaction_note(""), None);
+        assert_eq!(sanitize_reaction_note("   \\r\\n\\t  "), None);
+        assert_eq!(
+            sanitize_reaction_note("  hello\\n\\tworld\\x07!  "),
+            Some("hello world !".to_string())
+        );
+        let long = "a".repeat(MAX_REACTION_NOTE_CHARS + 50);
+        let cleaned = sanitize_reaction_note(&long).unwrap();
+        assert_eq!(cleaned.chars().count(), MAX_REACTION_NOTE_CHARS);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_reaction_note_mime_roundtrip_and_clear() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = &tcm.alice().await;
+        let bob = &tcm.bob().await;
+
+        let alice_chat = alice.create_chat(bob).await;
+        let sent_msg = alice.send_text(alice_chat.id, "Hello Bob").await;
+        let bob_msg = bob.recv_msg(&sent_msg).await;
+        bob_msg.chat_id.accept(bob).await?;
+
+        // 1. Plain reaction omits Chat-Reaction-Note header (upstream-compatible).
+        send_reaction(bob, bob_msg.id, "👍").await?;
+        let plain_sent = bob.pop_sent_msg().await;
+        let plain_mime = crate::mimeparser::MimeMessage::from_bytes(alice, plain_sent.payload().as_bytes()).await?;
+        assert!(
+            plain_mime.get_header(crate::headerdef::HeaderDef::ChatReactionNote).is_none(),
+            "plain reaction must not emit Chat-Reaction-Note header"
+        );
+        assert!(plain_mime.reaction_note.is_none());
+        receive_imf(alice, plain_sent.payload().as_bytes(), false).await?;
+        let ev1 = alice
+            .evtracker
+            .get_matching(|evt| matches!(evt, EventType::IncomingReaction { .. }))
+            .await;
+        assert!(matches!(ev1, EventType::IncomingReaction { note: None, .. }));
+        let r = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
+        assert!(r.notes_by_contact.is_empty());
+
+        // 2. Reaction with note carries Chat-Reaction-Note, preserves emoji-only body,
+        //    emits IncomingReaction with note, and appears in chatlist summary.
+        send_reaction_with_note(bob, bob_msg.id, "🔥", Some("  Love   this!\nSo clean  ")).await?;
+        let note_sent = bob.pop_sent_msg().await;
+        let note_mime = crate::mimeparser::MimeMessage::from_bytes(alice, note_sent.payload().as_bytes()).await?;
+        assert_eq!(note_mime.reaction_note.as_deref(), Some("Love this! So clean"));
+        assert_eq!(note_mime.parts.len(), 1);
+        assert!(note_mime.parts[0].is_reaction);
+        assert_eq!(note_mime.parts[0].msg.trim(), "🔥");
+        let bob_r = get_msg_reactions(bob, bob_msg.id).await?;
+        assert_eq!(
+            bob_r.notes_by_contact.get(&ContactId::SELF).map(String::as_str),
+            Some("Love this! So clean")
+        );
+
+        receive_imf(alice, note_sent.payload().as_bytes(), false).await?;
+        let ev = alice
+            .evtracker
+            .get_matching(|evt| matches!(evt, EventType::IncomingReaction { .. }))
+            .await;
+        match ev {
+            EventType::IncomingReaction {
+                reaction, note, ..
+            } => {
+                assert_eq!(reaction.as_str(), "🔥");
+                assert_eq!(note.as_deref(), Some("Love this! So clean"));
+            }
+            _ => panic!("expected IncomingReaction"),
+        }
+
+        let bob_contact_id = alice.add_or_lookup_contact_id(bob).await;
+        let alice_r = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
+        assert_eq!(
+            alice_r.by_contact.get(&bob_contact_id).map(|x| x.as_str()),
+            Some("🔥")
+        );
+        assert_eq!(
+            alice_r.notes_by_contact.get(&bob_contact_id).map(String::as_str),
+            Some("Love this! So clean")
+        );
+
+        // Chat-list summary should include the note.
+        let chatlist = Chatlist::try_load(alice, 0, None, None).await?;
+        let summary = chatlist.get_summary(alice, 0, None).await?;
+        assert!(
+            summary.text.contains("Love this! So clean"),
+            "expected summary to include reaction note, got: {}",
+            summary.text
+        );
+
+        // 3. Updating reaction without a note clears the note.
+        send_reaction(bob, bob_msg.id, "❤️").await?;
+        let update_sent = bob.pop_sent_msg().await;
+        receive_imf(alice, update_sent.payload().as_bytes(), false).await?;
+        let alice_r2 = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
+        assert_eq!(
+            alice_r2.by_contact.get(&bob_contact_id).map(|x| x.as_str()),
+            Some("❤️")
+        );
+        assert!(alice_r2.notes_by_contact.is_empty());
+
+        // 4. Retracting reaction clears both reaction and note.
+        send_reaction_with_note(bob, bob_msg.id, "🎉", Some("temp")).await?;
+        let with_note = bob.pop_sent_msg().await;
+        receive_imf(alice, with_note.payload().as_bytes(), false).await?;
+        send_reaction_with_note(bob, bob_msg.id, "", Some("ignored")).await?;
+        let retract = bob.pop_sent_msg().await;
+        receive_imf(alice, retract.payload().as_bytes(), false).await?;
+        let alice_r3 = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
+        assert!(alice_r3.is_empty());
+        assert!(alice_r3.notes_by_contact.is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_reaction_note_pending_out_of_order() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = &tcm.alice().await;
+        let bob = &tcm.bob().await;
+
+        let alice_chat = alice.create_chat(bob).await;
+        let sent_msg = alice.send_text(alice_chat.id, "Hello out of order").await;
+
+        // Alice reacts with a note to her own message before Bob receives the message.
+        send_reaction_with_note(alice, sent_msg.sender_msg_id, "👏", Some("First!")).await?;
+        let alice_reaction = alice.pop_sent_msg().await;
+
+        // Bob receives Alice's reaction first (stored as pending), then Alice's message.
+        bob.recv_msg_trash(&alice_reaction).await;
+        let bob_msg = bob.recv_msg(&sent_msg).await;
+
+        let bob_r = get_msg_reactions(bob, bob_msg.id).await?;
+        let alice_id = bob.add_or_lookup_contact_id(alice).await;
+        assert_eq!(bob_r.by_contact.get(&alice_id).map(|x| x.as_str()), Some("👏"));
+        assert_eq!(
+            bob_r.notes_by_contact.get(&alice_id).map(String::as_str),
+            Some("First!")
+        );
+        Ok(())
+    }
+}
+""",
+    ),
+    dict(
+        id="#852 import set_msg_reaction_with_note (receive_imf.rs)",
+        file="core/src/receive_imf.rs",
+        applied="use crate::reaction::{Reaction, set_msg_reaction_with_note};",
+        anchor="use crate::reaction::{Reaction, set_msg_reaction};\n",
+        where="replace",
+        text="use crate::reaction::{Reaction, set_msg_reaction_with_note};\n",
+    ),
+    dict(
+        id="#852 pass reaction_note to set_msg_reaction_with_note (receive_imf.rs)",
+        file="core/src/receive_imf.rs",
+        applied="mime_parser.reaction_note.as_deref(),",
+        anchor="""            set_msg_reaction(
+                context,
+                mime_in_reply_to,
+                chat_id,
+                from_id,
+                sort_timestamp,
+                Reaction::new(reaction_str.as_str()),
+                is_incoming_fresh,
+            )
+            .await?;
+""",
+        where="replace",
+        text="""            set_msg_reaction_with_note(
+                context,
+                mime_in_reply_to,
+                chat_id,
+                from_id,
+                sort_timestamp,
+                Reaction::new(reaction_str.as_str()),
+                mime_parser.reaction_note.as_deref(),
+                is_incoming_fresh,
+            )
+            .await?;
+""",
+    ),
+    dict(
+        id="#852 include reaction note in chatlist summary (summary.rs)",
+        file="core/src/summary.rs",
+        applied="crate::reaction::get_msg_reaction_note(",
+        anchor="""            let summary = reaction_msg.get_summary_text_without_prefix(context).await;
+            return Ok(Summary {
+                prefix: None,
+                text: msg_reacted(context, reaction_contact_id, &reaction, &summary).await,
+                timestamp: msg.get_timestamp(), // message timestamp (not reaction) to make timestamps more consistent with chats ordering
+                state: msg.state, // message state (not reaction) - indicating if it was me sending the last message
+            });
+""",
+        where="replace",
+        text="""            let summary = reaction_msg.get_summary_text_without_prefix(context).await;
+            // Velta patch (#852): carry the optional short text note in the chatlist reaction preview.
+            let reaction_display = match crate::reaction::get_msg_reaction_note(
+                context,
+                reaction_msg.id,
+                reaction_contact_id,
+            )
+            .await?
+            {
+                Some(note) => format!("{reaction} \\"{note}\\""),
+                None => reaction,
+            };
+            return Ok(Summary {
+                prefix: None,
+                text: msg_reacted(context, reaction_contact_id, &reaction_display, &summary).await,
+                timestamp: msg.get_timestamp(), // message timestamp (not reaction) to make timestamps more consistent with chats ordering
+                state: msg.state, // message state (not reaction) - indicating if it was me sending the last message
+            });
+""",
+    ),
+    dict(
+        id="#852 JsonrpcReactionNote & notes_by_contact (deltachat-jsonrpc/src/api/types/reactions.rs)",
+        file="core/deltachat-jsonrpc/src/api/types/reactions.rs",
+        applied="pub struct JsonrpcReactionNote {",
+        anchor="""/// A single reaction emoji.
+#[derive(Serialize, TypeDef, schemars::JsonSchema)]
+#[serde(rename = "Reaction", rename_all = "camelCase")]
+pub struct JsonrpcReaction {
+    /// Emoji.
+    emoji: String,
+
+    /// Emoji frequency.
+    count: u32,
+
+    /// True if we reacted with this emoji.
+    is_from_self: bool,
+}
+
+/// Structure representing all reactions to a particular message.
+#[derive(Serialize, TypeDef, schemars::JsonSchema)]
+#[serde(rename = "Reactions", rename_all = "camelCase")]
+pub struct JsonrpcReactions {
+    /// Map from a contact to it's reaction to message.
+    ///
+    /// There is only a single reaction per contact,
+    /// but this contains a list of reactions for historical reasons.
+    ///
+    /// For channels subscribers, this map is empty or contains `ContactId::SELF` only.
+    reactions_by_contact: BTreeMap<u32, Vec<String>>,
+    /// Unique reactions and their count, sorted in descending order.
+    reactions: Vec<JsonrpcReaction>,
+}
+
+impl From<Reactions> for JsonrpcReactions {
+    fn from(reactions: Reactions) -> Self {
+        let reactions_by_contact: BTreeMap<u32, Vec<String>> = reactions
+            .by_contact
+            .iter()
+            .map(|(key, value)| (key.to_u32(), vec![value.as_str().to_string()]))
+            .collect();
+
+        let reactions = reactions
+            .frequencies
+            .into_iter()
+            .map(|entry| JsonrpcReaction {
+                emoji: entry.reaction.as_str().to_string(),
+                count: entry.count,
+                is_from_self: entry.is_from_self,
+            })
+            .collect();
+
+        JsonrpcReactions {
+            reactions_by_contact,
+            reactions,
+        }
+    }
+}
+""",
+        where="replace",
+        text="""/// Velta patch (#852): a short text note attached to a reaction by one contact.
+#[derive(Serialize, TypeDef, schemars::JsonSchema)]
+#[serde(rename = "ReactionNote", rename_all = "camelCase")]
+pub struct JsonrpcReactionNote {
+    /// Contact who attached the note.
+    contact_id: u32,
+
+    /// Short text note.
+    note: String,
+
+    /// True if we wrote this note.
+    is_from_self: bool,
+}
+
+/// A single reaction emoji.
+#[derive(Serialize, TypeDef, schemars::JsonSchema)]
+#[serde(rename = "Reaction", rename_all = "camelCase")]
+pub struct JsonrpcReaction {
+    /// Emoji.
+    emoji: String,
+
+    /// Emoji frequency.
+    count: u32,
+
+    /// True if we reacted with this emoji.
+    is_from_self: bool,
+
+    /// Velta patch (#852): optional short text notes attached to this emoji.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<JsonrpcReactionNote>,
+}
+
+/// Structure representing all reactions to a particular message.
+#[derive(Serialize, TypeDef, schemars::JsonSchema)]
+#[serde(rename = "Reactions", rename_all = "camelCase")]
+pub struct JsonrpcReactions {
+    /// Map from a contact to it's reaction to message.
+    ///
+    /// There is only a single reaction per contact,
+    /// but this contains a list of reactions for historical reasons.
+    ///
+    /// For channels subscribers, this map is empty or contains `ContactId::SELF` only.
+    reactions_by_contact: BTreeMap<u32, Vec<String>>,
+    /// Unique reactions and their count, sorted in descending order.
+    reactions: Vec<JsonrpcReaction>,
+    /// Velta patch (#852): map from a contact ID to their optional short reaction note.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    notes_by_contact: BTreeMap<u32, String>,
+}
+
+impl From<Reactions> for JsonrpcReactions {
+    fn from(reactions: Reactions) -> Self {
+        let reactions_by_contact: BTreeMap<u32, Vec<String>> = reactions
+            .by_contact
+            .iter()
+            .map(|(key, value)| (key.to_u32(), vec![value.as_str().to_string()]))
+            .collect();
+
+        let notes_by_contact: BTreeMap<u32, String> = reactions
+            .notes_by_contact
+            .iter()
+            .map(|(key, value)| (key.to_u32(), value.clone()))
+            .collect();
+
+        let reactions = reactions
+            .frequencies
+            .into_iter()
+            .map(|entry| {
+                let emoji = entry.reaction.as_str().to_string();
+                let mut notes: Vec<JsonrpcReactionNote> = reactions
+                    .by_contact
+                    .iter()
+                    .filter(|(_, r)| r.as_str() == emoji)
+                    .filter_map(|(cid, _)| {
+                        reactions
+                            .notes_by_contact
+                            .get(cid)
+                            .map(|note| JsonrpcReactionNote {
+                                contact_id: cid.to_u32(),
+                                note: note.clone(),
+                                is_from_self: *cid == deltachat::contact::ContactId::SELF,
+                            })
+                    })
+                    .collect();
+                // Show own note first so the sender sees their note immediately.
+                notes.sort_by_key(|n| (!n.is_from_self, n.contact_id));
+                JsonrpcReaction {
+                    emoji,
+                    count: entry.count,
+                    is_from_self: entry.is_from_self,
+                    notes,
+                }
+            })
+            .collect();
+
+        JsonrpcReactions {
+            reactions_by_contact,
+            reactions,
+            notes_by_contact,
+        }
+    }
+}
+""",
+    ),
+    dict(
+        id="#852 IncomingReaction note in jsonrpc event type (deltachat-jsonrpc/src/api/types/events.rs)",
+        file="core/deltachat-jsonrpc/src/api/types/events.rs",
+        applied='/// Velta patch (#852): optional short text note accompanying the reaction.',
+        anchor="""        /// The reaction.
+        reaction: String,
+    },
+""",
+        where="replace",
+        text="""        /// The reaction.
+        reaction: String,
+
+        /// Velta patch (#852): optional short text note accompanying the reaction.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+""",
+    ),
+    dict(
+        id="#852 map IncomingReaction note (deltachat-jsonrpc/src/api/types/events.rs)",
+        file="core/deltachat-jsonrpc/src/api/types/events.rs",
+        applied="reaction: reaction.as_str().to_string(),\n                note,",
+        anchor="""            CoreEventType::IncomingReaction {
+                chat_id,
+                contact_id,
+                msg_id,
+                reaction,
+            } => IncomingReaction {
+                chat_id: chat_id.to_u32(),
+                contact_id: contact_id.to_u32(),
+                msg_id: msg_id.to_u32(),
+                reaction: reaction.as_str().to_string(),
+            },
+""",
+        where="replace",
+        text="""            CoreEventType::IncomingReaction {
+                chat_id,
+                contact_id,
+                msg_id,
+                reaction,
+                note,
+            } => IncomingReaction {
+                chat_id: chat_id.to_u32(),
+                contact_id: contact_id.to_u32(),
+                msg_id: msg_id.to_u32(),
+                reaction: reaction.as_str().to_string(),
+                note,
+            },
+""",
+    ),
+    dict(
+        id="#852 import send_reaction_with_note (deltachat-jsonrpc/src/api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="use deltachat::reaction::{get_msg_reactions, send_reaction, send_reaction_with_note};",
+        anchor="use deltachat::reaction::{get_msg_reactions, send_reaction};\n",
+        where="replace",
+        text="use deltachat::reaction::{get_msg_reactions, send_reaction, send_reaction_with_note};\n",
+    ),
+    dict(
+        id="#852 send_reaction_with_note RPC method (deltachat-jsonrpc/src/api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="async fn send_reaction_with_note(",
+        anchor="""    async fn send_reaction(
+        &self,
+        account_id: u32,
+        message_id: u32,
+        reaction: Vec<String>,
+    ) -> Result<u32> {
+        let ctx = self.get_context(account_id).await?;
+        let message_id = send_reaction(&ctx, MsgId::new(message_id), &reaction.join(" ")).await?;
+        Ok(message_id.to_u32())
+    }
+""",
+        where="after",
+        text="""
+    /// Velta patch (#852): sends a reaction with an optional short text note.
+    async fn send_reaction_with_note(
+        &self,
+        account_id: u32,
+        message_id: u32,
+        reaction: Vec<String>,
+        note: Option<String>,
+    ) -> Result<u32> {
+        let ctx = self.get_context(account_id).await?;
+        let message_id = send_reaction_with_note(
+            &ctx,
+            MsgId::new(message_id),
+            &reaction.join(" "),
+            note.as_deref(),
+        )
+        .await?;
+        Ok(message_id.to_u32())
+    }
+""",
+    ),
+    dict(
+        id="#852 jsonrpc reaction note tests (deltachat-jsonrpc/src/lib.rs)",
+        file="core/deltachat-jsonrpc/src/lib.rs",
+        applied="async fn test_jsonrpc_reaction_note_and_event()",
+        anchor="""        {
+            let request = r#"{"jsonrpc":"2.0","method":"batch_set_config","id":2,"params":[1,{"addr":"","mail_user":"","mail_pw":"","mail_server":"","mail_port":"","mail_security":"","imap_certificate_checks":"","send_user":"","send_pw":"","send_server":"","send_port":"","send_security":""}]}"#;
+            let response = r#"{"jsonrpc":"2.0","id":2,"result":null}"#;
+            session.handle_incoming(request).await;
+            let result = receiver.recv().await?;
+            assert_eq!(result, response.to_owned());
+        }
+
+        Ok(())
+    }
+}
+""",
+        where="replace",
+        text="""        {
+            let request = r#"{"jsonrpc":"2.0","method":"batch_set_config","id":2,"params":[1,{"addr":"","mail_user":"","mail_pw":"","mail_server":"","mail_port":"","mail_security":"","imap_certificate_checks":"","send_user":"","send_pw":"","send_server":"","send_port":"","send_security":""}]}"#;
+            let response = r#"{"jsonrpc":"2.0","id":2,"result":null}"#;
+            session.handle_incoming(request).await;
+            let result = receiver.recv().await?;
+            assert_eq!(result, response.to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_jsonrpc_reaction_note_and_event() -> anyhow::Result<()> {
+        use std::collections::BTreeMap;
+        use super::api::types::events::EventType as JsonrpcEventType;
+        use super::api::types::reactions::JsonrpcReactions;
+        use deltachat::EventType as CoreEventType;
+        use deltachat::contact::ContactId;
+        use deltachat::reaction::{Reaction, ReactionFrequency, Reactions};
+
+        // 1. IncomingReaction JSON omits note when None and carries it when Some.
+        let ev_plain: JsonrpcEventType = CoreEventType::IncomingReaction {
+            chat_id: deltachat::chat::ChatId::new(10),
+            contact_id: ContactId::new(20),
+            msg_id: deltachat::message::MsgId::new(30),
+            reaction: Reaction::new("👍"),
+            note: None,
+        }
+        .into();
+        let plain_val = serde_json::to_value(&ev_plain)?;
+        assert_eq!(plain_val["reaction"], "👍");
+        assert!(plain_val.get("note").is_none());
+
+        let ev_note: JsonrpcEventType = CoreEventType::IncomingReaction {
+            chat_id: deltachat::chat::ChatId::new(10),
+            contact_id: ContactId::new(20),
+            msg_id: deltachat::message::MsgId::new(30),
+            reaction: Reaction::new("🔥"),
+            note: Some("Awesome!".to_string()),
+        }
+        .into();
+        let note_val = serde_json::to_value(&ev_note)?;
+        assert_eq!(note_val["reaction"], "🔥");
+        assert_eq!(note_val["note"], "Awesome!");
+
+        // 2. JsonrpcReactions carries notesByContact and per-emoji notes (self first),
+        //    and omits both when no notes are present.
+        let mut by_contact = BTreeMap::new();
+        by_contact.insert(ContactId::SELF, Reaction::new("🔥"));
+        by_contact.insert(ContactId::new(42), Reaction::new("🔥"));
+        let mut notes_by_contact = BTreeMap::new();
+        notes_by_contact.insert(ContactId::SELF, "My note".to_string());
+        notes_by_contact.insert(ContactId::new(42), "Peer note".to_string());
+        let with_notes = JsonrpcReactions::from(Reactions {
+            frequencies: vec![ReactionFrequency {
+                reaction: Reaction::new("🔥"),
+                count: 2,
+                is_from_self: true,
+            }],
+            by_contact: by_contact.clone(),
+            notes_by_contact,
+        });
+        let val = serde_json::to_value(&with_notes)?;
+        assert_eq!(val["notesByContact"]["1"], "My note");
+        assert_eq!(val["notesByContact"]["42"], "Peer note");
+        assert_eq!(val["reactions"][0]["notes"][0]["contactId"], 1);
+        assert_eq!(val["reactions"][0]["notes"][0]["isFromSelf"], true);
+        assert_eq!(val["reactions"][0]["notes"][0]["note"], "My note");
+        assert_eq!(val["reactions"][0]["notes"][1]["contactId"], 42);
+        assert_eq!(val["reactions"][0]["notes"][1]["note"], "Peer note");
+
+        let without_notes = JsonrpcReactions::from(Reactions {
+            frequencies: vec![ReactionFrequency {
+                reaction: Reaction::new("👍"),
+                count: 1,
+                is_from_self: true,
+            }],
+            by_contact,
+            notes_by_contact: BTreeMap::new(),
+        });
+        let val_plain = serde_json::to_value(&without_notes)?;
+        assert!(val_plain.get("notesByContact").is_none());
+        assert!(val_plain["reactions"][0].get("notes").is_none());
+
+        // 3. JSON-RPC method dispatch accepts send_reaction_with_note with 4 params.
+        let tmp_dir = TempDir::new().unwrap().path().into();
+        let mut accounts = Accounts::new(tmp_dir, true).await?;
+        let acc_id = accounts.add_account().await?;
+        let api = CommandApi::new(accounts);
+        let (sender, receiver) = unbounded::<String>();
+        let (client, mut rx) = RpcClient::new();
+        let session = RpcSession::new(client, api);
+        tokio::spawn(async move {
+            while let Some(message) = rx.next().await {
+                let message = serde_json::to_string(&message)?;
+                sender.send(message).await?;
+            }
+            Ok::<(), anyhow::Error>(())
+        });
+
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "send_reaction_with_note",
+            "params": [acc_id, 999999, ["🚀"], "Ship it!"],
+            "id": 1
+        })
+        .to_string();
+        session.handle_incoming(&req).await;
+        let resp: serde_json::Value = serde_json::from_str(&receiver.recv().await?)?;
+        // Missing message ID returns an application error (-1), NOT MethodNotFound (-32601)
+        // or InvalidParams (-32602).
+        let code = resp["error"]["code"].as_i64().unwrap_or(0);
+        assert_ne!(code, -32601, "send_reaction_with_note must be registered: {resp}");
+        assert_ne!(code, -32602, "send_reaction_with_note params must deserialize: {resp}");
+
+        Ok(())
+    }
+}
+""",
+    ),
+
 ]
 
 

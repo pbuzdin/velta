@@ -1871,5 +1871,7 @@
   "Adds a quiet service line when someone reacts. The name opens the profile, the message scrolls to it.": "Ajoute une discrète ligne de service quand quelqu'un réagit. Le nom ouvre le profil, le message y amène.",
   "reacted {emoji} to": "a réagi {emoji} à",
   "a message": "un message",
-  "Jump to the reacted message": "Aller au message réagi"
+  "Jump to the reacted message": "Aller au message réagi",
+  "Add a note (optional)…": "Ajouter une note (facultatif)…",
+  "Reaction note": "Note de réaction"
 }

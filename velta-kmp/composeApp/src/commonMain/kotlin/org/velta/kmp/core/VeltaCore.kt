@@ -193,15 +193,30 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         )
     }
 
-    /** Toggle the user's reaction (sending the same emoji again removes it). */
-    suspend fun sendReaction(accountId: Long, messageId: Long, emoji: List<String>) {
+    /** Toggle the user's reaction (sending the same emoji again removes it).
+     *  When [note] is non-blank (#852), calls send_reaction_with_note so the
+     *  short text note rides in the encrypted Chat-Reaction-Note header. */
+    suspend fun sendReaction(accountId: Long, messageId: Long, emoji: List<String>, note: String? = null) {
         val emojis = kotlinx.serialization.json.buildJsonArray {
             emoji.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
         }
-        client.call(
-            "send_reaction",
-            RpcClient.params(RpcClient.param(accountId), RpcClient.param(messageId), emojis),
-        )
+        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
+        if (emoji.isNotEmpty() && cleanNote != null) {
+            client.call(
+                "send_reaction_with_note",
+                RpcClient.params(
+                    RpcClient.param(accountId),
+                    RpcClient.param(messageId),
+                    emojis,
+                    RpcClient.param(cleanNote),
+                ),
+            )
+        } else {
+            client.call(
+                "send_reaction",
+                RpcClient.params(RpcClient.param(accountId), RpcClient.param(messageId), emojis),
+            )
+        }
     }
 
     // ---- Relay management (P4) — the Velta differentiator. ----

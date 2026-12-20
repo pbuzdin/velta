@@ -122,6 +122,10 @@ pub enum EventType {
 
         /// The reaction.
         reaction: String,
+
+        /// Velta patch (#852): optional short text note accompanying the reaction.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
 
     /// Incoming webxdc info or summary update, should be notified.
@@ -528,11 +532,13 @@ impl From<CoreEventType> for EventType {
                 contact_id,
                 msg_id,
                 reaction,
+                note,
             } => IncomingReaction {
                 chat_id: chat_id.to_u32(),
                 contact_id: contact_id.to_u32(),
                 msg_id: msg_id.to_u32(),
                 reaction: reaction.as_str().to_string(),
+                note,
             },
             CoreEventType::IncomingWebxdcNotify {
                 chat_id,

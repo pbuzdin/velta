@@ -44,7 +44,7 @@ test("rpc setReaction sends the list to send_reaction", async () => {
 test("chat-view wires toggle, aria-pressed and rollback; local chats get no reactions", () => {
   const src = readFileSync(new URL("../app/js/chat-view.js", import.meta.url), "utf8");
   assert.match(src, /aria-pressed="\$\{r\.mine \? "true" : "false"\}"/);
-  assert.match(src, /_toggleReaction\(chatId, msgId, emoji\)/);
+  assert.match(src, /_toggleReaction\(chatId, msgId, emoji(?:, note = null)?\)/);
   assert.match(src, /reactions: before\.reactions/); // rollback
   assert.match(src, /canReact = !this\.chat\?\.isP2p/);
   assert.doesNotMatch(src, /this\.core\.addReaction\(session/);
