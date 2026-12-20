@@ -88,7 +88,6 @@ const clickText = async (page, sel, text) => {
   await page.waitForTimeout(500)
 }
 const openDrawer = async page => { await page.locator('.bar-btn').last().click(); await page.waitForTimeout(500) }
-const back = async page => { await page.keyboard.press('Escape'); await page.goBack().catch(() => {}); await page.waitForTimeout(400) }
 
 const screens = [
   ['chatlist', async () => {}],

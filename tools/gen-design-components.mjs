@@ -16,8 +16,6 @@
 // markers; tests/design-components-doc.test.mjs fails when it is stale.
 // Stamp cites app/css/main.css's own last commit (stable between CSS edits).
 import { readFileSync, writeFileSync } from "node:fs";
-import { execSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 
 const ROOT_URL = new URL("../", import.meta.url);

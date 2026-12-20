@@ -18,7 +18,7 @@ import {
 import {
   cryptexServer, setCryptexServer, cryptexApiKey, setCryptexApiKey, largeFileProvider, setLargeFileProvider,
   CRYPTEX_RETENTIONS, CRYPTEX_DEFAULT_RETENTION, retentionLabel, retentionMs, cryptexPrecheck, cryptexLink,
-  cryptexMessageText, rememberCryptexUpload, cryptexUploadFor, markCryptexDeleted, looksUnreachable, parseCryptexLink,
+  cryptexMessageText, rememberCryptexUpload, cryptexUploadFor, markCryptexDeleted, looksUnreachable,
 } from "./cryptex.js";
 import { t } from "./i18n.js";
 

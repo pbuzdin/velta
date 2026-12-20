@@ -5,7 +5,6 @@
 // with the house stroke: 2px, round caps + joins, black ink (Icon() tints it).
 // Staleness: tests/kmp-icons.test.mjs.
 import { readFileSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 const ROOT = new URL("../", import.meta.url);
 const SRC = "app/js/icons.js";
@@ -150,13 +149,11 @@ function parseD(d) {
       }
       case "S": {
         const c2 = pair(), p = pair();
-        const c1 = lastC ? [2 * cur[0] - lastC[0], 2 * cur[1] - lastC[1]] : [...cur];
         lastC = [...c2]; cur = [...p];
         cmd("reflectiveCurveTo", [...c2, ...p]); break;
       }
       case "s": {
         const c2 = pair(), p = pair();
-        const c1 = lastC ? [2 * cur[0] - lastC[0], 2 * cur[1] - lastC[1]] : [...cur];
         lastC = [cur[0] + c2[0], cur[1] + c2[1]];
         const abs = [cur[0] + p[0], cur[1] + p[1]];
         cmd("reflectiveCurveToRelative", [...c2, ...p]); cur = abs; break;
@@ -250,7 +247,6 @@ ${entries.join("\n")}
 }
 `;
 
-const header = `// GENERATED from ${SRC} by tools/gen-kmp-icons.mjs — do not edit.\n`;
 if (!process.env.VELTA_GEN_NO_WRITE) {
   writeFileSync(new URL(OUT, ROOT), out);
   console.log(`wrote ${OUT} · ${Object.keys(P).length} icons`);

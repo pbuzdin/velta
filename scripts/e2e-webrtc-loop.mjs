@@ -57,7 +57,6 @@ for (const [id, peer] of [['alice', 'bob'], ['bob', 'alice']]) {
 const { alice, bob } = pages
 const fails = []
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) fails.push(what) }
-const st = (p) => p.evaluate(() => window.link.state)
 const until = async (p, fn, arg, ms = 20000) => { try { await p.waitForFunction(fn, arg, { timeout: ms }); return true } catch { return false } }
 
 // 1. Connect, chat, file, cancel.
