@@ -25,7 +25,7 @@ import { callAllowedForChat, callAllowedForChatId } from "./call-policy.js";
 import { initWebxdc, openWebxdc, prefetchInfo, appIconUrl } from "./webxdc-manager.js";
 import { initGroupCallUi } from "./group-call-ui.js";
 import { notePushDiagnostic, relaySupportsPush } from "./relay-push.js";
-import { diagnosticsSink, backupExportDiagnostic, DiagnosticsStore, DIAGNOSTICS_CHAT_ID, diagnosticRow, diagnosticLine, normalizeDiagLevel, parseDiagnosticsLink, diagnosticsShareLink, isSendFailureDiagnostic, createRelaySendErrorState, VELTA_DEBUG, debugLog } from "./diagnostics.js";
+import { diagnosticsSink, backupExportDiagnostic, DiagnosticsStore, DIAGNOSTICS_CHAT_ID, diagnosticRow, diagnosticLine, normalizeDiagLevel, parseDiagnosticsLink, isSendFailureDiagnostic, createRelaySendErrorState, VELTA_DEBUG, debugLog } from "./diagnostics.js";
 import { parseInviteLink, inviteLabel, bindInviteInterception, showInviteDomainsModal, isShortInviteLink, expandShortInvite } from "./invites.js";
 import { activeWsRelay, addWsRelay, listWsRelays, normalizeHost, probeC3Relay, probeDnsVia, useWsRelay } from "./ws-relays.js";
 import { getChoice as getMdChoice, recordChoice as recordMdChoice, markNotified as markMdNotified, classify as classifyMultiDevice, mdLabel, retryDelay as mdRetryDelay, offConfirmText as mdOffConfirmText, forgetAccount as forgetMdAccount, MD_REENABLED_NOTE } from "./multidevice.js";
@@ -213,7 +213,6 @@ let chatItemCache = null; // { epoch, ids: number[], byId: Map<id, chat|null>, w
 // the render is gated anyway, so the fetch is deferred until the user
 // returns to the chats view (issue #678 finding 3).
 let chatListHiddenDirty = false;
-let diagnosticsRowTimer = null;
 let chatNavigation = 0;
 let drawer = null;
 let accountRefreshPromise = Promise.resolve();
@@ -316,13 +315,6 @@ function renderDiagnosticsMessages({ force = false } = {}) {
   }
 }
 
-function renderInitialDiagnosticsChat() {
-  const list = $("chat-list");
-  if (!list) return;
-  // createChatItem routes the diagnostics id to openDiagnosticsChat and
-  // tracks the chat data so a later renderChatList can reuse the element.
-  list.replaceChildren(createChatItem(diagnostics.getChat(), false));
-}
 
 // The one "Restart: Core" path (Diagnostics button, watchdog banner, #240
 // auto-restart). kind: "manual" | "hung" | "dead". Resolves true on success.
@@ -491,47 +483,6 @@ function openDiagnosticsChat() {
   $("diagnostic-actions").hidden = false;
   $("reply-preview").hidden = true;
   syncChatViewState();
-  // Logging / DevTools switches reflect their runtime state on every open —
-  // the persisted flag is the source of truth, the checkbox follows. Both
-  // are shell-only (#458): the PWA has no velta.log file and no DevTools
-  // target behind them, so showing them would be placebo — hidden there.
-  const loggingSw = $("sw-logging");
-  const devtoolsSw = $("sw-devtools");
-  if (!tauriInvoke()) {
-    loggingSw?.closest(".diag-switch")?.setAttribute("hidden", "");
-    devtoolsSw?.closest(".diag-switch")?.setAttribute("hidden", "");
-  }
-  if (loggingSw) {
-    // Default OFF: missing key is off; only an explicit "1" writes velta.log
-    // (boot: heartbeats still write). About Velta has the same switch.
-    loggingSw.checked = localStorage.getItem("velta-logging") === "1";
-    if (!loggingSw.dataset.bound) {
-      loggingSw.dataset.bound = "1";
-      loggingSw.addEventListener("change", () => {
-        const on = loggingSw.checked;
-        localStorage.setItem("velta-logging", on ? "1" : "0");
-        const invoke = tauriInvoke();
-        invoke?.("set_logging_enabled", { enabled: on }).catch?.(() => {});
-        diagnostics.append("info", `Shell logging ${on ? "enabled" : "disabled"} — velta.log ${on ? "resumes" : "is frozen"} (Diagnostics chat keeps working)`);
-      });
-    }
-  }
-  if (devtoolsSw && !devtoolsSw.dataset.bound) {
-    devtoolsSw.dataset.bound = "1";
-    devtoolsSw.addEventListener("change", async () => {
-      const on = devtoolsSw.checked;
-      const invoke = tauriInvoke();
-      try {
-        await invoke?.("set_devtools", { enabled: on });
-        diagnostics.append("info", on
-          ? "DevTools enabled — desktop: inspector window; Android: chrome://inspect over USB"
-          : "DevTools disabled");
-      } catch (err) {
-        devtoolsSw.checked = !on;
-        diagnostics.append("error", `DevTools toggle failed: ${err?.message || err}`);
-      }
-    });
-  }
   syncDiagnosticsFilterChecks();
   for (const input of document.querySelectorAll("[data-diag-level]")) {
     if (input.dataset.bound) continue;
@@ -540,25 +491,6 @@ function openDiagnosticsChat() {
       if (input.checked) diagnosticsFilter.add(input.dataset.diagLevel);
       else diagnosticsFilter.delete(input.dataset.diagLevel);
       renderDiagnosticsMessages({ force: true });
-    });
-  }
-  const copyBtn = $("btn-diag-copy");
-  if (copyBtn && !copyBtn.dataset.bound) {
-    copyBtn.dataset.bound = "1";
-    copyBtn.addEventListener("click", () => { copyShownDiagnostics(); });
-  }
-  const linkBtn = $("btn-diag-link");
-  if (linkBtn && !linkBtn.dataset.bound) {
-    linkBtn.dataset.bound = "1";
-    linkBtn.addEventListener("click", async () => {
-      const link = diagnosticsShareLink(diagnosticsFilter);
-      if (!link) { toast(t("No matching diagnostics")); return; }
-      try {
-        await navigator.clipboard.writeText(link);
-        toast(t("Link copied"));
-      } catch {
-        toast(t("Couldn't copy"));
-      }
     });
   }
   const pauseBtn = $("btn-diag-pause");
@@ -594,11 +526,6 @@ async function openDiagnosticsFromLink(link) {
 diagnostics.addEventListener("changed", () => {
   if (diagnosticsPaused) return; // frozen snapshot; the resume click re-renders
   renderDiagnosticsMessages();
-  // Only the Diagnostics row's preview changed: patch it locally (coalesced)
-  // — diagnostics appends fire per core event during sync, and a chat-list
-  // refetch per append re-read every chat from the core (#25).
-  if (core) scheduleDiagnosticsRowUpdate();
-  else renderInitialDiagnosticsChat();
 });
 
 /* ---------------- DOM budget watchdog ---------------- */
@@ -643,11 +570,10 @@ setInterval(() => {
     `DOM budget: +${growth} nodes in 10 min (${sample.nodes} total, history rows ${sample.rows}). Top: ${top}${suffix}`);
 }, 60000);
 
-renderInitialDiagnosticsChat();
 bindEarlyRecoveryActions();
 
 // Apply the persisted logging switch at boot (default OFF). Missing
-// `velta-logging` stays off; only an explicit "1" opts into velta.log.
+// `velta-logging` stays off (Default OFF); only an explicit "1" opts into velta.log.
 if (window.__TAURI__) {
   const invoke = tauriInvoke();
   invoke?.("set_logging_enabled", { enabled: localStorage.getItem("velta-logging") === "1" })?.catch?.(() => {});
@@ -1813,19 +1739,6 @@ function scheduleChatListWork(delay = 400) {
   }, delay);
 }
 
-// Diagnostics appends only change the pinned Diagnostics row's preview:
-// patch that row locally (coalesced) instead of refetching every chat.
-function scheduleDiagnosticsRowUpdate() {
-  if (diagnosticsRowTimer) return;
-  diagnosticsRowTimer = setTimeout(() => {
-    diagnosticsRowTimer = null;
-    const i = state.chats.findIndex(c => c.id === DIAGNOSTICS_CHAT_ID);
-    if (i < 0) return;
-    state.chats[i] = diagnostics.getChat();
-    renderChatList();
-  }, 250);
-}
-
 // Report UI visibility to the Rust shell. The Android background poller
 // drains core events while the page is hidden or the activity is stopped
 // (Home often leaves document.hidden false and freezes the WebView). Events
@@ -2743,16 +2656,20 @@ function applyCachedBotNames() {
 const chatIsBot = (contactId) => state.contactBotsAcct === core?.accountId && state.contactBots?.get(contactId) === true;
 function visibleChats() {
   const cat = state.chatCategory;
+  // The Velta Diagnostics chat is left out of the chat list (All, System and
+  // every other chip, search included): it opens from About Velta →
+  // "Open diagnostics log" or a velta://diagnostics link instead.
+  const listed = state.chats.filter(c => c.id !== DIAGNOSTICS_CHAT_ID);
   // #77 / #641: bot flags and a frozen bot display_name. The plain list and
   // Unread need the fetch too — it used to sit below the returns, so All
   // never loaded it. A failed fetch waits for Retry. #682: deferred to idle
   // so the get_contacts sweep never competes with the first chat-list paint.
   if ((!state.contactBots || state.contactBotsAcct !== core?.accountId) && state.contactBotsError?.acct !== core?.accountId) deferIdle(() => ensureContactBots());
-  if (cat === "all") return state.chats;
+  if (cat === "all") return listed;
   // Unread cuts across the kind chips — a group and a person can both be
   // unread, so this is an intersection, not a chatCategoryOf bucket.
-  if (cat === "unread") return state.chats.filter(chatIsUnread);
-  return state.chats.filter(c => chatCategoryOf(c, chatIsBot) === cat);
+  if (cat === "unread") return listed.filter(chatIsUnread);
+  return listed.filter(c => chatCategoryOf(c, chatIsBot) === cat);
 }
 // One entry point for every category change (chip click, swipe): renderChatList
 // re-syncs the chip active states via syncChatCategoryBar.
@@ -4950,7 +4867,7 @@ function renderSearchView() {
       results.innerHTML = `<div class="side-view-empty">${escapeHtml(t("Type to search chats."))}</div>`;
       return;
     }
-    const hits = state.chats.filter(c => (c.name || "").toLowerCase().includes(q)).slice(0, 30);
+    const hits = state.chats.filter(c => c.id !== DIAGNOSTICS_CHAT_ID && (c.name || "").toLowerCase().includes(q)).slice(0, 30);
     if (!hits.length) {
       results.innerHTML = `<div class="side-view-empty">${escapeHtml(t("No chats found."))}</div>`;
       return;

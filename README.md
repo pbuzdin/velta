@@ -1311,18 +1311,16 @@ The chat info sheet carries the per-chat actions:
 
 The pinned "Velta Diagnostics" chat collects startup, core and error
 diagnostics in a screencap-visible console style — no adb or logcat needed.
-Its action bar carries two switches: **Logging** freezes/resumes the shell
-log (`velta.log`, default off; `boot:` heartbeats still write), and
-**DevTools** opens the WebView inspector on Windows or enables remote
-debugging (`chrome://inspect` over USB) on Android. About Velta has the
-same logging switch plus Copy log / Share. The same bar offers a
+It is not listed in the chat list (not in All, System or any other
+category); open it from About Velta → **Open diagnostics log**. About Velta
+also has the **Logging** switch that freezes/resumes the shell log
+(`velta.log`, default off; `boot:` heartbeats still write), plus Copy log /
+Share. The same bar offers a
 "Restart: Core | UI" recovery group and a pause/play toggle that freezes
 the live log (events keep being recorded while paused). **Errors**,
-**Warnings**, and **Info** checkboxes hide the other lines. **Copy**
-puts the lines still on screen on the clipboard. **Copy link** copies a
-`velta://diagnostics?show=error&copy=1` link for the boxes that are
-checked. The person who opens that link lands in this chat with the
-same filter, and the matching lines are copied so they can paste them
+**Warnings**, and **Info** checkboxes hide the other lines. A
+`velta://diagnostics?show=error&copy=1` link opens this chat with the
+matching filter, and the matching lines are copied so they can be pasted
 back.
 
 </details>

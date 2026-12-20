@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedVisibility
@@ -243,6 +244,7 @@ fun App(model: AppModel) {
                         ChatStack(model, current as? AppModel.Screen.Chat)
                     AppModel.Screen.Relays -> RelaysScreen(model)
                     AppModel.Screen.Settings -> SettingsScreen(model)
+                    AppModel.Screen.Diagnostics -> DiagnosticsScreen(model)
                     AppModel.Screen.Accounts -> AccountsScreen(model)
                     AppModel.Screen.Join -> JoinScreen(model)
                     is AppModel.Screen.Profile -> ProfileScreen(model, current)
@@ -2816,6 +2818,81 @@ private val RELAY_DOWN = androidx.compose.ui.graphics.Color(0xFFE05252)
  * only, app.js applyTheme), the accent presets + custom hex
  * (chat-appearance.js), and the language (native names, i18n.js LANGS).
  * Unlike the web everything applies live — no reload. */
+/** Velta Diagnostics (web diagnostics chat): console-style rows of core and
+ *  app log lines with the Errors / Warnings / Info filter. No composer and
+ *  none of the web bar's Copy / Copy link / Logging / DevTools controls. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DiagnosticsScreen(model: AppModel) {
+    val tokens = Velta.tokens
+    PlatformBackHandler { model.backFromDiagnostics() }
+    val rows = model.diagnostics.filter { it.level in model.diagnosticsLevels }
+    val listState = rememberLazyListState()
+    LaunchedEffect(rows.size) { if (rows.isNotEmpty()) listState.scrollToItem(rows.size - 1) }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(L.t("Velta Diagnostics")) },
+                navigationIcon = {
+                    TextButton(onClick = { model.backFromDiagnostics() }) {
+                        Icon(VeltaIcons.chevronLeft, contentDescription = L.t("Back"), modifier = Modifier.size(26.dp), tint = tokens.textDim)
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            Column {
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    for (level in DIAG_LEVELS) {
+                        val label = when (level) {
+                            "error" -> L.t("Errors")
+                            "warning" -> L.t("Warnings")
+                            else -> L.t("Info")
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .toggleable(
+                                    value = level in model.diagnosticsLevels,
+                                    role = androidx.compose.ui.semantics.Role.Checkbox,
+                                ) { model.toggleDiagnosticsLevel(level) }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = level in model.diagnosticsLevels, onCheckedChange = null)
+                            Text("${diagLevelEmoji(level)} $label", color = tokens.accentText, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 6.dp))
+                        }
+                    }
+                }
+                ToastHost(model)
+            }
+        },
+    ) { inner ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.padding(inner).fillMaxSize().background(tokens.bgChat),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            items(rows) { entry ->
+                Text(
+                    diagnosticLine(entry, formatTimestamp(entry.tsSeconds)),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.5.sp,
+                    color = tokens.text,
+                    modifier = Modifier
+                        .padding(vertical = 3.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(tokens.bgHover)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsScreen(model: AppModel) {
@@ -3089,6 +3166,9 @@ private fun SettingsScreen(model: AppModel) {
                     }) { Text(L.t("Add")) }
                 }
             }
+            // Web About Velta → "Open diagnostics log": the diagnostics chat is
+            // not listed in the chat list, so Settings is its entry point.
+            TextButton(onClick = { model.openDiagnostics() }) { Text(L.t("Open diagnostics log")) }
             // Stable drawer-foot version row (.drawer-ver).
             Text(
                 choiceSummary("Chatmail core", model.coreVersion),
