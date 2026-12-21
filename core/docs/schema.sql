@@ -581,6 +581,16 @@ CREATE TABLE msgs_status_updates (
     msg_id INTEGER,
     update_item TEXT DEFAULT '',
     uid TEXT UNIQUE,
+
+    -- Whether the update may be sent to others.
+    -- Not set for subscribers' updates received by the broadcast channel owner,
+    -- so that the owner does not relay them.
+    sendable INTEGER NOT NULL DEFAULT 1,
+
+    -- Whether the update was received rather than sent from this device.
+    -- Received updates are only sent along with a resent webxdc instance.
+    received INTEGER NOT NULL DEFAULT 0,
+
     FOREIGN KEY(msg_id) REFERENCES msgs(id) ON DELETE CASCADE
 );
 CREATE INDEX msgs_status_updates_index1 ON msgs_status_updates (msg_id);

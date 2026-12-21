@@ -1812,10 +1812,10 @@ pub struct JsonrpcTransportServerMetadata {
     dict(
         id="#22 attachment encryption (core/Cargo.toml, hunk 4)",
         file='core/Cargo.toml',
-        applied='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\ntempfile = { workspace = true }\ntextwrap = "0.16.2"\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true, features = ["io"] }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2.5.9"\n',
-        anchor='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\ntextwrap = "0.16.2"\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2.5.9"\n',
+        applied='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\ntempfile = { workspace = true }\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true, features = ["io"] }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2.5.9"\n',
+        anchor='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2.5.9"\n',
         where="replace",
-        text='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\ntempfile = { workspace = true }\ntextwrap = "0.16.2"\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true, features = ["io"] }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2.5.9"\n',
+        text='strum = "0.28"\nstrum_macros = "0.28"\ntagger = "4.3.4"\ntempfile = { workspace = true }\nthiserror = { workspace = true }\ntokio-io-timeout = "1.2.1"\ntokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }\ntokio-stream = { version = "0.1.17", features = ["fs"] }\nastral-tokio-tar = { version = "0.7.0", default-features = false }\ntokio-util = { workspace = true, features = ["io"] }\ntokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros"] }\ntoml = "0.9"\nurl = "2.5.9"\n',
     ),
     dict(
         id="#22 attachment encryption (core/src/blob.rs, hunk 5)",
@@ -2115,22 +2115,6 @@ pub struct JsonrpcTransportServerMetadata {
         text='    let is_stale = now > stale_timestamp;\n\n    let blob_object = BlobObject::from_name(context, &blob_name)?;\n    let blob = match blob_object\n        .read_bytes(context)\n        .with_context(|| format!("Failed to read blob for {url:?} cache entry."))\n    {\n        Ok(blob) => blob,\n',
     ),
     dict(
-        id="#22 attachment encryption (core/src/qr_code_generator.rs, hunk 32)",
-        file='core/src/qr_code_generator.rs',
-        applied='    let avatar = match chat.get_profile_image(context).await? {\n        Some(path) => {\n            let avatar_blob = BlobObject::from_path(context, &path)?;\n            Some(avatar_blob.read_bytes(context)?)\n        }\n        None => None,\n    };\n',
-        anchor='    let avatar = match chat.get_profile_image(context).await? {\n        Some(path) => {\n            let avatar_blob = BlobObject::from_path(context, &path)?;\n            Some(tokio::fs::read(avatar_blob.to_abs_path()).await?)\n        }\n        None => None,\n    };\n',
-        where="replace",
-        text='    let avatar = match chat.get_profile_image(context).await? {\n        Some(path) => {\n            let avatar_blob = BlobObject::from_path(context, &path)?;\n            Some(avatar_blob.read_bytes(context)?)\n        }\n        None => None,\n    };\n',
-    ),
-    dict(
-        id="#22 attachment encryption (core/src/qr_code_generator.rs, hunk 33)",
-        file='core/src/qr_code_generator.rs',
-        applied='    let avatar = match contact.get_profile_image(context).await? {\n        Some(path) => {\n            let avatar_blob = BlobObject::from_path(context, &path)?;\n            Some(avatar_blob.read_bytes(context)?)\n        }\n        None => None,\n    };\n',
-        anchor='    let avatar = match contact.get_profile_image(context).await? {\n        Some(path) => {\n            let avatar_blob = BlobObject::from_path(context, &path)?;\n            Some(tokio::fs::read(avatar_blob.to_abs_path()).await?)\n        }\n        None => None,\n    };\n',
-        where="replace",
-        text='    let avatar = match contact.get_profile_image(context).await? {\n        Some(path) => {\n            let avatar_blob = BlobObject::from_path(context, &path)?;\n            Some(avatar_blob.read_bytes(context)?)\n        }\n        None => None,\n    };\n',
-    ),
-    dict(
         id='#22 attachment encryption (core/src/qr_code_generator.rs, hunk 33a)',
         file='core/src/qr_code_generator.rs',
         applied='Some(path) => crate::blob::open_blob(context, &path)',
@@ -2173,10 +2157,10 @@ pub struct JsonrpcTransportServerMetadata {
     dict(
         id="#22 attachment encryption (core/src/webxdc.rs, hunk 37)",
         file='core/src/webxdc.rs',
-        applied='use serde::{Deserialize, Serialize};\nuse serde_json::Value;\nuse sha2::{Digest, Sha256};\n\nuse crate::blob::open_blob;\nuse crate::chat::{self, Chat};\nuse crate::constants::Chattype;\nuse crate::contact::ContactId;\n',
-        anchor='use serde::{Deserialize, Serialize};\nuse serde_json::Value;\nuse sha2::{Digest, Sha256};\nuse tokio::{fs::File, io::BufReader};\n\nuse crate::chat::{self, Chat};\nuse crate::constants::Chattype;\nuse crate::contact::ContactId;\n',
+        applied='use serde::{Deserialize, Serialize};\nuse serde_json::Value;\nuse sha2::{Digest, Sha256};\n\nuse crate::blob::open_blob;\nuse crate::chat::{self, CantSendReason, Chat};\nuse crate::constants::Chattype;\nuse crate::contact::ContactId;\n',
+        anchor='use serde::{Deserialize, Serialize};\nuse serde_json::Value;\nuse sha2::{Digest, Sha256};\nuse tokio::{fs::File, io::BufReader};\n\nuse crate::chat::{self, CantSendReason, Chat};\nuse crate::constants::Chattype;\nuse crate::contact::ContactId;\n',
         where="replace",
-        text='use serde::{Deserialize, Serialize};\nuse serde_json::Value;\nuse sha2::{Digest, Sha256};\n\nuse crate::blob::open_blob;\nuse crate::chat::{self, Chat};\nuse crate::constants::Chattype;\nuse crate::contact::ContactId;\n',
+        text='use serde::{Deserialize, Serialize};\nuse serde_json::Value;\nuse sha2::{Digest, Sha256};\n\nuse crate::blob::open_blob;\nuse crate::chat::{self, CantSendReason, Chat};\nuse crate::constants::Chattype;\nuse crate::contact::ContactId;\n',
     ),
     dict(
         id="#22 attachment encryption (core/src/webxdc.rs, hunk 38)",
@@ -3684,11 +3668,14 @@ async fn test_newest_first_walk_survives_restart_and_failure() {
         applied="insert_imap_rows(context, &imap_rows).await?;",
         anchor="""            let target = if delete { "" } else { folder };
 
+            // A deletion that commits between `rfc724_mid_exists_ext()` and this insert
+            // finds no `imap` row to mark, so the insert checks `msgs.deleted` itself.
             context
                 .sql
                 .execute(
                     "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
-                       VALUES         (?,            ?,          ?,      ?,   ?,           ?)
+                       VALUES (?1, ?2, ?3, ?4, ?5, IIF((SELECT MIN(deleted) FROM msgs
+                               WHERE rfc724_mid=?2 OR pre_rfc724_mid=?2), '', ?6))
                        ON CONFLICT(transport_id, folder, uid, uidvalidity)
                        DO UPDATE SET rfc724_mid=excluded.rfc724_mid,
                                      target=excluded.target",
@@ -3756,7 +3743,8 @@ pub(crate) async fn insert_imap_rows(context: &Context, rows: &[ImapRow]) -> Res
         .transaction(|t| {
             let mut stmt = t.prepare(
                 "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
-                   VALUES         (?,            ?,          ?,      ?,   ?,           ?)
+                   VALUES (?1, ?2, ?3, ?4, ?5, IIF((SELECT MIN(deleted) FROM msgs
+                           WHERE rfc724_mid=?2 OR pre_rfc724_mid=?2), '', ?6))
                    ON CONFLICT(transport_id, folder, uid, uidvalidity)
                    DO UPDATE SET rfc724_mid=excluded.rfc724_mid,
                                  target=excluded.target",

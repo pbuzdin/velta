@@ -29,7 +29,7 @@ meaning a **Velta-owned forward-port of chatmail/core 2.62+** targeting
 | [`../wasm-core-landing-checklist.md`](../wasm-core-landing-checklist.md) | What must be green before **any** merge into production `core/` |
 
 Master `core/` stays on Velta’s production quilt (`tools/apply-core-patches.py`).
-The current core 2.72.0 quilt is **335 operations across 49 files** (admin groups #177 archived); historical
+The current core 2.73.0 quilt is **374 operations across 54 files** (admin groups #177 archived); historical
 baselines used 13 ops at 2.62, 21 at 2.63.0, 23 at 2.64.0, and 25 at 2.65.0.
 
 > **Checked for 2.71.0 (2026-12-16).** All 12 patches apply unchanged on a

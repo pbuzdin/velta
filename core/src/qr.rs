@@ -546,11 +546,7 @@ async fn decode_openpgp(context: &Context, qr: &str) -> Result<Qr> {
         .with_context(|| format!("failed to add or lookup contact for address {addr:?}"))?;
 
         if let (Some(grpid), Some(grpname)) = (grpid.clone(), grpname) {
-            if context
-                .is_self_addr(&addr)
-                .await
-                .with_context(|| format!("can't check if address {addr:?} is our address"))?
-            {
+            if contact_id == ContactId::SELF {
                 if token::exists(context, token::Namespace::Auth, &authcode).await? {
                     Ok(Qr::WithdrawVerifyGroup {
                         grpname,
@@ -583,11 +579,7 @@ async fn decode_openpgp(context: &Context, qr: &str) -> Result<Qr> {
                 })
             }
         } else if let (Some(grpid), Some(name)) = (grpid, broadcast_name) {
-            if context
-                .is_self_addr(&addr)
-                .await
-                .with_context(|| format!("Can't check if {addr:?} is our address"))?
-            {
+            if contact_id == ContactId::SELF {
                 if token::exists(context, token::Namespace::Auth, &authcode).await? {
                     Ok(Qr::WithdrawJoinBroadcast {
                         name,
@@ -619,7 +611,7 @@ async fn decode_openpgp(context: &Context, qr: &str) -> Result<Qr> {
                     is_v3,
                 })
             }
-        } else if context.is_self_addr(&addr).await? {
+        } else if contact_id == ContactId::SELF {
             if token::exists(context, token::Namespace::Auth, &authcode).await? {
                 Ok(Qr::WithdrawVerifyContact {
                     contact_id,

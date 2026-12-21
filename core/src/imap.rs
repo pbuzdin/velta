@@ -1050,7 +1050,8 @@ pub(crate) async fn insert_imap_rows(context: &Context, rows: &[ImapRow]) -> Res
         .transaction(|t| {
             let mut stmt = t.prepare(
                 "INSERT INTO imap (transport_id, rfc724_mid, folder, uid, uidvalidity, target)
-                   VALUES         (?,            ?,          ?,      ?,   ?,           ?)
+                   VALUES (?1, ?2, ?3, ?4, ?5, IIF((SELECT MIN(deleted) FROM msgs
+                           WHERE rfc724_mid=?2 OR pre_rfc724_mid=?2), '', ?6))
                    ON CONFLICT(transport_id, folder, uid, uidvalidity)
                    DO UPDATE SET rfc724_mid=excluded.rfc724_mid,
                                  target=excluded.target",

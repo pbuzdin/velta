@@ -424,6 +424,7 @@ async fn test_create_status_update_record() -> Result<()> {
             1640178619,
             true,
             ContactId::SELF,
+            false,
         )
         .await?
         .unwrap();
@@ -450,6 +451,7 @@ async fn test_create_status_update_record() -> Result<()> {
             1640178619,
             true,
             ContactId::SELF,
+            false,
         )
         .await?;
     assert_eq!(update_id1_duplicate, None);
@@ -487,6 +489,7 @@ async fn test_create_status_update_record() -> Result<()> {
             1640178619,
             true,
             ContactId::SELF,
+            false,
         )
         .await?
         .unwrap();
@@ -508,6 +511,7 @@ async fn test_create_status_update_record() -> Result<()> {
         1640178619,
         true,
         ContactId::SELF,
+        false,
     )
     .await?;
     assert_eq!(
@@ -824,7 +828,7 @@ async fn test_render_webxdc_status_update_object() -> Result<()> {
     chat_id.set_draft(&t, Some(&mut instance)).await?;
     let (first, last) = (StatusUpdateSerial(1), StatusUpdateSerial::MAX);
     assert_eq!(
-        t.render_webxdc_status_update_object(instance.id, first, last, None)
+        t.render_webxdc_status_update_object(instance.id, first, last, None, true)
             .await?,
         (None, StatusUpdateSerial(u32::MAX))
     );
@@ -832,7 +836,7 @@ async fn test_render_webxdc_status_update_object() -> Result<()> {
     t.send_webxdc_status_update(instance.id, r#"{"payload": 1}"#)
         .await?;
     let (object, first_new) = t
-        .render_webxdc_status_update_object(instance.id, first, last, None)
+        .render_webxdc_status_update_object(instance.id, first, last, None, true)
         .await?;
     assert!(object.is_some());
     assert_eq!(first_new, StatusUpdateSerial(u32::MAX));
@@ -859,6 +863,7 @@ async fn test_render_webxdc_status_update_object_range() -> Result<()> {
             StatusUpdateSerial(2),
             StatusUpdateSerial(3),
             None,
+            true,
         )
         .await?;
     let json = json.unwrap();
@@ -1741,6 +1746,71 @@ async fn test_webxdc_reject_updates_from_non_groupmembers() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_flush_status_updates_after_leaving() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let chat_id = create_group(alice, "Group").await?;
+    let instance = send_webxdc_instance(alice, chat_id).await?;
+    alice
+        .send_webxdc_status_update(instance.id, r#"{"payload":1}"#)
+        .await?;
+    remove_contact_from_chat(alice, chat_id, ContactId::SELF).await?;
+    alice.flush_status_updates().await?;
+    alice.assert_warn("Dropping status updates").await;
+    Ok(())
+}
+
+/// Tests that flushing queued updates does not resend updates received in between,
+/// neither from contacts nor from other devices of the same profile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_flush_status_updates_skips_received() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let alice2 = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_group_with_members("grp", &[bob]).await;
+    let alice_instance = send_webxdc_instance(alice, chat_id).await?;
+    let sent_instance = alice.pop_sent_msg().await;
+    let bob_instance = bob.recv_msg(&sent_instance).await;
+    bob_instance.chat_id.accept(bob).await?;
+    let alice2_instance = alice2.recv_msg(&sent_instance).await;
+
+    alice
+        .send_webxdc_status_update(alice_instance.id, r#"{"payload":"u1"}"#)
+        .await?;
+    bob.send_webxdc_status_update(bob_instance.id, r#"{"payload":"from bob"}"#)
+        .await?;
+    bob.flush_status_updates().await?;
+    alice.recv_msg_trash(&bob.pop_sent_msg().await).await;
+    alice2
+        .send_webxdc_status_update(alice2_instance.id, r#"{"payload":"from alice2"}"#)
+        .await?;
+    alice2.flush_status_updates().await?;
+    let sent_alice2 = alice2.pop_sent_msg().await;
+    alice.recv_msg_trash(&sent_alice2).await;
+    bob.recv_msg_trash(&sent_alice2).await;
+    alice
+        .send_webxdc_status_update(alice_instance.id, r#"{"payload":"u2"}"#)
+        .await?;
+    alice.flush_status_updates().await?;
+
+    let sent = alice.pop_sent_msg().await;
+    let parsed = bob.parse_msg(&sent).await;
+    assert!(!parsed.decoded_data_contains("from bob"));
+    assert!(!parsed.decoded_data_contains("from alice2"));
+    bob.recv_msg_trash(&sent).await;
+    assert_eq!(
+        bob.get_webxdc_status_updates(bob_instance.id, StatusUpdateSerial(0))
+            .await?,
+        r#"[{"payload":"from bob","serial":1,"max_serial":4},
+{"payload":"from alice2","serial":2,"max_serial":4},
+{"payload":"u1","serial":3,"max_serial":4},
+{"payload":"u2","serial":4,"max_serial":4}]"#
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_webxdc_delete_event() -> Result<()> {
     let alice = TestContext::new_alice().await;
     let chat_id = create_group(&alice, "foo").await?;
@@ -2036,8 +2106,10 @@ async fn test_webxdc_delete_info_msg_manually_of_non_sender() -> Result<()> {
     charlie.recv_msg(&alice.pop_sent_msg().await).await;
     resend_msgs(alice, &[alice_instance.id]).await?;
     let charlie_instance = charlie.recv_msg(&alice.pop_sent_msg().await).await;
-    alice.flush_status_updates().await?;
-    charlie.recv_msg_trash(&alice.pop_sent_msg().await).await;
+    let updates = charlie
+        .get_webxdc_status_updates(charlie_instance.id, StatusUpdateSerial(0))
+        .await?;
+    assert!(updates.contains("Hi, this is bob"));
     assert_eq!(charlie.get_last_msg().await.id, charlie_instance.id);
 
     // Bob deletes his info message, that is deleted for Alice as well
@@ -2594,6 +2666,154 @@ async fn test_webxdc_info_app_sender() -> Result<()> {
     let bob_info = bob_instance.get_webxdc_info(bob).await?;
     assert!(!bob_info.is_app_sender);
     assert!(bob_info.is_broadcast);
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_webxdc_broadcast_channel_updates() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let charlie = &tcm.charlie().await;
+
+    // Alice creates a broadcast channel, Bob and Charlie join via securejoin QR
+    let alice_chat_id = create_broadcast(alice, "Channel".to_string()).await?;
+    let qr = get_securejoin_qr(alice, Some(alice_chat_id)).await?;
+    tcm.exec_securejoin_qr(bob, alice, &qr).await;
+    tcm.exec_securejoin_qr(charlie, alice, &qr).await;
+
+    // Alice sends a webxdc app to the channel, Bob and Charlie both receive it
+    let alice_instance = send_webxdc_instance(alice, alice_chat_id).await?;
+    let sent1 = alice.pop_sent_msg().await;
+
+    let bob_instance = bob.recv_msg(&sent1).await;
+    assert_eq!(bob_instance.viewtype, Viewtype::Webxdc);
+
+    let charlie_instance = charlie.recv_msg(&sent1).await;
+    assert_eq!(charlie_instance.viewtype, Viewtype::Webxdc);
+
+    // Verify broadcast context flags
+    let alice_info = alice_instance.get_webxdc_info(alice).await?;
+    let bob_info = bob_instance.get_webxdc_info(bob).await?;
+    let charlie_info = charlie_instance.get_webxdc_info(charlie).await?;
+    assert!(alice_info.is_app_sender);
+    assert!(alice_info.is_broadcast);
+    assert!(!bob_info.is_app_sender);
+    assert!(bob_info.is_broadcast);
+    assert!(!charlie_info.is_app_sender);
+    assert!(charlie_info.is_broadcast);
+
+    // Alice sends a webxdc update, Bob and Charlie both receive it
+    alice
+        .send_webxdc_status_update(alice_instance.id, r#"{"payload": "hello from alice"}"#)
+        .await?;
+    alice.flush_status_updates().await?;
+    let sent2 = alice.pop_sent_msg().await;
+    assert_eq!(sent2.recipients.split(' ').count(), 3);
+
+    bob.recv_msg_trash(&sent2).await;
+    assert_eq!(
+        bob.get_webxdc_status_updates(bob_instance.id, StatusUpdateSerial(0))
+            .await?,
+        r#"[{"payload":"hello from alice","serial":1,"max_serial":1}]"#
+    );
+
+    charlie.recv_msg_trash(&sent2).await;
+    assert_eq!(
+        charlie
+            .get_webxdc_status_updates(charlie_instance.id, StatusUpdateSerial(0))
+            .await?,
+        r#"[{"payload":"hello from alice","serial":1,"max_serial":1}]"#
+    );
+
+    // Bob sends a webxdc update, Bob sees his own update, Alice receives it, but Charlie does not
+    bob.send_webxdc_status_update(bob_instance.id, r#"{"payload": "hello from bob", "info": "Bob info", "document": "Bob document", "summary": "Bob summary"}"#)
+        .await?;
+    bob.flush_status_updates().await?;
+    let sent3 = bob.pop_sent_msg().await;
+    assert!(!sent3.recipients.contains("charlie@example.net"));
+    assert_eq!(sent3.recipients.split(' ').count(), 2);
+
+    assert_eq!(
+        bob.get_webxdc_status_updates(bob_instance.id, StatusUpdateSerial(0))
+            .await?,
+        r#"[{"payload":"hello from alice","serial":1,"max_serial":2},
+{"payload":"hello from bob","info":"Bob info","document":"Bob document","summary":"Bob summary","serial":2,"max_serial":2}]"#
+    );
+
+    alice.recv_msg_trash(&sent3).await;
+    assert_eq!(
+        alice
+            .get_webxdc_status_updates(alice_instance.id, StatusUpdateSerial(0))
+            .await?,
+        r#"[{"payload":"hello from alice","serial":1,"max_serial":2},
+{"payload":"hello from bob","info":"Bob info","document":"Bob document","summary":"Bob summary","serial":2,"max_serial":2}]"#
+    );
+
+    // Bob's update changes nothing visible in the channel
+    for (t, instance) in [(alice, &alice_instance), (bob, &bob_instance)] {
+        assert_eq!(t.get_last_msg_in(instance.chat_id).await.id, instance.id);
+        let info = Message::load_from_db(t, instance.id)
+            .await?
+            .get_webxdc_info(t)
+            .await?;
+        assert_eq!((info.document.as_str(), info.summary.as_str()), ("", ""));
+    }
+
+    Ok(())
+}
+
+/// Tests that the channel owner does not relay subscribers' updates,
+/// neither batched with own updates nor when resending the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_webxdc_do_not_resend_subscriber_updates() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let charlie = &tcm.charlie().await;
+    let dom = &tcm.dom().await;
+
+    let alice_chat_id = create_broadcast(alice, "Channel".to_string()).await?;
+    let qr = get_securejoin_qr(alice, Some(alice_chat_id)).await?;
+    tcm.exec_securejoin_qr(bob, alice, &qr).await;
+    tcm.exec_securejoin_qr(charlie, alice, &qr).await;
+    let alice_instance = send_webxdc_instance(alice, alice_chat_id).await?;
+    let sent = alice.pop_sent_msg().await;
+    let bob_instance = bob.recv_msg(&sent).await;
+    let charlie_instance = charlie.recv_msg(&sent).await;
+
+    // Alice's "question" is still queued when Bob's "vote" arrives
+    alice
+        .send_webxdc_status_update(alice_instance.id, r#"{"payload":"question"}"#)
+        .await?;
+    bob.send_webxdc_status_update(bob_instance.id, r#"{"payload":"vote"}"#)
+        .await?;
+    bob.flush_status_updates().await?;
+    alice.recv_msg_trash(&bob.pop_sent_msg().await).await;
+    alice
+        .send_webxdc_status_update(alice_instance.id, r#"{"payload":"result"}"#)
+        .await?;
+    alice.flush_status_updates().await?;
+    charlie.recv_msg_trash(&alice.pop_sent_msg().await).await;
+    assert_eq!(
+        charlie
+            .get_webxdc_status_updates(charlie_instance.id, StatusUpdateSerial(0))
+            .await?,
+        r#"[{"payload":"question","serial":1,"max_serial":2},
+{"payload":"result","serial":2,"max_serial":2}]"#
+    );
+
+    // Dom joins late and gets the app by Alice resending it
+    tcm.exec_securejoin_qr(dom, alice, &qr).await;
+    resend_msgs(alice, &[alice_instance.id]).await?;
+    let dom_instance = dom.recv_msg(&alice.pop_sent_msg().await).await;
+    assert_eq!(
+        dom.get_webxdc_status_updates(dom_instance.id, StatusUpdateSerial(0))
+            .await?,
+        r#"[{"payload":"question","serial":1,"max_serial":2},
+{"payload":"result","serial":2,"max_serial":2}]"#
+    );
 
     Ok(())
 }

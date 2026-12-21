@@ -866,8 +866,6 @@ def test_delete_available_msg(acf, tmp_path, direct_imap, delete_chat):
     else:
         alice.delete_messages([msg_alice])
     for acc in [bob, alice]:
-        if not delete_chat:
-            acc.wait_for_event(EventType.MSG_DELETED)
         acc_direct_imap = direct_imap(acc)
         # Messages may be deleted separately
         while True:
@@ -878,6 +876,18 @@ def test_delete_available_msg(acf, tmp_path, direct_imap, delete_chat):
                     break
             if len(acc_direct_imap.get_all_messages()) == 0:
                 break
+
+
+def test_delete_chat_while_idle(acf):
+    alice, bob = acf.get_online_accounts(2)
+    bob.set_config("sync_msgs", "0")
+    bob.set_config("bcc_self", "1")
+    alice.create_chat(bob).send_text("hello")
+    chat_bob = bob.wait_for_incoming_msg().get_snapshot().chat
+    alice.stop_io()
+    bob.wait_for_event(EventType.IMAP_INBOX_IDLE)
+    chat_bob.delete()
+    bob.wait_for_event(EventType.IMAP_MESSAGE_DELETED)
 
 
 def test_delete_fully_downloaded_msg(acf, tmp_path, direct_imap):
@@ -1039,9 +1049,10 @@ def test_read_receipt(acf):
 
 def test_get_http_response(acf):
     alice = acf.new_configured_account()
-    http_response = alice._rpc.get_http_response(alice.id, "https://example.org")
+    domain = os.environ["CHATMAIL_DOMAIN"]
+    http_response = alice._rpc.get_http_response(alice.id, f"https://{domain}/")
     assert http_response["mimetype"] == "text/html"
-    assert b"<title>Example Domain</title>" in base64.b64decode((http_response["blob"] + "==").encode())
+    assert f"<title>{domain} home</title>".encode() in base64.b64decode((http_response["blob"] + "==").encode())
 
 
 def test_configured_imap_certificate_checks(acf):

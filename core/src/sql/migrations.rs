@@ -2842,6 +2842,26 @@ CREATE TABLE smtp_failure (
         .await?;
     }
 
+    inc_and_check(&mut migration_version, 172)?;
+    if dbversion < migration_version {
+        // Rows carry no sender, so all existing ones become sendable,
+        // including updates that owners on older versions received from subscribers.
+        sql.execute_migration(
+            "ALTER TABLE msgs_status_updates ADD COLUMN sendable INTEGER NOT NULL DEFAULT 1",
+            migration_version,
+        )
+        .await?;
+    }
+
+    inc_and_check(&mut migration_version, 173)?;
+    if dbversion < migration_version {
+        sql.execute_migration(
+            "ALTER TABLE msgs_status_updates ADD COLUMN received INTEGER NOT NULL DEFAULT 0",
+            migration_version,
+        )
+        .await?;
+    }
+
     // Velta patch (#683, perf review #682): the parent-message lookup on
     // send (chat::parent_query, ORDER BY timestamp DESC, id DESC LIMIT 1)
     // and the chat-list summaries otherwise build a temp B-tree over the

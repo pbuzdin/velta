@@ -6,6 +6,10 @@
 //! - `msg_id` - ID of the message in the `msgs` table
 //! - `update_item` - JSON representation of the status update
 //! - `uid` - "id" field of the update, used for deduplication
+//! - `sendable` - whether the update may be sent to others;
+//!   not set for subscribers' updates received by the broadcast channel owner,
+//!   so that the owner does not relay them
+//! - `received` - whether the update was received rather than sent from this device
 //!
 //! Status updates are scheduled for sending by adding a record
 //! to `smtp_status_updates_table` SQL table.
@@ -43,7 +47,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::blob::open_blob;
-use crate::chat::{self, Chat};
+use crate::chat::{self, CantSendReason, Chat};
 use crate::constants::Chattype;
 use crate::contact::ContactId;
 use crate::context::Context;
@@ -323,9 +327,23 @@ impl Context {
         timestamp: i64,
         can_info_msg: bool,
         from_id: ContactId,
+        received: bool,
     ) -> Result<Option<StatusUpdateSerial>> {
+        let chat_type = Chat::load_from_db(self, instance.chat_id).await?.typ;
+        let sendable = from_id == ContactId::SELF || chat_type != Chattype::OutBroadcast;
+        let from_subscriber = match chat_type {
+            Chattype::OutBroadcast => from_id != ContactId::SELF,
+            Chattype::InBroadcast => from_id == ContactId::SELF,
+            _ => false,
+        };
         let Some(status_update_serial) = self
-            .write_status_update_inner(&instance.id, &status_update_item, timestamp)
+            .write_status_update_inner(
+                &instance.id,
+                &status_update_item,
+                timestamp,
+                sendable,
+                received,
+            )
             .await?
         else {
             return Ok(None);
@@ -335,7 +353,8 @@ impl Context {
         let mut param_changed = false;
 
         let mut instance = instance.clone();
-        if let Some(ref document) = status_update_item.document
+        if !from_subscriber
+            && let Some(ref document) = status_update_item.document
             && instance
                 .param
                 .update_timestamp(Param::WebxdcDocumentTimestamp, timestamp)
@@ -344,7 +363,8 @@ impl Context {
             param_changed = true;
         }
 
-        if let Some(ref summary) = status_update_item.summary
+        if !from_subscriber
+            && let Some(ref summary) = status_update_item.summary
             && instance
                 .param
                 .update_timestamp(Param::WebxdcSummaryTimestamp, timestamp)
@@ -360,6 +380,7 @@ impl Context {
         let info_mid = format!("{uid}@webxdc.localhost");
 
         if can_info_msg
+            && !from_subscriber
             && let Some(ref info) = status_update_item.info
             && rfc724_mid_exists(self, &info_mid).await?.is_none()
         {
@@ -449,6 +470,8 @@ impl Context {
         instance_id: &MsgId,
         status_update_item: &StatusUpdateItem,
         timestamp: i64,
+        sendable: bool,
+        received: bool,
     ) -> Result<Option<StatusUpdateSerial>> {
         let uid = status_update_item.uid.as_deref();
         let status_update_item = serde_json::to_string(&status_update_item)?;
@@ -459,10 +482,11 @@ impl Context {
             )?;
             let rowid = t
                 .query_row(
-                    "INSERT INTO msgs_status_updates (msg_id, update_item, uid) VALUES(?, ?, ?)
+                    "INSERT INTO msgs_status_updates (msg_id, update_item, uid, sendable, received)
+                     VALUES(?, ?, ?, ?, ?)
                      ON CONFLICT (uid) DO NOTHING
                      RETURNING id",
-                    (instance_id, status_update_item, uid),
+                    (instance_id, status_update_item, uid, sendable, received),
                     |row| {
                         let id: u32 = row.get(0)?;
                         Ok(id)
@@ -500,6 +524,9 @@ impl Context {
     /// If the instance is a draft,
     /// the status update is sent once the instance is actually sent.
     /// Otherwise, the update is sent as soon as possible.
+    ///
+    /// In a broadcast channel, an update sent by a subscriber goes to the channel owner only,
+    /// and its `info`, `document` and `summary` are ignored.
     pub async fn send_webxdc_status_update(
         &self,
         instance_msg_id: MsgId,
@@ -541,10 +568,16 @@ impl Context {
         let chat = Chat::load_from_db(self, chat_id)
             .await
             .with_context(|| format!("Failed to load chat {chat_id} from the database"))?;
-        if let Some(reason) = chat.why_cant_send(self).await.with_context(|| {
-            format!("Failed to check if webxdc update can be sent to chat {chat_id}")
-        })? {
-            bail!("Cannot send to {chat_id}: {reason}.");
+
+        let skip_fn = |reason: &CantSendReason| matches!(reason, CantSendReason::InBroadcast);
+        if let Some(reason) = chat
+            .why_cant_send_ext(self, &skip_fn)
+            .await
+            .with_context(|| {
+                format!("Failed to check if webxdc update can be sent to chat {chat_id}")
+            })?
+        {
+            bail!("Cannot send update to {chat_id}: {reason}.");
         }
 
         let send_now = !matches!(
@@ -560,6 +593,7 @@ impl Context {
                 time(),
                 send_now,
                 ContactId::SELF,
+                false,
             )
             .await
             .context("Failed to create status update")?
@@ -637,6 +671,7 @@ impl Context {
                     StatusUpdateSerial(max(first, 1).try_into()?),
                     last,
                     Some(STATUS_UPDATE_SIZE_MAX),
+                    false,
                 )
                 .await?;
             if let Some(json) = json {
@@ -654,7 +689,13 @@ impl Context {
                 status_update.param.set(Param::Arg, json);
                 status_update.set_quote(self, Some(&instance)).await?;
                 status_update.param.remove(Param::GuaranteeE2ee); // may be set by set_quote(), if #2985 is done, this line can be removed
-                chat::send_msg(self, instance.chat_id, &mut status_update).await?;
+                let chat = Chat::load_from_db(self, instance.chat_id).await?;
+                let skip_fn = |r: &CantSendReason| matches!(r, CantSendReason::InBroadcast);
+                if let Some(reason) = chat.why_cant_send_ext(self, &skip_fn).await? {
+                    warn!(self, "Dropping status updates for {instance_id}: {reason}.");
+                } else {
+                    chat::send_msg(self, instance.chat_id, &mut status_update).await?;
+                }
             }
             self.smtp_status_update_pop_serials(instance_id, first, first_new)
                 .await?;
@@ -662,7 +703,9 @@ impl Context {
     }
 
     pub(crate) fn build_status_update_part(&self, json: &str) -> MimePart<'static> {
-        MimePart::new("application/json", json.as_bytes().to_vec()).attachment("status-update.json")
+        MimePart::new("application/json", json.as_bytes().to_vec())
+            .attachment("status-update.json")
+            .transfer_encoding("binary")
     }
 
     /// Receives status updates from receive_imf to the database
@@ -700,6 +743,7 @@ impl Context {
                 timestamp,
                 can_info_msg,
                 from_id,
+                true,
             )
             .await?;
         }
@@ -782,6 +826,9 @@ impl Context {
     ///                             {"payload":"another update data"}]}`
     ///
     /// * `(first, last)`: range of status update serials to send.
+    /// * `with_received`: whether to include updates received from others or other devices.
+    ///
+    /// Only `sendable` updates are included, see module documentation.
     #[expect(clippy::arithmetic_side_effects)]
     pub(crate) async fn render_webxdc_status_update_object(
         &self,
@@ -789,13 +836,15 @@ impl Context {
         first: StatusUpdateSerial,
         last: StatusUpdateSerial,
         size_max: Option<usize>,
+        with_received: bool,
     ) -> Result<(Option<String>, StatusUpdateSerial)> {
         let (json, first_new) = self
             .sql
             .query_map(
                 "SELECT id, update_item FROM msgs_status_updates \
-                 WHERE msg_id=? AND id>=? AND id<=? ORDER BY id",
-                (instance_msg_id, first, last),
+                 WHERE msg_id=? AND id>=? AND id<=? AND sendable AND (? OR NOT received) \
+                 ORDER BY id",
+                (instance_msg_id, first, last, with_received),
                 |row| {
                     let id: StatusUpdateSerial = row.get(0)?;
                     let update_item: String = row.get(1)?;

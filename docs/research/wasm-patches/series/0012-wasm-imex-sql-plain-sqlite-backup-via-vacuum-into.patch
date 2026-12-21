@@ -36,7 +36,7 @@ index cffe629..4359f31 100644
 +velta-wasm-memvfs = { path = "../crates/velta-wasm-memvfs" }
  
  [dev-dependencies]
- anyhow = { workspace = true, features = ["backtrace"] } # Enable `backtrace` feature in tests.
+ criterion = { version = "0.8.1", features = ["async_tokio"] }
 diff --git a/src/imex.rs b/src/imex.rs
 index 35faa89..1937502 100644
 --- a/src/imex.rs
@@ -69,12 +69,16 @@ index 35faa89..1937502 100644
      for blob in blobdir.iter() {
          file_size += blob.plaintext_len(context)?
      }
-@@ -811,30 +823,65 @@ async fn export_database(context: &Context, dest: &Path, passphrase: String) ->
+@@ -811,36 +825,77 @@ async fn export_database(context: &Context, dest: &Path, passphrase: String) ->
              conn.execute("VACUUM;", ())
                  .map_err(|err| warn!(context, "Vacuum failed, exporting anyway {err}"))
                  .ok();
 -            conn.execute("ATTACH DATABASE ? AS backup KEY ?", (dest, passphrase))
 -                .context("failed to attach backup database")?;
+             // The export goes to a temporary file, which needs no journal and no syncs;
+             // sqlcipher_export() would otherwise sync after each of its statements.
+             conn.execute_batch("PRAGMA backup.journal_mode=OFF; PRAGMA backup.synchronous=OFF")
+                 .ok();
 -            let res = conn
 -                .query_row("SELECT sqlcipher_export('backup')", [], |_row| Ok(()))
 -                .context("failed to export to attached backup database");
@@ -88,8 +92,10 @@ index 35faa89..1937502 100644
 -            // reversible for an IPv4. Neither leaves in a backup.
 -            conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_karma", [])
 -                .context("failed to drop relay karma from backup")?;
+-            conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_cooldown", [])
+-                .context("failed to drop relay cooldown from backup")?;
 -            conn.execute(
--                "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma')",
+-                "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma', 'ui.velta.karma_stick')",
 -                [],
 -            )
 -            .context("failed to drop relay karma config from backup")?;
@@ -119,8 +125,10 @@ index 35faa89..1937502 100644
 +                // reversible for an IPv4. Neither leaves in a backup.
 +                conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_karma", [])
 +                    .context("failed to drop relay karma from backup")?;
++                conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_cooldown", [])
++                    .context("failed to drop relay cooldown from backup")?;
 +                conn.execute(
-+                    "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma')",
++                    "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma', 'ui.velta.karma_stick')",
 +                    [],
 +                )
 +                .context("failed to drop relay karma config from backup")?;
@@ -133,6 +141,10 @@ index 35faa89..1937502 100644
 +            {
 +                conn.execute("ATTACH DATABASE ? AS backup KEY ?", (dest, passphrase))
 +                    .context("failed to attach backup database")?;
++                // The export goes to a temporary file, which needs no journal and no syncs;
++                // sqlcipher_export() would otherwise sync after each of its statements.
++                conn.execute_batch("PRAGMA backup.journal_mode=OFF; PRAGMA backup.synchronous=OFF")
++                    .ok();
 +                let res = conn
 +                    .query_row("SELECT sqlcipher_export('backup')", [], |_row| Ok(()))
 +                    .context("failed to export to attached backup database");
@@ -146,8 +158,10 @@ index 35faa89..1937502 100644
 +                // reversible for an IPv4. Neither leaves in a backup.
 +                conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_karma", [])
 +                    .context("failed to drop relay karma from backup")?;
++                conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_cooldown", [])
++                    .context("failed to drop relay cooldown from backup")?;
 +                conn.execute(
-+                    "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma')",
++                    "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma', 'ui.velta.karma_stick')",
 +                    [],
 +                )
 +                .context("failed to drop relay karma config from backup")?;
