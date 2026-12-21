@@ -342,9 +342,10 @@ async fn test_velta_other_relay() -> Result<()> {
     Ok(())
 }
 
-/// Velta #394: a bound row whose relay does not connect stays queued and
-/// counts toward the retry limit. Once they are spent the message fails
-/// with the connect error and the bind is gone.
+/// Velta #394/#896: a bound row whose relay does not connect stays queued.
+/// `connect_failures_bound` moves; `retries` does not. The message fails
+/// once the time budget from the first miss has elapsed, with the connect
+/// error, and the bind is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_velta_bound_row_waits_then_fails() -> Result<()> {
     let mut tcm = TestContextManager::new();
@@ -374,19 +375,45 @@ async fn test_velta_bound_row_waits_then_fails() -> Result<()> {
         .await?;
     let err = Some("SMTP connection failure: Failed to connect to any SMTP server");
 
-    // Not spent: the wake counts, the row waits, the bind stays.
+    // Not spent: the miss counts on the bound counter, the row waits, the
+    // bind stays. A wake before next_attempt_at does not select the row.
     assert!(super::velta_bound_unreachable(alice, rowid, err).await?);
-    assert_eq!(alice.sql.count(retries, (msg.id,)).await?, 1);
+    assert_eq!(alice.sql.count(retries, (msg.id,)).await?, 0);
+    assert_eq!(
+        alice
+            .sql
+            .count(
+                "SELECT connect_failures_bound FROM smtp2 WHERE msg_id=?",
+                (msg.id,),
+            )
+            .await?,
+        1
+    );
+    assert_eq!(
+        alice
+            .sql
+            .count("SELECT reject_failures FROM smtp2 WHERE msg_id=?", (msg.id,))
+            .await?,
+        0
+    );
+    assert!(
+        super::velta_due_smtp_ids(alice, crate::tools::time())
+            .await?
+            .is_empty()
+    );
     assert!(alice.sql.exists(queued, (msg.id,)).await?);
     let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
     assert_eq!(msg.state, crate::message::MessageState::OutPending);
     assert_eq!(msg.velta_smtp_bind().as_deref(), Some("down@example.net"));
 
-    // Spent: the row goes, the message fails with the connect error, and
-    // the relay is on the message like any other attempt.
+    // Spent: the clock, not a stuffed retries value, fails the row.
+    let started = crate::tools::time() - super::VELTA_RETRY_BUDGET_SECS - 5;
     alice
         .sql
-        .execute("UPDATE smtp2 SET retries=6 WHERE id=?", (rowid,))
+        .execute(
+            "UPDATE smtp2 SET first_queued_at=? WHERE id=?",
+            (started, rowid),
+        )
         .await?;
     assert!(!super::velta_bound_unreachable(alice, rowid, err).await?);
     assert!(!alice.sql.exists(queued, (msg.id,)).await?);
@@ -924,6 +951,72 @@ async fn test_velta_relay_karma_needs_two_live_relays() -> Result<()> {
         "reset",
     ));
     assert_eq!(super::velta_karma_weight_connect(&reset), None);
+    Ok(())
+}
+
+/// #896: a connect miss is stored only when the network is proved up.
+/// A sample that has aged inside the window fades toward neutral, and
+/// reset drops the table and the salt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_karma_outage_decay_and_reset() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let t = &tcm.unconfigured().await;
+    transport::add_pseudo_transport(t, "foo@example.net").await?;
+    transport::add_pseudo_transport(t, "bar@example.net").await?;
+    let id_foo: u32 = t
+        .sql
+        .query_row(
+            "SELECT id FROM transports WHERE addr=?",
+            ("foo@example.net",),
+            |row| row.get(0),
+        )
+        .await?;
+    let id_bar: u32 = t
+        .sql
+        .query_row(
+            "SELECT id FROM transports WHERE addr=?",
+            ("bar@example.net",),
+            |row| row.get(0),
+        )
+        .await?;
+    super::velta_karma_flush_connect(t, &[(id_bar, super::VELTA_KARMA_HEAVY)], false).await;
+    assert!(!t.sql.table_exists("velta_smtp_karma").await?);
+
+    super::velta_karma_flush_connect(t, &[(id_bar, super::VELTA_KARMA_HEAVY)], true).await;
+    assert_eq!(
+        t.sql.count("SELECT COUNT(*) FROM velta_smtp_karma", ())
+            .await?,
+        1
+    );
+    assert!(super::velta_karma_gap_holds(10, true));
+    assert!(!super::velta_karma_gap_holds(super::VELTA_KARMA_MARGIN, true));
+    assert!(!super::velta_karma_gap_holds(10, false));
+
+    let now = crate::tools::time();
+    for _ in 0..usize::try_from(super::VELTA_KARMA_MIN_SAMPLES)? {
+        super::velta_karma_note(t, id_bar, super::VELTA_KARMA_HEAVY).await?;
+    }
+    t.sql
+        .execute(
+            "UPDATE velta_smtp_karma SET at=?1 WHERE transport_id=?2",
+            (now - super::VELTA_KARMA_WINDOW_SECS + 5, id_bar),
+        )
+        .await?;
+    let ids = |v: Vec<(u32, crate::transport::ConfiguredLoginParam)>| {
+        v.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    // Aged samples no longer outrank the untouched relay.
+    super::record_success(t, id_bar).await?;
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_bar, id_foo]
+    );
+
+    super::velta_karma_reset(t).await?;
+    assert!(!t.sql.table_exists("velta_smtp_karma").await?);
+    assert!(t.get_ui_config(super::VELTA_KARMA_SALT_KEY).await?.is_none());
+    assert!(t.get_ui_config(super::VELTA_KARMA_KEY).await?.is_none());
+    let _ = id_foo;
     Ok(())
 }
 

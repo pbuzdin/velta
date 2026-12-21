@@ -826,8 +826,10 @@ async fn export_database(context: &Context, dest: &Path, passphrase: String) -> 
             // reversible for an IPv4. Neither leaves in a backup.
             conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_karma", [])
                 .context("failed to drop relay karma from backup")?;
+            conn.execute("DROP TABLE IF EXISTS backup.velta_smtp_cooldown", [])
+                .context("failed to drop relay cooldown from backup")?;
             conn.execute(
-                "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma')",
+                "DELETE FROM backup.config                  WHERE keyname IN ('ui.velta.karma_salt', 'ui.velta.karma', 'ui.velta.karma_stick')",
                 [],
             )
             .context("failed to drop relay karma config from backup")?;

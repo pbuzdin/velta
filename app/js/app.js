@@ -8205,6 +8205,22 @@ async function openRelaysModal() {
       off.textContent = t("All relays are paused — the profile is offline until one is enabled.");
       listEl.appendChild(off);
     }
+    if (core.resetRelayKarma) {
+      const reset = document.createElement("button");
+      reset.type = "button";
+      reset.className = "btn-text";
+      reset.textContent = t("Reset relay scores");
+      reset.addEventListener("click", async () => {
+        try {
+          await core.resetRelayKarma();
+          toast(t("Relay scores cleared"));
+          refresh();
+        } catch (err) {
+          toast(String(err?.message || err));
+        }
+      });
+      listEl.appendChild(reset);
+    }
   };
   // Live refresh when the core reports a transport change (local or synced
   // from another device); the [data-relays-modal] hook is dispatched from

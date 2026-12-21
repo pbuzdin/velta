@@ -2674,6 +2674,12 @@ impl CommandApi {
         chat::resend_msg_via(&ctx, MsgId::new(message_id), &addr).await
     }
 
+    /// Velta #896: delete this device's relay scores and network salt.
+    async fn reset_relay_karma(&self, account_id: u32) -> Result<()> {
+        let ctx = self.get_context(account_id).await?;
+        chat::velta_reset_relay_karma(&ctx).await
+    }
+
     /// @deprecated as of 2026-04; use `send_msg` with `Viewtype::Sticker` instead.
     async fn send_sticker(
         &self,

@@ -589,6 +589,11 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
 
     /** rpc-core resendMessageVia (#394): re-queue one message on `addr`. An
      *  empty `addr` lets the core pick the next relay in send order. */
+    /** rpc-core resetRelayKarma (#896): drop this device's relay scores. */
+    suspend fun resetRelayKarma(accountId: Long) {
+        client.call("reset_relay_karma", RpcClient.params(RpcClient.param(accountId)))
+    }
+
     suspend fun resendMessageVia(accountId: Long, messageId: Long, addr: String) {
         client.call(
             "resend_message_via",

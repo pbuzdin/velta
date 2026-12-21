@@ -179,6 +179,10 @@ impl ConnectivityStore {
     fn get_basic(&self) -> Connectivity {
         self.0.lock().to_basic()
     }
+
+    pub(crate) fn velta_is_error(&self) -> bool {
+        matches!(self.get_detailed(), DetailedConnectivity::Error(_))
+    }
     fn get_all_work_done(&self) -> bool {
         self.0.lock().all_work_done()
     }
@@ -258,6 +262,14 @@ impl Context {
         let stores: Vec<ConnectivityStore> = self.connectivities.lock().clone();
         let connectivities: Vec<Connectivity> = stores.into_iter().map(|s| s.get_basic()).collect();
         combine_connectivities(&connectivities)
+    }
+
+    /// Every relay has reported a connection error. Uninitialized stores
+    /// (IO just started) and an empty list are not offline: nothing has
+    /// failed yet. `maybe_network_lost` is what sets the error.
+    pub(crate) fn velta_known_offline(&self) -> bool {
+        let stores: Vec<ConnectivityStore> = self.connectivities.lock().clone();
+        !stores.is_empty() && stores.iter().all(|store| store.velta_is_error())
     }
 
     pub(crate) fn update_connectivities(&self, sched: &InnerSchedulerState) {

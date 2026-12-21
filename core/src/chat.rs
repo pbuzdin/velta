@@ -2514,9 +2514,12 @@ pub async fn send_msg_sync(context: &Context, chat_id: ChatId, msg: &mut Message
     }
     let mut smtp = crate::smtp::Smtp::new();
     for rowid in rowids {
-        send_msg_to_smtp(context, &mut smtp, rowid)
+        let outcome = send_msg_to_smtp(context, &mut smtp, rowid)
             .await
             .context("failed to send message, queued for later sending")?;
+        if !matches!(outcome, crate::smtp::SendOutcome::Sent) {
+            bail!("failed to send message, queued for later sending");
+        }
     }
     context.emit_msgs_changed(msg.chat_id, msg.id);
     Ok(msg.id)
@@ -4547,6 +4550,11 @@ pub async fn resend_msgs(context: &Context, msg_ids: &[MsgId]) -> Result<()> {
 /// `addr` asks SMTP for the next relay after the one that last failed.
 pub async fn resend_msg_via(context: &Context, msg_id: MsgId, addr: &str) -> Result<()> {
     crate::smtp::velta_resend_via(context, msg_id, addr).await
+}
+
+/// Velta #896: drop this device's relay scores, salt, dwell, and cooldowns.
+pub async fn velta_reset_relay_karma(context: &Context) -> Result<()> {
+    crate::smtp::velta_karma_reset(context).await
 }
 
 /// Resends given messages to a contact with fingerprint `to_fingerprint` or, if it's `None`, to

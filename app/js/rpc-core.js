@@ -1606,6 +1606,11 @@ export class JsonRpcCore extends EventTarget {
     return result;
   }
 
+  // #896: this device's relay scores and network salt.
+  async resetRelayKarma() {
+    return this._call("reset_relay_karma", this.accountId);
+  }
+
   // Pin/unpin a message (core 2.59+ pinned-messages API; works in group and
   // private chats). MessagePinned/MessageUnpinned events arrive as
   // "pinned-changed".
