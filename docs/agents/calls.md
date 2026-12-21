@@ -215,9 +215,9 @@ Where to read them (CI APKs are release builds, so `run-as` does not work):
   gated): mode, chosen device, `setCommunicationDevice` refusals, headset
   plug/unplug, stop.
 - velta.log (Rust `log()` lines incl. `[call] audio start … -> Ok("earpiece")`):
-  turn on Diagnostics → **Logging** first (default off, V-09/#66); it is
+  turn on **Logging** in About Velta first (default off, V-09/#66); it is
   mirrored to `/storage/emulated/0/Android/data/<id>/files/logs/velta.log`.
-- Diagnostics → DevTools + `chrome://inspect`: `pc.getStats()` —
+- Android WebView DevTools (`chrome://inspect` over USB): `pc.getStats()` —
   outbound-rtp audio `packetsSent` must grow during the call.
 
 ## PWA (wasm core in the browser)

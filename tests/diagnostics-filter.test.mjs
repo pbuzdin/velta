@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 globalThis.window ??= {};
-const { diagnosticLine, parseDiagnosticsLink, diagnosticsShareLink, normalizeDiagLevel } = await import("../app/js/diagnostics.js");
+const { diagnosticLine, parseDiagnosticsLink, normalizeDiagLevel } = await import("../app/js/diagnostics.js");
 
 test("a diagnostics link names the levels and whether to copy", () => {
   assert.deepEqual(parseDiagnosticsLink("velta://diagnostics?show=error&copy=1"), { levels: ["error"], copy: true });
@@ -12,10 +12,6 @@ test("a diagnostics link names the levels and whether to copy", () => {
   assert.deepEqual(parseDiagnosticsLink("velta://diagnostics"), { levels: ["error", "warning", "info"], copy: false });
   assert.equal(parseDiagnosticsLink("velta://diagnostics?show=nope"), null);
   assert.equal(parseDiagnosticsLink("velta://chat?chat=1"), null);
-  const link = diagnosticsShareLink(new Set(["info", "error"]));
-  assert.equal(link, "velta://diagnostics?show=error%2Cinfo&copy=1");
-  assert.deepEqual(parseDiagnosticsLink(link), { levels: ["error", "info"], copy: true });
-  assert.equal(diagnosticsShareLink(new Set()), null);
 });
 
 test("warn rows count as warnings and the line matches the row", () => {

@@ -180,7 +180,6 @@ function setup(t) {
     },
     diagnosticsPaused: false,
     renderDiagnosticsMessages: () => {},
-    renderInitialDiagnosticsChat: () => {},
     p2pEnabled: () => false,
     console: { warn: (...args) => effects.warnings.push(args) },
     setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
@@ -260,11 +259,11 @@ test("B refresh and its awaited join finish while A is pending; late A cannot ov
   await Promise.all([current, joining]);
   assert.equal(refreshed, true);
   assert.equal(joined, true);
-  assert.deepEqual(shown(), ["Diagnostics", "B"]);
+  assert.deepEqual(shown(), ["B"]);
   calls[0].resolve([chat("stale A")]);
   await old;
   assert.deepEqual(Array.from(app.state.chats, item => item.name), ["Diagnostics", "B"]);
-  assert.deepEqual(shown(), ["Diagnostics", "B"]);
+  assert.deepEqual(shown(), ["B"]);
 });
 
 for (const rejects of [false, true]) {
@@ -285,7 +284,7 @@ for (const rejects of [false, true]) {
     assert.equal(calls.length, 2, "B's request should still be coalesced");
     calls[1].resolve([chat("B")]);
     await Promise.all([current, joining]);
-    assert.deepEqual(shown(), ["Diagnostics", "B"]);
+    assert.deepEqual(shown(), ["B"]);
     assert.equal(app.inFlight, null);
     assert.equal(effects.warnings.length, rejects ? 1 : 0);
   });
@@ -306,7 +305,7 @@ test("A -> B -> A invalidates a list result even without a replacement request",
   const fresh = app.refreshChatList();
   calls[1].resolve([chat("new A epoch")]);
   await fresh;
-  assert.deepEqual(shown(), ["Diagnostics", "new A epoch"]);
+  assert.deepEqual(shown(), ["new A epoch"]);
 });
 
 test("changed search query invalidates a result before the next search starts", async t => {
@@ -323,7 +322,7 @@ test("changed search query invalidates a result before the next search starts", 
   assert.deepEqual(calls.map(call => call.args[0].query), ["old", "new"]);
   calls[1].resolve([chat("new search")]);
   await current;
-  assert.deepEqual(shown(), ["Diagnostics", "new search"]);
+  assert.deepEqual(shown(), ["new search"]);
 });
 
 test("search old -> new -> old keeps only the latest request for the same query", async t => {
@@ -345,7 +344,7 @@ test("search old -> new -> old keeps only the latest request for the same query"
   await Promise.all([last, joining]);
   calls[1].resolve([chat("middle search")]);
   await middle;
-  assert.deepEqual(shown(), ["Diagnostics", "latest search"]);
+  assert.deepEqual(shown(), ["latest search"]);
 });
 
 test("accountChanging alone blocks a pending list result", async t => {
@@ -509,7 +508,7 @@ test("account listeners synchronously clear private UI and start an awaitable ne
   const joining = app.refreshChatList();
   lists[1].resolve([chat("B")]);
   await joining;
-  assert.deepEqual(shown(), ["Diagnostics", "B"]);
+  assert.deepEqual(shown(), ["B"]);
   await nextTurn();
   assert.equal(finished, false, "Account refresh must also await account metadata");
   accounts.resolve();
@@ -536,7 +535,7 @@ test("account switch leaves a side view: old search results are neither shown no
   assert.equal(lists.length, 1);
   lists[0].resolve([chat("B")]);
   await app.accountRefresh;
-  assert.deepEqual(shown(), ["Diagnostics", "B"], "the new profile's list must render");
+  assert.deepEqual(shown(), ["B"], "the new profile's list must render");
   assert.equal(staleHit.parent, null);
 });
 
@@ -582,7 +581,7 @@ test("incremental: first refresh is full, archived folder counted from entries o
   assert.deepEqual(calls.items, [[1, 2, 3]], "archived items must not be loaded");
   assert.deepEqual(calls.full, [], "getChatList is not used on an incremental core");
   assert.equal(app.archivedCount, 3);
-  assert.deepEqual(shown(), ["Diagnostics", "chat 1", "chat 2", "chat 3"]);
+  assert.deepEqual(shown(), ["chat 1", "chat 2", "chat 3"]);
 });
 
 test("incremental: chatlist-item-changed refetches only that chat's item", async t => {
@@ -596,7 +595,7 @@ test("incremental: chatlist-item-changed refetches only that chat's item", async
   await flushTimers(timers);
   assert.deepEqual(calls.entries, [], "order unchanged: no entries / archived refetch");
   assert.deepEqual(calls.items, [[2]]);
-  assert.deepEqual(shown(), ["Diagnostics", "chat 1", "renamed", "chat 3"]);
+  assert.deepEqual(shown(), ["chat 1", "renamed", "chat 3"]);
 });
 
 test("incremental: chatlist-changed refetches entries and only new chats; drops removed ones", async t => {
@@ -613,7 +612,7 @@ test("incremental: chatlist-changed refetches entries and only new chats; drops 
   assert.deepEqual(calls.entries, ["main", "archived"]);
   assert.deepEqual(calls.items, [[4]]);
   assert.equal(app.archivedCount, 1);
-  assert.deepEqual(shown(), ["Diagnostics", "new chat", "chat 3", "chat 1"]);
+  assert.deepEqual(shown(), ["new chat", "chat 3", "chat 1"]);
 });
 
 test("incremental: a burst of chat-list events coalesces into one small refresh", async t => {
@@ -686,7 +685,7 @@ test("local chat on or a core without chat-list events: per-chat updates fall ba
   }
 });
 
-test("Diagnostics appends patch the Diagnostics row locally, coalesced, without chat-list RPCs", async t => {
+test("Diagnostics appends neither schedule chat-list work nor list the Diagnostics chat", async t => {
   const { app, core, context, timers, emit, shown } = setup(t);
   const { calls } = incrementalCore(core, [1]);
   await app.refreshChatList();
@@ -696,10 +695,10 @@ test("Diagnostics appends patch the Diagnostics row locally, coalesced, without 
     context.diagnostics.preview = `line ${i}`;
     emit("diagnostics:changed");
   }
-  assert.equal(timers.size, 1);
+  assert.equal(timers.size, 0, "no coalesced row patch: the Diagnostics chat is not listed");
   await flushTimers(timers);
   assert.deepEqual(calls, { entries: [], items: [], full: [] });
-  assert.deepEqual(shown(), ["line 19", "chat 1"]);
+  assert.deepEqual(shown(), ["chat 1"], "the Diagnostics chat is not listed");
 });
 
 test("openChat hands its fetched chat to the chat view (one getChat per open, #25)", async t => {
@@ -802,7 +801,7 @@ test("windowed: boot fetches items for the first screen only; the rest are id-on
   assert.equal(app.state.chats.filter(c => c.ghost).length, 60, "far rows are id-only stubs");
   const list = node("chat-list");
   assert.equal(list.children.filter(el => el.tagName === "VELTA-CHAT-ITEM").length, 40);
-  assert.equal(list.children.filter(el => el.classList?.contains("chat-item-ghost")).length, 61);
+  assert.equal(list.children.filter(el => el.classList?.contains("chat-item-ghost")).length, 60, "ghosts for the far rows; the Diagnostics chat is not listed");
 });
 
 test("windowed: a list at the threshold keeps the pre-#682 full fetch", async t => {

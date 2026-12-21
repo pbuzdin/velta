@@ -145,7 +145,7 @@ export class DiagnosticsStore extends EventTarget {
     const last = this.messages[this.messages.length - 1];
     return {
       id: DIAGNOSTICS_CHAT_ID,
-      name: "Velta Diagnostics",
+      name: t("Velta Diagnostics"),
       kind: "device",
       pinned: true,
       muted: true,
@@ -205,12 +205,6 @@ export function parseDiagnosticsLink(raw) {
     : DIAG_LEVELS.filter(l => show.split(",").some(part => levelFromToken(part) === l));
   if (show != null && levels.length === 0) return null;
   return { levels, copy: url.searchParams.get("copy") === "1" };
-}
-
-export function diagnosticsShareLink(levels) {
-  const show = DIAG_LEVELS.filter(l => levels.has(l));
-  if (!show.length) return null;
-  return `velta://diagnostics?${new URLSearchParams({ show: show.join(","), copy: "1" })}`;
 }
 
 export function diagnosticRow(message, { copy = false } = {}) {

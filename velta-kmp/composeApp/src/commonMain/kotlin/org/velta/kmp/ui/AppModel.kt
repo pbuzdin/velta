@@ -51,6 +51,9 @@ class AppModel(
         /** Chat-list reaction overlay. Absent or anything but "0" is on. */
         private const val REACTION_PREVIEW_KEY = "velta-reaction-preview"
 
+        /** App log lines worth an error row in the diagnostics log (log()). */
+        private val LOG_ERROR_HINT = Regex("fail|error|crash", RegexOption.IGNORE_CASE)
+
         /** Invite-link domains (web BUILTIN_HOSTS, invites.js:15 — velta.cc
          * default-first; mirrors AndroidManifest intent filters). */
         val INVITE_HOSTS = BUILTIN_INVITE_HOSTS
@@ -66,6 +69,8 @@ class AppModel(
         data object Accounts : Screen
         data object Join : Screen
         data object Settings : Screen
+        /** Velta Diagnostics log view, opened from Settings (back returns there). */
+        data object Diagnostics : Screen
         data class Chat(val chatId: Long, val title: String, val isGroup: Boolean) : Screen
         data class Profile(val chatId: Long, val title: String, val back: Chat? = null) : Screen
         /** A running webxdc app (P3a runtime): WebView hosts the archive. */
@@ -2614,6 +2619,29 @@ class AppModel(
     /** One-shot line for the chat list ("Account created on {host}"). */
     var createdNotice by mutableStateOf<String?>(null)
 
+    /** Velta Diagnostics rows (core Info/Warning/Error events + app log lines). */
+    var diagnostics by mutableStateOf<List<DiagEntry>>(emptyList())
+        private set
+    /** Levels shown in the diagnostics view (web Errors / Warnings / Info boxes). */
+    var diagnosticsLevels by mutableStateOf(DIAG_LEVELS.toSet())
+        private set
+
+    fun appendDiagnosticLine(level: String, text: String) {
+        diagnostics = appendDiagnostic(diagnostics, level, text, wallClockSeconds())
+    }
+
+    fun toggleDiagnosticsLevel(level: String) {
+        diagnosticsLevels = if (level in diagnosticsLevels) diagnosticsLevels - level else diagnosticsLevels + level
+    }
+
+    fun openDiagnostics() {
+        screen = Screen.Diagnostics
+    }
+
+    fun backFromDiagnostics() {
+        screen = Screen.Settings
+    }
+
     /** Splash "App log — errors & debug" (onboarding lines and errors). */
     var appLog by mutableStateOf<List<String>>(emptyList())
         private set
@@ -2738,6 +2766,7 @@ class AppModel(
 
     fun log(line: String) {
         val stamp = formatTimestamp(wallClockSeconds())
+        appendDiagnosticLine(if (LOG_ERROR_HINT.containsMatchIn(line)) "error" else "info", line)
         appLog = (appLog + "$stamp $line").takeLast(200)
         println("velta-kmp: $line")
     }
@@ -7381,6 +7410,7 @@ class AppModel(
      * means "many chats".
      */
     internal suspend fun handleEvent(event: CoreEvent) {
+        coreEventDiagnostic(event)?.let { (level, message) -> appendDiagnosticLine(level, message) }
         val eventAccount = event.accountId ?: accountId
         val forCurrent = eventAccount == accountId
         val chatId = event.chatId()?.takeIf { it > 0L }

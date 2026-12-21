@@ -804,29 +804,31 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
    under the chat carries a pause/play button (freezes the live rendering;
    the store keeps recording, resuming re-renders to catch up), the recovery
    group "Restart: Core | UI" (`btn-restart-core` / `btn-reconnect-ui`, the
-   only callers of `restartIo`/`reconnect` from the UI) and two switches:
-   **Logging**
+   only callers of `restartIo`/`reconnect` from the UI). The chat is not
+   listed in the chat list (All, System or any other chip, search
+   included); it opens from About Velta → "Open diagnostics log" or a
+   `velta://diagnostics` link. Copy, Copy link and the Logging / DevTools
+   switches were removed from the bar. File logging is the **Logging** switch
    (runtime gate on the shell log writer, `set_logging_enabled` /
    `LOG_ENABLED` in log.rs; persisted in localStorage `velta-logging`,
    default OFF on both sides — V-09/#66/#196: the log mirrors message
-   content outside the account db. About Velta (Tauri) has the same
+   content outside the account db. About Velta (Tauri) has the
    on/off switch plus Copy log / Share of the last 512 KB of `velta.log`
    (`read_log_file`). `boot:` heartbeats always write so a stuck splash
    still has a trail. The renderer pushes the persisted choice at boot
    so the shell never logs the rest unless the user opted in — the
    Diagnostics chat itself keeps working when off, it never passes through
-   `log()`) and **DevTools** (`set_devtools`: desktop opens/closes the
-   WebView inspector, Android flips `WebView.setWebContentsDebuggingEnabled`
-   via JNI for chrome://inspect; persisted in `velta-devtools`, applied at
-   boot). The same bar has **Errors / Warnings / Info** checkboxes
-   (default all on; `warn` rows count as warnings), **Copy** (the lines
-   still on screen), and **Copy link**. The link is
+   `log()`). The old **DevTools** switch (`set_devtools` and
+   `org/velta/DevTools.kt`) is removed and archived in `archive/devtools/`.
+   The bar
+   has **Errors / Warnings / Info** checkboxes (default all on; `warn`
+   rows count as warnings). A `velta://diagnostics` link is
    `velta://diagnostics?show=error,warning&copy=1` for the checked levels.
    Opening it sets those checkboxes and, with `copy=1`, copies the lines.
    Unlike `velta://chat` it has no install token: it only shows this
    device's log and does not switch profiles. Android registers the
    `diagnostics` host next to `proxy` and `ws`. The PWA has no `velta:`
-   scheme, so there the checkboxes and Copy are the path.
+   scheme, so there the checkboxes are the path.
    Tests: `tests/diagnostics-filter.test.mjs`.
 - `app/js/media.js` resolves local paths to WebView-safe media URLs:
   blobfile probe → loopback HTTP → asset protocol, with one-shot error
