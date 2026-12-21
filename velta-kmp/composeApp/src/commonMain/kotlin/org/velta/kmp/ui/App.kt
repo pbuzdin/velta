@@ -3383,6 +3383,11 @@ private fun RelaysScreen(model: AppModel) {
                         }
                     }
                     item {
+                        TextButton(onClick = { model.resetRelayScores() }) {
+                            Text(L.t("Reset relay scores"))
+                        }
+                    }
+                    item {
                         // Stable puts these words in the letters' titles
                         // (relayFlagsHtml); touch has no hover, so list them.
                         Text(

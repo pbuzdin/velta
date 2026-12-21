@@ -479,6 +479,8 @@ export class MockCore extends EventTarget {
     throw new Error("no such message");
   }
 
+  async resetRelayKarma() {}
+
   async resendMessageVia(msgId, addr) {
     this._lastResendVia = addr || "";
     return this.resendMessage(msgId);

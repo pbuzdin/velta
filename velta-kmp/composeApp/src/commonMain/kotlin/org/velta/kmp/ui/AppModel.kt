@@ -4040,6 +4040,21 @@ class AppModel(
         }
     }
 
+    /** app.js resetRelayKarma (#896). */
+    fun resetRelayScores() {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        scope.launch {
+            try {
+                veltaCore.resetRelayKarma(id)
+                if (accountId == id) showToast(L.t("Relay scores cleared"))
+            } catch (t: Throwable) {
+                if (accountId == id) showToast(t.message ?: t.toString(), 4000)
+            }
+            if (accountId == id) refreshRelays()
+        }
+    }
+
     /** app.js [data-toggle]: pause or resume. No confirm. */
     fun setRelayEnabled(addr: String, enabled: Boolean) {
         val veltaCore = core ?: return

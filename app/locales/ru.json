@@ -936,6 +936,8 @@
   "· sending": "· отправка",
   "· sending (failover)": "· отправка (резервный)",
   "Relay score {score} over the last 10 hours on this network": "Оценка релея {score} за последние 10 часов в этой сети",
+  "Reset relay scores": "Сбросить оценки релеев",
+  "Relay scores cleared": "Оценки релеев сброшены",
   "Use for sending": "Использовать для отправки",
   "Send via {addr}?": "Отправлять через {addr}?",
   "New messages go out through this relay first and carry its address. If it is unreachable, Velta falls back to your other relays and retries this one every few minutes. This choice applies to this device.": "Новые сообщения сначала уходят через этот релей и несут его адрес. Если он недоступен, Velta переключается на другие ваши релеи и каждые несколько минут пробует этот снова. Выбор действует на этом устройстве.",

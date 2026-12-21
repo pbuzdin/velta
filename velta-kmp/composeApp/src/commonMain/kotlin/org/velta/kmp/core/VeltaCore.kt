@@ -605,6 +605,11 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         )
     }
 
+    /** rpc-core resetRelayKarma (#896): drop this device's relay scores. */
+    suspend fun resetRelayKarma(accountId: Long) {
+        client.call("reset_relay_karma", RpcClient.params(RpcClient.param(accountId)))
+    }
+
     /** rpc-core editMessage. */
     suspend fun sendEditRequest(accountId: Long, messageId: Long, text: String) {
         client.call(

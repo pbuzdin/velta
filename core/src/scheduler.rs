@@ -704,8 +704,12 @@ async fn smtp_loop(ctx: Context, smtp_handlers: SmtpConnectionHandlers) {
                 _ = ctx.scheduler.velta_smtp_kick.notified() => true,
                 res = send_smtp_messages(&ctx, &mut connection) => {
                     if let Err(err) = res {
-                        warn!(ctx, "send_smtp_messages failed: {:#}.", err);
-                        timeout = Some(timeout.unwrap_or(30));
+                        if let Some(wait) = err.downcast_ref::<crate::smtp::VeltaDeferred>() {
+                            timeout = Some(wait.0.max(1));
+                        } else {
+                            warn!(ctx, "send_smtp_messages failed: {:#}.", err);
+                            timeout = Some(timeout.unwrap_or(30));
+                        }
                     } else {
                         timeout = None;
                         let duration_until_can_send = ctx.ratelimit.read().await.until_can_send();
