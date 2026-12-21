@@ -23,10 +23,9 @@ diff --git a/Cargo.toml b/Cargo.toml
 index e7efaa3..de76ce3 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -146,7 +146,6 @@ pretty_assertions = "1.4.1"
+@@ -146,6 +146,5 @@ pretty_assertions = "1.4.1"
  proptest = { version = "1", default-features = false, features = ["std"] }
  tempfile = { workspace = true }
- testdir = "0.9.3"
 -tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
  
  [workspace]

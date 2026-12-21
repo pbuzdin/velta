@@ -33,7 +33,7 @@ WASM-CORE: prototype 0001 (MPL idea).
 2.70 refresh: upstream's workspace rusqlite is 0.43.0 now (>= the 0.40 this patch needed), so the workspace bump hunk is gone; the wasm32 pgp dependency follows upstream's rPGP 0.22.1; context re-anchored around upstream's new hkdf dep and url 2.5.9.
 ---
  .cargo/config.toml           |  3 +++
- Cargo.toml                   | 52 +++++++++++++++++++++++++++---------
+ Cargo.toml                   | 50 +++++++++++++++++++++++++++-------
  deltachat-jsonrpc/Cargo.toml |  2 +-
  3 files changed, 43 insertions(+), 14 deletions(-)
 
@@ -94,8 +94,7 @@ index 68cf18e..964c49d 100644
  smallvec = "1.15.1"
  strum = "0.28"
  strum_macros = "0.28"
-@@ -101,17 +93,51 @@ tempfile = { workspace = true }
- textwrap = "0.16.2"
+@@ -101,15 +93,49 @@ tempfile = { workspace = true }
  thiserror = { workspace = true }
  tokio-io-timeout = "1.2.1"
 -tokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }
@@ -148,7 +147,6 @@ index 68cf18e..964c49d 100644
 +ws_stream_wasm = "0.7"
 +
  [dev-dependencies]
- anyhow = { workspace = true, features = ["backtrace"] } # Enable `backtrace` feature in tests.
  criterion = { version = "0.8.1", features = ["async_tokio"] }
 diff --git a/deltachat-jsonrpc/Cargo.toml b/deltachat-jsonrpc/Cargo.toml
 index c9e1ffc..87381bb 100644

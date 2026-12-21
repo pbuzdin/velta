@@ -26,7 +26,7 @@ index ee2f2e6..1037b03 100644
 +serde_urlencoded = "0.7.1"
  
  [dev-dependencies]
- anyhow = { workspace = true, features = ["backtrace"] } # Enable `backtrace` feature in tests.
+ criterion = { version = "0.8.1", features = ["async_tokio"] }
 diff --git a/src/blob.rs b/src/blob.rs
 index ef3bece..b19022e 100644
 --- a/src/blob.rs
