@@ -61,6 +61,54 @@ impl Drop for RunningGuard {
     }
 }
 
+/// `ContactId::DEVICE` in the vendored core (core/src/contact.rs): the sender
+/// of device-chat notices.
+#[cfg(not(target_os = "android"))]
+const DEVICE_CONTACT_ID: u32 = 5;
+
+/// Every key-wrap file name that may sit in the data dir and must move with
+/// the encrypted profiles (#889 review). Desktop writes `dbkey.wrap` plus
+/// the `.attempts` / `.wait` side files (`db_key.rs` `pin_wrap_path`,
+/// `pin_counter_path`, `pin_wait_path`) and `dbkey.wrap.hello` (Windows
+/// Hello); Android/wasm builds write the `dbkey.pin.*` names. Archiving BOTH
+/// families is safe — names absent on this platform are no-ops — while a
+/// leftover wrap on desktop respawns a keyed sidecar over the now-plaintext
+/// databases and locks the migrated profile.
+const WRAP_FAMILY_FILES: [&str; 7] = [
+    "dbkey.wrap",
+    "dbkey.wrap.attempts",
+    "dbkey.wrap.wait",
+    "dbkey.wrap.hello",
+    "dbkey.pin.wrap",
+    "dbkey.pin.cnt",
+    "dbkey.pin.wait",
+];
+
+/// Move every wrap-family file found in `data_dir` into `legacy_dir`. Only
+/// files that exist are moved; missing names are no-ops.
+fn archive_wraps(data_dir: &Path, legacy_dir: &Path) -> Result<(), String> {
+    for wrap_name in WRAP_FAMILY_FILES {
+        let w = data_dir.join(wrap_name);
+        if w.is_file() {
+            move_path(&w, &legacy_dir.join(wrap_name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Move every wrap-family file found in `legacy_dir` back into `data_dir`
+/// (rollback: the encrypted profiles become live again and need their key
+/// wraps where the lock-screen and unlock code look for them).
+fn restore_wraps(legacy_dir: &Path, data_dir: &Path) -> Result<(), String> {
+    for wrap_name in WRAP_FAMILY_FILES {
+        let w = legacy_dir.join(wrap_name);
+        if w.is_file() {
+            move_path(&w, &data_dir.join(wrap_name))?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct MigratedAccountSummary {
     pub addr: Option<String>,
@@ -85,6 +133,7 @@ struct SourceAccountSnapshot {
     displayname: Option<String>,
     fingerprint: Option<String>,
     msg_count: i64,
+    device_msg_count: i64,
     blob_count: usize,
     tar_path: PathBuf,
 }
@@ -189,13 +238,13 @@ pub(crate) fn swap_accounts_preserving_legacy(
     if old_toml.is_file() {
         move_path(&old_toml, &legacy_dir.join("accounts.toml"))?;
     }
-    // Archive any PIN/Hello wraps so standard mode boots cleanly without a stale lock screen.
-    for wrap_name in ["dbkey.pin.wrap", "dbkey.pin.cnt", "dbkey.pin.wait", "dbkey.wrap.hello"] {
-        let w = data_dir.join(wrap_name);
-        if w.is_file() {
-            let _ = move_path(&w, &legacy_dir.join(wrap_name));
-        }
-    }
+    // Archive any PIN/Hello wraps so standard mode boots cleanly without a
+    // stale lock screen. BOTH filename families (#889 review): the desktop
+    // wrap is `dbkey.wrap` (+ side files) and it is the ONLY copy of the DEK
+    // once a PIN or Hello is set — leaving it live respawns a keyed sidecar
+    // over the now-plaintext databases (locked profile); the Android names
+    // are harmless no-ops here.
+    archive_wraps(data_dir, legacy_dir)?;
 
     // 2. Move verified standard accounts into accounts_root.
     let mut installed_dirs = Vec::new();
@@ -209,25 +258,53 @@ pub(crate) fn swap_accounts_preserving_legacy(
     })();
 
     if let Err(err) = install_res {
-        // Roll back to the original encrypted profiles.
-        let _ = std::fs::remove_file(accounts_root.join("accounts.toml"));
+        // Roll back to the original encrypted profiles. Every step is
+        // checked (#889 review): claiming "rolled back cleanly" while a
+        // move failed would hide a half-restored install, and deleting the
+        // archive before the moves are PROVEN would destroy the only copy
+        // of the old encrypted profiles (non-destructive invariant).
+        let mut rollback_errors: Vec<String> = Vec::new();
+        match std::fs::remove_file(accounts_root.join("accounts.toml")) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => rollback_errors.push(format!("remove installed accounts.toml: {e}")),
+        }
         for d in &installed_dirs {
-            let _ = move_path(&accounts_root.join(d), &staging_accounts.join(d));
-        }
-        if legacy_dir.join("accounts.toml").is_file() {
-            let _ = move_path(&legacy_dir.join("accounts.toml"), &accounts_root.join("accounts.toml"));
-        }
-        for d in &archived_dirs {
-            let _ = move_path(&legacy_dir.join(d), &accounts_root.join(d));
-        }
-        for wrap_name in ["dbkey.pin.wrap", "dbkey.pin.cnt", "dbkey.pin.wait", "dbkey.wrap.hello"] {
-            let w = legacy_dir.join(wrap_name);
-            if w.is_file() {
-                let _ = move_path(&w, &data_dir.join(wrap_name));
+            if let Err(e) = move_path(&accounts_root.join(d), &staging_accounts.join(d)) {
+                rollback_errors.push(format!("move installed profile {d} back to staging: {e}"));
             }
         }
-        let _ = std::fs::remove_dir_all(legacy_dir);
-        return Err(format!("cutover failed (rolled back cleanly): {err}"));
+        if legacy_dir.join("accounts.toml").is_file() {
+            if let Err(e) =
+                move_path(&legacy_dir.join("accounts.toml"), &accounts_root.join("accounts.toml"))
+            {
+                rollback_errors.push(format!("restore accounts.toml: {e}"));
+            }
+        }
+        for d in &archived_dirs {
+            if let Err(e) = move_path(&legacy_dir.join(d), &accounts_root.join(d)) {
+                rollback_errors.push(format!("restore profile {d}: {e}"));
+            }
+        }
+        if let Err(e) = restore_wraps(legacy_dir, data_dir) {
+            rollback_errors.push(e);
+        }
+        if rollback_errors.is_empty() {
+            // Everything moved back; the archive held nothing else (it was
+            // created fresh by this call). A plain remove_dir refuses a
+            // non-empty dir instead of destroying unrecognized leftovers.
+            if let Err(e) = std::fs::remove_dir(legacy_dir) {
+                rollback_errors.push(format!("remove the emptied legacy archive: {e}"));
+            }
+        }
+        if rollback_errors.is_empty() {
+            return Err(format!("cutover failed (rolled back cleanly): {err}"));
+        }
+        return Err(format!(
+            "cutover failed ({err}); automatic rollback was INCOMPLETE: {}. The old encrypted profiles are preserved in {} — delete or move that archive only after checking the profiles are intact.",
+            rollback_errors.join("; "),
+            legacy_dir.display()
+        ));
     }
 
     let now_secs = std::time::SystemTime::now()
@@ -243,6 +320,214 @@ pub(crate) fn swap_accounts_preserving_legacy(
         legacy_dir.join("migration-meta.json"),
         serde_json::to_string_pretty(&meta).unwrap_or_default(),
     );
+    Ok(())
+}
+
+/// What an interrupted-cutover sweep did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CutoverSweep {
+    /// Nothing to do: no archive exists, or the live `accounts.toml` is in
+    /// place and every profile it lists is on disk.
+    Clean,
+    /// The live `accounts.toml` was in place but a profile it lists existed
+    /// only in the archive (the archival or the rollback was interrupted
+    /// mid-move); the archived profile was restored.
+    Healed,
+    /// A partially installed cutover was COMPLETED: the staged profiles were
+    /// fully verified before the cutover began, and the staging tree still
+    /// held its `accounts.toml` (it only leaves staging by becoming the live
+    /// one), so the install was finished deterministically.
+    Completed,
+    /// A partially installed cutover was rolled back to the archived
+    /// encrypted profiles.
+    RolledBack,
+}
+
+/// Deterministic recovery for a cutover interrupted by a crash or power loss
+/// (#889 review): [`swap_accounts_preserving_legacy`] moves the old
+/// profiles, the old `accounts.toml`, the key wraps, the new profiles and
+/// finally the new `accounts.toml` in SEPARATE renames. A kill between two
+/// renames leaves the accounts root without a live `accounts.toml`:
+///
+/// - an EMPTY accounts root: upstream `Accounts::new` (vendored
+///   `core/src/accounts.rs`) treats it as fresh and the app appears
+///   factory-fresh while everything sits in the archive;
+/// - a NON-EMPTY one (new profiles already moved in): `Accounts::new`
+///   refuses a non-empty dir without a config ("is not empty") and the
+///   sidecar never boots.
+///
+/// Called from the boot path before any key/mode decision. Every
+/// filesystem state reachable from a crash between two renames maps to one
+/// deterministic action:
+///
+/// 1. live `accounts.toml` present, but a profile it lists exists only in
+///    the archive → the old-side archival or the post-failure rollback was
+///    interrupted mid-move; restore that profile from the archive (the toml
+///    is the authority on what must be on disk).
+/// 2. live toml missing, staging `accounts.toml` present → the crash
+///    happened between the old-side archival and the new-toml install (the
+///    staging toml only leaves staging by BECOMING the live one); the staged
+///    profiles were verified before the cutover started → COMPLETE the
+///    install: move any remaining staged profiles, install the toml, archive
+///    wraps still in the data dir, write the standard-mode marker, drop the
+///    staging tree.
+/// 3. live toml missing, staging toml gone → the new state cannot be
+///    completed; ROLL BACK: archived profiles + archived toml + wraps go
+///    back, the mode marker returns to velta-encrypted, and the archive dir
+///    is removed only after every archived piece was restored (never
+///    before — it may be the only copy).
+#[cfg(not(target_os = "android"))]
+pub(crate) fn sweep_interrupted_cutover(data_dir: &Path) -> Result<CutoverSweep, String> {
+    let legacy_dir = db_key::legacy_encrypted_dir(data_dir);
+    if !legacy_dir.is_dir() {
+        return Ok(CutoverSweep::Clean);
+    }
+    let accounts_root = crate::accounts_root_from(data_dir.to_path_buf());
+    let live_toml = accounts_root.join("accounts.toml");
+
+    if live_toml.is_file() {
+        // State 1: restore archived profiles the live toml lists but the
+        // accounts root lacks. A completed migration's archive holds OLD
+        // uuid dirs that are not in the live toml — untouched here.
+        let listed = parse_toml_account_dirs(&live_toml)?;
+        let mut healed = Vec::new();
+        for d in &listed {
+            let archived = legacy_dir.join(d);
+            let live = accounts_root.join(d);
+            if !live.exists() && archived.is_dir() {
+                move_path(&archived, &live)?;
+                healed.push(d.clone());
+            }
+        }
+        if healed.is_empty() {
+            return Ok(CutoverSweep::Clean);
+        }
+        crate::log(&format!(
+            "interrupted cutover: restored archived profile(s) the live accounts.toml lists: {}",
+            healed.join(", ")
+        ));
+        return Ok(CutoverSweep::Healed);
+    }
+
+    let staging_accounts = data_dir.join("standard-migration-staging").join("accounts");
+    let staging_toml = staging_accounts.join("accounts.toml");
+    if staging_toml.is_file() {
+        // State 2: complete the interrupted cutover from the staging tree.
+        let dirs = parse_toml_account_dirs(&staging_toml)?;
+        if dirs.is_empty() {
+            return Err("interrupted cutover: staging accounts.toml lists no profiles".into());
+        }
+        for d in &dirs {
+            let staged = staging_accounts.join(d);
+            let installed = accounts_root.join(d);
+            if staged.is_dir() {
+                move_path(&staged, &installed)?;
+            } else if !installed.is_dir() {
+                return Err(format!(
+                    "interrupted cutover: staged profile {d} is neither in staging nor installed"
+                ));
+            }
+        }
+        move_path(&staging_toml, &live_toml)?;
+        // The archival was interrupted mid-wrap-move: finish it, or a stale
+        // wrap would respawn a keyed sidecar over standard storage.
+        archive_wraps(data_dir, &legacy_dir)?;
+        db_key::write_storage_mode(data_dir, StorageMode::Standard)?;
+        let _ = std::fs::remove_dir_all(data_dir.join("standard-migration-staging"));
+        crate::log(&format!(
+            "interrupted cutover completed from the staging tree ({} profile(s)); the old encrypted profiles stay in {} until deleted explicitly",
+            dirs.len(),
+            legacy_dir.display()
+        ));
+        Ok(CutoverSweep::Completed)
+    } else {
+        // State 3: the new state cannot be completed — roll back.
+        rollback_interrupted_cutover(data_dir, &accounts_root, &legacy_dir)?;
+        Ok(CutoverSweep::RolledBack)
+    }
+}
+
+/// Roll an interrupted cutover back to the archived encrypted profiles.
+/// Every archived piece (profile dirs, `accounts.toml`, key wraps) goes back
+/// to where the keyed boot expects it; the archive dir is removed only when
+/// ALL of it was restored — it may be the only copy of the old encrypted
+/// profiles (non-destructive invariant, #889).
+#[cfg(not(target_os = "android"))]
+fn rollback_interrupted_cutover(
+    data_dir: &Path,
+    accounts_root: &Path,
+    legacy_dir: &Path,
+) -> Result<(), String> {
+    let mut errors: Vec<String> = Vec::new();
+    let mut restored = 0usize;
+    if let Ok(entries) = std::fs::read_dir(legacy_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue; // meta files and unrecognized leftovers stay put
+            }
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let dst = accounts_root.join(name);
+            if dst.exists() {
+                continue; // already restored (e.g. by the in-process rollback)
+            }
+            match move_path(&p, &dst) {
+                Ok(()) => restored += 1,
+                Err(e) => errors.push(e),
+            }
+        }
+    }
+    let mut toml_restored = false;
+    if legacy_dir.join("accounts.toml").is_file() {
+        match move_path(
+            &legacy_dir.join("accounts.toml"),
+            &accounts_root.join("accounts.toml"),
+        ) {
+            Ok(()) => {
+                toml_restored = true;
+                restored += 1;
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    if let Err(e) = restore_wraps(legacy_dir, data_dir) {
+        errors.push(e);
+    }
+    // The encrypted profiles are live again: make the mode marker say so,
+    // whatever resolution would otherwise guess from the half-moved tree.
+    if let Err(e) = db_key::write_storage_mode(data_dir, StorageMode::VeltaEncrypted) {
+        errors.push(format!("revert storage mode marker: {e}"));
+    }
+    if !errors.is_empty() {
+        return Err(format!(
+            "interrupted cutover rollback was INCOMPLETE: {}; the archive at {} was kept (it may be the only copy of the old encrypted profiles)",
+            errors.join("; "),
+            legacy_dir.display()
+        ));
+    }
+    if !toml_restored {
+        // Unreachable from real crash points (the toml moves to the archive
+        // before any new profile moves in); if it happens, the account list
+        // cannot be rebuilt — say so instead of silently booting empty.
+        return Err(format!(
+            "interrupted cutover rollback: no accounts.toml in the archive at {}; the archived profiles were restored but the account list must be rebuilt manually",
+            legacy_dir.display()
+        ));
+    }
+    match std::fs::remove_dir(legacy_dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "interrupted cutover rolled back but the emptied archive dir could not be removed: {e}"
+            ));
+        }
+    }
+    crate::log(&format!(
+        "interrupted cutover rolled back to the encrypted profiles ({restored} piece(s) restored); re-run the conversion when ready"
+    ));
     Ok(())
 }
 
@@ -377,6 +662,31 @@ pub async fn convert_to_standard_storage(
     app: tauri::AppHandle,
 ) -> Result<MigrationReport, String> {
     let _guard = RunningGuard::acquire()?;
+    let result = convert_to_standard_storage_inner(app.clone()).await;
+    if result.is_err() {
+        // The core's IO was quiesced for the export window (#889 review,
+        // P2-4): an aborted migration hands the live (keyed) sidecar back to
+        // the user with IO running again. Best-effort — a failed resume is
+        // logged and the next app restart re-arms IO anyway.
+        resume_sidecar_io(&app).await;
+    }
+    result
+}
+
+/// Resume mail IO after [`stop_io_for_all_accounts`] quiesced it. Best-effort.
+#[cfg(not(target_os = "android"))]
+async fn resume_sidecar_io(app: &tauri::AppHandle) {
+    if let Err(e) =
+        crate::sidecar_call(app, "start_io_for_all_accounts", serde_json::json!([])).await
+    {
+        crate::log(&format!("storage migration: resume core IO failed: {e}"));
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+async fn convert_to_standard_storage_inner(
+    app: tauri::AppHandle,
+) -> Result<MigrationReport, String> {
     let data_dir = crate::accounts_dir(&app);
     let accounts_root = crate::accounts_root(&app);
 
@@ -407,6 +717,19 @@ pub async fn convert_to_standard_storage(
     let cleanup = |root: &Path| {
         let _ = std::fs::remove_dir_all(root);
     };
+
+    // #889 review (P2-4): the keyed sidecar resumes IO between the export
+    // calls — anything delivered after an account's export would land only
+    // in the legacy archive. Stop IO for the export→cutover window: the
+    // cutover respawns the sidecar anyway and every abort path resumes IO
+    // (see [`convert_to_standard_storage`]). Local outgoing messages
+    // composed during the window are outside what the core can pause — a
+    // known, documented gap of the non-destructive flow.
+    if let Err(e) =
+        crate::sidecar_call(&app, "stop_io_for_all_accounts", serde_json::json!([])).await
+    {
+        crate::log(&format!("storage migration: could not quiesce core IO: {e}"));
+    }
 
     // --- Phase 1: Snapshot & export standard backups from live keyed sidecar ---
     let ids: Vec<u32> = crate::sidecar_call(&app, "get_all_account_ids", serde_json::json!([]))
@@ -466,6 +789,38 @@ pub async fn convert_to_standard_storage(
             .and_then(|v| v.as_str())
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(0);
+        // #889 review (P2-3): number_of_chat_messages counts device-chat
+        // messages too (get_unblocked_msg_cnt), while the restored profile
+        // drops ALL device messages (import_backup runs
+        // delete_and_reset_all_device_msgs). A profile with more than the
+        // one encrypted-db notice (error notices, welcome texts) broke the
+        // old `- 1` slack and aborted the conversion forever. Count the
+        // source's device messages with the same visibility the device chat
+        // has (non-hidden rows, like get_chat_msgs_ext) instead of assuming.
+        let device_msg_count: i64 = match crate::sidecar_call(
+            &app,
+            "get_chat_id_by_contact_id",
+            serde_json::json!([id, DEVICE_CONTACT_ID]),
+        )
+        .await
+        .ok()
+        .and_then(|v| v.as_u64())
+        {
+            Some(chat_id) => crate::sidecar_call(
+                &app,
+                "get_message_ids",
+                serde_json::json!([id, chat_id, false, false]),
+            )
+            .await
+            .and_then(|v| {
+                v.as_array()
+                    .map(|a| a.len() as i64)
+                    .ok_or_else(|| "get_message_ids returned no array".to_string())
+            })
+            .map_err(|e| format!("count device messages of profile {id}: {e}"))?,
+            // No device chat: no device messages.
+            None => 0,
+        };
         let blob_count = old_dirs
             .get(idx)
             .map(|d| count_blobs(&accounts_root.join(d)))
@@ -500,6 +855,7 @@ pub async fn convert_to_standard_storage(
             displayname,
             fingerprint,
             msg_count,
+            device_msg_count,
             blob_count,
             tar_path,
         });
@@ -588,8 +944,12 @@ pub async fn convert_to_standard_storage(
                 let src_ver = db_key::ProfileVerification {
                     addr: snap.addr.clone(),
                     displayname: snap.displayname.clone(),
-                    // Subtract 1 to allow for the reset encrypted-db device warning.
-                    user_msg_count: (snap.msg_count - 1).max(0),
+                    // The restored profile drops ALL device messages
+                    // (import_backup runs delete_and_reset_all_device_msgs),
+                    // so compare against the source's non-device count —
+                    // however many device notices the profile history holds
+                    // (#889 review, P2-3).
+                    user_msg_count: (snap.msg_count - snap.device_msg_count).max(0),
                     chat_count: 0,
                     keypair_count: if snap.fingerprint.is_some() { 1 } else { 0 },
                     blob_count: snap.blob_count,
@@ -645,6 +1005,13 @@ pub async fn convert_to_standard_storage(
     ) {
         // Re-start previous keyed sidecar so user is never left stranded.
         cleanup(&staging_root);
+        // The swap's in-process rollback is checked but each step can still
+        // fail; the sweep deterministically finishes (or undoes) whatever it
+        // left half-done BEFORE the recovery boot reads the filesystem.
+        match sweep_interrupted_cutover(&data_dir) {
+            Ok(s) => crate::log(&format!("post-cutover-failure sweep: {s:?}")),
+            Err(e) => crate::log(&format!("post-cutover-failure sweep failed: {e}")),
+        }
         let id_str = app.config().identifier.clone();
         let (key, issue, _) = db_key::startup_with_progress(&data_dir, &id_str, &|_, _| {});
         crate::set_db_key_issue(issue);
@@ -660,6 +1027,9 @@ pub async fn convert_to_standard_storage(
     *crate::DB_LOCK_STATUS.lock().unwrap() = None;
     crate::sidecar::spawn_sidecar(&app, None, false);
     crate::probe_db_lock(app.clone()).await;
+    // The page reloads and re-arms IO on its own; start it here too so the
+    // window before that reload already syncs (#889 review, P2-4).
+    resume_sidecar_io(&app).await;
 
     let legacy_size_bytes = db_key::dir_size_bytes(&legacy_dir);
     emit_progress(&app, "done", total, total, "Conversion complete");
@@ -681,6 +1051,43 @@ pub async fn convert_to_standard_storage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DEK: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const OLD_TOML: &str = "[[accounts]]\nid = 1\ndir = \"old-uuid\"\n";
+    const NEW_TOML: &str = "[[accounts]]\nid = 1\ndir = \"new-uuid\"\n";
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "velta-smig-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Plant the pre-cutover layout: one old encrypted profile in the
+    /// accounts root (shallow layout, what `accounts_root_from` resolves
+    /// without a nested toml) with its toml and a PIN wrap in the data dir.
+    fn plant_old_layout(dir: &Path) {
+        std::fs::create_dir_all(dir.join("old-uuid")).unwrap();
+        std::fs::write(dir.join("old-uuid/dc.db"), b"old-encrypted").unwrap();
+        std::fs::write(dir.join("accounts.toml"), OLD_TOML).unwrap();
+        db_key::pin_wrap_write(&db_key::pin_wrap_path(dir), "123456", DEK).unwrap();
+    }
+
+    /// Plant one verified staged profile with its toml.
+    fn plant_staging(dir: &Path) -> PathBuf {
+        let staging_accounts = dir.join("standard-migration-staging").join("accounts");
+        std::fs::create_dir_all(staging_accounts.join("new-uuid")).unwrap();
+        std::fs::write(staging_accounts.join("new-uuid/dc.db"), b"new-standard").unwrap();
+        std::fs::write(staging_accounts.join("accounts.toml"), NEW_TOML).unwrap();
+        staging_accounts
+    }
 
     #[test]
     fn parse_toml_extracts_account_dirs() {
@@ -752,6 +1159,296 @@ mod tests {
         let freed = db_key::delete_legacy_encrypted(&dir).unwrap();
         assert!(freed > 0);
         assert!(!db_key::legacy_encrypted_info(&dir).exists);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #889 review (P1-1): the cutover must archive the DESKTOP wrap family
+    /// (`dbkey.wrap` + `.attempts`/`.wait` side files + the Hello wrap) as
+    /// well as the Android names — with a PIN set, the wrap is the ONLY copy
+    /// of the DEK, and one left behind respawns a keyed sidecar over the
+    /// now-plaintext databases (locked profile).
+    #[test]
+    fn swap_archives_every_wrap_family_file() {
+        let dir = tmpdir("wraps");
+        let legacy = db_key::legacy_encrypted_dir(&dir);
+        plant_old_layout(&dir);
+        let staging_accounts = plant_staging(&dir);
+
+        for name in [
+            "dbkey.wrap.attempts",
+            "dbkey.wrap.wait",
+            "dbkey.wrap.hello",
+            "dbkey.pin.wrap",
+            "dbkey.pin.cnt",
+            "dbkey.pin.wait",
+        ] {
+            std::fs::write(dir.join(name), b"wrap-bytes").unwrap();
+        }
+
+        swap_accounts_preserving_legacy(
+            &dir,
+            &dir,
+            &staging_accounts,
+            &legacy,
+            &["alice@example.org".into()],
+        )
+        .unwrap();
+
+        for name in WRAP_FAMILY_FILES {
+            assert!(legacy.join(name).is_file(), "{name} must be archived");
+            assert!(!dir.join(name).exists(), "{name} must not stay in the data dir");
+        }
+        // Nothing is left for a keyed respawn to latch onto.
+        assert!(!db_key::pin_locked(&dir));
+        // The old encrypted profile is still preserved.
+        assert_eq!(
+            std::fs::read(legacy.join("old-uuid/dc.db")).unwrap(),
+            b"old-encrypted"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #889 review (P3): an install failure rolls EVERYTHING back — original
+    /// profile, toml and wraps live again, archive gone — and the error says
+    /// "rolled back cleanly" only because it truly was.
+    #[test]
+    fn failed_install_rolls_back_cleanly_and_says_so() {
+        let dir = tmpdir("rollback-ok");
+        let legacy = db_key::legacy_encrypted_dir(&dir);
+        plant_old_layout(&dir);
+        let staging_accounts = plant_staging(&dir);
+        // Block the install: a non-empty directory occupies the new
+        // profile's target name (a rename onto an existing directory fails
+        // on every platform — an empty one only on Windows).
+        std::fs::create_dir_all(dir.join("new-uuid")).unwrap();
+        std::fs::write(dir.join("new-uuid/occupied"), b"occupied").unwrap();
+
+        let err = swap_accounts_preserving_legacy(
+            &dir,
+            &dir,
+            &staging_accounts,
+            &legacy,
+            &["alice@example.org".into()],
+        )
+        .unwrap_err();
+        assert!(err.contains("rolled back cleanly"), "{err}");
+
+        // The original encrypted state is live again, byte for byte.
+        assert_eq!(
+            std::fs::read(dir.join("old-uuid/dc.db")).unwrap(),
+            b"old-encrypted"
+        );
+        assert_eq!(std::fs::read(dir.join("accounts.toml")).unwrap(), OLD_TOML.as_bytes());
+        assert!(db_key::pin_locked(&dir), "wrap restored to the data dir");
+        // Nothing is left half-installed, and the staged copy survived for
+        // the staging cleanup.
+        assert!(staging_accounts.join("new-uuid/dc.db").is_file());
+        assert!(!legacy.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #889 review (P3): a rollback step that FAILS must keep the archive
+    /// dir (never delete un-proven) and the error must say so — never claim
+    /// a clean rollback.
+    #[test]
+    fn failed_rollback_keeps_the_archive_and_says_so() {
+        let dir = tmpdir("rollback-bad");
+        let legacy = db_key::legacy_encrypted_dir(&dir);
+        plant_old_layout(&dir);
+        let staging_accounts = plant_staging(&dir);
+        // A DIRECTORY occupies the toml path: the install's final rename
+        // fails on it, and the rollback's remove_file fails on it too — one
+        // deterministic way to leave a rollback step failing.
+        std::fs::remove_file(dir.join("accounts.toml")).unwrap();
+        std::fs::create_dir_all(dir.join("accounts.toml")).unwrap();
+
+        let err = swap_accounts_preserving_legacy(
+            &dir,
+            &dir,
+            &staging_accounts,
+            &legacy,
+            &["alice@example.org".into()],
+        )
+        .unwrap_err();
+        assert!(err.contains("INCOMPLETE"), "{err}");
+        assert!(err.contains(&legacy.display().to_string()), "{err}");
+
+        // The archive dir was NOT deleted (the rollback was not proven).
+        assert!(legacy.is_dir(), "archive must be kept on a failed rollback");
+        // The old encrypted profile was never archived here (its toml was a
+        // directory at parse time) — it stayed in the accounts root, intact.
+        assert_eq!(
+            std::fs::read(dir.join("old-uuid/dc.db")).unwrap(),
+            b"old-encrypted"
+        );
+        // The wrap came back: the keyed boot path finds its key root again.
+        assert!(db_key::pin_locked(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #889 review (P1-2), crash state: the old side is fully archived, the
+    /// accounts root has NO accounts.toml, and the staging tree still holds
+    /// its toml → the sweep COMPLETES the cutover (the staged profiles were
+    /// verified before it began), finishing the wrap archival that was
+    /// interrupted mid-move.
+    #[test]
+    fn sweep_completes_a_cutover_interrupted_before_the_install() {
+        let dir = tmpdir("sweep-complete");
+        let legacy = db_key::legacy_encrypted_dir(&dir);
+        // Crash point: old profile + toml in the archive, a wrap still in
+        // the data dir (archival interrupted), accounts root empty, staging
+        // intact.
+        std::fs::create_dir_all(legacy.join("old-uuid")).unwrap();
+        std::fs::write(legacy.join("old-uuid/dc.db"), b"old-encrypted").unwrap();
+        std::fs::write(legacy.join("accounts.toml"), OLD_TOML).unwrap();
+        std::fs::write(dir.join("dbkey.wrap"), b"wrap").unwrap();
+        plant_staging(&dir);
+
+        let outcome = sweep_interrupted_cutover(&dir).unwrap();
+        assert_eq!(outcome, CutoverSweep::Completed);
+
+        // The new state is live and complete.
+        assert_eq!(
+            std::fs::read(dir.join("new-uuid/dc.db")).unwrap(),
+            b"new-standard"
+        );
+        assert_eq!(std::fs::read(dir.join("accounts.toml")).unwrap(), NEW_TOML.as_bytes());
+        // Wrap archival finished: nothing keyed can respawn over standard
+        // storage.
+        assert!(!dir.join("dbkey.wrap").exists());
+        assert!(legacy.join("dbkey.wrap").is_file());
+        assert_eq!(
+            velta_dbkey::read_storage_mode(&dir),
+            Some(db_key::StorageMode::Standard)
+        );
+        assert!(!dir.join("standard-migration-staging").exists());
+        // The old encrypted profiles stay preserved (never auto-deleted).
+        assert_eq!(
+            std::fs::read(legacy.join("old-uuid/dc.db")).unwrap(),
+            b"old-encrypted"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #889 review (P1-2), crash state: killed mid-install — one staged
+    /// profile already moved into the root, another (and the toml) still in
+    /// staging → the sweep completes with the remaining pieces.
+    #[test]
+    fn sweep_completes_a_cutover_interrupted_mid_install() {
+        let dir = tmpdir("sweep-mid");
+        let legacy = db_key::legacy_encrypted_dir(&dir);
+        std::fs::create_dir_all(&legacy).unwrap();
+        let staging_accounts = plant_staging(&dir);
+        std::fs::write(legacy.join("accounts.toml"), OLD_TOML).unwrap();
+        // A second staged profile; the staging toml lists both.
+        std::fs::create_dir_all(staging_accounts.join("new-two")).unwrap();
+        std::fs::write(staging_accounts.join("new-two/dc.db"), b"new-two-standard").unwrap();
+        std::fs::write(
+            staging_accounts.join("accounts.toml"),
+            "[[accounts]]\nid = 1\ndir = \"new-uuid\"\n[[accounts]]\nid = 2\ndir = \"new-two\"\n",
+        )
+        .unwrap();
+        // new-uuid is already installed; no live toml yet.
+        std::fs::rename(staging_accounts.join("new-uuid"), dir.join("new-uuid")).unwrap();
+
+        let outcome = sweep_interrupted_cutover(&dir).unwrap();
+        assert_eq!(outcome, CutoverSweep::Completed);
+        assert_eq!(
+            std::fs::read(dir.join("new-uuid/dc.db")).unwrap(),
+            b"new-standard"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("new-two/dc.db")).unwrap(),
+            b"new-two-standard"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("accounts.toml")).unwrap(),
+            "[[accounts]]\nid = 1\ndir = \"new-uuid\"\n[[accounts]]\nid = 2\ndir = \"new-two\"\n".as_bytes(),
+        );
+        assert!(!dir.join("standard-migration-staging/accounts/accounts.toml").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #889 review (P1-2), crash state: the staging tree is gone (e.g. a
+    /// partial in-process rollback followed by its cleanup) and the accounts
+    /// root has no accounts.toml → the sweep ROLLS BACK to the archived
+    /// encrypted profiles, wraps included.
+    #[test]
+    fn sweep_rolls_back_when_the_staging_tree_is_gone() {
+        let dir = tmpdir("sweep-rollback");
+        let legacy = db_key::legacy_encrypted_dir(&dir);
+        std::fs::create_dir_all(legacy.join("old-uuid")).unwrap();
+        std::fs::write(legacy.join("old-uuid/dc.db"), b"old-encrypted").unwrap();
+        std::fs::write(legacy.join("accounts.toml"), OLD_TOML).unwrap();
+        std::fs::write(legacy.join("dbkey.wrap"), b"wrap").unwrap();
+        // No staging at all; no live toml.
+        assert!(!dir.join("accounts.toml").exists());
+
+        let outcome = sweep_interrupted_cutover(&dir).unwrap();
+        assert_eq!(outcome, CutoverSweep::RolledBack);
+
+        // The pre-migration state is live again.
+        assert_eq!(
+            std::fs::read(dir.join("old-uuid/dc.db")).unwrap(),
+            b"old-encrypted"
+        );
+        assert_eq!(std::fs::read(dir.join("accounts.toml")).unwrap(), OLD_TOML.as_bytes());
+        assert!(db_key::pin_locked(&dir), "wrap restored to the data dir");
+        assert_eq!(
+            velta_dbkey::read_storage_mode(&dir),
+            Some(db_key::StorageMode::VeltaEncrypted)
+        );
+        // The archive is gone — it held nothing else.
+        assert!(!legacy.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #889 review (P1-2), crash state: killed mid-archival — the old toml
+    /// is still live but one of the profiles it lists already moved into the
+    /// archive → the sweep restores it (otherwise the core would create a
+    /// fresh empty profile over the missing dir).
+    #[test]
+    fn sweep_restores_a_listed_profile_left_in_the_archive() {
+        let dir = tmpdir("sweep-heal");
+        let legacy = db_key::legacy_encrypted_dir(&dir);
+        std::fs::create_dir_all(&legacy).unwrap();
+        plant_old_layout(&dir);
+        // old-uuid was already archived; the toml still lists it.
+        std::fs::rename(dir.join("old-uuid"), legacy.join("old-uuid")).unwrap();
+
+        let outcome = sweep_interrupted_cutover(&dir).unwrap();
+        assert_eq!(outcome, CutoverSweep::Healed);
+        assert_eq!(
+            std::fs::read(dir.join("old-uuid/dc.db")).unwrap(),
+            b"old-encrypted"
+        );
+        assert_eq!(std::fs::read(dir.join("accounts.toml")).unwrap(), OLD_TOML.as_bytes());
+        assert!(!legacy.join("old-uuid").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A COMPLETED migration's archive (old uuid dirs that the live toml
+    /// does not list) is left exactly alone, and a healthy install is a
+    /// no-op.
+    #[test]
+    fn sweep_leaves_a_completed_migration_alone() {
+        let dir = tmpdir("sweep-clean");
+        let legacy = db_key::legacy_encrypted_dir(&dir);
+        std::fs::create_dir_all(legacy.join("old-uuid")).unwrap();
+        std::fs::write(legacy.join("old-uuid/dc.db"), b"old-encrypted").unwrap();
+        std::fs::write(legacy.join("migration-meta.json"), "{\"created_at\":\"1\"}").unwrap();
+        std::fs::create_dir_all(dir.join("new-uuid")).unwrap();
+        std::fs::write(dir.join("new-uuid/dc.db"), b"new-standard").unwrap();
+        std::fs::write(dir.join("accounts.toml"), NEW_TOML).unwrap();
+        db_key::write_storage_mode(&dir, db_key::StorageMode::Standard).unwrap();
+
+        let outcome = sweep_interrupted_cutover(&dir).unwrap();
+        assert_eq!(outcome, CutoverSweep::Clean);
+        assert_eq!(
+            std::fs::read(dir.join("new-uuid/dc.db")).unwrap(),
+            b"new-standard"
+        );
+        assert!(legacy.join("old-uuid/dc.db").is_file(), "archive untouched");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

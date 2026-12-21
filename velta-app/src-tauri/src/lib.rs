@@ -190,6 +190,15 @@ async fn set_storage_mode_encrypted(app: tauri::AppHandle) -> Result<(), String>
     #[cfg(not(target_os = "android"))]
     {
         sidecar::stop_sidecar();
+        // Same interrupted-cutover sweep as the boot path (#889 review): the
+        // mode switch must read a filesystem the cutover left consistent.
+        match standard_migration::sweep_interrupted_cutover(&dir) {
+            Ok(outcome) if outcome != standard_migration::CutoverSweep::Clean => {
+                log(&format!("interrupted-cutover sweep: {outcome:?}"));
+            }
+            Err(e) => log(&format!("interrupted-cutover sweep failed: {e}")),
+            _ => {}
+        }
         let identifier = app.config().identifier.clone();
         let dir_clone = dir.clone();
         let (key, issue, _locked) = tauri::async_runtime::spawn_blocking(move || {
@@ -7089,6 +7098,18 @@ pub fn run() {
                 );
                 let _ = std::thread::Builder::new().name("desktop-boot".into()).spawn(move || {
                     let _boot_guard = boot_guard;
+                    // #889 review: a cutover killed between two renames can
+                    // leave the accounts root without accounts.toml (upstream
+                    // then boots factory-fresh over an empty root, or refuses
+                    // a non-empty one and never opens). Complete or roll back
+                    // deterministically BEFORE any key/mode decision.
+                    match standard_migration::sweep_interrupted_cutover(&accounts) {
+                        Ok(outcome) if outcome != standard_migration::CutoverSweep::Clean => {
+                            log(&format!("boot: interrupted-cutover sweep: {outcome:?}"));
+                        }
+                        Err(e) => log(&format!("boot: interrupted-cutover sweep failed: {e}")),
+                        _ => {}
+                    }
                     // #178: load the DEK from the keychain and migrate any
                     // plaintext databases BEFORE the sidecar opens them — the
                     // files must be untouched while sqlcipher_export runs. An

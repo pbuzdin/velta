@@ -678,10 +678,15 @@ pub fn verify_standard_migration(
             source.keypair_count, target.keypair_count
         ));
     }
-    if source.blob_count > 0 && target.blob_count == 0 {
+    // export_backup packs every regular file of the source blobdir
+    // (BlobDirContents) and import unpacks them all, so the restored count
+    // must reach the source's — a partial attachment loss (a blob dropped
+    // from the export/import) must not pass as "attachments verified"
+    // (#889 review).
+    if target.blob_count < source.blob_count {
         return Err(format!(
-            "attachments missing: source had {} blob(s), target has 0",
-            source.blob_count
+            "attachments lost in migration: source had {} blob(s), target has {}",
+            source.blob_count, target.blob_count
         ));
     }
     Ok(())
@@ -1159,6 +1164,40 @@ mod tests {
         fs::write(dst_dir.join("dc.db-blobs/bad.bin"), b"VLTAstillencrypted").unwrap();
         let bad = inspect_profile(&dst_dir, None).unwrap();
         assert!(verify_standard_migration(&src, &bad).is_err());
+    }
+
+    /// #889 review: a PARTIAL attachment loss (some blobs made it, some
+    /// didn't) must fail verification — the old check only fired when the
+    /// target had zero blobs.
+    #[test]
+    fn partial_attachment_loss_fails_verification() {
+        let dir = tmpdir("partial-blobs");
+        let src_dir = dir.join("src");
+        let dst_dir = dir.join("dst");
+        plant_plain_db(&src_dir, 2);
+        plant_plain_db(&dst_dir, 2);
+        fs::create_dir_all(src_dir.join("dc.db-blobs")).unwrap();
+        fs::create_dir_all(dst_dir.join("dc.db-blobs")).unwrap();
+        for name in ["a.jpg", "b.jpg", "c.jpg"] {
+            fs::write(src_dir.join("dc.db-blobs").join(name), b"VLTAencryptedbytes").unwrap();
+        }
+        // Only one of the three attachments made it across.
+        fs::write(dst_dir.join("dc.db-blobs/a.jpg"), b"plainjpeg").unwrap();
+
+        let src = inspect_profile(&src_dir, None).unwrap();
+        let dst = inspect_profile(&dst_dir, None).unwrap();
+        assert_eq!(src.blob_count, 3);
+        assert_eq!(dst.blob_count, 1);
+        assert_eq!(dst.vlta_blob_count, 0, "no VLTA artifact: the old hole");
+        assert!(
+            verify_standard_migration(&src, &dst).is_err(),
+            "partial attachment loss must fail"
+        );
+        // The check is one-directional: more blobs on the target than the
+        // source held is not a loss.
+        let mut grown = dst.clone();
+        grown.blob_count = 5;
+        assert!(verify_standard_migration(&src, &grown).is_ok(), "growth is allowed");
     }
 
 }

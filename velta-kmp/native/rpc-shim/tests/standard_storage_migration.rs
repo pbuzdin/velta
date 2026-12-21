@@ -5,6 +5,7 @@
 //! - Multiple profiles migration
 //! - Restoring a backup in standard-storage mode produces another standard profile
 //! - Failure and cancellation leave the source encrypted profile untouched
+//! - #889 review: profiles with MANY device messages keep the count verification honest
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -378,6 +379,114 @@ async fn failed_or_cancelled_migration_leaves_source_encrypted_profile_untouched
     let self_chat = ChatId::create_for_contact(&ctx, ContactId::SELF).await?;
     let msgs = chat::get_chat_msgs(&ctx, self_chat).await?;
     assert!(msgs.len() >= 2, "source messages must be completely intact");
+    set_db_key(None);
+    Ok(())
+}
+
+/// #889 review (P2-3): a profile history with MORE than the one automatic
+/// encrypted-db notice — error notices and other device messages accumulate —
+/// must not break the message-count verification. The restored profile drops
+/// ALL device messages (`import_backup` runs `delete_and_reset_all_device_msgs`),
+/// so the source count must be compared device-message-aware: the shell
+/// snapshots `number_of_chat_messages` minus the device-chat message count,
+/// exactly the computation mirrored here against the real core. The old
+/// slack (total − 1) assumed exactly one device message and aborted the
+/// conversion for such profiles.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn several_device_messages_keep_the_count_verification_honest() -> Result<()> {
+    let _guard = ENV_LOCK.lock().await;
+    let src_root = tempfile::tempdir()?;
+    let backup_dir = tempfile::tempdir()?;
+    let dst_root = tempfile::tempdir()?;
+
+    set_db_key(Some(TEST_DEK_RAW));
+    let mut src_accounts = Accounts::new(src_root.path().to_path_buf(), true).await?;
+    let src_id = src_accounts.add_account().await?;
+    let src_ctx = src_accounts.get_account(src_id).context("src account")?;
+    populate_profile(
+        &src_ctx,
+        "notices@example.org",
+        "Notices",
+        "user message one",
+        b"media-one",
+    )
+    .await?;
+
+    // Two MORE device messages on top of the automatic encrypted-db guidance.
+    for label in ["velta-test-notice-1", "velta-test-notice-2"] {
+        let mut notice = Message::new_text(format!("device notice {label}"));
+        chat::add_device_msg(&src_ctx, Some(label), Some(&mut notice)).await?;
+    }
+
+    // What the shell snapshots over RPC: the get_info total plus the
+    // device-chat message count (same non-hidden visibility as
+    // get_chat_msgs_ext — device messages are never hidden).
+    let info = src_ctx.get_info().await?;
+    let total: i64 = info
+        .get("number_of_chat_messages")
+        .context("number_of_chat_messages missing")?
+        .parse()?;
+    let device_chat = ChatId::create_for_contact(&src_ctx, ContactId::DEVICE).await?;
+    let device_count = chat::get_chat_msgs(&src_ctx, device_chat)
+        .await?
+        .iter()
+        .filter(|item| matches!(item, chat::ChatItem::Message { .. }))
+        .count() as i64;
+    assert!(
+        device_count >= 3,
+        "guidance + two planted notices expected, got {device_count}"
+    );
+
+    let src_acc_dir = find_account_dir(src_root.path(), 0)?;
+    let src_inspect = velta_dbkey::inspect_profile(&src_acc_dir, Some(TEST_DEK_HEX))
+        .map_err(anyhow::Error::msg)?;
+
+    imex(&src_ctx, ImexMode::ExportBackup, backup_dir.path(), None).await?;
+    let tar_path = has_backup(&src_ctx, backup_dir.path()).await?;
+    drop(src_ctx);
+    drop(src_accounts);
+
+    set_db_key(None);
+    let mut dst_accounts = Accounts::new(dst_root.path().to_path_buf(), true).await?;
+    let dst_id = dst_accounts.add_account().await?;
+    let dst_ctx = dst_accounts.get_account(dst_id).context("dst account")?;
+    imex(&dst_ctx, ImexMode::ImportBackup, tar_path.as_ref(), None).await?;
+    drop(dst_ctx);
+    drop(dst_accounts);
+
+    let dst_acc_dir = find_account_dir(dst_root.path(), 0)?;
+    let dst_inspect = velta_dbkey::inspect_profile(&dst_acc_dir, None).map_err(anyhow::Error::msg)?;
+    assert_eq!(dst_inspect.vlta_blob_count, 0);
+
+    // Device-aware source snapshot (the shell's computation): passes.
+    let src_now = velta_dbkey::ProfileVerification {
+        addr: src_inspect.addr.clone(),
+        displayname: src_inspect.displayname.clone(),
+        user_msg_count: (total - device_count).max(0),
+        chat_count: 0,
+        keypair_count: 1,
+        blob_count: src_inspect.blob_count,
+        vlta_blob_count: 0,
+        has_encrypted_db_warning: false,
+    };
+    velta_dbkey::verify_standard_migration(&src_now, &dst_inspect)
+        .map_err(anyhow::Error::msg)?;
+
+    // The old one-device-message slack: would have aborted the conversion.
+    let src_old = velta_dbkey::ProfileVerification {
+        user_msg_count: (total - 1).max(0),
+        ..src_now.clone()
+    };
+    assert!(
+        velta_dbkey::verify_standard_migration(&src_old, &dst_inspect).is_err(),
+        "the old '-1' slack must break with {device_count} device messages"
+    );
+
+    // The source encrypted profile is still readable (non-destructive).
+    set_db_key(Some(TEST_DEK_RAW));
+    let reopened = Accounts::new(src_root.path().to_path_buf(), true).await?;
+    let reopened_ctx = reopened.get_account(src_id).context("reopened src")?;
+    assert!(reopened_ctx.is_open().await);
     set_db_key(None);
     Ok(())
 }
