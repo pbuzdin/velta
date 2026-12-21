@@ -5031,6 +5031,7 @@ function openProfileManagement() {
     </div>
     <div class="pm-pane" data-pane="export" hidden>
       <p class="pm-hint">${escapeHtml(t("Write this profile — messages, contacts and keys — into a backup file. The profile stays signed in."))}</p>
+      <p class="pm-hint" data-backup-confidentiality>${escapeHtml(t("Backup confidentiality: a passphrase encrypts the exported database, while attachments inside the TAR remain plaintext. For confidential backup storage, encrypt the whole archive externally (for example with age or GPG) or store it on encrypted media."))}</p>
       <input class="text-field" data-dest placeholder="${escapeHtml(t("Choose a folder…"))}" readonly>
       <input class="text-field" data-pass type="password" minlength="6" placeholder="${escapeHtml(t("Passphrase (optional, min 6 chars)"))}" autocomplete="new-password">
       <div class="pm-actions"><button type="button" class="btn-primary" data-export disabled>${escapeHtml(t("Export backup"))}</button></div>
@@ -6919,6 +6920,23 @@ function rebuildDrawer() {
 function openPrivacySecurity() {
   const body = document.createElement("div");
   body.innerHTML = `
+    <div class="ps-storage-card" data-storage-box hidden>
+      <div class="ps-storage-title" data-storage-title></div>
+      <p class="pm-hint" data-storage-desc></p>
+      <div class="pm-progress" data-storage-progress hidden></div>
+      <div class="pm-actions">
+        <button type="button" class="btn-primary" data-storage-convert hidden>${escapeHtml(t("Convert to upstream-compatible storage"))}</button>
+        <button type="button" class="btn-text" data-storage-cancel hidden>${escapeHtml(t("Cancel"))}</button>
+        <button type="button" class="btn-text" data-storage-opt-in hidden>${escapeHtml(t("Switch to Velta-only encrypted storage"))}</button>
+      </div>
+    </div>
+    <div class="ps-storage-card" data-legacy-box hidden>
+      <div class="ps-storage-title">${escapeHtml(t("Previous encrypted profiles"))}</div>
+      <p class="pm-hint" data-legacy-desc></p>
+      <div class="pm-actions">
+        <button type="button" class="btn-text" data-legacy-delete style="color:var(--danger)">${escapeHtml(t("Delete old encrypted profiles"))}</button>
+      </div>
+    </div>
     <div style="display:grid;gap:8px" data-applock-box>
       <p class="pm-hint" data-applock-status></p>
       <p class="pm-hint" data-blob-status hidden></p>
@@ -6953,6 +6971,108 @@ function openPrivacySecurity() {
     </div>
   `;
   const cleanups = [];
+  /* -- Profile storage mode & non-destructive migration (#889) -- */
+  const storageBox = body.querySelector("[data-storage-box]");
+  const legacyBox = body.querySelector("[data-legacy-box]");
+  const applockBoxEl = body.querySelector("[data-applock-box]");
+  const storageShell = tauriInvoke();
+  if (storageBox && storageShell) {
+    const titleEl = storageBox.querySelector("[data-storage-title]");
+    const descEl = storageBox.querySelector("[data-storage-desc]");
+    const progEl = storageBox.querySelector("[data-storage-progress]");
+    const convertBtn = storageBox.querySelector("[data-storage-convert]");
+    const cancelBtn = storageBox.querySelector("[data-storage-cancel]");
+    const optInBtn = storageBox.querySelector("[data-storage-opt-in]");
+    const legacyDesc = legacyBox.querySelector("[data-legacy-desc]");
+    const legacyDelBtn = legacyBox.querySelector("[data-legacy-delete]");
+    const fmtBytes = (n) => {
+      if (!n || n < 1024) return `${n || 0} B`;
+      if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+      if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+      return `${(n / 1073741824).toFixed(2)} GB`;
+    };
+    const refreshStorage = async () => {
+      try {
+        const st = await storageShell("get_storage_status");
+        if (!st) return;
+        storageBox.hidden = false;
+        const isStd = st.mode === "standard";
+        titleEl.textContent = isStd
+          ? t("Standard upstream-compatible storage")
+          : t("Velta-only encrypted storage");
+        descEl.textContent = isStd
+          ? t("Profiles use standard SQLite and attachment formats readable by stock Delta Chat, relying on OS or full-disk encryption (BitLocker, FileVault, LUKS, or OS file-based encryption) below the app.")
+          : t("Velta-only encrypted storage — moving this profile to another client requires backup/restore migration. Velta still supports and opens this profile.");
+        convertBtn.hidden = !st.can_convert;
+        optInBtn.hidden = !isStd;
+        if (applockBoxEl) applockBoxEl.hidden = isStd;
+        if (st.legacy && st.legacy.exists) {
+          legacyBox.hidden = false;
+          legacyDesc.textContent = t("Your previous Velta-only encrypted profiles are still kept on disk ({size}). Only after verifying your chats and attachments in standard storage, delete the old encrypted copy.", { size: fmtBytes(st.legacy.size_bytes) });
+        } else {
+          legacyBox.hidden = true;
+        }
+      } catch {}
+    };
+    const unlistenMig = window.__TAURI__?.event?.listen?.("velta-storage-migration", (ev) => {
+      const p = ev?.payload;
+      if (!p) return;
+      progEl.hidden = false;
+      const step = p.total ? ` (${p.done}/${p.total})` : "";
+      progEl.textContent = `${p.detail || p.stage}${step}`;
+    });
+    cleanups.push(() => { Promise.resolve(unlistenMig).then((u) => u?.()).catch(() => {}); });
+    convertBtn.addEventListener("click", async () => {
+      convertBtn.disabled = true;
+      cancelBtn.hidden = false;
+      progEl.hidden = false;
+      progEl.textContent = t("Starting non-destructive conversion…");
+      try {
+        const rep = await storageShell("convert_to_standard_storage");
+        toast(t("Converted {count} profile(s) to upstream-compatible storage. Your old encrypted profiles were preserved until you delete them.", { count: String(rep?.accounts_migrated ?? 0) }), 8000);
+        await refreshStorage();
+        setTimeout(() => location.reload(), 600);
+      } catch (err) {
+        errToast(String(err?.message || err), 8000);
+        progEl.hidden = true;
+      } finally {
+        convertBtn.disabled = false;
+        cancelBtn.hidden = true;
+      }
+    });
+    cancelBtn.addEventListener("click", () => {
+      storageShell("cancel_storage_migration").catch(() => {});
+      progEl.textContent = t("Cancelling… original profiles will remain untouched.");
+    });
+    optInBtn.addEventListener("click", async () => {
+      if (!window.confirm(t("Switch to Velta-only encrypted storage? Moving an encrypted profile to another client requires backup/restore migration."))) return;
+      optInBtn.disabled = true;
+      try {
+        await storageShell("set_storage_mode_encrypted");
+        toast(t("Switched to Velta-only encrypted storage."), 5000);
+        await refreshStorage();
+        setTimeout(() => location.reload(), 600);
+      } catch (err) {
+        errToast(String(err?.message || err), 8000);
+      } finally {
+        optInBtn.disabled = false;
+      }
+    });
+    legacyDelBtn.addEventListener("click", async () => {
+      if (!window.confirm(t("Permanently delete the old Velta-only encrypted profiles? Only do this after verifying your messages, attachments, and keys in standard storage."))) return;
+      legacyDelBtn.disabled = true;
+      try {
+        const freed = await storageShell("delete_legacy_encrypted_profiles");
+        toast(t("Deleted old encrypted profiles ({size} freed).", { size: fmtBytes(freed) }), 6000);
+        await refreshStorage();
+      } catch (err) {
+        errToast(String(err?.message || err), 8000);
+      } finally {
+        legacyDelBtn.disabled = false;
+      }
+    });
+    refreshStorage();
+  }
   /* -- app-lock PIN + auto-lock (#178 phase 4, native shell) -- */
   const applockBox = body.querySelector("[data-applock-box]");
   if (applockBox) {

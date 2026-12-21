@@ -1871,5 +1871,22 @@
   "Adds a quiet service line when someone reacts. The name opens the profile, the message scrolls to it.": "Ajoute une discrète ligne de service quand quelqu'un réagit. Le nom ouvre le profil, le message y amène.",
   "reacted {emoji} to": "a réagi {emoji} à",
   "a message": "un message",
-  "Jump to the reacted message": "Aller au message réagi"
+  "Jump to the reacted message": "Aller au message réagi",
+  "Backup confidentiality: a passphrase encrypts the exported database, while attachments inside the TAR remain plaintext. For confidential backup storage, encrypt the whole archive externally (for example with age or GPG) or store it on encrypted media.": "Confidentialité de la sauvegarde : la phrase secrète chiffre la base de données exportée, tandis que les pièces jointes dans l'archive TAR restent en clair. Pour un stockage confidentiel, chiffrez toute l'archive avec un outil externe (par exemple age ou GPG) ou stockez-la sur un support chiffré.",
+  "Standard upstream-compatible storage": "Stockage standard compatible Delta Chat",
+  "Velta-only encrypted storage": "Stockage chiffré propre à Velta",
+  "Profiles use standard SQLite and attachment formats readable by stock Delta Chat, relying on OS or full-disk encryption (BitLocker, FileVault, LUKS, or OS file-based encryption) below the app.": "Les profils utilisent les formats SQLite et pièces jointes standard lisibles par Delta Chat officiel, en s'appuyant sur le chiffrement du système ou du disque (BitLocker, FileVault, LUKS ou chiffrement fichiers OS).",
+  "Velta-only encrypted storage — moving this profile to another client requires backup/restore migration. Velta still supports and opens this profile.": "Stockage chiffré propre à Velta — déplacer ce profil vers un autre client nécessite une migration par sauvegarde/restauration. Velta continue de prendre en charge et d'ouvrir ce profil.",
+  "Convert to upstream-compatible storage": "Convertir vers le stockage standard compatible",
+  "Switch to Velta-only encrypted storage": "Passer au stockage chiffré propre à Velta",
+  "Previous encrypted profiles": "Anciens profils chiffrés",
+  "Your previous Velta-only encrypted profiles are still kept on disk ({size}). Only after verifying your chats and attachments in standard storage, delete the old encrypted copy.": "Vos anciens profils chiffrés Velta sont toujours conservés sur le disque ({size}). Ne supprimez l'ancienne copie qu'après avoir vérifié vos discussions et pièces jointes dans le stockage standard.",
+  "Delete old encrypted profiles": "Supprimer les anciens profils chiffrés",
+  "Starting non-destructive conversion…": "Démarrage de la conversion non destructive…",
+  "Converted {count} profile(s) to upstream-compatible storage. Your old encrypted profiles were preserved until you delete them.": "{count} profil(s) converti(s) vers le stockage standard compatible. Vos anciens profils chiffrés sont conservés jusqu'à leur suppression manuelle.",
+  "Cancelling… original profiles will remain untouched.": "Annulation… les profils d'origine resteront intacts.",
+  "Switch to Velta-only encrypted storage? Moving an encrypted profile to another client requires backup/restore migration.": "Passer au stockage chiffré propre à Velta ? Déplacer un profil chiffré vers un autre client nécessitera une migration par sauvegarde/restauration.",
+  "Switched to Velta-only encrypted storage.": "Passage au stockage chiffré propre à Velta effectué.",
+  "Permanently delete the old Velta-only encrypted profiles? Only do this after verifying your messages, attachments, and keys in standard storage.": "Supprimer définitivement les anciens profils chiffrés Velta ? Ne faites cela qu'après avoir vérifié vos messages, pièces jointes et clés dans le stockage standard.",
+  "Deleted old encrypted profiles ({size} freed).": "Anciens profils chiffrés supprimés ({size} libérés)."
 }

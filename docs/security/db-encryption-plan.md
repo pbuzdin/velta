@@ -1,6 +1,14 @@
 # Database encryption at rest — plan
 
-Refs #178
+Refs #178, #889
+
+## Addendum (2026-12-18, #889): Standard upstream-compatible storage & migration
+
+- **Standard upstream-compatible storage (default for fresh installs)**: profiles use standard unencrypted SQLite (`dc.db`) and plaintext blob files (`dc.db-blobs/`), opened without `VELTA_DB_KEY` or VLTA attachment encryption, so stock `chatmail/core` / Delta Chat can read them directly. Encryption at rest is provided below the application by the OS or volume (Android/iOS OS file-based encryption + app sandboxing; desktop BitLocker, FileVault, or LUKS/dm-crypt; or an encrypted mounted container holding the accounts directory when full-disk encryption is unavailable).
+- **Velta-only encrypted storage (explicit mode)**: existing encrypted installs automatically remain on SQLCipher + VLTA attachment encryption until the user explicitly converts them. Moving a Velta-only encrypted profile to another client requires backup/restore migration.
+- **Non-destructive migration ("Convert to upstream-compatible storage")**: exports a standard backup from each profile, restores it into a fresh staging directory opened without `VELTA_DB_KEY` or VLTA encryption, verifies stock-SQLite readability, messages, plaintext non-VLTA attachments, account configuration, and self-keys, then moves the old encrypted profiles to `velta-encrypted-legacy/` (never auto-deleted) and exposes a separate explicit action to delete the old encrypted copy after user verification. Failed or cancelled migrations leave the original encrypted profiles untouched.
+- **Backup confidentiality**: the backup passphrase encrypts the exported SQLite database inside the backup archive, **while attachments inside the TAR remain plaintext**. For confidential backup storage, encrypt the whole backup archive externally (for example with `age` or GPG) or store it on encrypted media.
+
 
 Status refreshed 2026-11-07: phases 0–5 are implemented. Native attachment
 encryption is now part of production quilt #22A (51 operations); the PWA keeps
