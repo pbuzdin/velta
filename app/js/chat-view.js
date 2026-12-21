@@ -2535,18 +2535,31 @@ export class ChatView {
     return null;
   }
 
+  // Paging cursor: the oldest message the core still lists. Own deletes
+  // stay in the window as tombstones, but the core no longer has them — an
+  // unknown beforeId makes pageBounds() fall back to the newest page.
+  _oldestListedMsgId() {
+    const first = this.items.find(i => i.type === "msg" && !this._tombstones.has(i.msg.id));
+    return first?.msg.id ?? null;
+  }
+
   async _loadOlder() {
     const session = this._session;
     if (!this._isCurrent(session) || !this.chat || this.loadingMore || !this.hasMore || !this.items.length) return;
     this.loadingMore = true;
-    const firstMsg = this.items.find(i => i.type === "msg");
-    const beforeId = firstMsg?.msg.id ?? null;
+    const beforeId = this._oldestListedMsgId();
     this._loadBar(true); // same history-loading strip as open(); paging up is history loading too
     try {
       const { messages, hasMore } = await this.core.getMessages(session.chatId, { beforeId, limit: 40 });
       if (!this._isCurrent(session)) return;
       this.hasMore = hasMore;
-      if (messages.length) this._prependHistory(messages);
+      if (messages.length && !this._prependHistory(messages)) {
+        // The page held nothing the window lacks: the same one would come
+        // back on every scroll. Older history stays out of reach until the
+        // chat is reopened.
+        this.hasMore = false;
+        diagnosticsSink.append("warning", `paging up added no rows before msg ${beforeId}; older history unreachable until reopen`);
+      }
     } catch (err) {
       if (this._isCurrent(session)) errToast(t("Couldn't load older messages: ") + (err.message || err));
     } finally {
@@ -2559,9 +2572,21 @@ export class ChatView {
   // and the fetch-then-jump walk. Prepends must never touch existing items
   // or the scroller's diff (which needs the whole previous array contiguous)
   // fails and forces a relayout-without-scroll-restore (= jump).
+  //
+  // The page can hold rows the window already shows: the core pages over a
+  // cached id list, and a row synced late with an older timestamp sorts
+  // before the seam while it sits in the window's tail. A repeated key gives
+  // the scroller one row element for two positions — the second insert moves
+  // it instead of adding one, the list stays a child short per duplicate and
+  // every later setItems throws ("Element with index N was not found in the
+  // list of Rendered Item Elements"). Skip rows the window has, like every
+  // append path. Returns the number of rows actually prepended; 0 means the
+  // page did not connect and the caller must stop paging.
   _prependHistory(messages) {
     const oldFirst = this.items[0];
-    const out = this._annotateMessages(messages, oldFirst?.dayKey ?? null);
+    const missing = messages.filter(m => !this.msgIndex.has(m.id));
+    if (!missing.length) return 0;
+    const out = this._annotateMessages(missing, oldFirst?.dayKey ?? null);
     this.items = [...out, ...this.items];
     this._setVsItems({ preserveScrollPositionOnPrependItems: true });
     // The previous first row loses its day chip when the batch ends on the
@@ -2576,7 +2601,7 @@ export class ChatView {
       if (mounted) mounted.replaceWith(fresh);
       this.vs?.onItemHeightDidChange?.(oldFirst);
     }
-    return out;
+    return out.length;
   }
 
   /* ================= virtual scroller ================= */
@@ -2626,12 +2651,13 @@ export class ChatView {
     }
     // Debug: trace what drives the scroller (re-render loop investigation).
     window.__vs = this.vs;
-    // The scroller's async update can race a setItems that removed an item
-    // (e.g. the unread separator vanishing when messages are marked read):
-    // its rendered-items snapshot then indexes one past the container's
-    // childNodes ("Element with index N was not found… There're only N-1").
-    // The next update re-syncs the rendered list, so swallow exactly that
-    // known race instead of letting it escape as an uncaught rejection.
+    // "Element with index N was not found in the list of Rendered Item
+    // Elements": the scroller's rendered rows no longer match its items —
+    // a list whose keys are not unique (see _prependHistory) leaves the
+    // container a child short per duplicate. Keep that known rejection
+    // from escaping unhandled; it is prevented, not recovered from, here.
+    // The same error also leaves setItems synchronously, which no promise
+    // catch can see.
     const self = this;
     const wrap = (name, orig) => function (...args) {
       if (debugLog.enabled) debugLog(`vs.${name} n=${args[0]?.length ?? ""} t=${Date.now() % 100000}`);
@@ -7414,14 +7440,15 @@ export class ChatView {
           if (this._isCurrent(session)) toast(t("Message is no longer in this chat's history"));
           return;
         }
-        const firstMsg = this.items.find(i => i.type === "msg");
         const pageAt = performance.now();
-        const { messages, hasMore } = await this.core.getMessages(session.chatId, { beforeId: firstMsg?.msg.id ?? null, limit: 40 });
+        const { messages, hasMore } = await this.core.getMessages(session.chatId, { beforeId: this._oldestListedMsgId(), limit: 40 });
         this.noteOpenStat("jump", performance.now() - pageAt);
         if (!this._isCurrent(session)) return;
         this.hasMore = hasMore;
         if (!messages.length) break;
-        this._prependHistory(messages);
+        // A page that adds nothing cannot bring the target closer, and the
+        // same one would come back from _loadOlder() on every scroll.
+        if (!this._prependHistory(messages)) { this.hasMore = false; break; }
       }
       if (!this._hasItem(msgId)) {
         if (this._isCurrent(session)) toast(t("Message is higher up in history — scroll up to load it"));
