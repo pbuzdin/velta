@@ -461,6 +461,237 @@ pub fn core_env_key(hex: &str) -> String {
     format!("x'{hex}'")
 }
 
+
+// ---- Standard vs Velta-only storage mode (#889) ---------------------------
+
+pub const STORAGE_MODE_FILE: &str = "velta-storage-mode";
+pub const VLTA_MAGIC: &[u8; 4] = b"VLTA";
+
+/// On-disk storage mode for an install's accounts root (#889).
+/// - `Standard`: upstream-compatible SQLite + plaintext blobs (no `VELTA_DB_KEY`,
+///   no VLTA attachment encryption). Relies on OS / full-disk encryption.
+/// - `VeltaEncrypted`: Velta-only SQLCipher + VLTA attachment encryption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageMode {
+    Standard,
+    VeltaEncrypted,
+}
+
+impl StorageMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StorageMode::Standard => "standard",
+            StorageMode::VeltaEncrypted => "velta-encrypted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "standard" => Some(StorageMode::Standard),
+            "velta-encrypted" => Some(StorageMode::VeltaEncrypted),
+            _ => None,
+        }
+    }
+}
+
+pub fn storage_mode_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(STORAGE_MODE_FILE)
+}
+
+pub fn read_storage_mode(data_dir: &Path) -> Option<StorageMode> {
+    let raw = fs::read_to_string(storage_mode_path(data_dir)).ok()?;
+    StorageMode::parse(&raw)
+}
+
+pub fn write_storage_mode(data_dir: &Path, mode: StorageMode) -> Result<(), String> {
+    fs::create_dir_all(data_dir).map_err(|e| format!("create_dir_all: {e}"))?;
+    let path = storage_mode_path(data_dir);
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, mode.as_str()).map_err(|e| format!("write storage mode: {e}"))?;
+    sync_file(&tmp).map_err(|e| format!("fsync storage mode: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("rename storage mode: {e}"))?;
+    if let Some(dir) = path.parent() {
+        sync_dir(dir);
+    }
+    Ok(())
+}
+
+/// Effective storage mode at boot (#889):
+/// 1. Explicit persisted mode wins.
+/// 2. Existing encrypted databases or an app-lock wrap stay on `VeltaEncrypted`
+///    so existing encrypted profiles remain readable until explicitly migrated.
+/// 3. Fresh installs default to `Standard` (upstream-compatible).
+pub fn resolve_storage_mode(
+    data_dir: &Path,
+    has_encrypted: bool,
+    has_app_lock_wrap: bool,
+) -> StorageMode {
+    if let Some(mode) = read_storage_mode(data_dir) {
+        return mode;
+    }
+    if has_encrypted || has_app_lock_wrap {
+        StorageMode::VeltaEncrypted
+    } else {
+        StorageMode::Standard
+    }
+}
+
+/// Verification snapshot of a single profile directory (`<uuid>/dc.db` +
+/// `<uuid>/dc.db-blobs/`), used to verify a non-destructive migration to
+/// standard upstream-compatible storage (#889).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileVerification {
+    pub addr: Option<String>,
+    pub displayname: Option<String>,
+    pub user_msg_count: i64,
+    pub chat_count: i64,
+    pub keypair_count: i64,
+    pub blob_count: usize,
+    pub vlta_blob_count: usize,
+    pub has_encrypted_db_warning: bool,
+}
+
+fn config_val(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM config WHERE keyname = ?1",
+        [key],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .filter(|s| !s.is_empty())
+}
+
+fn count_user_msgs(conn: &Connection) -> Result<i64, String> {
+    // ContactId::DEVICE is 5 in chatmail/core. Backup import resets device
+    // messages (including the encrypted-db notice), so compare non-device msgs.
+    match conn.query_row(
+        "SELECT count(*) FROM msgs WHERE from_id != 5 AND id > 9",
+        [],
+        |r| r.get::<_, i64>(0),
+    ) {
+        Ok(n) => Ok(n),
+        Err(_) => count(conn, "msgs"),
+    }
+}
+
+/// Inspect a profile's SQLite database and blob directory. Passing
+/// `key_hex = None` proves the database opens as standard unencrypted SQLite.
+pub fn inspect_profile(
+    account_dir: &Path,
+    key_hex: Option<&str>,
+) -> Result<ProfileVerification, String> {
+    let db = account_dir.join("dc.db");
+    if !db.is_file() {
+        return Err(format!("missing database {}", db.display()));
+    }
+    let conn = open_with(&db, key_hex)?;
+    // Verify schema is readable (fails if wrong key / encrypted when None).
+    let _ver: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| format!("database not readable: {e}"))?;
+    let addr = conn
+        .query_row("SELECT addr FROM transports ORDER BY id LIMIT 1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| config_val(&conn, "configured_addr"))
+        .or_else(|| config_val(&conn, "addr"));
+    let displayname = config_val(&conn, "displayname");
+    let user_msg_count = count_user_msgs(&conn)?;
+    let chat_count = count(&conn, "chats")?;
+    let keypair_count = count(&conn, "keypairs")?;
+    let has_encrypted_db_warning = config_val(&conn, "devmsg_encrypted-db-unsupported").is_some();
+
+    let mut blob_count = 0usize;
+    let mut vlta_blob_count = 0usize;
+    let blobs_dir = account_dir.join("dc.db-blobs");
+    if blobs_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&blobs_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                blob_count += 1;
+                if let Ok(mut f) = fs::File::open(&p) {
+                    use std::io::Read;
+                    let mut magic = [0u8; 4];
+                    if f.read_exact(&mut magic).is_ok() && &magic == VLTA_MAGIC {
+                        vlta_blob_count += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(ProfileVerification {
+        addr,
+        displayname,
+        user_msg_count,
+        chat_count,
+        keypair_count,
+        blob_count,
+        vlta_blob_count,
+        has_encrypted_db_warning,
+    })
+}
+
+/// Verify that a restored standard profile faithfully preserves the source
+/// encrypted profile without any SQLCipher or VLTA encryption artifacts.
+pub fn verify_standard_migration(
+    source: &ProfileVerification,
+    target: &ProfileVerification,
+) -> Result<(), String> {
+    if target.vlta_blob_count > 0 {
+        return Err(format!(
+            "restored profile still has {} VLTA-encrypted attachment(s)",
+            target.vlta_blob_count
+        ));
+    }
+    if target.has_encrypted_db_warning {
+        return Err(
+            "restored standard profile unexpectedly contains the encrypted-db warning".into(),
+        );
+    }
+    if source.addr.is_some() && target.addr != source.addr {
+        return Err(format!(
+            "account address mismatch: expected {:?}, got {:?}",
+            source.addr, target.addr
+        ));
+    }
+    if source.displayname.is_some() && target.displayname != source.displayname {
+        return Err(format!(
+            "display name mismatch: expected {:?}, got {:?}",
+            source.displayname, target.displayname
+        ));
+    }
+    if target.user_msg_count < source.user_msg_count {
+        return Err(format!(
+            "message count dropped: source {}, target {}",
+            source.user_msg_count, target.user_msg_count
+        ));
+    }
+    if source.keypair_count > 0 && target.keypair_count < source.keypair_count {
+        return Err(format!(
+            "self-key count dropped: source {}, target {}",
+            source.keypair_count, target.keypair_count
+        ));
+    }
+    // export_backup packs every regular file of the source blobdir
+    // (BlobDirContents) and import unpacks them all, so the restored count
+    // must reach the source's — a partial attachment loss (a blob dropped
+    // from the export/import) must not pass as "attachments verified"
+    // (#889 review).
+    if target.blob_count < source.blob_count {
+        return Err(format!(
+            "attachments lost in migration: source had {} blob(s), target has {}",
+            source.blob_count, target.blob_count
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -894,4 +1125,79 @@ mod tests {
         }
         assert!(bak_superseded(&db, &enc_bak, Some(KEY), KEY).is_err(), "wrong-key backup must be kept");
     }
+
+    #[test]
+    fn storage_mode_resolution_preserves_encrypted_and_defaults_fresh_to_standard() {
+        let dir = tmpdir("storage-mode");
+        assert_eq!(resolve_storage_mode(&dir, false, false), StorageMode::Standard);
+        assert_eq!(resolve_storage_mode(&dir, true, false), StorageMode::VeltaEncrypted);
+        assert_eq!(resolve_storage_mode(&dir, false, true), StorageMode::VeltaEncrypted);
+
+        write_storage_mode(&dir, StorageMode::Standard).unwrap();
+        assert_eq!(read_storage_mode(&dir), Some(StorageMode::Standard));
+        assert_eq!(resolve_storage_mode(&dir, true, true), StorageMode::Standard);
+
+        write_storage_mode(&dir, StorageMode::VeltaEncrypted).unwrap();
+        assert_eq!(read_storage_mode(&dir), Some(StorageMode::VeltaEncrypted));
+        assert_eq!(resolve_storage_mode(&dir, false, false), StorageMode::VeltaEncrypted);
+    }
+
+    #[test]
+    fn inspect_and_verify_standard_migration_catches_vlta_and_warning() {
+        let dir = tmpdir("inspect-verify");
+        let src_dir = dir.join("src");
+        let dst_dir = dir.join("dst");
+        plant_plain_db(&src_dir, 4);
+        plant_plain_db(&dst_dir, 4);
+        fs::create_dir_all(src_dir.join("dc.db-blobs")).unwrap();
+        fs::create_dir_all(dst_dir.join("dc.db-blobs")).unwrap();
+        fs::write(src_dir.join("dc.db-blobs/photo.jpg"), b"VLTAencryptedbytes").unwrap();
+        fs::write(dst_dir.join("dc.db-blobs/photo.jpg"), b"\xff\xd8\xffplainjpeg").unwrap();
+
+        let src = inspect_profile(&src_dir, None).unwrap();
+        assert_eq!(src.vlta_blob_count, 1);
+        let dst = inspect_profile(&dst_dir, None).unwrap();
+        assert_eq!(dst.vlta_blob_count, 0);
+        assert!(verify_standard_migration(&src, &dst).is_ok());
+
+        // A VLTA blob in the destination fails verification.
+        fs::write(dst_dir.join("dc.db-blobs/bad.bin"), b"VLTAstillencrypted").unwrap();
+        let bad = inspect_profile(&dst_dir, None).unwrap();
+        assert!(verify_standard_migration(&src, &bad).is_err());
+    }
+
+    /// #889 review: a PARTIAL attachment loss (some blobs made it, some
+    /// didn't) must fail verification — the old check only fired when the
+    /// target had zero blobs.
+    #[test]
+    fn partial_attachment_loss_fails_verification() {
+        let dir = tmpdir("partial-blobs");
+        let src_dir = dir.join("src");
+        let dst_dir = dir.join("dst");
+        plant_plain_db(&src_dir, 2);
+        plant_plain_db(&dst_dir, 2);
+        fs::create_dir_all(src_dir.join("dc.db-blobs")).unwrap();
+        fs::create_dir_all(dst_dir.join("dc.db-blobs")).unwrap();
+        for name in ["a.jpg", "b.jpg", "c.jpg"] {
+            fs::write(src_dir.join("dc.db-blobs").join(name), b"VLTAencryptedbytes").unwrap();
+        }
+        // Only one of the three attachments made it across.
+        fs::write(dst_dir.join("dc.db-blobs/a.jpg"), b"plainjpeg").unwrap();
+
+        let src = inspect_profile(&src_dir, None).unwrap();
+        let dst = inspect_profile(&dst_dir, None).unwrap();
+        assert_eq!(src.blob_count, 3);
+        assert_eq!(dst.blob_count, 1);
+        assert_eq!(dst.vlta_blob_count, 0, "no VLTA artifact: the old hole");
+        assert!(
+            verify_standard_migration(&src, &dst).is_err(),
+            "partial attachment loss must fail"
+        );
+        // The check is one-directional: more blobs on the target than the
+        // source held is not a loss.
+        let mut grown = dst.clone();
+        grown.blob_count = 5;
+        assert!(verify_standard_migration(&src, &grown).is_ok(), "growth is allowed");
+    }
+
 }
