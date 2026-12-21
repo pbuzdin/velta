@@ -23,7 +23,10 @@ import org.velta.kmp.ui.formatServerUrl
 import org.velta.kmp.ui.messageInfoStateKeys
 import org.velta.kmp.ui.messageSheetActions
 import org.velta.kmp.ui.messageSheetRows
+import org.velta.kmp.ui.MAX_REACTION_NOTE_CHARS
 import org.velta.kmp.ui.myReaction
+import org.velta.kmp.ui.myReactionNote
+import org.velta.kmp.ui.sanitizeReactionNote
 import org.velta.kmp.ui.reactionChips
 import org.velta.kmp.ui.reactionToggle
 import org.velta.kmp.ui.sheetLinks
@@ -270,5 +273,51 @@ class MessageSheetRulesTest {
         assertEquals(800, selectionFragment(long, 0, long.length, cap = 800)?.length)
         assertEquals("one", selectionFragment("  one\t\ntwo  ", 0, 12, cap = 3), "cap applies after collapsing")
         assertNull(selectionFragment("   \n\t ", 0, 6), "whitespace-only selection quotes nothing")
+    }
+
+    @Test
+    fun reactionNoteSanitizeAndToggle() {
+        assertEquals(null, sanitizeReactionNote(null))
+        assertEquals(null, sanitizeReactionNote("   \n\t  "))
+        assertEquals("Love this!", sanitizeReactionNote("  Love\n\tthis!  "))
+        assertEquals(MAX_REACTION_NOTE_CHARS, sanitizeReactionNote("a".repeat(MAX_REACTION_NOTE_CHARS + 30))?.length)
+
+        val p1 = reactionToggle(emptyList(), "🔥", "  So good  ")
+        assertEquals(listOf("🔥"), p1.send)
+        assertEquals("So good", p1.note)
+        assertFalse(p1.removing)
+        assertEquals("So good", myReactionNote(p1.chips))
+
+        // Same emoji with a new note updates rather than removing.
+        val p2 = reactionToggle(p1.chips, "🔥", "Updated")
+        assertEquals(listOf("🔥"), p2.send)
+        assertEquals("Updated", p2.note)
+        assertFalse(p2.removing)
+        assertEquals("Updated", myReactionNote(p2.chips))
+
+        // Tapping same emoji without a note removes our reaction & note.
+        val p3 = reactionToggle(p2.chips, "🔥")
+        assertEquals(emptyList<String>(), p3.send)
+        assertEquals(null, p3.note)
+        assertTrue(p3.removing)
+        assertTrue(p3.chips.isEmpty())
+    }
+
+    @Test
+    fun reactionChipsParsesOptionalNotesBackwardsCompatibly() {
+        val withNotes = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"reactions":[{"emoji":"🚀","count":2,"isFromSelf":true,"notes":[{"contactId":1,"note":"Ship it","isFromSelf":true},{"contactId":42,"note":"Nice","isFromSelf":false}]}]}"""
+        )
+        val chips = reactionChips(withNotes)
+        assertEquals(1, chips.size)
+        assertEquals(2, chips[0].notes.size)
+        assertEquals("Ship it", myReactionNote(chips))
+
+        val legacy = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"reactions":[{"emoji":"👍","count":1,"isFromSelf":false}]}"""
+        )
+        val legacyChips = reactionChips(legacy)
+        assertEquals(1, legacyChips.size)
+        assertTrue(legacyChips[0].notes.isEmpty())
     }
 }

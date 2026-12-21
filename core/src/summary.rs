@@ -93,9 +93,20 @@ impl Summary {
             // sorting and therefore date is still the one of the last message,
             // the reaction is more sth. that overlays temporarily.
             let summary = reaction_msg.get_summary_text_without_prefix(context).await;
+            // Velta patch (#852): carry the optional short text note in the chatlist reaction preview.
+            let reaction_display = match crate::reaction::get_msg_reaction_note(
+                context,
+                reaction_msg.id,
+                reaction_contact_id,
+            )
+            .await?
+            {
+                Some(note) => format!("{reaction} — {note}"),
+                None => reaction,
+            };
             return Ok(Summary {
                 prefix: None,
-                text: msg_reacted(context, reaction_contact_id, &reaction, &summary).await,
+                text: msg_reacted(context, reaction_contact_id, &reaction_display, &summary).await,
                 timestamp: msg.get_timestamp(), // message timestamp (not reaction) to make timestamps more consistent with chats ordering
                 state: msg.state, // message state (not reaction) - indicating if it was me sending the last message
             });

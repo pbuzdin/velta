@@ -207,6 +207,7 @@ internal fun MessageSheetHost(model: AppModel) {
         }
     }
     var picking by remember(m.id) { mutableStateOf(false) }
+    var reactionNote by remember(m.id) { mutableStateOf(myReactionNote(chips)) }
     var bodyPx by remember(m.id) { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val sheetLabel = L.t("Message actions")
@@ -230,7 +231,7 @@ internal fun MessageSheetHost(model: AppModel) {
                 EmojiPickerPanel(
                     modifier = Modifier.fillMaxWidth().height(locked.coerceAtLeast(320.dp)),
                     onBack = { picking = false },
-                    onPick = { emoji -> close(); model.react(m, emoji) },
+                    onPick = { emoji -> close(); model.react(m, emoji, reactionNote) },
                 )
             } else {
                 Column(
@@ -244,9 +245,38 @@ internal fun MessageSheetHost(model: AppModel) {
                     if (canReact) {
                         ReactionRow(
                             selected = myReaction(chips),
-                            onReact = { emoji -> close(); model.react(m, emoji) },
+                            onReact = { emoji -> close(); model.react(m, emoji, reactionNote) },
                             onMore = { picking = true },
                         )
+                        val notePlaceholder = L.t("Add a note (optional)…")
+                        val noteLabel = L.t("Reaction note")
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(tokens.bg, RoundedCornerShape(10.dp))
+                                .border(1.dp, tokens.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        ) {
+                            if (reactionNote.isEmpty()) {
+                                Text(
+                                    notePlaceholder,
+                                    color = tokens.textDim,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = reactionNote,
+                                onValueChange = { if (it.length <= MAX_REACTION_NOTE_CHARS) reactionNote = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = tokens.text, fontSize = 13.sp),
+                                cursorBrush = SolidColor(tokens.accent),
+                                modifier = Modifier.fillMaxWidth().semantics { contentDescription = noteLabel },
+                            )
+                        }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (tiles.isNotEmpty()) {

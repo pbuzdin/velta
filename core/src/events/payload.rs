@@ -117,6 +117,9 @@ pub enum EventType {
 
         /// The reaction.
         reaction: Reaction,
+
+        /// Velta patch (#852): optional short text note accompanying the reaction.
+        note: Option<String>,
     },
 
     /// A webxdc wants an info message or a changed summary to be notified.

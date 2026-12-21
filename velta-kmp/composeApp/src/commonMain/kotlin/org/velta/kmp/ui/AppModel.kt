@@ -5672,17 +5672,17 @@ class AppModel(
 
     fun canDeleteForAllIds(ids: List<Long>): Boolean = canDeleteForAll(sheetChat, ids.map { msgById(it) })
 
-    /** Own-reaction toggle with optimistic chips (stable _toggleReaction). */
-    fun react(message: MessageObject, emoji: String) {
+    /** Own-reaction toggle with optional short note (#852) and optimistic chips. */
+    fun react(message: MessageObject, emoji: String, note: String? = null) {
         val veltaCore = core
         val id = accountId
         messageSheet = null
         if (veltaCore == null || id == null) return
         val live = msgById(message.id) ?: message
-        val plan = reactionToggle(reactionChips(live.reactions), emoji)
+        val plan = reactionToggle(reactionChips(live.reactions), emoji, note)
         scope.launch {
             try {
-                veltaCore.sendReaction(id, message.id, plan.send)
+                veltaCore.sendReaction(id, message.id, plan.send, plan.note)
                 reloadOpenChat()
             } catch (t: Throwable) {
                 println("velta-kmp: react failed: $t")

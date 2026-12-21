@@ -41,7 +41,7 @@ use crate::param::{Param, Params};
 use crate::peer_channels::{add_gossip_peer_from_header, insert_topic_stub, iroh_topic_from_str};
 use crate::pinned_messages::handle_pinned_state_from_wire;
 use crate::reaction::broadcast_reactions::receive_broadcast_reactions;
-use crate::reaction::{Reaction, set_msg_reaction};
+use crate::reaction::{Reaction, set_msg_reaction_with_note};
 use crate::securejoin::{
     self, get_secure_join_step, handle_securejoin_handshake, observe_securejoin_on_other_device,
 };
@@ -1850,13 +1850,14 @@ async fn add_parts(
             let reaction_str = simplify::remove_footers(part.msg.as_str());
             let is_incoming_fresh =
                 mime_parser.incoming && !seen && chat_id_blocked == Blocked::Not;
-            set_msg_reaction(
+            set_msg_reaction_with_note(
                 context,
                 mime_in_reply_to,
                 chat_id,
                 from_id,
                 sort_timestamp,
                 Reaction::new(reaction_str.as_str()),
+                mime_parser.reaction_note.as_deref(),
                 is_incoming_fresh,
             )
             .await?;

@@ -1131,7 +1131,14 @@ export class JsonRpcCore extends EventTarget {
   _mapReactions(r) {
     const list = r?.reactions;
     if (!Array.isArray(list) || !list.length) return null;
-    return list.map(x => ({ emoji: x.emoji, count: x.count, mine: !!x.isFromSelf }));
+    return list.map(x => {
+      const notes = Array.isArray(x.notes) && x.notes.length
+        ? x.notes.map(n => ({ contactId: n.contactId, note: n.note, mine: !!n.isFromSelf }))
+        : null;
+      return notes
+        ? { emoji: x.emoji, count: x.count, mine: !!x.isFromSelf, notes }
+        : { emoji: x.emoji, count: x.count, mine: !!x.isFromSelf };
+    });
   }
 
   async _getDecoratedMessage(msgId, accountId = this.accountId) {
@@ -2192,20 +2199,24 @@ export class JsonRpcCore extends EventTarget {
         if (c) names[String(id)] = this._mapContact(c).name;
       }
     }
-    return { reactions: raw.reactions, reactionsByContact: by, names };
+    return { reactions: raw.reactions, reactionsByContact: by, notesByContact: raw.notesByContact || {}, names };
   }
 
-  async addReaction(chatId, msgId, emoji) {
+  async addReaction(chatId, msgId, emoji, note = null) {
     const { accountId, accountEpoch } = this;
-    await this._call("send_reaction", accountId, msgId, [emoji]);
+    if (note) await this._call("send_reaction_with_note", accountId, msgId, [emoji], note);
+    else await this._call("send_reaction", accountId, msgId, [emoji]);
     const m = await this._getDecoratedMessage(msgId, accountId);
     if (m) this._emitAccount("msg-updated", { chatId, msg: m }, accountEpoch);
   }
 
   // send_reaction replaces our whole set: [] removes it, [e] replaces it.
-  async setReaction(chatId, msgId, emojis) {
+  // When a short text note is attached (#852), send_reaction_with_note carries it.
+  async setReaction(chatId, msgId, emojis, note = null) {
     const { accountId, accountEpoch } = this;
-    await this._call("send_reaction", accountId, msgId, Array.isArray(emojis) ? emojis : []);
+    const list = Array.isArray(emojis) ? emojis : [];
+    if (list.length && note) await this._call("send_reaction_with_note", accountId, msgId, list, note);
+    else await this._call("send_reaction", accountId, msgId, list);
     const m = await this._getDecoratedMessage(msgId, accountId);
     if (m) this._emitAccount("msg-updated", { chatId, msg: m }, accountEpoch);
   }

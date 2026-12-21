@@ -90,6 +90,93 @@ pub struct ReactionFrequency {
     pub is_from_self: bool,
 }
 
+/// Velta patch (#852): maximum length of a reaction note in Unicode scalar values.
+pub const MAX_REACTION_NOTE_CHARS: usize = 160;
+
+/// Velta patch (#852): normalizes an optional reaction text note.
+///
+/// Control characters (including newlines and tabs) are collapsed into single
+/// spaces, surrounding whitespace is trimmed, and the result is bounded to
+/// [`MAX_REACTION_NOTE_CHARS`] characters. Returns `None` when empty.
+pub fn sanitize_reaction_note(note: &str) -> Option<String> {
+    let mut cleaned = String::new();
+    let mut prev_space = true;
+    for ch in note.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bounded: String = trimmed.chars().take(MAX_REACTION_NOTE_CHARS).collect();
+    let bounded = bounded.trim_end();
+    if bounded.is_empty() {
+        None
+    } else {
+        Some(bounded.to_string())
+    }
+}
+
+/// Velta patch (#852): fork-safe storage for reaction notes, initialized lazily
+/// without colliding with upstream SQLite MIGRATIONS numbers.
+async fn velta_reaction_notes_ensure(context: &Context) -> Result<()> {
+    context
+        .sql
+        .execute(
+            "CREATE TABLE IF NOT EXISTS velta_reaction_notes (
+                msg_id INTEGER NOT NULL,
+                contact_id INTEGER NOT NULL,
+                note TEXT NOT NULL,
+                PRIMARY KEY (msg_id, contact_id)
+            )",
+            (),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Velta patch (#852): fork-safe storage for pending out-of-order reaction notes.
+async fn velta_pending_reaction_notes_ensure(context: &Context) -> Result<()> {
+    context
+        .sql
+        .execute(
+            "CREATE TABLE IF NOT EXISTS velta_pending_reaction_notes (
+                rfc724_mid TEXT NOT NULL,
+                contact_id INTEGER NOT NULL,
+                note TEXT NOT NULL,
+                PRIMARY KEY (rfc724_mid, contact_id)
+            )",
+            (),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Velta patch (#852): returns the stored reaction note for `(msg_id, contact_id)`, if any.
+pub(crate) async fn get_msg_reaction_note(
+    context: &Context,
+    msg_id: MsgId,
+    contact_id: ContactId,
+) -> Result<Option<String>> {
+    velta_reaction_notes_ensure(context).await?;
+    let note: Option<String> = context
+        .sql
+        .query_get_value(
+            "SELECT note FROM velta_reaction_notes WHERE msg_id=? AND contact_id=?",
+            (msg_id, contact_id),
+        )
+        .await?;
+    Ok(note.and_then(|n| sanitize_reaction_note(&n)))
+}
+
 /// Structure representing all reactions to a particular message.
 #[derive(Debug)]
 pub struct Reactions {
@@ -99,6 +186,9 @@ pub struct Reactions {
     /// Map from a contact to its reaction to message.
     /// For channels subscribers, this map is empty or contains `ContactId::SELF` only.
     pub by_contact: BTreeMap<ContactId, Reaction>,
+
+    /// Velta patch (#852): optional short text note per contact for this message.
+    pub notes_by_contact: BTreeMap<ContactId, String>,
 }
 
 impl Reactions {
@@ -129,6 +219,7 @@ async fn set_msg_id_reaction(
     contact_id: ContactId,
     timestamp: i64,
     reaction: &Reaction,
+    note: Option<&str>,
 ) -> Result<()> {
     let mut chat = Chat::load_from_db(context, chat_id).await?;
     let old_reactions = get_msg_reactions(context, msg_id).await?;
@@ -141,12 +232,28 @@ async fn set_msg_id_reaction(
         return Ok(());
     }
 
+    velta_reaction_notes_ensure(context).await?;
+    let clean_note = if reaction.is_empty() {
+        None
+    } else {
+        note.and_then(sanitize_reaction_note)
+    };
+
     if reaction.is_empty() {
         // Simply remove the record instead of setting it to empty string.
         context
             .sql
             .execute(
                 "DELETE FROM reactions
+                 WHERE msg_id = ?1
+                 AND contact_id = ?2",
+                (msg_id, contact_id),
+            )
+            .await?;
+        context
+            .sql
+            .execute(
+                "DELETE FROM velta_reaction_notes
                  WHERE msg_id = ?1
                  AND contact_id = ?2",
                 (msg_id, contact_id),
@@ -163,6 +270,28 @@ async fn set_msg_id_reaction(
                 (msg_id, contact_id, reaction.as_str()),
             )
             .await?;
+        if let Some(ref note_text) = clean_note {
+            context
+                .sql
+                .execute(
+                    "INSERT INTO velta_reaction_notes (msg_id, contact_id, note)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(msg_id, contact_id)
+                     DO UPDATE SET note=excluded.note",
+                    (msg_id, contact_id, note_text),
+                )
+                .await?;
+        } else {
+            context
+                .sql
+                .execute(
+                    "DELETE FROM velta_reaction_notes
+                     WHERE msg_id = ?1
+                     AND contact_id = ?2",
+                    (msg_id, contact_id),
+                )
+                .await?;
+        }
         if chat
             .param
             .update_timestamp(Param::LastReactionTimestamp, timestamp)
@@ -210,12 +339,28 @@ async fn set_pending_reaction(
     contact_id: ContactId,
     timestamp: i64,
     reaction: &Reaction,
+    note: Option<&str>,
 ) -> Result<()> {
+    velta_pending_reaction_notes_ensure(context).await?;
+    let clean_note = if reaction.is_empty() {
+        None
+    } else {
+        note.and_then(sanitize_reaction_note)
+    };
     if reaction.is_empty() {
         context
             .sql
             .execute(
                 "DELETE FROM pending_reactions
+                 WHERE rfc724_mid = ?1
+                 AND contact_id = ?2",
+                (rfc724_mid, contact_id),
+            )
+            .await?;
+        context
+            .sql
+            .execute(
+                "DELETE FROM velta_pending_reaction_notes
                  WHERE rfc724_mid = ?1
                  AND contact_id = ?2",
                 (rfc724_mid, contact_id),
@@ -232,6 +377,28 @@ async fn set_pending_reaction(
                 (rfc724_mid, contact_id, reaction.as_str(), timestamp),
             )
             .await?;
+        if let Some(ref note_text) = clean_note {
+            context
+                .sql
+                .execute(
+                    "INSERT INTO velta_pending_reaction_notes (rfc724_mid, contact_id, note)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(rfc724_mid, contact_id)
+                     DO UPDATE SET note=excluded.note",
+                    (rfc724_mid, contact_id, note_text),
+                )
+                .await?;
+        } else {
+            context
+                .sql
+                .execute(
+                    "DELETE FROM velta_pending_reaction_notes
+                     WHERE rfc724_mid = ?1
+                     AND contact_id = ?2",
+                    (rfc724_mid, contact_id),
+                )
+                .await?;
+        }
     }
     Ok(())
 }
@@ -241,7 +408,23 @@ async fn set_pending_reaction(
 /// `reaction` is a string consisting of a single emoji. Use
 /// empty string to retract a reaction.
 pub async fn send_reaction(context: &Context, msg_id: MsgId, reaction: &str) -> Result<MsgId> {
+    send_reaction_with_note(context, msg_id, reaction, None).await
+}
+
+/// Velta patch (#852): sends a reaction to message `msg_id` with an optional
+/// short text note, overriding previously sent reactions and notes.
+pub async fn send_reaction_with_note(
+    context: &Context,
+    msg_id: MsgId,
+    reaction: &str,
+    note: Option<&str>,
+) -> Result<MsgId> {
     let reaction = Reaction::new(reaction);
+    let clean_note = if reaction.is_empty() {
+        None
+    } else {
+        note.and_then(sanitize_reaction_note)
+    };
     let msg = Message::load_from_db(context, msg_id).await?;
     let chat_id = msg.chat_id;
     let chat = Chat::load_from_db(context, chat_id).await?;
@@ -254,6 +437,9 @@ pub async fn send_reaction(context: &Context, msg_id: MsgId, reaction: &str) -> 
 
     let mut reaction_msg = Message::new_text(reaction.as_str().to_string());
     reaction_msg.set_reaction();
+    if let Some(ref note_text) = clean_note {
+        reaction_msg.param.set(Param::VeltaReactionNote, note_text);
+    }
     reaction_msg.in_reply_to = Some(msg.rfc724_mid);
     reaction_msg.hidden = true;
 
@@ -268,6 +454,7 @@ pub async fn send_reaction(context: &Context, msg_id: MsgId, reaction: &str) -> 
         ContactId::SELF,
         reaction_msg.timestamp_sort,
         &reaction,
+        clean_note.as_deref(),
     )
     .await?;
     Ok(reaction_msg_id)
@@ -282,6 +469,7 @@ pub async fn send_reaction(context: &Context, msg_id: MsgId, reaction: &str) -> 
 ///
 /// Delegates to [`set_msg_reaction_if_present`],
 /// and if message is not present, fallbacks to [`set_pending_reaction`].
+#[allow(dead_code)]
 pub(crate) async fn set_msg_reaction(
     context: &Context,
     in_reply_to: &str,
@@ -291,6 +479,31 @@ pub(crate) async fn set_msg_reaction(
     reaction: Reaction,
     is_incoming_fresh: bool,
 ) -> Result<()> {
+    set_msg_reaction_with_note(
+        context,
+        in_reply_to,
+        chat_id,
+        contact_id,
+        timestamp,
+        reaction,
+        None,
+        is_incoming_fresh,
+    )
+    .await
+}
+
+/// Velta patch (#852): like [`set_msg_reaction`] with an optional short text note.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn set_msg_reaction_with_note(
+    context: &Context,
+    in_reply_to: &str,
+    chat_id: ChatId,
+    contact_id: ContactId,
+    timestamp: i64,
+    reaction: Reaction,
+    note: Option<&str>,
+    is_incoming_fresh: bool,
+) -> Result<()> {
     if !set_msg_reaction_if_present(
         context,
         in_reply_to,
@@ -298,6 +511,7 @@ pub(crate) async fn set_msg_reaction(
         contact_id,
         timestamp,
         &reaction,
+        note,
         is_incoming_fresh,
     )
     .await?
@@ -308,7 +522,7 @@ pub(crate) async fn set_msg_reaction(
             in_reply_to
         );
         let rfc724_mid = in_reply_to.trim_start_matches('<').trim_end_matches('>');
-        set_pending_reaction(context, rfc724_mid, contact_id, timestamp, &reaction).await?
+        set_pending_reaction(context, rfc724_mid, contact_id, timestamp, &reaction, note).await?
     }
     Ok(())
 }
@@ -317,6 +531,7 @@ pub(crate) async fn set_msg_reaction(
 /// but does not create a row in `pending_messages` if message is not present.
 ///
 /// Returns `Ok(true)` if message was present and `Ok(false)` if not.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn set_msg_reaction_if_present(
     context: &Context,
     in_reply_to: &str,
@@ -324,10 +539,25 @@ pub(crate) async fn set_msg_reaction_if_present(
     contact_id: ContactId,
     timestamp: i64,
     reaction: &Reaction,
+    note: Option<&str>,
     is_incoming_fresh: bool,
 ) -> Result<bool> {
     if let Some(msg_id) = rfc724_mid_exists(context, in_reply_to).await? {
-        set_msg_id_reaction(context, msg_id, chat_id, contact_id, timestamp, reaction).await?;
+        let clean_note = if reaction.is_empty() {
+            None
+        } else {
+            note.and_then(sanitize_reaction_note)
+        };
+        set_msg_id_reaction(
+            context,
+            msg_id,
+            chat_id,
+            contact_id,
+            timestamp,
+            reaction,
+            clean_note.as_deref(),
+        )
+        .await?;
 
         if is_incoming_fresh
             && !reaction.is_empty()
@@ -338,6 +568,7 @@ pub(crate) async fn set_msg_reaction_if_present(
                 contact_id,
                 msg_id,
                 reaction: reaction.clone(),
+                note: clean_note,
             });
         }
         return Ok(true);
@@ -373,6 +604,16 @@ pub(crate) async fn apply_pending_reactions(
         return Ok(());
     }
 
+    velta_pending_reaction_notes_ensure(context).await?;
+    let pending_notes: BTreeMap<ContactId, String> = context
+        .sql
+        .query_map_collect(
+            "SELECT contact_id, note FROM velta_pending_reaction_notes WHERE rfc724_mid=?",
+            (rfc724_mid,),
+            |row| Ok((row.get::<_, ContactId>(0)?, row.get::<_, String>(1)?)),
+        )
+        .await?;
+
     info!(
         context,
         "Applying {} pending reactions to {}.",
@@ -386,6 +627,7 @@ pub(crate) async fn apply_pending_reactions(
         // To be safe, always count it as fresh, to notify the user rather once too often than once too few.
         // This is only relevant in edge cases, anyway.
         let is_incoming_fresh = contact_id != ContactId::SELF;
+        let note = pending_notes.get(&contact_id).map(|s| s.as_str());
         if !set_msg_reaction_if_present(
             context,
             rfc724_mid,
@@ -393,6 +635,7 @@ pub(crate) async fn apply_pending_reactions(
             contact_id,
             timestamp,
             &reaction,
+            note,
             is_incoming_fresh,
         )
         .await?
@@ -409,6 +652,13 @@ pub(crate) async fn apply_pending_reactions(
         .sql
         .execute(
             "DELETE FROM pending_reactions WHERE rfc724_mid=?",
+            (rfc724_mid,),
+        )
+        .await?;
+    context
+        .sql
+        .execute(
+            "DELETE FROM velta_pending_reaction_notes WHERE rfc724_mid=?",
             (rfc724_mid,),
         )
         .await?;
@@ -479,9 +729,23 @@ pub async fn get_msg_reactions(context: &Context, msg_id: MsgId) -> Result<React
         calc_frequencies(&by_contact)
     };
 
+    velta_reaction_notes_ensure(context).await?;
+    let mut notes_by_contact: BTreeMap<ContactId, String> = context
+        .sql
+        .query_map_collect(
+            "SELECT contact_id, note FROM velta_reaction_notes WHERE msg_id=?",
+            (msg_id,),
+            |row| Ok((row.get::<_, ContactId>(0)?, row.get::<_, String>(1)?)),
+        )
+        .await?;
+    notes_by_contact.retain(|contact, note| {
+        by_contact.contains_key(contact) && sanitize_reaction_note(note).is_some()
+    });
+
     Ok(Reactions {
         frequencies,
         by_contact,
+        notes_by_contact,
     })
 }
 
@@ -780,6 +1044,7 @@ Content-Disposition: reaction\n\
                 msg_id,
                 contact_id,
                 reaction,
+                note: _,
             } => {
                 assert_eq!(chat_id, expected_chat_id);
                 assert_eq!(msg_id, expected_msg_id);
@@ -1309,6 +1574,192 @@ Content-Transfer-Encoding: 7bit\r
         assert_eq!(reactions.frequencies[0].reaction.as_str(), "👀");
         assert_eq!(reactions.frequencies[0].count, 1);
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_reaction_note_sanitize_bounds() {
+        assert_eq!(sanitize_reaction_note(""), None);
+        assert_eq!(sanitize_reaction_note("   \r\n\t  "), None);
+        assert_eq!(
+            sanitize_reaction_note("  hello\n\tworld\x07!  "),
+            Some("hello world !".to_string())
+        );
+        let long = "a".repeat(MAX_REACTION_NOTE_CHARS + 50);
+        let cleaned = sanitize_reaction_note(&long).unwrap();
+        assert_eq!(cleaned.chars().count(), MAX_REACTION_NOTE_CHARS);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_reaction_note_mime_roundtrip_and_clear() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = &tcm.alice().await;
+        let bob = &tcm.bob().await;
+
+        let alice_chat = alice.create_chat(bob).await;
+        let sent_msg = alice.send_text(alice_chat.id, "Hello Bob").await;
+        let bob_msg = bob.recv_msg(&sent_msg).await;
+        bob_msg.chat_id.accept(bob).await?;
+
+        // 1. Plain reaction omits Chat-Reaction-Note header (upstream-compatible).
+        send_reaction(bob, bob_msg.id, "👍").await?;
+        let plain_sent = bob.pop_sent_msg().await;
+        let plain_mime =
+            crate::mimeparser::MimeMessage::from_bytes(alice, plain_sent.payload().as_bytes())
+                .await?;
+        assert!(
+            plain_mime
+                .get_header(crate::headerdef::HeaderDef::ChatReactionNote)
+                .is_none(),
+            "plain reaction must not emit Chat-Reaction-Note header"
+        );
+        assert!(plain_mime.reaction_note.is_none());
+        receive_imf(alice, plain_sent.payload().as_bytes(), false).await?;
+        let ev1 = alice
+            .evtracker
+            .get_matching(|evt| matches!(evt, EventType::IncomingReaction { .. }))
+            .await;
+        assert!(matches!(
+            ev1,
+            EventType::IncomingReaction { note: None, .. }
+        ));
+        let r = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
+        assert!(r.notes_by_contact.is_empty());
+
+        // 2. Reaction with note carries Chat-Reaction-Note, preserves emoji-only body,
+        //    emits IncomingReaction with note, and appears in chatlist summary.
+        send_reaction_with_note(
+            bob,
+            bob_msg.id,
+            "🔥",
+            Some(
+                "  Love   this!
+So clean  ",
+            ),
+        )
+        .await?;
+        let note_sent = bob.pop_sent_msg().await;
+        let note_mime =
+            crate::mimeparser::MimeMessage::from_bytes(alice, note_sent.payload().as_bytes())
+                .await?;
+        assert_eq!(
+            note_mime.reaction_note.as_deref(),
+            Some("Love this! So clean")
+        );
+        assert_eq!(note_mime.parts.len(), 1);
+        assert!(note_mime.parts[0].is_reaction);
+        assert_eq!(note_mime.parts[0].msg.trim(), "🔥");
+        let bob_r = get_msg_reactions(bob, bob_msg.id).await?;
+        assert_eq!(
+            bob_r
+                .notes_by_contact
+                .get(&ContactId::SELF)
+                .map(String::as_str),
+            Some("Love this! So clean")
+        );
+
+        receive_imf(alice, note_sent.payload().as_bytes(), false).await?;
+        let ev = alice
+            .evtracker
+            .get_matching(|evt| matches!(evt, EventType::IncomingReaction { .. }))
+            .await;
+        match ev {
+            EventType::IncomingReaction { reaction, note, .. } => {
+                assert_eq!(reaction.as_str(), "🔥");
+                assert_eq!(note.as_deref(), Some("Love this! So clean"));
+            }
+            _ => panic!("expected IncomingReaction"),
+        }
+
+        let bob_contact_id = alice.add_or_lookup_contact_id(bob).await;
+        let alice_r = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
+        assert_eq!(
+            alice_r.by_contact.get(&bob_contact_id).map(|x| x.as_str()),
+            Some("🔥")
+        );
+        assert_eq!(
+            alice_r
+                .notes_by_contact
+                .get(&bob_contact_id)
+                .map(String::as_str),
+            Some("Love this! So clean")
+        );
+
+        // Chat-list summary should include the note. The note is separated
+        // from the emoji by an em dash — wrapping it in quotes would render
+        // unbalanced quotes when the note itself contains '"'.
+        let chatlist = Chatlist::try_load(alice, 0, None, None).await?;
+        let summary = chatlist.get_summary(alice, 0, None).await?;
+        assert!(
+            summary.text.contains("🔥 — Love this! So clean"),
+            "expected summary to include the reaction note, got: {}",
+            summary.text
+        );
+
+        // A note containing quotes must not unbalance the preview.
+        send_reaction_with_note(bob, bob_msg.id, "🚀", Some("He said \"hi\"")).await?;
+        let quoted_note_sent = bob.pop_sent_msg().await;
+        receive_imf(alice, quoted_note_sent.payload().as_bytes(), false).await?;
+        let quoted_chatlist = Chatlist::try_load(alice, 0, None, None).await?;
+        let quoted_summary = quoted_chatlist.get_summary(alice, 0, None).await?;
+        assert!(
+            quoted_summary.text.contains("🚀 — He said \"hi\""),
+            "expected a note with quotes to stay balanced, got: {}",
+            quoted_summary.text
+        );
+
+        // 3. Updating reaction without a note clears the note.
+        send_reaction(bob, bob_msg.id, "❤️").await?;
+        let update_sent = bob.pop_sent_msg().await;
+        receive_imf(alice, update_sent.payload().as_bytes(), false).await?;
+        let alice_r2 = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
+        assert_eq!(
+            alice_r2.by_contact.get(&bob_contact_id).map(|x| x.as_str()),
+            Some("❤️")
+        );
+        assert!(alice_r2.notes_by_contact.is_empty());
+
+        // 4. Retracting reaction clears both reaction and note.
+        send_reaction_with_note(bob, bob_msg.id, "🎉", Some("temp")).await?;
+        let with_note = bob.pop_sent_msg().await;
+        receive_imf(alice, with_note.payload().as_bytes(), false).await?;
+        send_reaction_with_note(bob, bob_msg.id, "", Some("ignored")).await?;
+        let retract = bob.pop_sent_msg().await;
+        receive_imf(alice, retract.payload().as_bytes(), false).await?;
+        let alice_r3 = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
+        assert!(alice_r3.is_empty());
+        assert!(alice_r3.notes_by_contact.is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_reaction_note_pending_out_of_order() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = &tcm.alice().await;
+        let bob = &tcm.bob().await;
+
+        let alice_chat = alice.create_chat(bob).await;
+        let sent_msg = alice.send_text(alice_chat.id, "Hello out of order").await;
+
+        // Alice reacts with a note to her own message before Bob receives the message.
+        send_reaction_with_note(alice, sent_msg.sender_msg_id, "👏", Some("First!")).await?;
+        let alice_reaction = alice.pop_sent_msg().await;
+
+        // Bob receives Alice's reaction first (stored as pending), then Alice's message.
+        bob.recv_msg_trash(&alice_reaction).await;
+        let bob_msg = bob.recv_msg(&sent_msg).await;
+
+        let bob_r = get_msg_reactions(bob, bob_msg.id).await?;
+        let alice_id = bob.add_or_lookup_contact_id(alice).await;
+        assert_eq!(
+            bob_r.by_contact.get(&alice_id).map(|x| x.as_str()),
+            Some("👏")
+        );
+        assert_eq!(
+            bob_r.notes_by_contact.get(&alice_id).map(String::as_str),
+            Some("First!")
+        );
         Ok(())
     }
 }

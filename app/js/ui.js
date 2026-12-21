@@ -174,7 +174,31 @@ export function showContextMenu(items, x, y, { anchorEl = null, area = "below-en
 // below when that would clip the viewport top. `anchor` is the bubble rect;
 // `scrollEl` closes the bar when the chat scrolls (it does not follow).
 // Returns a close() that also unwires the scroll listener.
-export function showActionBar({ items, reactions = [], selected = null, onReact, anchor = null, own = false, scrollEl = null, onClosed = null }) {
+// Optional short text note input for reactions (#852). Unobtrusive so single-tap
+// emoji reactions stay effortless; pressing Enter updates the selected emoji or
+// focuses the first quick reaction.
+function buildReactionNoteInput({ initial = "", selected = null, onSubmit, onPickFirst } = {}) {
+  const wrap = document.createElement("div");
+  wrap.className = "msg-react-note-wrap";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "msg-react-note";
+  input.maxLength = 160;
+  input.placeholder = t("Add a note (optional)…");
+  input.setAttribute("aria-label", t("Reaction note"));
+  if (initial) input.value = initial;
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (selected) onSubmit?.(selected, input.value);
+      else onPickFirst?.();
+    }
+  });
+  wrap.append(input);
+  return { wrap, input };
+}
+
+export function showActionBar({ items, reactions = [], selected = null, selectedNote = "", onReact, anchor = null, own = false, scrollEl = null, onClosed = null }) {
   closeAllPopups();
   const bar = document.createElement("div");
   bar.className = "ctx-menu msg-action-bar";
@@ -186,6 +210,19 @@ export function showActionBar({ items, reactions = [], selected = null, onReact,
   reacts.className = "msg-bar-reacts";
   const chips = document.createElement("div");
   chips.className = "msg-bar-chips";
+  let noteWrap = null;
+  let noteInput = null;
+  const fireReact = (emoji) => { close(); onReact?.(emoji, noteInput ? noteInput.value : ""); };
+  if (reactions.length) {
+    const built = buildReactionNoteInput({
+      initial: selectedNote,
+      selected,
+      onSubmit: (emoji) => fireReact(emoji),
+      onPickFirst: () => reacts.querySelector(".msg-bar-react")?.focus(),
+    });
+    noteWrap = built.wrap;
+    noteInput = built.input;
+  }
   const shown = selected && !reactions.includes(selected) ? [selected, ...reactions.slice(0, -1)] : reactions;
   for (const emoji of shown) {
     const b = document.createElement("button");
@@ -194,7 +231,7 @@ export function showActionBar({ items, reactions = [], selected = null, onReact,
     b.textContent = emoji;
     b.setAttribute("aria-pressed", emoji === selected ? "true" : "false");
     b.setAttribute("aria-label", emoji === selected ? t("Remove reaction {emoji}", { emoji }) : emoji);
-    b.addEventListener("click", () => { close(); onReact?.(emoji); });
+    b.addEventListener("click", () => fireReact(emoji));
     reacts.append(b);
   }
   let tray = null;
@@ -205,11 +242,12 @@ export function showActionBar({ items, reactions = [], selected = null, onReact,
     more.setAttribute("aria-label", t("More emoji"));
     more.innerHTML = SMILEY_SVG;
     tray = buildEmojiTray({
-      onReact,
-      onBack: () => { tray.hidden = true; reacts.hidden = false; chips.hidden = false; },
+      onReact: (emoji) => onReact?.(emoji, noteInput ? noteInput.value : ""),
+      onBack: () => { tray.hidden = true; reacts.hidden = false; if (noteWrap) noteWrap.hidden = false; chips.hidden = false; },
     });
     more.addEventListener("click", () => {
       reacts.hidden = true;
+      if (noteWrap) noteWrap.hidden = true;
       chips.hidden = true;
       tray.hidden = false;
       tray.open();
@@ -228,7 +266,7 @@ export function showActionBar({ items, reactions = [], selected = null, onReact,
     b.addEventListener("click", () => { close(); it.onClick?.(); });
     chips.append(b);
   }
-  if (tray) bar.append(reacts, chips, tray);
+  if (tray) bar.append(reacts, ...(noteWrap ? [noteWrap] : []), chips, tray);
   else bar.append(chips);
   // Dismissal must not depend on the popover's own light dismiss: it has
   // proven unreliable in occluded windows. Outside pointerdown (capture —
@@ -406,9 +444,15 @@ export function buildEmojiTray({ onReact, onBack } = {}) {
 // message sheet and the desktop context menu: one row of quick reactions
 // ending in a monochrome smiley that swaps the row for Back + search + grid.
 // Caller appends { reacts, tray } in that order (tray starts hidden).
-export function buildReactionRow({ reactions, selected = null, onReact, onMore = null }) {
+export function buildReactionRow({ reactions, selected = null, selectedNote = "", onReact, onMore = null }) {
   const reacts = document.createElement("div");
   reacts.className = "msg-reacts";
+  const { wrap: noteWrap, input: noteInput } = buildReactionNoteInput({
+    initial: selectedNote,
+    selected,
+    onSubmit: (emoji) => { closeAllPopups(); onReact?.(emoji, noteInput.value); },
+    onPickFirst: () => reacts.querySelector(".msg-react")?.focus(),
+  });
   const shown = selected && !reactions.includes(selected) ? [selected, ...reactions.slice(0, -1)] : reactions;
   for (const emoji of shown) {
     const b = document.createElement("button");
@@ -417,7 +461,7 @@ export function buildReactionRow({ reactions, selected = null, onReact, onMore =
     b.textContent = emoji;
     b.setAttribute("aria-pressed", emoji === selected ? "true" : "false");
     b.setAttribute("aria-label", emoji === selected ? t("Remove reaction {emoji}", { emoji }) : emoji);
-    b.addEventListener("click", () => { closeAllPopups(); onReact?.(emoji); });
+    b.addEventListener("click", () => { closeAllPopups(); onReact?.(emoji, noteInput.value); });
     reacts.append(b);
   }
   const more = document.createElement("button");
@@ -426,17 +470,18 @@ export function buildReactionRow({ reactions, selected = null, onReact, onMore =
   more.setAttribute("aria-label", t("More emoji"));
   more.innerHTML = SMILEY_SVG;
   const tray = buildEmojiTray({
-    onReact,
-    onBack: () => { tray.hidden = true; reacts.hidden = false; },
+    onReact: (emoji) => onReact?.(emoji, noteInput.value),
+    onBack: () => { tray.hidden = true; reacts.hidden = false; noteWrap.hidden = false; },
   });
   more.addEventListener("click", () => {
     if (onMore) { onMore(tray); return; }
     reacts.hidden = true;
+    noteWrap.hidden = true;
     tray.hidden = false;
     tray.open();
   });
   reacts.append(more);
-  return { reacts, tray };
+  return { reacts, tray, noteWrap };
 }
 
 // Drag-to-dismiss for bottom sheets: decide on release. Closes past 30% of
@@ -601,7 +646,7 @@ export const POP_QUICK_REACTIONS = 6;
 // `anchorEl` (the bubble) is the CSS anchor-positioning path: the popover is
 // placed by main.css (.msg-pop.anchored) against the bubble and the chat
 // pane, no measuring. `anchor` + `bounds` (rects) are the JS fallback.
-export function showMessageSheet({ reactions = [], selected = null, onReact, items, links = [], onOpenLink, anchor = null, bounds = null, own = false, anchorEl = null }) {
+export function showMessageSheet({ reactions = [], selected = null, selectedNote = "", onReact, items, links = [], onOpenLink, anchor = null, bounds = null, own = false, anchorEl = null }) {
   closeAllPopups();
   const cssAnchor = !!anchorEl && anchorPositioningSupported();
   const pop = cssAnchor ? wideMessagePop() : wantsMessagePop(anchor, bounds);
@@ -625,13 +670,13 @@ export function showMessageSheet({ reactions = [], selected = null, onReact, ite
   let picker = null;
   if (reactions.length) {
     const quick = reactions.slice(0, pop ? POP_QUICK_REACTIONS : SHEET_QUICK_REACTIONS);
-    const { reacts, tray } = buildReactionRow({
-      reactions: quick, selected, onReact,
+    const { reacts, tray, noteWrap } = buildReactionRow({
+      reactions: quick, selected, selectedNote, onReact,
       onMore: (tr) => openSheetPicker(menu, tr),
     });
     tray.classList.add("msg-sheet-picker");
     picker = tray;
-    menu.append(reacts, tray);
+    menu.append(reacts, noteWrap, tray);
   }
 
   const actions = document.createElement("div");

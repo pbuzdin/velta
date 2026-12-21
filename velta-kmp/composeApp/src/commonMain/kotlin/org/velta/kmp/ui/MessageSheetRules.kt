@@ -188,10 +188,42 @@ fun deleteConfirmChoices(canForAll: Boolean): List<DeleteChoice> =
 fun shownReactions(reactions: List<String>, selected: String?): List<String> =
     if (selected != null && selected !in reactions) listOf(selected) + reactions.dropLast(1) else reactions
 
-/** One reaction chip under a bubble (stable _mapReactions). */
-data class ReactionChip(val emoji: String, val count: Int, val mine: Boolean)
+/** Maximum length of a reaction note (#852), matching core MAX_REACTION_NOTE_CHARS. */
+const val MAX_REACTION_NOTE_CHARS = 160
 
-/** Core `Reactions` (camelCase): `reactions` = [{emoji, count, isFromSelf}]. */
+/** Normalizes an optional short reaction note (trims, collapses control/whitespace, bounds length). */
+fun sanitizeReactionNote(note: String?): String? {
+    if (note == null) return null
+    val sb = StringBuilder()
+    var prevSpace = true
+    for (ch in note) {
+        if (ch.isISOControl() || ch.isWhitespace()) {
+            if (!prevSpace) {
+                sb.append(' ')
+                prevSpace = true
+            }
+        } else {
+            sb.append(ch)
+            prevSpace = false
+        }
+    }
+    val trimmed = sb.toString().trim()
+    if (trimmed.isEmpty()) return null
+    return trimmed.take(MAX_REACTION_NOTE_CHARS).trimEnd().takeIf { it.isNotEmpty() }
+}
+
+/** One short text note attached to a reaction (#852). */
+data class ReactionNote(val contactId: Long, val note: String, val mine: Boolean)
+
+/** One reaction chip under a bubble (stable _mapReactions). */
+data class ReactionChip(
+    val emoji: String,
+    val count: Int,
+    val mine: Boolean,
+    val notes: List<ReactionNote> = emptyList(),
+)
+
+/** Core `Reactions` (camelCase): `reactions` = [{emoji, count, isFromSelf, notes?}]. */
 fun reactionChips(reactions: kotlinx.serialization.json.JsonElement?): List<ReactionChip> {
     val list = (reactions as? kotlinx.serialization.json.JsonObject)?.get("reactions")
         as? kotlinx.serialization.json.JsonArray ?: return emptyList()
@@ -200,30 +232,60 @@ fun reactionChips(reactions: kotlinx.serialization.json.JsonElement?): List<Reac
         val emoji = (o["emoji"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@mapNotNull null
         val count = (o["count"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 0
         val mine = (o["isFromSelf"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
-        if (count <= 0) null else ReactionChip(emoji, count, mine)
+        val notesArr = o["notes"] as? kotlinx.serialization.json.JsonArray
+        val notes = notesArr?.mapNotNull { nel ->
+            val no = nel as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            val text = (no["note"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            val cid = (no["contactId"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+            val fromSelf = (no["isFromSelf"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+            ReactionNote(cid, text, fromSelf)
+        }.orEmpty()
+        if (count <= 0) null else ReactionChip(emoji, count, mine, notes)
     }
 }
 
 /** reactions.js myReaction. */
 fun myReaction(chips: List<ReactionChip>): String? = chips.firstOrNull { it.mine }?.emoji
 
-/** reactions.js reactionToggle: what to send (`[]` removes ours) and the
- *  optimistic chips. Same emoji removes ours, another replaces it. */
-data class ReactionPlan(val send: List<String>, val removing: Boolean, val chips: List<ReactionChip>)
+/** reactions.js myReactionNote (#852). */
+fun myReactionNote(chips: List<ReactionChip>): String =
+    chips.firstOrNull { it.mine }?.notes?.firstOrNull { it.mine }?.note.orEmpty()
 
-fun reactionToggle(chips: List<ReactionChip>, emoji: String): ReactionPlan {
-    var next = chips.map { it.copy() }
+/** reactions.js reactionToggle: what to send (`[]` removes ours) and the
+ *  optimistic chips. Same emoji removes ours unless a new/different note was
+ *  typed; another replaces it. */
+data class ReactionPlan(
+    val send: List<String>,
+    val removing: Boolean,
+    val chips: List<ReactionChip>,
+    val note: String? = null,
+)
+
+fun reactionToggle(chips: List<ReactionChip>, emoji: String, note: String? = null): ReactionPlan {
+    val cleanNote = sanitizeReactionNote(note)
+    var next = chips.map { it.copy(notes = it.notes.toList()) }
     val mine = next.firstOrNull { it.mine }
-    val removing = mine != null && mine.emoji == emoji
+    val prevNote = mine?.notes?.firstOrNull { it.mine }?.note
+    val sameEmoji = mine != null && mine.emoji == emoji
+    val updatingNote = sameEmoji && cleanNote != null && cleanNote != prevNote
+    val removing = sameEmoji && !updatingNote
     if (mine != null) {
-        next = next.map { if (it === mine) it.copy(mine = false, count = it.count - 1) else it }.filter { it.count > 0 }
+        next = next.map {
+            if (it === mine) it.copy(mine = false, count = it.count - 1, notes = it.notes.filterNot { n -> n.mine })
+            else it
+        }.filter { it.count > 0 }
     }
     if (!removing) {
         val hit = next.firstOrNull { it.emoji == emoji }
-        next = if (hit != null) next.map { if (it === hit) it.copy(count = it.count + 1, mine = true) else it }
-        else next + ReactionChip(emoji, 1, true)
+        val mineEntry = if (cleanNote != null) listOf(ReactionNote(1L, cleanNote, true)) else emptyList()
+        next = if (hit != null) next.map {
+            if (it === hit) it.copy(count = it.count + 1, mine = true, notes = mineEntry + it.notes.filterNot { n -> n.mine })
+            else it
+        } else next + ReactionChip(emoji, 1, true, mineEntry)
     }
-    return ReactionPlan(if (removing) emptyList() else listOf(emoji), removing, next)
+    val sendNote = if (!removing) cleanNote else null
+    return ReactionPlan(if (removing) emptyList() else listOf(emoji), removing, next, sendNote)
 }
 
 fun isHttpLink(href: String): Boolean =

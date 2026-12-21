@@ -292,6 +292,10 @@ pub enum Param {
     /// Cleared when that send is over, sent or failed for good; a plain
     /// retry drops it. Unset means the normal pin order.
     VeltaSmtpBind = b'!',
+
+    /// Velta patch (#852): optional short text note carried on a hidden reaction
+    /// message and serialized into the `Chat-Reaction-Note:` MIME header.
+    VeltaReactionNote = b'#',
 }
 
 /// An object for handling key=value parameter lists.
