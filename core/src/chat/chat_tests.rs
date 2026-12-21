@@ -6821,18 +6821,37 @@ async fn test_chat_history_window_matches_page_bounds() -> Result<()> {
         history_page_bounds(&all, None, Some(all[1]), None, 10, 2),
     );
     check(
-        get_chat_history_window(&alice, chat_id, None, Some(MsgId::new(u32::MAX)), None, None, 10, 2)
-            .await?,
+        get_chat_history_window(
+            &alice,
+            chat_id,
+            None,
+            Some(MsgId::new(u32::MAX)),
+            None,
+            None,
+            10,
+            2,
+        )
+        .await?,
         history_page_bounds(&all, None, Some(MsgId::new(u32::MAX)), None, 10, 2),
     );
     check(
-        get_chat_history_window(&alice, chat_id, Some(*all.first().unwrap()), None, None, None, 10, 2)
-            .await?,
+        get_chat_history_window(
+            &alice,
+            chat_id,
+            Some(*all.first().unwrap()),
+            None,
+            None,
+            None,
+            10,
+            2,
+        )
+        .await?,
         history_page_bounds(&all, Some(*all.first().unwrap()), None, None, 10, 2),
     );
 
     let from = all[1];
-    let suffix = get_chat_history_window(&alice, chat_id, None, None, None, Some(from), 0, 2).await?;
+    let suffix =
+        get_chat_history_window(&alice, chat_id, None, None, None, Some(from), 0, 2).await?;
     assert_eq!(suffix.ids, vec![all[1], all[2]]);
     assert!(suffix.has_older);
     assert!(suffix.has_newer);
