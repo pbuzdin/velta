@@ -54,7 +54,7 @@ build/test commands, and conventions as they actually exist in this checkout.
   Velta Dash offers a file over 6 MB to a proven 1:1 contact and can fetch a received card. Open unseals the blob. Android only, and only when the bundled shim includes Dash.
     Two-pane chat layout from 721dp on tablets and desktop windows, like the web (#805, web #801).
 Desktop has no PIN.
-  `versionName` is 1.1.1-preview. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
+  `versionName` is 1.1.2-preview. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
   from deltachat-android or ArcaneChat Android may be reused: keep
   copyright headers, add an upstream path and a commit comment, and list
   each source in `velta-kmp/THIRD_PARTY.md`. Next is N4 (release signing;

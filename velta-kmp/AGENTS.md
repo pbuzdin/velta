@@ -49,7 +49,7 @@ A mail bubble clamps at 12 visual lines (`READ_MORE_LINES` in
 separate and only when `hasHtml`. A picture or video leaves 5dp under
 itself before the caption. Tapping a group or contact invite you already
 joined opens that chat (`secure_join` returns the existing id).
-`versionName` is 1.1.1-preview (Android). The desktop installer `packageVersion` stays 1.1.1. Slice ledger: docs/PHASES.md.
+`versionName` is 1.1.2-preview (Android). The desktop installer `packageVersion` stays 1.1.2. Slice ledger: docs/PHASES.md.
 
 ## Layout
 
