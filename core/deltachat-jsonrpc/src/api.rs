@@ -174,6 +174,15 @@ impl CommandApi {
     }
 }
 
+#[derive(serde::Serialize, typescript_type_def::TypeDef, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatHistoryPage {
+    pub ids: Vec<u32>,
+    pub messages: HashMap<u32, MessageLoadResult>,
+    pub has_older: bool,
+    pub has_newer: bool,
+}
+
 #[rpc(all_positional)]
 impl CommandApi {
     /// Test function.
@@ -1506,6 +1515,63 @@ impl CommandApi {
             .into_iter()
             .map(|id| id.to_u32())
             .collect())
+    }
+
+    /// One history window: ids plus the `get_messages` objects (#799).
+    ///
+    /// Anchor order matches UI page bounds (`around_id`, then `after_id`,
+    /// then `before_id`, otherwise the newest `limit`). Unknown `around_id`
+    /// and `before_id` fall back to the newest page. Unknown `after_id` is
+    /// an empty page. `from_id` with the other anchors unset is the inclusive
+    /// suffix from that message. Does not return the chat's full id list.
+    #[expect(clippy::too_many_arguments)]
+    async fn get_chat_history_page(
+        &self,
+        account_id: u32,
+        chat_id: u32,
+        before_id: Option<u32>,
+        after_id: Option<u32>,
+        around_id: Option<u32>,
+        from_id: Option<u32>,
+        before: u32,
+        limit: u32,
+    ) -> Result<ChatHistoryPage> {
+        let ctx = self.get_context(account_id).await?;
+        let some = |id: Option<u32>| id.filter(|id| *id != 0).map(MsgId::new);
+        let window = chat::get_chat_history_window(
+            &ctx,
+            ChatId::new(chat_id),
+            some(before_id),
+            some(after_id),
+            some(around_id),
+            some(from_id),
+            before,
+            limit,
+        )
+        .await?;
+        let mut messages: HashMap<u32, MessageLoadResult> = HashMap::new();
+        for msg_id in &window.ids {
+            let message_id = msg_id.to_u32();
+            let message_result = MessageObject::from_msg_id(&ctx, *msg_id).await;
+            messages.insert(
+                message_id,
+                match message_result {
+                    Ok(Some(message)) => MessageLoadResult::Message(message),
+                    Ok(None) => MessageLoadResult::LoadingError {
+                        error: "Message does not exist".to_string(),
+                    },
+                    Err(error) => MessageLoadResult::LoadingError {
+                        error: format!("{error:#}"),
+                    },
+                },
+            );
+        }
+        Ok(ChatHistoryPage {
+            ids: window.ids.into_iter().map(|id| id.to_u32()).collect(),
+            messages,
+            has_older: window.has_older,
+            has_newer: window.has_newer,
+        })
     }
 
     /// Get all messages belonging to a chat.

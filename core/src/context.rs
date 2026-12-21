@@ -456,13 +456,15 @@ impl Context {
                 });
             }
             if encrypted {
+                // Velta patch (#889): replace upstream's misleading experimental
+                // DB encryption warning with Velta-specific guidance.
                 let mut msg = Message::new_text(
-                    "⚠️ This profile uses experimental database encryption \
-                     that is no longer supported. The next version of Delta Chat will not open it.\n\n\
-                     👉 To keep your chats:\n\n\
-                     - Export a backup via \"Settings / Chats / Export Backup\"\n\n\
-                     - In the profile switcher, choose \"Add Profile / I Already Have a Profile / Restore from Backup\" and select the backup\n\n\
-                     - Only if this was successful, delete the old profile"
+                    "ℹ️ This profile uses Velta-only encrypted storage (SQLCipher database + encrypted attachments).\n\n\
+                     Velta still supports and opens this profile, and recommends keeping a recent full backup.\n\n\
+                     Because Velta-only encrypted storage is not directly readable by stock Delta Chat, moving this profile to another client requires backup/restore migration.\n\n\
+                     👉 To switch to standard upstream-compatible storage (relying on OS/disk encryption):\n\n\
+                     - Open \"Privacy & security\" → \"Convert to upstream-compatible storage\"\n\n\
+                     - Only after verifying your chats and attachments in the converted profile, delete the old encrypted profile as a separate step"
                         .to_string(),
                 );
                 let important = true; // Show a notification to the user
