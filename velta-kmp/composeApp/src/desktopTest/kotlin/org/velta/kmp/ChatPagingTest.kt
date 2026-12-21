@@ -8,6 +8,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -179,6 +181,88 @@ class ChatPagingTest {
                 windowOf(transport, 2).first(),
                 "reload must keep fetching from the preserved window top",
             )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    // ---- #899 P3-1: a reload of a suffix longer than one JUMP window ----
+
+    /** Fake core get_chat_history_page over ids 1..[total] with the real
+     *  core/src/chat.rs window semantics (history_from / history_before /
+     *  history_tail): from_id is the INCLUSIVE suffix capped at limit with
+     *  hasNewer = rows above the window; before_id is the newest `limit` rows
+     *  strictly before that id; a bare limit is the newest rows. Ids are
+     *  returned ascending, timestamps ascend with the id. */
+    private class HistoryWindowRpcTransport(private val total: Int) :
+        ScriptedRpcTransport(CONNECT_CHAT_SCRIPT) {
+        override fun reshape(method: String, request: JsonObject, scripted: String): String {
+            if (method != "get_chat_history_page") return scripted
+            val p = request["params"]!!.jsonArray
+            val limit = p[7].jsonPrimitive.content.toInt()
+            val arg = { i: Int -> (p[i] as? JsonPrimitive)?.content?.toLongOrNull() }
+            val window = { from: Int, to: Int, hasOlder: Boolean, hasNewer: Boolean ->
+                val ids = if (from > to) "" else (from..to).joinToString(",")
+                val entries = if (from > to) "" else (from..to).joinToString(",") { n ->
+                    """"$n":{"kind":"message","id":$n,"chatId":5,"fromId":2,"text":"m$n","viewType":"Text","state":16,"timestamp":${1_700_000_000 + n}}"""
+                }
+                """{"ids":[$ids],"messages":{$entries},"hasOlder":$hasOlder,"hasNewer":$hasNewer}"""
+            }
+            return when {
+                arg(5) != null -> {
+                    val from = arg(5)!!.toInt()
+                    val to = (from + limit - 1).coerceAtMost(total)
+                    window(from, to, from > 1, to < total)
+                }
+                arg(2) != null -> {
+                    val to = arg(2)!!.toInt() - 1
+                    val from = (to - limit + 1).coerceAtLeast(1)
+                    window(from, to, from > 1, true)
+                }
+                else -> window((total - limit + 1).coerceAtLeast(1), total, total > limit, false)
+            }
+        }
+    }
+
+    @Test
+    fun reloadOfAHugeSuffixChainsTheMiddleWindows() = runBlocking {
+        // 5000 rows with the loaded window pulled back to row 1: the reload
+        // suffix spans three JUMP_MAX_MESSAGES windows. The pre-fix reload
+        // fetched the first suffix window plus the newest-2000 tail and
+        // silently dropped rows 2001..3000 — the old id-list path fetched the
+        // whole suffix uncapped and never had a hole.
+        val total = 5000
+        val transport = HistoryWindowRpcTransport(total)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(scriptedPlatform(transport), scope)
+        try {
+            model.connect()
+            withTimeout(10_000) { while (model.screen != AppModel.Screen.ChatList) yield() }
+            model.openChat(model.chats.first())
+            awaitState { model.chatMessages.size == AppModel.MESSAGE_PAGE_SIZE && !model.chatLoading }
+            // Pull the window back to row 1: 24 older pages of 200 rows.
+            var size = model.chatMessages.size
+            while (model.hasMoreMessages) {
+                model.loadOlderMessages()
+                size += AppModel.MESSAGE_PAGE_SIZE
+                awaitState { model.chatMessages.size >= size }
+            }
+            assertEquals(total, model.chatMessages.size)
+            assertEquals((1L..total).toList(), model.chatMessages.map { it.id })
+
+            // Re-opening the SAME chat reloads the paged suffix: the chain
+            // must walk the middle windows, not jump straight to the tail.
+            model.openChat(model.chats.first())
+            awaitRequests(transport, "get_chat_history_page", 27) // 25 walked + first TWO chain pages
+            awaitState { !model.chatLoading }
+            assertEquals(
+                28,
+                transport.requests.count { "\"get_chat_history_page\"" in it },
+                "3 chained suffix windows, not suffix + tail",
+            )
+            assertEquals((1L..total).toList(), model.chatMessages.map { it.id }, "no hole between the chained windows")
+            assertEquals(total, model.chatMessages.map { it.id }.distinct().size, "chain overlaps are deduped")
+            assertFalse(model.hasMoreMessages, "nothing older than row 1")
         } finally {
             scope.cancel()
         }

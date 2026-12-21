@@ -7123,7 +7123,13 @@ class AppModel(
         return true
     }
 
-    /** #799 reload of a paged suffix: from the oldest loaded row through the tail. */
+    /** #799 reload of a paged suffix: from the oldest loaded row through the tail.
+     * One history fetch is JUMP_MAX_MESSAGES-capped, so a suffix window further
+     * than the cap from the newest row cannot reach the tail in one go — the
+     * windows are chained instead (each from_id at the previous window's
+     * newest row, deduped) until a page reports no rows above it. The old
+     * id-list path fetched the whole suffix uncapped and never dropped a
+     * middle window; chaining keeps that no-hole shape within the per-fetch cap. */
     private suspend fun reloadPaged(
         veltaCore: VeltaCore,
         id: Long,
@@ -7133,18 +7139,28 @@ class AppModel(
         opening: Boolean,
     ) {
         val oldest = pagedOldestId ?: return
-        val page = veltaCore.chatHistoryPage(id, chatId, fromId = oldest, limit = JUMP_MAX_MESSAGES) ?: return
-        var sorted = page.messages.sortedBy { it.sortTimestamp ?: it.timestamp }
-        if (page.hasNewer) {
-            val tail = veltaCore.chatHistoryPage(id, chatId, limit = JUMP_MAX_MESSAGES) ?: return
-            val seen = sorted.mapTo(HashSet()) { it.id }
-            sorted = (sorted + tail.messages.filter { it.id !in seen })
-                .sortedBy { it.sortTimestamp ?: it.timestamp }
+        val loaded = mutableListOf<MessageObject>()
+        val seen = HashSet<Long>()
+        var hasOlder = false
+        var cursor = oldest
+        while (true) {
+            val page = veltaCore.chatHistoryPage(id, chatId, fromId = cursor, limit = JUMP_MAX_MESSAGES) ?: return
+            for (m in page.messages) if (seen.add(m.id)) loaded.add(m)
+            // Only the FIRST page anchors at the loaded oldest row — its
+            // hasOlder is the "rows below the pulled-in window" flag that
+            // drives hasMoreMessages; every later page's anchor sits above it.
+            if (cursor == oldest) hasOlder = page.hasOlder
+            if (!page.hasNewer || page.messages.isEmpty()) break
+            // Core's from_id is the INCLUSIVE suffix at that row: the next
+            // window re-reports the previous window's newest row, deduped
+            // above, and history_from returns ids in ascending chat order.
+            cursor = page.messages.last().id
         }
+        val sorted = loaded.sortedBy { it.sortTimestamp ?: it.timestamp }
         if ((screen as? Screen.Chat)?.chatId != chatId) return
         pagedOldestId = sorted.firstOrNull()?.id
         if (opening) openScroll = OpenScroll.Bottom
-        hasMoreMessages = page.hasOlder
+        hasMoreMessages = hasOlder
         chatLoading = false
         chatMessages = sorted
         for (m in sorted) noteBotContact(m.sender)
