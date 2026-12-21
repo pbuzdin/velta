@@ -51,6 +51,9 @@ class AppModel(
         /** Chat-list reaction overlay. Absent or anything but "0" is on. */
         private const val REACTION_PREVIEW_KEY = "velta-reaction-preview"
 
+        /** App log lines worth an error row in the diagnostics log (log()). */
+        private val LOG_ERROR_HINT = Regex("fail|error|crash", RegexOption.IGNORE_CASE)
+
         /** Invite-link domains (web BUILTIN_HOSTS, invites.js:15 — velta.cc
          * default-first; mirrors AndroidManifest intent filters). */
         val INVITE_HOSTS = BUILTIN_INVITE_HOSTS
@@ -2763,7 +2766,7 @@ class AppModel(
 
     fun log(line: String) {
         val stamp = formatTimestamp(wallClockSeconds())
-        appendDiagnosticLine(if (Regex("fail|error|crash", RegexOption.IGNORE_CASE).containsMatchIn(line)) "error" else "info", line)
+        appendDiagnosticLine(if (LOG_ERROR_HINT.containsMatchIn(line)) "error" else "info", line)
         appLog = (appLog + "$stamp $line").takeLast(200)
         println("velta-kmp: $line")
     }

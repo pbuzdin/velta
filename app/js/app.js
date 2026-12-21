@@ -6198,24 +6198,27 @@ async function shareAccountSettled(ms = 20000) {
   return !state.accountChanging;
 }
 
-// The full chat list of the current profile. state.chats is it unless the
-// chat-list search narrowed it, it has not loaded (only the diagnostics
-// row), or it is windowed (#682: id-only stubs beyond the hydrated rows) —
-// then hydrate / ask the core directly.
+// The full chat list of the current profile, minus the hidden Velta
+// Diagnostics row (same filter as visibleChats). state.chats is it unless
+// the chat-list search narrowed it, it has not loaded yet, or it is
+// windowed (#682: id-only stubs beyond the hydrated rows) — then hydrate /
+// ask the core directly.
 async function shareChatList(epoch) {
-  const loaded = state.chats.filter(c => c.id !== DIAGNOSTICS_CHAT_ID);
-  if (loaded.length && !state.query && !chatItemCache?.windowed) return state.chats;
+  const listed = () => state.chats.filter(c => c.id !== DIAGNOSTICS_CHAT_ID);
+  const loaded = listed();
+  if (loaded.length && !state.query && !chatItemCache?.windowed) return loaded;
   try {
     if (!state.query) {
       if (chatItemCache?.windowed) await ensureFullChatList();
       else await refreshChatList();
-      if (state.chats.some(c => c.id !== DIAGNOSTICS_CHAT_ID) && !chatItemCache?.windowed) return state.chats;
+      const refreshed = listed();
+      if (refreshed.length && !chatItemCache?.windowed) return refreshed;
     }
     const chats = await core.getChatList({});
     return accountIsCurrent(epoch) ? chats : [];
   } catch (err) {
     console.warn("share: chat list failed:", err);
-    return state.chats;
+    return listed();
   }
 }
 
