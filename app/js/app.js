@@ -25,7 +25,7 @@ import { callAllowedForChat, callAllowedForChatId } from "./call-policy.js";
 import { initWebxdc, openWebxdc, prefetchInfo, appIconUrl } from "./webxdc-manager.js";
 import { initGroupCallUi } from "./group-call-ui.js";
 import { notePushDiagnostic, relaySupportsPush } from "./relay-push.js";
-import { diagnosticsSink, backupExportDiagnostic, DiagnosticsStore, DIAGNOSTICS_CHAT_ID, diagnosticRow, diagnosticLine, normalizeDiagLevel, parseDiagnosticsLink, diagnosticsShareLink, isSendFailureDiagnostic, createRelaySendErrorState, VELTA_DEBUG, debugLog } from "./diagnostics.js";
+import { diagnosticsSink, backupExportDiagnostic, DiagnosticsStore, DIAGNOSTICS_CHAT_ID, diagnosticRow, diagnosticLine, normalizeDiagLevel, parseDiagnosticsLink, isSendFailureDiagnostic, createRelaySendErrorState, VELTA_DEBUG, debugLog } from "./diagnostics.js";
 import { parseInviteLink, inviteLabel, bindInviteInterception, showInviteDomainsModal, isShortInviteLink, expandShortInvite } from "./invites.js";
 import { activeWsRelay, addWsRelay, listWsRelays, normalizeHost, probeC3Relay, probeDnsVia, useWsRelay } from "./ws-relays.js";
 import { getChoice as getMdChoice, recordChoice as recordMdChoice, markNotified as markMdNotified, classify as classifyMultiDevice, mdLabel, retryDelay as mdRetryDelay, offConfirmText as mdOffConfirmText, forgetAccount as forgetMdAccount, MD_REENABLED_NOTE } from "./multidevice.js";
@@ -213,7 +213,6 @@ let chatItemCache = null; // { epoch, ids: number[], byId: Map<id, chat|null>, w
 // the render is gated anyway, so the fetch is deferred until the user
 // returns to the chats view (issue #678 finding 3).
 let chatListHiddenDirty = false;
-let diagnosticsRowTimer = null;
 let chatNavigation = 0;
 let drawer = null;
 let accountRefreshPromise = Promise.resolve();
@@ -316,13 +315,6 @@ function renderDiagnosticsMessages({ force = false } = {}) {
   }
 }
 
-function renderInitialDiagnosticsChat() {
-  const list = $("chat-list");
-  if (!list) return;
-  // createChatItem routes the diagnostics id to openDiagnosticsChat and
-  // tracks the chat data so a later renderChatList can reuse the element.
-  list.replaceChildren(createChatItem(diagnostics.getChat(), false));
-}
 
 // The one "Restart: Core" path (Diagnostics button, watchdog banner, #240
 // auto-restart). kind: "manual" | "hung" | "dead". Resolves true on success.
@@ -491,47 +483,6 @@ function openDiagnosticsChat() {
   $("diagnostic-actions").hidden = false;
   $("reply-preview").hidden = true;
   syncChatViewState();
-  // Logging / DevTools switches reflect their runtime state on every open —
-  // the persisted flag is the source of truth, the checkbox follows. Both
-  // are shell-only (#458): the PWA has no velta.log file and no DevTools
-  // target behind them, so showing them would be placebo — hidden there.
-  const loggingSw = $("sw-logging");
-  const devtoolsSw = $("sw-devtools");
-  if (!tauriInvoke()) {
-    loggingSw?.closest(".diag-switch")?.setAttribute("hidden", "");
-    devtoolsSw?.closest(".diag-switch")?.setAttribute("hidden", "");
-  }
-  if (loggingSw) {
-    // Default OFF: missing key is off; only an explicit "1" writes velta.log
-    // (boot: heartbeats still write). About Velta has the same switch.
-    loggingSw.checked = localStorage.getItem("velta-logging") === "1";
-    if (!loggingSw.dataset.bound) {
-      loggingSw.dataset.bound = "1";
-      loggingSw.addEventListener("change", () => {
-        const on = loggingSw.checked;
-        localStorage.setItem("velta-logging", on ? "1" : "0");
-        const invoke = tauriInvoke();
-        invoke?.("set_logging_enabled", { enabled: on }).catch?.(() => {});
-        diagnostics.append("info", `Shell logging ${on ? "enabled" : "disabled"} — velta.log ${on ? "resumes" : "is frozen"} (Diagnostics chat keeps working)`);
-      });
-    }
-  }
-  if (devtoolsSw && !devtoolsSw.dataset.bound) {
-    devtoolsSw.dataset.bound = "1";
-    devtoolsSw.addEventListener("change", async () => {
-      const on = devtoolsSw.checked;
-      const invoke = tauriInvoke();
-      try {
-        await invoke?.("set_devtools", { enabled: on });
-        diagnostics.append("info", on
-          ? "DevTools enabled — desktop: inspector window; Android: chrome://inspect over USB"
-          : "DevTools disabled");
-      } catch (err) {
-        devtoolsSw.checked = !on;
-        diagnostics.append("error", `DevTools toggle failed: ${err?.message || err}`);
-      }
-    });
-  }
   syncDiagnosticsFilterChecks();
   for (const input of document.querySelectorAll("[data-diag-level]")) {
     if (input.dataset.bound) continue;
@@ -540,25 +491,6 @@ function openDiagnosticsChat() {
       if (input.checked) diagnosticsFilter.add(input.dataset.diagLevel);
       else diagnosticsFilter.delete(input.dataset.diagLevel);
       renderDiagnosticsMessages({ force: true });
-    });
-  }
-  const copyBtn = $("btn-diag-copy");
-  if (copyBtn && !copyBtn.dataset.bound) {
-    copyBtn.dataset.bound = "1";
-    copyBtn.addEventListener("click", () => { copyShownDiagnostics(); });
-  }
-  const linkBtn = $("btn-diag-link");
-  if (linkBtn && !linkBtn.dataset.bound) {
-    linkBtn.dataset.bound = "1";
-    linkBtn.addEventListener("click", async () => {
-      const link = diagnosticsShareLink(diagnosticsFilter);
-      if (!link) { toast(t("No matching diagnostics")); return; }
-      try {
-        await navigator.clipboard.writeText(link);
-        toast(t("Link copied"));
-      } catch {
-        toast(t("Couldn't copy"));
-      }
     });
   }
   const pauseBtn = $("btn-diag-pause");
@@ -594,11 +526,6 @@ async function openDiagnosticsFromLink(link) {
 diagnostics.addEventListener("changed", () => {
   if (diagnosticsPaused) return; // frozen snapshot; the resume click re-renders
   renderDiagnosticsMessages();
-  // Only the Diagnostics row's preview changed: patch it locally (coalesced)
-  // — diagnostics appends fire per core event during sync, and a chat-list
-  // refetch per append re-read every chat from the core (#25).
-  if (core) scheduleDiagnosticsRowUpdate();
-  else renderInitialDiagnosticsChat();
 });
 
 /* ---------------- DOM budget watchdog ---------------- */
@@ -643,11 +570,10 @@ setInterval(() => {
     `DOM budget: +${growth} nodes in 10 min (${sample.nodes} total, history rows ${sample.rows}). Top: ${top}${suffix}`);
 }, 60000);
 
-renderInitialDiagnosticsChat();
 bindEarlyRecoveryActions();
 
 // Apply the persisted logging switch at boot (default OFF). Missing
-// `velta-logging` stays off; only an explicit "1" opts into velta.log.
+// `velta-logging` stays off (Default OFF); only an explicit "1" opts into velta.log.
 if (window.__TAURI__) {
   const invoke = tauriInvoke();
   invoke?.("set_logging_enabled", { enabled: localStorage.getItem("velta-logging") === "1" })?.catch?.(() => {});
@@ -1813,19 +1739,6 @@ function scheduleChatListWork(delay = 400) {
   }, delay);
 }
 
-// Diagnostics appends only change the pinned Diagnostics row's preview:
-// patch that row locally (coalesced) instead of refetching every chat.
-function scheduleDiagnosticsRowUpdate() {
-  if (diagnosticsRowTimer) return;
-  diagnosticsRowTimer = setTimeout(() => {
-    diagnosticsRowTimer = null;
-    const i = state.chats.findIndex(c => c.id === DIAGNOSTICS_CHAT_ID);
-    if (i < 0) return;
-    state.chats[i] = diagnostics.getChat();
-    renderChatList();
-  }, 250);
-}
-
 // Report UI visibility to the Rust shell. The Android background poller
 // drains core events while the page is hidden or the activity is stopped
 // (Home often leaves document.hidden false and freezes the WebView). Events
@@ -2743,16 +2656,20 @@ function applyCachedBotNames() {
 const chatIsBot = (contactId) => state.contactBotsAcct === core?.accountId && state.contactBots?.get(contactId) === true;
 function visibleChats() {
   const cat = state.chatCategory;
+  // The Velta Diagnostics chat is left out of the chat list (All, System and
+  // every other chip, search included): it opens from About Velta →
+  // "Open diagnostics log" or a velta://diagnostics link instead.
+  const listed = state.chats.filter(c => c.id !== DIAGNOSTICS_CHAT_ID);
   // #77 / #641: bot flags and a frozen bot display_name. The plain list and
   // Unread need the fetch too — it used to sit below the returns, so All
   // never loaded it. A failed fetch waits for Retry. #682: deferred to idle
   // so the get_contacts sweep never competes with the first chat-list paint.
   if ((!state.contactBots || state.contactBotsAcct !== core?.accountId) && state.contactBotsError?.acct !== core?.accountId) deferIdle(() => ensureContactBots());
-  if (cat === "all") return state.chats;
+  if (cat === "all") return listed;
   // Unread cuts across the kind chips — a group and a person can both be
   // unread, so this is an intersection, not a chatCategoryOf bucket.
-  if (cat === "unread") return state.chats.filter(chatIsUnread);
-  return state.chats.filter(c => chatCategoryOf(c, chatIsBot) === cat);
+  if (cat === "unread") return listed.filter(chatIsUnread);
+  return listed.filter(c => chatCategoryOf(c, chatIsBot) === cat);
 }
 // One entry point for every category change (chip click, swipe): renderChatList
 // re-syncs the chip active states via syncChatCategoryBar.
@@ -4950,7 +4867,7 @@ function renderSearchView() {
       results.innerHTML = `<div class="side-view-empty">${escapeHtml(t("Type to search chats."))}</div>`;
       return;
     }
-    const hits = state.chats.filter(c => (c.name || "").toLowerCase().includes(q)).slice(0, 30);
+    const hits = state.chats.filter(c => c.id !== DIAGNOSTICS_CHAT_ID && (c.name || "").toLowerCase().includes(q)).slice(0, 30);
     if (!hits.length) {
       results.innerHTML = `<div class="side-view-empty">${escapeHtml(t("No chats found."))}</div>`;
       return;
@@ -5114,6 +5031,7 @@ function openProfileManagement() {
     </div>
     <div class="pm-pane" data-pane="export" hidden>
       <p class="pm-hint">${escapeHtml(t("Write this profile — messages, contacts and keys — into a backup file. The profile stays signed in."))}</p>
+      <p class="pm-hint" data-backup-confidentiality>${escapeHtml(t("Backup confidentiality: a passphrase encrypts the exported database, while attachments inside the TAR remain plaintext. For confidential backup storage, encrypt the whole archive externally (for example with age or GPG) or store it on encrypted media."))}</p>
       <input class="text-field" data-dest placeholder="${escapeHtml(t("Choose a folder…"))}" readonly>
       <input class="text-field" data-pass type="password" minlength="6" placeholder="${escapeHtml(t("Passphrase (optional, min 6 chars)"))}" autocomplete="new-password">
       <div class="pm-actions"><button type="button" class="btn-primary" data-export disabled>${escapeHtml(t("Export backup"))}</button></div>
@@ -6281,24 +6199,27 @@ async function shareAccountSettled(ms = 20000) {
   return !state.accountChanging;
 }
 
-// The full chat list of the current profile. state.chats is it unless the
-// chat-list search narrowed it, it has not loaded (only the diagnostics
-// row), or it is windowed (#682: id-only stubs beyond the hydrated rows) —
-// then hydrate / ask the core directly.
+// The full chat list of the current profile, minus the hidden Velta
+// Diagnostics row (same filter as visibleChats). state.chats is it unless
+// the chat-list search narrowed it, it has not loaded yet, or it is
+// windowed (#682: id-only stubs beyond the hydrated rows) — then hydrate /
+// ask the core directly.
 async function shareChatList(epoch) {
-  const loaded = state.chats.filter(c => c.id !== DIAGNOSTICS_CHAT_ID);
-  if (loaded.length && !state.query && !chatItemCache?.windowed) return state.chats;
+  const listed = () => state.chats.filter(c => c.id !== DIAGNOSTICS_CHAT_ID);
+  const loaded = listed();
+  if (loaded.length && !state.query && !chatItemCache?.windowed) return loaded;
   try {
     if (!state.query) {
       if (chatItemCache?.windowed) await ensureFullChatList();
       else await refreshChatList();
-      if (state.chats.some(c => c.id !== DIAGNOSTICS_CHAT_ID) && !chatItemCache?.windowed) return state.chats;
+      const refreshed = listed();
+      if (refreshed.length && !chatItemCache?.windowed) return refreshed;
     }
     const chats = await core.getChatList({});
     return accountIsCurrent(epoch) ? chats : [];
   } catch (err) {
     console.warn("share: chat list failed:", err);
-    return state.chats;
+    return listed();
   }
 }
 
@@ -6999,6 +6920,23 @@ function rebuildDrawer() {
 function openPrivacySecurity() {
   const body = document.createElement("div");
   body.innerHTML = `
+    <div class="ps-storage-card" data-storage-box hidden>
+      <div class="ps-storage-title" data-storage-title></div>
+      <p class="pm-hint" data-storage-desc></p>
+      <div class="pm-progress" data-storage-progress hidden></div>
+      <div class="pm-actions">
+        <button type="button" class="btn-primary" data-storage-convert hidden>${escapeHtml(t("Convert to upstream-compatible storage"))}</button>
+        <button type="button" class="btn-text" data-storage-cancel hidden>${escapeHtml(t("Cancel"))}</button>
+        <button type="button" class="btn-text" data-storage-opt-in hidden>${escapeHtml(t("Switch to Velta-only encrypted storage"))}</button>
+      </div>
+    </div>
+    <div class="ps-storage-card" data-legacy-box hidden>
+      <div class="ps-storage-title">${escapeHtml(t("Previous encrypted profiles"))}</div>
+      <p class="pm-hint" data-legacy-desc></p>
+      <div class="pm-actions">
+        <button type="button" class="btn-text" data-legacy-delete style="color:var(--danger)">${escapeHtml(t("Delete old encrypted profiles"))}</button>
+      </div>
+    </div>
     <div style="display:grid;gap:8px" data-applock-box>
       <p class="pm-hint" data-applock-status></p>
       <p class="pm-hint" data-blob-status hidden></p>
@@ -7033,6 +6971,108 @@ function openPrivacySecurity() {
     </div>
   `;
   const cleanups = [];
+  /* -- Profile storage mode & non-destructive migration (#889) -- */
+  const storageBox = body.querySelector("[data-storage-box]");
+  const legacyBox = body.querySelector("[data-legacy-box]");
+  const applockBoxEl = body.querySelector("[data-applock-box]");
+  const storageShell = tauriInvoke();
+  if (storageBox && storageShell) {
+    const titleEl = storageBox.querySelector("[data-storage-title]");
+    const descEl = storageBox.querySelector("[data-storage-desc]");
+    const progEl = storageBox.querySelector("[data-storage-progress]");
+    const convertBtn = storageBox.querySelector("[data-storage-convert]");
+    const cancelBtn = storageBox.querySelector("[data-storage-cancel]");
+    const optInBtn = storageBox.querySelector("[data-storage-opt-in]");
+    const legacyDesc = legacyBox.querySelector("[data-legacy-desc]");
+    const legacyDelBtn = legacyBox.querySelector("[data-legacy-delete]");
+    const fmtBytes = (n) => {
+      if (!n || n < 1024) return `${n || 0} B`;
+      if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+      if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+      return `${(n / 1073741824).toFixed(2)} GB`;
+    };
+    const refreshStorage = async () => {
+      try {
+        const st = await storageShell("get_storage_status");
+        if (!st) return;
+        storageBox.hidden = false;
+        const isStd = st.mode === "standard";
+        titleEl.textContent = isStd
+          ? t("Standard upstream-compatible storage")
+          : t("Velta-only encrypted storage");
+        descEl.textContent = isStd
+          ? t("Profiles use standard SQLite and attachment formats readable by stock Delta Chat, relying on OS or full-disk encryption (BitLocker, FileVault, LUKS, or OS file-based encryption) below the app.")
+          : t("Velta-only encrypted storage — moving this profile to another client requires backup/restore migration. Velta still supports and opens this profile.");
+        convertBtn.hidden = !st.can_convert;
+        optInBtn.hidden = !isStd;
+        if (applockBoxEl) applockBoxEl.hidden = isStd;
+        if (st.legacy && st.legacy.exists) {
+          legacyBox.hidden = false;
+          legacyDesc.textContent = t("Your previous Velta-only encrypted profiles are still kept on disk ({size}). Only after verifying your chats and attachments in standard storage, delete the old encrypted copy.", { size: fmtBytes(st.legacy.size_bytes) });
+        } else {
+          legacyBox.hidden = true;
+        }
+      } catch {}
+    };
+    const unlistenMig = window.__TAURI__?.event?.listen?.("velta-storage-migration", (ev) => {
+      const p = ev?.payload;
+      if (!p) return;
+      progEl.hidden = false;
+      const step = p.total ? ` (${p.done}/${p.total})` : "";
+      progEl.textContent = `${p.detail || p.stage}${step}`;
+    });
+    cleanups.push(() => { Promise.resolve(unlistenMig).then((u) => u?.()).catch(() => {}); });
+    convertBtn.addEventListener("click", async () => {
+      convertBtn.disabled = true;
+      cancelBtn.hidden = false;
+      progEl.hidden = false;
+      progEl.textContent = t("Starting non-destructive conversion…");
+      try {
+        const rep = await storageShell("convert_to_standard_storage");
+        toast(t("Converted {count} profile(s) to upstream-compatible storage. Your old encrypted profiles were preserved until you delete them.", { count: String(rep?.accounts_migrated ?? 0) }), 8000);
+        await refreshStorage();
+        setTimeout(() => location.reload(), 600);
+      } catch (err) {
+        errToast(String(err?.message || err), 8000);
+        progEl.hidden = true;
+      } finally {
+        convertBtn.disabled = false;
+        cancelBtn.hidden = true;
+      }
+    });
+    cancelBtn.addEventListener("click", () => {
+      storageShell("cancel_storage_migration").catch(() => {});
+      progEl.textContent = t("Cancelling… original profiles will remain untouched.");
+    });
+    optInBtn.addEventListener("click", async () => {
+      if (!window.confirm(t("Switch to Velta-only encrypted storage? Moving an encrypted profile to another client requires backup/restore migration."))) return;
+      optInBtn.disabled = true;
+      try {
+        await storageShell("set_storage_mode_encrypted");
+        toast(t("Switched to Velta-only encrypted storage."), 5000);
+        await refreshStorage();
+        setTimeout(() => location.reload(), 600);
+      } catch (err) {
+        errToast(String(err?.message || err), 8000);
+      } finally {
+        optInBtn.disabled = false;
+      }
+    });
+    legacyDelBtn.addEventListener("click", async () => {
+      if (!window.confirm(t("Permanently delete the old Velta-only encrypted profiles? Only do this after verifying your messages, attachments, and keys in standard storage."))) return;
+      legacyDelBtn.disabled = true;
+      try {
+        const freed = await storageShell("delete_legacy_encrypted_profiles");
+        toast(t("Deleted old encrypted profiles ({size} freed).", { size: fmtBytes(freed) }), 6000);
+        await refreshStorage();
+      } catch (err) {
+        errToast(String(err?.message || err), 8000);
+      } finally {
+        legacyDelBtn.disabled = false;
+      }
+    });
+    refreshStorage();
+  }
   /* -- app-lock PIN + auto-lock (#178 phase 4, native shell) -- */
   const applockBox = body.querySelector("[data-applock-box]");
   if (applockBox) {
@@ -8204,6 +8244,22 @@ async function openRelaysModal() {
       off.className = "p2p-hint"; off.style.color = "var(--danger)";
       off.textContent = t("All relays are paused — the profile is offline until one is enabled.");
       listEl.appendChild(off);
+    }
+    if (core.resetRelayKarma) {
+      const reset = document.createElement("button");
+      reset.type = "button";
+      reset.className = "btn-text";
+      reset.textContent = t("Reset relay scores");
+      reset.addEventListener("click", async () => {
+        try {
+          await core.resetRelayKarma();
+          toast(t("Relay scores cleared"));
+          refresh();
+        } catch (err) {
+          toast(String(err?.message || err));
+        }
+      });
+      listEl.appendChild(reset);
     }
   };
   // Live refresh when the core reports a transport change (local or synced

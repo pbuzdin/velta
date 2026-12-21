@@ -116,6 +116,32 @@ test("rpc-core getMessages reports hasNewer for a window that stops short of the
   assert.equal(next.hasNewer, false);
 });
 
+test("rpc-core getMessages uses get_chat_history_page and does not load the full id list", async () => {
+  const ids = [10, 11, 12];
+  const { core, calls } = rpcFixture({
+    get_chat_history_page: (_account, _chat, beforeId, afterId, aroundId, fromId, before, limit) => {
+      assert.equal(beforeId, 11);
+      assert.equal(afterId, null);
+      assert.equal(aroundId, null);
+      assert.equal(fromId, null);
+      assert.equal(before, 10);
+      assert.equal(limit, 2);
+      return {
+        ids: [10],
+        hasOlder: false,
+        hasNewer: true,
+        messages: { 10: coreMsg(10) },
+      };
+    },
+  });
+  const page = await core.getMessages(7, { beforeId: 11, limit: 2 });
+  assert.deepEqual(page.messages.map(m => m.id), [10]);
+  assert.equal(page.hasMore, false);
+  assert.equal(page.hasNewer, true);
+  assert.equal(calls.some(c => c[0] === "get_message_ids"), false);
+  assert.equal(calls.some(c => c[0] === "get_messages"), false);
+});
+
 test("rpc-core markSeen marks exactly the given ids on the entry account and drops the event after a switch", async () => {
   let release;
   const { core, calls, events } = rpcFixture({

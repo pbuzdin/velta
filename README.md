@@ -682,7 +682,7 @@ management…** row in the settings list.
   25 MB).
 - **Export backup** — writes the whole profile (messages, contacts, keys)
   into a timestamped `.tar` in a folder you choose, with an optional
-  passphrase (min 6 chars). The profile stays signed in; import via the
+  passphrase (min 6 chars). Note on backup confidentiality: the passphrase encrypts the exported database, while attachments inside the TAR remain plaintext — for confidential backup storage, encrypt the whole archive externally (for example with `age` or GPG) or store it on encrypted media. The profile stays signed in; import via the
   restore option on the splash. A failed or empty import removes the new
   profile. The app reloads only after the core has saved the imported state.
   On Android the backup file is kept unless the write finishes. In the browser PWA there is no folder
@@ -1311,18 +1311,16 @@ The chat info sheet carries the per-chat actions:
 
 The pinned "Velta Diagnostics" chat collects startup, core and error
 diagnostics in a screencap-visible console style — no adb or logcat needed.
-Its action bar carries two switches: **Logging** freezes/resumes the shell
-log (`velta.log`, default off; `boot:` heartbeats still write), and
-**DevTools** opens the WebView inspector on Windows or enables remote
-debugging (`chrome://inspect` over USB) on Android. About Velta has the
-same logging switch plus Copy log / Share. The same bar offers a
+It is not listed in the chat list (not in All, System or any other
+category); open it from About Velta → **Open diagnostics log**. About Velta
+also has the **Logging** switch that freezes/resumes the shell log
+(`velta.log`, default off; `boot:` heartbeats still write), plus Copy log /
+Share. The same bar offers a
 "Restart: Core | UI" recovery group and a pause/play toggle that freezes
 the live log (events keep being recorded while paused). **Errors**,
-**Warnings**, and **Info** checkboxes hide the other lines. **Copy**
-puts the lines still on screen on the clipboard. **Copy link** copies a
-`velta://diagnostics?show=error&copy=1` link for the boxes that are
-checked. The person who opens that link lands in this chat with the
-same filter, and the matching lines are copied so they can paste them
+**Warnings**, and **Info** checkboxes hide the other lines. A
+`velta://diagnostics?show=error&copy=1` link opens this chat with the
+matching filter, and the matching lines are copied so they can be pasted
 back.
 
 </details>
@@ -1821,7 +1819,8 @@ by value with their integration notes — lives in
 │           ├── lib.rs          # Tauri commands + Android in-process core
 │           ├── sidecar.rs      # Windows/macOS rpc-server spawn + JSON-RPC routing
 │           ├── push.rs         # UnifiedPush JNI (endpoint, wakeup, status)
-│           ├── db_key.rs       # VELTA_DB_KEY install_env + DEK
+│           ├── db_key.rs       # storage mode (standard vs Velta-only) + DEK
+│           ├── standard_migration.rs # non-destructive migration to standard storage (#889)
 │           ├── log.rs          # bounded logger; default off; boot: always writes
 │           ├── p2p.rs          # local chat engine (iroh QUIC pairing + 1:1 chat)
 │           ├── proxy.rs        # saved SOCKS5 proxies + shared proxy_url keeper

@@ -165,6 +165,74 @@ fn get_db_key_issue() -> Option<&'static str> {
     *DB_KEY_ISSUE.lock().unwrap()
 }
 
+// ---- Storage mode & non-destructive migration (#889) ----------------------
+
+#[tauri::command]
+fn get_storage_status(app: tauri::AppHandle) -> serde_json::Value {
+    let dir = accounts_dir(&app);
+    let mode = db_key::storage_mode(&dir);
+    let has_encrypted = db_key::has_encrypted_profiles(&dir);
+    let legacy = db_key::legacy_encrypted_info(&dir);
+    serde_json::json!({
+        "mode": mode.as_str(),
+        "has_encrypted": has_encrypted,
+        "legacy": legacy,
+        "can_convert": mode == db_key::StorageMode::VeltaEncrypted || has_encrypted,
+    })
+}
+
+/// Explicitly opt into Velta-only encrypted storage (SQLCipher + VLTA).
+/// Not the upstream-compatible default (#889).
+#[tauri::command]
+async fn set_storage_mode_encrypted(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = accounts_dir(&app);
+    db_key::write_storage_mode(&dir, db_key::StorageMode::VeltaEncrypted)?;
+    #[cfg(not(target_os = "android"))]
+    {
+        sidecar::stop_sidecar();
+        // Same interrupted-cutover sweep as the boot path (#889 review): the
+        // mode switch must read a filesystem the cutover left consistent.
+        match standard_migration::sweep_interrupted_cutover(&dir) {
+            Ok(outcome) if outcome != standard_migration::CutoverSweep::Clean => {
+                log(&format!("interrupted-cutover sweep: {outcome:?}"));
+            }
+            Err(e) => log(&format!("interrupted-cutover sweep failed: {e}")),
+            _ => {}
+        }
+        let identifier = app.config().identifier.clone();
+        let dir_clone = dir.clone();
+        let (key, issue, _locked) = tauri::async_runtime::spawn_blocking(move || {
+            db_key::startup_with_progress(&dir_clone, identifier.as_str(), &|_, _| {})
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        set_db_key_issue(issue);
+        sidecar::spawn_sidecar(&app, key, false);
+        *DB_LOCK_STATUS.lock().unwrap() = None;
+        probe_db_lock(app.clone()).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn convert_to_standard_storage(
+    app: tauri::AppHandle,
+) -> Result<standard_migration::MigrationReport, String> {
+    standard_migration::convert_to_standard_storage(app).await
+}
+
+#[tauri::command]
+fn cancel_storage_migration() {
+    standard_migration::cancel();
+}
+
+#[tauri::command]
+fn delete_legacy_encrypted_profiles(app: tauri::AppHandle) -> Result<u64, String> {
+    let dir = accounts_dir(&app);
+    db_key::delete_legacy_encrypted(&dir)
+}
+
+
 /// After the sidecar is up: ask it which accounts are actually open. A
 /// closed account (wrong/missing key, or a failed migration earlier this
 /// session) errors its first config read — those ids go to the locked
@@ -1612,6 +1680,7 @@ mod scheduled_store;
 // keychain (keyring) and passes it to the sidecar; Android keeps it in the
 // Keystore (VeltaKeystore.kt via JNI) and sets it in-process.
 mod db_key;
+mod standard_migration;
 #[cfg(windows)]
 mod win_hello;
 
@@ -5034,48 +5103,6 @@ fn read_log_file() -> String {
     crate::log::read_tail()
 }
 
-// Diagnostics chat "DevTools" switch.
-// Desktop: opens/closes the WebView inspector (the `devtools` cargo feature
-// is enabled in all builds). Android: flips WebView remote debugging —
-// chrome://inspect over USB. The static setWebContentsDebuggingEnabled call
-// MUST run on the Android UI thread (off-thread it throws the Java exception
-// from issue #12), so Rust posts the flag through org/velta/DevTools.kt,
-// which hops to the main looper.
-#[tauri::command]
-fn set_devtools(_app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    #[cfg(target_os = "android")]
-    {
-        let vm_guard = APP_JAVA_VM.lock().unwrap();
-        let vm = vm_guard.as_ref().ok_or("jvm was not handed over yet")?;
-        let mut env = vm
-            .attach_current_thread()
-            .map_err(|e| format!("jvm attach: {e}"))?;
-        let class = env
-            .find_class("org/velta/DevTools")
-            .map_err(|e| format!("DevTools class: {e}"))?;
-        env.call_static_method(
-            &class,
-            "set",
-            "(Z)V",
-            &[jni::objects::JValue::Bool(enabled as u8)],
-        )
-        .map_err(|e| format!("DevTools.set: {e}"))?;
-        Ok(())
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let Some(win) = _app.get_webview_window("main") else {
-            return Err("main window not found".into());
-        };
-        if enabled {
-            win.open_devtools();
-        } else {
-            win.close_devtools();
-        }
-        Ok(())
-    }
-}
-
 #[tauri::command]
 fn take_opened_urls() -> Vec<String> {
     std::mem::take(&mut *OPENED_URLS.lock().unwrap())
@@ -5350,6 +5377,17 @@ async fn rpc(request: String, state: State<'_, RpcState>) -> Result<String, Stri
 #[cfg(not(target_os = "android"))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) async fn sidecar_call(app: &tauri::AppHandle, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    sidecar_call_with_timeout(app, method, params, std::time::Duration::from_secs(30)).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) async fn sidecar_call_with_timeout(
+    app: &tauri::AppHandle,
+    method: &str,
+    params: serde_json::Value,
+    timeout: std::time::Duration,
+) -> Result<serde_json::Value, String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let state = app.try_state::<RpcState>().ok_or("Delta Chat core sidecar is not running")?;
@@ -5367,12 +5405,12 @@ pub(crate) async fn sidecar_call(app: &tauri::AppHandle, method: &str, params: s
         state.web_pending.lock().unwrap().remove(&id);
         return Err(e);
     }
-    let line = match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
+    let line = match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(line)) => line,
         Ok(Err(_)) => return Err("rpc response channel dropped (sidecar restart?)".to_string()),
         Err(_) => {
             state.web_pending.lock().unwrap().remove(&id);
-            return Err(format!("{method}: no answer from the core (30s)"));
+            return Err(format!("{method}: no answer from the core ({}s)", timeout.as_secs()));
         }
     };
     let mut v: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
@@ -7018,6 +7056,18 @@ pub fn run() {
                 );
                 let _ = std::thread::Builder::new().name("desktop-boot".into()).spawn(move || {
                     let _boot_guard = boot_guard;
+                    // #889 review: a cutover killed between two renames can
+                    // leave the accounts root without accounts.toml (upstream
+                    // then boots factory-fresh over an empty root, or refuses
+                    // a non-empty one and never opens). Complete or roll back
+                    // deterministically BEFORE any key/mode decision.
+                    match standard_migration::sweep_interrupted_cutover(&accounts) {
+                        Ok(outcome) if outcome != standard_migration::CutoverSweep::Clean => {
+                            log(&format!("boot: interrupted-cutover sweep: {outcome:?}"));
+                        }
+                        Err(e) => log(&format!("boot: interrupted-cutover sweep failed: {e}")),
+                        _ => {}
+                    }
                     // #178: load the DEK from the keychain and migrate any
                     // plaintext databases BEFORE the sidecar opens them — the
                     // files must be untouched while sqlcipher_export runs. An
@@ -7111,7 +7161,7 @@ pub fn run() {
                 responder.respond(response);
             });
         })
-        .invoke_handler(tauri::generate_handler![js_log, rpc, wait_for_boot, transfer_notify, set_ui_visible, get_event_reader_mode, events_listener_ready, battery_optimization_exempt, request_battery_exemption, device_maker, get_latest_version, download_update, fetch_page_title, expand_invite_link, fetch_link_preview, relay_invite_claim, probe_relay, c3_probe::probe_c3_relay, lufi::lufi_open_file, lufi::lufi_read_slice, lufi::lufi_close_file, lufi::lufi_config, lufi::lufi_ws_open, lufi::lufi_ws_send, lufi::lufi_ws_close, lufi::lufi_delete, cryptex::cryptex_new_password, cryptex::cryptex_create, cryptex::cryptex_progress, cryptex::cryptex_cancel, cryptex::cryptex_open, cryptex::cryptex_destroy, cryptex::cryptex_fetch, allow_picked_path, list_folder_files, extract_zip_file, extract_zip_to_tree, saf_pick_tree, webxdc_begin, webxdc_end, set_notify_prefs, set_logging_enabled, read_log_file, set_devtools, open_in_app_browser, open_webview_browser, take_opened_urls, chat_link_token, get_sidecar_status, get_db_lock_status, get_db_key_issue, get_db_pin_state, set_db_pin, clear_db_pin, unlock_with_pin, lock_now, get_db_hello_state, hello_supported, set_db_hello, clear_db_hello, unlock_with_hello, biometric_state, biometric_set, set_autolock_mins, volume_encryption_status, get_accounts_dir, resolve_upload_path, stage_upload, encrypt_upload, prepare_builtin_xdc, resolve_content_uri, convert_heic_photo, prep_backup, backup_scratch_dir, publish_backup, save_attachment, save_to_collection, share_file, open_document, media_base_url, read_media_bytes, copy_image_to_clipboard, notify_incoming, install_update, get_battery_status, is_network_roaming, push::push_status, push::push_select, push::push_off, call_audio_start, call_audio_speaker, call_audio_stop, call_permission, share_text,proxy::proxy_install, proxy::proxy_list, proxy::proxy_select, proxy::proxy_rename, proxy::proxy_delete, proxy::proxy_link, proxy::proxy_status, proxy::proxy_backup_begin, proxy::proxy_backup_end, proxy::proxy_reapply, ws_transport::ws_transport_status, ws_transport::ws_transport_add, ws_transport::ws_transport_select, ws_transport::ws_transport_delete, ws_transport::ws_transport_test, p2p::p2p_status, p2p::p2p_set_enabled, p2p::p2p_set_seal, p2p::p2p_set_name, p2p::p2p_create_invite, p2p::p2p_accept_invite, p2p::p2p_send, p2p::p2p_send_file, p2p::p2p_send_folder, p2p::p2p_send_tree, p2p::p2p_send_content_uri, p2p::p2p_cancel_file, p2p::p2p_resume_file, p2p::p2p_remove_peer, p2p::p2p_messages, p2p::p2p_pair_nearby, p2p::p2p_approve_pair, p2p::p2p_group_create, p2p::p2p_group_add, p2p::p2p_group_remove, p2p::p2p_group_rename, p2p::p2p_group_disband, p2p::p2p_group_leave, p2p::p2p_group_delete, p2p::p2p_peer_groups, p2p::p2p_typing, p2p::p2p_group_send, p2p::p2p_group_send_file, p2p::p2p_group_file_retry, p2p::p2p_group_messages, xfer::xfer_offer, xfer::xfer_fetch, xfer::xfer_withdraw, xfer::xfer_status, xfer::xfer_file_size, xfer::xfer_health, scheduled::scheduled_op, scheduled::scheduled_run_due, scheduled::scheduled_exact_status, scheduled::scheduled_exact_request]);
+        .invoke_handler(tauri::generate_handler![js_log, rpc, wait_for_boot, transfer_notify, set_ui_visible, get_event_reader_mode, events_listener_ready, battery_optimization_exempt, request_battery_exemption, device_maker, get_latest_version, download_update, fetch_page_title, expand_invite_link, fetch_link_preview, relay_invite_claim, probe_relay, c3_probe::probe_c3_relay, lufi::lufi_open_file, lufi::lufi_read_slice, lufi::lufi_close_file, lufi::lufi_config, lufi::lufi_ws_open, lufi::lufi_ws_send, lufi::lufi_ws_close, lufi::lufi_delete, cryptex::cryptex_new_password, cryptex::cryptex_create, cryptex::cryptex_progress, cryptex::cryptex_cancel, cryptex::cryptex_open, cryptex::cryptex_destroy, cryptex::cryptex_fetch, allow_picked_path, list_folder_files, extract_zip_file, extract_zip_to_tree, saf_pick_tree, webxdc_begin, webxdc_end, set_notify_prefs, set_logging_enabled, read_log_file, open_in_app_browser, open_webview_browser, take_opened_urls, chat_link_token, get_sidecar_status, get_db_lock_status, get_db_key_issue, get_db_pin_state, set_db_pin, clear_db_pin, unlock_with_pin, lock_now, get_db_hello_state, hello_supported, set_db_hello, clear_db_hello, unlock_with_hello, biometric_state, biometric_set, set_autolock_mins, volume_encryption_status, get_accounts_dir, resolve_upload_path, stage_upload, encrypt_upload, prepare_builtin_xdc, resolve_content_uri, convert_heic_photo, prep_backup, backup_scratch_dir, publish_backup, save_attachment, save_to_collection, share_file, open_document, media_base_url, read_media_bytes, copy_image_to_clipboard, notify_incoming, install_update, get_battery_status, is_network_roaming, push::push_status, push::push_select, push::push_off, call_audio_start, call_audio_speaker, call_audio_stop, call_permission, share_text,proxy::proxy_install, proxy::proxy_list, proxy::proxy_select, proxy::proxy_rename, proxy::proxy_delete, proxy::proxy_link, proxy::proxy_status, proxy::proxy_backup_begin, proxy::proxy_backup_end, proxy::proxy_reapply, ws_transport::ws_transport_status, ws_transport::ws_transport_add, ws_transport::ws_transport_select, ws_transport::ws_transport_delete, ws_transport::ws_transport_test, p2p::p2p_status, p2p::p2p_set_enabled, p2p::p2p_set_seal, p2p::p2p_set_name, p2p::p2p_create_invite, p2p::p2p_accept_invite, p2p::p2p_send, p2p::p2p_send_file, p2p::p2p_send_folder, p2p::p2p_send_tree, p2p::p2p_send_content_uri, p2p::p2p_cancel_file, p2p::p2p_resume_file, p2p::p2p_remove_peer, p2p::p2p_messages, p2p::p2p_pair_nearby, p2p::p2p_approve_pair, p2p::p2p_group_create, p2p::p2p_group_add, p2p::p2p_group_remove, p2p::p2p_group_rename, p2p::p2p_group_disband, p2p::p2p_group_leave, p2p::p2p_group_delete, p2p::p2p_peer_groups, p2p::p2p_typing, p2p::p2p_group_send, p2p::p2p_group_send_file, p2p::p2p_group_file_retry, p2p::p2p_group_messages, xfer::xfer_offer, xfer::xfer_fetch, xfer::xfer_withdraw, xfer::xfer_status, xfer::xfer_file_size, xfer::xfer_health, scheduled::scheduled_op, scheduled::scheduled_run_due, scheduled::scheduled_exact_status, scheduled::scheduled_exact_request, get_storage_status, set_storage_mode_encrypted, convert_to_standard_storage, cancel_storage_migration, delete_legacy_encrypted_profiles]);
 
     builder = builder.plugin(tauri_plugin_notification::init());
 

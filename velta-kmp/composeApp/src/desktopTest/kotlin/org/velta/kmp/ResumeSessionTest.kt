@@ -54,6 +54,9 @@ open class ScriptedRpcTransport(private val script: Map<String, String>) : RpcTr
             // Profile storage asks on open. An empty list returns; a missing
             // answer hangs the coroutine until the 30 s timeout.
             "get_message_ids" to "[]",
+            // #799. Cores without the windowed page answer method-not-found;
+            // an unscripted call would hang the open instead of falling back.
+            "get_chat_history_page" to "ERROR:method not found",
             // #465: the Loop engine is sealed-by-default — the model sends
             // this on every loop init; without an answer setSeal hangs the
             // init coroutine and loopReady never sets (#473 fixture gap).

@@ -2795,6 +2795,11 @@ fieldset.eph-set { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
    columns and wrap to two lines on narrow widths (labels never truncate). */
 .ps-lock-actions > div { display: contents; }
 .ps-lock-actions button { flex: 1 1 10rem; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.ps-storage-card {
+  background: var(--bg-reply); border: 1px solid var(--border); border-radius: 10px;
+  padding: 12px; margin-bottom: 12px; color: var(--text);
+}
+.ps-storage-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
 .pm-col { flex-direction: column; margin: 10px 0; }
 .pm-progress { margin-top: 10px; font-size: 14.5px; color: var(--text-dim); }
 .modal .chat-item { margin: 0; }
@@ -2855,8 +2860,8 @@ html[data-theme="brutal"] .lang-card .lang-card-on { border: 2px solid var(--nb-
 .bat-dkma:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
 .btn-text:has(> svg) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .btn-text > svg { width: 18px; height: 18px; flex: none; }
-/* Diagnostics chat switches (Logging / DevTools): same size and tone as the
-   .btn-text actions they share the #diagnostic-actions bar with. */
+/* Diagnostics chat level checkboxes (Errors / Warnings / Info) in the
+   #diagnostic-actions bar. */
 #diagnostic-actions { flex-wrap: wrap; align-items: center; }
 .diag-filter { display: inline-flex; flex-wrap: wrap; align-items: center; }
 .diag-filter .diag-switch { padding: 8px; }

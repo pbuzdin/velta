@@ -1613,6 +1613,11 @@ export class JsonRpcCore extends EventTarget {
     return result;
   }
 
+  // #896: this device's relay scores and network salt.
+  async resetRelayKarma() {
+    return this._call("reset_relay_karma", this.accountId);
+  }
+
   // Pin/unpin a message (core 2.59+ pinned-messages API; works in group and
   // private chats). MessagePinned/MessageUnpinned events arrive as
   // "pinned-changed".
@@ -1844,11 +1849,31 @@ export class JsonRpcCore extends EventTarget {
   // unread message or read marker). An anchor id that is not in the chat
   // falls back to the newest page. hasMore = older messages exist,
   // hasNewer = newer messages exist.
+  // #799: one get_chat_history_page (ids + messages, no full id list) when
+  // the core has it. Older cores throw method-not-found and take the
+  // get_message_ids path below.
   async getMessages(chatId, { beforeId = null, afterId = null, aroundId = null, before = 10, limit = 40, fresh = false } = {}) {
     const { accountId, accountEpoch } = this;
-    let ids = fresh && this._isCurrentAccount(accountEpoch)
-      ? await this._refreshMessageIdTail(chatId)
-      : await this.getMessageIds(chatId);
+    // Skip the await once the method is known missing, so an in-flight
+    // getMessages still issues get_message_ids on the entry account before
+    // a switch can land (same turn as the old path).
+    if (!this._noChatHistoryPage) {
+      const paged = await this._chatHistoryPage(chatId, { beforeId, afterId, aroundId, before, limit }, accountId);
+      if (paged) {
+        await this._hydrateServicePeople(paged.messages, accountId);
+        return paged;
+      }
+    }
+    // A missing-method answer can arrive after a switch. Stay on the account
+    // this load started on, and do not write the new account's id cache.
+    let ids;
+    if (!this._isCurrentAccount(accountEpoch)) {
+      ids = await this._call("get_message_ids", accountId, chatId, false, false);
+    } else {
+      ids = fresh
+        ? await this._refreshMessageIdTail(chatId)
+        : await this.getMessageIds(chatId);
+    }
     let { start, end } = pageBounds(ids, { beforeId, afterId, aroundId, before, limit });
     let page = ids.slice(start, end);
     if (!page.length) return { messages: [], hasMore: start > 0, hasNewer: end < ids.length };
@@ -1864,6 +1889,31 @@ export class JsonRpcCore extends EventTarget {
     }
     await this._hydrateServicePeople(messages, accountId);
     return { messages, hasMore: start > 0, hasNewer: end < ids.length };
+  }
+
+  // #799. null = this core has no get_chat_history_page; the caller uses
+  // the full id list. A real RPC failure still throws.
+  async _chatHistoryPage(chatId, { beforeId = null, afterId = null, aroundId = null, before = 10, limit = 40 } = {}, accountId = this.accountId) {
+    if (this._noChatHistoryPage) return null;
+    try {
+      const raw = await this._call(
+        "get_chat_history_page", accountId, chatId,
+        beforeId ?? null, afterId ?? null, aroundId ?? null, null, before, limit,
+      );
+      const ids = raw?.ids || [];
+      return {
+        messages: this._mapLoaded(raw?.messages ?? {}, ids),
+        hasMore: !!raw?.hasOlder,
+        hasNewer: !!raw?.hasNewer,
+      };
+    } catch (error) {
+      const msg = String(error?.message || error);
+      if (/method not found|-32601|unknown method|Unexpected RPC/i.test(msg)) {
+        this._noChatHistoryPage = true;
+        return null;
+      }
+      throw error;
+    }
   }
 
   // Gallery index for the chat info view: message ids of the given core

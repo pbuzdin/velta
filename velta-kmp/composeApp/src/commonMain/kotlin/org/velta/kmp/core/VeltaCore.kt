@@ -15,6 +15,13 @@ import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 
+/** One `get_chat_history_page` window (#799). Messages are in chat order. */
+data class ChatHistoryPage(
+    val messages: List<MessageObject>,
+    val hasOlder: Boolean,
+    val hasNewer: Boolean,
+)
+
 /**
  * Typed facade over the P1 JSON-RPC surface (see issue #192):
  * account + transport setup, io, chat list, messages, events.
@@ -32,6 +39,8 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
     }
 
     val raw: RpcClient get() = client
+
+    private var historyPageMissing = false
 
     suspend fun systemInfo(): JsonObject =
         client.call("get_system_info").let { it as? JsonObject } ?: JsonObject(emptyMap())
@@ -611,6 +620,11 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         )
     }
 
+    /** rpc-core resetRelayKarma (#896): drop this device's relay scores. */
+    suspend fun resetRelayKarma(accountId: Long) {
+        client.call("reset_relay_karma", RpcClient.params(RpcClient.param(accountId)))
+    }
+
     /** rpc-core editMessage. */
     suspend fun sendEditRequest(accountId: Long, messageId: Long, text: String) {
         client.call(
@@ -958,6 +972,59 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
             // NOT "Message". LoadingError entries are dropped here.
             if (message.kind == "message") message else null
         }
+    }
+
+    /**
+     * #799. One history window, oldest first, without the chat's full id list.
+     * Null when this core has no `get_chat_history_page` (callers use [messageIds]).
+     * A real RPC error still throws.
+     */
+    suspend fun chatHistoryPage(
+        accountId: Long,
+        chatId: Long,
+        beforeId: Long? = null,
+        afterId: Long? = null,
+        aroundId: Long? = null,
+        fromId: Long? = null,
+        before: Int = 10,
+        limit: Int = 40,
+    ): ChatHistoryPage? {
+        if (historyPageMissing) return null
+        val idArg = { id: Long? -> if (id != null && id > 0L) RpcClient.param(id) else RpcClient.nullParam() }
+        val result = try {
+            client.call(
+                "get_chat_history_page",
+                RpcClient.params(
+                    RpcClient.param(accountId),
+                    RpcClient.param(chatId),
+                    idArg(beforeId),
+                    idArg(afterId),
+                    idArg(aroundId),
+                    idArg(fromId),
+                    RpcClient.param(before),
+                    RpcClient.param(limit),
+                ),
+            )
+        } catch (e: RpcException) {
+            val missing = e.code == -32601 ||
+                e.message?.contains("method not found", ignoreCase = true) == true ||
+                e.message?.contains("unknown method", ignoreCase = true) == true
+            if (!missing) throw e
+            historyPageMissing = true
+            return null
+        }
+        val obj = result as? JsonObject ?: return ChatHistoryPage(emptyList(), hasOlder = false, hasNewer = false)
+        val ids = (obj["ids"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.content?.toLongOrNull()
+        } ?: emptyList()
+        val loaded = obj["messages"] as? JsonObject
+        val messages = ids.mapNotNull { id ->
+            val value = loaded?.get(id.toString()) ?: return@mapNotNull null
+            val message = client.json.decodeFromString(MessageObject.serializer(), value.toString())
+            if (message.kind == "message") message else null
+        }
+        val flag = { key: String -> (obj[key] as? JsonPrimitive)?.boolean == true }
+        return ChatHistoryPage(messages, hasOlder = flag("hasOlder"), hasNewer = flag("hasNewer"))
     }
 
     /** Core patch #167. Map of parent message id → reply count for the whole chat.

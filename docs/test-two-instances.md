@@ -114,7 +114,7 @@ are up.
   process whose `ExecutablePath` matches the run directory.
 - **Logs are shared.** All instances (and your real install) write the same
   `%LOCALAPPDATA%\Velta\logs\velta.log`. Per-instance logging is toggled in
-  Diagnostics → Logging.
+  About Velta → Logging.
 - **Account databases are encrypted at rest** — read account state from the
   UI/diagnostics, not from the sqlite files.
 - **Profiles persist** across restarts in
