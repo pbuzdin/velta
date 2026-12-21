@@ -101,7 +101,7 @@ impl Summary {
             )
             .await?
             {
-                Some(note) => format!("{reaction} \"{note}\""),
+                Some(note) => format!("{reaction} — {note}"),
                 None => reaction,
             };
             return Ok(Summary {

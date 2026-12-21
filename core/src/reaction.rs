@@ -1685,13 +1685,27 @@ So clean  ",
             Some("Love this! So clean")
         );
 
-        // Chat-list summary should include the note.
+        // Chat-list summary should include the note. The note is separated
+        // from the emoji by an em dash — wrapping it in quotes would render
+        // unbalanced quotes when the note itself contains '"'.
         let chatlist = Chatlist::try_load(alice, 0, None, None).await?;
         let summary = chatlist.get_summary(alice, 0, None).await?;
         assert!(
-            summary.text.contains("Love this! So clean"),
-            "expected summary to include reaction note, got: {}",
+            summary.text.contains("🔥 — Love this! So clean"),
+            "expected summary to include the reaction note, got: {}",
             summary.text
+        );
+
+        // A note containing quotes must not unbalance the preview.
+        send_reaction_with_note(bob, bob_msg.id, "🚀", Some("He said \"hi\"")).await?;
+        let quoted_note_sent = bob.pop_sent_msg().await;
+        receive_imf(alice, quoted_note_sent.payload().as_bytes(), false).await?;
+        let quoted_chatlist = Chatlist::try_load(alice, 0, None, None).await?;
+        let quoted_summary = quoted_chatlist.get_summary(alice, 0, None).await?;
+        assert!(
+            quoted_summary.text.contains("🚀 — He said \"hi\""),
+            "expected a note with quotes to stay balanced, got: {}",
+            quoted_summary.text
         );
 
         // 3. Updating reaction without a note clears the note.
