@@ -12375,10 +12375,7 @@ async fn velta_karma_cool(context: &Context, transport_id: u32) -> Result<()> {
 }
 
 async fn velta_cooled_ids(context: &Context) -> Result<std::collections::BTreeSet<u32>> {
-    let exists = context
-        .sql
-        .table_exists("velta_smtp_cooldown")
-        .await?;
+    let exists = context.sql.table_exists("velta_smtp_cooldown").await?;
     if !exists {
         return Ok(std::collections::BTreeSet::new());
     }
@@ -12771,9 +12768,13 @@ pub(crate) enum SendOutcome {
     /// Bound relay did not connect. `connect_failures_bound` moves.
     BoundRelayUnreachable,
     /// SMTP 4xx, or a relay 5xx that rotated and left the message queued.
-    TransientReject { code: u16 },
+    TransientReject {
+        code: u16,
+    },
     /// Recipient 5xx, or the time budget ran out.
-    PermanentReject { code: u16 },
+    PermanentReject {
+        code: u16,
+    },
     /// The connection dropped after we may have sent DATA.
     Ambiguous,
 }
@@ -13762,8 +13763,11 @@ pub(crate) async fn send_smtp_messages(context: &Context, connection: &mut Smtp)
         // Tried and not scheduled (offline, or no relay). Look again later.
         // Counters did not move.
         return Err(VeltaDeferred(30).into());
-    /* Retired #394 quilt markers, kept after #896 moved the decision
-       onto the message clock. Not executed.
+        // Retired #394 quilt markers, kept after #896 moved the decision
+        // onto the message clock. Not executed. Raw string: rustfmt must
+        // not reindent these, verify matches them byte for byte.
+        #[allow(dead_code)]
+        const VELTA_RETIRED_394_MARKERS: &str = r#"
 if velta_bound_unreachable(
 
 velta_release_bind(smtp);
@@ -13787,7 +13791,7 @@ velta_clear_bind(context, msg_id).await?;
 Err(err) if err.is::<VeltaBoundPending>()
 
 if velta_bound_pending {
-    */
+"#;
     }
     Ok(())
 }
@@ -14092,7 +14096,10 @@ async fn test_velta_bound_row_waits_then_fails() -> Result<()> {
     assert_eq!(
         alice
             .sql
-            .count("SELECT reject_failures FROM smtp2 WHERE msg_id=?", (msg.id,))
+            .count(
+                "SELECT reject_failures FROM smtp2 WHERE msg_id=?",
+                (msg.id,)
+            )
             .await?,
         0
     );
@@ -14172,12 +14179,16 @@ async fn test_velta_karma_outage_decay_and_reset() -> Result<()> {
 
     super::velta_karma_flush_connect(t, &[(id_bar, super::VELTA_KARMA_HEAVY)], true).await;
     assert_eq!(
-        t.sql.count("SELECT COUNT(*) FROM velta_smtp_karma", ())
+        t.sql
+            .count("SELECT COUNT(*) FROM velta_smtp_karma", ())
             .await?,
         1
     );
     assert!(super::velta_karma_gap_holds(10, true));
-    assert!(!super::velta_karma_gap_holds(super::VELTA_KARMA_MARGIN, true));
+    assert!(!super::velta_karma_gap_holds(
+        super::VELTA_KARMA_MARGIN,
+        true
+    ));
     assert!(!super::velta_karma_gap_holds(10, false));
 
     let now = crate::tools::time();
@@ -14202,7 +14213,11 @@ async fn test_velta_karma_outage_decay_and_reset() -> Result<()> {
 
     super::velta_karma_reset(t).await?;
     assert!(!t.sql.table_exists("velta_smtp_karma").await?);
-    assert!(t.get_ui_config(super::VELTA_KARMA_SALT_KEY).await?.is_none());
+    assert!(
+        t.get_ui_config(super::VELTA_KARMA_SALT_KEY)
+            .await?
+            .is_none()
+    );
     assert!(t.get_ui_config(super::VELTA_KARMA_KEY).await?.is_none());
     let _ = id_foo;
     Ok(())

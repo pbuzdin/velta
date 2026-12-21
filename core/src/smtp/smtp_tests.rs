@@ -392,7 +392,10 @@ async fn test_velta_bound_row_waits_then_fails() -> Result<()> {
     assert_eq!(
         alice
             .sql
-            .count("SELECT reject_failures FROM smtp2 WHERE msg_id=?", (msg.id,))
+            .count(
+                "SELECT reject_failures FROM smtp2 WHERE msg_id=?",
+                (msg.id,)
+            )
             .await?,
         0
     );
@@ -984,12 +987,16 @@ async fn test_velta_karma_outage_decay_and_reset() -> Result<()> {
 
     super::velta_karma_flush_connect(t, &[(id_bar, super::VELTA_KARMA_HEAVY)], true).await;
     assert_eq!(
-        t.sql.count("SELECT COUNT(*) FROM velta_smtp_karma", ())
+        t.sql
+            .count("SELECT COUNT(*) FROM velta_smtp_karma", ())
             .await?,
         1
     );
     assert!(super::velta_karma_gap_holds(10, true));
-    assert!(!super::velta_karma_gap_holds(super::VELTA_KARMA_MARGIN, true));
+    assert!(!super::velta_karma_gap_holds(
+        super::VELTA_KARMA_MARGIN,
+        true
+    ));
     assert!(!super::velta_karma_gap_holds(10, false));
 
     let now = crate::tools::time();
@@ -1014,7 +1021,11 @@ async fn test_velta_karma_outage_decay_and_reset() -> Result<()> {
 
     super::velta_karma_reset(t).await?;
     assert!(!t.sql.table_exists("velta_smtp_karma").await?);
-    assert!(t.get_ui_config(super::VELTA_KARMA_SALT_KEY).await?.is_none());
+    assert!(
+        t.get_ui_config(super::VELTA_KARMA_SALT_KEY)
+            .await?
+            .is_none()
+    );
     assert!(t.get_ui_config(super::VELTA_KARMA_KEY).await?.is_none());
     let _ = id_foo;
     Ok(())

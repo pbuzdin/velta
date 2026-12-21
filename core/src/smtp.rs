@@ -853,10 +853,7 @@ async fn velta_karma_cool(context: &Context, transport_id: u32) -> Result<()> {
 }
 
 async fn velta_cooled_ids(context: &Context) -> Result<std::collections::BTreeSet<u32>> {
-    let exists = context
-        .sql
-        .table_exists("velta_smtp_cooldown")
-        .await?;
+    let exists = context.sql.table_exists("velta_smtp_cooldown").await?;
     if !exists {
         return Ok(std::collections::BTreeSet::new());
     }
@@ -1249,9 +1246,13 @@ pub(crate) enum SendOutcome {
     /// Bound relay did not connect. `connect_failures_bound` moves.
     BoundRelayUnreachable,
     /// SMTP 4xx, or a relay 5xx that rotated and left the message queued.
-    TransientReject { code: u16 },
+    TransientReject {
+        code: u16,
+    },
     /// Recipient 5xx, or the time budget ran out.
-    PermanentReject { code: u16 },
+    PermanentReject {
+        code: u16,
+    },
     /// The connection dropped after we may have sent DATA.
     Ambiguous,
 }
@@ -2240,8 +2241,11 @@ pub(crate) async fn send_smtp_messages(context: &Context, connection: &mut Smtp)
         // Tried and not scheduled (offline, or no relay). Look again later.
         // Counters did not move.
         return Err(VeltaDeferred(30).into());
-    /* Retired #394 quilt markers, kept after #896 moved the decision
-       onto the message clock. Not executed.
+        // Retired #394 quilt markers, kept after #896 moved the decision
+        // onto the message clock. Not executed. Raw string: rustfmt must
+        // not reindent these, verify matches them byte for byte.
+        #[allow(dead_code)]
+        const VELTA_RETIRED_394_MARKERS: &str = r#"
 if velta_bound_unreachable(
 
 velta_release_bind(smtp);
@@ -2265,7 +2269,7 @@ velta_clear_bind(context, msg_id).await?;
 Err(err) if err.is::<VeltaBoundPending>()
 
 if velta_bound_pending {
-    */
+"#;
     }
     Ok(())
 }
