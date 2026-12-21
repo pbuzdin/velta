@@ -2055,11 +2055,7 @@ pub(crate) async fn send_msg_to_smtp(
     match status {
         SendResult::Retry => {
             let code = smtp.velta_reply_code;
-            let (kind, dup) = match code {
-                Some(c) if c >= 500 => ("5xx", false),
-                Some(_) => ("4xx", false),
-                None => ("ambiguous", true),
-            };
+            let (kind, dup) = velta_reject_class(code);
             velta_note_reject(context, rowid, msg_id, kind, dup).await?;
             velta_release_bind(smtp);
             return Ok(match code {
@@ -2099,6 +2095,18 @@ pub(crate) async fn send_msg_to_smtp(
                 code: smtp.velta_reply_code.unwrap_or(500),
             })
         }
+    }
+}
+
+/// The reject class of a retry: which reply family the message clock
+/// records, and whether a duplicate is still possible. A named reply
+/// (4xx or 5xx) is not ambiguous; a connection that dropped without a
+/// reply may have delivered, so it is (#896).
+fn velta_reject_class(code: Option<u16>) -> (&'static str, bool) {
+    match code {
+        Some(c) if c >= 500 => ("5xx", false),
+        Some(_) => ("4xx", false),
+        None => ("ambiguous", true),
     }
 }
 

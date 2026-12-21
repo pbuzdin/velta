@@ -2517,7 +2517,13 @@ pub async fn send_msg_sync(context: &Context, chat_id: ChatId, msg: &mut Message
         let outcome = send_msg_to_smtp(context, &mut smtp, rowid)
             .await
             .context("failed to send message, queued for later sending")?;
-        if !matches!(outcome, crate::smtp::SendOutcome::Sent) {
+        // Velta #896: `PermanentReject { code: 0 }` is the bound relay gone.
+        // The queue row is deleted and the message already failed; nothing
+        // is queued for later, so do not claim it was.
+        if !matches!(
+            outcome,
+            crate::smtp::SendOutcome::Sent | crate::smtp::SendOutcome::PermanentReject { code: 0 }
+        ) {
             bail!("failed to send message, queued for later sending");
         }
     }

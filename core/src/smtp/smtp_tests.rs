@@ -1031,6 +1031,303 @@ async fn test_velta_karma_outage_decay_and_reset() -> Result<()> {
     Ok(())
 }
 
+/// Velta #896: the reject clock. The send path maps the reply code to a
+/// class; each class records its kind on the row, an ambiguous drop keeps
+/// `dup_possible` while it may have delivered, and the 45-minute budget
+/// from the first reject deletes the row and fails the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_reject_clock_classification() -> Result<()> {
+    // The mapping `send_msg_to_smtp` applies to the reply code.
+    assert_eq!(super::velta_reject_class(Some(500)), ("5xx", false));
+    assert_eq!(super::velta_reject_class(Some(554)), ("5xx", false));
+    assert_eq!(super::velta_reject_class(Some(400)), ("4xx", false));
+    assert_eq!(super::velta_reject_class(Some(451)), ("4xx", false));
+    assert_eq!(super::velta_reject_class(None), ("ambiguous", true));
+
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    let mut msg = crate::message::Message::new_text("hi".to_string());
+    assert!(
+        crate::chat::send_msg_sync(alice, chat_id, &mut msg)
+            .await
+            .is_err()
+    );
+    alice
+        .assert_warn("No SMTP connection candidates provided")
+        .await;
+    let queued = "SELECT COUNT(*) FROM smtp2 WHERE msg_id=?";
+    let rowid: i64 = alice
+        .sql
+        .query_row("SELECT id FROM smtp2 WHERE msg_id=?", (msg.id,), |row| {
+            row.get(0)
+        })
+        .await?;
+    async fn fails(t: &TestContext, rowid: i64) -> usize {
+        t.sql
+            .count("SELECT reject_failures FROM smtp2 WHERE id=?", (rowid,))
+            .await
+            .unwrap()
+    }
+    async fn kind(t: &TestContext, rowid: i64) -> String {
+        t.sql
+            .query_row(
+                "SELECT last_error_kind FROM smtp2 WHERE id=?",
+                (rowid,),
+                |row| row.get(0),
+            )
+            .await
+            .unwrap()
+    }
+    async fn dup(t: &TestContext, rowid: i64) -> usize {
+        t.sql
+            .count("SELECT dup_possible FROM smtp2 WHERE id=?", (rowid,))
+            .await
+            .unwrap()
+    }
+
+    // A named 4xx: the failure counts, the wake is pushed past the backoff,
+    // and a duplicate is ruled out.
+    super::velta_note_reject(alice, rowid, msg.id, "4xx", false).await?;
+    assert_eq!(fails(alice, rowid).await, 1);
+    assert_eq!(kind(alice, rowid).await, "4xx");
+    assert_eq!(dup(alice, rowid).await, 0);
+    let next: i64 = alice
+        .sql
+        .query_row(
+            "SELECT next_attempt_at FROM smtp2 WHERE id=?",
+            (rowid,),
+            |row| row.get(0),
+        )
+        .await?;
+    assert!(next > crate::tools::time());
+    assert!(
+        super::velta_due_smtp_ids(alice, crate::tools::time())
+            .await?
+            .is_empty()
+    );
+    alice
+        .sql
+        .execute(
+            "UPDATE smtp2 SET next_attempt_at=? WHERE id=?",
+            (crate::tools::time() - 1, rowid),
+        )
+        .await?;
+    assert_eq!(
+        super::velta_due_smtp_ids(alice, crate::tools::time()).await?,
+        [rowid]
+    );
+
+    // 5xx: its own kind on the same clock.
+    super::velta_note_reject(alice, rowid, msg.id, "5xx", false).await?;
+    assert_eq!(fails(alice, rowid).await, 2);
+    assert_eq!(kind(alice, rowid).await, "5xx");
+    assert_eq!(dup(alice, rowid).await, 0);
+
+    // Ambiguous: the connection dropped without a reply, so the send may
+    // have gone through. The guard is set and retained while no named
+    // reply comes in.
+    super::velta_note_reject(alice, rowid, msg.id, "ambiguous", true).await?;
+    assert_eq!(fails(alice, rowid).await, 3);
+    assert_eq!(kind(alice, rowid).await, "ambiguous");
+    assert_eq!(dup(alice, rowid).await, 1);
+    super::velta_note_reject(alice, rowid, msg.id, "ambiguous", true).await?;
+    assert_eq!(fails(alice, rowid).await, 4);
+    assert_eq!(dup(alice, rowid).await, 1);
+
+    // A named reply clears the guard again. The row is still queued and
+    // the message still pending.
+    super::velta_note_reject(alice, rowid, msg.id, "4xx", false).await?;
+    assert_eq!(fails(alice, rowid).await, 5);
+    assert_eq!(dup(alice, rowid).await, 0);
+    assert!(alice.sql.exists(queued, (msg.id,)).await?);
+    let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    assert_eq!(msg.state, crate::message::MessageState::OutPending);
+
+    // Budget spent from the first reject: the row goes, the message fails
+    // with the fallback text, and a bind goes with it.
+    let mut msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    msg.param
+        .set(crate::param::Param::VeltaSmtpBind, "bar@example.net");
+    msg.update_param(alice).await?;
+    let started = crate::tools::time() - super::VELTA_RETRY_BUDGET_SECS - 5;
+    alice
+        .sql
+        .execute(
+            "UPDATE smtp2 SET first_queued_at=? WHERE id=?",
+            (started, rowid),
+        )
+        .await?;
+    super::velta_note_reject(alice, rowid, msg.id, "5xx", false).await?;
+    assert!(!alice.sql.exists(queued, (msg.id,)).await?);
+    let msg = crate::message::Message::load_from_db(alice, msg.id).await?;
+    assert_eq!(msg.state, crate::message::MessageState::OutFailed);
+    assert_eq!(
+        msg.error.as_deref(),
+        Some("Number of retries exceeded the limit.")
+    );
+    assert!(msg.velta_smtp_bind().is_none());
+    alice
+        .assert_warn(&format!(
+            "{} failed: Number of retries exceeded the limit.",
+            msg.id
+        ))
+        .await;
+    Ok(())
+}
+
+/// Velta #896: the retry clock doubles from 15 s to the 600 s cap. An
+/// attempt out of range collapses to the first retry.
+#[test]
+fn test_velta_backoff_secs_progression() {
+    assert_eq!(super::velta_backoff_secs(1), 15);
+    assert_eq!(super::velta_backoff_secs(2), 30);
+    assert_eq!(super::velta_backoff_secs(3), 60);
+    assert_eq!(super::velta_backoff_secs(4), 120);
+    assert_eq!(super::velta_backoff_secs(5), 240);
+    assert_eq!(super::velta_backoff_secs(6), 480);
+    assert_eq!(super::velta_backoff_secs(7), 600);
+    assert_eq!(super::velta_backoff_secs(8), 600);
+    assert_eq!(super::velta_backoff_secs(100), 600);
+    assert_eq!(super::velta_backoff_secs(u32::MAX as i64 + 2), 15);
+    assert_eq!(super::velta_backoff_secs(i64::MAX), 15);
+    assert_eq!(super::velta_backoff_secs(0), 15);
+    assert_eq!(super::velta_backoff_secs(-7), 15);
+}
+
+/// Velta #896: `connect_configured` does not dial a relay whose cooldown
+/// runs. A bound row dials nothing cooled, so its budget is not spent on
+/// the wait; an unbound send keeps a cooled relay only when no other
+/// candidate remains; strict pin is never skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_connect_skips_cooled_relays() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let t = &tcm.unconfigured().await;
+    transport::add_pseudo_transport(t, "foo@example.net").await?;
+    transport::add_pseudo_transport(t, "bar@example.net").await?;
+    transport::add_pseudo_transport(t, "baz@example.net").await?;
+    let transports = super::sorted_transports(t).await?;
+    let [(id_foo, _), (id_bar, _), (id_baz, _)] = transports[..] else {
+        panic!("Unexpected number of transports");
+    };
+
+    // Pseudo transports never connect: each dialed relay leaves a warning
+    // and a miss behind.
+    async fn dialed(t: &TestContext) -> usize {
+        let mut smtp = super::Smtp::new();
+        let _ = smtp.connect_configured(t).await;
+        smtp.velta_connect_attempts as usize
+    }
+    async fn dial_and_consume(t: &TestContext, expected: usize) {
+        assert_eq!(dialed(t).await, expected);
+        for _ in 0..expected {
+            t.assert_warn("Failed to connect to SMTP transport").await;
+        }
+    }
+
+    dial_and_consume(t, 3).await;
+    super::velta_karma_cool(t, id_foo).await?;
+    dial_and_consume(t, 2).await;
+    super::velta_karma_cool(t, id_bar).await?;
+    dial_and_consume(t, 1).await;
+    // Everything cooled: skipping all would strand the send, so nothing
+    // is dropped.
+    super::velta_karma_cool(t, id_baz).await?;
+    dial_and_consume(t, 3).await;
+
+    // Strict pin dials its cooled relay regardless.
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("foo@example.net"))
+        .await?;
+    t.set_ui_config(super::VELTA_SEND_STRICT_KEY, Some("1"))
+        .await?;
+    dial_and_consume(t, 1).await;
+    t.set_ui_config(super::VELTA_SEND_STRICT_KEY, None).await?;
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, None)
+        .await?;
+
+    // A bound row dials nothing cooled.
+    let mut smtp = super::Smtp::new();
+    smtp.velta_only = Some("bar@example.net".to_string());
+    let _ = smtp.connect_configured(t).await;
+    assert_eq!(smtp.velta_connect_attempts, 0);
+    Ok(())
+}
+
+/// Velta #896: the dwell. While it runs, the relay the sort settled on is
+/// restored to the front unless the challenger is ahead by more than the
+/// margin; a spent dwell and a hard gap leave the scores in charge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let t = &tcm.unconfigured().await;
+    transport::add_pseudo_transport(t, "foo@example.net").await?;
+    transport::add_pseudo_transport(t, "bar@example.net").await?;
+    let transports = super::sorted_transports(t).await?;
+    let [(id_foo, _), (id_bar, _)] = transports[..] else {
+        panic!("Unexpected number of transports");
+    };
+    let ids = |v: Vec<(u32, crate::transport::ConfiguredLoginParam)>| {
+        v.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+
+    // Equal fresh scores tie, so upstream's order (foo first) stands and
+    // the sort starts a dwell on its leader. bar notes first so foo's
+    // sample is the newest and the tie is stable.
+    for _ in 0..super::VELTA_KARMA_MIN_SAMPLES {
+        super::velta_karma_note(t, id_bar, super::VELTA_KARMA_OK).await?;
+        super::velta_karma_note(t, id_foo, super::VELTA_KARMA_OK).await?;
+    }
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_foo, id_bar]
+    );
+
+    // bar led before the restart: while its dwell runs and foo is not
+    // ahead by the margin, the sort puts bar back first.
+    let now = crate::tools::time();
+    t.set_ui_config(
+        super::VELTA_KARMA_STICK_KEY,
+        Some(&format!("{id_bar}:{}", now + super::VELTA_KARMA_DWELL_SECS)),
+    )
+    .await?;
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_bar, id_foo]
+    );
+
+    // A spent dwell restores nothing.
+    let now = crate::tools::time();
+    t.set_ui_config(
+        super::VELTA_KARMA_STICK_KEY,
+        Some(&format!("{id_bar}:{}", now - 1)),
+    )
+    .await?;
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_foo, id_bar]
+    );
+
+    // A hard gap switches during the dwell.
+    let now = crate::tools::time();
+    t.set_ui_config(
+        super::VELTA_KARMA_STICK_KEY,
+        Some(&format!("{id_bar}:{}", now + super::VELTA_KARMA_DWELL_SECS)),
+    )
+    .await?;
+    t.sql
+        .execute(
+            "UPDATE velta_smtp_karma SET at=?1 WHERE transport_id=?2",
+            (now - super::VELTA_KARMA_WINDOW_SECS / 2, id_bar),
+        )
+        .await?;
+    assert_eq!(
+        ids(super::upstream_sorted_transports(t).await?),
+        [id_foo, id_bar]
+    );
+    Ok(())
+}
+
 async fn sorted_transport_ids(t: &TestContext) -> Result<Vec<u32>> {
     let transports = super::sorted_transports(t).await?;
     Ok(transports
