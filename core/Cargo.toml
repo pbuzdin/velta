@@ -1,6 +1,6 @@
 [package]
 name = "deltachat"
-version = "2.72.0"
+version = "2.73.0"
 edition = "2024"
 license = "MPL-2.0"
 rust-version = "1.89"
@@ -12,7 +12,7 @@ panic = 'abort'
 opt-level = 1
 
 [profile.test]
-# Make anyhow `backtrace` feature useful.
+# Make backtraces useful.
 # With `debug = 0` there are no line numbers in the backtrace
 # produced with RUST_BACKTRACE=1.
 debug = 1
@@ -21,11 +21,14 @@ opt-level = 0
 [profile.fuzz]
 inherits = "test"
 
-# Always optimize dependencies.
+# Always optimize dependencies to make the tests run faster.
+# Dependencies only need to be compiled once, so it saves time during development.
+# Not using higher optimization levels such as 2 or 3 because they build
+# significantly slower (by around one minute) without cache, but did not speed up test runs.
 # This does not apply to crates in the workspace.
 # <https://doc.rust-lang.org/cargo/reference/profiles.html#overrides>
 [profile.dev.package."*"]
-opt-level = "z"
+opt-level = 1
 
 [profile.release]
 lto = true
@@ -98,7 +101,6 @@ strum = "0.28"
 strum_macros = "0.28"
 tagger = "4.3.4"
 tempfile = { workspace = true }
-textwrap = "0.16.2"
 thiserror = { workspace = true }
 tokio-io-timeout = "1.2.1"
 tokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }
@@ -113,7 +115,6 @@ walkdir = "2.5.0"
 webpki-roots = "1.0.10"
 
 [dev-dependencies]
-anyhow = { workspace = true, features = ["backtrace"] } # Enable `backtrace` feature in tests.
 criterion = { version = "0.8.1", features = ["async_tokio"] }
 deltachat-time = { path = "./deltachat-time" }
 futures-lite = { workspace = true }
@@ -122,7 +123,6 @@ nu-ansi-term = { workspace = true }
 pretty_assertions = "1.4.1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = { workspace = true }
-testdir = "0.9.3"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 [workspace]

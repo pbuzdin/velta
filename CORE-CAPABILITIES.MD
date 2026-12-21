@@ -23,7 +23,31 @@ in Velta to benefit. ★★★★☆ = 4 of 5.
 
 ---
 
-## 0. Update 2.71.0 → 2.72.0 (2026-12-18): what breaks, what it buys
+## 0. Update 2.72.0 → 2.73.0 (2026-12-21): what breaks, what it buys
+
+Upstream v2.73.0 (2026-12-21). **DB migrations 172 & 173** add `sendable` and
+`received` columns to `msgs_status_updates`. Re-vendor notes: `COREUPDATE.md`.
+
+**Breaking:**
+
+- `get_securejoin_qr_svg()` and `generate_backup_qr()` removed (Velta already
+  uses `create_qr_svg()`, so no consumer changes needed; #22 `qr_code_generator.rs`
+  hunks 32/33 retired).
+
+**Kept from upstream:**
+
+- Broadcast channel subscribers can send WebXDC updates to the channel owner
+  (chatmail/core#8139); subscriber updates do not mutate chat-visible metadata.
+- Attachments sent with binary `Content-Transfer-Encoding`; MIME part
+  boundaries generated with `create_id()`.
+- Deleted messages no longer left on the server (`imap` insert checks
+  `msgs.deleted` — preserved in Velta's #480 `insert_imap_rows` batch query).
+- Backup export skips journaling/fsync on the temporary DB; own QR codes
+  recognized by fingerprint rather than email address; no addr-contacts from vcards.
+
+---
+
+## 0b. Update 2.71.0 → 2.72.0 (2026-12-18): what breaks, what it buys
 
 Upstream v2.72.0 (2026-12-17) is a small release. No new DB migration.
 Re-vendor notes: `COREUPDATE.md`.

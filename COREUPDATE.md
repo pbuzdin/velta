@@ -7,9 +7,17 @@ undocumented JSON-RPC/event surface, and because core behavior changes
 (e.g. event emission rates, IMAP idle loops) surface as *frontend* symptoms:
 re-render storms, log spam, and battery drain rather than clean errors.
 
-Last updated for core `2.72.0` (see `core/Cargo.toml` `version` and the
+Last updated for core `2.73.0` (see `core/Cargo.toml` `version` and the
 statement in `README.md`; feature-by-feature notes per release live in
-`CORE-CAPABILITIES.MD`). 2.72.0 notes (2026-12-18; upstream tag 2026-12-17):
+`CORE-CAPABILITIES.MD`). 2.73.0 notes (2026-12-21; upstream tag 2026-12-21):
+**DB migrations 172 & 173** add `sendable` and `received` columns to
+`msgs_status_updates` (for broadcast subscriber WebXDC updates, chatmail/core#8139).
+Upstream removed `get_securejoin_qr_svg()` and `generate_backup_qr()` (neither
+used by Velta), dropped `textwrap` from `Cargo.toml`, added `CantSendReason`
+import to `webxdc.rs`, and guarded `imap` inserts against racing `msgs.deleted`.
+Quilt is **374 ops across 54 files** (#22 qr_code_generator hunks 32/33 retired;
+#22 Cargo.toml hunk 4, #22 webxdc.rs hunk 37, and #480 imap.rs re-anchored with
+the `msgs.deleted` check preserved in `insert_imap_rows`). 2.72.0 notes (2026-12-18; upstream tag 2026-12-17):
 small release. Upstream removed `export_self_keys` / `import_self_keys`;
 the quilt puts them back because identity backup still calls them.
 Accept-backup (#881) and the ops after the 2.72 re-anchor bring the live
@@ -140,7 +148,7 @@ upstream replaces the whole tree and wipes them. **The quilt
 `tools/apply-core-patches.py` is the single source of truth: every Velta
 change inside `core/` must be an op there** (anchor + marker); a hand edit
 that is not an op is lost on the next re-vendor — that is how #12 and #13
-vanished in 2.63.0. Current quilt at core 2.72.0 — **335 ops in 49 files**
+vanished in 2.63.0. Current quilt at core 2.73.0 — **374 ops in 54 files**
 (intent per patch in VENDORISSUES.MD; upstream status — none implemented,
 multi-relay heading "fully automatic" upstream, escalation posture — in
 VENDORISSUES.MD "Upstream status (assessed 2026-10-29)"):

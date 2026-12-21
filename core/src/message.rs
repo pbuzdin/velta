@@ -1759,6 +1759,7 @@ pub async fn delete_msgs_ext(
             if !msg.pre_rfc724_mid.is_empty() {
                 stmt.execute((&msg.pre_rfc724_mid,))?;
             }
+            trans.execute("UPDATE msgs SET deleted=1 WHERE id=?", (msg_id,))?;
             trans.execute("DELETE FROM smtp2 WHERE msg_id=?", (msg_id,))?;
             trans.execute(
                 "DELETE FROM download WHERE rfc724_mid=?",
@@ -2282,7 +2283,7 @@ pub(crate) fn get_vcard_summary(vcard: &[u8]) -> Option<String> {
     let [c] = &contacts[..] else {
         return None;
     };
-    if !deltachat_contact_tools::may_be_valid_addr(&c.addr) {
+    if !deltachat_contact_tools::may_be_valid_addr(&c.addr) || c.key.is_none() {
         return None;
     }
     Some(c.display_name().to_string())
@@ -2362,9 +2363,9 @@ pub enum Viewtype {
     /// Message is an webxdc instance.
     Webxdc = 80,
 
-    /// Message containing shared contacts represented as a vCard (virtual contact file)
-    /// with email addresses and possibly other fields.
-    /// Use `parse_vcard()` to retrieve them.
+    /// Message containing a shared contact represented as a vCard (virtual contact file)
+    /// with email address, key and possibly other fields.
+    /// Use `parse_vcard()` to retrieve it.
     Vcard = 90,
 }
 
