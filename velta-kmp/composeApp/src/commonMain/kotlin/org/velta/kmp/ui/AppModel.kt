@@ -6964,6 +6964,8 @@ class AppModel(
     private var loadedForChatId: Long? = null
     private var loadedFromIdx = 0
     private var loadingOlder = false
+    /** Set when this chat's window came from get_chat_history_page (#799). */
+    private var pagedOldestId: Long? = null
     var hasMoreMessages by mutableStateOf(false)
         private set
 
@@ -6985,10 +6987,22 @@ class AppModel(
         chatLoadJob = scope.launch {
             chatLoading = true
             try {
+                val anchorId = (anchor as? OpenScroll.Unread)?.msgId
+                // Same chat, already paged, no unread anchor: keep the pulled-in
+                // suffix (re-open and event reload). An unread open replaces it.
+                if (pagedOldestId != null && loadedForChatId == chatId && anchorId == null) {
+                    reloadPaged(veltaCore, id, chatId, isGroup, followBottom, opening)
+                    return@launch
+                }
+                if ((opening || loadedForChatId != chatId) &&
+                    openPaged(veltaCore, id, chatId, isGroup, opening, anchorId, anchor, followBottom)
+                ) {
+                    return@launch
+                }
+                pagedOldestId = null
                 val ids = veltaCore.messageIds(id, chatId).sorted()
                 // Preserve history the user already pulled in for THIS chat;
                 // fresh opens get the newest window.
-                val anchorId = (anchor as? OpenScroll.Unread)?.msgId
                 val base = if (loadedForChatId == chatId && loadedFromIdx in 1..ids.size) {
                     loadedFromIdx
                 } else {
@@ -7037,6 +7051,11 @@ class AppModel(
         loadingOlder = true
         scope.launch {
             try {
+                val oldest = pagedOldestId
+                if (oldest != null) {
+                    loadPagedOlder(veltaCore, id, current.chatId, current.isGroup, oldest)
+                    return@launch
+                }
                 val ids = veltaCore.messageIds(id, current.chatId).sorted()
                 val listChanged = ids.size <= loadedFromIdx
                 if (listChanged || (screen as? Screen.Chat)?.chatId != current.chatId) return@launch
@@ -7056,6 +7075,105 @@ class AppModel(
                 loadingOlder = false
             }
         }
+    }
+
+    /** #799 open. False → this core has no history page; the id-list path runs. */
+    private suspend fun openPaged(
+        veltaCore: VeltaCore,
+        id: Long,
+        chatId: Long,
+        isGroup: Boolean,
+        opening: Boolean,
+        anchorId: Long?,
+        anchor: OpenScroll,
+        followBottom: Boolean,
+    ): Boolean {
+        val near = if (anchorId == null) MESSAGE_PAGE_SIZE else MESSAGE_PAGE_SIZE + OPEN_CONTEXT_ABOVE
+        var page = veltaCore.chatHistoryPage(id, chatId, limit = near) ?: return false
+        if (anchorId != null && page.hasOlder && page.messages.none { it.id == anchorId }) {
+            page = veltaCore.chatHistoryPage(id, chatId, limit = JUMP_MAX_MESSAGES) ?: return false
+        }
+        if ((screen as? Screen.Chat)?.chatId != chatId) return true
+        val sorted = page.messages.sortedBy { it.sortTimestamp ?: it.timestamp }
+        val fetchedIds = sorted.map { it.id }
+        val shown = if (anchorId != null && fetchedIds.none { it == anchorId } && page.hasOlder) sorted
+        else sorted.drop(openWindowFrom(fetchedIds, MESSAGE_PAGE_SIZE, anchorId))
+        loadedForChatId = chatId
+        loadedFromIdx = 0
+        pagedOldestId = shown.firstOrNull()?.id
+        if (opening) {
+            if ((screen as? Screen.Chat)?.chatId != chatId) return true
+            val loadedAnchor = anchorId?.takeIf { a -> shown.any { it.id == a } }
+            val line = unreadLineId(loadedAnchor, shown.filter { isUnseenIncoming(it) }.map { it.id })
+            unreadLineId = line
+            openScroll = if (anchor is OpenScroll.Unread && line != null) OpenScroll.Unread(line) else OpenScroll.Bottom
+        }
+        hasMoreMessages = page.hasOlder || shown.size < sorted.size
+        chatLoading = false
+        chatMessages = shown
+        for (m in shown) noteBotContact(m.sender)
+        watchDash(shown, chatId, isGroup)
+        if (followBottom && !opening && (screen as? Screen.Chat)?.chatId == chatId) {
+            openScroll = OpenScroll.Bottom
+        }
+        val parent = threadParentId
+        if (parent != null && shown.none { it.id == parent }) closeThread()
+        refreshReplyCounts(chatId)
+        if (isGroup) loadSenderNames(veltaCore, id, shown)
+        return true
+    }
+
+    /** #799 reload of a paged suffix: from the oldest loaded row through the tail. */
+    private suspend fun reloadPaged(
+        veltaCore: VeltaCore,
+        id: Long,
+        chatId: Long,
+        isGroup: Boolean,
+        followBottom: Boolean,
+        opening: Boolean,
+    ) {
+        val oldest = pagedOldestId ?: return
+        val page = veltaCore.chatHistoryPage(id, chatId, fromId = oldest, limit = JUMP_MAX_MESSAGES) ?: return
+        var sorted = page.messages.sortedBy { it.sortTimestamp ?: it.timestamp }
+        if (page.hasNewer) {
+            val tail = veltaCore.chatHistoryPage(id, chatId, limit = JUMP_MAX_MESSAGES) ?: return
+            val seen = sorted.mapTo(HashSet()) { it.id }
+            sorted = (sorted + tail.messages.filter { it.id !in seen })
+                .sortedBy { it.sortTimestamp ?: it.timestamp }
+        }
+        if ((screen as? Screen.Chat)?.chatId != chatId) return
+        pagedOldestId = sorted.firstOrNull()?.id
+        if (opening) openScroll = OpenScroll.Bottom
+        hasMoreMessages = page.hasOlder
+        chatLoading = false
+        chatMessages = sorted
+        for (m in sorted) noteBotContact(m.sender)
+        watchDash(sorted, chatId, isGroup)
+        if (followBottom && (screen as? Screen.Chat)?.chatId == chatId) openScroll = OpenScroll.Bottom
+        val parent = threadParentId
+        if (parent != null && sorted.none { it.id == parent }) closeThread()
+        refreshReplyCounts(chatId)
+        if (isGroup) loadSenderNames(veltaCore, id, sorted)
+    }
+
+    /** #799 page strictly before [oldest]. */
+    private suspend fun loadPagedOlder(
+        veltaCore: VeltaCore,
+        id: Long,
+        chatId: Long,
+        isGroup: Boolean,
+        oldest: Long,
+    ) {
+        val page = veltaCore.chatHistoryPage(id, chatId, beforeId = oldest, limit = MESSAGE_PAGE_SIZE) ?: return
+        if ((screen as? Screen.Chat)?.chatId != chatId) return
+        val older = page.messages.sortedBy { it.sortTimestamp ?: it.timestamp }
+        pagedOldestId = older.firstOrNull()?.id ?: oldest
+        hasMoreMessages = page.hasOlder
+        loadingOlder = false
+        pendingPrependCount = older.size
+        chatMessages = older + chatMessages
+        watchDash(older, chatId, isGroup)
+        if (isGroup) loadSenderNames(veltaCore, id, older)
     }
 
     private suspend fun loadSenderNames(veltaCore: VeltaCore, accountId: Long, messages: List<MessageObject>) {

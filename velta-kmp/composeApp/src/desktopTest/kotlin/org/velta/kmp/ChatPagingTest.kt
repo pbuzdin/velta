@@ -102,6 +102,44 @@ class ChatPagingTest {
         }
     }
 
+    /** Last page of [totalMessages], oldest first, as get_chat_history_page returns it. */
+    private fun historyPage(from: Int, to: Int, hasOlder: Boolean, hasNewer: Boolean): String {
+        val ids = (from..to).joinToString(",")
+        val entries = (from..to).joinToString(",") { n ->
+            """"$n":{"kind":"message","id":$n,"chatId":5,"fromId":2,"text":"m$n","viewType":"Text","state":16,"timestamp":${1_700_000_000 + n}}"""
+        }
+        return """{"ids":[$ids],"messages":{$entries},"hasOlder":$hasOlder,"hasNewer":$hasNewer}"""
+    }
+
+    @Test
+    fun chatOpensOnHistoryPageWithoutTheFullIdList() = runBlocking {
+        val pageStart = totalMessages - AppModel.MESSAGE_PAGE_SIZE + 1
+        val transport = ScriptedRpcTransport(
+            CONNECT_CHAT_SCRIPT + mapOf(
+                "get_chat_history_page" to historyPage(pageStart, totalMessages, hasOlder = true, hasNewer = false),
+            ),
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(scriptedPlatform(transport), scope)
+        try {
+            model.connect()
+            withTimeout(10_000) { while (model.screen != AppModel.Screen.ChatList) yield() }
+            model.openChat(model.chats.first())
+            awaitState { model.chatMessages.size == AppModel.MESSAGE_PAGE_SIZE && !model.chatLoading }
+            assertEquals(0, transport.requests.count { "\"get_message_ids\"" in it })
+            assertEquals(0, transport.requests.count { "\"get_messages\"" in it })
+            assertEquals(pageStart.toLong(), model.chatMessages.first().id)
+            assertEquals(totalMessages.toLong(), model.chatMessages.last().id)
+            assertTrue(model.hasMoreMessages)
+            val params = Json.parseToJsonElement(
+                transport.requests.first { "\"get_chat_history_page\"" in it },
+            ).jsonObject["params"]!!.jsonArray
+            assertEquals(AppModel.MESSAGE_PAGE_SIZE, params[7].jsonPrimitive.content.toInt())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test
     fun reloadAfterNewMessageKeepsTheLoadedWindow() = runBlocking {
         val transport = ScriptedRpcTransport(
