@@ -15,6 +15,8 @@ import org.velta.kmp.appIconSmallIconRes
 import androidx.core.app.NotificationCompat
 import org.velta.kmp.currentAppIcon
 import org.velta.kmp.ui.L
+import org.velta.kmp.ui.SYNC_NOTIFICATION_GROUP
+import org.velta.kmp.ui.SYNC_NOTIFICATION_ID
 import org.velta.kmp.ui.syncServiceRuns
 
 /**
@@ -119,6 +121,10 @@ class VeltaForegroundService : Service() {
             .setUsesChronometer(false)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setOnlyAlertOnce(true)
+            // Own group (#905). A message bundle with no summary of its own
+            // makes the shade reuse this ongoing card as the header.
+            .setGroup(SYNC_NOTIFICATION_GROUP)
+            .setGroupSummary(true)
             .build()
     }
 
@@ -136,7 +142,7 @@ class VeltaForegroundService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "velta-sync"
-        private const val NOTIFICATION_ID = 1
+        private const val NOTIFICATION_ID = SYNC_NOTIFICATION_ID
 
         private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         private var pendingStop: Runnable? = null

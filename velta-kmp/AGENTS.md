@@ -626,7 +626,9 @@ never run Gradle on the Windows side.
   read, tapped or swiped; a muted chat stays quiet unless the text
   @mentions us (`mentionsMe` + `mutedChatAllows`, the
   `velta-notify-muted-mentions` switch). Notifications group per account
-  (`velta-msg.<accountId>`, #433) and the FGS notification is Delta
+  (`velta-msg.<accountId>`, #433) under a silent summary
+  (`messageGroupSummaryId`, never the sync card's id 1, #905). The sync
+  card is its own group (`velta-sync`). The FGS notification is Delta
   Chat parity: `setWhen(0)`/`setShowWhen(false)`, PRIORITY_MIN, title
   via `loadLabel` (i18n; R.string is unreachable from Kotlin, #432).
   One fetch is bounded to 15 s (stable).

@@ -189,6 +189,11 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- Swiping the last message card drops that account's group summary (#905). -->
+        <receiver
+            android:name=".core.MessageGroupDismissReceiver"
+            android:exported="false" />
+
         <!-- Boot / app update: re-arm the job, restart background sync. -->
         <receiver
             android:name=".core.BootReceiver"

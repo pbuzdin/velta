@@ -3,6 +3,7 @@ package org.velta.kmp.core
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -16,6 +17,8 @@ import org.velta.kmp.appIconSmallIconRes
 import org.velta.kmp.currentAppIcon
 import org.velta.kmp.ui.AppModel
 import org.velta.kmp.ui.L
+import org.velta.kmp.ui.messageGroupSummaryId
+import org.velta.kmp.ui.messageNotificationGroup
 
 /**
  * Conversation notifications: one "Messages" channel, one notification per
@@ -29,6 +32,10 @@ import org.velta.kmp.ui.L
  * conversation title, the sender as the message's person with their avatar,
  * plain text, the chat avatar as large icon; consecutive messages of one chat
  * append to the same notification until it is read or cleared.
+ *
+ * Each account's cards share [messageNotificationGroup] under a silent
+ * summary ([messageGroupSummaryId]). That summary is not the sync
+ * service card, which has its own group (#905).
  *
  * The style kept for that appending holds the bodies it was posted with,
  * so "Show message content" going off rebuilds every conversation on the
@@ -86,13 +93,17 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
             .setContentIntent(pending)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setGroup("velta-msg.$accountId")
-            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .asMessageChild(accountId, key)
             .build()
-        // A card from an older build still sits at the shared id 1000: post
-        // the per-chat card without cancelling it and the chat shows twice.
-        manager.cancel(key, NOTIFICATION_ID)
-        manager.notify(key, messageId(accountId, chatId), notification)
+        synchronized(styles) {
+            plainKeys.add(key)
+            // A card from an older build still sits at the shared id 1000:
+            // post the per-chat card without cancelling it and the chat
+            // shows twice.
+            manager.cancel(key, NOTIFICATION_ID)
+            manager.notify(key, messageId(accountId, chatId), notification)
+            syncSummary(manager, accountId)
+        }
     }
 
     /** Live conversation per chat key, so follow-ups append. Guarded by
@@ -102,6 +113,9 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
 
     /** Chat avatar per live key — refreshIcons re-posts need it back. */
     private val largeIcons = ConcurrentHashMap<String, android.graphics.Bitmap>()
+
+    /** Plain cards (no MessagingStyle) still belong to the account group. */
+    private val plainKeys = ConcurrentHashMap.newKeySet<String>()
 
     override fun notifyMessage(notice: IncomingNotice) {
         val manager = manager
@@ -115,6 +129,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         synchronized(styles) {
             // Swiped away or tapped since: start a fresh conversation.
             if (!showing(manager, key)) drop(key)
+            plainKeys.remove(key)
             val style = styles.getOrPut(key) {
                 NotificationCompat.MessagingStyle(Person.Builder().setName(L.t("You")).build())
             }
@@ -129,8 +144,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
                 .setContentIntent(openChat(notice.accountId, notice.chatId, key))
                 .setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-                .setGroup("velta-msg.${notice.accountId}")
-                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .asMessageChild(notice.accountId, key)
                 .setWhen(notice.timestampMs)
                 .setShowWhen(true)
             decode(notice.chatAvatar)?.let {
@@ -141,6 +155,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
             // the shared id so the shade never holds two cards for one chat.
             manager.cancel(key, NOTIFICATION_ID)
             manager.notify(key, messageId(notice.accountId, notice.chatId), builder.build())
+            syncSummary(manager, notice.accountId)
         }
     }
 
@@ -181,6 +196,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         synchronized(styles) {
             drop(key)
             cancelPosted(manager, key)
+            syncSummary(manager, accountId)
         }
     }
 
@@ -192,6 +208,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         ensureChannel(manager)
         synchronized(styles) {
             for ((key, style) in styles) repost(manager, key, style)
+            for (account in trackedAccounts()) syncSummary(manager, account)
         }
     }
 
@@ -207,6 +224,9 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         val onShade = runCatching { manager.activeNotifications }.getOrDefault(emptyArray())
             .filter { post -> post.tag?.let { post.id in idsFor(it) } == true }
         synchronized(styles) {
+            val accounts = HashSet<Long>()
+            for (post in onShade) accountOf(post.tag)?.let { accounts.add(it) }
+            for (account in trackedAccounts()) accounts.add(account)
             for (post in onShade) {
                 val key = post.tag ?: continue
                 val shown = styles[key] ?: recoverStyle(post.notification)
@@ -238,6 +258,10 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
             for (key in styles.keys.toList()) {
                 if (onShade.none { it.tag == key }) drop(key)
             }
+            for (key in plainKeys.toList()) {
+                if (onShade.none { it.tag == key }) plainKeys.remove(key)
+            }
+            for (account in accounts) syncSummary(manager, account)
         }
     }
 
@@ -269,6 +293,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
     private fun drop(key: String) {
         styles.remove(key)
         largeIcons.remove(key)
+        plainKeys.remove(key)
     }
 
     /** The conversation a posted card is showing, for a process that no
@@ -304,8 +329,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
             .setContentIntent(openChat(accountId, chatId, key))
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setGroup("velta-msg.$accountId")
-            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .asMessageChild(accountId, key)
             .setWhen(style.messages.lastOrNull()?.timestamp ?: 0L)
             .setShowWhen(true)
             // Same messages re-posted: never re-alert on an icon refresh.
@@ -352,5 +376,104 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private fun NotificationCompat.Builder.asMessageChild(accountId: Long, key: String): NotificationCompat.Builder =
+        setGroup(messageNotificationGroup(accountId))
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setDeleteIntent(dismissIntent(accountId, key))
+
+    private fun dismissIntent(accountId: Long, key: String): PendingIntent {
+        val intent = Intent(context, MessageGroupDismissReceiver::class.java)
+            .putExtra(MessageGroupDismissReceiver.EXTRA_ACCOUNT, accountId)
+            .putExtra(MessageGroupDismissReceiver.EXTRA_TAG, key)
+        return PendingIntent.getBroadcast(
+            context,
+            key.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    /** Post the account summary, or remove it when nothing of that account remains.
+     *  The map is the source of truth: a just-cancelled card can still be listed
+     *  by the shade. A swipe with no map entry is [MessageGroupDismissReceiver]. */
+    private fun syncSummary(manager: NotificationManager, accountId: Long) {
+        val summaryId = messageGroupSummaryId(accountId)
+        if (trackedChildren(accountId) == 0) {
+            manager.cancel(summaryId)
+            return
+        }
+        val launch = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClass(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        val pending = PendingIntent.getActivity(
+            context,
+            summaryId,
+            launch,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val note = NotificationCompat.Builder(context, messageChannelId())
+            .setSmallIcon(context.appIconSmallIconRes(context.currentAppIcon()))
+            .setContentTitle("Velta")
+            .setContentText(L.t("Messages"))
+            .setContentIntent(pending)
+            .setGroup(messageNotificationGroup(accountId))
+            .setGroupSummary(true)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        try {
+            manager.notify(summaryId, note)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    private fun trackedChildren(accountId: Long): Int {
+        val keys = HashSet<String>(styles.size + plainKeys.size)
+        keys.addAll(styles.keys)
+        keys.addAll(plainKeys)
+        return keys.count { accountOf(it) == accountId }
+    }
+
+    private fun trackedAccounts(): Set<Long> {
+        val accounts = HashSet<Long>()
+        for (key in styles.keys) accountOf(key)?.let { accounts.add(it) }
+        for (key in plainKeys) accountOf(key)?.let { accounts.add(it) }
+        return accounts
+    }
+
+    private fun accountOf(key: String?): Long? =
+        key?.split(":")?.getOrNull(1)?.toLongOrNull()
+}
+
+/** Last chat card of an account left the shade: drop that account's summary. */
+class MessageGroupDismissReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val accountId = intent.getLongExtra(EXTRA_ACCOUNT, Long.MIN_VALUE)
+        if (accountId == Long.MIN_VALUE) return
+        val tag = intent.getStringExtra(EXTRA_TAG)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val group = messageNotificationGroup(accountId)
+        val left = try {
+            manager.activeNotifications.count { status ->
+                // Per-chat ids vary (40000..47999, plus the legacy 1000):
+                // group + not-the-summary + not-this-card is the filter.
+                status.tag != tag &&
+                    status.notification.group == group &&
+                    !status.notification.extras.getBoolean(EXTRA_GROUP_SUMMARY)
+            }
+        } catch (_: RuntimeException) {
+            return
+        }
+        if (left == 0) manager.cancel(messageGroupSummaryId(accountId))
+    }
+
+    companion object {
+        const val EXTRA_ACCOUNT = "accountId"
+        const val EXTRA_TAG = "tag"
+        private const val EXTRA_GROUP_SUMMARY = "android.isGroupSummary"
     }
 }
