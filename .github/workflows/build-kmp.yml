@@ -470,6 +470,9 @@ jobs:
           if command -v zip >/dev/null 2>&1; then
             (cd "$dir" && zip -r "$out" "$name")
           else
+            # MSYS tar reads "D:\..." as host:path — convert to /d/... first.
+            out=$(cygpath -u "$out" 2>/dev/null || echo "$out")
+            dir=$(cygpath -u "$dir" 2>/dev/null || echo "$dir")
             tar -a -cf "$out" -C "$dir" "$name"
           fi
           test -s "$out"
