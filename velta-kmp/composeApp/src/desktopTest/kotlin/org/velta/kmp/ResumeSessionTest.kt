@@ -17,6 +17,7 @@ import org.velta.kmp.ui.AppModel
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -57,6 +58,9 @@ open class ScriptedRpcTransport(private val script: Map<String, String>) : RpcTr
             // #799. Cores without the windowed page answer method-not-found;
             // an unscripted call would hang the open instead of falling back.
             "get_chat_history_page" to "ERROR:method not found",
+            // #799. Same fallback contract as the history page: an unscripted
+            // call must answer, or loadChats hangs instead of using the two calls.
+            "get_chatlist_page" to "ERROR:method not found",
             // #465: the Loop engine is sealed-by-default — the model sends
             // this on every loop init; without an answer setSeal hangs the
             // init coroutine and loopReady never sets (#473 fixture gap).
@@ -305,6 +309,33 @@ class ResumeSessionTest {
                 while (model.relays.isEmpty()) yield()
             }
             assertEquals("a@relay.example", model.relays.first().addr)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** #799: a core with get_chatlist_page loads the list in that one call. */
+    @Test
+    fun chatListUsesOnePageCallWhenTheCoreHasIt() = runBlocking {
+        val page = """{"ids":[5],"items":{"5":{"kind":"ChatListItem","id":5,"name":"Test Chat","summaryText2":"x","lastUpdated":1,"freshMessageCounter":0}}}"""
+        val transport = ScriptedRpcTransport(
+            CONNECT_CHAT_SCRIPT + mapOf("get_chatlist_page" to page),
+        )
+        val platform = object : CorePlatform {
+            override fun accountsDir(): String = "/tmp/velta-kmp-chatlist-page"
+            override fun spawnRpcServer(accountsDir: String): RpcTransport = transport
+        }
+        val scope = testScope()
+        val model = AppModel(platform, scope)
+        try {
+            model.connect()
+            withTimeout(10_000) {
+                while (model.screen != AppModel.Screen.ChatList) yield()
+            }
+            assertEquals("Test Chat", model.chats.first().name)
+            assertTrue(transport.requests.any { "\"get_chatlist_page\"" in it })
+            assertFalse(transport.requests.any { "\"get_chatlist_entries\"" in it })
+            assertFalse(transport.requests.any { "\"get_chatlist_items_by_entries\"" in it })
         } finally {
             scope.cancel()
         }
