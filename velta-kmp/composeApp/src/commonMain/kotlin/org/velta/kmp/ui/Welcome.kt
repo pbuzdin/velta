@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -72,7 +72,7 @@ internal fun WelcomeScreen(model: AppModel) {
     ) {
         model.welcomeBack()
     }
-    Column(Modifier.fillMaxSize().background(tokens.bg).windowInsetsPadding(WindowInsets.systemBars)) {
+    Column(Modifier.fillMaxSize().background(tokens.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val minH = maxHeight
             Column(
@@ -389,7 +389,7 @@ internal fun CreatedNotice(model: AppModel) {
         kotlinx.coroutines.delay(3000)
         model.createdNotice = null
     }
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars).padding(bottom = 88.dp), contentAlignment = Alignment.BottomCenter) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 88.dp), contentAlignment = Alignment.BottomCenter) {
         Text(
             text,
             color = tokens.text,

@@ -74,7 +74,7 @@ class AppModel(
         data class Chat(val chatId: Long, val title: String, val isGroup: Boolean) : Screen
         data class Profile(val chatId: Long, val title: String, val back: Chat? = null) : Screen
         /** A running webxdc app (P3a runtime): WebView hosts the archive. */
-        data class Webxdc(val msgId: Long, val title: String) : Screen
+        data class Webxdc(val msgId: Long, val title: String, val back: Chat? = null) : Screen
         /** Original HTML mail, or an HTML file. [path] is read by the Android viewer. */
         data class Html(val title: String, val html: String, val path: String?, val back: Chat?) : Screen
         /** A Velta Loop chat. [id] is `p2p:` or `p2pg:`, never a core chat id. */
@@ -5206,7 +5206,13 @@ class AppModel(
     }
 
     fun openWebxdc(msgId: Long, title: String) {
-        screen = Screen.Webxdc(msgId, title)
+        val back = screen as? Screen.Chat
+        screen = Screen.Webxdc(msgId, title, back)
+    }
+
+    fun closeWebxdc() {
+        val web = screen as? Screen.Webxdc ?: return
+        screen = web.back ?: Screen.ChatList
     }
 
     /** Webxdc runtime bridge (androidMain) — internal accessors. */

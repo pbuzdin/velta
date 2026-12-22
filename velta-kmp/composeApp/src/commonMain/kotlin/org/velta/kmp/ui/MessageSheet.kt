@@ -19,10 +19,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -625,7 +625,7 @@ internal fun SheetModal(
             Column(
                 Modifier
                     .align(Alignment.Center)
-                    .then(if (full) Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars) else Modifier.padding(16.dp).widthIn(max = 460.dp).fillMaxWidth())
+                    .then(if (full) Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing) else Modifier.windowInsetsPadding(WindowInsets.ime).padding(16.dp).widthIn(max = 460.dp).fillMaxWidth())
                     .background(tokens.bgSidebar, shape)
                     .then(if (full) Modifier else Modifier.border(1.dp, tokens.border, shape))
                     .clickable(
