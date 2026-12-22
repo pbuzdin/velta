@@ -89,6 +89,9 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
             .setGroup("velta-msg.$accountId")
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .build()
+        // A card from an older build still sits at the shared id 1000: post
+        // the per-chat card without cancelling it and the chat shows twice.
+        manager.cancel(key, NOTIFICATION_ID)
         manager.notify(key, messageId(accountId, chatId), notification)
     }
 
@@ -134,6 +137,9 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
                 builder.setLargeIcon(it)
                 largeIcons[key] = it
             }
+            // Same migration as notifyIncoming: drop the pre-upgrade card at
+            // the shared id so the shade never holds two cards for one chat.
+            manager.cancel(key, NOTIFICATION_ID)
             manager.notify(key, messageId(notice.accountId, notice.chatId), builder.build())
         }
     }

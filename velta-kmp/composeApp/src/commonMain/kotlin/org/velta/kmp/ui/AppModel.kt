@@ -38,8 +38,11 @@ class AppModel(
         fun notificationKey(accountId: Long, chatId: Long): String = "velta:$accountId:$chatId"
 
         /** Shade id for one account + chat. 40000..47999 stays clear of the
-         *  sync card (1), call cards (2, 3), the sending card (4), the old
-         *  shared message id (1000), and message-group summaries (30000+). */
+         *  sync card (1), call cards (2, 3), the sending card (4), and the
+         *  old shared message id (1000). Message-group summaries start at
+         *  30000 and can land inside this range, but they are keyed by the
+         *  group tag while cards use the per-chat tag, so (tag, id) never
+         *  collides. */
         fun messageNotificationId(accountId: Long, chatId: Long): Int {
             val mixed = accountId * 31L + chatId
             val slot = (mixed xor (mixed ushr 17)).toInt() and 0x1FFF
