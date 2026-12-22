@@ -22,7 +22,17 @@ import org.velta.kmp.core.CorePlatform
 import org.velta.kmp.core.MessageObject
 import org.velta.kmp.core.RpcClient
 import org.velta.kmp.core.RpcTransport
+import org.velta.kmp.core.STORAGE_MODE_ENCRYPTED
+import org.velta.kmp.core.STORAGE_MODE_STANDARD
+import org.velta.kmp.core.StorageMode
 import org.velta.kmp.core.VeltaCore
+import org.velta.kmp.core.formatStorageBytes
+import org.velta.kmp.core.importedAddrMatches
+import org.velta.kmp.core.parseStorageMode
+import org.velta.kmp.core.resolvedStorageMode
+import org.velta.kmp.core.showStorageConvert
+import org.velta.kmp.core.showStorageDelete
+import org.velta.kmp.core.showStorageOptIn
 
 /**
  * P2 application state: connect, RESUME a persisted account (the core's
@@ -89,6 +99,8 @@ class AppModel(
         data object Accounts : Screen
         data object Join : Screen
         data object Settings : Screen
+        /** Privacy & security: storage mode, convert, and the encrypted archive. */
+        data object Storage : Screen
         /** Velta Diagnostics log view, opened from Settings (back returns there). */
         data object Diagnostics : Screen
         data class Chat(val chatId: Long, val title: String, val isGroup: Boolean) : Screen
@@ -1832,7 +1844,7 @@ class AppModel(
      * locked — no core, no plaintext.
      */
     fun connect(keyOverride: String? = null) {
-        if (connected || connecting) return
+        if (storageSwap || connected || connecting) return
         if (keyOverride == null && platform.isAppLocked()) {
             locked = true
             status = "locked"
@@ -1852,14 +1864,7 @@ class AppModel(
                 connecting = false
                 return@launch
             }
-            transport = spawned
-            val client = RpcClient(
-                spawned,
-                log = { line -> println("velta-kmp: $line") },
-                onDead = { onCoreDead() },
-            )
-            val veltaCore = VeltaCore(client)
-            core = veltaCore
+            val veltaCore = attachCore(spawned)
 
             try {
                 status = "handshake"
@@ -1867,14 +1872,6 @@ class AppModel(
                 coreVersion = (info["deltachat_core_version"]?.toString() ?: "?").trim('"')
                 connected = true
                 locked = false
-
-                veltaCore.startEventLoop(
-                    scope,
-                    onEvent = { event ->
-                        handleEvent(event)
-                    },
-                    onStopped = { onCoreDead() },
-                )
 
                 resumeSession(veltaCore)
                 println("velta-kmp: connect ok — core $coreVersion, ${modelAccountsSummary()}")
@@ -1886,7 +1883,7 @@ class AppModel(
                 // connected may already be true (set after the handshake,
                 // before resumeSession); clear it or ensureConnected will
                 // treat this as success and catchUpFetch will see a null core.
-                client.close()
+                veltaCore.raw.close()
                 core = null
                 transport = null
                 connected = false
@@ -1896,10 +1893,27 @@ class AppModel(
         }
     }
 
+    private fun attachCore(spawned: RpcTransport): VeltaCore {
+        transport = spawned
+        val client = RpcClient(
+            spawned,
+            log = { line -> println("velta-kmp: $line") },
+            onDead = { onCoreDead() },
+        )
+        val veltaCore = VeltaCore(client)
+        core = veltaCore
+        veltaCore.startEventLoop(
+            scope,
+            onEvent = { event -> handleEvent(event) },
+            onStopped = { onCoreDead() },
+        )
+        return veltaCore
+    }
+
     /** The RPC connection died on its own (core gone, socket closed): release
      * the UI so the app degrades visibly, then try one self-heal reconnect. */
     private fun onCoreDead() {
-        if (!connected || locked) return // locked = deliberate stop
+        if (storageSwap || !connected || locked) return // locked = deliberate stop
         connected = false
         core = null
         transport = null
@@ -2580,7 +2594,9 @@ class AppModel(
             // Keeping the open chat reads as nothing happening; dropping it to
             // the list reads as the app closing the chat on its own. The kept
             // chat's message window reloads against the fresh core.
-            if (keptChat != null && keptAccount == account.id) {
+            if (stayOnStorage) {
+                screen = Screen.Storage
+            } else if (keptChat != null && keptAccount == account.id) {
                 reloadOpenChat()
             } else {
                 screen = Screen.ChatList
@@ -2765,7 +2781,7 @@ class AppModel(
 
     /** ponytail: one busy flag for export, delete, second-device, and welcome. Split if those must overlap. */
     fun accountOpRunning(): Boolean =
-        backupBusy || deleteProfileBusy || secondDeviceOpen || obBusy
+        backupBusy || deleteProfileBusy || secondDeviceOpen || obBusy || storageBusy
 
     private fun blockAccountOp(): Boolean {
         if (!accountOpRunning()) return false
@@ -6964,6 +6980,318 @@ class AppModel(
             it.setMessageAlerts(notifyPrefs.sounds, notifyPrefs.vibration)
             it.refreshIcons()
         }
+    }
+
+    internal var storageMode by mutableStateOf(StorageMode.Standard)
+        private set
+    var storageLegacyBytes by mutableStateOf(-1L)
+        private set
+    var storageShowConvert by mutableStateOf(false)
+        private set
+    var storageShowOptIn by mutableStateOf(false)
+        private set
+    var storageShowDelete by mutableStateOf(false)
+        private set
+    var storageBusy by mutableStateOf(false)
+        private set
+    var storageCancelable by mutableStateOf(false)
+        private set
+    var storageProgress by mutableStateOf<String?>(null)
+        private set
+    var storageError by mutableStateOf<String?>(null)
+        private set
+
+    /** Convert is moving the accounts directory. Reconnect would start the wrong tree. */
+    private var storageSwap = false
+    private var storageCancel = false
+    private var storageExportId: Long? = null
+    private var storageBack: Screen = Screen.ChatList
+    /** resumeSession must not leave Privacy & security after a convert. */
+    private var stayOnStorage = false
+
+    fun openStorage() {
+        storageBack = when (val current = screen) {
+            is Screen.Chat -> current
+            Screen.ChatList -> Screen.ChatList
+            else -> Screen.ChatList
+        }
+        storageError = null
+        screen = Screen.Storage
+        refreshStorage()
+    }
+
+    fun backFromStorage() {
+        if (storageBusy) return
+        val back = storageBack
+        screen = if (back is Screen.Chat || back == Screen.ChatList) back else Screen.ChatList
+    }
+
+    fun cancelStorageConvert() {
+        if (!storageCancelable) return
+        storageCancel = true
+        storageProgress = L.t("Cancelling… original profiles will remain untouched.")
+        val id = storageExportId
+        val veltaCore = core
+        if (veltaCore != null && id != null) {
+            scope.launch { runCatching { veltaCore.stopOngoingProcess(id) } }
+        }
+    }
+
+    fun convertToStandardStorage() {
+        if (storageBusy) return
+        if (blockAccountOp()) return
+        if (!platform.storageConvertSupported()) {
+            storageError = "This install cannot convert in place."
+            return
+        }
+        val veltaCore = core ?: return
+        storageBusy = true
+        storageError = null
+        storageCancel = false
+        storageProgress = L.t("Starting non-destructive conversion…")
+        scope.launch {
+            var parked = false
+            var stopped = false
+            var committed = false
+            /** Export-phase stopIo accounts: a cancelled or failed convert
+             *  must put their mail IO back, or the profile stops polling. */
+            val stoppedIo = mutableListOf<Long>()
+            try {
+                val ids = veltaCore.allAccountIds()
+                val configured = ids.mapNotNull { id ->
+                    val info = veltaCore.accountInfo(id)
+                    if (info.configured) id to (info.addr ?: "") else null
+                }
+                if (configured.isEmpty()) error("No configured profile to convert.")
+                platform.clearStorageStaging()
+                val staging = platform.storageStagingDir() ?: error("This install cannot convert in place.")
+                storageCancelable = true
+                val tars = mutableListOf<Pair<String, String>>()
+                for ((index, pair) in configured.withIndex()) {
+                    if (storageCancel) error("cancelled")
+                    val (id, addr) = pair
+                    storageExportId = id
+                    storageProgress = "Exporting profile ${index + 1} of ${configured.size}"
+                    runCatching { veltaCore.stopIo(id) }
+                    stoppedIo += id
+                    veltaCore.exportBackup(id, staging)
+                    val tar = platform.takeNewestBackup(staging, index)
+                        ?: error("Export produced no backup.")
+                    tars += addr to tar
+                }
+                storageExportId = null
+                storageCancelable = false
+                if (storageCancel) error("cancelled")
+                storageProgress = "Switching to standard storage…"
+                storageSwap = true
+                connected = false
+                platform.holdStorageRecovery(true)
+                stopLoopQuiet()
+                stopDashQuiet()
+                runCatching { core?.raw?.close() }
+                core = null
+                transport = null
+                platform.stopRpcServer()
+                platform.dropDek()
+                stopped = true
+                var parkedOk = false
+                var tries = 0
+                while (tries < 20 && !parkedOk) {
+                    if (platform.parkAccountsForConvert()) parkedOk = true
+                    else {
+                        tries++
+                        delay(100)
+                    }
+                }
+                if (!parkedOk) error("Could not move the encrypted profiles aside.")
+                parked = true
+                val spawned = platform.spawnRpcServerWithKey(platform.accountsDir(), "")
+                    ?: error("Could not start standard storage.")
+                val fresh = attachCore(spawned)
+                connected = true
+                for ((addr, path) in tars) {
+                    val newId = fresh.addAccount()
+                    fresh.importBackup(newId, path)
+                    val info = fresh.accountInfo(newId)
+                    if (!info.configured || !importedAddrMatches(addr, info.addr)) {
+                        error("Imported profile does not match the backup.")
+                    }
+                }
+                if (!platform.writeStorageMode(STORAGE_MODE_STANDARD)) {
+                    error("Could not record standard storage.")
+                }
+                committed = true
+                if (!platform.archiveParkedAccounts()) {
+                    storageError = "Converted. Restart Velta to finish saving the old encrypted profiles."
+                }
+                platform.clearStorageStaging()
+                platform.holdStorageRecovery(false)
+                storageSwap = false
+                stayOnStorage = true
+                resumeSession(fresh)
+                stayOnStorage = false
+                storageBack = Screen.ChatList
+                refreshStorage()
+                storageProgress = null
+                showToast(
+                    L.t("Converted {count} profile(s) to upstream-compatible storage. Your old encrypted profiles were preserved until you delete them.")
+                        .replace("{count}", tars.size.toString()),
+                    8000,
+                )
+            } catch (c: CancellationException) {
+                if (parked && !committed) {
+                    runCatching { core?.raw?.close() }
+                    platform.stopRpcServer()
+                    platform.restoreParkedAccounts()
+                } else if (!stopped) {
+                    restartExportIo(veltaCore, stoppedIo)
+                }
+                throw c
+            } catch (t: Throwable) {
+                storageProgress = null
+                if (storageCancel && !parked) {
+                    storageError = null
+                    showToast(L.t("Cancelling… original profiles will remain untouched."))
+                } else if (storageError == null) {
+                    val detail = t.message ?: "Conversion failed."
+                    storageError = if (committed) detail else "$detail The encrypted profiles were kept."
+                    showToast(storageError ?: detail, 8000)
+                } else {
+                    showToast(storageError ?: "Conversion failed.", 8000)
+                }
+                if (committed) {
+                    // Marker is already standard. A failed resume must not roll the new tree back.
+                    storageSwap = false
+                    platform.holdStorageRecovery(false)
+                    val live = core
+                    if (live != null) {
+                        stayOnStorage = true
+                        runCatching { resumeSession(live) }
+                        stayOnStorage = false
+                        storageBack = Screen.ChatList
+                    }
+                    refreshStorage()
+                } else if (parked && !committed) {
+                    recoverEncryptedProfiles()
+                } else if (stopped && !committed) {
+                    storageSwap = false
+                    platform.holdStorageRecovery(false)
+                    restartCoreAfterStorage(keyless = false)
+                } else {
+                    // Export-phase failure or cancel: the core never closed,
+                    // but the per-account mail IO it stopped stays stopped.
+                    restartExportIo(veltaCore, stoppedIo)
+                }
+            } finally {
+                storageBusy = false
+                storageCancelable = false
+                storageExportId = null
+                storageSwap = false
+                stayOnStorage = false
+                platform.holdStorageRecovery(false)
+            }
+        }
+    }
+
+    fun switchToEncryptedStorage() {
+        if (storageBusy) return
+        if (blockAccountOp()) return
+        if (!platform.storageOptInSupported()) return
+        if (!platform.writeStorageMode(STORAGE_MODE_ENCRYPTED)) {
+            storageError = "Could not switch storage mode."
+            return
+        }
+        storageError = null
+        shutdownCore()
+        connect()
+        refreshStorage()
+        showToast(L.t("Switched to Velta-only encrypted storage."))
+    }
+
+    fun deleteLegacyEncryptedProfiles() {
+        if (storageBusy) return
+        if (blockAccountOp()) return
+        storageBusy = true
+        scope.launch {
+            // Recursive size and delete: GBs of files, never the UI thread.
+            val before = withContext(Dispatchers.IO) { platform.storageLegacyBytes() }
+            if (before < 0) {
+                storageBusy = false
+                return@launch
+            }
+            val deleted = withContext(Dispatchers.IO) { platform.deleteLegacyEncrypted() }
+            storageBusy = false
+            if (!deleted) {
+                storageError = "Could not delete the old encrypted profiles."
+                return@launch
+            }
+            storageError = null
+            refreshStorage()
+            showToast(
+                L.t("Deleted old encrypted profiles ({size} freed).")
+                    .replace("{size}", formatStorageBytes(before)),
+                6000,
+            )
+        }
+    }
+
+    private fun refreshStorage() {
+        val mode = resolvedStorageMode(
+            parseStorageMode(platform.readStorageMode()),
+            platform.storageConvertSupported(),
+        )
+        storageMode = mode
+        scope.launch {
+            storageLegacyBytes = withContext(Dispatchers.IO) { platform.storageLegacyBytes() }
+            val legacy = storageLegacyBytes >= 0
+            storageShowConvert = showStorageConvert(mode, legacy, platform.storageConvertSupported())
+            storageShowOptIn = showStorageOptIn(mode, platform.storageOptInSupported())
+            storageShowDelete = showStorageDelete(legacy)
+        }
+    }
+
+    /** A cancelled or failed export left mail IO stopped on the still-live
+     *  core; without this the affected profiles stop polling until restart. */
+    private suspend fun restartExportIo(veltaCore: VeltaCore, ids: List<Long>) {
+        for (id in ids) startMailIoQuiet(veltaCore, id, "startIo after convert failed")
+    }
+
+    private suspend fun recoverEncryptedProfiles() {
+        runCatching { core?.raw?.close() }
+        core = null
+        transport = null
+        connected = false
+        platform.stopRpcServer()
+        platform.restoreParkedAccounts()
+        platform.holdStorageRecovery(false)
+        storageSwap = false
+        restartCoreAfterStorage(keyless = false)
+    }
+
+    private suspend fun restartCoreAfterStorage(keyless: Boolean) {
+        runCatching { core?.raw?.close() }
+        core = null
+        transport = null
+        connected = false
+        platform.stopRpcServer()
+        if (!keyless) platform.dropDek()
+        val dir = platform.accountsDir()
+        val spawned = if (keyless) {
+            platform.spawnRpcServerWithKey(dir, "")
+        } else {
+            platform.spawnRpcServer(dir)
+        }
+        if (spawned == null) {
+            status = platform.connectHint()
+            return
+        }
+        val veltaCore = attachCore(spawned)
+        connected = true
+        locked = false
+        stayOnStorage = true
+        runCatching { resumeSession(veltaCore) }
+        stayOnStorage = false
+        refreshStorage()
     }
 
     fun openSettings() {

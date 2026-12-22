@@ -142,4 +142,50 @@ interface CorePlatform {
 
     /** Stop the engine. Idempotent. */
     fun closeDash() {}
+
+    /**
+     * Persisted storage mode (`standard` / `velta-encrypted`), or null when
+     * this platform has no marker. Android keeps the file beside the
+     * accounts directory. Desktop stays keyless and returns null.
+     */
+    fun readStorageMode(): String? = null
+
+    /** False when this platform cannot persist the marker. */
+    fun writeStorageMode(mode: String): Boolean = false
+
+    /** Bytes in the preserved encrypted archive, or -1 when there is none. */
+    fun storageLegacyBytes(): Long = -1L
+
+    /** Android can export, park the accounts dir, and import keyless. */
+    fun storageConvertSupported(): Boolean = false
+
+    /** Android can opt into the keyed core. Desktop has no database key. */
+    fun storageOptInSupported(): Boolean = false
+
+    /**
+     * Skip crash recovery while a convert is between parking the accounts
+     * dir and writing the marker. A recovery pass in that window would put
+     * the parked tree back and delete the import in progress.
+     */
+    fun holdStorageRecovery(hold: Boolean) {}
+
+    /** Directory the core can write backup tars into, outside the accounts tree. */
+    fun storageStagingDir(): String? = null
+
+    fun clearStorageStaging() {}
+
+    /** Rename the newest backup tar so the next export is a different file. */
+    fun takeNewestBackup(dir: String, index: Int): String? = null
+
+    /** Rename the live accounts directory to `accounts.converting`. */
+    fun parkAccountsForConvert(): Boolean = false
+
+    /** Delete a fresh accounts dir and put `accounts.converting` back. */
+    fun restoreParkedAccounts(): Boolean = false
+
+    /** Rename `accounts.converting` to `velta-encrypted-legacy`. */
+    fun archiveParkedAccounts(): Boolean = false
+
+    /** Delete the preserved encrypted archive. Never called by convert itself. */
+    fun deleteLegacyEncrypted(): Boolean = false
 }

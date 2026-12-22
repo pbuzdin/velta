@@ -16,8 +16,14 @@ import org.velta.kmp.core.RpcTransport
 import org.velta.kmp.core.StoreSeal
 import org.velta.kmp.core.PinUnlock
 import org.velta.kmp.core.PinWrap
+import org.velta.kmp.core.STORAGE_MODE_ENCRYPTED
+import org.velta.kmp.core.STORAGE_MODE_STANDARD
+import org.velta.kmp.core.StorageBoot
+import org.velta.kmp.core.StorageMode
 import org.velta.kmp.core.VeltaKeystore
 import org.velta.kmp.core.VeltaLock
+import org.velta.kmp.core.parseStorageMode
+import org.velta.kmp.core.storageBoot
 import java.io.File
 
 /**
@@ -29,6 +35,10 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
 
     /** DEK the running core was started with. Cleared when the core stops. */
     private var liveDek: String? = null
+
+    /** Set for the window where a convert has parked the accounts dir. */
+    @Volatile
+    private var holdRecovery = false
 
     override fun appVersion(): String =
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
@@ -56,10 +66,14 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
     }
 
     override fun spawnRpcServer(accountsDir: String): RpcTransport? {
-        // Database encryption at rest (#178 port): the DEK comes from the
-        // Keystore wrap; null → "" runs keyless, which leaves
-        // already-encrypted databases locked instead of recreating them.
-        val dbKey = VeltaKeystore.getOrCreateDek(context) ?: ""
+        val dbKey = if (keyForThisBoot() == StorageMode.Standard) {
+            ""
+        } else {
+            // Database encryption at rest (#178 port): the DEK comes from the
+            // Keystore wrap; null → "" runs keyless, which leaves
+            // already-encrypted databases locked instead of recreating them.
+            VeltaKeystore.getOrCreateDek(context) ?: ""
+        }
         return openShim(accountsDir, dbKey)
     }
 
@@ -115,6 +129,9 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
     }
 
     override fun isAppLocked(): Boolean {
+        // A standard tree has no database key. A leftover wrap must not
+        // block boot or hand that key to the plaintext profiles.
+        if (parseStorageMode(readStorageMode()) == StorageMode.Standard) return false
         val bio = VeltaLock.on(context) && VeltaLock.bioFile(context).exists()
         return bio || VeltaKeystore.pinFile(context).exists()
     }
@@ -188,15 +205,144 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
     }
 
     /** Unlock path: the DEK comes from the auth-window unwrap, not the store. */
-    override fun spawnRpcServerWithKey(accountsDir: String, dbKey: String): RpcTransport? =
-        openShim(accountsDir, dbKey)
+    override fun spawnRpcServerWithKey(accountsDir: String, dbKey: String): RpcTransport? {
+        val key = if (keyForThisBoot() == StorageMode.Standard) "" else dbKey
+        return openShim(accountsDir, key)
+    }
+
+    override fun readStorageMode(): String? =
+        modeFile().takeIf { it.isFile }?.readText()?.trim()?.ifBlank { null }
+
+    override fun writeStorageMode(mode: String): Boolean {
+        if (mode != STORAGE_MODE_STANDARD && mode != STORAGE_MODE_ENCRYPTED) return false
+        return try {
+            val tmp = File(context.filesDir, "velta-storage-mode.tmp")
+            tmp.writeText(mode)
+            val dest = modeFile()
+            if (dest.exists() && !dest.delete()) return false
+            tmp.renameTo(dest)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun storageLegacyBytes(): Long {
+        val legacy = legacyDir()
+        if (!legacy.isDirectory) return -1L
+        return dirSize(legacy)
+    }
+
+    override fun storageConvertSupported(): Boolean = true
+
+    override fun storageOptInSupported(): Boolean = true
+
+    override fun holdStorageRecovery(hold: Boolean) {
+        holdRecovery = hold
+    }
+
+    override fun storageStagingDir(): String =
+        File(context.cacheDir, "velta-convert").apply { mkdirs() }.absolutePath
+
+    override fun clearStorageStaging() {
+        File(context.cacheDir, "velta-convert").deleteRecursively()
+    }
+
+    override fun takeNewestBackup(dir: String, index: Int): String? {
+        val folder = File(dir)
+        val newest = folder.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("delta-chat-backup") && it.name.endsWith(".tar") }
+            ?.maxByOrNull { it.lastModified() }
+            ?: return null
+        val dest = File(folder, "kept-$index.tar")
+        if (dest.exists()) dest.delete()
+        return if (newest.renameTo(dest)) dest.absolutePath else newest.absolutePath
+    }
+
+    override fun parkAccountsForConvert(): Boolean {
+        val converting = convertingDir()
+        if (converting.exists()) return false
+        val accounts = accountsFile()
+        if (!accounts.isDirectory) return false
+        return accounts.renameTo(converting)
+    }
+
+    override fun restoreParkedAccounts(): Boolean {
+        val converting = convertingDir()
+        if (!converting.exists()) return false
+        val accounts = accountsFile()
+        if (accounts.exists() && !accounts.deleteRecursively()) return false
+        return converting.renameTo(accounts)
+    }
+
+    override fun archiveParkedAccounts(): Boolean {
+        val converting = convertingDir()
+        if (!converting.exists()) return true
+        val legacy = legacyDir()
+        if (legacy.exists()) return false
+        return converting.renameTo(legacy)
+    }
+
+    override fun deleteLegacyEncrypted(): Boolean {
+        val legacy = legacyDir()
+        if (!legacy.exists()) return true
+        return legacy.deleteRecursively()
+    }
+
+    /**
+     * Recovery first, then the marker. Held during convert so this pass
+     * cannot put the parked tree back over an import that is still running.
+     * A standard marker forces an empty key even when the caller passed a DEK.
+     */
+    private fun keyForThisBoot(): StorageMode? {
+        if (!holdRecovery) applyStorageBoot()
+        return parseStorageMode(readStorageMode())
+    }
+
+    private fun applyStorageBoot() {
+        val mode = parseStorageMode(readStorageMode())
+        val action = storageBoot(
+            mode,
+            accountsFile().resolve("accounts.toml").isFile,
+            convertingDir().isDirectory,
+            legacyDir().isDirectory,
+        )
+        when (action) {
+            StorageBoot.RestoreConverting -> restoreParkedAccounts()
+            StorageBoot.ArchiveConverting -> archiveParkedAccounts()
+            StorageBoot.RestoreLegacy -> {
+                val accounts = accountsFile()
+                if (accounts.exists()) accounts.deleteRecursively()
+                if (legacyDir().renameTo(accounts)) modeFile().delete()
+            }
+            StorageBoot.Keyless, StorageBoot.Keyed -> Unit
+        }
+    }
+
+    private fun modeFile() = File(context.filesDir, "velta-storage-mode")
+
+    private fun accountsFile() = File(context.filesDir, "accounts")
+
+    private fun convertingDir() = File(context.filesDir, "accounts.converting")
+
+    private fun legacyDir() = File(context.filesDir, "velta-encrypted-legacy")
+
+    private fun dirSize(dir: File): Long {
+        var total = 0L
+        val entries = dir.listFiles() ?: return 0L
+        for (entry in entries) {
+            total += if (entry.isDirectory) dirSize(entry) else entry.length()
+        }
+        return total
+    }
 
     private fun openShim(accountsDir: String, dbKey: String): RpcTransport? {
         if (!RpcShim.available) {
             println("velta-kmp: rpc shim not packaged — build native/rpc-shim for this ABI (see README)")
             return null
         }
-        if (dbKey.length == 64) liveDek = dbKey.lowercase()
+        // An empty key is a real keyless start. Leaving the previous DEK
+        // would keep sealing new data under the encrypted-storage key.
+        if (dbKey.length == 64) liveDek = dbKey.lowercase() else if (dbKey.isEmpty()) liveDek = null
         return try {
             val code = RpcShim.startCoreOnce(accountsDir, dbKey)
             if (code <= 0) {
