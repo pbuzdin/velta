@@ -400,8 +400,11 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
      *  by the shade. A swipe with no map entry is [MessageGroupDismissReceiver]. */
     private fun syncSummary(manager: NotificationManager, accountId: Long) {
         val summaryId = messageGroupSummaryId(accountId)
+        // Ids alias across accounts (low 16 bits only); the group tag makes
+        // the shade identity unique.
+        val summaryTag = messageNotificationGroup(accountId)
         if (trackedChildren(accountId) == 0) {
-            manager.cancel(summaryId)
+            manager.cancel(summaryTag, summaryId)
             return
         }
         val launch = Intent(Intent.ACTION_MAIN)
@@ -426,7 +429,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
             .setOnlyAlertOnce(true)
             .build()
         try {
-            manager.notify(summaryId, note)
+            manager.notify(summaryTag, summaryId, note)
         } catch (_: SecurityException) {
         }
     }
@@ -468,7 +471,7 @@ class MessageGroupDismissReceiver : BroadcastReceiver() {
         } catch (_: RuntimeException) {
             return
         }
-        if (left == 0) manager.cancel(messageGroupSummaryId(accountId))
+        if (left == 0) manager.cancel(group, messageGroupSummaryId(accountId))
     }
 
     companion object {

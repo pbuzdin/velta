@@ -31,4 +31,12 @@ class NotificationGroupsTest {
         assertEquals(messageGroupSummaryId(7), messageGroupSummaryId(7))
         assertNotEquals(messageGroupSummaryId(1), messageGroupSummaryId(2))
     }
+
+    @Test
+    fun aliasedSummaryIdsAreDistinctByTag() {
+        // Ids use the low 16 bits: 1 and 65537 land on the same shade id.
+        assertEquals(messageGroupSummaryId(1), messageGroupSummaryId(65537))
+        // The group tag is what keeps the two summaries apart.
+        assertNotEquals(messageNotificationGroup(1), messageNotificationGroup(65537))
+    }
 }
