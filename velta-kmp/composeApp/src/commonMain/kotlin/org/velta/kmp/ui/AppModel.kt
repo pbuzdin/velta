@@ -7053,6 +7053,9 @@ class AppModel(
             var parked = false
             var stopped = false
             var committed = false
+            /** Export-phase stopIo accounts: a cancelled or failed convert
+             *  must put their mail IO back, or the profile stops polling. */
+            val stoppedIo = mutableListOf<Long>()
             try {
                 val ids = veltaCore.allAccountIds()
                 val configured = ids.mapNotNull { id ->
@@ -7070,6 +7073,7 @@ class AppModel(
                     storageExportId = id
                     storageProgress = "Exporting profile ${index + 1} of ${configured.size}"
                     runCatching { veltaCore.stopIo(id) }
+                    stoppedIo += id
                     veltaCore.exportBackup(id, staging)
                     val tar = platform.takeNewestBackup(staging, index)
                         ?: error("Export produced no backup.")
@@ -7139,6 +7143,8 @@ class AppModel(
                     runCatching { core?.raw?.close() }
                     platform.stopRpcServer()
                     platform.restoreParkedAccounts()
+                } else if (!stopped) {
+                    restartExportIo(veltaCore, stoppedIo)
                 }
                 throw c
             } catch (t: Throwable) {
@@ -7171,6 +7177,10 @@ class AppModel(
                     storageSwap = false
                     platform.holdStorageRecovery(false)
                     restartCoreAfterStorage(keyless = false)
+                } else {
+                    // Export-phase failure or cancel: the core never closed,
+                    // but the per-account mail IO it stopped stays stopped.
+                    restartExportIo(veltaCore, stoppedIo)
                 }
             } finally {
                 storageBusy = false
@@ -7201,19 +7211,28 @@ class AppModel(
     fun deleteLegacyEncryptedProfiles() {
         if (storageBusy) return
         if (blockAccountOp()) return
-        val before = platform.storageLegacyBytes()
-        if (before < 0) return
-        if (!platform.deleteLegacyEncrypted()) {
-            storageError = "Could not delete the old encrypted profiles."
-            return
+        storageBusy = true
+        scope.launch {
+            // Recursive size and delete: GBs of files, never the UI thread.
+            val before = withContext(Dispatchers.IO) { platform.storageLegacyBytes() }
+            if (before < 0) {
+                storageBusy = false
+                return@launch
+            }
+            val deleted = withContext(Dispatchers.IO) { platform.deleteLegacyEncrypted() }
+            storageBusy = false
+            if (!deleted) {
+                storageError = "Could not delete the old encrypted profiles."
+                return@launch
+            }
+            storageError = null
+            refreshStorage()
+            showToast(
+                L.t("Deleted old encrypted profiles ({size} freed).")
+                    .replace("{size}", formatStorageBytes(before)),
+                6000,
+            )
         }
-        storageError = null
-        refreshStorage()
-        showToast(
-            L.t("Deleted old encrypted profiles ({size} freed).")
-                .replace("{size}", formatStorageBytes(before)),
-            6000,
-        )
     }
 
     private fun refreshStorage() {
@@ -7222,11 +7241,19 @@ class AppModel(
             platform.storageConvertSupported(),
         )
         storageMode = mode
-        storageLegacyBytes = platform.storageLegacyBytes()
-        val legacy = storageLegacyBytes >= 0
-        storageShowConvert = showStorageConvert(mode, legacy, platform.storageConvertSupported())
-        storageShowOptIn = showStorageOptIn(mode, platform.storageOptInSupported())
-        storageShowDelete = showStorageDelete(legacy)
+        scope.launch {
+            storageLegacyBytes = withContext(Dispatchers.IO) { platform.storageLegacyBytes() }
+            val legacy = storageLegacyBytes >= 0
+            storageShowConvert = showStorageConvert(mode, legacy, platform.storageConvertSupported())
+            storageShowOptIn = showStorageOptIn(mode, platform.storageOptInSupported())
+            storageShowDelete = showStorageDelete(legacy)
+        }
+    }
+
+    /** A cancelled or failed export left mail IO stopped on the still-live
+     *  core; without this the affected profiles stop polling until restart. */
+    private suspend fun restartExportIo(veltaCore: VeltaCore, ids: List<Long>) {
+        for (id in ids) startMailIoQuiet(veltaCore, id, "startIo after convert failed")
     }
 
     private suspend fun recoverEncryptedProfiles() {

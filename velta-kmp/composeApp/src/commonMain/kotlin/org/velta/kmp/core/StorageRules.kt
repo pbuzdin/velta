@@ -52,8 +52,14 @@ internal fun storageBoot(
 internal fun showStorageConvert(mode: StorageMode, legacyPresent: Boolean, platformCan: Boolean): Boolean =
     platformCan && mode == StorageMode.VeltaEncrypted && !legacyPresent
 
-internal fun showStorageOptIn(mode: StorageMode, platformCan: Boolean): Boolean =
-    platformCan && mode == StorageMode.Standard
+/**
+ * Opt-in stays hidden: in place it cannot work. A keyed boot over the
+ * plaintext standard tree fails with "file is not a database" and the
+ * encrypted marker then strands every profile. Re-lands with a reverse
+ * convert (export → import into a freshly keyed tree) once that path is
+ * device-checked.
+ */
+internal fun showStorageOptIn(mode: StorageMode, platformCan: Boolean): Boolean = false
 
 internal fun showStorageDelete(legacyPresent: Boolean): Boolean = legacyPresent
 

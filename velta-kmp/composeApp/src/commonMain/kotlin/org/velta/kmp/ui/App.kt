@@ -2946,7 +2946,12 @@ private fun StorageScreen(model: AppModel) {
                 },
             )
         },
-        bottomBar = { ToastHost(model) },
+        // A bare ToastHost measures 0×0 and drops toasts under the gesture bar.
+        bottomBar = {
+            Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)) {
+                ToastHost(model)
+            }
+        },
     ) { inner ->
         Column(
             Modifier

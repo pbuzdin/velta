@@ -41,7 +41,9 @@ class StorageRulesTest {
         assertFalse(showStorageConvert(StorageMode.VeltaEncrypted, legacyPresent = true, platformCan = true))
         assertFalse(showStorageConvert(StorageMode.Standard, legacyPresent = false, platformCan = true))
         assertFalse(showStorageConvert(StorageMode.VeltaEncrypted, legacyPresent = false, platformCan = false))
-        assertTrue(showStorageOptIn(StorageMode.Standard, platformCan = true))
+        // Opt-in is gated off until a reverse convert exists (#908): a keyed
+        // boot over the plaintext standard tree cannot open it.
+        assertFalse(showStorageOptIn(StorageMode.Standard, platformCan = true))
         assertFalse(showStorageOptIn(StorageMode.Standard, platformCan = false))
         assertFalse(showStorageOptIn(StorageMode.VeltaEncrypted, platformCan = true))
         assertTrue(showStorageDelete(true))
