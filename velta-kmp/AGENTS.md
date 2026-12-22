@@ -1023,7 +1023,12 @@ but are distinct pool entries). Re-derive vectors with node when in doubt.
 ## Desktop run
 
 ```
-VELTA_KMP_RPC_SERVER=<path to deltachat-rpc-server> ./gradlew :composeApp:run
+VELTA_KMP_RPC_SERVER=<path to velta-rpc-server or deltachat-rpc-server> ./gradlew :composeApp:run
 ```
-Accounts land in `~/.velta-kmp/accounts`. The Tauri repo's 2.63 exe
-(`velta-app/src-tauri/binaries/`) covers every method the client uses today.
+Accounts land in `~/.velta-kmp/accounts`. Lookup order: that env path, then
+`compose.application.resources.dir` (where a packaged app keeps
+`desktop-resources/`), then `bin/`, then PATH. `velta-rpc-server` is tried
+before `deltachat-rpc-server` in each directory. `.github/workflows/build-kmp-desktop.yml`
+zips a folder build for Windows x64, Linux x64 and macOS arm64 with the
+sidecar inside (`workflow_dispatch`, or a master push). Not notarized. The
+Linux zip links against the ubuntu-latest glibc.

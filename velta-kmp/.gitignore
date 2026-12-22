@@ -15,3 +15,8 @@ keystore.properties
 *.jks
 *.keystore
 !composeApp/debug.keystore
+# Desktop preview sidecar. CI copies the binary here before packaging.
+composeApp/desktop-resources/velta-rpc-server
+composeApp/desktop-resources/velta-rpc-server.exe
+composeApp/desktop-resources/deltachat-rpc-server
+composeApp/desktop-resources/deltachat-rpc-server.exe

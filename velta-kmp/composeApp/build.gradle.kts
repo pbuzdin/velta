@@ -197,6 +197,9 @@ compose.desktop {
             targetFormats(TargetFormat.Deb, TargetFormat.Msi)
             packageName = "Velta"
             packageVersion = "1.1.2"
+            // Sidecar for packaged previews. Empty locally; CI copies
+            // velta-rpc-server here before createDistributable.
+            appResourcesRootDir.set(project.layout.projectDirectory.dir("desktop-resources"))
         }
     }
 }
