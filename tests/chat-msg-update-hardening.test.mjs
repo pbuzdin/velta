@@ -586,6 +586,7 @@ test("fetch-then-jump walks older pages until the target message loads", async t
   view.jumpSeekAttempts = 1;
   view.jumpSeekDelayMs = 1;
   const beforeIds = [];
+  core.getMessage = async (id) => ({ id, chatId: 7 });
   core.getMessages = async (id, opts) => {
     beforeIds.push(opts.beforeId);
     if (opts.beforeId === 10) return { messages: [message(9, 7)], hasMore: true };
@@ -604,6 +605,7 @@ test("jump gives up with a toast when history is exhausted without the target", 
   await view.open(7);
   view.jumpMaxPages = 3;
   view.jumpSeekAttempts = 1;
+  core.getMessage = async (id) => ({ id, chatId: 7 });
   core.getMessages = async () => ({ messages: [message(50, 7)], hasMore: false });
   const toasts = document.getElementById("toasts");
   const before = toasts ? toasts.children.length : 0;
@@ -613,6 +615,25 @@ test("jump gives up with a toast when history is exhausted without the target", 
   const after = toasts ? toasts.children.length : before;
   assert.equal(after, before + 1, "give-up toast shown");
   assert.equal(view._hasItem(7), false);
+});
+
+test("a quote whose parent never arrived does not page history", async t => {
+  const { view, core } = setup(t);
+  await view.open(7);
+  const pages = [];
+  core.getMessages = async (id, opts) => { pages.push(opts); return page(message(10, id)); };
+  core.getMessage = async () => { throw new Error("Message 99 does not exist for account 1"); };
+  const toasts = document.getElementById("toasts");
+  const before = toasts ? toasts.children.length : 0;
+
+  await view._jumpToMessage(0);
+  await view._jumpToMessage(99);
+  core.getMessage = async () => ({ id: 99, chatId: 3 });
+  await view._jumpToMessage(99);
+
+  assert.equal(pages.length, 0, "no history page when the parent is not in this chat");
+  assert.equal(toasts.children.length, before + 3, "each miss toasts and stays");
+  assert.equal(view._hasItem(10), true, "the open window stays put");
 });
 
 test("composer Enter respects the send-on-enter setting", async t => {

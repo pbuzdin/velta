@@ -136,6 +136,7 @@ test("the fetch-then-jump walk stops on a page that adds nothing", async t => {
   await withLateArrivals(view);
   view.jumpMaxPages = 5;
   const beforeIds = [];
+  core.getMessage = async (id) => ({ id, chatId: 7 });
   core.getMessages = async (id, opts = {}) => {
     beforeIds.push(opts.beforeId);
     return { messages: [...range(163, 200), 201, 202].map(i => message(i, id)), hasMore: true };

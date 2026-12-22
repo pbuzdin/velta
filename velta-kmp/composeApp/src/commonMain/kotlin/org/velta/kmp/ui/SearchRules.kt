@@ -45,3 +45,7 @@ fun jumpPlan(ids: List<Long>, loadedFrom: Int, target: Long, context: Int = 20):
     if (loadedFrom - idx > JUMP_MAX_MESSAGES) return JumpPlan.TooFar
     return JumpPlan.LoadFrom((idx - context).coerceAtLeast(0))
 }
+
+/** Quote chip target. JustText (the parent never arrived) has no message
+ *  id. 0 is not a row. */
+fun quoteJumpTarget(messageId: Long?): Long? = messageId?.takeIf { it > 0L }

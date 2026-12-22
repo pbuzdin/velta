@@ -7443,6 +7443,25 @@ export class ChatView {
     this._jumpInFlight = true;
     this._loadBar(true);
     try {
+      // A quote whose parent never arrived is JustText, and the chip's id
+      // is 0. Paging for that id walks history that cannot contain the row,
+      // and the scroller seeks into empty space. A real id has to be in
+      // this chat before any page is fetched.
+      if (!(msgId > 0)) {
+        if (this._isCurrent(session)) toast(t("Message is no longer in this chat's history"));
+        return;
+      }
+      let target = null;
+      try {
+        target = await this.core.getMessage(msgId);
+      } catch (err) {
+        if (!/does not exist/i.test(String(err?.message || err))) throw err;
+      }
+      if (!this._isCurrent(session)) return;
+      if (!target || Number(target.chatId) !== Number(session.chatId)) {
+        if (this._isCurrent(session)) toast(t("Message is no longer in this chat's history"));
+        return;
+      }
       // A window opened mid-history (read tracking) may end above the
       // target: restart from the tail, then walk older pages as usual.
       if (this.hasNewer && !this._hasItem(msgId) && !await this._reloadTail(session)) return;
