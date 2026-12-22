@@ -1028,7 +1028,8 @@ VELTA_KMP_RPC_SERVER=<path to velta-rpc-server or deltachat-rpc-server> ./gradle
 Accounts land in `~/.velta-kmp/accounts`. Lookup order: that env path, then
 `compose.application.resources.dir` (where a packaged app keeps
 `desktop-resources/`), then `bin/`, then PATH. `velta-rpc-server` is tried
-before `deltachat-rpc-server` in each directory. `.github/workflows/build-kmp-desktop.yml`
-zips a folder build for Windows x64, Linux x64 and macOS arm64 with the
-sidecar inside (`workflow_dispatch`, or a master push). Not notarized. The
-Linux zip links against the ubuntu-latest glibc.
+before `deltachat-rpc-server` in each directory. `build-kmp.yml` uploads
+`velta-kmp-arm64-apk` (Android arm64), `velta-kmp-windows-x64`,
+`velta-kmp-linux-x64`, and `velta-kmp-macos-arm64`. Each desktop zip
+includes `velta-rpc-server`. Not notarized. The Linux zip links against
+the ubuntu-latest glibc.

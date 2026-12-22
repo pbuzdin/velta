@@ -300,8 +300,10 @@ shim (no debug or symbol sections; CI checks this). CI:
 on every push touching this dir (or `core/`); the `shim` job builds the
 Android core `.so` unless the native-lib cache hits (inputs unchanged,
 #369), the APK job bundles it and refuses to
-upload an APK without it (artifacts: `velta-kmp-arm64-apk` for phones,
-`velta-kmp-x86_64-apk` for emulators), and `shim-test` runs the shim's
+upload an APK without it (artifacts: `velta-kmp-arm64-apk` and
+`velta-kmp-arm64-release-apk` for Android arm64, plus folder zips
+`velta-kmp-windows-x64`, `velta-kmp-linux-x64`, and `velta-kmp-macos-arm64`),
+and `shim-test` runs the shim's
 `cargo test`.
 
 ## Run the desktop demo

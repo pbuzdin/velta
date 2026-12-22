@@ -69,7 +69,10 @@ Desktop has no PIN.
   (no universal APK, no x86_64 artifact)
   (#334). Since #507 it also assembles the minified release APK
   (debug-key fallback signing) as `velta-kmp-arm64-release-apk` — the
-  only artifact FPS numbers count on — and a `:baselineprofile` module
+  only artifact FPS numbers count on. The same run uploads folder zips
+  `velta-kmp-windows-x64`, `velta-kmp-linux-x64`, and `velta-kmp-macos-arm64`,
+  each with `velta-rpc-server` (not notarized; Linux uses the runner glibc).
+  A `:baselineprofile` module
   holds the manual Baseline Profile generator + scroll macrobenchmarks
   (#507 also brought the image LRU cache, per-message-id event updates
   with `@Immutable` models, and reload/identity caching; details in
