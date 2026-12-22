@@ -37,6 +37,26 @@ class AppModel(
         /** Unique per account + chat (#334): the Android notification tag. */
         fun notificationKey(accountId: Long, chatId: Long): String = "velta:$accountId:$chatId"
 
+        /** Shade id for one account + chat. 40000..47999 stays clear of the
+         *  sync card (1), call cards (2, 3), the sending card (4), and the
+         *  old shared message id (1000). Message-group summaries start at
+         *  30000 and can land inside this range, but they are keyed by the
+         *  group tag while cards use the per-chat tag, so (tag, id) never
+         *  collides. */
+        fun messageNotificationId(accountId: Long, chatId: Long): Int {
+            val mixed = accountId * 31L + chatId
+            val slot = (mixed xor (mixed ushr 17)).toInt() and 0x1FFF
+            return 40_000 + (slot % 8_000)
+        }
+
+        /** A clear that landed during the chat lookup, or this chat now
+         *  being on screen, must not put the card back. */
+        internal fun shouldPostChatNotice(
+            capturedToken: Int,
+            currentToken: Int,
+            foregroundOnThisChat: Boolean,
+        ): Boolean = capturedToken == currentToken && !foregroundOnThisChat
+
         /** Incoming states the core still counts as unread
          * (core message.rs: 10 InFresh, 13 InNoticed; 16 = InSeen). */
         fun isUnseenIncoming(m: MessageObject): Boolean =
@@ -3735,7 +3755,7 @@ class AppModel(
         closeThread()
         coreReplyCounts = null
         screen = Screen.Chat(item.id, item.name, item.isGroup)
-        accountId?.let { notifier?.cancel(it, item.id) }
+        accountId?.let { clearChatNotice(it, item.id) }
         composerText = ""
         linkPreviewDismissed = null
         replyTo = null
@@ -7473,7 +7493,7 @@ class AppModel(
             }
             "MsgsNoticed" -> {
                 // Read here or on another device: the notification is stale.
-                if (eventAccount != null && chatId != null) notifier?.cancel(eventAccount, chatId)
+                if (eventAccount != null && chatId != null) clearChatNotice(eventAccount, chatId)
                 // Noticed changes only the badge — the open chat's message
                 // window cannot change (web rpc-core only invalidates the id
                 // cache). The full reload here used to re-run loadMessages on
@@ -7591,9 +7611,23 @@ class AppModel(
         }.getOrNull()
     }
 
+    /** Bumped on every clear so a lookup that started before the chat
+     *  was opened cannot post afterwards. */
+    private val noticeTokens = HashMap<String, Int>()
+
+    private fun noticeToken(accountId: Long, chatId: Long): Int =
+        synchronized(noticeTokens) { noticeTokens[notificationKey(accountId, chatId)] ?: 0 }
+
+    private fun clearChatNotice(accountId: Long, chatId: Long) {
+        val key = notificationKey(accountId, chatId)
+        synchronized(noticeTokens) { noticeTokens[key] = (noticeTokens[key] ?: 0) + 1 }
+        notifier?.cancel(accountId, chatId)
+    }
+
     private suspend fun notifyIncoming(eventAccount: Long, chatId: Long, event: CoreEvent) {
         val prefs = notifyPrefs
         if (!messageNoticeAllowed(prefs.enabled, prefs.system)) return
+        val captured = noticeToken(eventAccount, chatId)
         val current = screen
         if (appInForeground && eventAccount == accountId && current is Screen.Chat && current.chatId == chatId) return
         val n = notifier ?: return
@@ -7611,6 +7645,9 @@ class AppModel(
             || item?.chatType == "OutBroadcast" || item?.chatType == "InBroadcast"
         val chatName = if (group) item?.name?.ifBlank { null } ?: fallback
             else msg?.sender?.let { contactDisplayName(it) }?.ifBlank { null } ?: item?.name?.ifBlank { null } ?: fallback
+        val onThisChat = appInForeground && eventAccount == accountId &&
+            (screen as? Screen.Chat)?.chatId == chatId
+        if (!shouldPostChatNotice(captured, noticeToken(eventAccount, chatId), onThisChat)) return
         n.setMessageAlerts(prefs.sounds, prefs.vibration)
         n.notifyMessage(
             IncomingNotice(
@@ -7693,7 +7730,7 @@ class AppModel(
             if (missed && screen is Screen.ChatList) scope.launch { loadChats() }
             return
         }
-        accountId?.let { notifier?.cancel(it, current.chatId) }
+        accountId?.let { clearChatNotice(it, current.chatId) }
         // A reload missed while hidden goes through the flush (messages + head);
         // otherwise the direct reload marks the visible rows seen as before.
         if (missed) scheduleChatReload(current.chatId, head = true)

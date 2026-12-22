@@ -19,6 +19,13 @@ object AppHolder {
     @Volatile
     private var model: AppModel? = null
 
+    /** True from [org.velta.kmp.MainActivity.onStart] until onStop. A
+     *  sticky restart has no activity, and [AppModel.appInForeground]
+     *  defaults to true for desktop, so the service must not treat that
+     *  default as "the user is looking at the chat". */
+    @Volatile
+    var activityStarted: Boolean = false
+
     fun obtain(context: Context): AppModel =
         model ?: synchronized(this) {
             model ?: AppModel(

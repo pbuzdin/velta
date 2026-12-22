@@ -889,11 +889,14 @@ never run Gradle on the Windows side.
   `allowBackup=false` + `fullBackupContent=false` +
   `dataExtractionRules` (Tauri parity) — plaintext blobdir media must
   not ride a backup, and a restored DB without its wrap would brick.
-- IncomingMsg events carry `chat_id`/`msg_id` (snake case on the wire —
-  AppModel probes both casings); notifications post per chat
-  (notification id = chatId.toInt()) on the `messages` channel, skipped
-  for the on-screen chat and muted chats; tap deep-opens via the
-  MainActivity `chatId` extra (singleTop) -> `pendingOpenChatId`.
+- IncomingMsg events carry `chatId`/`msgId` (camelCase on current core;
+  AppModel also accepts `chat_id`/`msg_id`). Message cards use the tag
+  `velta:<accountId>:<chatId>` and an id in 40000..47999 (the old shared
+  id 1000 is still cancelled). A card is skipped for the on-screen chat,
+  for muted chats, and when that chat was opened or marked noticed while
+  the lookup was in flight. A headless service start marks the app
+  backgrounded before connect, so a resumed chat does not swallow the
+  card. Tap deep-opens via the MainActivity `accountId` + `chatId` extras.
 - Message timestamps on the RPC surface are unix SECONDS, not millis —
 formatTimestamp/formatDateHeader must use Instant.ofEpochSecond (reading
 them as millis rendered every day header as Jan 1970; TimestampTest
