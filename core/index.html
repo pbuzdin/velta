@@ -58,10 +58,10 @@
 <!-- CMS:START -->
 <p class="kicker">Project</p>
 <h1>Velta Core</h1>
-<p><time datetime="2026-12-18">Last updated: 18 Dec 2026</time></p>
-<p>The messaging engine inside every Velta app is the <a href="https://github.com/chatmail/core">chatmail core</a> — the same open-source library that powers Delta Chat. We vendor it in our tree as <code>core/</code>, and publish the carried result as the fork <a href="https://github.com/pbuzdin/velta-core">pbuzdin/velta-core</a>: its <code>velta</code> branch is upstream <strong>2.72.0</strong> with the whole patch series applied — the copy we ship today (upstream license MPL-2.0). On top of that tag we keep a numbered patch series, re-applied every time we take a new upstream release.</p>
+<p><time datetime="2026-12-22">Last updated: 22 Dec 2026</time></p>
+<p>The messaging engine inside every Velta app is the <a href="https://github.com/chatmail/core">chatmail core</a> — the same open-source library that powers Delta Chat. We vendor it in our tree as <code>core/</code> at upstream <strong>2.73.0</strong>, and apply the patch series on top (upstream license MPL-2.0). The fork <a href="https://github.com/pbuzdin/velta-core">pbuzdin/velta-core</a> publishes that carried tree; its <code>velta</code> branch is still the 2.72.0 series from 18 Dec 2026, one release behind the copy we ship. The series is re-applied every time we take a new upstream release.</p>
 <p>This page is a stable map of what those patches do and why they exist. The living source of truth is on GitHub: <a href="https://github.com/pbuzdin/velta/blob/master/VENDORISSUES.MD">VENDORISSUES.MD</a> documents each patch, and <a href="https://github.com/pbuzdin/velta/blob/master/tools/apply-core-patches.py"><code>tools/apply-core-patches.py</code></a> is the quilt that applies them. <a href="https://github.com/pbuzdin/velta/blob/master/COREUPDATE.md">COREUPDATE.md</a> is the upgrade checklist. We do not edit <code>core/</code> by hand — a re-vendor would silently drop a fix that is not in the quilt.</p>
-<p>The current series is <a href="https://github.com/pbuzdin/velta/blob/master/tools/apply-core-patches.py">315 operations</a> as of 18 Dec 2026. When upstream ships the same behavior, we drop the patch. That has happened twice: an animated-WebP fix (#7) came out of our quilt when chatmail core 2.63.0 included it, and the admin-groups series (#19) was archived and switched off when core 2.71.0 removed the upstream anchor it was built on. For the relay software, see <a href="/relay/">Velta Relay</a>.</p>
+<p>The current series is <a href="https://github.com/pbuzdin/velta/blob/master/tools/apply-core-patches.py">374 operations</a> across 54 files, as of 22 Dec 2026. Upstream 2.73.0 (21 Dec 2026) adds <code>sendable</code> and <code>received</code> columns on <code>msgs_status_updates</code> (migrations 172 and 173) and removes <code>get_securejoin_qr_svg</code> and <code>generate_backup_qr</code>. Velta draws QR codes with <code>create_qr_svg</code>, and the two quilt operations that wrapped the removed calls were retired. When upstream ships the same behavior, we drop the patch. That has happened twice: an animated-WebP fix (#7) came out of our quilt when chatmail core 2.63.0 included it, and the admin-groups series (#19) was archived and switched off when core 2.71.0 removed the upstream anchor it was built on. For the relay software, see <a href="/relay/">Velta Relay</a>.</p>
 
 <h2>Relays you choose</h2>
 <p>Velta lets you keep more than one relay, pick which one sends, pause one without deleting it, and see what each relay can do. These patches make that product work.</p>
@@ -96,6 +96,9 @@
   <dt><a href="https://github.com/pbuzdin/velta/issues/394">#394</a> — Retry with another relay</dt>
   <dd><strong>What.</strong> A failed send can be re-queued on another relay — the next-best one, or one you pick. The choice binds that one send, and the bind is dropped when the message is sent or fails for good. While one of your sends in the open chat has been pending for 20 seconds, the composer offers the same dialog; a send bound to a relay that never connects fails after the retry budget so the dialog appears.</dd>
   <dd><strong>Why.</strong> A stuck message can move off a bad relay without resending it by hand.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/896">#896</a> — The score and the retry use different clocks</dt>
+  <dd><strong>What.</strong> A relay’s score is a read-time average and never reads the send counters. A message bound to one relay spends a connect clock when that relay never answers, and a reject clock when it answers and refuses. Those clocks run out 45 minutes after the message was first queued. A message that is not bound to a relay spends neither clock. A relay already known to be offline is not dialed. Scores can be reset from the relay list.</dd>
+  <dd><strong>Why.</strong> Reputation and one stuck message were sharing a counter, so a bad score could retire a message and a message’s retries could distort the score.</dd>
 </dl>
 
 <h2>Staying responsive</h2>
@@ -135,6 +138,9 @@
   <dt>#22A — Attachment encryption at rest <a href="https://github.com/pbuzdin/velta/issues/178">#178</a></dt>
   <dd><strong>What.</strong> File attachments are encrypted on disk in seekable chunks, under a key derived from the same profile key. Ordinary plaintext files still open and are migrated in place.</dd>
   <dd><strong>Why.</strong> Encrypting the database is not enough if media sit as plaintext files next to it.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/889">#889</a> — Upstream-compatible storage</dt>
+  <dd><strong>What.</strong> A fresh install opens a normal SQLite database and stores attachments as plaintext files, and relies on the operating system’s disk encryption. SQLCipher and VLTA attachment encryption stay as an explicit Velta-only mode. An existing encrypted profile stays encrypted until you convert it. Convert checks that a stock SQLite build can read the messages, the plaintext attachments, the account config and the self keys, and keeps the old encrypted profile in <code>velta-encrypted-legacy/</code> until you delete it.</dd>
+  <dd><strong>Why.</strong> A new profile can be opened with upstream tools. Profiles that already use Velta’s encryption keep it.</dd>
 </dl>
 
 <h2>Sync and speed</h2>
@@ -158,6 +164,9 @@
   <dt><a href="https://github.com/pbuzdin/velta/issues/741">#741</a> — A bounded tail for live refresh</dt>
   <dd><strong>What.</strong> The periodic safety refresh can ask for only the newest message ids (up to 1000), instead of every id in the chat.</dd>
   <dd><strong>Why.</strong> Large chats no longer send their full id list to the app on every refresh.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/799">#799</a> — One window of history per call</dt>
+  <dd><strong>What.</strong> <code>get_chat_history_page</code> returns one window of message ids and the messages themselves: the newest page, the page before or after an id, or a window around an id. Opening a chat no longer loads the chat’s full id list first. An older core answers “method not found”, and the app falls back to the two older calls.</dd>
+  <dd><strong>Why.</strong> A large chat was paying for every id before the first screen could paint.</dd>
 </dl>
 
 <h2>More features and tooling</h2>
@@ -177,6 +186,12 @@
   <dt><a href="https://github.com/pbuzdin/velta/issues/91">#91</a> — OpenRPC export</dt>
   <dd><strong>What.</strong> The JSON-RPC bindings build also writes an OpenRPC description of the API.</dd>
   <dd><strong>Why.</strong> Tools and docs can read the API from a generated file instead of the source.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/pull/881">#881</a> — Receive a profile from the device that scans</dt>
+  <dd><strong>What.</strong> An empty account shows a QR and listens. The device that already has the profile scans it and, after a confirm, sends the profile across. Same local network, on a separate connection type, so this transfer cannot attach to an ordinary backup receive.</dd>
+  <dd><strong>Why.</strong> A computer with no camera can still take the profile: the phone does the scanning.</dd>
+  <dt><a href="https://github.com/pbuzdin/velta/issues/852">#852</a> — A short note on a reaction</dt>
+  <dd><strong>What.</strong> A reaction can carry a note of up to 160 characters in an encrypted <code>Chat-Reaction-Note</code> header. A reaction with no note omits the header, so another client still sees an ordinary reaction. The chat list can show the note.</dd>
+  <dd><strong>Why.</strong> The note stays inside the encrypted part, and a plain reaction stays compatible with clients that have never heard of the header.</dd>
   <dt><a href="https://github.com/pbuzdin/velta/pull/851">#851</a> — Reaction preview gate</dt>
   <dd><strong>What.</strong> <code>ui.velta.reaction_preview</code> (on unless set to <code>"0"</code>) gates the chat-list overlay that rewrites a row to “X reacted 👍 to …” when a reaction is newer than the last message. The gate is checked before the lookup, so switching it off skips the work entirely; the web and KMP apps mirror the key per account.</dd>
   <dd><strong>Why.</strong> A reaction is activity, and some people want a chat list that stays silent about it.</dd>
