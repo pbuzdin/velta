@@ -355,7 +355,11 @@ never run Gradle on the Windows side.
   (`ChatListScreen`, plain chats) `PlatformRootBackHandler` backgrounds
   the app (`moveTaskToBack`) instead of letting the activity finish to the
   launcher (#443); it arms only when nothing else can close, and later
-  compositions (dialogs/sheets) still own the back first.
+  compositions (dialogs/sheets) still own the back first. Settings,
+  Relays, Profiles, and Join consume back the same way their chevron
+  does, and an open Settings group collapses before the screen closes.
+  Webxdc back returns to the chat it was opened from. Desktop back is a
+  no-op, so those screens keep a visible Back control.
 - Category chips (#57, web .chat-cats, `CategoryChips`): All / Unread /
   People / Groups / Channels / Bots / System, equal-flex pills (11.5sp,
   active accent bg + onAccent ink). `chatCategoryOf` lives in
@@ -701,6 +705,12 @@ never run Gradle on the Windows side.
   themselves so their buttons stay above the keyboard. Do not add a second
   IME padding on the chat host, and do not switch to `adjustResize` without a phone check:
   this edge-to-edge window does not shrink when the keyboard opens.
+  A scaffold that already counted `navigationBars` adds only
+  `ime.exclude(navigationBars)` on the scroll viewport. A `bottomBar`
+  with height pads `navigationBars` itself — an empty `ToastHost`
+  measured 0×0, so a visible toast sat under the gesture bar. Full-bleed
+  screens that are not a scaffold use `safeDrawing`. Do not put IME
+  padding on the chat-list `GlassHost`; that shrinks the two-pane sidebar.
 
 - **Launcher icon**: default is the official Velta V on `#0A1A2E` with a
   near-white ice short stroke (`#F2F8FC`→`#DCEBF6`, faceted). Settings →

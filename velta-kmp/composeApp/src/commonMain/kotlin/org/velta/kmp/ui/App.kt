@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
@@ -277,8 +278,13 @@ fun App(model: AppModel) {
 /** P4 phase-4 port: blocks the whole app until the unlock prompt succeeds. */
 @Composable
 private fun LockScreen(model: AppModel) {
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(32.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .heightIn(min = maxHeight)
+            .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -324,6 +330,7 @@ private fun LockScreen(model: AppModel) {
             ) { Text(L.t("Unlock")) }
         }
     }
+    }
 }
 
 
@@ -331,6 +338,7 @@ private fun LockScreen(model: AppModel) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AccountsScreen(model: AppModel) {
+    PlatformBackHandler { model.backFromAccounts() }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -345,7 +353,11 @@ private fun AccountsScreen(model: AppModel) {
             )
         },
     ) { inner ->
-        LazyColumn(Modifier.padding(inner)) {
+        LazyColumn(
+            Modifier
+                .padding(inner)
+                .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars)),
+        ) {
             items(model.accounts, key = { it.id }) { account ->
                 val current = account.id == model.accountId
                 Row(
@@ -393,7 +405,7 @@ private fun AccountsScreen(model: AppModel) {
                     Modifier
                         .fillMaxWidth()
                         .clickable { model.screen = AppModel.Screen.Settings }
-                        .padding(vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(L.t("Settings"), modifier = Modifier.weight(1f))
@@ -571,7 +583,7 @@ private fun SecondDeviceSheet(model: AppModel) {
         Modifier
             .fillMaxSize()
             .background(Velta.tokens.bg)
-            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(16.dp),
     ) {
         Column(
@@ -833,6 +845,7 @@ private fun BatteryRow(model: AppModel) {
 @Composable
 private fun JoinScreen(model: AppModel) {
     val checked = model.joinChecked
+    PlatformBackHandler { model.closeJoin() }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -843,8 +856,18 @@ private fun JoinScreen(model: AppModel) {
             )
         },
     ) { inner ->
+        BoxWithConstraints(
+            Modifier
+                .padding(inner)
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars)),
+        ) {
         Column(
-            modifier = Modifier.padding(inner).fillMaxSize().padding(24.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = maxHeight)
+                .padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -907,6 +930,7 @@ private fun JoinScreen(model: AppModel) {
                 Spacer(Modifier.size(12.dp))
                 Text(L.t("Working…"), style = MaterialTheme.typography.bodySmall)
             }
+        }
         }
     }
 }
@@ -1508,7 +1532,11 @@ private fun QrView(model: AppModel) {
 private fun SearchView(model: AppModel, tab: String, onTab: (String) -> Unit) {
     LaunchedEffect(tab) { if (tab == "archived") model.loadArchivedChats() }
     var query by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize()) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars)),
+    ) {
         SideViewShell("", "") {
             Column(Modifier.fillMaxSize()) {
                 Row(
@@ -1694,7 +1722,7 @@ private fun PickContactsScreen(model: AppModel) {
     Column(
         Modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 8.dp),
     ) {
         Row(
@@ -2841,7 +2869,7 @@ private fun DiagnosticsScreen(model: AppModel) {
             )
         },
         bottomBar = {
-            Column {
+            Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
                 FlowRow(
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.Center,
@@ -2897,6 +2925,7 @@ private fun DiagnosticsScreen(model: AppModel) {
 @Composable
 private fun SettingsScreen(model: AppModel) {
     val systemDark = isSystemInDarkTheme()
+    PlatformBackHandler { model.backFromSettings() }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -2909,11 +2938,16 @@ private fun SettingsScreen(model: AppModel) {
             )
         },
         // Stable toast()/errToast() lines (profile editor results).
-        bottomBar = { ToastHost(model) },
+        bottomBar = {
+            Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)) {
+                ToastHost(model)
+            }
+        },
     ) { inner ->
         Column(
             Modifier
                 .padding(inner)
+                .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars))
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -3232,6 +3266,7 @@ private fun SettingsRadios(options: List<Pair<String, String>>, selected: String
 @Composable
 private fun SettingsDetails(label: String, state: String? = null, content: @Composable ColumnScope.() -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
+    if (open) PlatformBackHandler { open = false }
     val reduce = rememberReducedMotion()
     Column(
         Modifier
@@ -3328,6 +3363,7 @@ private fun StrictSendRow(model: AppModel) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RelaysScreen(model: AppModel) {
+    PlatformBackHandler { model.backFromRelays() }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -4552,7 +4588,11 @@ private fun ProfileScreen(model: AppModel, profile: AppModel.Screen.Profile) {
             )
         },
         // Stable toast()/errToast() lines (profile editor results).
-        bottomBar = { ToastHost(model) },
+        bottomBar = {
+            Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)) {
+                ToastHost(model)
+            }
+        },
     ) { inner ->
         val p = model.profile
         if (p == null) {
