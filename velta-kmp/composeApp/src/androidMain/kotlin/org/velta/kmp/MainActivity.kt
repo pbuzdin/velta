@@ -540,6 +540,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        AppHolder.activityStarted = true
         model.onAppForeground(true)
         // App in the foreground: the user is looking at it, no service needed.
         VeltaForegroundService.stop(this)
@@ -547,6 +548,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        AppHolder.activityStarted = false
         model.onAppForeground(false)
         // App backgrounded: hold the process so the core keeps syncing
         // ("Use background connection" off: no service).

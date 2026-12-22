@@ -43,8 +43,8 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         /** Pre-release single quiet channel; deleted once, never recreated. */
         private const val LEGACY_QUIET = "messages-quiet"
 
-        /** All message notifications share this id; the TAG makes them unique
-         * (the sync service's ongoing notification uses id 1, no tag). */
+        /** Cards posted before per-chat ids. Cancelled alongside the new id
+         *  so an upgrade clears a shade that still holds the old card. */
         private const val NOTIFICATION_ID = 1000
         private const val SENDING_CHANNEL = "velta-sending"
         private const val SENDING_ID = 4
@@ -86,8 +86,10 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
             .setContentIntent(pending)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setGroup("velta-msg.$accountId")
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .build()
-        manager.notify(key, NOTIFICATION_ID, notification)
+        manager.notify(key, messageId(accountId, chatId), notification)
     }
 
     /** Live conversation per chat key, so follow-ups append. Guarded by
@@ -125,13 +127,14 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
                 .setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setGroup("velta-msg.${notice.accountId}")
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                 .setWhen(notice.timestampMs)
                 .setShowWhen(true)
             decode(notice.chatAvatar)?.let {
                 builder.setLargeIcon(it)
                 largeIcons[key] = it
             }
-            manager.notify(key, NOTIFICATION_ID, builder.build())
+            manager.notify(key, messageId(notice.accountId, notice.chatId), builder.build())
         }
     }
 
@@ -171,7 +174,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         val key = AppModel.notificationKey(accountId, chatId)
         synchronized(styles) {
             drop(key)
-            manager.cancel(key, NOTIFICATION_ID)
+            cancelPosted(manager, key)
         }
     }
 
@@ -196,14 +199,14 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         val manager = manager
         ensureChannel(manager)
         val onShade = runCatching { manager.activeNotifications }.getOrDefault(emptyArray())
-            .filter { it.id == NOTIFICATION_ID }
+            .filter { post -> post.tag?.let { post.id in idsFor(it) } == true }
         synchronized(styles) {
             for (post in onShade) {
-                val key = post.tag
+                val key = post.tag ?: continue
                 val shown = styles[key] ?: recoverStyle(post.notification)
                 if (shown == null) {
                     drop(key)
-                    manager.cancel(key, NOTIFICATION_ID)
+                    cancelPosted(manager, key)
                     continue
                 }
                 val redacted = NotificationCompat.MessagingStyle(shown.user)
@@ -220,7 +223,7 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
                     repost(manager, key, redacted)
                 } catch (_: RuntimeException) {
                     drop(key)
-                    manager.cancel(key, NOTIFICATION_ID)
+                    cancelPosted(manager, key)
                 }
             }
             // No longer on the shade (swiped away, tapped, cleared): nothing
@@ -232,11 +235,29 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
         }
     }
 
-    /** Still on the shade; swiped away or tapped since means false. */
+    /** Still on the shade; swiped away or tapped since means false.
+     *  Either the per-chat id or the old shared id counts. */
     private fun showing(manager: NotificationManager, key: String): Boolean = try {
-        manager.activeNotifications.any { it.tag == key && it.id == NOTIFICATION_ID }
+        val ids = idsFor(key)
+        manager.activeNotifications.any { it.tag == key && it.id in ids }
     } catch (_: RuntimeException) {
         true
+    }
+
+    private fun messageId(accountId: Long, chatId: Long): Int =
+        AppModel.messageNotificationId(accountId, chatId)
+
+    /** Per-chat id, plus 1000 so a card posted by an older build still matches. */
+    private fun idsFor(key: String): List<Int> {
+        val parts = key.split(":")
+        val accountId = parts.getOrNull(1)?.toLongOrNull()
+        val chatId = parts.getOrNull(2)?.toLongOrNull()
+        val current = if (accountId != null && chatId != null) messageId(accountId, chatId) else null
+        return listOfNotNull(current, NOTIFICATION_ID).distinct()
+    }
+
+    private fun cancelPosted(manager: NotificationManager, key: String) {
+        for (id in idsFor(key)) manager.cancel(key, id)
     }
 
     private fun drop(key: String) {
@@ -278,12 +299,14 @@ class AndroidIncomingNotifier(private val context: Context) : AppModel.IncomingN
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup("velta-msg.$accountId")
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setWhen(style.messages.lastOrNull()?.timestamp ?: 0L)
             .setShowWhen(true)
             // Same messages re-posted: never re-alert on an icon refresh.
             .setOnlyAlertOnce(true)
         largeIcons[key]?.let { builder.setLargeIcon(it) }
-        manager.notify(key, NOTIFICATION_ID, builder.build())
+        manager.cancel(key, NOTIFICATION_ID)
+        manager.notify(key, messageId(accountId, chatId), builder.build())
     }
 
     private fun messageChannelId(): String = org.velta.kmp.ui.messageChannelFor(alertSound, alertVibrate)

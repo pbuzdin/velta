@@ -45,6 +45,11 @@ class VeltaForegroundService : Service() {
             return START_NOT_STICKY
         }
         val model = AppHolder.obtain(applicationContext)
+        // Headless restart: no activity, so the desktop default (foreground)
+        // would swallow cards for the chat resumeSession lands on.
+        // Re-check immediately: onStart and this command share the main thread,
+        // but a return-to-app can already have set the flag.
+        if (!AppHolder.activityStarted) model.onAppForeground(false)
         // App lock on and no core (a sticky restart or boot after a kill):
         // there is no key without the user, so never claim to sync. Stable's
         // CoreService likewise only keeps running with a live core.
