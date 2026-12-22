@@ -163,6 +163,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import org.velta.kmp.core.ChatListItem
 import org.velta.kmp.core.MessageObject
+import org.velta.kmp.core.StorageMode
+import org.velta.kmp.core.formatStorageBytes
+import org.velta.kmp.core.storageNoticeOffersScreen
 import org.velta.kmp.core.relayKarmaLabel
 import org.velta.kmp.core.relayKarmaText
 import androidx.compose.runtime.Composable
@@ -245,6 +248,7 @@ fun App(model: AppModel) {
                         ChatStack(model, current as? AppModel.Screen.Chat)
                     AppModel.Screen.Relays -> RelaysScreen(model)
                     AppModel.Screen.Settings -> SettingsScreen(model)
+                    AppModel.Screen.Storage -> StorageScreen(model)
                     AppModel.Screen.Diagnostics -> DiagnosticsScreen(model)
                     AppModel.Screen.Accounts -> AccountsScreen(model)
                     AppModel.Screen.Join -> JoinScreen(model)
@@ -2277,6 +2281,10 @@ private fun AppMenu(model: AppModel, onClose: () -> Unit) {
                         onClose()
                         model.openRelays()
                     }
+                    MenuRow(VeltaIcons.shield, L.t("Privacy & security…")) {
+                        onClose()
+                        model.openStorage()
+                    }
                     MenuRow(VeltaIcons.palette, L.t("Settings")) {
                         onClose()
                         model.openSettings()
@@ -2916,6 +2924,125 @@ private fun DiagnosticsScreen(model: AppModel) {
                         .background(tokens.bgHover)
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StorageScreen(model: AppModel) {
+    PlatformBackHandler { if (!model.storageBusy) model.backFromStorage() }
+    var confirmOptIn by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(L.t("Privacy & security")) },
+                navigationIcon = {
+                    TextButton(onClick = { if (!model.storageBusy) model.backFromStorage() }) {
+                        Icon(VeltaIcons.chevronLeft, contentDescription = L.t("Back"), modifier = Modifier.size(26.dp), tint = Velta.tokens.textDim)
+                    }
+                },
+            )
+        },
+        bottomBar = { ToastHost(model) },
+    ) { inner ->
+        Column(
+            Modifier
+                .padding(inner)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            val standard = model.storageMode == StorageMode.Standard
+            Text(
+                if (standard) L.t("Standard upstream-compatible storage") else L.t("Velta-only encrypted storage"),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.size(8.dp))
+            Text(
+                if (standard) {
+                    L.t("Profiles use standard SQLite and attachment formats readable by stock Delta Chat, relying on OS or full-disk encryption (BitLocker, FileVault, LUKS, or OS file-based encryption) below the app.")
+                } else {
+                    L.t("Velta-only encrypted storage — moving this profile to another client requires backup/restore migration. Velta still supports and opens this profile.")
+                },
+                color = Velta.tokens.textDim,
+                fontSize = 14.sp,
+            )
+            model.storageProgress?.let { progress ->
+                Spacer(Modifier.size(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (model.storageBusy) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.size(8.dp))
+                    }
+                    Text(progress, fontSize = 14.sp)
+                }
+            }
+            model.storageError?.let { err ->
+                Spacer(Modifier.size(8.dp))
+                Text(err, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+            }
+            if (model.storageShowConvert) {
+                Spacer(Modifier.size(12.dp))
+                Button(
+                    onClick = { model.convertToStandardStorage() },
+                    enabled = !model.storageBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(L.t("Convert to upstream-compatible storage")) }
+            }
+            if (model.storageCancelable) {
+                TextButton(onClick = { model.cancelStorageConvert() }) { Text(L.t("Cancel")) }
+            }
+            if (model.storageShowOptIn && !model.storageBusy) {
+                Spacer(Modifier.size(8.dp))
+                if (!confirmOptIn) {
+                    TextButton(onClick = { confirmOptIn = true }) {
+                        Text(L.t("Switch to Velta-only encrypted storage"))
+                    }
+                } else {
+                    Text(
+                        L.t("Switch to Velta-only encrypted storage? Moving an encrypted profile to another client requires backup/restore migration."),
+                        fontSize = 14.sp,
+                    )
+                    Row {
+                        TextButton(onClick = {
+                            confirmOptIn = false
+                            model.switchToEncryptedStorage()
+                        }) { Text(L.t("Switch to Velta-only encrypted storage")) }
+                        TextButton(onClick = { confirmOptIn = false }) { Text(L.t("Cancel")) }
+                    }
+                }
+            }
+            if (model.storageShowDelete) {
+                Spacer(Modifier.size(20.dp))
+                Text(L.t("Previous encrypted profiles"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    L.t("Your previous Velta-only encrypted profiles are still kept on disk ({size}). Only after verifying your chats and attachments in standard storage, delete the old encrypted copy.")
+                        .replace("{size}", formatStorageBytes(model.storageLegacyBytes.coerceAtLeast(0))),
+                    color = Velta.tokens.textDim,
+                    fontSize = 14.sp,
+                )
+                if (!confirmDelete) {
+                    TextButton(onClick = { confirmDelete = true }, enabled = !model.storageBusy) {
+                        Text(L.t("Delete old encrypted profiles"), color = MaterialTheme.colorScheme.error)
+                    }
+                } else {
+                    Text(
+                        L.t("Permanently delete the old Velta-only encrypted profiles? Only do this after verifying your messages, attachments, and keys in standard storage."),
+                        fontSize = 14.sp,
+                    )
+                    Row {
+                        TextButton(onClick = {
+                            confirmDelete = false
+                            model.deleteLegacyEncryptedProfiles()
+                        }) { Text(L.t("Delete"), color = MaterialTheme.colorScheme.error) }
+                        TextButton(onClick = { confirmDelete = false }) { Text(L.t("Cancel")) }
+                    }
+                }
             }
         }
     }
@@ -3920,7 +4047,7 @@ private fun ChatScreen(
                     ChatRow.UnreadSep -> UnreadSeparator()
                     // Web .service-msg: system/info messages are mono pills,
                     // not bubbles.
-                    is ChatRow.Message if row.message.isInfo -> ServiceMessage(row.message)
+                    is ChatRow.Message if row.message.isInfo -> ServiceMessage(row.message) { model.openStorage() }
                     is ChatRow.Message -> {
                         MessageBubble(
                             message = row.message,
@@ -4520,11 +4647,15 @@ private fun DayHeader(text: String) {
  *  Dark = #d7d7de on black-28%; light flips to a white-80% pill with #464b55
  *  ink (main.css:855 — the dark pairing is 1.56:1 on the light canvas). */
 @Composable
-private fun ServiceMessage(message: MessageObject) {
+private fun ServiceMessage(message: MessageObject, onOpenStorage: () -> Unit) {
     val tokens = Velta.tokens
     val bg = if (tokens.isDark) Color(0x47101016) else Color(0xCCF4F4F4)
     val fg = if (tokens.isDark) Color(0xFFD7D7DE) else Color(0xFF464B55)
-    Box(Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = Alignment.Center) {
+    val openStorage = storageNoticeOffersScreen(message.text)
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Text(
             message.text,
             fontFamily = FontFamily.Monospace,
@@ -4535,6 +4666,9 @@ private fun ServiceMessage(message: MessageObject) {
                 .background(bg, RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 4.dp),
         )
+        if (openStorage) {
+            TextButton(onClick = onOpenStorage) { Text(L.t("Privacy & security…")) }
+        }
     }
 }
 
