@@ -15,6 +15,7 @@ import org.velta.kmp.ui.AppModel
 import org.velta.kmp.ui.JumpPlan
 import org.velta.kmp.ui.L
 import org.velta.kmp.ui.jumpPlan
+import org.velta.kmp.ui.quoteJumpTarget
 import org.velta.kmp.ui.searchHitName
 import org.velta.kmp.ui.searchHitText
 import org.velta.kmp.ui.searchPage
@@ -53,6 +54,13 @@ class ChatSearchTest {
         val ids = (1L..3000L).toList()
         assertEquals(JumpPlan.TooFar, jumpPlan(ids, 2800, 5))
         assertEquals(JumpPlan.LoadFrom(0), jumpPlan((1L..300L).toList(), 100, 5))
+    }
+
+    @Test
+    fun quoteJumpIgnoresAMissingParent() {
+        assertNull(quoteJumpTarget(null))
+        assertNull(quoteJumpTarget(0L))
+        assertEquals(42L, quoteJumpTarget(42L))
     }
 
     private fun transport(extra: Map<String, String> = emptyMap()) = ScriptedRpcTransport(

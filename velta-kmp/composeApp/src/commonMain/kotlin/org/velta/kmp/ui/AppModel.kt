@@ -6660,9 +6660,14 @@ class AppModel(
         checkJoin()
     }
 
-    /** Quote tap: jump to the quoted message, loading history if needed. */
+    /** Quote tap: jump to the quoted message, loading history if needed.
+     *  JustText has no id — say so instead of loading history for 0. */
     fun jumpToQuoted(messageId: Long?) {
-        if (messageId != null) jumpToMessage(messageId)
+        val id = quoteJumpTarget(messageId) ?: run {
+            showToast(L.t("Message is no longer in this chat's history"))
+            return
+        }
+        jumpToMessage(id)
     }
 
     /** The row a jump landed on, tinted briefly (stable _flashRow). */
