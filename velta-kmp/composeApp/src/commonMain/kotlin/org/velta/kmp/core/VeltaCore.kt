@@ -41,6 +41,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
     val raw: RpcClient get() = client
 
     private var historyPageMissing = false
+    private var chatlistPageMissing = false
 
     suspend fun systemInfo(): JsonObject =
         client.call("get_system_info").let { it as? JsonObject } ?: JsonObject(emptyMap())
@@ -904,17 +905,52 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
             RpcClient.params(RpcClient.param(accountId), ids),
         )
         val obj = result as? JsonObject ?: return emptyList()
-        return obj.entries.mapNotNull { (key, value) ->
-            val item = client.json.decodeFromString(
-                ChatListItem.serializer(), value.toString(),
+        return obj.entries.mapNotNull { (key, value) -> decodeChatListItem(key, value) }
+    }
+
+    /**
+     * #799. Ids plus items in one call. Null when this core has no
+     * `get_chatlist_page` (callers use [chatlistEntries] + [chatlistItems]).
+     * A real RPC error still throws. Order is the core's chatlist order.
+     */
+    suspend fun chatlistPage(accountId: Long, listFlags: Int? = null): List<ChatListItem>? {
+        if (chatlistPageMissing) return null
+        val result = try {
+            client.call(
+                "get_chatlist_page",
+                RpcClient.params(
+                    RpcClient.param(accountId),
+                    if (listFlags != null) RpcClient.param(listFlags) else RpcClient.nullParam(),
+                    RpcClient.nullParam(),
+                    RpcClient.nullParam(),
+                ),
             )
-            if (item.kind != "ChatListItem") {
-                client.let { /* ArchiveLink / Error entries: not shown in the P1 list */ }
-                null
-            } else {
-                if (item.id == 0L) item.copy(id = key.toLongOrNull() ?: 0L) else item
-            }
+        } catch (e: RpcException) {
+            val missing = e.code == -32601 ||
+                e.message?.contains("method not found", ignoreCase = true) == true ||
+                e.message?.contains("unknown method", ignoreCase = true) == true
+            if (!missing) throw e
+            chatlistPageMissing = true
+            return null
         }
+        val obj = result as? JsonObject ?: return emptyList()
+        val ids = (obj["ids"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.content?.toLongOrNull()
+        } ?: emptyList()
+        val items = obj["items"] as? JsonObject ?: return emptyList()
+        return ids.mapNotNull { id ->
+            val value = items[id.toString()] ?: return@mapNotNull null
+            decodeChatListItem(id.toString(), value)
+        }
+    }
+
+    private fun decodeChatListItem(
+        key: String,
+        value: kotlinx.serialization.json.JsonElement,
+    ): ChatListItem? {
+        val item = client.json.decodeFromString(ChatListItem.serializer(), value.toString())
+        if (item.kind != "ChatListItem") return null
+        return if (item.id == 0L) item.copy(id = key.toLongOrNull() ?: 0L) else item
     }
 
     /** rpc-core searchMessages: core fulltext ids (oldest first); with a

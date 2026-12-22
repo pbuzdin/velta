@@ -183,6 +183,13 @@ pub struct ChatHistoryPage {
     pub has_newer: bool,
 }
 
+#[derive(serde::Serialize, typescript_type_def::TypeDef, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatListPage {
+    pub ids: Vec<u32>,
+    pub items: HashMap<u32, ChatListItemFetchResult>,
+}
+
 #[rpc(all_positional)]
 impl CommandApi {
     /// Test function.
@@ -916,6 +923,46 @@ impl CommandApi {
             );
         }
         Ok(result)
+    }
+
+    /// Ids plus chat-list items in one call (#799).
+    ///
+    /// Same load as `get_chatlist_entries` followed by
+    /// `get_chatlist_items_by_entries`. Incremental callers keep those two
+    /// methods and fetch only the ids that changed.
+    async fn get_chatlist_page(
+        &self,
+        account_id: u32,
+        list_flags: Option<u32>,
+        query_string: Option<String>,
+        query_contact_id: Option<u32>,
+    ) -> Result<ChatListPage> {
+        let ctx = self.get_context(account_id).await?;
+        let list = Chatlist::try_load(
+            &ctx,
+            list_flags.unwrap_or(0) as usize,
+            query_string.as_deref(),
+            query_contact_id.map(ContactId::new),
+        )
+        .await?;
+        let mut ids: Vec<u32> = Vec::with_capacity(list.len());
+        for i in 0..list.len() {
+            ids.push(list.get_chat_id(i)?.to_u32());
+        }
+        let mut items: HashMap<u32, ChatListItemFetchResult> = HashMap::with_capacity(ids.len());
+        for &entry in &ids {
+            items.insert(
+                entry,
+                match get_chat_list_item_by_id(&ctx, entry).await {
+                    Ok(res) => res,
+                    Err(err) => ChatListItemFetchResult::Error {
+                        id: entry,
+                        error: format!("{err:#}"),
+                    },
+                },
+            );
+        }
+        Ok(ChatListPage { ids, items })
     }
 
     // ---------------------------------------------

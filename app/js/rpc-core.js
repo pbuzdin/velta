@@ -1735,11 +1735,44 @@ export class JsonRpcCore extends EventTarget {
   }
 
   async getChatList({ query = "", archived = false } = {}, accountId = this.accountId) {
+    // #799: one get_chatlist_page when the core has it. Incremental refresh
+    // stays on getChatListIds + getChatListItems (changed ids only). A null
+    // answer is an old mock, not a missing method — fall through without
+    // remembering it. Method-not-found sticks.
+    if (!this._noChatListPage) {
+      const page = await this._chatListPage({ query, archived }, accountId);
+      if (page) return page;
+    }
     const ids = await this.getChatListIds({ query, archived }, accountId);
     if (!ids.length) return [];
     // keep the core's order (ids are already sorted by the chatlist)
     const items = await this.getChatListItems(ids, accountId);
     return ids.map(id => items.get(id)).filter(Boolean);
+  }
+
+  // #799. null = use get_chatlist_entries + get_chatlist_items_by_entries.
+  // A real RPC failure still throws.
+  async _chatListPage({ query = "", archived = false } = {}, accountId = this.accountId) {
+    if (this._noChatListPage) return null;
+    try {
+      const raw = await this._call(
+        "get_chatlist_page", accountId, archived ? 1 : null, query || null, null,
+      );
+      if (!raw || !Array.isArray(raw.ids)) return null;
+      return raw.ids.map(id => {
+        const item = raw.items?.[String(id)];
+        if (item?.kind === "ChatListItem") return this._mapChatListItem(item);
+        if (item?.kind === "Error") rustLog(`getChatList item error: ${JSON.stringify(item)}`);
+        return null;
+      }).filter(Boolean);
+    } catch (error) {
+      const msg = String(error?.message || error);
+      if (/method not found|-32601|unknown method|Unexpected RPC/i.test(msg)) {
+        this._noChatListPage = true;
+        return null;
+      }
+      throw error;
+    }
   }
 
   // Channels the member cannot post in (and other read-only chats) — the

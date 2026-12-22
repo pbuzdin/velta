@@ -19,8 +19,9 @@ test("rpc-core getChatList passes DC_GCL_ARCHIVED_ONLY only when asked", async (
   core.accountId = 7;
   await core.getChatList({ archived: true });
   await core.getChatList();
-  assert.deepEqual(calls[0], ["get_chatlist_entries", 7, 1, null, null]);
-  assert.deepEqual(calls[1], ["get_chatlist_entries", 7, null, null, null]);
+  const entries = calls.filter(c => c[0] === "get_chatlist_entries");
+  assert.deepEqual(entries[0], ["get_chatlist_entries", 7, 1, null, null]);
+  assert.deepEqual(entries[1], ["get_chatlist_entries", 7, null, null, null]);
 });
 
 test("mock getChatList filters archived chats", async () => {

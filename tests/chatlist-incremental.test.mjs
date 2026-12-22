@@ -46,6 +46,42 @@ test("getChatList keeps the core's entry order on top of ids + items", async () 
   assert.deepEqual((await core.getChatList()).map(c => c.name), ["three", "one", "two"]);
 });
 
+test("getChatList uses get_chatlist_page and skips the two-call path (#799)", async () => {
+  const calls = [];
+  class Probe extends JsonRpcCore {
+    async _call(method, ...args) {
+      calls.push([method, ...args]);
+      if (method === "get_chatlist_page") {
+        return {
+          ids: [3, 1],
+          items: { 3: listItem(3, "three"), 1: listItem(1, "one"), 9: { kind: "ArchiveLink" } },
+        };
+      }
+      return null;
+    }
+  }
+  const core = new Probe();
+  core.accountId = 7;
+  assert.deepEqual((await core.getChatList({ archived: true })).map(c => c.name), ["three", "one"]);
+  assert.deepEqual(calls, [["get_chatlist_page", 7, 1, null, null]]);
+});
+
+test("getChatList falls back when get_chatlist_page is missing", async () => {
+  const { core, calls } = probe({ 1: listItem(1, "one"), 2: listItem(2, "two"), 3: listItem(3, "three") });
+  core._call = async (method, ...args) => {
+    calls.push([method, ...args]);
+    if (method === "get_chatlist_page") throw new Error("Unexpected RPC: get_chatlist_page");
+    if (method === "get_chatlist_entries") return [3, 1, 2];
+    if (method === "get_chatlist_items_by_entries") {
+      return { 1: listItem(1, "one"), 2: listItem(2, "two"), 3: listItem(3, "three") };
+    }
+    return null;
+  };
+  assert.deepEqual((await core.getChatList()).map(c => c.name), ["three", "one", "two"]);
+  assert.deepEqual((await core.getChatList()).map(c => c.id), [3, 1, 2]);
+  assert.equal(calls.filter(c => c[0] === "get_chatlist_page").length, 1, "missing method is remembered");
+});
+
 test("ChatlistChanged / ChatlistItemChanged surface as chat-list events (and still invalidate)", async () => {
   const { core } = probe({});
   assert.equal(core.chatlistEvents, true);

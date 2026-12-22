@@ -897,8 +897,9 @@ class AppModel(
         scope.launch {
             try {
                 // DC_GCL_ARCHIVED_ONLY = 0x01 (web getChatListIds archived:true).
-                val ids = veltaCore.chatlistEntries(id, listFlags = 1)
-                archivedChats = veltaCore.chatlistItems(id, ids)
+                val loaded = veltaCore.chatlistPage(id, listFlags = 1)
+                    ?: veltaCore.chatlistItems(id, veltaCore.chatlistEntries(id, listFlags = 1))
+                archivedChats = loaded
                     .sortedWith(compareByDescending<ChatListItem> { it.isPinned }.thenByDescending { it.lastUpdated ?: 0L })
             } catch (t: Throwable) {
                 println("velta-kmp: archived chats failed: $t")
@@ -3237,8 +3238,8 @@ class AppModel(
         if (veltaCore == null || id == null) return
         chatsLoading = true
         try {
-            val entries = veltaCore.chatlistEntries(id)
-            val items = veltaCore.chatlistItems(id, entries)
+            val items = veltaCore.chatlistPage(id)
+                ?: veltaCore.chatlistItems(id, veltaCore.chatlistEntries(id))
             chats = items.sortedWith(
                 compareByDescending<ChatListItem> { it.isPinned }
                     .thenByDescending { it.lastUpdated ?: 0L },
