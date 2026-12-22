@@ -306,9 +306,184 @@ jobs:
           path: velta-kmp/composeApp/build/outputs/apk/release/composeApp-arm64-v8a-release.apk
           if-no-files-found: error
 
-      - name: Build desktop distribution
+  # Folder zips friends can run. Each one carries velta-rpc-server.
+  # Not notarized. The Linux zip links against this runner's glibc.
+  # A desktop failure does not cancel the Android APK job.
+  desktop:
+    name: ${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: velta-kmp-linux-x64
+            bin: velta-rpc-server
+            resources: linux-x64
+          - os: windows-latest
+            artifact: velta-kmp-windows-x64
+            bin: velta-rpc-server.exe
+            resources: windows-x64
+          - os: macos-15
+            artifact: velta-kmp-macos-arm64
+            bin: velta-rpc-server
+            resources: macos-arm64
+    env:
+      BIN: ${{ matrix.bin }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle (cache)
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/master' }}
+
+      # createDistributable still configures the Android plugin.
+      # ubuntu-latest already has the SDK.
+      - name: Set up Android SDK
+        if: runner.os != 'Linux'
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          cmdline-tools-version: 11076708
+          packages: "platforms;android-36 build-tools;35.0.0"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (moving branch, Dependabot updates)
+        with:
+          toolchain: "1.98"
+
+      # vendored OpenSSL needs Perl + NASM on Windows.
+      - name: Install Strawberry Perl
+        if: runner.os == 'Windows'
+        run: |
+          choco install strawberryperl -y
+          echo "C:\strawberry\perl\bin" >> $env:GITHUB_PATH
+          echo "C:\strawberry\perl\site\bin" >> $env:GITHUB_PATH
+          echo "C:\strawberry\c\bin" >> $env:GITHUB_PATH
+
+      - name: Install NASM
+        if: runner.os == 'Windows'
+        run: |
+          choco install nasm -y
+          echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
+
+      # Before rust-cache restores core/target/, or this hash never hits.
+      - name: Record sidecar cache key
+        id: sidecar-key
+        shell: bash
+        run: echo "hash=${{ hashFiles('core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', 'packages/velta-xfer/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-kmp.yml') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: |
+            ./core
+            ./velta-kmp/native/rpc-shim
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Restore built sidecar
+        id: sidecar
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: sidecar-out
+          key: kmp-desktop-${{ matrix.artifact }}-rust1.98-${{ steps.sidecar-key.outputs.hash }}
+
+      # Git bash puts /usr/bin/perl ahead of Strawberry. openssl-src then
+      # configures with MSYS perl and the Windows build fails. PowerShell
+      # sees the Strawberry PATH from the steps above.
+      - name: Build velta-rpc-server (Windows)
+        if: steps.sidecar.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: pwsh
+        working-directory: velta-kmp/native/rpc-shim
+        run: |
+          cargo build --release --locked --bin velta-rpc-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\sidecar-out" | Out-Null
+          Copy-Item "target\release\$env:BIN" "$env:GITHUB_WORKSPACE\sidecar-out\$env:BIN"
+          if ((Get-Item "$env:GITHUB_WORKSPACE\sidecar-out\$env:BIN").Length -le 0) { exit 1 }
+
+      - name: Build velta-rpc-server
+        if: steps.sidecar.outputs.cache-hit != 'true' && runner.os != 'Windows'
+        shell: bash
+        working-directory: velta-kmp/native/rpc-shim
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin velta-rpc-server
+          mkdir -p "$GITHUB_WORKSPACE/sidecar-out"
+          cp "target/release/$BIN" "$GITHUB_WORKSPACE/sidecar-out/$BIN"
+          test -s "$GITHUB_WORKSPACE/sidecar-out/$BIN"
+
+      - name: Save built sidecar (master only)
+        if: github.ref == 'refs/heads/master' && steps.sidecar.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: sidecar-out
+          key: kmp-desktop-${{ matrix.artifact }}-rust1.98-${{ steps.sidecar-key.outputs.hash }}
+
+      - name: Stage sidecar into app resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Compose copies common/, <os>/, and <os>-<arch>/ only.
+          # A file in desktop-resources/ itself never reaches the app.
+          dest="velta-kmp/composeApp/desktop-resources/${{ matrix.resources }}"
+          mkdir -p "$dest"
+          cp "sidecar-out/$BIN" "$dest/$BIN"
+          test -s "$dest/$BIN"
+
+      - name: Create desktop app folder
         working-directory: velta-kmp
-        run: ./gradlew :composeApp:packageDistributionForCurrentOS --no-daemon --stacktrace
+        shell: bash
+        run: ./gradlew :composeApp:createDistributable --no-daemon --stacktrace
+
+      - name: Zip the app folder
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=velta-kmp/composeApp/build/compose/binaries/main
+          if [ -d "$root/app/Velta.app" ]; then APP="$root/app/Velta.app"
+          elif [ -d "$root/app/Velta" ]; then APP="$root/app/Velta"
+          else
+            echo "::error::no app image under $root"
+            find "$root" -maxdepth 4 -type d || true
+            exit 1
+          fi
+          if ! find "$APP" -name 'velta-rpc-server*' -type f | grep -q .; then
+            echo "::error::packaged app has no velta-rpc-server"
+            find "$APP" -type f | head -50
+            exit 1
+          fi
+          mkdir -p dist
+          out="$GITHUB_WORKSPACE/dist/${{ matrix.artifact }}.zip"
+          name=$(basename "$APP")
+          dir=$(dirname "$APP")
+          if command -v zip >/dev/null 2>&1; then
+            (cd "$dir" && zip -r "$out" "$name")
+          else
+            # MSYS tar reads "D:\..." as host:path — convert to /d/... first.
+            out=$(cygpath -u "$out" 2>/dev/null || echo "$out")
+            dir=$(cygpath -u "$dir" 2>/dev/null || echo "$dir")
+            tar -a -cf "$out" -C "$dir" "$name"
+          fi
+          test -s "$out"
+          echo "${{ matrix.artifact }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload preview
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}.zip
+          if-no-files-found: error
 
   # Keep the footprint inside the 10 GB repo limit. Two families grow with
   # every master push and nothing else deletes the old ones: setup-gradle

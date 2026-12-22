@@ -7,7 +7,7 @@ import java.io.File
 
 /**
  * Desktop platform: accounts under `~/.velta-kmp/accounts`; the sidecar binary
- * is resolved from `VELTA_KMP_RPC_SERVER`, then a `bin/` sibling, then PATH.
+ * is resolved by [rpcServerCommand].
  */
 class DesktopCorePlatform : CorePlatform {
 
@@ -37,13 +37,13 @@ class DesktopCorePlatform : CorePlatform {
     }
 
     override fun spawnRpcServer(accountsDir: String): RpcTransport? {
-        val isWindows = System.getProperty("os.name").lowercase().contains("windows")
-        val exe = if (isWindows) "deltachat-rpc-server.exe" else "deltachat-rpc-server"
-        val candidates = listOfNotNull(
-            System.getenv("VELTA_KMP_RPC_SERVER")?.let { File(it) },
-            File("bin", exe),
-        ).filter { it.isFile }
-        val command = candidates.firstOrNull()?.absolutePath ?: exe
+        val windows = System.getProperty("os.name").lowercase().contains("windows")
+        val command = rpcServerCommand(
+            System.getenv("VELTA_KMP_RPC_SERVER"),
+            System.getProperty("compose.application.resources.dir"),
+            windows,
+            File("bin"),
+        )
 
         return try {
             val process = ProcessBuilder(command)
@@ -60,5 +60,26 @@ class DesktopCorePlatform : CorePlatform {
     }
 
     override fun connectHint(): String =
-        "no deltachat-rpc-server binary found (set VELTA_KMP_RPC_SERVER)"
+        "no velta-rpc-server binary found (set VELTA_KMP_RPC_SERVER)"
+}
+
+/** First existing file wins: env path, Compose app resources, `bin/`, then
+ *  the `velta-rpc-server` name on PATH. The old `deltachat-rpc-server` name
+ *  is still accepted in each directory. */
+internal fun rpcServerCommand(
+    envPath: String?,
+    resourcesDir: String?,
+    windows: Boolean,
+    binDir: File,
+): String {
+    val names = if (windows) {
+        listOf("velta-rpc-server.exe", "deltachat-rpc-server.exe")
+    } else {
+        listOf("velta-rpc-server", "deltachat-rpc-server")
+    }
+    val files = ArrayList<File>()
+    if (!envPath.isNullOrBlank()) files.add(File(envPath))
+    if (!resourcesDir.isNullOrBlank()) names.forEach { files.add(File(resourcesDir, it)) }
+    names.forEach { files.add(File(binDir, it)) }
+    return files.firstOrNull { it.isFile }?.absolutePath ?: names.first()
 }
