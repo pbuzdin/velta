@@ -1026,9 +1026,11 @@ but are distinct pool entries). Re-derive vectors with node when in doubt.
 VELTA_KMP_RPC_SERVER=<path to velta-rpc-server or deltachat-rpc-server> ./gradlew :composeApp:run
 ```
 Accounts land in `~/.velta-kmp/accounts`. Lookup order: that env path, then
-`compose.application.resources.dir` (where a packaged app keeps
-`desktop-resources/`), then `bin/`, then PATH. `velta-rpc-server` is tried
-before `deltachat-rpc-server` in each directory. `build-kmp.yml` uploads
+`compose.application.resources.dir`, then `bin/`, then PATH. Compose fills
+that directory from `desktop-resources/common`, `desktop-resources/<os>`, and
+`desktop-resources/<os>-<arch>` (`linux-x64`, `windows-x64`, `macos-arm64`).
+A file in `desktop-resources/` itself is not packaged. `velta-rpc-server` is
+tried before `deltachat-rpc-server` in each directory. `build-kmp.yml` uploads
 `velta-kmp-arm64-apk` (Android arm64), `velta-kmp-windows-x64`,
 `velta-kmp-linux-x64`, and `velta-kmp-macos-arm64`. Each desktop zip
 includes `velta-rpc-server`. Not notarized. The Linux zip links against

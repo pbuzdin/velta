@@ -162,7 +162,7 @@ test("every cache writer in the PR and release workflows writes from master only
     Object.fromEntries(
       PR_AND_RELEASE.map((file) => [file, writers.filter((w) => w.file === file).length]),
     ),
-    { "build-android.yml": 3, "build-kmp.yml": 6, "build-linux.yml": 2, "build-macos.yml": 2, "build-windows.yml": 2, "core-patches.yml": 1 },
+    { "build-android.yml": 3, "build-kmp.yml": 9, "build-linux.yml": 2, "build-macos.yml": 2, "build-windows.yml": 2, "core-patches.yml": 1 },
   );
   for (const writer of writers) {
     const label = `${writer.file}: ${writer.name}`;

@@ -319,12 +319,15 @@ jobs:
           - os: ubuntu-latest
             artifact: velta-kmp-linux-x64
             bin: velta-rpc-server
+            resources: linux-x64
           - os: windows-latest
             artifact: velta-kmp-windows-x64
             bin: velta-rpc-server.exe
+            resources: windows-x64
           - os: macos-15
             artifact: velta-kmp-macos-arm64
             bin: velta-rpc-server
+            resources: macos-arm64
     env:
       BIN: ${{ matrix.bin }}
     steps:
@@ -395,8 +398,22 @@ jobs:
           path: sidecar-out
           key: kmp-desktop-${{ matrix.artifact }}-rust1.98-${{ steps.sidecar-key.outputs.hash }}
 
+      # Git bash puts /usr/bin/perl ahead of Strawberry. openssl-src then
+      # configures with MSYS perl and the Windows build fails. PowerShell
+      # sees the Strawberry PATH from the steps above.
+      - name: Build velta-rpc-server (Windows)
+        if: steps.sidecar.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: pwsh
+        working-directory: velta-kmp/native/rpc-shim
+        run: |
+          cargo build --release --locked --bin velta-rpc-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\sidecar-out" | Out-Null
+          Copy-Item "target\release\$env:BIN" "$env:GITHUB_WORKSPACE\sidecar-out\$env:BIN"
+          if ((Get-Item "$env:GITHUB_WORKSPACE\sidecar-out\$env:BIN").Length -le 0) { exit 1 }
+
       - name: Build velta-rpc-server
-        if: steps.sidecar.outputs.cache-hit != 'true'
+        if: steps.sidecar.outputs.cache-hit != 'true' && runner.os != 'Windows'
         shell: bash
         working-directory: velta-kmp/native/rpc-shim
         run: |
@@ -417,9 +434,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p velta-kmp/composeApp/desktop-resources
-          cp "sidecar-out/$BIN" "velta-kmp/composeApp/desktop-resources/$BIN"
-          test -s "velta-kmp/composeApp/desktop-resources/$BIN"
+          # Compose copies common/, <os>/, and <os>-<arch>/ only.
+          # A file in desktop-resources/ itself never reaches the app.
+          dest="velta-kmp/composeApp/desktop-resources/${{ matrix.resources }}"
+          mkdir -p "$dest"
+          cp "sidecar-out/$BIN" "$dest/$BIN"
+          test -s "$dest/$BIN"
 
       - name: Create desktop app folder
         working-directory: velta-kmp
