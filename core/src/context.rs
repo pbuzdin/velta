@@ -456,17 +456,38 @@ impl Context {
                 });
             }
             if encrypted {
-                // Velta patch (#889): replace upstream's misleading experimental
+                // Velta patch (#889, updated for #916): replace upstream's misleading experimental
                 // DB encryption warning with Velta-specific guidance.
                 let mut msg = Message::new_text(
                     "ℹ️ This profile uses Velta-only encrypted storage (SQLCipher database + encrypted attachments).\n\n\
                      Velta still supports and opens this profile, and recommends keeping a recent full backup.\n\n\
-                     Because Velta-only encrypted storage is not directly readable by stock Delta Chat, moving this profile to another client requires backup/restore migration.\n\n\
-                     👉 To switch to standard upstream-compatible storage (relying on OS/disk encryption):\n\n\
-                     - Open \"Privacy & security\" → \"Convert to upstream-compatible storage\"\n\n\
-                     - Only after verifying your chats and attachments in the converted profile, delete the old encrypted profile as a separate step"
+                     Because Velta-only encrypted storage is not directly readable by stock Delta Chat, moving this profile to another client requires backup/restore migration."
                         .to_string(),
                 );
+                // Velta #916: plaintext "standard" storage and its convert button are
+                // retired, so the notice no longer points at that flow. Profiles that
+                // stored the older notice (which named the retired convert button)
+                // get it rewritten in place; the label keeps it posted only once.
+                if chat::was_device_msg_ever_added(self, "encrypted-db-unsupported")
+                    .await
+                    .unwrap_or(false)
+                {
+                    let guidance = msg.get_text();
+                    self.sql
+                        .execute(
+                            "UPDATE msgs SET txt=?, txt_normalized=? \
+                             WHERE from_id=? AND txt LIKE ?",
+                            (
+                                guidance.as_str(),
+                                tools::normalize_text(&guidance),
+                                ContactId::DEVICE,
+                                "%Convert to upstream-compatible storage%",
+                            ),
+                        )
+                        .await
+                        .log_err(self)
+                        .ok();
+                }
                 let important = true; // Show a notification to the user
                 chat::add_device_msg_with_importance(
                     self,

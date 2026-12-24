@@ -16,7 +16,10 @@ const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
 
 test("Issue #889: core replaces upstream misleading encrypted-DB warning with Velta guidance", () => {
   assert.ok(ctxRs.includes("Velta-only encrypted storage"));
-  assert.ok(ctxRs.includes("Convert to upstream-compatible storage"));
+  // #916 retired "Convert to upstream-compatible storage"; the notice must not point at it.
+  assert.ok(!ctxRs.includes('"Convert to upstream-compatible storage"'), "notice text must not name the retired button");
+  assert.ok(!ctxRs.includes("To switch to standard upstream-compatible storage"));
+  assert.ok(ctxRs.includes("get it rewritten in place"), "stored stale notices are rewritten on open");
   assert.ok(!ctxRs.includes("experimental database encryption"));
   assert.ok(patchesPy.includes("#889 Velta-specific encrypted storage guidance"));
 });

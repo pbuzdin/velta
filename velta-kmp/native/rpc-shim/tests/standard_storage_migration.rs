@@ -131,9 +131,12 @@ async fn encrypted_to_standard_migration_preserves_text_media_keys_config_and_cl
         if let chat::ChatItem::Message { msg_id } = item {
             let m = Message::load_from_db(&src_ctx, msg_id).await?;
             let txt = m.get_text();
-            if txt.contains("Velta-only encrypted storage")
-                && txt.contains("Convert to upstream-compatible storage")
-            {
+            if txt.contains("Velta-only encrypted storage") {
+                // #916 retired the convert-to-plaintext flow the #889 notice pointed at.
+                assert!(
+                    !txt.contains("Convert to upstream-compatible storage"),
+                    "guidance must not point at the retired convert-to-standard flow"
+                );
                 assert!(
                     !txt.contains("experimental database encryption"),
                     "must not show upstream's misleading experimental warning"
