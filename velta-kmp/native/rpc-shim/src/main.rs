@@ -14,8 +14,47 @@
 //! Env, mirroring the JNI `startCore` arguments:
 //! - `VELTA_ACCOUNTS_DIR` — accounts root (required)
 //! - `VELTA_DB_KEY` — 64-hex DEK; empty/absent = keyless (upstream behavior)
+//! - `--db-key-stdin` — read the DEK from the first stdin line instead of
+//!   `VELTA_DB_KEY` (#916, used by the Tauri desktop shell)
 
-use std::io::BufRead;
+use std::io::{BufRead, Read};
+
+const DB_KEY_STDIN_FLAG: &str = "--db-key-stdin";
+/// Longest accepted handshake line: `x'<64 hex>'` plus slack.
+const MAX_KEY_LINE: usize = 256;
+
+/// Reads exactly one line (up to `\n`) byte by byte, so no JSON-RPC byte
+/// that follows it is buffered away from the stdin loop below. Returns the
+/// trimmed line (empty = keyless). EOF before a newline is an error: the
+/// shell died before handing the key over, and starting keyless could
+/// misread an encrypted profile.
+fn read_key_line(r: &mut impl Read) -> std::io::Result<String> {
+    let mut buf: Vec<u8> = Vec::with_capacity(MAX_KEY_LINE);
+    let mut byte = [0u8; 1];
+    loop {
+        if r.read(&mut byte)? == 0 {
+            buf.fill(0);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "stdin closed before the db key line",
+            ));
+        }
+        if byte[0] == b'\n' {
+            break;
+        }
+        if buf.len() >= MAX_KEY_LINE {
+            buf.fill(0);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "db key line too long",
+            ));
+        }
+        buf.push(byte[0]);
+    }
+    let line = String::from_utf8_lossy(&buf).trim().to_string();
+    buf.fill(0);
+    Ok(line)
+}
 
 fn main() {
     // release-version-pins.test.mjs runs this before anything else: print the
@@ -31,7 +70,27 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let db_key = std::env::var("VELTA_DB_KEY").unwrap_or_default();
+    // #916: the Tauri desktop shell passes `--db-key-stdin` and writes the
+    // DEK as the first stdin line, so the key never sits in this process's
+    // environment block (`/proc/<pid>/environ`, process inspectors) or on
+    // the command line. Callers that do not pass the flag (KMP desktop,
+    // benches, tests) keep using `VELTA_DB_KEY`.
+    let db_key = if std::env::args().any(|a| a == DB_KEY_STDIN_FLAG) {
+        match read_key_line(&mut std::io::stdin().lock()) {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!("velta-rpc-server: could not read the db key from stdin: {e}");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        std::env::var("VELTA_DB_KEY").unwrap_or_default()
+    };
+    // Whatever delivered the key, do not leave a copy in the environment.
+    #[allow(unused_unsafe, deprecated)]
+    unsafe {
+        std::env::remove_var("VELTA_DB_KEY");
+    }
 
     // Same start path the JNI entry uses: db-key prepare + worker + session.
     if velta_rpc_shim::start_core(accounts_dir, db_key) != 1 {

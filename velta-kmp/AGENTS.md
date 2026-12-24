@@ -883,8 +883,10 @@ never run Gradle on the Windows side.
   that, `start_core` runs `db_key::prepare` — a port of the shell's
   `db_key.rs`: each `<account>/dc.db` is classified (plain / ours /
   foreign), plaintext ones convert (`wal_checkpoint` → `sqlcipher_export`
-  → integrity + user_version + row-count verify → swap, plaintext kept
-  as `dc.db.plain.bak` until the next start proves the encrypted copy),
+  → integrity + user_version + row-count verify → swap, then the new
+  encrypted copy is re-opened and verified (quick_check + row counts +
+  identity) on the same boot and `dc.db.plain.bak` is deleted right away,
+  #916; `dc.db.verifying` marks a swap not yet verified for crash recovery),
   interrupted swaps restore the backup, and a failed migration with
   nothing already encrypted runs the session KEYLESS instead of
   stranding the tree (retry next boot). No OS/cloud backup:
