@@ -169,6 +169,7 @@ function memoCardRpc(cache, key, fn) {
 import { fileUrl, mediaFallbackUrl, redactMediaUrl } from "./media.js";
 import { parkMedia, unparkMedia } from "./media-park.js";
 import { renderMarkdown, extractBotCommands } from "./markdown.js";
+import { messageRefToken } from "./msg-refs.js";
 import { inviteCardsHtml } from "./invite-cards.js";
 import { attachMentionPicker, fprCode } from "./mentions.js";
 import { prepareHtmlView } from "./html-view.js";
@@ -3676,6 +3677,16 @@ export class ChatView {
         window.dispatchEvent(new CustomEvent("velta-hashtag", { detail: { tag: tagBtn.dataset.hashtag } }));
         return;
       }
+      // #924: tap a "#m<8hex>" message mention to jump to that message in
+      // this chat.
+      const refBtn = e.target.closest("button[data-msg-ref]");
+      if (refBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (Date.now() - (this._swipedAt || 0) < 400) return;
+        this._jumpToMessageRef(refBtn.dataset.msgRef);
+        return;
+      }
       // #156: tap a `code` span to copy its text.
       const copyBtn = e.target.closest("button[data-copy-code]");
       if (copyBtn) {
@@ -4206,6 +4217,12 @@ export class ChatView {
     // text stays whole-message and plain-text only. Touch only — desktop
     // uses the mouse and the floating Reply chip.
     if (m.viewtype === "text" && m.text) items.push({ label: "Copy text", short: t("Copy"), pair: "text", icon: ICO.copy, onClick: () => { navigator.clipboard?.writeText(xferVisibleText(m.text)); toast(t("Copied")); } });
+    // #924: "#m<8hex>" message mention. Core answers null when the message
+    // has no Message-ID; the copy then reports it. Local P2P chats keep
+    // their own store without Message-IDs.
+    if (!this.chat?.isP2p && typeof this.core.getMessageRef === "function" && !m.isInfo) {
+      items.push({ label: "Copy message mention", short: t("Mention"), pair: "text", icon: ICO.copy, onClick: () => this._copyMessageMention(m) });
+    }
     if (m.text && touch) items.push({ label: "Select text", pair: "text", icon: ICO.selectText, onClick: () => this._selectMessageText(m.id) });
     if (!p2pg) items.push(
       { label: "Forward", pair: "send", icon: ICO.forward, onClick: () => this._forward([m.id]) },
@@ -7420,6 +7437,53 @@ export class ChatView {
     if (this.core.accountEpoch !== epoch) return;
     if (Number(this.chat?.id) !== Number(orig.chatId)) return;
     this._jumpToMessage(orig.id);
+  }
+
+  // #924: resolve a "#m<8hex>" mention in the current chat through core
+  // (chat-scoped, works for history outside the loaded window), then jump.
+  async _jumpToMessageRef(ref) {
+    const session = this._session;
+    if (!this._isCurrent(session) || !this.chat) return;
+    if (this.chat.isP2p || typeof this.core.findMessageByRef !== "function") {
+      toast(t("Message not available on this device"));
+      return;
+    }
+    let id = null;
+    try {
+      id = await this.core.findMessageByRef(session.chatId, ref);
+    } catch {
+      id = null;
+    }
+    if (!this._isCurrent(session)) return;
+    if (!(Number(id) > 0)) {
+      toast(t("Message not available on this device"));
+      return;
+    }
+    return this._jumpToMessage(Number(id));
+  }
+
+  // #924: copy "#m<8hex>" for this message, computed by core from its
+  // RFC 5322 Message-ID so every member's device produces the same token.
+  async _copyMessageMention(m) {
+    const session = this._session;
+    let token = "";
+    try {
+      token = messageRefToken(await this.core.getMessageRef(m.id));
+    } catch {
+      token = "";
+    }
+    if (!this._isCurrent(session)) return;
+    if (!token) {
+      errToast(t("Couldn't copy"));
+      return;
+    }
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("no clipboard");
+      await navigator.clipboard.writeText(token);
+      toast(t("Copied"));
+    } catch {
+      errToast(t("Couldn't copy"));
+    }
   }
 
   _jumpToMessage(msgId) {

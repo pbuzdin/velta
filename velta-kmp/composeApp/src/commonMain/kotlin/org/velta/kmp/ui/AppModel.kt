@@ -6737,6 +6737,60 @@ class AppModel(
         }
     }
 
+    /** #924: resolve a "#m<8hex>" message mention in the current chat
+     *  through core (chat-scoped, also finds history outside the loaded
+     *  window), then jump to it. */
+    fun jumpToMessageRef(ref: String) {
+        val chat = screen as? Screen.Chat ?: return
+        val veltaCore = core
+        val id = accountId
+        if (veltaCore == null || id == null) {
+            showToast(L.t("Message not available on this device"))
+            return
+        }
+        scope.launch {
+            val msgId = try {
+                veltaCore.findMessageByRef(id, chat.chatId, ref)
+            } catch (t: Throwable) {
+                null
+            }
+            if (!stillOn(id, chat.chatId)) return@launch
+            if (msgId == null) {
+                showToast(L.t("Message not available on this device"))
+                return@launch
+            }
+            jumpToMessage(msgId)
+        }
+    }
+
+    /** #924: "#m<8hex>" for [m], computed by core from its RFC 5322
+     *  Message-ID so every member's device produces the same token; "" when
+     *  the message has none. */
+    suspend fun messageMentionToken(m: org.velta.kmp.core.MessageObject): String {
+        val veltaCore = core ?: return ""
+        val id = accountId ?: return ""
+        val ref = try {
+            veltaCore.messageRef(id, m.id)
+        } catch (t: Throwable) {
+            ""
+        }
+        return messageRefToken(ref)
+    }
+
+    /** #924: sheet action "Copy message mention": resolve the token, then
+     *  hand it to [write] (the clipboard) — or say the copy failed. */
+    fun copyMessageMention(m: org.velta.kmp.core.MessageObject, write: (String) -> Unit) {
+        scope.launch {
+            val token = messageMentionToken(m)
+            if (token.isEmpty()) {
+                showToast(L.t("Couldn't copy"))
+            } else {
+                write(token)
+                showToast(L.t("Copied"))
+            }
+        }
+    }
+
     /** Stable _jumpToMessage: scroll to [msgId]; when it is older than the
      *  loaded window, load history down to it first. */
     fun jumpToMessage(msgId: Long) {

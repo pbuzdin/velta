@@ -65,7 +65,7 @@ class MessageSheetRulesTest {
     fun incomingTextSheetMatchesStableOrder() {
         // Buckets send, keep, file, own, text, meta, then the tail (Delete).
         assertEquals(
-            listOf(Reply, Forward, Pin, SaveToSaved, CopyText, SelectText, Select, Info, Delete),
+            listOf(Reply, Forward, Pin, SaveToSaved, CopyText, CopyMention, SelectText, Select, Info, Delete),
             sheet(msg()),
         )
     }
@@ -73,7 +73,7 @@ class MessageSheetRulesTest {
     @Test
     fun ownTextAddsEditAndResend() {
         assertEquals(
-            listOf(Reply, Forward, Pin, SaveToSaved, Edit, Resend, CopyText, SelectText, Select, Info, Delete),
+            listOf(Reply, Forward, Pin, SaveToSaved, Edit, Resend, CopyText, CopyMention, SelectText, Select, Info, Delete),
             sheet(msg(fromId = 1)),
         )
     }
@@ -83,7 +83,7 @@ class MessageSheetRulesTest {
         // #394 chat-view _msgContextMenu: own + failed (core state 24) + not a
         // Loop chat. It follows Resend in the "own" bucket.
         assertEquals(
-            listOf(Reply, Forward, Pin, SaveToSaved, Edit, Resend, RetryOtherRelay, CopyText, SelectText, Select, Info, Delete),
+            listOf(Reply, Forward, Pin, SaveToSaved, Edit, Resend, RetryOtherRelay, CopyText, CopyMention, SelectText, Select, Info, Delete),
             sheet(msg(fromId = 1, state = 24)),
         )
         assertFalse(RetryOtherRelay in sheet(msg(fromId = 1, state = 22)), "still sending: nothing failed")
@@ -95,7 +95,7 @@ class MessageSheetRulesTest {
     fun linkPressPutsLinkActionsInTheTextBucket() {
         val items = sheet(msg(text = "see https://example.com"), SheetContext(linkHref = "https://example.com"))
         assertEquals(
-            listOf(Reply, Forward, Pin, SaveToSaved, CopyLink, ShareLink, OpenLink, CopyText, SelectText, Select, Info, Delete),
+            listOf(Reply, Forward, Pin, SaveToSaved, CopyLink, ShareLink, OpenLink, CopyText, CopyMention, SelectText, Select, Info, Delete),
             items,
         )
         // No share target → no Share link; non-http hrefs give no link items.
@@ -123,7 +123,7 @@ class MessageSheetRulesTest {
     @Test
     fun mediaGetsDownloadStickerGetsSave() {
         val img = sheet(msg(viewType = "Image", text = "", file = "/b/p.jpg"))
-        assertEquals(listOf(Reply, Forward, Pin, SaveToSaved, Download, Select, Info, Delete), img)
+        assertEquals(listOf(Reply, Forward, Pin, SaveToSaved, Download, CopyMention, Select, Info, Delete), img)
         // Not yet downloaded (no file, state Available): still offers Download.
         assertTrue(Download in sheet(msg(viewType = "File", text = "", file = null, downloadState = "Available")))
         assertFalse(Download in sheet(msg(viewType = "File", text = "", file = null)))

@@ -5668,6 +5668,12 @@ private fun MessageBubble(
             members = members,
             quoteBar = if (outgoing) tokens.quoteNameOut else tokens.accent,
             quoteInk = if (outgoing) tokens.outLink else tokens.textDim,
+            // #924: message-mention chips use the AA link ink of their bubble.
+            msgRefColor = when {
+                !outgoing -> tokens.accentTextIn
+                themeMode == VeltaThemeMode.Brutal -> tokens.textOut
+                else -> tokens.outLink
+            },
         )
     }
     // The session's no-exit region: the bar and the selectable text (web
@@ -6090,6 +6096,11 @@ private fun MessageBubble(
                                 }
                                 for (a in annotated.getStringAnnotations(ANN_INVITE, pos, pos)) {
                                     model.openInviteLink(a.item)
+                                    return@detectTapGestures
+                                }
+                                for (a in annotated.getStringAnnotations(ANN_MSG_REF, pos, pos)) {
+                                    // #924: "#m<8hex>" message mention -> jump in this chat.
+                                    model.jumpToMessageRef(a.item)
                                     return@detectTapGestures
                                 }
                                 for (a in annotated.getStringAnnotations(ANN_HASHTAG, pos, pos)) {

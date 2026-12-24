@@ -25,6 +25,8 @@ internal const val ANN_MENTION = "MENTION"
 internal const val ANN_INVITE = "INVITE"
 /** #134: a #hashtag; a tap opens "Search in chat" prefilled with it. */
 internal const val ANN_HASHTAG = "HASHTAG"
+/** #924: a "#m<8hex>" message mention; a tap jumps to that message in this chat. */
+internal const val ANN_MSG_REF = "MSG_REF"
 
 private val QUOTE_LINE = Regex("^>{1,3} ?(.*)$")
 private val NUMBERED_LINE = Regex("^\\d{1,9}[.)] ")
@@ -62,6 +64,9 @@ internal fun markdownAnnotated(
     members: List<MentionMember> = emptyList(),
     quoteBar: Color = Color.Unspecified,
     quoteInk: Color = Color.Unspecified,
+    // #924: ink of "#m<8hex>" chips — the per-surface AA link colour
+    // (accentTextIn incoming; outLink / brutal textOut outgoing).
+    msgRefColor: Color = accent,
 ): AnnotatedString {
     // textColor is the bubble ink; emphasis uses the default span color.
     if (text.isBlank()) return AnnotatedString(text)
@@ -87,7 +92,7 @@ internal fun markdownAnnotated(
             builder.append("▎")
             builder.pop()
             builder.pushStyle(SpanStyle(color = quoteInk.takeOrElse { textColor }))
-            appendInline(builder, quoted.groupValues[1], accent, codeBackground, members)
+            appendInline(builder, quoted.groupValues[1], accent, codeBackground, members, msgRefColor)
             builder.pop()
             return@forEachIndexed
         }
@@ -97,13 +102,13 @@ internal fun markdownAnnotated(
             trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ") -> {
                 builder.append(indent)
                 builder.append("•  ")
-                appendInline(builder, trimmed.drop(2), accent, codeBackground, members)
+                appendInline(builder, trimmed.drop(2), accent, codeBackground, members, msgRefColor)
             }
             NUMBERED_LINE.containsMatchIn(trimmed) -> {
                 builder.append(indent)
-                appendInline(builder, trimmed, accent, codeBackground, members)
+                appendInline(builder, trimmed, accent, codeBackground, members, msgRefColor)
             }
-            else -> appendInline(builder, rawLine, accent, codeBackground, members)
+            else -> appendInline(builder, rawLine, accent, codeBackground, members, msgRefColor)
         }
     }
     return builder.toAnnotatedString()
@@ -139,10 +144,11 @@ private fun appendInline(
     accent: Color,
     codeBackground: Color,
     members: List<MentionMember>,
+    msgRefColor: Color,
 ) {
     val content = content0.replace("\u0000", "")
     if (content.isEmpty()) return
-    val pieces = collectPieces(content, accent, codeBackground, members)
+    val pieces = collectPieces(content, accent, codeBackground, members, msgRefColor)
     val holds = mutableListOf<Hold>()
     val work = StringBuilder()
     var at = 0
@@ -161,6 +167,7 @@ private fun collectPieces(
     accent: Color,
     codeBackground: Color,
     members: List<MentionMember>,
+    msgRefColor: Color,
 ): List<Piece> {
     val pieces = mutableListOf<Piece>()
     var i = 0
@@ -232,6 +239,27 @@ private fun collectPieces(
                     ),
                 )
             }
+        }
+    }
+    // #924: "#m<8hex>" message mentions before hashtags, which would
+    // otherwise claim "#m3f9a1c02" as a tag. Styled like the @mention chip.
+    for (gap in gaps(content.length, pieces)) {
+        val seg = content.substring(gap.first, gap.last + 1)
+        for (r in findMessageRefs(seg)) {
+            pieces += Piece(
+                gap.first + r.start,
+                gap.first + r.end,
+                Hold(
+                    r.text,
+                    ANN_MSG_REF,
+                    r.ref,
+                    SpanStyle(
+                        color = msgRefColor,
+                        fontWeight = FontWeight.Medium,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                ),
+            )
         }
     }
     for (gap in gaps(content.length, pieces)) {

@@ -38,6 +38,7 @@ enum class SheetAction(val label: String, val short: String?, val pair: String?,
     Pin("Pin", null, "keep"),
     Unpin("Unpin", null, "keep"),
     CopyText("Copy text", "Copy", "text"),
+    CopyMention("Copy message mention", "Mention", "text"),
     SelectText("Select text", null, "text"),
     Forward("Forward", null, "send"),
     Resend("Resend", null, "own"),
@@ -145,6 +146,8 @@ fun messageSheetActions(m: MessageObject, ctx: SheetContext): List<SheetAction> 
     }
     if (!ctx.chat.readOnly && canPin(ctx.chat)) items += if (m.isPinned) SheetAction.Unpin else SheetAction.Pin
     if (vt == "text" && m.text.isNotEmpty()) items += SheetAction.CopyText
+    // #924: "#m<8hex>" message mention (core answers null without a Message-ID).
+    if (!ctx.chat.isP2p) items += SheetAction.CopyMention
     if (m.text.isNotEmpty() && ctx.touch) items += SheetAction.SelectText
     items += SheetAction.Forward
     if (own) items += SheetAction.Resend
