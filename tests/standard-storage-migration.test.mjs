@@ -111,11 +111,36 @@ test("Review #890: message-count verification is device-message-aware, not slack
   assert.ok(!mig.includes("- 1).max(0)"), "no hardcoded exactly-one-device-message slack");
 });
 
-test("Review #890: standard-mode startup verifies keyless opens and reverts the marker on a downgrade", () => {
+test("Issue #916: plaintext storage is retired — standard marker upgrades to encrypted, never boots keyless", () => {
   const dbKey = fs.readFileSync(path.join(root, "velta-app/src-tauri/src/db_key.rs"), "utf8");
-  assert.ok(dbKey.includes("root_dbs_open_keyless"), "keyless-open verification exists");
-  assert.ok(
-    dbKey.includes("reverting to velta-encrypted"),
-    "downgrade flips the marker back before the keyed path"
+  assert.ok(!dbKey.includes("root_dbs_open_keyless"), "no keyless standard boot branch remains");
+  assert.ok(!dbKey.includes("starting keyless"), "startup never logs or takes a keyless standard path");
+  assert.ok(dbKey.includes("upgrading legacy standard marker to velta-encrypted"));
+  assert.ok(libRs.includes("PLAINTEXT_STORAGE_RETIRED"), "convert-to-standard command is refused");
+  assert.ok(libRs.includes('"can_convert": false'), "status reports conversion to plaintext unavailable");
+  assert.match(app, /convertBtn\.hidden = true;/, "UI never shows convert to standard storage");
+});
+
+test("Issue #916: storage mode resolves to VeltaEncrypted on all keyed platforms", () => {
+  const core = fs.readFileSync(path.join(root, "packages/db-key-core/src/lib.rs"), "utf8");
+  assert.ok(core.includes("pub fn resolve_storage_mode("));
+  const krules = fs.readFileSync(
+    path.join(root, "velta-kmp/composeApp/src/commonMain/kotlin/org/velta/kmp/core/StorageRules.kt"),
+    "utf8",
   );
+  assert.ok(krules.includes("else -> StorageBoot.Keyed"), "KMP legacy standard marker boots keyed for shim prepare");
+  assert.ok(!krules.includes("StorageBoot.Keyless"), "KMP never boots a keyed platform keyless on standard");
+  const corePlatform = fs.readFileSync(
+    path.join(root, "velta-kmp/composeApp/src/androidMain/kotlin/org/velta/kmp/CorePlatform.kt"),
+    "utf8",
+  );
+  assert.ok(corePlatform.includes("override fun storageConvertSupported(): Boolean = false"));
+});
+
+test("Issue #916: KMP shim start_core runs pre-open DB prepare and core patch #20 passes DEK to open", () => {
+  const shimLib = fs.readFileSync(path.join(root, "velta-kmp/native/rpc-shim/src/lib.rs"), "utf8");
+  const prepAt = shimLib.indexOf("db_key::prepare(");
+  const workerAt = shimLib.indexOf(".spawn(move || worker_main(");
+  assert.ok(prepAt > 0, "shim runs db_key::prepare before starting core worker");
+  assert.ok(workerAt > prepAt, "prepare runs before the core worker is spawned");
 });

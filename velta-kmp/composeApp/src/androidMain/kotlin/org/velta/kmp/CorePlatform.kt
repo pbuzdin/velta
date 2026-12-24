@@ -66,14 +66,11 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
     }
 
     override fun spawnRpcServer(accountsDir: String): RpcTransport? {
-        val dbKey = if (keyForThisBoot() == StorageMode.Standard) {
-            ""
-        } else {
-            // Database encryption at rest (#178 port): the DEK comes from the
-            // Keystore wrap; null → "" runs keyless, which leaves
-            // already-encrypted databases locked instead of recreating them.
-            VeltaKeystore.getOrCreateDek(context) ?: ""
-        }
+        ensureEncryptedStorageModeForBoot()
+        // Database encryption at rest (#178 port): the DEK comes from the
+        // Keystore wrap; null → "" runs keyless, which leaves
+        // already-encrypted databases locked instead of recreating them.
+        val dbKey = VeltaKeystore.getOrCreateDek(context) ?: ""
         return openShim(accountsDir, dbKey)
     }
 
@@ -129,9 +126,6 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
     }
 
     override fun isAppLocked(): Boolean {
-        // A standard tree has no database key. A leftover wrap must not
-        // block boot or hand that key to the plaintext profiles.
-        if (parseStorageMode(readStorageMode()) == StorageMode.Standard) return false
         val bio = VeltaLock.on(context) && VeltaLock.bioFile(context).exists()
         return bio || VeltaKeystore.pinFile(context).exists()
     }
@@ -206,8 +200,10 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
 
     /** Unlock path: the DEK comes from the auth-window unwrap, not the store. */
     override fun spawnRpcServerWithKey(accountsDir: String, dbKey: String): RpcTransport? {
-        val key = if (keyForThisBoot() == StorageMode.Standard) "" else dbKey
-        return openShim(accountsDir, key)
+        // #916: keyed unlock paths always pass their DEK; shim prepare migrates
+        // any plaintext DBs before the core opens them.
+        ensureEncryptedStorageModeForBoot()
+        return openShim(accountsDir, dbKey)
     }
 
     override fun readStorageMode(): String? =
@@ -232,7 +228,8 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
         return dirSize(legacy)
     }
 
-    override fun storageConvertSupported(): Boolean = true
+    // Conversion into plaintext storage is retired (#916).
+    override fun storageConvertSupported(): Boolean = false
 
     override fun storageOptInSupported(): Boolean = true
 
@@ -289,13 +286,17 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
     }
 
     /**
-     * Recovery first, then the marker. Held during convert so this pass
-     * cannot put the parked tree back over an import that is still running.
-     * A standard marker forces an empty key even when the caller passed a DEK.
+     * Recovery first, then the marker. Held during legacy recovery so this pass
+     * cannot put a parked tree back over a tree still being recovered. A
+     * `standard` marker is upgraded to `VeltaEncrypted` before key selection so
+     * `spawnRpcServer` hands a DEK to the shim and its `prepare` converts any
+     * plaintext databases before `Accounts::new` opens them.
      */
-    private fun keyForThisBoot(): StorageMode? {
+    private fun ensureEncryptedStorageModeForBoot() {
         if (!holdRecovery) applyStorageBoot()
-        return parseStorageMode(readStorageMode())
+        if (parseStorageMode(readStorageMode()) == StorageMode.Standard) {
+            writeStorageMode(STORAGE_MODE_ENCRYPTED)
+        }
     }
 
     private fun applyStorageBoot() {
@@ -314,7 +315,7 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
                 if (accounts.exists()) accounts.deleteRecursively()
                 if (legacyDir().renameTo(accounts)) modeFile().delete()
             }
-            StorageBoot.Keyless, StorageBoot.Keyed -> Unit
+            StorageBoot.Keyed -> Unit
         }
     }
 

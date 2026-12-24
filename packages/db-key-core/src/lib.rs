@@ -516,24 +516,17 @@ pub fn write_storage_mode(data_dir: &Path, mode: StorageMode) -> Result<(), Stri
     Ok(())
 }
 
-/// Effective storage mode at boot (#889):
-/// 1. Explicit persisted mode wins.
-/// 2. Existing encrypted databases or an app-lock wrap stay on `VeltaEncrypted`
-///    so existing encrypted profiles remain readable until explicitly migrated.
-/// 3. Fresh installs default to `Standard` (upstream-compatible).
+/// Effective storage mode at boot (#916): Velta has one storage mode at
+/// rest, `VeltaEncrypted`. A legacy `Standard` marker or an unmarked
+/// plaintext install still resolves to `VeltaEncrypted` — the startup
+/// `prepare` pass converts plaintext databases to SQLCipher before the core
+/// opens them. `read_storage_mode` stays raw for cutover-recovery sweeps.
 pub fn resolve_storage_mode(
-    data_dir: &Path,
-    has_encrypted: bool,
-    has_app_lock_wrap: bool,
+    _data_dir: &Path,
+    _has_encrypted: bool,
+    _has_app_lock_wrap: bool,
 ) -> StorageMode {
-    if let Some(mode) = read_storage_mode(data_dir) {
-        return mode;
-    }
-    if has_encrypted || has_app_lock_wrap {
-        StorageMode::VeltaEncrypted
-    } else {
-        StorageMode::Standard
-    }
+    StorageMode::VeltaEncrypted
 }
 
 /// Verification snapshot of a single profile directory (`<uuid>/dc.db` +
@@ -1127,15 +1120,15 @@ mod tests {
     }
 
     #[test]
-    fn storage_mode_resolution_preserves_encrypted_and_defaults_fresh_to_standard() {
+    fn storage_mode_resolution_is_always_encrypted_and_keeps_raw_marker() {
         let dir = tmpdir("storage-mode");
-        assert_eq!(resolve_storage_mode(&dir, false, false), StorageMode::Standard);
+        assert_eq!(resolve_storage_mode(&dir, false, false), StorageMode::VeltaEncrypted);
         assert_eq!(resolve_storage_mode(&dir, true, false), StorageMode::VeltaEncrypted);
         assert_eq!(resolve_storage_mode(&dir, false, true), StorageMode::VeltaEncrypted);
 
         write_storage_mode(&dir, StorageMode::Standard).unwrap();
         assert_eq!(read_storage_mode(&dir), Some(StorageMode::Standard));
-        assert_eq!(resolve_storage_mode(&dir, true, true), StorageMode::Standard);
+        assert_eq!(resolve_storage_mode(&dir, true, true), StorageMode::VeltaEncrypted);
 
         write_storage_mode(&dir, StorageMode::VeltaEncrypted).unwrap();
         assert_eq!(read_storage_mode(&dir), Some(StorageMode::VeltaEncrypted));

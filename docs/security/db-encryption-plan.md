@@ -1,8 +1,16 @@
 # Database encryption at rest — plan
 
-Refs #178, #889
+Refs #178, #889, #916
 
-## Addendum (2026-12-18, #889): Standard upstream-compatible storage & migration
+## Addendum (2026-12-24, #916): Single Velta secure storage — plaintext storage retired (supersedes #889 defaults)
+
+- **One live storage mode on keyed shells**: SQLCipher database + VLTA-encrypted attachment blobs (`VeltaEncrypted`). Upstream plaintext SQLite and plaintext blobs are treated only as a legacy source state to migrate *up* from, never as a fresh-install default or conversion destination.
+- **Default resolution**: `velta_dbkey::resolve_storage_mode` returns `VeltaEncrypted` for fresh/unmarked installs and for `read_storage_mode` == `Standard` (the raw `read_storage_mode` marker is unchanged so interrupted-cutover recovery sweeps still read exact markers). Tauri desktop/Android startup and KMP `ensureEncryptedStorageModeForBoot` rewrite a leftover `standard` marker to `VeltaEncrypted` and take the normal keyed startup path.
+- **In-place upgrade from plaintext**: before the core opens accounts, `prepare` (`db-key-core` `prepare_dbs` / Tauri `prepare_all_with_progress` and the KMP shim's pre-open `db_key::prepare` in `start_core`) converts every plaintext `dc.db` via `sqlcipher_export` with identity-checked `plain.bak` pruning and crash-rollback markers. When `Context` opens with our key, the core's Velta attachment hook seals remaining plaintext blobs to VLTA (`migrate_plaintext_blobs`). No TAR export/import round-trip is needed for plaintext → keyed upgrades.
+- **Plaintext destination disabled**: Tauri `convert_to_standard_storage` refuses while `PLAINTEXT_STORAGE_RETIRED` and reports `"can_convert": false`; the UI hides the Convert-to-standard button. KMP `storageConvertSupported()` is `false`, `showStorageConvert` is `false`, and `StorageBoot.Keyless` is removed so a `standard` marker cannot boot a keyed platform keyless. Leftover `standard` installs upgrade automatically on startup. `velta-encrypted-legacy/` archives from earlier conversions remain listed for explicit manual deletion.
+- **Backup confidentiality** (unchanged for stock-compatible TAR backups): the backup passphrase encrypts the exported database inside the backup archive, **while attachments inside the TAR remain plaintext**. For confidential backup storage, encrypt the whole archive externally (for example with `age` or GPG) or store it on encrypted media.
+
+## Addendum (2026-12-18, #889, historical — defaults superseded by #916): Standard upstream-compatible storage & migration
 
 - **Standard upstream-compatible storage (default for fresh installs)**: profiles use standard unencrypted SQLite (`dc.db`) and plaintext blob files (`dc.db-blobs/`), opened without `VELTA_DB_KEY` or VLTA attachment encryption, so stock `chatmail/core` / Delta Chat can read them directly. Encryption at rest is provided below the application by the OS or volume (Android/iOS OS file-based encryption + app sandboxing; desktop BitLocker, FileVault, or LUKS/dm-crypt; or an encrypted mounted container holding the accounts directory when full-disk encryption is unavailable).
 - **Velta-only encrypted storage (explicit mode)**: existing encrypted installs automatically remain on SQLCipher + VLTA attachment encryption until the user explicitly converts them. Moving a Velta-only encrypted profile to another client requires backup/restore migration.

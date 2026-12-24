@@ -254,31 +254,6 @@ fn has_encrypted_any(data_dir: &Path) -> bool {
     core_roots(data_dir).iter().any(|r| has_encrypted(r))
 }
 
-/// Whether every account database the core will open at this root opens
-/// without a key — standard storage's invariant (#889). Only accounts the
-/// root's `accounts.toml` names count (the same filter the keyed prepare
-/// uses); a root without a toml owns no core accounts, and an account whose
-/// `dc.db` is missing entirely is the interrupted-swap shape the restore
-/// path handles, not a downgrade. A database that does NOT open keyless here
-/// means an older binary without mode-file awareness re-encrypted it while
-/// the marker still said standard (#889 review, P2-5).
-fn root_dbs_open_keyless(root: &Path) -> bool {
-    let Ok(toml) = std::fs::read_to_string(root.join("accounts.toml")) else {
-        return true;
-    };
-    for db in account_dbs(root) {
-        let listed = db
-            .parent()
-            .and_then(|d| d.file_name())
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| toml.contains(n));
-        if listed && db.is_file() && !opens(&db, None) {
-            return false;
-        }
-    }
-    true
-}
-
 /// The databases of THIS identity's core accounts under `root`: only a root
 /// that holds `accounts.toml`, and only child dirs the toml names. Anything
 /// else under the data dir (a nested accounts tree, p2p-blobs, stray files)
@@ -491,23 +466,14 @@ pub fn startup_with_progress(
     progress: &dyn Fn(usize, usize),
 ) -> (Option<String>, Option<KeyIssue>, bool) {
     let t0 = Instant::now();
-    // #889: standard upstream-compatible storage runs without VELTA_DB_KEY
-    // or VLTA attachment encryption, relying on OS / full-disk encryption.
-    if storage_mode(accounts_data_dir) == StorageMode::Standard {
-        if core_roots(accounts_data_dir).iter().all(|r| root_dbs_open_keyless(r)) {
-            log("storage mode: standard (upstream-compatible); starting keyless");
-            return (None, None, false);
-        }
-        // Downgrade safety (#889 review, P2-5): the marker says standard but
-        // an account db does not open keyless — an older binary without
-        // mode-file awareness re-encrypted the plaintext databases while the
-        // marker stayed put. Booting keyless here would strand every
-        // profile behind a lock. Flip the marker back (the keychain DEK is
-        // retained) and run the keyed path below; worst case the profiles
-        // show the locked screen instead of failing to open.
-        log("storage mode marker says standard but an account db does not open keyless; reverting to velta-encrypted");
+    // #916: plaintext/standard storage is retired as a live mode. Upgrade a
+    // leftover `standard` marker and fall through to the keyed path below;
+    // `prepare_all` converts any plaintext databases to SQLCipher before the
+    // sidecar opens them (interrupted `plain.bak` swaps recover inside prepare).
+    if velta_dbkey::read_storage_mode(accounts_data_dir) == Some(StorageMode::Standard) {
+        log("storage mode: upgrading legacy standard marker to velta-encrypted");
         if let Err(e) = write_storage_mode(accounts_data_dir, StorageMode::VeltaEncrypted) {
-            log(&format!("mode marker revert failed: {e}"));
+            log(&format!("mode marker upgrade failed: {e}"));
         }
     }
     // A wrap is the key root (the keychain item was removed when it was
@@ -574,17 +540,12 @@ fn startup(accounts_data_dir: &Path, identity: &str) -> (Option<String>, Option<
 /// again — nothing is recreated over them.
 #[cfg(target_os = "android")]
 pub fn android_startup(accounts_root: &Path) -> Option<String> {
-    if storage_mode(accounts_root) == StorageMode::Standard {
-        if root_dbs_open_keyless(accounts_root) {
-            log("storage mode: standard (upstream-compatible); starting keyless");
-            return None;
-        }
-        // Downgrade safety (#889 review, P2-5), same as the desktop path: an
-        // older binary re-encrypted the plaintext databases under a stale
-        // standard marker — flip back and keep the keyed startup below.
-        log("storage mode marker says standard but an account db does not open keyless; reverting to velta-encrypted");
+    // #916: upgrade a leftover `standard` marker to encrypted; `prepare`
+    // below converts any plaintext databases with the Keystore DEK.
+    if velta_dbkey::read_storage_mode(accounts_root) == Some(StorageMode::Standard) {
+        log("storage mode: upgrading legacy standard marker to velta-encrypted");
         if let Err(e) = write_storage_mode(accounts_root, StorageMode::VeltaEncrypted) {
-            log(&format!("mode marker revert failed: {e}"));
+            log(&format!("mode marker upgrade failed: {e}"));
         }
     }
     let t0 = Instant::now();
@@ -1688,19 +1649,25 @@ mod tests {
         assert!(!opens(&db, None));
     }
 
-    /// Standard mode whose databases really do open keyless stays keyless
-    /// and keeps its marker (the flip must not misfire, #889 review P2-5).
+    /// #916: a standard marker never boots keyless anymore. Even with a PIN
+    /// wrap present it flips to velta-encrypted and locks until unlock; the
+    /// unlock then runs `prepare_all` and converts the plaintext DB in place.
     #[test]
-    fn standard_mode_stays_keyless_when_dbs_open_keyless() {
+    fn standard_marker_upgrades_and_unlock_converts_plaintext_db() {
         let dir = tmpdir();
-        let db = plant_plain_db(&dir.join("acc1"), 2);
+        let db = plant_plain_db(&dir.join("acc1"), 3);
         std::fs::write(dir.join("accounts.toml"), "acc1").unwrap();
+        pin_wrap_write(&pin_wrap_path(&dir), "654321", KEY).unwrap();
         write_storage_mode(&dir, StorageMode::Standard).unwrap();
 
-        let (hex, issue, locked) = startup(&dir, "unused-identity");
-        assert_eq!((hex, issue, locked), (None, None, false));
-        assert_eq!(velta_dbkey::read_storage_mode(&dir), Some(StorageMode::Standard));
-        assert!(opens(&db, None), "plaintext db untouched");
+        let (hex, issue, locked) = startup_with_progress(&dir, "unused-identity", &|_, _| {});
+        assert_eq!((hex, issue, locked), (None, None, true));
+        assert_eq!(velta_dbkey::read_storage_mode(&dir), Some(StorageMode::VeltaEncrypted));
+
+        let raw = pin_unlock(&dir, "654321").unwrap();
+        assert_eq!(raw, format!("x'{KEY}'"));
+        assert!(!opens(&db, None), "db is now SQLCipher encrypted");
+        assert!(opens(&db, Some(KEY)), "db opens with the PIN wrap's DEK");
     }
 
     /// #527: unlock on a shallow store must migrate/see the real dbs.
