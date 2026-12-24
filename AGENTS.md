@@ -148,6 +148,7 @@ Top-level layout — the full annotated tree (per-file notes, docs/ contents) mo
 ├── docs/research/websockify-c3-deploy.md          # C3 runbook: deploy the websockify-c3 relay, verify, RELAY_WS_URL e2e
 ├── docs/research/wasm-patches/   # 10-patch wasm series (series.txt, VENDORED.md, pinned locks + PROVENANCE); 0011 = blob sync_fs + memfs open_blob (PWA attachments, #261); README = e2e rules (attachment round-trip, IncomingMsg vs MsgsChanged, #271/#272)
 ├── packages/attachment-crypto/ # velta-attachment VLTA format (#22 / #178): wrap + seekable 64 KiB chunks; native only
+├── packages/db-key-core/     # velta-dbkey: plaintext↔SQLCipher prepare/convert/rollback, raw storage-mode marker (#178; one VeltaEncrypted mode since #916)
 ├── packages/velta-p2p/       # velta-p2p: the ONE Velta Loop engine (iroh QUIC 1:1 + groups + folder zips + at-rest vault), shared by the Tauri shell (p2p.rs glue) and the KMP rpc-shim (loop_host.rs JNI glue); host hooks: Sink::Events callback, set_logger, set_attachment_key_provider, zip::set_uri_opener (Android SAF)
 ├── packages/velta-wasm/      # MPL wasm wrapper — README = local wasm-pack build + e2e recipes
 ├── scripts/build-pwa.mjs         # C4 PWA dist builder (app/ + wasm assets + pwa-config.js + precache SW + wasm.br/gz sidecars not in PRECACHE); refuses a wasm without sqlite_export unless --allow-no-db-persist — §4.2.1; ship snapshot is git branch pwa-dist
@@ -218,7 +219,7 @@ JSON-RPC is the only core contract across shells — see `docs/json-rpc-contract
 ### 4.1 Core Rust library (`core/`)
 
 ```bash
-cd core   # run from WSL — native Windows cargo fails in openssl-sys (SQLCipher)
+cd core   # run from WSL — native Windows cargo needs Strawberry Perl first on PATH (§4.3.1) else fails in openssl-sys
 ```
 
 > **Core 2.64.0 (2026-10-20) — one-way DB migration 169** (`smtp_failure`
@@ -1047,7 +1048,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 284 files, 1894 tests as of 2026-12-16 (1887 pass, 7 skip)
+whole set — 287 files, 1928 tests as of 2026-12-24 (1927 pass, 1 skip)
 without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
@@ -1390,7 +1391,7 @@ and account-switch cleared. Tests: `tests/lru-caches.test.mjs`.
   SQLite to minimize external runtime dependencies.
 - **No unsafe code in the core.** The `deltachat` crate forbids `unsafe`; keep
   it that way.
-- **Data at rest is keyed (#178): shipped on Android, preview on desktop/PWA; native keyed profiles also encrypt blobs, upload staging and thumbnails.** One random
+- **Data at rest is keyed (#178) on native keyed shells (Tauri desktop/Android and KMP Android) — one live mode since #916; PWA encrypts its whole OPFS snapshot.** One random
   256-bit DEK per install opens every account's SQLCipher database; it
   reaches the core as the `VELTA_DB_KEY` env var (core quilt patch #20,
   read in `Accounts::load_accounts`/`add_account`). Custody per platform:
@@ -1460,7 +1461,7 @@ and account-switch cleared. Tests: `tests/lru-caches.test.mjs`.
   from the doFinal output (`VeltaKeystore.pack`) — sizing it from the
   32-byte plaintext threw on every wrap, so until 1.4.89 Android never
   stored a key and ran keyless. The UI lives in the app-wide **Privacy &
-  security** screen (`openPrivacySecurity`, main drawer, Tauri only), not
+  security** screen (Tauri `openPrivacySecurity` on the main drawer; KMP `Screen.Storage` via Privacy & security row), not
   in Profile management. PWA: the DEK is PBKDF2/PRF-wrapped in
   OPFS (`db-crypt.js`/`db-lock.js`, optional PIN + recovery-code second
   wraps), and the whole OPFS snapshot is AES-GCM encrypted. Native attachments
@@ -1476,6 +1477,24 @@ and account-switch cleared. Tests: `tests/lru-caches.test.mjs`.
   VLTA-encrypted. OS notifications omit encrypted avatar images rather than
   writing plaintext copies. The desktop thumbnail cache is still wiped in
   `lock_now` and regenerates on demand from the local originals.
+  Storage mode (#916): keyed shells have one live storage mode —
+  SQLCipher + VLTA (`VeltaEncrypted`). Plaintext `standard` storage (#889)
+  is retired as a destination: `resolve_storage_mode` returns
+  `VeltaEncrypted` for fresh installs and leftover `standard` markers,
+  startup rewrites a `standard` marker to `velta-encrypted` and runs the
+  existing keyed `prepare` (`sqlcipher_export`) before the core opens any
+  DB, and `Context::open` with our key seals remaining plaintext blobs
+  (`migrate_plaintext_blobs`). Tauri `convert_to_standard_storage` refuses
+  (`PLAINTEXT_STORAGE_RETIRED`, `can_convert` false, button hidden) and KMP
+  `storageConvertSupported()` / `showStorageConvert` are false; KMP's
+  shim `start_core` runs `db_key::prepare` pre-open, so KMP standard →
+  encrypted upgrades in place without a TAR round-trip (#911 closed).
+  Interrupted pre-#916 cutovers still recover with their original sweep
+  and `StorageBoot` rules. Exception: KMP Compose Desktop has no DB-key
+  custody yet (`storeSealing()` false) and stays keyless. KMP desktop
+  `velta-rpc-server` needs `VELTA_ACCOUNTS_DIR` (`Platform.kt` sets it with
+  `DC_ACCOUNTS_PATH`) and `ProcessRpcTransport` drains stderr; failed boot
+  sets `bootFailed` and renders status + Retry on `Screen.Booting` (#915).
   Agent rules: the one-time plaintext migration runs BEFORE the
   core opens anything and must never see an open `dc.db`; `sync_file` must
   open with `write(true)` on Windows (`sync_all` on a read-only handle =
