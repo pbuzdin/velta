@@ -10136,6 +10136,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "getrandom 0.2.17",
+ "hkdf",
  "image",
  "iroh 0.35.0",
  "iroh 1.5.0",
@@ -10176,6 +10177,7 @@ dependencies = [
  "webpki-roots 0.26.11",
  "windows 0.59.0",
  "yerpc",
+ "zeroize",
 ]
 
 [[package]]

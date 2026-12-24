@@ -107,23 +107,39 @@ mod imp {
     /// The saved proxies.
     pub fn load_store(app: &crate::Host) -> Value {
         let Some(dir) = data_dir(app) else { return store::empty() };
-        if let Ok(s) = std::fs::read_to_string(dir.join(store::FILE)) {
-            if let Ok(v) = serde_json::from_str::<Value>(&s) {
-                if v.is_object() {
-                    return v;
+        // #621: sealed under the install key; while locked (or unreadable)
+        // the list reads as empty, and save_store refuses to write then.
+        match crate::store_seal::read(&dir.join(store::FILE), crate::store_seal::PROXIES) {
+            Ok(Some(b)) => {
+                if let Ok(v) = serde_json::from_slice::<Value>(&b) {
+                    if v.is_object() {
+                        return v;
+                    }
                 }
+                store::empty()
             }
+            _ => store::empty(),
         }
-        store::empty()
+    }
+
+    /// Why the saved list must not be changed now, if so.
+    fn store_unavailable(app: &crate::Host) -> Option<String> {
+        let dir = data_dir(app)?;
+        match crate::store_seal::state(&dir.join(store::FILE)) {
+            crate::store_seal::State::Locked => Some(crate::store_seal::LOCKED_ERR.to_string()),
+            crate::store_seal::State::Unreadable => Some("the saved proxy list cannot be opened".to_string()),
+            _ => None,
+        }
     }
 
     fn save_store(app: &crate::Host, st: &Value) -> Result<(), String> {
         let dir = data_dir(app).ok_or("no app data dir")?;
-        let _ = std::fs::create_dir_all(&dir);
-        // Write-then-rename: a crash mid-write never loses the list.
-        let tmp = dir.join(format!("{}.tmp", store::FILE));
-        std::fs::write(&tmp, serde_json::to_string(st).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, dir.join(store::FILE)).map_err(|e| e.to_string())
+        if let Some(e) = store_unavailable(app) {
+            return Err(e);
+        }
+        // Sealed when a key is available; write-then-rename, so a crash
+        // mid-write never loses the list.
+        crate::store_seal::write(&dir.join(store::FILE), crate::store_seal::PROXIES, serde_json::to_string(st).map_err(|e| e.to_string())?.as_bytes())
     }
 
     /// The proxy_url a profile should carry: the selected SOCKS5 proxy, else
@@ -159,6 +175,10 @@ mod imp {
     pub(super) async fn apply_proxy() {
         let Some(host) = HOST.lock().unwrap().clone() else { return };
         let Some(ids) = platform::account_ids().await else { return };
+        // #621: locked or unreadable list: change nothing in the profiles.
+        if store_unavailable(&host).is_some() {
+            return;
+        }
         let st = load_store(&host);
         let desired = desired(&st);
         for id in ids {

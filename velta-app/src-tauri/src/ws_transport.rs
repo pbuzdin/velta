@@ -736,21 +736,33 @@ mod app {
     fn path(app: &crate::Host) -> Option<std::path::PathBuf> {
         app.data_dir().map(|d| d.join(FILE))
     }
+    /// #621: sealed under the install key; while locked (or unreadable) the
+    /// list reads as empty, and `save` refuses to write then.
     pub fn load(app: &crate::Host) -> Value {
         path(app)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|p| crate::store_seal::read(&p, crate::store_seal::WS_TRANSPORT).ok().flatten())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .filter(Value::is_object)
             .unwrap_or_else(store::empty)
+    }
+    fn unavailable(app: &crate::Host) -> Option<String> {
+        let p = path(app)?;
+        match crate::store_seal::state(&p) {
+            crate::store_seal::State::Locked => Some(crate::store_seal::LOCKED_ERR.to_string()),
+            crate::store_seal::State::Unreadable => Some("the saved WebSocket transports cannot be opened".to_string()),
+            _ => None,
+        }
     }
     fn save(app: &crate::Host, st: &Value) -> Result<(), String> {
         let p = path(app).ok_or("no app data dir")?;
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let tmp = p.with_extension("json.tmp");
-        std::fs::write(&tmp, st.to_string()).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+        if let Some(e) = unavailable(app) {
+            return Err(e);
+        }
+        // Sealed when a key is available; write-then-rename.
+        crate::store_seal::write(&p, crate::store_seal::WS_TRANSPORT, st.to_string().as_bytes())
     }
     fn now() -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())

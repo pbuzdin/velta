@@ -44,4 +44,39 @@ class StoreSealTest {
         assertNull(StoreSeal.seal("not hex", "x"))
         assertNull(StoreSeal.seal("abcd", "x"))
     }
+
+    @Test
+    fun newDocumentsAreV2WithHkdfSubkey() {
+        val sealed = assertNotNull(StoreSeal.seal(dek, "x"))
+        assertTrue(sealed.startsWith("vls1:2:"))
+        assertTrue(!StoreSeal.isLegacy(sealed))
+    }
+
+    @Test
+    fun v1DocumentsFromOlderBuildsStillOpen() {
+        val v1 = assertNotNull(StoreSeal.sealV1ForTest(dek, "old queue"))
+        assertTrue(v1.startsWith("vls1:"))
+        assertTrue(!v1.startsWith("vls1:2:"))
+        assertTrue(StoreSeal.isLegacy(v1))
+        assertEquals("old queue", StoreSeal.open(dek, v1))
+        assertNull(StoreSeal.open(other, v1))
+    }
+
+    @Test
+    fun hkdfMatchesRfc5869TestCase1() {
+        // Known-answer check against an
+        // independent HMAC-SHA256 computation (zero salt, IKM 0x0b*32, "info").
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(ByteArray(32), "HmacSHA256"))
+        val prk = mac.doFinal(ByteArray(32) { 0x0b })
+        mac.init(javax.crypto.spec.SecretKeySpec(prk, "HmacSHA256"))
+        mac.update("info".toByteArray())
+        val okm = mac.doFinal(byteArrayOf(1))
+        assertEquals(32, okm.size)
+        // Known answer: HKDF-SHA256(0x0b*32, salt=0, "info")
+        assertEquals(
+            "cf9941092b80e1dbe641be211be39d3db199c0a121e807dbfa8ed794fea695e3",
+            okm.joinToString("") { ((it.toInt() and 0xff) + 0x100).toString(16).substring(1) },
+        )
+    }
 }

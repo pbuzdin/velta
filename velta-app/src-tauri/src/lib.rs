@@ -461,12 +461,28 @@ async fn unlock_with_pin(app: tauri::AppHandle, pin: String) -> Result<(), Strin
     };
     log("boot: db key applied");
     sidecar::spawn_sidecar(&app, Some(raw), false);
+    store_seal::set_app_locked(false);
     p2p::app_unlocked(&app);
+    // #621: transports booted keyless behind the lock screen; apply the
+    // saved SOCKS5 proxy / WebSocket transport now that they can be read.
+    reboot_transports_after_unlock();
     *DB_LOCK_STATUS.lock().unwrap() = None;
     probe_db_lock(app.clone()).await;
     app.emit("velta-db-unlocked", ()).ok();
     Ok(())
     }
+}
+
+/// Desktop unlock: re-run the transport boot that ran without the key.
+#[cfg(not(target_os = "android"))]
+fn reboot_transports_after_unlock() {
+    tauri::async_runtime::spawn(async {
+        let host = Host::current();
+        proxy::boot_now(&host).await;
+        ws_transport::boot_now(&host).await;
+        #[cfg(windows)]
+        proxy::boot_now(&host).await;
+    });
 }
 
 /// Auto-lock (PIN or Windows Hello): kill the keyed sidecar and respawn
@@ -502,6 +518,8 @@ async fn lock_now(app: tauri::AppHandle) -> Result<(), String> {
     purge_open_docs(&app);
     // Loop first: its files are sealed under the key that spawn_sidecar drops.
     p2p::app_locked(&app);
+    // #621: the sealed JSON stores refuse access once the key is gone.
+    store_seal::set_app_locked(true);
     if let Some(state) = app.try_state::<xfer::XferState>() {
         state.close().await;
     }
@@ -585,7 +603,9 @@ async fn unlock_with_hello(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())??;
         log("boot: db key applied");
         sidecar::spawn_sidecar(&app, Some(raw), false);
+        store_seal::set_app_locked(false);
         p2p::app_unlocked(&app);
+        reboot_transports_after_unlock();
         *DB_LOCK_STATUS.lock().unwrap() = None;
         probe_db_lock(app.clone()).await;
         app.emit("velta-db-unlocked", ()).ok();
@@ -1684,6 +1704,7 @@ use webxdc_serve::webxdc_resolve_line;
 mod bg_events;
 mod scheduled;
 mod scheduled_store;
+mod store_seal;
 // Database encryption at rest (#178): desktop keeps the DEK in the OS
 // keychain (keyring) and passes it to the sidecar; Android keeps it in the
 // Keystore (VeltaKeystore.kt via JNI) and sets it in-process.
@@ -6048,6 +6069,7 @@ async fn init_android_core(
         // (get_db_lock_status / velta-db-locked) and unlock_with_pin
         // hands the DEK over; the biometric overlay, when also on, offers
         // "Use PIN".
+        store_seal::set_app_locked(true);
         log("db-key: app-lock PIN is on; core start waits for the PIN unlock");
         log("boot: db key keyless");
         *DB_LOCK_STATUS.lock().unwrap() = Some(serde_json::json!({ "mode": "pin" }));
@@ -6056,6 +6078,7 @@ async fn init_android_core(
     } else if android_biometric_pending() {
         // Nothing has been opened yet: Accounts::new will run again once
         // VeltaCore.startWithDek hands over the unlocked DEK.
+        store_seal::set_app_locked(true);
         log("db-key: biometric app lock is on; core start waits for the activity unlock");
         log("boot: db key keyless");
         anyhow::bail!("app-locked");
@@ -6068,6 +6091,14 @@ async fn init_android_core(
 
     let attachment_db_key = std::env::var("VELTA_DB_KEY").ok();
     set_attachment_db_key(attachment_db_key.as_deref());
+    store_seal::set_app_locked(false);
+    // #621: seal plaintext scheduled/proxy/WS stores once the key is live.
+    if attachment_db_key.is_some() {
+        // The stores live in the data dir that holds `accounts/`.
+        if let Some(dir) = accounts_dir.parent() {
+            store_seal::migrate_dir(dir);
+        }
+    }
     let accounts = Accounts::new(accounts_dir, true).await?;
     log("boot: in-process core ready");
     let accounts = Arc::new(RwLock::new(accounts));
@@ -7115,6 +7146,7 @@ pub fn run() {
                     } else {
                         log("boot: db key keyless");
                     }
+                    crate::store_seal::set_app_locked(app_locked);
                     sidecar::spawn_sidecar(&app_handle, db_key, true);
                     // The lock screen goes up only after the boot spawn: a PIN /
                     // Hello unlock tapped before it would respawn the sidecar

@@ -194,6 +194,8 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
 
     override fun openStore(sealed: String): String? = storeKey()?.let { StoreSeal.open(it, sealed) }
 
+    override fun legacySealedStore(sealed: String): Boolean = StoreSeal.isLegacy(sealed)
+
     override fun dropDek() {
         liveDek = null
     }

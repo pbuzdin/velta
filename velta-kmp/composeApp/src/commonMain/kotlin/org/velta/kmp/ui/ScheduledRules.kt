@@ -381,6 +381,16 @@ internal class SchedVault(
         if (raw.startsWith(SCHED_SEALED_PREFIX)) {
             val plain = platform.openStore(raw) ?: return SchedLoad.Locked
             val doc = decodeDoc(plain)
+            // #621 subkey fix: a v1 document (HMAC subkey) is re-sealed as v2
+            // (HKDF-SHA256 subkey + store-bound AAD) once it opens.
+            if (platform.legacySealedStore(raw)) {
+                val json = encodeDoc(doc)
+                val sealed = platform.sealStore(json)
+                if (sealed != null && platform.openStore(sealed) == json) {
+                    writeQueue(sealed, platform.pref(SCHED_NEXT_KEY) ?: schedNextAt(doc, now())?.toString())
+                    return SchedLoad.Ready(doc)
+                }
+            }
             // A kill between the two keys leaves a sealed queue and no wake time.
             // The alarm reads only the plain pref, so write it back on open.
             if (platform.pref(SCHED_NEXT_KEY) == null) {

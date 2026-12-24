@@ -23,6 +23,9 @@ import org.json.JSONObject
 object ScheduledAlarm {
     private const val TAG = "ScheduledAlarm"
     const val FILE = "scheduled.json"
+    const val NEXT_FILE = "scheduled-next"
+    private const val SEALED_PREFIX = "vss1:"
+    private const val SEALED_RETRY_MS = 15 * 60 * 1000L
     const val ACTION_FIRE = "org.velta.SCHEDULED_SEND"
     private const val CHANNEL_ID = "velta-scheduled"
     private const val NOTIFICATION_ID = 0x5C4D
@@ -73,7 +76,21 @@ object ScheduledAlarm {
     fun rearm(context: Context) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
         // Rust writes scheduled.json into Tauri's app-local dir (dataDir).
-        val next = try { AppFiles.read(context, FILE)?.let { nextWake(it) } } catch (_: Exception) { null }
+        // #621: a sealed scheduled.json ("vss1:") cannot be read here; the
+        // shell keeps the plain next-wake time in scheduled-next beside it.
+        // Without either (sealed by a build that wrote no scheduled-next yet)
+        // a near wake is armed: the run opens the queue once a key exists and
+        // re-arms from it.
+        val next = try {
+            val plainNext = AppFiles.read(context, NEXT_FILE)?.trim()?.toLongOrNull()
+            val queue = AppFiles.read(context, FILE)
+            when {
+                plainNext != null -> plainNext
+                queue != null && queue.trimStart().startsWith(SEALED_PREFIX) -> System.currentTimeMillis() + SEALED_RETRY_MS
+                queue != null -> nextWake(queue)
+                else -> null
+            }
+        } catch (_: Exception) { null }
         val pi = pending(context)
         if (next == null) { am.cancel(pi); return }
         val at = maxOf(next, System.currentTimeMillis() + 1000)
