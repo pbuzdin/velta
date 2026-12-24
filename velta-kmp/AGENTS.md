@@ -1040,4 +1040,9 @@ tried before `deltachat-rpc-server` in each directory. `build-kmp.yml` uploads
 `velta-kmp-arm64-apk` (Android arm64), `velta-kmp-windows-x64`,
 `velta-kmp-linux-x64`, and `velta-kmp-macos-arm64`. Each desktop zip
 includes `velta-rpc-server`. Not notarized. The Linux zip links against
-the ubuntu-latest glibc.
+the ubuntu-latest glibc. The desktop sidecar gets `VELTA_ACCOUNTS_DIR` (and
+`DC_ACCOUNTS_PATH`); `velta-rpc-server` requires `VELTA_ACCOUNTS_DIR` and
+exits 2 without it. `ProcessRpcTransport` drains stderr on a daemon thread
+so shim `eprintln!` output cannot fill the pipe and stall the child. A boot
+failure sets `bootFailed` and `Screen.Booting` renders `status` plus a Retry
+button instead of an empty frame.

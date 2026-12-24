@@ -116,6 +116,8 @@ class AppModel(
     var screen by mutableStateOf<Screen>(Screen.Booting)
     var status by mutableStateOf("starting")
         private set
+    var bootFailed by mutableStateOf(false)
+        private set
     /** App version for the splash version line (platform-reported). */
     val appVersion: String get() = platform.appVersion()
     var coreVersion by mutableStateOf("?")
@@ -1851,6 +1853,7 @@ class AppModel(
             return
         }
         connecting = true
+        bootFailed = false
         scope.launch {
             status = "spawning core"
             val dir = platform.accountsDir()
@@ -1862,6 +1865,7 @@ class AppModel(
             if (spawned == null) {
                 status = platform.connectHint()
                 connecting = false
+                bootFailed = true
                 return@launch
             }
             val veltaCore = attachCore(spawned)
@@ -1887,6 +1891,10 @@ class AppModel(
                 core = null
                 transport = null
                 connected = false
+                // connecting must drop BEFORE bootFailed becomes visible, or
+                // a Retry clicked on bootFailed is dropped by the guard above.
+                connecting = false
+                bootFailed = true
             } finally {
                 connecting = false
             }

@@ -239,8 +239,20 @@ fun App(model: AppModel) {
                 PickContactsScreen(model)
             } else {
                 when (val current = model.screen) {
-                    // Blank themed frame while the core starts — no onboarding flash.
-                    AppModel.Screen.Booting -> Unit
+                    // Blank themed frame while the core starts — no onboarding
+                    // flash. On failure, show why and offer a retry (the window
+                    // must never stay an unactionable blank frame).
+                    AppModel.Screen.Booting -> if (model.bootFailed) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(model.status, color = Velta.tokens.textDim, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = { model.connect() }) { Text(L.t("Retry")) }
+                        }
+                    }
                     AppModel.Screen.Login -> WelcomeScreen(model)
                     // One branch for both: the list keeps its composition across
                     // a swipe-back commit (no fresh list frame, no blink).

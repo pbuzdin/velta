@@ -48,6 +48,7 @@ class DesktopCorePlatform : CorePlatform {
         return try {
             val process = ProcessBuilder(command)
                 .apply {
+                    environment()["VELTA_ACCOUNTS_DIR"] = accountsDir
                     environment()["DC_ACCOUNTS_PATH"] = accountsDir
                     redirectErrorStream(false)
                 }

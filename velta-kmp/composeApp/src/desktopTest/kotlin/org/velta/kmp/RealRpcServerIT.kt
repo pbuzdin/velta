@@ -40,6 +40,7 @@ class RealRpcServerIT {
                 ProcessRpcTransport(
                     ProcessBuilder(binary)
                         .apply {
+                            environment()["VELTA_ACCOUNTS_DIR"] = accountsDir
                             environment()["DC_ACCOUNTS_PATH"] = accountsDir
                             redirectErrorStream(false)
                         }
