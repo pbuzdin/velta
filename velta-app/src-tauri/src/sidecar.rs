@@ -138,6 +138,14 @@ pub(crate) fn spawn_sidecar(app: &tauri::AppHandle, key: Option<String>, first: 
     // `take()` and the new `spawn`, or swap stdin twice.
     let spawn_guard = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     set_attachment_db_key(key.as_deref());
+    // #621: seal plaintext scheduled/proxy/WS stores as soon as the key is
+    // there (a locked start passes None and migrates after the unlock).
+    if key.is_some() {
+        use tauri::Manager;
+        if let Ok(dir) = app.path().app_local_data_dir() {
+            crate::store_seal::migrate_dir(&dir);
+        }
+    }
     if let Some(mut child) = SIDECAR_CHILD.lock().unwrap().take() {
         crate::log("stopping the previous sidecar");
         let _ = child.kill();

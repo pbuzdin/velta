@@ -25,6 +25,41 @@ use velta_attachment::{AttachmentKey, AttachmentReader};
 /// First bytes of a sealed log (plaintext logs start with `{`).
 const LOG_MAGIC: &[u8; 5] = b"VLTG\x01";
 
+/// First bytes of a v2 sealed small state file (#621 subkey fix): the file
+/// is one record under an HKDF-SHA256 subkey of its own
+/// (`velta/loop-state/v2/<name>`), with the magic and the file name as AAD,
+/// so a sealed file copied over another state file does not open. v1 files
+/// (whole-file VLTA, not bound to their name) are still read and re-sealed
+/// as v2 on the next keyed start.
+const STATE_MAGIC_V2: &[u8; 5] = b"VLTS\x02";
+
+fn state_info(name: &str) -> Vec<u8> {
+    let mut info = b"velta/loop-state/v2/".to_vec();
+    info.extend_from_slice(name.as_bytes());
+    info
+}
+
+fn state_aad(name: &str) -> Vec<u8> {
+    let mut aad = STATE_MAGIC_V2.to_vec();
+    aad.extend_from_slice(name.as_bytes());
+    aad
+}
+
+fn is_v2_state(data: &[u8]) -> bool {
+    data.starts_with(STATE_MAGIC_V2)
+}
+
+fn seal_state_v2(key: &AttachmentKey, name: &str, plain: &[u8]) -> Result<Vec<u8>> {
+    let rec = key.seal_record_with_info(&state_info(name), &state_aad(name), plain)?;
+    let mut out = STATE_MAGIC_V2.to_vec();
+    out.extend_from_slice(&rec);
+    Ok(out)
+}
+
+fn open_state_v2(key: &AttachmentKey, name: &str, data: &[u8]) -> Result<Vec<u8>> {
+    key.open_record_with_info(&state_info(name), &state_aad(name), &data[STATE_MAGIC_V2.len()..])
+}
+
 enum Mode {
     Keyed(AttachmentKey),
     Locked,
@@ -57,7 +92,7 @@ fn access(path: &Path) -> Access {
 }
 
 fn is_sealed_file(path: &Path) -> bool {
-    velta_attachment::is_encrypted(path).unwrap_or(false) || is_sealed_log(path)
+    velta_attachment::is_encrypted(path).unwrap_or(false) || is_sealed_log(path) || is_v2_state_file(path)
 }
 
 fn is_sealed_log(path: &Path) -> bool {
@@ -65,6 +100,14 @@ fn is_sealed_log(path: &Path) -> bool {
     std::fs::File::open(path)
         .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
         .map(|_| &head == LOG_MAGIC)
+        .unwrap_or(false)
+}
+
+fn is_v2_state_file(path: &Path) -> bool {
+    let mut head = [0u8; 5];
+    std::fs::File::open(path)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+        .map(|_| &head == STATE_MAGIC_V2)
         .unwrap_or(false)
 }
 
@@ -99,6 +142,15 @@ pub fn begin(dir: &Path, key: Option<AttachmentKey>) -> Result<()> {
             for path in state_files(dir) {
                 if !is_sealed_file(&path) {
                     seal_existing(&path, &key).with_context(|| format!("seal {}", path.display()))?;
+                } else if !name_of(&path).starts_with("messages-")
+                    && velta_attachment::is_encrypted(&path).unwrap_or(false)
+                {
+                    // v1 whole-file VLTA: re-seal as v2 (name-bound). If it
+                    // does not open (wrong key), leave it as it is.
+                    if let Ok(plain) = AttachmentReader::open(&path, Some(&key)).and_then(|r| r.read_all()) {
+                        let sealed = seal_state_v2(&key, &name_of(&path), &plain)?;
+                        replace_atomic(&path, &sealed).with_context(|| format!("reseal {}", path.display()))?;
+                    }
                 }
             }
             with_modes(|m| m.insert(dir.to_path_buf(), Mode::Keyed(key)));
@@ -133,7 +185,8 @@ fn seal_existing(path: &Path, key: &AttachmentKey) -> Result<()> {
         }
         replace_atomic(path, &out)
     } else {
-        write_atomic(path, &data, Some(key))
+        let sealed = seal_state_v2(key, &name, &data)?;
+        replace_atomic(path, &sealed)
     }
 }
 
@@ -174,7 +227,10 @@ fn write_atomic(path: &Path, bytes: &[u8], key: Option<&AttachmentKey>) -> Resul
 pub fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     match access(path) {
         Access::Plain => write_atomic(path, bytes, None),
-        Access::Sealed(k) => write_atomic(path, bytes, Some(&k)),
+        Access::Sealed(k) => {
+            let sealed = seal_state_v2(&k, &name_of(path), bytes)?;
+            replace_atomic(path, &sealed)
+        }
         Access::Locked => bail!("Loop data is locked"),
     }
 }
@@ -184,12 +240,20 @@ pub fn read(path: &Path) -> Option<Vec<u8>> {
     match access(path) {
         Access::Locked => None,
         Access::Plain => {
-            if velta_attachment::is_encrypted(path).unwrap_or(false) {
+            if velta_attachment::is_encrypted(path).unwrap_or(false) || is_v2_state_file(path) {
                 return None;
             }
             std::fs::read(path).ok()
         }
-        Access::Sealed(k) => AttachmentReader::open(path, Some(&k)).ok()?.read_all().ok(),
+        Access::Sealed(k) => {
+            let data = std::fs::read(path).ok()?;
+            if is_v2_state(&data) {
+                open_state_v2(&k, &name_of(path), &data).ok()
+            } else {
+                // v1: whole-file VLTA.
+                AttachmentReader::open(path, Some(&k)).ok()?.read_all().ok()
+            }
+        }
     }
 }
 
@@ -431,5 +495,31 @@ mod tests {
             }
             assert_eq!(read_log(&path).unwrap_or_default().lines().count(), 2, "round {round}");
         }
+    }
+
+    /// v1 small files (whole-file VLTA) are read, then re-sealed as v2 on a
+    /// keyed start; v2 files are bound to their name.
+    #[test]
+    fn v1_vlta_state_is_read_and_resealed_as_v2_name_bound() {
+        let dir = tmp("v1v2");
+        let k = key(6);
+        let peers = dir.join("peers.json");
+        let profile = dir.join("profile.json");
+        // v1 layout as older builds wrote it.
+        let plain: &[u8] = br#"{"peers":["v1-peer"]}"#;
+        let mut v1 = Vec::new();
+        velta_attachment::encrypt(&k, &mut std::io::Cursor::new(plain), plain.len() as u64, &mut v1).unwrap();
+        std::fs::write(&peers, &v1).unwrap();
+        assert!(has_sealed_state(&dir));
+        begin(&dir, Some(k.clone())).unwrap();
+        assert!(std::fs::read(&peers).unwrap().starts_with(STATE_MAGIC_V2), "v1 re-sealed as v2");
+        assert_eq!(read(&peers).unwrap(), br#"{"peers":["v1-peer"]}"#);
+
+        write(&profile, br#"{"name":"v2"}"#).unwrap();
+        assert!(std::fs::read(&profile).unwrap().starts_with(STATE_MAGIC_V2));
+        // Swap: peers.json content copied over profile.json does not open.
+        std::fs::copy(&peers, &profile).unwrap();
+        assert!(read(&profile).is_none(), "swapped state file rejected");
+        assert_eq!(read(&peers).unwrap(), br#"{"peers":["v1-peer"]}"#);
     }
 }

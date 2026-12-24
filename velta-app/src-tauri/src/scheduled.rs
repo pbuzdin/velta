@@ -10,7 +10,7 @@
 
 use crate::scheduled_store as store;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 static FILE_LOCK: Mutex<()> = Mutex::new(());
@@ -54,22 +54,56 @@ fn path_android_or(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
     crate::Host::current().data_dir().map(|d| d.join(store::FILE))
 }
 
-fn read(p: &PathBuf) -> Value {
-    std::fs::read_to_string(p)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .map(store::normalize)
-        .unwrap_or_else(store::empty)
+/// Plain next-wake time (UTC ms) next to a sealed `scheduled.json`, so
+/// ScheduledAlarm.kt can arm the alarm at boot without the key (#621).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub const NEXT_FILE: &str = "scheduled-next";
+/// While locked, a due wake is retried this much later.
+#[cfg(target_os = "android")]
+const LOCKED_RETRY_MS: i64 = 15 * 60 * 1000;
+
+fn write_next(p: &Path, doc: &Value) {
+    let next = p.with_file_name(NEXT_FILE);
+    match store::next_wake(doc) {
+        Some(at) => {
+            if std::fs::read_to_string(&next).ok().as_deref() != Some(at.to_string().as_str()) {
+                let _ = crate::store_seal::write_atomic(&next, at.to_string().as_bytes());
+            }
+        }
+        None => {
+            let _ = std::fs::remove_file(&next);
+        }
+    }
 }
 
-fn write(p: &PathBuf, doc: &Value) -> Result<(), String> {
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+/// The document, or an error: while the app is locked a sealed store is not
+/// read, and a failed open is never treated as an empty queue (a later write
+/// would replace the sealed queue with it).
+fn read(p: &Path) -> Result<Value, String> {
+    let Some(bytes) = crate::store_seal::read(p, crate::store_seal::SCHEDULED)? else {
+        return Ok(store::empty());
+    };
+    let doc = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or("scheduled.json is unreadable")?;
+    let doc = store::normalize(doc);
+    if crate::store_seal::state(p) == crate::store_seal::State::Sealed {
+        write_next(p, &doc);
     }
-    // Write + rename: a crash mid-write never leaves a half document.
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, doc.to_string()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, p).map_err(|e| e.to_string())
+    Ok(doc)
+}
+
+fn write(p: &Path, doc: &Value) -> Result<(), String> {
+    // Sealed (atomic temp + fsync + rename) when a key is available.
+    crate::store_seal::write(p, crate::store_seal::SCHEDULED, doc.to_string().as_bytes())?;
+    if crate::store_seal::state(p) == crate::store_seal::State::Sealed {
+        write_next(p, doc);
+    } else if crate::store_seal::state(p) == crate::store_seal::State::Plain {
+        // Plaintext queue: the alarm reads the queue itself.
+        let _ = std::fs::remove_file(p.with_file_name(NEXT_FILE));
+    }
+    Ok(())
 }
 
 /// One op under the file lock; returns (doc, result).
@@ -82,7 +116,7 @@ fn op_at(p: &PathBuf, op: &Value) -> Result<(Value, Value), String> {
     let p = p.clone();
     let out = {
         let _g = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut doc = read(&p);
+        let mut doc = read(&p)?;
         let now = now_ms();
         let result = store::apply(&mut doc, op, now, || new_id(now));
         if op["op"].as_str() != Some("list") {
@@ -165,6 +199,21 @@ pub async fn run_due(app: Option<tauri::AppHandle>, wake: bool) -> Result<usize,
         .ok_or("core rpc channel not ready")?;
     let file = path_android_or(app.as_ref()).ok_or("no app data dir")?;
     let op = |o: &Value| op_at(&file, o);
+    // #621: while the app is locked the sealed queue is not opened; due
+    // items wait for the unlock (the page's runner and the alarm re-arm
+    // pick them up afterwards). Push the plain wake time ahead so the alarm
+    // does not fire every second meanwhile.
+    if let Ok(bytes) = std::fs::read(&file) {
+        if crate::ATTACHMENT_KEY.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+            && (crate::store_seal::app_locked() || crate::store_seal::is_sealed_bytes(&bytes))
+        {
+            let next = file.with_file_name(NEXT_FILE);
+            let later = (now_ms() + LOCKED_RETRY_MS).to_string();
+            let _ = crate::store_seal::write_atomic(&next, later.as_bytes());
+            crate::log("scheduled: run_due deferred, app locked");
+            return Ok(0);
+        }
+    }
     let (doc, _) = op(&json!({"op": "recover"}))?;
     let mut sent = 0;
     for it in store::due(&doc, now_ms(), wake) {

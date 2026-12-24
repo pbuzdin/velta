@@ -87,6 +87,9 @@ interface CorePlatform {
     /** Open what [sealStore] made. Null: no key right now, or not ours / tampered. */
     fun openStore(sealed: String): String? = null
 
+    /** A sealed document in the older format (HMAC subkey, #809), to be re-sealed. */
+    fun legacySealedStore(sealed: String): Boolean = false
+
     /** Forget the in-memory DEK. Lock paths call this so a locked process holds no key. */
     fun dropDek() {}
 
