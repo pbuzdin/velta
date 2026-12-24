@@ -20,8 +20,11 @@ test("#202 only db_key::install_env writes VELTA_DB_KEY", () => {
   assert.equal((lib.match(/db_key::install_env\(/g) || []).length, 2, "both Android sites");
 });
 
-test("#202 desktop sidecar still uses child env, not parent set_var", () => {
+test("#202/#916 desktop sidecar never puts the DEK in the child env or argv", () => {
   const spawn = sidecar.slice(sidecar.indexOf("fn spawn_sidecar"), sidecar.indexOf("fn resolve_web_line"));
-  assert.match(spawn, /cmd\.env\("VELTA_DB_KEY", raw\)/);
+  assert.doesNotMatch(spawn, /cmd\.env\("VELTA_DB_KEY"/);
+  assert.match(spawn, /cmd\.env_remove\("VELTA_DB_KEY"\)/);
+  assert.match(spawn, /cmd\.arg\("--db-key-stdin"\)/);
+  assert.match(spawn, /send_db_key\(&mut stdin, key\.as_deref\(\)\)/);
   assert.doesNotMatch(spawn, /install_env|set_var/);
 });

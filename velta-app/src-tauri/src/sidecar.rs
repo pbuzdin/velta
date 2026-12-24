@@ -60,8 +60,8 @@ use std::process::{Command, Stdio};
 #[cfg(not(target_os = "android"))]
 use std::sync::Mutex;
 
-/// The live sidecar process, so a lock/unlock can respawn it (the key rides
-/// the process env, so re-keying means a new process).
+/// The live sidecar process, so a lock/unlock can respawn it (the key is
+/// fixed per process at startup, so re-keying means a new process).
 #[cfg(not(target_os = "android"))]
 static SIDECAR_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
 /// Serializes [`spawn_sidecar`] (boot spawn vs PIN/Hello unlock respawns).
@@ -125,7 +125,20 @@ pub(crate) fn stop_sidecar() {
     }
 }
 
-/// Spawn (or respawn) the rpc-server sidecar with `key` as its env. The
+/// Writes the DEK handshake line for a sidecar started with
+/// `--db-key-stdin`: the key (or nothing for a keyless start) followed by
+/// `\n`. The temporary buffer is zeroed afterwards.
+#[cfg(not(target_os = "android"))]
+fn send_db_key(stdin: &mut impl std::io::Write, key: Option<&str>) -> std::io::Result<()> {
+    let mut line = key.unwrap_or_default().trim().as_bytes().to_vec();
+    line.push(b'\n');
+    let res = stdin.write_all(&line).and_then(|()| stdin.flush());
+    line.fill(0);
+    res
+}
+
+/// Spawn (or respawn) the rpc-server sidecar. The DEK goes over the child's
+/// stdin (`--db-key-stdin`), never its environment. The
 /// reader thread rides each spawn; the child stays in SIDECAR_CHILD so the
 /// next spawn (lock/unlock respawn) can kill it — never hand it to a
 /// wait thread, or the respawn would leak the previous core next to the
@@ -180,9 +193,12 @@ pub(crate) fn spawn_sidecar(app: &tauri::AppHandle, key: Option<String>, first: 
     // #424: the sidecar is the shim bin now — it takes the accounts root and
     // the DEK through the same env the JNI startCore arguments map to.
     cmd.env("VELTA_ACCOUNTS_DIR", &accounts);
-    if let Some(raw) = &key {
-        cmd.env("VELTA_DB_KEY", raw);
-    }
+    // #916: never put the DEK in the child's environment (readable through
+    // `/proc/<pid>/environ` and process inspectors for the whole session).
+    // Strip any inherited value and hand the key over as the first stdin
+    // line instead (`--db-key-stdin`); an empty line means keyless.
+    cmd.env_remove("VELTA_DB_KEY");
+    cmd.arg("--db-key-stdin");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -196,7 +212,10 @@ pub(crate) fn spawn_sidecar(app: &tauri::AppHandle, key: Option<String>, first: 
         .spawn()
     {
         Ok(mut child) => {
-            let stdin = child.stdin.take().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            if let Err(e) = send_db_key(&mut stdin, key.as_deref()) {
+                crate::log(&format!("sidecar db-key handoff failed: {e}"));
+            }
             let stdout = child.stdout.take().unwrap();
             *SIDECAR_CHILD.lock().unwrap() = Some(child);
             match app.try_state::<RpcState>() {
@@ -372,5 +391,21 @@ mod tests {
         assert_eq!(request_id_key(r#"{"id":null,"result":{}}"#), None);
         assert_eq!(request_id_key(r#"{"result":{}}"#), None);
         assert_eq!(request_id_key("not json"), None);
+    }
+
+    /// #916: the handshake line is the key plus one newline; keyless = empty line.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn db_key_handshake_line_format() {
+        let mut out = Vec::new();
+        super::send_db_key(&mut out, Some("x'deadbeef'")).unwrap();
+        assert_eq!(out, b"x'deadbeef'\n");
+        let mut out = Vec::new();
+        super::send_db_key(&mut out, None).unwrap();
+        assert_eq!(out, b"\n");
+        // A key never contains a newline that could leak into JSON-RPC.
+        let mut out = Vec::new();
+        super::send_db_key(&mut out, Some("  abc \n")).unwrap();
+        assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 1);
     }
 }

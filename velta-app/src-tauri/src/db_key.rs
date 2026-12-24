@@ -1156,12 +1156,12 @@ mod tests {
         assert!(!opens(&db, Some(OTHER)));
         assert_eq!(keyed_count(&db, KEY, "SELECT count(*) FROM msgs"), 3);
         assert_eq!(keyed_count(&db, KEY, "PRAGMA user_version"), 7);
-        // The rollback copy exists until the next startup verifies it,
-        // and still holds the same schema, readable as plaintext.
+        // #916: the plaintext rollback copy is verified and removed on the
+        // same boot as the migration.
         let bak = dir.join("acc1").join("dc.db.plain.bak");
-        assert!(opens(&bak, None));
+        assert!(!bak.exists(), "plain.bak removed on the migration boot");
 
-        // Second startup: classified ours, backup pruned, still keyed.
+        // Second startup: classified ours, still keyed.
         let p = prepare(&dir, Some(KEY));
         assert_eq!((p.migrated, p.already, p.use_key), (0, 1, true));
         assert!(!bak.exists());

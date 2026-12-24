@@ -41,8 +41,9 @@ Backup/transfer exclusion predates this: `allowBackup=false` + global
 `data_extraction_rules.xml`. Deviations from §2.1 below: the desktop core
 is the rpc-server SIDECAR, not in-process `Accounts` (that is Android-only,
 corrected below), so the key crosses as an env var and migration runs in
-the shell before spawn; `.plain.bak` rollback copies are pruned at the next
-successful startup instead of in-session. Phase 3 (PWA) and 4 (app lock)
+the shell before spawn (since #916 over the sidecar's stdin, not its
+environment); `.plain.bak` rollback copies are verified and deleted on the
+same boot as the migration (#916). Phase 3 (PWA) and 4 (app lock)
 still open. Phase 3 (PWA) shipped: db-crypt.js (VLTE1 file framing with
 path|generation AAD, VLTEW DEK wrap, PBKDF2-SHA256 600k and PRF+HKDF KEK
 derivation), worker boot gated on the page-supplied KEK (unlock before the
