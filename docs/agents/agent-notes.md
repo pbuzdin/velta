@@ -534,3 +534,44 @@ do-not-regress rules; dates mark when the lesson was learned.
   same emoji keeps its timestamp, a day expires a row, capped at 100/account.
   The preview switch is hidden when `backendKind === "worker-wasm"`; the
   gate op is not in the wasm series, so the PWA core would ignore it.
+
+
+- **Single VeltaEncrypted storage mode + KMP desktop boot fix (#915, #917, merged 2026-12-24)** —
+  #917 lands the first slice of #916 ("from unsafe Delta Chat to Velta secure storage"):
+  plaintext `standard` storage (#889) is retired as a default and live destination on
+  keyed shells. `resolve_storage_mode` (`packages/db-key-core`) returns `VeltaEncrypted`
+  for fresh/unmarked and `standard`-marked installs while `read_storage_mode` stays raw
+  for cutover sweeps. Tauri `startup_with_progress` / `android_startup` rewrite a `standard`
+  marker to `velta-encrypted` and take the normal keyed `prepare` path; KMP's
+  `CorePlatform.ensureEncryptedStorageModeForBoot()` does the same and boots `standard`
+  trees `StorageBoot.Keyed`. In-place upgrade works because both hosts already ran pre-open
+  `prepare` (`sqlcipher_export` of `Plain` DBs) and core `Context::open` with our key spawns
+  `migrate_plaintext_blobs` — #911's claim that KMP in-place opt-in could not work was
+  false (`start_core` in `velta-kmp/native/rpc-shim/src/lib.rs` already called
+  `db_key::prepare`). Plaintext conversion destination is refused in code too
+  (Tauri `PLAINTEXT_STORAGE_RETIRED` in `convert_to_standard_storage`, `can_convert: false`,
+  `convertBtn.hidden = true`; KMP `storageConvertSupported() = false`, `showStorageConvert`
+  false, `StorageBoot.Keyless` removed), while interrupted old cutovers keep their original
+  `sweep_interrupted_cutover` and KMP `RestoreConverting` / `ArchiveConverting` /
+  `RestoreLegacy` recovery rules and `velta-encrypted-legacy` explicit delete. KMP removed
+  the `isAppLocked` / `spawnRpcServerWithKey` `standard` bypasses so leftover PIN/bio wraps
+  lock and unlock real upgraded DBs. Still keyless: KMP Compose Desktop (no DB-key custody,
+  `storeSealing()` false). The core device message on encrypted profiles still mentions the
+  old Convert-to-standard sentence — quilt text cleanup is a later #916 slice.
+  Real sidecar process regression tests live in
+  `velta-kmp/native/rpc-shim/tests/plaintext_upgrade.rs` (spawn `CARGO_BIN_EXE_velta-rpc-server`
+  on temp dirs: keyless DB + plaintext blob → SQLCipher + VLTA with data intact and `plain.bak`
+  pruned; wrong DEK never converts or overwrites). Shim runtime tokio worker and `block_on`
+  stacks are now 16 MiB because debug `add_account` overflowed tokio's 2 MiB default stack on
+  Windows. On Windows native debug `cargo test` runs, Strawberry Perl must lead `PATH` for
+  OpenSSL builds AND test binaries can hit the Windows test-harness 2 MiB default stack
+  (`0xC00000FD`) unless `RUST_MIN_STACK=33554432` is set — CI Linux does not need that env.
+  #915 fixed KMP Windows desktop blank window at boot: shim `velta-rpc-server` requires
+  `VELTA_ACCOUNTS_DIR` (exits 2 otherwise), not `DC_ACCOUNTS_PATH` alone; `Platform.kt` now
+  sets both, `ProcessRpcTransport` drains stderr on a daemon thread (4 KB Windows pipe
+  otherwise stalls the child), and `AppModel` `bootFailed` renders `status` + Retry on
+  `Screen.Booting` (`connecting` drops BEFORE `bootFailed` so an immediate Retry is not
+  dropped). KMP desktop runs from `Velta.exe` in a packaged folder need `createDistributable`;
+  CI's Windows `velta-kmp-windows-x64.zip` artifact is still an uncompressed tar from
+  `tar -a -cf` fallback when `zip` is absent on the runner (extract with `tar` / 7-Zip, not
+  Windows Explorer) — separate CI packaging cleanup still open.
