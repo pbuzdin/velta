@@ -116,6 +116,8 @@ class AppModel(
     var screen by mutableStateOf<Screen>(Screen.Booting)
     var status by mutableStateOf("starting")
         private set
+    var bootFailed by mutableStateOf(false)
+        private set
     /** App version for the splash version line (platform-reported). */
     val appVersion: String get() = platform.appVersion()
     var coreVersion by mutableStateOf("?")
@@ -1851,6 +1853,7 @@ class AppModel(
             return
         }
         connecting = true
+        bootFailed = false
         scope.launch {
             status = "spawning core"
             val dir = platform.accountsDir()
@@ -1861,6 +1864,7 @@ class AppModel(
             }
             if (spawned == null) {
                 status = platform.connectHint()
+                bootFailed = true
                 connecting = false
                 return@launch
             }
@@ -1877,6 +1881,7 @@ class AppModel(
                 println("velta-kmp: connect ok — core $coreVersion, ${modelAccountsSummary()}")
             } catch (t: Throwable) {
                 status = "connect failed: ${t.message}"
+                bootFailed = true
                 // Drop the half-built connection so a retry starts clean. On
                 // Android the in-process session survives a dropped client.
                 // A dead session clears `running` and the retry starts a new one.

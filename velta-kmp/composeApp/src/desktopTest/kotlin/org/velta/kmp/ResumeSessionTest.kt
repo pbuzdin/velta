@@ -340,4 +340,61 @@ class ResumeSessionTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun spawnFailureSetsBootFailedAndRetryConnects() = runBlocking {
+        val transport = ScriptedRpcTransport(CONNECT_CHAT_SCRIPT)
+        var spawns = 0
+        val platform = object : CorePlatform {
+            override fun accountsDir(): String = "/tmp/velta-kmp-spawn-fail-test"
+            override fun spawnRpcServer(accountsDir: String): RpcTransport? =
+                if (spawns++ == 0) null else transport
+            override fun connectHint(): String = "sidecar missing hint"
+        }
+        val scope = testScope()
+        val model = AppModel(platform, scope)
+        try {
+            model.connect()
+            withTimeout(10_000) { while (!model.bootFailed) yield() }
+            assertEquals(AppModel.Screen.Booting, model.screen)
+            assertEquals("sidecar missing hint", model.status)
+
+            model.connect()
+            withTimeout(10_000) {
+                while (model.screen != AppModel.Screen.ChatList || model.bootFailed) yield()
+            }
+            assertTrue(model.connected)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun handshakeFailureSetsBootFailedAndRetryConnects() = runBlocking {
+        val failing = ScriptedRpcTransport(mapOf("get_system_info" to "ERROR: sidecar died"))
+        val healthy = ScriptedRpcTransport(CONNECT_CHAT_SCRIPT)
+        var spawns = 0
+        val platform = object : CorePlatform {
+            override fun accountsDir(): String = "/tmp/velta-kmp-handshake-fail-test"
+            override fun spawnRpcServer(accountsDir: String): RpcTransport =
+                if (spawns++ == 0) failing else healthy
+        }
+        val scope = testScope()
+        val model = AppModel(platform, scope)
+        try {
+            model.connect()
+            withTimeout(10_000) { while (!model.bootFailed) yield() }
+            assertEquals(AppModel.Screen.Booting, model.screen)
+            assertTrue(model.status.startsWith("connect failed:"), "status explains failure: ${model.status}")
+            assertFalse(model.connected)
+
+            model.connect()
+            withTimeout(10_000) {
+                while (model.screen != AppModel.Screen.ChatList || model.bootFailed) yield()
+            }
+            assertTrue(model.connected)
+        } finally {
+            scope.cancel()
+        }
+    }
 }
