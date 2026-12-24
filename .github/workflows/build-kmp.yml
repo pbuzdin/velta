@@ -309,8 +309,12 @@ jobs:
   # Folder zips friends can run. Each one carries velta-rpc-server.
   # Not notarized. The Linux zip links against this runner's glibc.
   # A desktop failure does not cancel the Android APK job.
+  # KMP desktop is experimental, so it is built only on demand via
+  # workflow_dispatch (Actions -> Build KMP -> Run workflow), not on PRs
+  # or master pushes.
   desktop:
     name: ${{ matrix.artifact }}
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
