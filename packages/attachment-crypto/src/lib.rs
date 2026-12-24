@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use aes_gcm::aead::{Aead, AeadInPlace, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{bail, ensure, Context as _, Result};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -87,12 +87,23 @@ impl AttachmentKey {
 
     /// Like [`AttachmentKey::seal_record`], under a subkey derived with
     /// HKDF-SHA256 and the given `info` (domain separation per file, #621).
-    pub fn seal_record_with_info(&self, info: &[u8], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
+    pub fn seal_record_with_info(
+        &self,
+        info: &[u8],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>> {
         let cipher = self.info_cipher(info)?;
         let mut nonce = [0u8; NONCE_LEN];
         rand::fill(&mut nonce);
         let ct = cipher
-            .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad })
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext,
+                    aad,
+                },
+            )
             .map_err(|_| anyhow::anyhow!("record encryption failed"))?;
         let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
         out.extend_from_slice(&nonce);
@@ -1007,11 +1018,9 @@ mod tests {
             k.open_record(b"messages-b", &rec).is_err(),
             "bound to its aad"
         );
-        assert!(
-            AttachmentKey::from_bytes([8; 32])
-                .open_record(b"messages-a", &rec)
-                .is_err()
-        );
+        assert!(AttachmentKey::from_bytes([8; 32])
+            .open_record(b"messages-a", &rec)
+            .is_err());
         let mut bad = rec.clone();
         *bad.last_mut().unwrap() ^= 1;
         assert!(k.open_record(b"messages-a", &bad).is_err());
