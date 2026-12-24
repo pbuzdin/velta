@@ -112,18 +112,31 @@ impl Sidecar {
         }
     }
 
-    /// Clean EOF shutdown like a normal app close; joins exit status.
-    fn shutdown(mut self) -> i32 {
+    /// Clean EOF shutdown like a normal app close; panics with stderr on any
+    /// non-zero exit (signal exit on Unix has code() == None).
+    fn shutdown(mut self) {
         self.stdin.take();
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Ok(Some(status)) = self.child.try_wait() {
-                return status.code().unwrap_or(-1);
+                if !status.success() {
+                    let errs = self.stderr_lines.lock().unwrap();
+                    panic!(
+                        "sidecar non-zero exit {:?}; stderr tail: {:?}",
+                        status.code(),
+                        tail(&errs)
+                    );
+                }
+                return;
             }
             if Instant::now() > deadline {
                 let _ = self.child.kill();
                 let _ = self.child.wait();
-                panic!("sidecar did not exit after stdin EOF");
+                let errs = self.stderr_lines.lock().unwrap();
+                panic!(
+                    "sidecar did not exit after stdin EOF; stderr tail: {:?}",
+                    tail(&errs)
+                );
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -201,7 +214,7 @@ fn plaintext_profile_upgrades_to_sqlcipher_and_vlta_blobs_on_keyed_start() {
         s1.call("get_config", json!([id, "displayname"])).unwrap(),
         json!("Before Upgrade")
     );
-    assert_eq!(s1.shutdown(), 0, "clean keyless sidecar exit");
+    s1.shutdown();
 
     let acct = account_dir_from_toml(root.path());
     let db = acct.join("dc.db");
@@ -272,7 +285,7 @@ fn plaintext_profile_upgrades_to_sqlcipher_and_vlta_blobs_on_keyed_start() {
         sealed_found,
         "plaintext blob was sealed to VLTA on keyed start"
     );
-    assert_eq!(s2.shutdown(), 0, "clean keyed sidecar exit");
+    s2.shutdown();
 
     // 3. Next boot opens the encrypted database directly and prunes plain.bak.
     let mut s3 = Sidecar::start(root.path(), DEK_A);
@@ -280,7 +293,7 @@ fn plaintext_profile_upgrades_to_sqlcipher_and_vlta_blobs_on_keyed_start() {
         s3.call("get_config", json!([id, "displayname"])).unwrap(),
         json!("Before Upgrade")
     );
-    assert_eq!(s3.shutdown(), 0);
+    s3.shutdown();
     assert!(
         !velta_dbkey::sibling(&db, "plain.bak").exists(),
         "proven plaintext backup pruned"
@@ -302,7 +315,7 @@ fn encrypted_database_with_wrong_key_is_never_replaced_or_rekeyed() {
     let id: u64 = s1.call("add_account", json!([])).unwrap().as_u64().unwrap();
     s1.call("set_config", json!([id, "displayname", "Secret Original"]))
         .unwrap();
-    assert_eq!(s1.shutdown(), 0);
+    s1.shutdown();
 
     let db = account_dir_from_toml(root.path()).join("dc.db");
     assert!(

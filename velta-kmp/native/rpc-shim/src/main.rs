@@ -50,5 +50,5 @@ fn main() {
             break;
         }
     }
-    velta_rpc_shim::stop_core();
+    velta_rpc_shim::stop_core_wait();
 }
