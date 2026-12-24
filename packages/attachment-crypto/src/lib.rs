@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use aes_gcm::aead::{Aead, AeadInPlace, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
-use anyhow::{bail, ensure, Context as _, Result};
+use anyhow::{Context as _, Result, bail, ensure};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -1018,9 +1018,11 @@ mod tests {
             k.open_record(b"messages-b", &rec).is_err(),
             "bound to its aad"
         );
-        assert!(AttachmentKey::from_bytes([8; 32])
-            .open_record(b"messages-a", &rec)
-            .is_err());
+        assert!(
+            AttachmentKey::from_bytes([8; 32])
+                .open_record(b"messages-a", &rec)
+                .is_err()
+        );
         let mut bad = rec.clone();
         *bad.last_mut().unwrap() ^= 1;
         assert!(k.open_record(b"messages-a", &bad).is_err());
