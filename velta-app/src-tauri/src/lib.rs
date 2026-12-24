@@ -177,7 +177,8 @@ fn get_storage_status(app: tauri::AppHandle) -> serde_json::Value {
         "mode": mode.as_str(),
         "has_encrypted": has_encrypted,
         "legacy": legacy,
-        "can_convert": mode == db_key::StorageMode::VeltaEncrypted || has_encrypted,
+        // #916: plaintext storage is retired — no conversion into standard mode.
+        "can_convert": false,
     })
 }
 
@@ -214,10 +215,17 @@ async fn set_storage_mode_encrypted(app: tauri::AppHandle) -> Result<(), String>
     Ok(())
 }
 
+const PLAINTEXT_STORAGE_RETIRED: bool = true;
+
 #[tauri::command]
 async fn convert_to_standard_storage(
     app: tauri::AppHandle,
 ) -> Result<standard_migration::MigrationReport, String> {
+    if PLAINTEXT_STORAGE_RETIRED {
+        return Err(
+            "Plaintext storage mode is retired — Velta keeps profiles encrypted (SQLCipher + VLTA).".into(),
+        );
+    }
     standard_migration::convert_to_standard_storage(app).await
 }
 

@@ -7003,7 +7003,8 @@ function openPrivacySecurity() {
         descEl.textContent = isStd
           ? t("Profiles use standard SQLite and attachment formats readable by stock Delta Chat, relying on OS or full-disk encryption (BitLocker, FileVault, LUKS, or OS file-based encryption) below the app.")
           : t("Velta-only encrypted storage — moving this profile to another client requires backup/restore migration. Velta still supports and opens this profile.");
-        convertBtn.hidden = !st.can_convert;
+        // Plaintext storage destination is retired (#916); backend refuses it too.
+        convertBtn.hidden = true;
         optInBtn.hidden = !isStd;
         if (applockBoxEl) applockBoxEl.hidden = isStd;
         if (st.legacy && st.legacy.exists) {

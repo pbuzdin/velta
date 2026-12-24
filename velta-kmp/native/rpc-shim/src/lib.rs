@@ -148,6 +148,10 @@ fn worker_main(
 ) {
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // Debug builds of core's account/DB paths exceed tokio's 2 MiB
+        // default worker stack (overflows `add_account` on Windows).
+        // Virtual reservation only; pages commit on use.
+        .thread_stack_size(16 * 1024 * 1024)
         .build()
     {
         Ok(rt) => rt,
@@ -245,6 +249,8 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let handle = match std::thread::Builder::new()
         .name("velta-rpc-shim".into())
+        // `Accounts::new` and DB setup run directly on this block_on stack.
+        .stack_size(16 * 1024 * 1024)
         .spawn(move || worker_main(accounts_dir, stop, ready_tx, blobs_done))
     {
         Ok(handle) => handle,

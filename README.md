@@ -1699,6 +1699,13 @@ query.
 <details>
 <summary>Profile data encryption &amp; app lock (since 1.4.89)</summary>
 
+**Single secure storage mode (#916):** live profiles use SQLCipher database
+encryption plus VLTA-encrypted attachments; plaintext upstream-compatible
+storage is retired as a live destination and leftover plaintext/`standard`
+profiles upgrade in place at startup before the core opens them. Moving to
+another client uses backup export/restore (note the TAR attachment caveat
+above).
+
 **Android:** each profile's message database is encrypted at rest
 (SQLCipher) with a key in the Android Keystore (StrongBox when present).
 Existing data is migrated once at startup (verified copy, atomic swap, old
@@ -1816,11 +1823,11 @@ by value with their integration notes — lives in
 │       ├── tauri.android.conf.json
 │       ├── gen/android/        # generated Android project
 │       └── src/
-│           ├── lib.rs          # Tauri commands + Android in-process core
+│           ├── lib.rs          # Tauri commands + Android in-process core (plaintext storage conversion retired #916)
 │           ├── sidecar.rs      # Windows/macOS rpc-server spawn + JSON-RPC routing
 │           ├── push.rs         # UnifiedPush JNI (endpoint, wakeup, status)
-│           ├── db_key.rs       # storage mode (standard vs Velta-only) + DEK
-│           ├── standard_migration.rs # non-destructive migration to standard storage (#889)
+│           ├── db_key.rs       # DEK custody, startup prepare and legacy standard upgrade (#916)
+│           ├── standard_migration.rs # legacy cutover sweep and recovery (#889; conversion to plaintext retired #916)
 │           ├── log.rs          # bounded logger; default off; boot: always writes
 │           ├── p2p.rs          # local chat engine (iroh QUIC pairing + 1:1 chat)
 │           ├── proxy.rs        # saved SOCKS5 proxies + shared proxy_url keeper

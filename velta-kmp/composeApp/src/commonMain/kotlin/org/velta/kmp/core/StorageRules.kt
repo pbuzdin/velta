@@ -15,9 +15,12 @@ internal fun parseStorageMode(raw: String?): StorageMode? = when (raw?.trim()) {
     else -> null
 }
 
-/** No marker: Android keeps today's keyed boot. Desktop has no database key. */
+/** A platform with a database key has one live mode (`VeltaEncrypted`); a legacy
+ *  `standard` marker on it is upgraded in place on boot. Keyless desktop has no
+ *  database key and stays Standard. */
 internal fun resolvedStorageMode(file: StorageMode?, platformEncrypts: Boolean): StorageMode =
-    file ?: if (platformEncrypts) StorageMode.VeltaEncrypted else StorageMode.Standard
+    if (platformEncrypts) StorageMode.VeltaEncrypted
+    else file ?: StorageMode.Standard
 
 internal fun storageNoticeOffersScreen(text: String): Boolean =
     text.contains(STORAGE_CONVERT_MARK)
@@ -27,13 +30,16 @@ internal fun storageNoticeOffersScreen(text: String): Boolean =
  * [converting] is the parked pre-convert tree. [legacy] is the archive kept after a finished convert.
  */
 internal enum class StorageBoot {
-    Keyless,
     Keyed,
     RestoreConverting,
     ArchiveConverting,
     RestoreLegacy,
 }
 
+/** Boot recovery and action (#916). Only interrupted old cutovers trigger
+ *  park/legacy recovery; once the live tree is complete, any `standard`
+ *  marker boots `Keyed` so the shim's pre-open `db_key::prepare` pass converts
+ *  plaintext DBs to SQLCipher before core opens them. */
 internal fun storageBoot(
     mode: StorageMode?,
     accountsToml: Boolean,
@@ -45,21 +51,16 @@ internal fun storageBoot(
     converting && mode == StorageMode.Standard -> StorageBoot.ArchiveConverting
     // Marker without a live tree: the archive is the only copy.
     mode == StorageMode.Standard && !accountsToml && legacy -> StorageBoot.RestoreLegacy
-    mode == StorageMode.Standard -> StorageBoot.Keyless
     else -> StorageBoot.Keyed
 }
 
-internal fun showStorageConvert(mode: StorageMode, legacyPresent: Boolean, platformCan: Boolean): Boolean =
-    platformCan && mode == StorageMode.VeltaEncrypted && !legacyPresent
+/** Conversion into plaintext storage is retired (#916). */
+internal fun showStorageConvert(mode: StorageMode, legacyPresent: Boolean, platformCan: Boolean): Boolean = false
 
-/**
- * Opt-in stays hidden: in place it cannot work. A keyed boot over the
- * plaintext standard tree fails with "file is not a database" and the
- * encrypted marker then strands every profile. Re-lands with a reverse
- * convert (export → import into a freshly keyed tree) once that path is
- * device-checked.
- */
-internal fun showStorageOptIn(mode: StorageMode, platformCan: Boolean): Boolean = false
+/** Manual opt-in for a leftover standard tree (startup also auto-upgrades).
+ *  Safe in place: the shim converts plaintext DBs before opening accounts. */
+internal fun showStorageOptIn(mode: StorageMode, platformCan: Boolean): Boolean =
+    platformCan && mode == StorageMode.Standard
 
 internal fun showStorageDelete(legacyPresent: Boolean): Boolean = legacyPresent
 

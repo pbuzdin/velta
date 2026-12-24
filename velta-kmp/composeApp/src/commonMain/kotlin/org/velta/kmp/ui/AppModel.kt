@@ -7049,7 +7049,7 @@ class AppModel(
         if (storageBusy) return
         if (blockAccountOp()) return
         if (!platform.storageConvertSupported()) {
-            storageError = "This install cannot convert in place."
+            storageError = "Plaintext storage mode is retired — Velta keeps profiles encrypted."
             return
         }
         val veltaCore = core ?: return
@@ -7246,7 +7246,7 @@ class AppModel(
     private fun refreshStorage() {
         val mode = resolvedStorageMode(
             parseStorageMode(platform.readStorageMode()),
-            platform.storageConvertSupported(),
+            platform.storeSealing(),
         )
         storageMode = mode
         scope.launch {

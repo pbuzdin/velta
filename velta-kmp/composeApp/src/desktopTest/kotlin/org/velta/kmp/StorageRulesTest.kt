@@ -19,31 +19,32 @@ import kotlin.test.assertTrue
 class StorageRulesTest {
 
     @Test
-    fun bootKeepsTheTreeThatStillHasTheProfiles() {
+    fun bootAlwaysKeysCompletedTreesAndRecoversInterruptedCutovers() {
         assertEquals(StorageBoot.Keyed, storageBoot(null, accountsToml = true, converting = false, legacy = false))
-        assertEquals(StorageBoot.Keyless, storageBoot(StorageMode.Standard, true, false, false))
-        assertEquals(StorageBoot.Keyless, storageBoot(StorageMode.Standard, false, false, false))
+        // Legacy standard marker on a complete tree boots keyed so shim prepare
+        // converts plaintext DBs before the core opens them (#916).
+        assertEquals(StorageBoot.Keyed, storageBoot(StorageMode.Standard, true, false, false))
+        assertEquals(StorageBoot.Keyed, storageBoot(StorageMode.Standard, false, false, false))
+        // Interrupted legacy cutovers keep their exact recovery actions.
         assertEquals(StorageBoot.RestoreLegacy, storageBoot(StorageMode.Standard, false, false, true))
         assertEquals(StorageBoot.RestoreConverting, storageBoot(null, true, true, false))
         assertEquals(StorageBoot.RestoreConverting, storageBoot(StorageMode.VeltaEncrypted, true, true, true))
         assertEquals(StorageBoot.ArchiveConverting, storageBoot(StorageMode.Standard, true, true, false))
         assertEquals(StorageMode.VeltaEncrypted, resolvedStorageMode(null, platformEncrypts = true))
+        assertEquals(StorageMode.VeltaEncrypted, resolvedStorageMode(StorageMode.Standard, platformEncrypts = true))
         assertEquals(StorageMode.Standard, resolvedStorageMode(null, platformEncrypts = false))
         assertEquals(StorageMode.Standard, parseStorageMode(" standard "))
     }
 
     @Test
-    fun noticeAndActionsFollowTheMarker() {
-        val notice = "Open \"Privacy & security\" → \"Convert to upstream-compatible storage\""
-        assertTrue(storageNoticeOffersScreen(notice))
+    fun plaintextConversionRetiredAndManualOptInAvailableOnLeftoverStandard() {
+        assertTrue(storageNoticeOffersScreen("Open \"Privacy & security\" → \"Convert to upstream-compatible storage\""))
         assertFalse(storageNoticeOffersScreen("messages are end-to-end encrypted"))
-        assertTrue(showStorageConvert(StorageMode.VeltaEncrypted, legacyPresent = false, platformCan = true))
+        assertFalse(showStorageConvert(StorageMode.VeltaEncrypted, legacyPresent = false, platformCan = true))
         assertFalse(showStorageConvert(StorageMode.VeltaEncrypted, legacyPresent = true, platformCan = true))
         assertFalse(showStorageConvert(StorageMode.Standard, legacyPresent = false, platformCan = true))
         assertFalse(showStorageConvert(StorageMode.VeltaEncrypted, legacyPresent = false, platformCan = false))
-        // Opt-in is gated off until a reverse convert exists (#908): a keyed
-        // boot over the plaintext standard tree cannot open it.
-        assertFalse(showStorageOptIn(StorageMode.Standard, platformCan = true))
+        assertTrue(showStorageOptIn(StorageMode.Standard, platformCan = true))
         assertFalse(showStorageOptIn(StorageMode.Standard, platformCan = false))
         assertFalse(showStorageOptIn(StorageMode.VeltaEncrypted, platformCan = true))
         assertTrue(showStorageDelete(true))
