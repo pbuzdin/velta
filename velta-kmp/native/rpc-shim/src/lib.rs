@@ -294,6 +294,19 @@ pub fn stop_core() -> i32 {
     0
 }
 
+/// Desktop sidecar shutdown on stdin EOF: signal stop and join the worker so
+/// the tokio runtime and SQLite pools drop BEFORE `main` returns. Without the
+/// join, process `exit()` races background core teardown and the sidecar can
+/// die by signal instead of exiting 0. Android keeps non-blocking `stop_core`.
+#[doc(hidden)]
+pub fn stop_core_wait() -> i32 {
+    let code = stop_core();
+    if let Some(prev) = WORKER.lock().expect("worker").take() {
+        let _ = prev.join();
+    }
+    code
+}
+
 #[doc(hidden)]
 pub fn send_line(line: String) -> i32 {
     let guard = match LIVE.lock() {
