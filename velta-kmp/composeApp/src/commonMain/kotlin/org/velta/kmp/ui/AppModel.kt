@@ -1864,8 +1864,8 @@ class AppModel(
             }
             if (spawned == null) {
                 status = platform.connectHint()
-                bootFailed = true
                 connecting = false
+                bootFailed = true
                 return@launch
             }
             val veltaCore = attachCore(spawned)
@@ -1881,7 +1881,6 @@ class AppModel(
                 println("velta-kmp: connect ok — core $coreVersion, ${modelAccountsSummary()}")
             } catch (t: Throwable) {
                 status = "connect failed: ${t.message}"
-                bootFailed = true
                 // Drop the half-built connection so a retry starts clean. On
                 // Android the in-process session survives a dropped client.
                 // A dead session clears `running` and the retry starts a new one.
@@ -1892,6 +1891,10 @@ class AppModel(
                 core = null
                 transport = null
                 connected = false
+                // connecting must drop BEFORE bootFailed becomes visible, or
+                // a Retry clicked on bootFailed is dropped by the guard above.
+                connecting = false
+                bootFailed = true
             } finally {
                 connecting = false
             }
