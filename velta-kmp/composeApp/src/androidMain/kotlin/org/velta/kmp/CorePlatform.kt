@@ -19,11 +19,11 @@ import org.velta.kmp.core.PinWrap
 import org.velta.kmp.core.STORAGE_MODE_ENCRYPTED
 import org.velta.kmp.core.STORAGE_MODE_STANDARD
 import org.velta.kmp.core.StorageBoot
-import org.velta.kmp.core.StorageMode
 import org.velta.kmp.core.VeltaKeystore
 import org.velta.kmp.core.VeltaLock
 import org.velta.kmp.core.parseStorageMode
 import org.velta.kmp.core.storageBoot
+import org.velta.kmp.core.upgradesStorageMarker
 import java.io.File
 
 /**
@@ -292,11 +292,12 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
      * cannot put a parked tree back over a tree still being recovered. A
      * `standard` marker is upgraded to `VeltaEncrypted` before key selection so
      * `spawnRpcServer` hands a DEK to the shim and its `prepare` converts any
-     * plaintext databases before `Accounts::new` opens them.
+     * plaintext databases before `Accounts::new` opens them. The marker stays
+     * while `accounts.converting` could not be archived; every boot retries.
      */
     private fun ensureEncryptedStorageModeForBoot() {
         if (!holdRecovery) applyStorageBoot()
-        if (parseStorageMode(readStorageMode()) == StorageMode.Standard) {
+        if (upgradesStorageMarker(parseStorageMode(readStorageMode()), convertingDir().isDirectory)) {
             writeStorageMode(STORAGE_MODE_ENCRYPTED)
         }
     }

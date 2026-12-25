@@ -138,6 +138,10 @@ test("Issue #916: storage mode resolves to VeltaEncrypted on all keyed platforms
     "utf8",
   );
   assert.ok(corePlatform.includes("override fun storageConvertSupported(): Boolean = false"));
+  assert.ok(
+    corePlatform.includes("if (upgradesStorageMarker(parseStorageMode(readStorageMode()), convertingDir().isDirectory)) {"),
+    "the marker is not rewritten while accounts.converting is still parked",
+  );
 });
 
 test("Issue #916: KMP shim start_core runs pre-open DB prepare and core patch #20 passes DEK to open", () => {

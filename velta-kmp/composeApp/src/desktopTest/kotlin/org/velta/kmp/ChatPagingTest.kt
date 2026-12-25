@@ -18,6 +18,7 @@ import org.velta.kmp.core.CorePlatform
 import org.velta.kmp.core.RpcTransport
 import org.velta.kmp.ui.AppModel
 import org.velta.kmp.ui.L
+import org.velta.kmp.ui.OpenScroll
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -209,6 +210,12 @@ class ChatPagingTest {
 
         fun releaseHeldPage() = super.send(heldPage!!)
 
+        /** Message rows sent in history pages. */
+        val rowsServed = java.util.concurrent.atomic.AtomicInteger()
+
+        /** This row is deleted right after the first history page is answered. */
+        @Volatile var deleteAfterFirstPage: Int? = null
+
         override fun send(line: String) {
             if (holdNextPage && "\"get_chat_history_page\"" in line) {
                 holdNextPage = false
@@ -235,6 +242,8 @@ class ChatPagingTest {
             val arg = { i: Int -> rows.indexOf((p[i] as? JsonPrimitive)?.content?.toIntOrNull() ?: -1) }
             val window = { from: Int, to: Int, hasNewer: Boolean ->
                 val ids = rows.subList(from, to)
+                rowsServed.addAndGet(ids.size)
+                deleteAfterFirstPage?.let { deleted += it }
                 """{"ids":[${ids.joinToString(",")}],"messages":{${ids.joinToString(",") { entry(it) }}},"hasOlder":${from > 0},"hasNewer":$hasNewer}"""
             }
             return when {
@@ -318,6 +327,80 @@ class ChatPagingTest {
             awaitState { model.windowIds().first() != 1301L }
             assertEquals((1302L..1500L).toList(), model.windowIds())
             assertTrue(model.hasMoreMessages)
+        }
+    }
+
+    // ---- Open at the first unread row when it is above the newest page ----
+
+    /** Opens the chat at first unread row [first] and runs [block] once rows show. */
+    private fun onUnreadChat(
+        transport: HistoryWindowRpcTransport,
+        first: Int,
+        unread: Int,
+        block: suspend (AppModel) -> Unit,
+    ) = runBlocking {
+        transport.dynamic["get_chatlist_items_by_entries"] =
+            """{"5":{"kind":"ChatListItem","id":5,"name":"Test Chat","summaryText2":"x","lastUpdated":1,"freshMessageCounter":$unread}}"""
+        transport.dynamic["get_first_unread_message_of_chat"] = "$first"
+        transport.dynamic["marknoticed_chat"] = "null"
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(scriptedPlatform(transport), scope)
+        try {
+            model.connect()
+            withTimeout(10_000) { while (model.screen != AppModel.Screen.ChatList) yield() }
+            model.openChat(model.chats.first())
+            awaitState { model.chatMessages.isNotEmpty() && !model.chatLoading }
+            block(model)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun openAtAFarUnreadRowLoadsOnlyDownToIt() {
+        val transport = HistoryWindowRpcTransport(5000)
+        onUnreadChat(transport, first = 4751, unread = 250) { model ->
+            assertEquals((4741L..5000L).toList(), model.windowIds(), "the unread rows and 10 above them")
+            assertEquals(4751L, model.unreadLineId)
+            assertEquals(OpenScroll.Unread(4751L), model.openScroll)
+            assertTrue(model.hasMoreMessages)
+            assertTrue(transport.rowsServed.get() <= 460, "loaded ${transport.rowsServed.get()} rows for 260 shown")
+
+            model.loadOlderMessages()
+            awaitState { model.chatMessages.size > 260 }
+            assertEquals((4541L..5000L).toList(), model.windowIds(), "paging goes on from the window top")
+        }
+    }
+
+    @Test
+    fun openAtAnUnreadRowKeepsTenRowsAboveItAcrossAPageEdge() {
+        // 405 unread: the row is the 6th of the second page (4591..4790).
+        val transport = HistoryWindowRpcTransport(5000)
+        onUnreadChat(transport, first = 4596, unread = 405) { model ->
+            assertEquals((4586L..5000L).toList(), model.windowIds())
+            assertEquals(4596L, model.unreadLineId)
+        }
+    }
+
+    @Test
+    fun openAtAnUnreadRowPastTheCapShowsTheNewestCapRows() {
+        val transport = HistoryWindowRpcTransport(5000)
+        onUnreadChat(transport, first = 1001, unread = 4000) { model ->
+            assertEquals((3001L..5000L).toList(), model.windowIds())
+            assertTrue(model.hasMoreMessages)
+            assertEquals(2000, transport.rowsServed.get(), "no row is fetched twice")
+        }
+    }
+
+    @Test
+    fun openAtAFarUnreadRowSurvivesADeletedPageEdge() {
+        // Row 4791 is the oldest of the first page and goes before the second
+        // request: core answers an id it no longer has with the newest page.
+        val transport = HistoryWindowRpcTransport(5000)
+        transport.deleteAfterFirstPage = 4791
+        onUnreadChat(transport, first = 4751, unread = 250) { model ->
+            assertEquals((4741L..5000L).filter { it != 4791L }, model.windowIds())
+            assertEquals(4751L, model.unreadLineId)
         }
     }
 
