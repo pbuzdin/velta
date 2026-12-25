@@ -1,0 +1,324 @@
+//! Command-line parsing and headless subcommands.
+
+use std::path::PathBuf;
+
+use anyhow::{bail, Result};
+use clap::{Parser, Subcommand};
+use serde_json::json;
+
+use crate::core_client::{self, Client, SendOutcome};
+use crate::security::{sanitize_line, sanitize_terminal_text};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "velta",
+    version,
+    about = "Minimal, secure CLI and TUI for Velta"
+)]
+pub struct Cli {
+    /// Velta data dir (or the accounts root itself). Defaults to the desktop app's profile.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub data_dir: Option<PathBuf>,
+
+    /// Account id to use (default: the selected account).
+    #[arg(long, global = true, value_name = "ID")]
+    pub account: Option<u32>,
+
+    /// Read the database key from the first line of stdin (never from argv or the environment).
+    #[arg(long, global = true)]
+    pub db_key_stdin: bool,
+
+    /// Machine-readable JSON output.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Disable terminal graphics at runtime (graphics builds only).
+    #[arg(long, global = true)]
+    pub no_graphics: bool,
+
+    /// Never prompt for the database key.
+    #[arg(long, global = true)]
+    pub no_prompt: bool,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// List accounts in the profile.
+    Accounts,
+    /// List chats.
+    Chats,
+    /// Show the newest messages of a chat.
+    Messages {
+        chat_id: u32,
+        /// How many messages to show.
+        #[arg(long, short, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Send a text message to a chat and wait until the relay accepted it.
+    Send {
+        chat_id: u32,
+        text: Vec<String>,
+        /// Seconds to wait for delivery. After that the message stays queued and the exit code is 1.
+        #[arg(long, value_name = "SECONDS", default_value_t = 60)]
+        timeout: u64,
+    },
+    /// Stream core events as NDJSON until interrupted.
+    Watch,
+    /// Show the invite / verify QR code (optionally for a group chat).
+    Qr { chat_id: Option<u32> },
+    /// Launch the interactive terminal UI.
+    Tui,
+}
+
+impl Cli {
+    pub fn data_dir(&self) -> PathBuf {
+        self.data_dir
+            .clone()
+            .unwrap_or_else(core_client::default_data_dir)
+    }
+
+    /// Graphics are on only in builds compiled with the feature and without --no-graphics.
+    pub fn graphics_enabled(&self) -> bool {
+        cfg!(feature = "graphics") && !self.no_graphics
+    }
+}
+
+fn print_json(v: &serde_json::Value) {
+    println!("{}", serde_json::to_string(v).unwrap_or_default());
+}
+
+fn fmt_time(ts: i64) -> String {
+    // UTC, no extra dependency.
+    let days = ts.div_euclid(86_400);
+    let secs = ts.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
+        secs / 3600,
+        (secs % 3600) / 60
+    )
+}
+
+/// Howard Hinnant's civil_from_days.
+pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
+    match &cli.command {
+        Command::Accounts => {
+            let list = client.list_accounts().await?;
+            if cli.json {
+                print_json(&json!(list));
+            } else {
+                for a in list {
+                    println!(
+                        "{}{}  {}  {}",
+                        a["id"],
+                        if a["selected"] == true { "*" } else { " " },
+                        sanitize_line(a["addr"].as_str().unwrap_or("")),
+                        sanitize_line(a["name"].as_str().unwrap_or(""))
+                    );
+                }
+            }
+        }
+        Command::Chats => {
+            let ctx = client.context(cli.account)?;
+            let rows = core_client::list_chats(&ctx).await?;
+            if cli.json {
+                let v: Vec<_> = rows
+                    .iter()
+                    .map(|r| json!({"id": r.id, "name": r.name, "preview": r.preview, "contactRequest": r.contact_request}))
+                    .collect();
+                print_json(&json!(v));
+            } else {
+                for r in rows {
+                    let mark = if r.contact_request { " [request]" } else { "" };
+                    println!("{:>6}  {}{}\n        {}", r.id, r.name, mark, r.preview);
+                }
+            }
+        }
+        Command::Messages { chat_id, limit } => {
+            let ctx = client.context(cli.account)?;
+            let rows = core_client::messages(&ctx, *chat_id, (*limit).clamp(1, 1000), None).await?;
+            if cli.json {
+                let v: Vec<_> = rows.iter().map(msg_json).collect();
+                print_json(&json!(v));
+            } else {
+                for r in &rows {
+                    print_msg(r);
+                }
+            }
+        }
+        Command::Send {
+            chat_id,
+            text,
+            timeout,
+        } => {
+            let text = text.join(" ");
+            if text.trim().is_empty() {
+                bail!("message text is empty");
+            }
+            let ctx = client.context(cli.account)?;
+            let events = ctx.get_event_emitter();
+            let id = core_client::send_text(&ctx, *chat_id, text).await?;
+            ctx.start_io().await;
+            let timeout = std::time::Duration::from_secs(*timeout);
+            let waited = core_client::wait_sent(&ctx, &events, id, timeout).await;
+            ctx.stop_io().await;
+            waited?;
+            // Stopping lets a running SMTP transaction finish, so look again.
+            let outcome = core_client::send_outcome(&ctx, id).await?;
+            if cli.json {
+                let (state, error) = match &outcome {
+                    SendOutcome::Delivered => ("delivered", None),
+                    SendOutcome::Failed(e) => ("failed", Some(sanitize_line(e))),
+                    SendOutcome::Queued => ("queued", None),
+                };
+                print_json(
+                    &json!({"msgId": id, "chatId": chat_id, "state": state, "error": error}),
+                );
+            }
+            match outcome {
+                SendOutcome::Delivered if cli.json => {}
+                SendOutcome::Delivered => println!("sent message {id}"),
+                SendOutcome::Failed(e) => bail!("message {id} was not sent: {e}"),
+                SendOutcome::Queued => bail!(
+                    "message {id} is queued, not sent yet. Do not send it again: it goes out \
+                     the next time Velta is online with this profile."
+                ),
+            }
+        }
+        Command::Watch => {
+            let emitter = client.accounts.get_event_emitter();
+            client.accounts.start_io().await;
+            loop {
+                tokio::select! {
+                    ev = emitter.recv() => {
+                        let Some(ev) = ev else { break };
+                        let line = json!({"accountId": ev.id, "event": sanitize_terminal_text(&format!("{:?}", ev.typ), true)});
+                        println!("{}", serde_json::to_string(&line)?);
+                    }
+                    _ = tokio::signal::ctrl_c() => break,
+                }
+            }
+            client.accounts.stop_io().await;
+        }
+        Command::Qr { chat_id } => {
+            let ctx = client.context(cli.account)?;
+            let data = core_client::invite_qr(&ctx, *chat_id).await?;
+            if cli.json {
+                print_json(&json!({"qr": data}));
+            } else {
+                let qr = crate::qr::render_half_blocks(&data)?;
+                // Colours only on a terminal; redirected output stays plain.
+                if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                    print!("{}", crate::qr::with_fixed_colors(&qr));
+                } else {
+                    print!("{qr}");
+                }
+                println!("{}", sanitize_line(&data));
+            }
+        }
+        Command::Tui => {
+            crate::tui::run(cli, client).await?;
+        }
+    }
+    Ok(())
+}
+
+pub fn msg_json(r: &core_client::MsgRow) -> serde_json::Value {
+    json!({
+        "id": r.id,
+        "chatId": r.chat_id,
+        "from": r.from,
+        "outgoing": r.outgoing,
+        "timestamp": r.timestamp,
+        "text": r.text,
+        "attachment": r.attachment,
+        "mention": r.mention,
+    })
+}
+
+pub fn print_msg(r: &core_client::MsgRow) {
+    match &r.mention {
+        Some(m) => println!("[{}] {} ({m})", fmt_time(r.timestamp), r.from),
+        None => println!("[{}] {} (#{})", fmt_time(r.timestamp), r.from, r.id),
+    }
+    if let Some(a) = &r.attachment {
+        println!("  {a}");
+    }
+    for line in sanitize_terminal_text(&r.text, true).lines() {
+        println!("  {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn parses_global_flags() {
+        let cli = Cli::try_parse_from([
+            "velta",
+            "--data-dir",
+            "/tmp/x",
+            "--account",
+            "3",
+            "--db-key-stdin",
+            "--json",
+            "--no-graphics",
+            "messages",
+            "12",
+            "--limit",
+            "5",
+        ])
+        .unwrap();
+        assert_eq!(cli.data_dir, Some(PathBuf::from("/tmp/x")));
+        assert_eq!(cli.account, Some(3));
+        assert!(cli.db_key_stdin && cli.json && cli.no_graphics);
+        assert!(!cli.graphics_enabled());
+        match cli.command {
+            Command::Messages { chat_id, limit } => {
+                assert_eq!((chat_id, limit), (12, 5));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn flags_work_after_subcommand() {
+        let cli = Cli::try_parse_from(["velta", "tui", "--no-graphics", "--db-key-stdin"]).unwrap();
+        assert!(cli.no_graphics && cli.db_key_stdin);
+        assert!(matches!(cli.command, Command::Tui));
+        let cli = Cli::try_parse_from(["velta", "qr", "7"]).unwrap();
+        assert!(matches!(cli.command, Command::Qr { chat_id: Some(7) }));
+    }
+
+    #[test]
+    fn no_flag_accepts_a_db_key() {
+        let help = Cli::command().render_long_help().to_string();
+        assert!(!help.contains("--db-key "), "{help}");
+        assert!(Cli::try_parse_from(["velta", "--db-key", "00", "accounts"]).is_err());
+        assert!(Cli::try_parse_from(["velta", "--db-key-file", "k", "accounts"]).is_err());
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(20_000), (2024, 10, 4));
+    }
+}

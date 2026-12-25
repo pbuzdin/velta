@@ -1,0 +1,9 @@
+//! Velta CLI/TUI library (#928).
+
+pub mod cli;
+pub mod core_client;
+#[cfg(feature = "graphics")]
+pub mod graphics;
+pub mod qr;
+pub mod security;
+pub mod tui;
