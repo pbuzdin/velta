@@ -2196,11 +2196,31 @@ async fn send_mdns(context: &Context, connection: &mut Smtp) -> Result<()> {
     }
 }
 
+/// Whether `send_smtp_messages` has anything to send once it may dial (#898).
+async fn velta_has_queued_work(context: &Context) -> Result<bool> {
+    context
+        .sql
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM smtp2) \
+                 OR EXISTS (SELECT 1 FROM smtp_mdns) \
+                 OR EXISTS (SELECT 1 FROM smtp_status_updates) \
+                 OR EXISTS (SELECT 1 FROM multi_device_sync)",
+            (),
+            |row| row.get(0),
+        )
+        .await
+}
+
 /// Tries to send all messages currently in `smtp`, `smtp_status_updates` and `smtp_mdns` tables.
 pub(crate) async fn send_smtp_messages(context: &Context, connection: &mut Smtp) -> Result<()> {
-    // Known-offline is an IMAP error on every relay (maybe_network_lost),
-    // not "IO just started". Do not dial. maybe_network wakes the loop.
+    // Known-offline is an IMAP error on every relay (a failed connect or
+    // maybe_network_lost), not "IO just started". Do not dial. The next
+    // IMAP login or maybe_network wakes the loop. Ok() would park it without
+    // a timer, so queued work also looks again by itself (#898).
     if context.velta_known_offline() {
+        if velta_has_queued_work(context).await? {
+            return Err(VeltaDeferred(30).into());
+        }
         return Ok(());
     }
     let ratelimited = if context.ratelimit.read().await.can_send() {
