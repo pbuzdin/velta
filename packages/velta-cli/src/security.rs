@@ -247,6 +247,36 @@ pub fn key_opens_all(root: &Path, key: &DbKey) -> bool {
         .all(|db| velta_dbkey::opens(db, Some(key.hex())))
 }
 
+/// Refuse a profile whose database upgrade stopped half-way. Only the app
+/// finishes or rolls back an upgrade. If the core opened the profile first it
+/// would create an empty `dc.db` in place of a missing one, and the app's next
+/// start would replace `plain.bak`, the only copy of the data, with that empty
+/// database. While a marker is set the app may still roll back to `plain.bak`,
+/// which would drop whatever the CLI had written.
+pub fn ensure_upgrade_finished(accounts_root: &Path) -> Result<()> {
+    let listed = std::fs::read_to_string(accounts_root.join("accounts.toml"))
+        .context("reading accounts.toml")?;
+    for db in velta_dbkey::account_dbs(accounts_root, &["plain.bak", "oldkey.bak"], &|_| {}) {
+        // The app only repairs accounts that accounts.toml names.
+        let account = db.parent().and_then(|d| d.file_name()?.to_str());
+        if !account.is_some_and(|name| listed.contains(name)) {
+            continue;
+        }
+        let has = |suffix: &str| {
+            std::fs::metadata(velta_dbkey::sibling(&db, suffix)).is_ok_and(|m| m.len() > 0)
+        };
+        let may_roll_back = has("plain.bak") && (has("migrating") || has(velta_dbkey::VERIFYING));
+        if !db.is_file() || may_roll_back {
+            bail!(
+                "A database upgrade of this profile was interrupted ({}).\n\
+                 Start the Velta app once so it can finish, then try again. Nothing was changed.",
+                db.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Profile lock probe
 // ---------------------------------------------------------------------------
@@ -355,6 +385,33 @@ mod tests {
         assert_eq!(&*k.core_form(), &format!("x'{}'", "ab".repeat(32)));
         assert_eq!(format!("{k:?}"), "DbKey(<redacted>)");
         assert!(DbKey::parse("hunter2").is_none());
+    }
+
+    #[test]
+    fn unfinished_upgrades_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("accounts.toml"), "dir = \"acc1\"").unwrap();
+        let (db, unlisted) = (root.join("acc1/dc.db"), root.join("old2/dc.db"));
+        for d in [&db, &unlisted] {
+            std::fs::create_dir(d.parent().unwrap()).unwrap();
+            std::fs::write(velta_dbkey::sibling(d, "plain.bak"), b"data").unwrap();
+        }
+        let err = ensure_upgrade_finished(root).unwrap_err().to_string();
+        assert!(err.contains("interrupted"), "{err}");
+
+        // Swapped but not verified yet: the app may still roll back.
+        std::fs::write(&db, b"data").unwrap();
+        let marker = velta_dbkey::sibling(&db, velta_dbkey::VERIFYING);
+        std::fs::write(&marker, b"fingerprint").unwrap();
+        assert!(ensure_upgrade_finished(root).is_err());
+
+        // An emptied marker allows no rollback, a backup the app kept on
+        // purpose has none, and accounts.toml does not name `old2`.
+        std::fs::write(&marker, b"").unwrap();
+        ensure_upgrade_finished(root).unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        ensure_upgrade_finished(root).unwrap();
     }
 
     #[test]

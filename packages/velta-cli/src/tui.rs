@@ -1,9 +1,12 @@
 //! Minimal two-pane TUI: chat list | message timeline + composer.
 
 use std::io::{self, stdout, Stdout};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    DisableBracketedPaste, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -20,6 +23,8 @@ use crate::cli::Cli;
 use crate::core_client::{self, ChatRow, Client, MsgRow};
 
 const PAGE: usize = 50;
+/// Most composer lines shown at once.
+const COMPOSER_LINES: usize = 5;
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Focus {
@@ -57,6 +62,11 @@ impl TerminalGuard {
     fn enter() -> Result<(Self, Term)> {
         enable_raw_mode()?;
         execute!(stdout(), EnterAlternateScreen)?;
+        // Without this a paste arrives as key presses: its first newline sends
+        // and the rest runs as commands. crossterm parses pastes on Unix only;
+        // on Windows the paste markers themselves would arrive as keys.
+        #[cfg(unix)]
+        execute!(stdout(), crossterm::event::EnableBracketedPaste)?;
         let term = Terminal::new(CrosstermBackend::new(stdout()))?;
         Ok((Self, term))
     }
@@ -70,7 +80,17 @@ impl Drop for TerminalGuard {
 
 fn restore_terminal() {
     let _ = disable_raw_mode();
-    let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen);
+}
+
+/// Drop input that is still unread, so the rest of a paste is not run by the
+/// shell after we quit. Bounded: input may keep coming.
+fn discard_pending_input() {
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end
+        && matches!(crossterm::event::poll(Duration::from_millis(50)), Ok(true))
+        && crossterm::event::read().is_ok()
+    {}
 }
 
 fn install_panic_hook() {
@@ -122,6 +142,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
     .await;
 
     client.accounts.stop_io().await;
+    discard_pending_input();
     drop(guard);
     res
 }
@@ -195,6 +216,7 @@ async fn event_loop(
                     Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => {
                         handle_key(app, client, key, #[cfg(feature = "graphics")] gfx).await?;
                     }
+                    Some(Ok(Event::Paste(text))) => handle_paste(app, &text),
                     Some(Ok(_)) => {}
                     Some(Err(e)) => return Err(e.into()),
                     None => return Ok(()),
@@ -209,6 +231,27 @@ async fn event_loop(
             }
         }
     }
+}
+
+/// Pasted text only ever goes into the open composer. It never sends, and it
+/// never runs as commands.
+fn handle_paste(app: &mut App, text: &str) {
+    if app.focus != Focus::Compose || app.preview.is_some() {
+        app.status = "press i to compose, then paste".into();
+        return;
+    }
+    // Terminals send the line breaks of a paste as CR.
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    app.composer.extend(
+        text.chars()
+            .filter(|c| matches!(c, '\n' | '\t') || !c.is_control()),
+    );
+}
+
+/// Does this key type its character? Ctrl+X and Alt+X do not, but AltGr
+/// characters are reported as Ctrl+Alt on Windows.
+fn types_text(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL) == key.modifiers.contains(KeyModifiers::ALT)
 }
 
 async fn handle_key(
@@ -248,7 +291,7 @@ async fn handle_key(
             KeyCode::Backspace => {
                 app.composer.pop();
             }
-            KeyCode::Char(c) if !c.is_control() => app.composer.push(c),
+            KeyCode::Char(c) if !c.is_control() && types_text(&key) => app.composer.push(c),
             _ => {}
         }
         return Ok(());
@@ -354,16 +397,17 @@ async fn preview(
         return;
     };
     let placeholder = msg.attachment.clone().unwrap_or_else(|| "[image]".into());
-    let request = match (
-        selected_chat(app).map(|c| c.id),
-        client.context(app.account),
-    ) {
-        (Some(chat), Ok(ctx)) => core_client::is_contact_request(&ctx, chat).await,
+    let ctx = client.context(app.account);
+    let request = match (selected_chat(app).map(|c| c.id), &ctx) {
+        (Some(chat), Ok(ctx)) => core_client::is_contact_request(ctx, chat).await,
         _ => true,
     };
     #[cfg(feature = "graphics")]
-    if let (true, Some(g), Some(path)) = (app.graphics_on, gfx, msg.image_path.as_deref()) {
-        app.preview = Some(match crate::graphics::decode_bounded(path) {
+    if let (true, Some(g), Some(path), Ok(ctx)) =
+        (app.graphics_on, gfx, msg.image_path.as_deref(), &ctx)
+    {
+        let image = deltachat::blob::open_blob(ctx, path).and_then(crate::graphics::decode_bounded);
+        app.preview = Some(match image {
             Ok(img) => Preview::Image(Box::new(g.prepare(img))),
             Err(e) => Preview::Text(format!(
                 "{placeholder}\n{}",
@@ -407,11 +451,14 @@ fn timeline_lines(app: &App) -> Vec<Line<'static>> {
 }
 
 fn draw(f: &mut ratatui::Frame, app: &mut App) {
+    // A paste can hold several lines; show the last ones.
+    let composer_lines = app.composer.split('\n').count();
+    let shown_lines = composer_lines.min(COMPOSER_LINES);
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(3),
-            Constraint::Length(3),
+            Constraint::Length(shown_lines as u16 + 2),
             Constraint::Length(1),
         ])
         .split(f.area());
@@ -498,7 +545,8 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
                 Style::default()
             }),
     );
-    f.render_widget(composer, rows[1]);
+    let hidden = (composer_lines - shown_lines).min(u16::MAX as usize) as u16;
+    f.render_widget(composer.scroll((hidden, 0)), rows[1]);
 
     let help = if app.status.is_empty() {
         "j/k move  Tab/h/l pane  i compose  g/G jump  PgUp older  p preview  q quit".to_string()
@@ -513,9 +561,8 @@ mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
 
-    #[test]
-    fn draws_two_panes_without_panicking() {
-        let mut app = App {
+    fn sample_app() -> App {
+        App {
             chats: vec![ChatRow {
                 id: 10,
                 name: "Alice".into(),
@@ -543,13 +590,71 @@ mod tests {
             graphics_on: false,
             preview: None,
             quit: false,
-        };
+        }
+    }
+
+    fn render(app: &mut App) -> String {
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| draw(f, &mut app)).unwrap();
+        term.draw(|f| draw(f, app)).unwrap();
         let buf = term.backend().buffer().clone();
-        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+        buf.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    #[test]
+    fn draws_two_panes_without_panicking() {
+        let text = render(&mut sample_app());
         assert!(text.contains("Alice"));
         assert!(text.contains("[image: a.png, 2 KB]"));
         assert!(text.contains("hello"));
+    }
+
+    #[test]
+    fn paste_goes_into_the_composer_and_never_sends() {
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer = "> ".into();
+        handle_paste(&mut app, "one\r\nthank god\rq\x1b[31m\n");
+        assert_eq!(app.composer, "> one\nthank god\nq[31m\n");
+        assert!(app.focus == Focus::Compose && !app.quit);
+
+        let text = render(&mut app);
+        assert!(text.contains("> one") && text.contains("thank god"));
+    }
+
+    #[test]
+    fn long_paste_shows_its_last_lines() {
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        let lines: Vec<_> = (0..100).map(|i| format!("line{i}")).collect();
+        handle_paste(&mut app, &lines.join("\r"));
+        let text = render(&mut app);
+        assert!(text.contains("line95") && text.contains("line99"));
+        assert!(!text.contains("line94"));
+    }
+
+    #[test]
+    fn paste_outside_the_composer_does_nothing() {
+        for focus in [Focus::Chats, Focus::Timeline] {
+            let mut app = sample_app();
+            app.focus = focus;
+            handle_paste(&mut app, "q\nj\n");
+            assert!(app.focus == focus && !app.quit && app.composer.is_empty());
+            assert_eq!(app.chat_state.selected(), Some(0));
+        }
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.preview = Some(Preview::Text("[image]".into()));
+        handle_paste(&mut app, "text");
+        assert!(app.composer.is_empty() && app.preview.is_some());
+    }
+
+    #[test]
+    fn ctrl_and_alt_keys_do_not_type() {
+        let key = |m| KeyEvent::new(KeyCode::Char('x'), m);
+        assert!(types_text(&key(KeyModifiers::NONE)));
+        assert!(types_text(&key(KeyModifiers::SHIFT)));
+        assert!(types_text(&key(KeyModifiers::CONTROL | KeyModifiers::ALT)));
+        assert!(!types_text(&key(KeyModifiers::CONTROL)));
+        assert!(!types_text(&key(KeyModifiers::ALT)));
     }
 }
