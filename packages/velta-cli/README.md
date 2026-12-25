@@ -32,6 +32,7 @@ In Termux, keep the binary in the Termux home (shared storage is mounted
 
 ```sh
 chmod +x velta
+./velta --data-dir ~/velta-profile create --auto
 ./velta --data-dir ~/velta-profile accounts
 ./velta --data-dir ~/velta-profile tui
 ```
@@ -62,6 +63,8 @@ velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics]
   send <chat-id> <text...> [--timeout SECONDS]
   watch                    stream core events as NDJSON until Ctrl+C
   qr [chat-id]             invite / verify QR as Unicode half-blocks
+  create --auto | --relay HOST_OR_LINK [--name NAME]
+                           create a new account
   tui                      interactive two-pane UI
   update [--check] [-y] [--prerelease] [--version TAG] [--force]
                            check for or install a newer Velta CLI release
@@ -77,6 +80,47 @@ seconds (default 60). It prints `sent message N` and exits 0 only then. If the
 message failed or is still queued it exits 1. A queued message stays in the
 profile and goes out the next time Velta is online with it, so do not send it
 again. With `--json`, `state` is `delivered`, `failed` or `queued`.
+
+### Creating an account
+
+`create` adds an account to the profile and configures it. `--auto` lets the
+core pick a relay: it probes its public relay pool in parallel and uses the
+fastest one that answers (`init_transports`). `--relay` uses one relay instead
+and accepts a domain (`nine.testrun.org`), an `https://` URL, or a full
+`dcaccount:` or `dclogin:` link. Exactly one of `--auto` and `--relay` is
+required. `--name` sets the display name.
+
+```sh
+# Desktop: the new database key is generated and kept in the OS keyring.
+velta create --auto --name "Alice"
+velta create --relay nine.testrun.org
+velta --json create --relay dcaccount:https://nine.testrun.org/new
+
+# Termux or another system without an OS keyring: choose or generate the key.
+./velta --data-dir ~/velta-profile create --auto
+# or supply it yourself (64 hex characters):
+head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > ~/velta-profile.key
+./velta --data-dir ~/velta-profile --db-key-stdin create --relay nine.testrun.org < ~/velta-profile.key
+```
+
+On success it prints the account id, address, display name and relay, or a JSON
+object with `id`, `addr`, `name` and `relay` when `--json` is given. If
+configuring fails or you press Ctrl+C, the unfinished account is removed again.
+
+A profile that does not exist yet (`--data-dir` with no `accounts.toml`) is
+created as Velta-encrypted storage, like the desktop app. Its database key is
+chosen before anything is created:
+
+- `--db-key-stdin`: the key from stdin.
+- Otherwise, if the OS keyring works: the key already stored there is reused,
+  or a new key is generated and saved in the keyring.
+- Otherwise, on a terminal: a masked prompt asks for a 64-hex key. Pressing
+  Enter generates one and shows it once; save it, because it is not stored
+  anywhere and is needed every time the profile is opened.
+- Otherwise (`--no-prompt` or no terminal): `create` stops with an error that
+  explains how to pass a key.
+
+Other commands still refuse a missing profile.
 
 ## Updates
 
@@ -154,6 +198,13 @@ Pasted text goes into the composer as text, line breaks included; it never sends
 and never runs as commands, and outside the composer it is ignored. This needs a
 terminal with bracketed paste and does not work on Windows, where a paste still
 arrives as key presses.
+
+When the profile has no configured account, `velta tui` shows a welcome screen
+instead of failing. Choose **Autopick fastest relay** or **Custom relay** (a
+domain, `https://` URL, or `dcaccount:`/`dclogin:` link), optionally type a
+display name, and press Enter. Progress is shown while the account is created;
+Esc or Ctrl+C cancels, and a failed attempt leaves no unfinished account. When
+the account is ready the chat view opens on it.
 
 The loop sleeps on terminal input and core events, so idle CPU stays near zero.
 Only events that change the chat list or the open timeline cause a reload, and

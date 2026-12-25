@@ -686,14 +686,53 @@ pub enum Stage {
     Installing,
 }
 
+/// Linux and Android/Termux report the running executable through
+/// `/proc/self/exe`. Once that file has been renamed away (as an atomic
+/// update does), the link reads `<path> (deleted)`, and starting that path
+/// fails. Drop the suffix so the path names the file now at that location.
+pub fn strip_deleted_suffix(path: PathBuf) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let bytes = path.as_os_str().as_bytes();
+        if let Some(stripped) = bytes.strip_suffix(b" (deleted)") {
+            return PathBuf::from(std::ffi::OsString::from_vec(stripped.to_vec()));
+        }
+    }
+    path
+}
+
+/// Path of the running executable, captured before it is replaced.
+///
+/// Call this before [`replace_executable`]: afterwards `current_exe` can
+/// return `<path> (deleted)` on Linux and Termux.
+pub fn running_exe_path() -> Result<PathBuf> {
+    let exe = std::env::current_exe().context("cannot find the running executable")?;
+    let exe = strip_deleted_suffix(exe);
+    Ok(fs::canonicalize(&exe).unwrap_or(exe))
+}
+
+/// Path to start after an update. `installed` is the target captured before
+/// the swap; the `current_exe` fallback is only used if that path was lost,
+/// and a trailing ` (deleted)` is stripped either way.
+pub fn restart_path(installed: Option<PathBuf>) -> Result<PathBuf> {
+    let path = match installed {
+        Some(path) => path,
+        None => std::env::current_exe().context("cannot find the running executable")?,
+    };
+    Ok(strip_deleted_suffix(path))
+}
+
 /// Download, verify and install `release` over the running executable.
+///
+/// Returns the installed executable path, captured before the swap, so the
+/// caller can restart into it.
 pub async fn install_release(
     release: &Release,
     force: bool,
     progress: &(dyn Fn(Stage) + Sync),
-) -> Result<()> {
-    let exe = std::env::current_exe().context("cannot find the running executable")?;
-    let exe = fs::canonicalize(&exe).unwrap_or(exe);
+) -> Result<PathBuf> {
+    let exe = running_exe_path()?;
     if !force {
         if let Some(m) = managed_install(&exe) {
             bail!("{}", managed_message(&m, &exe));
@@ -718,7 +757,8 @@ pub async fn install_release(
     verify_sha256(&bytes, &sums, &name)?;
 
     progress(Stage::Installing);
-    replace_executable(&exe, &bytes)
+    replace_executable(&exe, &bytes)?;
+    Ok(exe)
 }
 
 /// Which release an update should go to.
@@ -931,10 +971,11 @@ pub async fn tui_check(path: PathBuf) -> Option<TuiUpdate> {
 }
 
 /// Install `tag` for the TUI, reporting stages over `tx`.
+/// Returns the installed executable path, captured before the swap.
 pub async fn tui_install(
     tag: String,
     tx: tokio::sync::mpsc::UnboundedSender<String>,
-) -> Result<()> {
+) -> Result<PathBuf> {
     let release = fetch_tag(&tag).await?;
     install_release(&release, false, &|stage| {
         let s = match stage {
@@ -1202,5 +1243,83 @@ mod tests {
         // Replacing again works, including over a Windows .old leftover.
         replace_executable(&exe, b"newer").unwrap();
         assert_eq!(fs::read(&exe).unwrap(), b"newer");
+    }
+
+    #[test]
+    fn restart_path_survives_atomic_replace() {
+        // Child: this process is the copied binary. Replace ourselves, then
+        // report the path a restart would use.
+        if std::env::var_os("VELTA_RESTART_PATH_PROBE").is_some() {
+            let before = running_exe_path().unwrap();
+            let bytes = fs::read(&before).unwrap();
+            replace_executable(&before, &bytes).unwrap();
+            let after = std::env::current_exe().unwrap();
+            let resolved = restart_path(Some(before.clone())).unwrap();
+            let fallback = restart_path(None).unwrap();
+            println!("BEFORE={}", before.display());
+            println!("AFTER={}", after.display());
+            println!("RESOLVED={}", resolved.display());
+            println!("FALLBACK={}", fallback.display());
+            std::process::exit(0);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = std::env::current_exe().unwrap();
+        let dst = dir.path().join(if cfg!(windows) {
+            "velta-probe.exe"
+        } else {
+            "velta-probe"
+        });
+        fs::copy(&src, &dst).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dst, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = std::process::Command::new(&dst)
+            .args([
+                "--exact",
+                "update::tests::restart_path_survives_atomic_replace",
+                "--nocapture",
+            ])
+            .env("VELTA_RESTART_PATH_PROBE", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "probe failed: {stdout}
+{stderr}"
+        );
+        let field = |name: &str| {
+            stdout
+                .lines()
+                .find_map(|l| l.strip_prefix(name))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing {name} in {stdout}
+{stderr}"
+                    )
+                })
+                .to_string()
+        };
+        let before = field("BEFORE=");
+        let resolved = field("RESOLVED=");
+        let fallback = field("FALLBACK=");
+        let after = field("AFTER=");
+        let real = fs::canonicalize(&dst).unwrap();
+        assert_eq!(Path::new(&before), real.as_path(), "captured before swap");
+        assert_eq!(Path::new(&resolved), real.as_path(), "restart path");
+        assert!(
+            !resolved.ends_with(" (deleted)"),
+            "restart path still deleted: {resolved}"
+        );
+        assert_eq!(Path::new(&fallback), real.as_path(), "fallback after swap");
+        assert!(
+            !fallback.ends_with(" (deleted)"),
+            "fallback still deleted: {fallback}; current_exe after swap was {after}"
+        );
+        assert!(real.exists());
     }
 }

@@ -69,6 +69,25 @@ jobs:
           shared-key: velta-cli
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
+      # A cli-v* release whose tag does not match the crate version would
+      # install a binary that keeps offering the same update.
+      - name: Check cli-v* tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/cli-v')
+        working-directory: .
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#cli-v}"
+          crate_version="$(sed -n 's/^version = "\(.*\)"/\1/p' packages/velta-cli/Cargo.toml | head -n1)"
+          if [ -z "$crate_version" ]; then
+            echo "::error::could not read version from packages/velta-cli/Cargo.toml"
+            exit 1
+          fi
+          if [ "$tag_version" != "$crate_version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} (version ${tag_version}) does not match packages/velta-cli/Cargo.toml version ${crate_version}"
+            exit 1
+          fi
+          echo "tag ${GITHUB_REF_NAME} matches Cargo.toml version ${crate_version}"
+
       - name: rustfmt
         run: cargo fmt --check
 
@@ -266,6 +285,23 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Check cli-v* tag matches Cargo.toml version
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#cli-v}"
+          crate_version="$(sed -n 's/^version = "\(.*\)"/\1/p' packages/velta-cli/Cargo.toml | head -n1)"
+          if [ -z "$crate_version" ]; then
+            echo "::error::could not read version from packages/velta-cli/Cargo.toml"
+            exit 1
+          fi
+          if [ "$tag_version" != "$crate_version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} (version ${tag_version}) does not match packages/velta-cli/Cargo.toml version ${crate_version}"
+            exit 1
+          fi
+          echo "tag ${GITHUB_REF_NAME} matches Cargo.toml version ${crate_version}"
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
