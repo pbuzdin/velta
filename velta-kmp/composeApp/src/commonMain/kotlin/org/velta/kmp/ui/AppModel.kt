@@ -7586,14 +7586,32 @@ class AppModel(
         followBottom: Boolean,
     ): Boolean {
         val near = if (anchorId == null) MESSAGE_PAGE_SIZE else MESSAGE_PAGE_SIZE + OPEN_CONTEXT_ABOVE
-        var page = veltaCore.chatHistoryPage(id, chatId, limit = near) ?: return false
-        if (anchorId != null && page.hasOlder && page.messages.none { it.id == anchorId }) {
-            page = veltaCore.chatHistoryPage(id, chatId, limit = JUMP_MAX_MESSAGES) ?: return false
+        val first = veltaCore.chatHistoryPage(id, chatId, limit = near) ?: return false
+        var rows = first.messages
+        var hasOlder = first.hasOlder
+        // The first unread row is further up: page back to it and the rows
+        // above it, keeping what is loaded, up to JUMP_MAX_MESSAGES rows.
+        while (anchorId != null && hasOlder && rows.isNotEmpty() && rows.size < JUMP_MAX_MESSAGES) {
+            val at = rows.indexOfFirst { it.id == anchorId }
+            if (at >= OPEN_CONTEXT_ABOVE) break
+            val want = if (at < 0) MESSAGE_PAGE_SIZE else OPEN_CONTEXT_ABOVE - at
+            val page = veltaCore.chatHistoryPage(
+                id, chatId, beforeId = rows.first().id, limit = minOf(want, JUMP_MAX_MESSAGES - rows.size),
+            ) ?: return false
+            if (!stillOn(id, chatId)) return true
+            if (page.messages.isEmpty()) break // no readable row: the same request would repeat
+            if (page.hasNewer) {
+                rows = page.messages + rows
+                hasOlder = page.hasOlder
+            } else {
+                // The oldest row was deleted meanwhile (see loadPagedOlder).
+                rows = rows.drop(1)
+            }
         }
         if ((screen as? Screen.Chat)?.chatId != chatId) return true
-        val sorted = page.messages.sortedBy { it.sortTimestamp ?: it.timestamp }
+        val sorted = rows.sortedBy { it.sortTimestamp ?: it.timestamp }
         val fetchedIds = sorted.map { it.id }
-        val shown = if (anchorId != null && fetchedIds.none { it == anchorId } && page.hasOlder) sorted
+        val shown = if (anchorId != null && fetchedIds.none { it == anchorId } && hasOlder) sorted
         else sorted.drop(openWindowFrom(fetchedIds, MESSAGE_PAGE_SIZE, anchorId))
         loadedForChatId = chatId
         loadedFromIdx = 0
@@ -7605,7 +7623,7 @@ class AppModel(
             unreadLineId = line
             openScroll = if (anchor is OpenScroll.Unread && line != null) OpenScroll.Unread(line) else OpenScroll.Bottom
         }
-        hasMoreMessages = page.hasOlder || shown.size < sorted.size
+        hasMoreMessages = hasOlder || shown.size < sorted.size
         chatLoading = false
         chatMessages = shown
         for (m in shown) noteBotContact(m.sender)
