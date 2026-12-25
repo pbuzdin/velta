@@ -16954,6 +16954,405 @@ async fn test_velta_find_message_by_ref() -> Result<()> {
 """,
     ),
 
+    # ---- #898 follow-up: the SMTP queue sleeps through an IMAP outage, and a
+    # row that fails locally holds up the rows behind it. ----
+    dict(
+        id="#898 offline pass keeps a timer while something is queued (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="if velta_has_queued_work(context).await? {",
+        anchor="""    // Known-offline is an IMAP error on every relay (maybe_network_lost),
+    // not "IO just started". Do not dial. maybe_network wakes the loop.
+    if context.velta_known_offline() {
+        return Ok(());
+    }
+""",
+        where="replace",
+        text="""    // Known-offline is an IMAP error on every relay (a failed connect or
+    // maybe_network_lost), not "IO just started". Do not dial. The next
+    // IMAP login or maybe_network wakes the loop. Ok() would park it without
+    // a timer, so queued work also looks again by itself (#898).
+    if context.velta_known_offline() {
+        if velta_has_queued_work(context).await? {
+            return Err(VeltaDeferred(30).into());
+        }
+        return Ok(());
+    }
+""",
+    ),
+    dict(
+        id="#898 velta_has_queued_work (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="async fn velta_has_queued_work(context: &Context) -> Result<bool> {",
+        anchor="""/// Tries to send all messages currently in `smtp`, `smtp_status_updates` and `smtp_mdns` tables.
+""",
+        where="before",
+        text="""/// Whether `send_smtp_messages` has anything to send once it may dial (#898).
+async fn velta_has_queued_work(context: &Context) -> Result<bool> {
+    context
+        .sql
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM smtp2) \\
+                 OR EXISTS (SELECT 1 FROM smtp_mdns) \\
+                 OR EXISTS (SELECT 1 FROM smtp_status_updates) \\
+                 OR EXISTS (SELECT 1 FROM multi_device_sync)",
+            (),
+            |row| row.get(0),
+        )
+        .await
+}
+
+""",
+    ),
+    dict(
+        id="#898 IMAP login wakes SMTP (scheduler.rs)",
+        file="core/src/scheduler.rs",
+        applied="// Velta #898: SMTP does not dial while every IMAP connection is",
+        anchor="""                            "Transport {transport_id}: Prepared new IMAP session for inbox."
+                        );
+""",
+        where="after",
+        text="""                        // Velta #898: SMTP does not dial while every IMAP connection is
+                        // in error. This one is up, so send what is waiting.
+                        ctx.scheduler.interrupt_smtp().await;
+""",
+    ),
+    dict(
+        id="#898 offline queue tests (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="async fn test_velta_imap_reconnect_wakes_smtp()",
+        anchor="""async fn sorted_transport_ids(t: &TestContext) -> Result<Vec<u32>> {
+""",
+        where="before",
+        text="""/// Points the only transport of `t` at plaintext servers on localhost.
+async fn velta_use_local_servers(t: &TestContext, imap_port: u16, smtp_port: u16) -> Result<()> {
+    let server = |port: u16| {
+        format!(
+            r#"[{{"connection":{{"host":"127.0.0.1","port":{port},"security":"Plain"}},"user":"u"}}]"#
+        )
+    };
+    t.sql
+        .execute(
+            "UPDATE transports SET configured_param=\\
+             json_set(configured_param, '$.imap', json(?1), '$.smtp', json(?2))",
+            (server(imap_port), server(smtp_port)),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Minimal SMTP server that accepts everything. Returns the port and the
+/// number of messages it took.
+async fn velta_smtp_server() -> Result<(u16, std::sync::Arc<std::sync::atomic::AtomicUsize>)> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = taken.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let counter = counter.clone();
+            tokio::spawn(async move {
+                let mut stream = tokio::io::BufStream::new(stream);
+                let mut reply = "220 ready\\r\\n";
+                let mut in_data = false;
+                loop {
+                    if stream.write_all(reply.as_bytes()).await.is_err()
+                        || stream.flush().await.is_err()
+                    {
+                        return;
+                    }
+                    let mut line = String::new();
+                    if !matches!(stream.read_line(&mut line).await, Ok(n) if n > 0) {
+                        return;
+                    }
+                    reply = if in_data {
+                        if line != ".\\r\\n" {
+                            ""
+                        } else {
+                            in_data = false;
+                            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            "250 OK\\r\\n"
+                        }
+                    } else if line.starts_with("EHLO") {
+                        "250-localhost\\r\\n250 AUTH PLAIN\\r\\n"
+                    } else if line.starts_with("AUTH") {
+                        "235 OK\\r\\n"
+                    } else if line.starts_with("DATA") {
+                        in_data = true;
+                        "354 go\\r\\n"
+                    } else {
+                        "250 OK\\r\\n"
+                    };
+                }
+            });
+        }
+    });
+    Ok((port, taken))
+}
+
+/// Velta #898: a pass that is skipped because every IMAP connection is in
+/// error must come back while something is queued. `Ok` puts the SMTP loop
+/// to sleep without a timer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_known_offline_defers_queued_mail() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    let store = crate::scheduler::ConnectivityStore::default();
+    store.set_err(alice, "down".to_string());
+    *alice.connectivities.lock() = vec![store];
+    assert!(alice.velta_known_offline());
+
+    // Nothing is queued: nothing to come back for.
+    let mut smtp = super::Smtp::new();
+    super::send_smtp_messages(alice, &mut smtp).await?;
+
+    let deferred = |res: Result<()>| {
+        res.err()
+            .and_then(|err| err.downcast_ref::<super::VeltaDeferred>().map(|w| w.0))
+    };
+    // Each of the queues on its own keeps the timer.
+    for insert in [
+        "INSERT INTO smtp_mdns (msg_id, from_id, rfc724_mid) VALUES (1, 1, 'a@b')",
+        "INSERT INTO multi_device_sync (item) VALUES ('x')",
+        "INSERT INTO smtp_status_updates (msg_id, first_serial, last_serial, descr) \\
+         SELECT id, 1, 1, '' FROM msgs LIMIT 1",
+    ] {
+        assert_eq!(alice.sql.execute(insert, ()).await?, 1, "{insert}");
+        assert_eq!(
+            deferred(super::send_smtp_messages(alice, &mut smtp).await),
+            Some(30),
+            "{insert}"
+        );
+        for table in ["smtp_mdns", "multi_device_sync", "smtp_status_updates"] {
+            alice
+                .sql
+                .execute(&format!("DELETE FROM {table}"), ())
+                .await?;
+        }
+    }
+
+    let mut msg = crate::message::Message::new_text("hi".to_string());
+    crate::chat::send_msg(alice, chat_id, &mut msg).await?;
+    assert_eq!(
+        deferred(super::send_smtp_messages(alice, &mut smtp).await),
+        Some(30)
+    );
+    // Nothing was dialed, and the message is still queued.
+    assert_eq!(smtp.velta_connect_attempts, 0);
+    assert!(super::msg_has_pending_smtp_job(alice, msg.id).await?);
+    Ok(())
+}
+
+/// Velta #898: a message queued while every IMAP connection is in error is
+/// sent as soon as IMAP is back, without `maybe_network` and before the
+/// 30 s timer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_imap_reconnect_wakes_smtp() -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+
+    // While down, the IMAP server drops connections before the greeting.
+    // While up, it accepts the login and then stays silent.
+    let imap_up = std::sync::Arc::new(AtomicBool::new(false));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let imap_port = listener.local_addr()?.port();
+    let up = imap_up.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            if !up.load(Ordering::SeqCst) {
+                continue;
+            }
+            tokio::spawn(async move {
+                let mut stream = tokio::io::BufStream::new(stream);
+                stream.write_all(b"* OK ready\\r\\n").await.ok();
+                stream.flush().await.ok();
+                let mut line = String::new();
+                while matches!(stream.read_line(&mut line).await, Ok(n) if n > 0) {
+                    if let Some((tag, _)) = line.split_once(" LOGIN ") {
+                        let ok = format!("{tag} OK [CAPABILITY IMAP4rev1] done\\r\\n");
+                        stream.write_all(ok.as_bytes()).await.ok();
+                        stream.flush().await.ok();
+                    }
+                    line.clear();
+                }
+            });
+        }
+    });
+    let (smtp_port, taken) = velta_smtp_server().await?;
+    velta_use_local_servers(alice, imap_port, smtp_port).await?;
+
+    alice.start_io().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !alice.velta_known_offline() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+
+    let mut msg = crate::message::Message::new_text("hi".to_string());
+    crate::chat::send_msg(alice, chat_id, &mut msg).await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(taken.load(Ordering::SeqCst), 0);
+
+    // Only IMAP is told to skip its own reconnect delay.
+    imap_up.store(true, Ordering::SeqCst);
+    alice.scheduler.interrupt_inbox().await;
+    let sent = tokio::time::timeout(Duration::from_secs(15), async {
+        while taken.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    alice.stop_io().await;
+    assert!(sent.is_ok(), "SMTP was not woken by the IMAP reconnect");
+    alice.assert_warns_or_errors(&["IMAP"]).await;
+    Ok(())
+}
+
+""",
+    ),
+
+    dict(
+        id="#898 a local failure does not end the pass (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="velta_note_local_failure(context, rowid).await?;",
+        anchor="""        send_msg_to_smtp(context, connection, rowid)
+            .await
+            .context("Failed to send message")?;
+""",
+        where="replace",
+        text="""        if let Err(err) = send_msg_to_smtp(context, connection, rowid).await {
+            // The row did not load or render, or the database failed. The
+            // rows after it do not wait for it (#898).
+            warn!(context, "Failed to send message (entry {rowid}): {err:#}.");
+            velta_release_bind(connection);
+            velta_note_local_failure(context, rowid).await?;
+        }
+""",
+    ),
+    dict(
+        id="#898 velta_note_local_failure (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="async fn velta_note_local_failure(context: &Context, rowid: i64) -> Result<()> {",
+        anchor="""pub(crate) async fn msg_has_pending_smtp_job(
+""",
+        where="before",
+        text="""/// An attempt that ended in an error of our own, not in a reply. It spends
+/// the reject budget, so a row that never loads or renders fails in the end
+/// (#898). It says nothing about earlier attempts: `dup_possible` stays.
+async fn velta_note_local_failure(context: &Context, rowid: i64) -> Result<()> {
+    let Some((msg_id, dup)) = context
+        .sql
+        .query_row_optional(
+            "SELECT msg_id, dup_possible FROM smtp2 WHERE id=?",
+            (rowid,),
+            |row| Ok((row.get::<_, MsgId>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    velta_note_reject(context, rowid, msg_id, "local", dup).await
+}
+
+""",
+    ),
+    dict(
+        id="#898 local failure test (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="async fn test_velta_local_failure_does_not_block_the_queue()",
+        anchor="""async fn sorted_transport_ids(t: &TestContext) -> Result<Vec<u32>> {
+""",
+        where="before",
+        text="""/// Velta #898: a row that fails locally after the connect (here it does not
+/// load) moves its own counter and backs off. The rows behind it are sent,
+/// and the message fails once the time budget is spent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_local_failure_does_not_block_the_queue() -> Result<()> {
+    use std::sync::atomic::Ordering;
+
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    let (smtp_port, taken) = velta_smtp_server().await?;
+    velta_use_local_servers(alice, 1, smtp_port).await?;
+
+    let mut bad = crate::message::Message::new_text("bad".to_string());
+    crate::chat::send_msg(alice, chat_id, &mut bad).await?;
+    let mut good = crate::message::Message::new_text("good".to_string());
+    crate::chat::send_msg(alice, chat_id, &mut good).await?;
+    // `load_queued_mail` refuses an unencrypted row with a shared secret.
+    alice
+        .sql
+        .execute(
+            "UPDATE smtp2 SET is_encrypted=0, shared_secret='x' WHERE msg_id=?",
+            (bad.id,),
+        )
+        .await?;
+
+    let mut smtp = super::Smtp::new();
+    let wait = super::send_smtp_messages(alice, &mut smtp)
+        .await
+        .unwrap_err();
+    assert!(wait.is::<super::VeltaDeferred>(), "{wait:#}");
+    alice.assert_warn("Invalid encryption in smtp2 row").await;
+    assert_eq!(taken.load(Ordering::SeqCst), 1);
+    let good = crate::message::Message::load_from_db(alice, good.id).await?;
+    assert_eq!(good.state, crate::message::MessageState::OutDelivered);
+
+    // The bad row waits for its own backoff and is still pending.
+    let (fails, kind): (i64, String) = alice
+        .sql
+        .query_row(
+            "SELECT reject_failures, last_error_kind FROM smtp2 WHERE msg_id=?",
+            (bad.id,),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .await?;
+    assert_eq!((fails, kind.as_str()), (1, "local"));
+    assert!(
+        super::velta_due_smtp_ids(alice, crate::tools::time())
+            .await?
+            .is_empty()
+    );
+    let bad = crate::message::Message::load_from_db(alice, bad.id).await?;
+    assert_eq!(bad.state, crate::message::MessageState::OutPending);
+
+    // Budget spent: the row goes and the message fails.
+    alice
+        .sql
+        .execute(
+            "UPDATE smtp2 SET next_attempt_at=0, first_queued_at=? WHERE msg_id=?",
+            (
+                crate::tools::time() - super::VELTA_RETRY_BUDGET_SECS - 5,
+                bad.id,
+            ),
+        )
+        .await?;
+    super::send_smtp_messages(alice, &mut smtp).await?;
+    alice.assert_warn("Invalid encryption in smtp2 row").await;
+    alice
+        .assert_warn("Number of retries exceeded the limit.")
+        .await;
+    assert!(!super::msg_has_pending_smtp_job(alice, bad.id).await?);
+    let bad = crate::message::Message::load_from_db(alice, bad.id).await?;
+    assert_eq!(bad.state, crate::message::MessageState::OutFailed);
+    Ok(())
+}
+
+""",
+    ),
+
 ]
 
 

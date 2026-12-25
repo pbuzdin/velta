@@ -2170,6 +2170,24 @@ async fn velta_note_reject(
     Ok(())
 }
 
+/// An attempt that ended in an error of our own, not in a reply. It spends
+/// the reject budget, so a row that never loads or renders fails in the end
+/// (#898). It says nothing about earlier attempts: `dup_possible` stays.
+async fn velta_note_local_failure(context: &Context, rowid: i64) -> Result<()> {
+    let Some((msg_id, dup)) = context
+        .sql
+        .query_row_optional(
+            "SELECT msg_id, dup_possible FROM smtp2 WHERE id=?",
+            (rowid,),
+            |row| Ok((row.get::<_, MsgId>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    velta_note_reject(context, rowid, msg_id, "local", dup).await
+}
+
 pub(crate) async fn msg_has_pending_smtp_job(
     context: &Context,
     msg_id: MsgId,
@@ -2196,11 +2214,31 @@ async fn send_mdns(context: &Context, connection: &mut Smtp) -> Result<()> {
     }
 }
 
+/// Whether `send_smtp_messages` has anything to send once it may dial (#898).
+async fn velta_has_queued_work(context: &Context) -> Result<bool> {
+    context
+        .sql
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM smtp2) \
+                 OR EXISTS (SELECT 1 FROM smtp_mdns) \
+                 OR EXISTS (SELECT 1 FROM smtp_status_updates) \
+                 OR EXISTS (SELECT 1 FROM multi_device_sync)",
+            (),
+            |row| row.get(0),
+        )
+        .await
+}
+
 /// Tries to send all messages currently in `smtp`, `smtp_status_updates` and `smtp_mdns` tables.
 pub(crate) async fn send_smtp_messages(context: &Context, connection: &mut Smtp) -> Result<()> {
-    // Known-offline is an IMAP error on every relay (maybe_network_lost),
-    // not "IO just started". Do not dial. maybe_network wakes the loop.
+    // Known-offline is an IMAP error on every relay (a failed connect or
+    // maybe_network_lost), not "IO just started". Do not dial. The next
+    // IMAP login or maybe_network wakes the loop. Ok() would park it without
+    // a timer, so queued work also looks again by itself (#898).
     if context.velta_known_offline() {
+        if velta_has_queued_work(context).await? {
+            return Err(VeltaDeferred(30).into());
+        }
         return Ok(());
     }
     let ratelimited = if context.ratelimit.read().await.can_send() {
@@ -2218,9 +2256,13 @@ pub(crate) async fn send_smtp_messages(context: &Context, connection: &mut Smtp)
     info!(context, "Selected rows from SMTP queue: {rowids:?}.");
     for rowid in rowids {
         // A not-yet-due row is absent, so it cannot block the ones after it.
-        send_msg_to_smtp(context, connection, rowid)
-            .await
-            .context("Failed to send message")?;
+        if let Err(err) = send_msg_to_smtp(context, connection, rowid).await {
+            // The row did not load or render, or the database failed. The
+            // rows after it do not wait for it (#898).
+            warn!(context, "Failed to send message (entry {rowid}): {err:#}.");
+            velta_release_bind(connection);
+            velta_note_local_failure(context, rowid).await?;
+        }
     }
 
     // although by slow sending, ratelimit may have been expired meanwhile,

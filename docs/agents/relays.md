@@ -212,6 +212,11 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
   relay outage all return one connect error, so the row stays queued with
   `retries` at 0 and the message goes out on reconnect (#856); only a
   bound row — and a relay rejection after a connect — moves the counter.
+  While every IMAP connection is in error nothing is dialed at all; the
+  next IMAP login wakes the SMTP loop, and queued work also looks again
+  every 30 s (#898). A row that fails locally after the connect (it does
+  not load or render) spends the same budget as a relay rejection and does
+  not hold the rows behind it.
   While the platform reports a network the composer offers the same dialog
   once an own send in the open chat has been pending for 20 seconds
   (`#btn-other-relay`; hidden while `navigator.onLine` is false in the

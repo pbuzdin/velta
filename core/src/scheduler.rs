@@ -509,6 +509,9 @@ async fn inbox_loop(ctx: Context, inbox_handlers: ImapConnectionHandlers) {
                             ctx,
                             "Transport {transport_id}: Prepared new IMAP session for inbox."
                         );
+                        // Velta #898: SMTP does not dial while every IMAP connection is
+                        // in error. This one is up, so send what is waiting.
+                        ctx.scheduler.interrupt_smtp().await;
                         session
                     }
                 }
