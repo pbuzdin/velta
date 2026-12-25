@@ -1,0 +1,78 @@
+# Velta CLI + TUI (#928): standalone packages/velta-cli crate (binary `velta`),
+# linking the vendored core and packages/db-key-core in-process. Nothing else
+# in CI builds this crate, so this workflow is its only gate.
+name: velta-cli
+
+run-name: "velta-cli — ${{ github.event.pull_request.title || github.ref_name }}"
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'packages/velta-cli/**'
+      - 'packages/db-key-core/**'
+      - 'core/**'
+      - '.github/workflows/velta-cli.yml'
+  pull_request:
+    paths:
+      - 'packages/velta-cli/**'
+      - 'packages/db-key-core/**'
+      - 'core/**'
+      - '.github/workflows/velta-cli.yml'
+
+# Cancel superseded PR runs only. Push and workflow_dispatch keep a
+# unique group per run so they are never cancelled (same as build-kmp.yml).
+concurrency:
+  group: velta-cli-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: fmt + tests + clippy (with and without graphics)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: packages/velta-cli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # The OS keyring backend (keyring linux-native) links libdbus.
+      - name: Install libdbus and pkg-config
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (moving branch, Dependabot updates)
+        with:
+          components: rustfmt, clippy
+
+      # Saved from master only; PRs restore master's entry (same as core-patches.yml).
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: packages/velta-cli
+          shared-key: velta-cli
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: rustfmt
+        run: cargo fmt --check
+
+      - name: Tests (no graphics, default)
+        run: cargo test --locked --no-default-features
+
+      - name: Tests (graphics)
+        run: cargo test --locked --features graphics
+
+      # --no-deps: upstream deltachat carries deprecation warnings of its own;
+      # only velta-cli's own lints are gated.
+      - name: Clippy (no graphics, default)
+        run: cargo clippy --locked --no-default-features --all-targets --no-deps -- -D warnings
+
+      - name: Clippy (graphics)
+        run: cargo clippy --locked --features graphics --all-targets --no-deps -- -D warnings
