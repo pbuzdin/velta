@@ -2723,9 +2723,12 @@ class AppModel(
         private set
     var lanTransferBusy by mutableStateOf(false)
         private set
+    var lanTransferConfirming by mutableStateOf(false)
+        private set
     var lanTransferStatus by mutableStateOf<String?>(null)
         private set
     private var lanScanJob: Job? = null
+    private var lanOpGen = 0
 
     /** Second-device QR (this phone is the old device). */
     var secondDeviceOpen by mutableStateOf(false)
@@ -6384,9 +6387,11 @@ class AppModel(
     private fun stopLanTransferScan() {
         lanScanJob?.cancel()
         lanScanJob = null
+        lanOpGen++
         lanTransferDevices = emptyList()
         lanTransferPin = null
         lanTransferBusy = false
+        lanTransferConfirming = false
         lanTransferStatus = null
         if (platform.lanTransferAvailable()) {
             scope.launch(Dispatchers.IO) {
@@ -6398,6 +6403,7 @@ class AppModel(
 
     fun tapLanTransferDevice(device: LanTransferDevice) {
         if (lanTransferBusy || !platform.lanTransferAvailable()) return
+        val op = ++lanOpGen
         lanTransferBusy = true
         lanTransferStatus = L.t("Connecting to {name}…").replace("{name}", device.name)
         secondDeviceError = null
@@ -6405,6 +6411,10 @@ class AppModel(
         scope.launch {
             val raw = withContext(Dispatchers.IO) {
                 platform.transferLanConnect(device.rawJson, senderName)
+            }
+            if (op != lanOpGen || !secondDeviceOpen) {
+                withContext(Dispatchers.IO) { platform.transferLanCancel() }
+                return@launch
             }
             val obj = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
             val sas = obj?.get("sas")?.jsonPrimitive?.content
@@ -6421,6 +6431,7 @@ class AppModel(
     }
 
     fun cancelLanTransferPin() {
+        lanOpGen++
         lanTransferPin = null
         lanTransferStatus = null
         lanTransferBusy = false
@@ -6429,34 +6440,58 @@ class AppModel(
         }
     }
 
+    private fun restartLanProviderAfterFailure(reason: String) {
+        lanTransferBusy = false
+        lanTransferConfirming = false
+        lanTransferStatus = null
+        // confirmLanTransfer stopped provide_backup; show a live QR again and
+        // then surface why the LAN attempt failed.
+        launchSecondDeviceProvider()
+        secondDeviceError = reason
+    }
+
+    fun cancelLanTransferConfirm() {
+        if (!lanTransferConfirming) return
+        lanOpGen++
+        lanTransferConfirming = false
+        lanTransferBusy = false
+        lanTransferStatus = null
+        if (platform.lanTransferAvailable()) {
+            scope.launch(Dispatchers.IO) { platform.transferLanCancel() }
+        }
+        // launchSecondDeviceProvider bumps transferGen so the cancelled
+        // confirm coroutine cannot overwrite the restarted sheet state.
+        if (secondDeviceOpen) launchSecondDeviceProvider() else transferGen++
+    }
+
     fun confirmLanTransfer() {
         val pin = lanTransferPin ?: return
         val veltaCore = core ?: return
         val id = accountId ?: return
         lanTransferPin = null
         lanTransferBusy = true
+        lanTransferConfirming = true
         lanTransferStatus = L.t("Waiting for confirmation on {name}…").replace("{name}", pin.receiverName)
         secondDeviceError = null
         val gen = ++transferGen
         scope.launch {
             runCatching { veltaCore.stopOngoingProcess(id) }
+            if (transferGen != gen || !secondDeviceOpen) return@launch
             val raw = withContext(Dispatchers.IO) { platform.transferLanConfirm() }
+            if (transferGen != gen || !secondDeviceOpen) return@launch
             val obj = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
             val qr = obj?.get("qr")?.jsonPrimitive?.content
             val err = obj?.get("error")?.jsonPrimitive?.content
             if (qr == null) {
-                if (transferGen == gen) {
-                    lanTransferBusy = false
-                    lanTransferStatus = null
-                    secondDeviceError = err ?: "Transfer rejected"
-                }
+                restartLanProviderAfterFailure(err ?: "Transfer rejected")
                 return@launch
             }
+            lanTransferConfirming = false
             lanTransferStatus = L.t("Sending profile")
             imexKind = "send"
             try {
                 veltaCore.sendBackup(id, qr)
-                if (transferGen == gen) {
+                if (transferGen == gen && secondDeviceOpen) {
                     showToast(L.t("Profile sent"))
                     stopLanTransferScan()
                     secondDeviceOpen = false
@@ -6464,19 +6499,21 @@ class AppModel(
                     if (imexKind == "send") imexKind = null
                 }
             } catch (t: Throwable) {
-                if (transferGen == gen) {
-                    lanTransferBusy = false
-                    lanTransferStatus = null
-                    secondDeviceError = t.message ?: t.toString()
+                if (transferGen == gen && secondDeviceOpen) {
+                    restartLanProviderAfterFailure(t.message ?: t.toString())
                 }
             }
         }
     }
     /** Old device: show a QR the new device scans (stable provide_backup). */
     fun startSecondDevice() {
+        if (blockAccountOp()) return
+        launchSecondDeviceProvider()
+    }
+
+    private fun launchSecondDeviceProvider() {
         val veltaCore = core ?: return
         val id = accountId ?: return
-        if (blockAccountOp()) return
         val gen = ++transferGen
         secondDeviceOpen = true
         secondDeviceQr = null

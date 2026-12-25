@@ -304,8 +304,10 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
     lines.push(Line::from(Span::styled(
         if ob.busy {
             "Esc / Ctrl+C: cancel creation"
-        } else {
+        } else if ob.field == ObField::Choice {
             "Tab / ↑↓: move   ←→: choose relay mode   Enter: create   R: receive from another device   Esc / Ctrl+C: quit"
+        } else {
+            "Tab / ↑↓: move   Enter: create   Esc / Ctrl+C: quit"
         },
         dim,
     )));
@@ -1056,7 +1058,10 @@ async fn receive_overlay(
     let mut active_tap: Option<IncomingTap> = None;
 
     let outcome = loop {
-        term.draw(|f| draw_receive_overlay(f, &ui))?;
+        if let Err(e) = term.draw(|f| draw_receive_overlay(f, &ui)) {
+            sess.cancel(client).await;
+            return Err(e.into());
+        }
         // The select's other branches still borrow what an action changes,
         // so its arms only record what happened.
         let mut key = None;
@@ -1180,6 +1185,11 @@ fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    if ui.pending_tap.is_none() && ui.progress_permille.is_none() {
+        draw_receive_qr(f, ui, inner);
+        return;
+    }
+
     let mut lines: Vec<Line> = Vec::new();
     if let Some((sender, pin)) = &ui.pending_tap {
         lines.push(Line::from(""));
@@ -1209,21 +1219,6 @@ fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
         lines.push(Line::from(
             "Keep Velta open on your phone until the transfer finishes.",
         ));
-    } else {
-        let qr_style = Style::default().fg(Color::White).bg(Color::Black);
-        for qr_line in ui.qr_blocks.lines() {
-            lines.push(Line::from(Span::styled(qr_line.to_string(), qr_style)));
-        }
-        lines.push(Line::from(""));
-        lines.push(Line::from(
-            "1. Scan this QR code in Velta on your phone (QR -> Scan), OR",
-        ));
-        if ui.lan_active {
-            lines.push(Line::from(format!(
-                "2. Open Profile -> Second device on the same Wi-Fi and tap \"{}\" (6-digit PIN).",
-                ui.device_name
-            )));
-        }
     }
     if !ui.note.is_empty() {
         lines.push(Line::from(""));
@@ -1233,6 +1228,67 @@ fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
         )));
     }
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn qr_block_size(qr_blocks: &str) -> (u16, usize) {
+    let w = qr_blocks
+        .lines()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(0);
+    (w.min(u16::MAX as usize) as u16, qr_blocks.lines().count())
+}
+
+fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layout::Rect) {
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let (qr_w, qr_h) = qr_block_size(&ui.qr_blocks);
+    let mut text = vec![
+        Line::from("Scan in Velta (QR -> Scan), or tap this device on the same Wi-Fi:"),
+        Line::from(format!("Device name on your phone: {}", ui.device_name)),
+    ];
+    if !ui.note.is_empty() {
+        text.push(Line::from(Span::styled(
+            ui.note.clone(),
+            Style::default().add_modifier(Modifier::DIM),
+        )));
+    }
+    let text_h = Paragraph::new(text.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(inner.width.max(1));
+
+    if (qr_w as usize) <= inner.width as usize && qr_h + 1 + text_h <= inner.height as usize {
+        let qr_style = Style::default().fg(Color::White).bg(Color::Black);
+        let qr_lines: Vec<Line> = ui
+            .qr_blocks
+            .lines()
+            .map(|l| Line::from(Span::styled(l.to_string(), qr_style)))
+            .collect();
+        let parts = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(qr_h as u16 + 1), Constraint::Min(0)])
+            .split(inner);
+        // Never wrap QR rows: wrapping a row of blocks tears the modules apart.
+        f.render_widget(Paragraph::new(qr_lines), parts[0]);
+        f.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), parts[1]);
+        return;
+    }
+
+    let mut fallback = vec![
+        Line::from(format!(
+            "Terminal too small for the QR code ({qr_w}x{qr_h} cells needed for the QR alone)."
+        )),
+        Line::from("Enlarge the terminal; the QR redraws as soon as it fits."),
+    ];
+    if ui.lan_active {
+        fallback.push(Line::default());
+        fallback.push(Line::from(format!(
+            "Or on your phone open Profile -> Second device and tap \"{}\" (6-digit PIN) — no QR needed.",
+            ui.device_name
+        )));
+    }
+    f.render_widget(Paragraph::new(fallback).wrap(Wrap { trim: false }), inner);
 }
 
 fn draw(f: &mut ratatui::Frame, app: &mut App) {
@@ -1395,15 +1451,18 @@ mod tests {
         buf.content().iter().map(|c| c.symbol()).collect()
     }
 
-    fn render_receive(ui: &ReceiveUi) -> String {
-        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    fn render_receive_rows(ui: &ReceiveUi, w: u16, h: u16) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| draw_receive_overlay(f, ui)).unwrap();
-        term.backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
+        let buf = term.backend().buffer().clone();
+        buf.content()
+            .chunks(w as usize)
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
             .collect()
+    }
+
+    fn render_receive(ui: &ReceiveUi) -> String {
+        render_receive_rows(ui, 80, 24).join("\n")
     }
 
     #[test]
@@ -1424,6 +1483,47 @@ mod tests {
         let s2 = render_receive(&ui);
         assert!(s2.contains("Pixel Phone"));
         assert!(s2.contains("482 910"));
+    }
+
+    #[test]
+    fn real_size_dcaccept_qr_never_wraps_and_falls_back_when_too_big() {
+        // Same size class as a real DCACCEPT1 string (JSON NodeAddr inside).
+        let payload = format!("DCACCEPT1:{}", "a".repeat(240));
+        let qr_blocks = crate::qr::render_half_blocks(&payload).unwrap();
+        let (qr_w, qr_h) = qr_block_size(&qr_blocks);
+        assert!(
+            qr_h > 20,
+            "real-size QR is taller than an 80x24 pane: {qr_h}"
+        );
+        let ui = ReceiveUi {
+            qr_blocks: qr_blocks.clone(),
+            device_name: "MyTermux".into(),
+            lan_active: true,
+            pending_tap: None,
+            progress_permille: None,
+            note: String::new(),
+        };
+
+        // Standard 80x24 terminal: honest fallback with LAN instructions, no torn QR.
+        let small = render_receive_rows(&ui, 80, 24);
+        let small_joined = small.join("\n");
+        assert!(small_joined.contains("too small"), "{small_joined}");
+        assert!(small_joined.contains("MyTermux"), "{small_joined}");
+        assert!(!small_joined.contains('█'), "no torn QR rows in fallback");
+
+        // Large enough terminal: every QR row appears intact on one screen row.
+        let w = qr_w + 4;
+        let h = (qr_h + 10) as u16;
+        let big = render_receive_rows(&ui, w, h);
+        for qr_line in qr_blocks.lines() {
+            assert!(
+                big.iter().any(|row| row.contains(qr_line)),
+                "QR row was wrapped or clipped: {qr_line:?}"
+            );
+        }
+        assert!(big
+            .join("\n")
+            .contains("Device name on your phone: MyTermux"));
     }
 
     #[test]

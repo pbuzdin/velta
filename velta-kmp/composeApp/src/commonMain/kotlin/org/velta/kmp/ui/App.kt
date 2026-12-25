@@ -634,6 +634,11 @@ private fun SecondDeviceSheet(model: AppModel) {
                     modifier = Modifier.padding(top = 12.dp),
                 )
             }
+            if (model.lanTransferConfirming) {
+                TextButton(onClick = { model.cancelLanTransferConfirm() }, modifier = Modifier.padding(top = 4.dp)) {
+                    Text(L.t("Cancel"))
+                }
+            }
             if (model.lanTransferDevices.isNotEmpty() && !model.lanTransferBusy) {
                 Spacer(Modifier.size(16.dp))
                 Text(

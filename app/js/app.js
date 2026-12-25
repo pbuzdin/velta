@@ -6,6 +6,7 @@ import { createNetWatch, NET_DEFAULTS } from "./net-watch.js";
 import "./components.js";
 import { wakeLockAcquire, wakeLockRelease } from "./wakelock.js";
 import { createTransferTracker } from "./transfer-progress.js";
+import { runLanConfirmSend } from "./lan-transfer-send.js";
 import { stripTagsToText } from "./html-text.js";
 import { escapeHtml, escapeAttr, buildCategoryChips } from "./components.js";
 import { chatCategoryOf, chatIsUnread, swipeCategoryStep, batteryReactionPlan, chatsInCommon } from "./rpc-core.js";
@@ -5361,7 +5362,10 @@ function openProfileManagement() {
   let lanTimer = null;
   let lanBusy = false;
   let lanDevices = [];
+  let modalClosed = false;
+  let lanSeq = 0;
   const stopLanScan = () => {
+    lanSeq++;
     if (lanTimer) { clearInterval(lanTimer); lanTimer = null; }
     const inv = tauriInvoke();
     if (inv) {
@@ -5386,10 +5390,12 @@ function openProfileManagement() {
     if (lanTimer) return;
     try {
       lanDevices = await inv("transfer_lan_scan_start") || [];
+      if (modalClosed) return;
       renderLanDevices();
     } catch { return; }
+    if (modalClosed) return;
     lanTimer = setInterval(async () => {
-      if (panes.device.hidden || transferStarted || lanBusy) return;
+      if (modalClosed || panes.device.hidden || transferStarted || lanBusy) return;
       try {
         const next = await inv("transfer_lan_scan_poll") || [];
         if (JSON.stringify(next) !== JSON.stringify(lanDevices)) {
@@ -5407,12 +5413,15 @@ function openProfileManagement() {
       const inv = tauriInvoke();
       if (!receiver || !inv) return;
       lanBusy = true;
+      const seq = ++lanSeq;
+      const isActive = () => !modalClosed && seq === lanSeq && accountIsCurrent(epoch);
       lock(true);
       renderLanDevices();
       transferPane.innerHTML = `<div class="pm-hint" style="margin-top:10px">${escapeHtml(t("Connecting to {name}…", { name: receiver.name }))}</div>`;
       try {
         const senderName = state.account?.displayname || state.account?.addr || "Velta";
         const info = await inv("transfer_lan_connect", { receiver, senderName });
+        if (seq !== lanSeq || modalClosed || !accountIsCurrent(epoch)) return;
         transferPane.innerHTML = `
           <div style="margin-top:10px;padding:12px;border:1px solid var(--hairline);border-radius:10px">
             <p class="pm-hint" style="margin-bottom:8px">${escapeHtml(t("Confirm this 6-digit code matches on {name}:", { name: info.receiverName }))}</p>
@@ -5424,29 +5433,46 @@ function openProfileManagement() {
             </div>
           </div>`;
         transferPane.querySelector("[data-lan-cancel]").addEventListener("click", async () => {
+          lanSeq++;
           await inv("transfer_lan_cancel").catch(() => {});
+          if (modalClosed) return;
           lanBusy = false;
           lock(false);
           transferPane.innerHTML = "";
           renderLanDevices();
         });
         transferPane.querySelector("[data-lan-confirm]").addEventListener("click", async () => {
-          transferPane.innerHTML = `<div class="pm-hint" style="margin-top:10px">${escapeHtml(t("Waiting for confirmation on {name}…", { name: info.receiverName }))}</div><div data-xfer></div>`;
+          transferPane.innerHTML = `<div class="pm-hint" style="margin-top:10px">${escapeHtml(t("Waiting for confirmation on {name}…", { name: info.receiverName }))}</div><div data-xfer></div><div style="margin-top:8px"><button type="button" class="btn-text" data-lan-abort>${escapeHtml(t("Cancel"))}</button></div>`;
+          transferPane.querySelector("[data-lan-abort]").addEventListener("click", async () => {
+            lanSeq++;
+            await inv("transfer_lan_cancel").catch(() => {});
+            if (modalClosed || !accountIsCurrent(epoch)) return;
+            lanBusy = false;
+            lock(false);
+            transferPane.innerHTML = "";
+            renderLanDevices();
+          });
           const tracker = createTransferTracker({ core, kind: "send", invoke: inv }).attach(transferPane.querySelector("[data-xfer]"));
           const onProg = (ev) => {
             const p = ev.detail?.progress || 0;
+            if (p > 0) transferPane.querySelector("[data-lan-abort]")?.remove();
             if (p >= 1000) tracker.finish(true);
             else if (p > 0) tracker.set({ stage: "sending", permille: p, seen: true });
           };
           core.addEventListener("imex-progress", onProg);
           try {
-            const qr = await inv("transfer_lan_confirm");
-            await core.sendBackup(qr);
+            const stillOpen = await runLanConfirmSend({
+              invoke: inv,
+              sendBackup: (qr) => core.sendBackup(qr),
+              isActive,
+            });
+            if (!stillOpen || seq !== lanSeq || modalClosed || !accountIsCurrent(epoch)) return;
             tracker.finish(true);
             toast(t("Profile sent"));
             stopLanScan();
             close();
           } catch (err) {
+            if (seq !== lanSeq || modalClosed || !accountIsCurrent(epoch)) return;
             tracker.finish(false, err?.message || err);
             toast(t("Transfer failed: ") + (err?.message || err));
             lanBusy = false;
@@ -5457,6 +5483,7 @@ function openProfileManagement() {
           }
         });
       } catch (err) {
+        if (seq !== lanSeq || modalClosed || !accountIsCurrent(epoch)) return;
         toast(t("Couldn't connect: ") + (err?.message || err));
         lanBusy = false;
         lock(false);
@@ -5729,7 +5756,7 @@ function openProfileManagement() {
     }
   });
 
-  const { close } = showModal({ title: "Profile management", body, onClose: () => cleanupTransfer(false) });
+  const { close } = showModal({ title: "Profile management", body, onClose: () => { modalClosed = true; lanSeq++; cleanupTransfer(false); } });
 }
 
 // Ask for notification permission once the user has a working account —

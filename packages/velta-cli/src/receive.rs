@@ -10,7 +10,7 @@ use deltachat::context::Context;
 use deltachat::imex::BackupAcceptor;
 use deltachat::{EventEmitter, EventType};
 use serde_json::json;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use velta_transfer::{IncomingTap, ReceiverHost};
 
 use crate::cli::Cli;
@@ -180,7 +180,21 @@ pub async fn run_cli(
         .ok_or_else(|| anyhow!("backup acceptor missing"))?;
     let mut last_pct: Option<u16> = None;
     let mut pending_tap: Option<IncomingTap> = None;
-    let mut pending_ans: Option<oneshot::Receiver<bool>> = None;
+    // One stdin reader for the whole session: per-tap reader threads would
+    // outlive a cancelled prompt and eat the next prompt's answer.
+    let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
+        loop {
+            let mut line = String::new();
+            match input.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) if stdin_tx.send(line).is_err() => break,
+                Ok(_) => {}
+            }
+        }
+    });
 
     let outcome: Result<()> = loop {
         let has_tap = pending_tap.is_some();
@@ -192,10 +206,10 @@ pub async fn run_cli(
             }
         };
         let answer_fut = async {
-            if let Some(ref mut rx) = pending_ans {
-                rx.await.ok()
+            if has_tap {
+                stdin_rx.recv().await
             } else {
-                std::future::pending::<Option<bool>>().await
+                std::future::pending::<Option<String>>().await
             }
         };
         let tap_recv_fut = async {
@@ -251,21 +265,10 @@ pub async fn run_cli(
                     print!("Approve transfer? [y/N]: ");
                     let _ = io::stdout().flush();
                 }
-                let (ans_tx, ans_rx) = oneshot::channel();
-                std::thread::spawn(move || {
-                    let mut line = String::new();
-                    let ok = io::stdin()
-                        .lock()
-                        .read_line(&mut line)
-                        .is_ok()
-                        && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-                    let _ = ans_tx.send(ok);
-                });
+                while stdin_rx.try_recv().is_ok() {}
                 pending_tap = Some(tap);
-                pending_ans = Some(ans_rx);
             }
             _ = remote_cancel_fut => {
-                pending_ans = None;
                 if let Some(tap) = pending_tap.take() {
                     drop(tap);
                     if !cli.json {
@@ -273,16 +276,18 @@ pub async fn run_cli(
                     }
                 }
             }
-            ans = answer_fut => {
-                pending_ans = None;
-                if let Some(tap) = pending_tap.take() {
-                    let approved = ans.unwrap_or(false);
-                    tap.respond(approved);
-                    if !cli.json {
-                        if approved {
-                            println!("Confirmed. Waiting for phone to send profile...");
-                        } else {
-                            println!("Rejected. Still waiting...");
+            line = answer_fut => {
+                if let Some(line) = line {
+                    if let Some(tap) = pending_tap.take() {
+                        let approved =
+                            matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+                        tap.respond(approved);
+                        if !cli.json {
+                            if approved {
+                                println!("Confirmed. Waiting for phone to send profile...");
+                            } else {
+                                println!("Rejected. Still waiting...");
+                            }
                         }
                     }
                 }

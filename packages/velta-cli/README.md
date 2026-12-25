@@ -210,5 +210,5 @@ velta --data-dir ~/velta-profile receive
 ```
 
 Two ways to transfer on the same Wi-Fi network:
-- **Scan QR code**: open Velta on your phone, go to the QR screen → **Scan**, scan the terminal QR (`DCACCEPT1:…`), and confirm.
+- **Scan QR code**: open Velta on your phone, go to the QR screen → **Scan**, scan the terminal QR (`DCACCEPT1:…`), and confirm. In `velta tui` a QR never wraps mid-code: if it does not fit the pane, the overlay shows the required size and the LAN device name instead, and redraws as soon as the terminal is enlarged.
 - **LAN tap + 6-digit confirmation PIN**: open Velta on your phone → **Profile → Second device**, tap your CLI device under **Nearby devices on this Wi-Fi**, verify the 6-digit code matches on both devices, and confirm on both.

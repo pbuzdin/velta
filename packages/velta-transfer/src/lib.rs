@@ -647,10 +647,19 @@ impl ReceiverHost {
 
     pub async fn stop(self) {
         self.cancel.cancel();
-        for t in self.tasks {
+        for t in &self.tasks {
             t.abort();
         }
         self.endpoint.close().await;
+    }
+}
+
+impl Drop for ReceiverHost {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        for t in &self.tasks {
+            t.abort();
+        }
     }
 }
 
@@ -862,19 +871,20 @@ impl LanScanner {
                             addrs,
                             name: pkt.name,
                         };
-                        // The list is capped, and published by the sweep
-                        // below at most once a second.
-                        let full = seen.len() >= MAX_RECEIVERS;
-                        match seen.get_mut(&pkt.node_id) {
-                            Some((known, at)) => {
-                                *known = rec;
-                                *at = Instant::now();
+                        // The list is capped (evicting the least recently
+                        // seen entry when full so floods cannot pin slots),
+                        // and published by the sweep below at most once a
+                        // second.
+                        if !seen.contains_key(&pkt.node_id) && seen.len() >= MAX_RECEIVERS {
+                            if let Some(oldest) = seen
+                                .iter()
+                                .min_by_key(|(_, (_, at))| *at)
+                                .map(|(k, _)| k.clone())
+                            {
+                                seen.remove(&oldest);
                             }
-                            None if !full => {
-                                seen.insert(pkt.node_id, (rec, Instant::now()));
-                            }
-                            None => {}
                         }
+                        seen.insert(pkt.node_id, (rec, Instant::now()));
                     }
                     _ = sweep.tick() => {
                         let now = Instant::now();
@@ -896,6 +906,13 @@ impl LanScanner {
     }
 
     pub fn stop(self) {
+        self.cancel.cancel();
+        self.task.abort();
+    }
+}
+
+impl Drop for LanScanner {
+    fn drop(&mut self) {
         self.cancel.cancel();
         self.task.abort();
     }
@@ -1369,26 +1386,36 @@ mod tests {
         host.stop().await;
     }
 
+    fn test_node_id(byte: u8) -> String {
+        iroh035::SecretKey::from_bytes(&[byte; 32])
+            .public()
+            .to_string()
+    }
+
     #[tokio::test]
-    async fn scanner_shows_at_most_max_receivers() {
+    async fn scanner_shows_at_most_max_receivers_and_evicts_the_oldest() {
         let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
         let scanner = LanScanner::start_on_port(port).unwrap();
         let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
 
-        // A device on the LAN flooding beacons, each under a fresh key.
-        for i in 0..(MAX_RECEIVERS as u64 + 40) {
+        let send_beacon = |byte: u8, name: &str| {
             let pkt = BeaconPacket {
                 v: 1,
                 magic: BEACON_MAGIC.to_string(),
-                node_id: format!("{i:064x}"),
+                node_id: test_node_id(byte),
                 addrs: Vec::new(),
-                name: format!("Device {i}"),
+                name: name.to_string(),
             };
             sender
                 .send_to(&pkt.encode().unwrap(), ("127.0.0.1", port))
                 .unwrap();
+        };
+
+        // A device on the LAN flooding beacons, each under a fresh key.
+        for i in 0..(MAX_RECEIVERS as u8 + 40) {
+            send_beacon(i + 1, &format!("Device {i}"));
             if i % 8 == 7 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -1401,11 +1428,49 @@ mod tests {
         })
         .await
         .expect("the list should fill up to the cap");
-        // The rest of the flood and a sweep must not add any.
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        let shown = scanner.snapshot();
-        assert_eq!(shown.len(), MAX_RECEIVERS, "the list is capped");
-        assert!(shown.iter().all(|r| r.name.starts_with("Device ")));
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(
+            scanner.snapshot().len(),
+            MAX_RECEIVERS,
+            "the list is capped"
+        );
+
+        // A full list still admits a fresh receiver by evicting an old slot.
+        send_beacon(200, "Fresh honest receiver");
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !scanner
+                .snapshot()
+                .iter()
+                .any(|r| r.name == "Fresh honest receiver")
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("a fresh beacon evicts an old slot instead of being dropped");
+        assert_eq!(scanner.snapshot().len(), MAX_RECEIVERS);
         scanner.stop();
+    }
+
+    #[tokio::test]
+    async fn dropping_hosts_without_stop_cancels_their_tokens() {
+        let (host, _taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let host_token = host.cancel.clone();
+        drop(host);
+        assert!(host_token.is_cancelled());
+
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let scanner = LanScanner::start_on_port(port).unwrap();
+        let scan_token = scanner.cancel.clone();
+        drop(scanner);
+        assert!(scan_token.is_cancelled());
     }
 }
