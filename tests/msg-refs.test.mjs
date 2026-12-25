@@ -66,9 +66,9 @@ test("chip click resolves in the current chat and jumps or toasts", () => {
   assert.match(body, /Message not available on this device/);
 });
 
-test("message menu offers Copy message mention outside local P2P chats", () => {
+test("message menu offers Copy message link outside local P2P chats", () => {
   const src = readFileSync(new URL("../app/js/chat-view.js", import.meta.url), "utf8");
-  assert.match(src, /label: "Copy message mention"/);
+  assert.match(src, /label: "Copy message link"/);
   const rpc = readFileSync(new URL("../app/js/rpc-core.js", import.meta.url), "utf8");
   assert.match(rpc, /"get_message_ref"/);
   assert.match(rpc, /"find_message_by_ref"/);
@@ -77,7 +77,7 @@ test("message menu offers Copy message mention outside local P2P chats", () => {
 test("strings exist in ru and fr", () => {
   for (const lang of ["ru", "fr"]) {
     const pack = JSON.parse(readFileSync(new URL(`../app/locales/${lang}.json`, import.meta.url), "utf8"));
-    for (const k of ["Copy message mention", "Message not available on this device", "Go to mentioned message"]) {
+    for (const k of ["Copy message link", "Message not available on this device", "Go to mentioned message"]) {
       assert.ok(pack[k], `${lang}: ${k}`);
     }
   }

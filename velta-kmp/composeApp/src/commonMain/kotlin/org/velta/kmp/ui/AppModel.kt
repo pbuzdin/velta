@@ -6777,7 +6777,7 @@ class AppModel(
         return messageRefToken(ref)
     }
 
-    /** #924: sheet action "Copy message mention": resolve the token, then
+    /** #924: sheet action "Copy message link": resolve the token, then
      *  hand it to [write] (the clipboard) — or say the copy failed. */
     fun copyMessageMention(m: org.velta.kmp.core.MessageObject, write: (String) -> Unit) {
         scope.launch {

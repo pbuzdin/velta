@@ -4221,7 +4221,7 @@ export class ChatView {
     // has no Message-ID; the copy then reports it. Local P2P chats keep
     // their own store without Message-IDs.
     if (!this.chat?.isP2p && typeof this.core.getMessageRef === "function" && !m.isInfo) {
-      items.push({ label: "Copy message mention", short: t("Mention"), pair: "text", icon: ICO.copy, onClick: () => this._copyMessageMention(m) });
+      items.push({ label: "Copy message link", pair: "text", icon: ICO.copy, onClick: () => this._copyMessageMention(m) });
     }
     if (m.text && touch) items.push({ label: "Select text", pair: "text", icon: ICO.selectText, onClick: () => this._selectMessageText(m.id) });
     if (!p2pg) items.push(
