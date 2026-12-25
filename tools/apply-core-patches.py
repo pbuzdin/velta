@@ -17483,6 +17483,245 @@ async fn test_velta_retry_cols_complete_a_partial_upgrade() -> Result<()> {
 """,
     ),
 
+    dict(
+        id="#898 no-relay state fields (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="pub(crate) velta_no_relay: bool,",
+        anchor="""    pub(crate) velta_reply_code: Option<u16>,
+}
+""",
+        where="replace",
+        text="""    pub(crate) velta_reply_code: Option<u16>,
+
+    /// An unbound row of this pass dialed every candidate and none accepted.
+    /// The other unbound rows would dial the same relays, so they wait (#898).
+    pub(crate) velta_no_relay: bool,
+
+    /// Unix time of the first of the passes in a row that ended with
+    /// `velta_no_relay`. The pause between them grows with it.
+    pub(crate) velta_no_relay_since: Option<i64>,
+}
+""",
+    ),
+    dict(
+        id="#898 no-relay pause (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="fn velta_no_relay_wait(",
+        anchor="""/// Ids whose `next_attempt_at` has arrived. A future stamp is not a dial.
+""",
+        where="before",
+        text="""/// Seconds until the next pass while no relay accepts a connection: as long
+/// as the outage has lasted, so the pause doubles, within 30 s and the cap of
+/// `velta_backoff_secs`. An IMAP login, a new message and `maybe_network`
+/// still wake the loop at once (#898).
+fn velta_no_relay_wait(since: i64, now: i64) -> u64 {
+    let lasted = now.saturating_sub(since).clamp(30, 600);
+    u64::try_from(lasted).unwrap_or(30)
+}
+
+""",
+    ),
+    dict(
+        id="#898 one unbound miss per pass (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="if smtp.velta_no_relay && !velta_bound {",
+        anchor="""    let velta_bound = smtp.velta_only.is_some();
+    if let Err(err) = smtp
+""",
+        where="replace",
+        text="""    let velta_bound = smtp.velta_only.is_some();
+    if smtp.velta_no_relay && !velta_bound {
+        return Ok(SendOutcome::NoRelayAvailable);
+    }
+    if let Err(err) = smtp
+""",
+    ),
+    dict(
+        id="#898 note the unbound miss (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="smtp.velta_no_relay |= !velta_bound",
+        anchor="""        smtp.last_send_error = Some(format!("{err:#}"));
+        if context.velta_known_offline() || context.get_connectivity() == Connectivity::NotConnected
+""",
+        where="replace",
+        text="""        smtp.last_send_error = Some(format!("{err:#}"));
+        smtp.velta_no_relay |= !velta_bound && smtp.velta_connect_attempts > 0;
+        if context.velta_known_offline() || context.get_connectivity() == Connectivity::NotConnected
+""",
+    ),
+    dict(
+        id="#898 forget the outage while offline (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied='connection.velta_no_relay_since = None;\n        if velta_has_queued_work',
+        anchor="""    // Known-offline is an IMAP error on every relay (a failed connect or
+    // maybe_network_lost), not "IO just started". Do not dial. The next
+    // IMAP login or maybe_network wakes the loop. Ok() would park it without
+    // a timer, so queued work also looks again by itself (#898).
+    if context.velta_known_offline() {
+        if velta_has_queued_work(context).await? {
+""",
+        where="replace",
+        text="""    connection.velta_no_relay = false;
+    // Known-offline is an IMAP error on every relay (a failed connect or
+    // maybe_network_lost), not "IO just started". Do not dial. The next
+    // IMAP login or maybe_network wakes the loop. Ok() would park it without
+    // a timer, so queued work also looks again by itself (#898).
+    if context.velta_known_offline() {
+        connection.velta_no_relay_since = None;
+        if velta_has_queued_work(context).await? {
+""",
+    ),
+    dict(
+        id="#898 growing pause, no read receipts (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="let look_again = if connection.velta_no_relay {",
+        anchor="""    // although by slow sending, ratelimit may have been expired meanwhile,
+    // do not attempt to send MDNs if ratelimited happened before on status-updates/sync:
+    // instead, let the caller recall this function so that more important status-updates/sync are sent out.
+    if !ratelimited {
+""",
+        where="replace",
+        text="""    let look_again = if connection.velta_no_relay {
+        let now = crate::tools::time();
+        velta_no_relay_wait(*connection.velta_no_relay_since.get_or_insert(now), now)
+    } else {
+        connection.velta_no_relay_since = None;
+        30
+    };
+
+    // although by slow sending, ratelimit may have been expired meanwhile,
+    // do not attempt to send MDNs if ratelimited happened before on status-updates/sync:
+    // instead, let the caller recall this function so that more important status-updates/sync are sent out.
+    // An MDN would dial the relays that just refused once more (#898).
+    if !ratelimited && !connection.velta_no_relay {
+""",
+    ),
+    dict(
+        id="#898 the earlier of both clocks (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="let secs = if connection.velta_no_relay {",
+        anchor="""        let secs = u64::try_from(at.saturating_sub(crate::tools::time())).unwrap_or(1);
+""",
+        where="after",
+        text="""        // The unbound rows have no stamp of their own.
+        let secs = if connection.velta_no_relay {
+            secs.min(look_again)
+        } else {
+            secs
+        };
+""",
+    ),
+    dict(
+        id="#898 pause of unscheduled rows (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="return Err(VeltaDeferred(look_again).into());",
+        anchor="""    if left > 0 {
+        // Tried and not scheduled (offline, or no relay). Look again later.
+        // Counters did not move.
+        return Err(VeltaDeferred(30).into());
+""",
+        where="replace",
+        text="""    if left > 0 || connection.velta_no_relay {
+        // Tried and not scheduled (offline, or no relay). Look again later.
+        // Counters did not move.
+        return Err(VeltaDeferred(look_again).into());
+""",
+    ),
+    dict(
+        id="#898 SMTP outage test (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="async fn test_velta_smtp_outage_dials_once_per_pass()",
+        anchor="""async fn sorted_transport_ids(t: &TestContext) -> Result<Vec<u32>> {
+""",
+        where="before",
+        text="""/// Velta #898: SMTP is down while IMAP is up. One pass dials each relay once,
+/// however many rows wait, and the pause grows with the outage up to a cap.
+/// A bound row still gets its own attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    transport::add_pseudo_transport(alice, "bar@example.net").await?;
+
+    // The SMTP server drops connections before the greeting.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let down_port = listener.local_addr()?.port();
+    let dials = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = dials.clone();
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    velta_use_local_servers(alice, 1, down_port).await?;
+    let store = crate::scheduler::ConnectivityStore::default();
+    store.set_idle(alice);
+    *alice.connectivities.lock() = vec![store];
+
+    for text in ["one", "two", "three"] {
+        let mut msg = crate::message::Message::new_text(text.to_string());
+        crate::chat::send_msg(alice, chat_id, &mut msg).await?;
+    }
+    let mdn = "INSERT INTO smtp_mdns (msg_id, from_id, rfc724_mid) VALUES (1, 1, 'a@b')";
+    alice.sql.execute(mdn, ()).await?;
+
+    let mut smtp = super::Smtp::new();
+    let wait = async |smtp: &mut super::Smtp| {
+        let err = super::send_smtp_messages(alice, smtp).await.unwrap_err();
+        err.downcast_ref::<super::VeltaDeferred>().map(|w| w.0)
+    };
+    // Two relays, one dial each. The read receipt does not dial again.
+    let first = wait(&mut smtp).await;
+    assert_eq!(dials.swap(0, Ordering::SeqCst), 2);
+    assert_eq!(first, Some(30));
+
+    // Woken early: the pause does not grow by the number of passes.
+    assert_eq!(wait(&mut smtp).await, Some(30));
+    crate::tools::SystemTime::shift(Duration::from_secs(100));
+    assert!(matches!(wait(&mut smtp).await, Some(100..130)));
+    crate::tools::SystemTime::shift(Duration::from_secs(3600));
+    assert_eq!(wait(&mut smtp).await, Some(600));
+    assert_eq!(dials.swap(0, Ordering::SeqCst), 6);
+
+    // A bound row behind them has its own counter, and its backoff is the
+    // earlier wake.
+    let mut bound = crate::message::Message::new_text("bound".to_string());
+    crate::chat::send_msg(alice, chat_id, &mut bound).await?;
+    bound
+        .param
+        .set(crate::param::Param::VeltaSmtpBind, "bar@example.net");
+    bound.update_param(alice).await?;
+    assert!(matches!(wait(&mut smtp).await, Some(1..30)));
+    assert_eq!(dials.swap(0, Ordering::SeqCst), 3);
+    let fails = "SELECT connect_failures_bound FROM smtp2 WHERE msg_id=?";
+    assert_eq!(alice.sql.count(fails, (bound.id,)).await?, 1);
+
+    // SMTP is back: everything goes out in one pass.
+    alice.sql.execute("DELETE FROM smtp_mdns", ()).await?;
+    crate::tools::SystemTime::shift(Duration::from_secs(60));
+    let (smtp_port, taken) = velta_smtp_server().await?;
+    velta_use_local_servers(alice, 1, smtp_port).await?;
+    super::send_smtp_messages(alice, &mut smtp).await?;
+    assert_eq!(taken.load(Ordering::SeqCst), 4);
+
+    // The next outage starts from the short pause.
+    smtp.disconnect();
+    velta_use_local_servers(alice, 1, down_port).await?;
+    let mut msg = crate::message::Message::new_text("next".to_string());
+    crate::chat::send_msg(alice, chat_id, &mut msg).await?;
+    assert_eq!(wait(&mut smtp).await, Some(30));
+    alice.assert_warns_or_errors(&["SMTP"]).await;
+    Ok(())
+}
+
+""",
+    ),
+
 ]
 
 
