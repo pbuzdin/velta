@@ -137,6 +137,27 @@ fn send_db_key(stdin: &mut impl std::io::Write, key: Option<&str>) -> std::io::R
     res
 }
 
+/// Apply the selected SOCKS5 proxy / WebSocket transport and WAIT for it, at
+/// boot and again after an unlock (a locked boot reads the sealed lists as
+/// empty): the page starts IO right after, and IO started earlier would reach
+/// the relay directly (or a dead local port). Bounded, so a hung transport
+/// cannot hold the page back forever.
+#[cfg(not(target_os = "android"))]
+pub(crate) async fn boot_transports(app: &tauri::AppHandle) {
+    let host = Host::from_app(app);
+    let boots = async {
+        crate::proxy::boot_now(&host).await;
+        crate::ws_transport::boot_now(&host).await;
+        // The WebSocket transport publishes its local proxy while it boots;
+        // write it into the profiles too.
+        #[cfg(windows)]
+        crate::proxy::boot_now(&host).await;
+    };
+    if tokio::time::timeout(TRANSPORT_BOOT_TIMEOUT, boots).await.is_err() {
+        crate::log("boot: transports not applied within the bound; continuing");
+    }
+}
+
 /// Spawn (or respawn) the rpc-server sidecar. The DEK goes over the child's
 /// stdin (`--db-key-stdin`), never its environment. The
 /// reader thread rides each spawn; the child stays in SIDECAR_CHILD so the
@@ -281,25 +302,7 @@ pub(crate) fn spawn_sidecar(app: &tauri::AppHandle, key: Option<String>, first: 
             // and the WebSocket transport talk to the core (`sidecar_call`),
             // and their answers arrive through it.
             if first {
-                // Apply the selected SOCKS5 proxy / WebSocket transport and
-                // WAIT for it: the page may start IO as soon as the boot is
-                // `Ready`, and IO started earlier would reach the relay
-                // directly (or a dead local port). Bounded, so a hung
-                // transport cannot hold the page back forever.
-                tauri::async_runtime::block_on(async {
-                    let host = Host::from_app(app);
-                    let boots = async {
-                        crate::proxy::boot_now(&host).await;
-                        crate::ws_transport::boot_now(&host).await;
-                        // The WebSocket transport publishes its local proxy
-                        // while it boots; write it into the profiles too.
-                        #[cfg(windows)]
-                        crate::proxy::boot_now(&host).await;
-                    };
-                    if tokio::time::timeout(TRANSPORT_BOOT_TIMEOUT, boots).await.is_err() {
-                        crate::log("boot: transports not applied within the bound; continuing");
-                    }
-                });
+                tauri::async_runtime::block_on(boot_transports(app));
                 crate::log("boot: transports booted");
             }
             // Only now may the page's rpc() start IO: stdin was swapped in
