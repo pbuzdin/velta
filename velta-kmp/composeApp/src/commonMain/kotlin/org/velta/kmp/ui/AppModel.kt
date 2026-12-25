@@ -6492,6 +6492,8 @@ class AppModel(
                 if (transferGen == gen) secondDeviceError = t.message ?: t.toString()
             } finally {
                 if (transferGen == gen && secondDeviceError == null) {
+                    // The sheet is going: the scanner is a bound UDP socket.
+                    stopLanTransferScan()
                     secondDeviceOpen = false
                     secondDeviceQr = null
                     if (imexKind == "send") imexKind = null
