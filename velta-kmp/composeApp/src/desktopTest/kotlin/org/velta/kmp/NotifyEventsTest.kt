@@ -387,7 +387,11 @@ class NotifyEventsTest {
         val f = started(script())
         try {
             f.model.openFromNotification(2, 5)
-            withTimeout(5_000) { while (f.model.screen !is AppModel.Screen.Chat) yield() }
+            // openChat sets the screen and only then clears the chat's
+            // notification, so wait for both before asserting on either.
+            withTimeout(5_000) {
+                while (f.model.screen !is AppModel.Screen.Chat || (2L to 5L) !in f.notifier.cancelled) yield()
+            }
             assertEquals(2L, f.model.accountId)
             assertEquals(5L, (f.model.screen as AppModel.Screen.Chat).chatId)
             assertTrue(f.transport.requests.any { "\"select_account\"" in it && "\"params\":[2]" in it })
