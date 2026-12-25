@@ -72,8 +72,6 @@ pub struct UnlockOptions {
     pub db_key_stdin: bool,
     /// Allow the masked prompt when no key is found elsewhere.
     pub interactive: bool,
-    /// Allow creating a brand-new profile directory when accounts.toml does not exist yet.
-    pub allow_new: bool,
 }
 
 /// Obtain the DEK without ever taking it from argv or the environment.
@@ -122,58 +120,180 @@ fn install_core_key(key: Option<&DbKey>) {
     }
 }
 
-/// Obtain or initialize a DEK for a brand-new profile directory.
-fn obtain_new_profile_key(opts: &UnlockOptions) -> Result<Option<DbKey>> {
-    if opts.db_key_stdin {
-        return Ok(Some(security::key_from_stdin()?));
-    }
-    if let Some(key) = security::key_from_keyring() {
-        return Ok(Some(key));
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        let key = DbKey::generate()?;
-        if security::save_key_to_keyring(&key).is_ok() {
-            return Ok(Some(key));
+/// Where a new profile's database key comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewKeyPlan {
+    /// `--db-key-stdin`.
+    Stdin,
+    /// The OS keyring already holds Velta's key: reuse it, never replace it.
+    KeyringExisting,
+    /// The OS keyring works but is empty: generate a key and store it there.
+    KeyringCreate,
+    /// No keyring: ask on the terminal (a typed key, or Enter to generate one
+    /// that is shown once).
+    Prompt,
+    /// No keyring, and prompting is off or impossible.
+    Impossible,
+}
+
+pub fn plan_new_key(
+    db_key_stdin: bool,
+    keyring_has_key: Option<bool>,
+    can_prompt: bool,
+) -> NewKeyPlan {
+    if db_key_stdin {
+        NewKeyPlan::Stdin
+    } else {
+        match keyring_has_key {
+            Some(true) => NewKeyPlan::KeyringExisting,
+            Some(false) => NewKeyPlan::KeyringCreate,
+            None if can_prompt => NewKeyPlan::Prompt,
+            None => NewKeyPlan::Impossible,
         }
-        eprintln!("velta: OS keyring unavailable; new profile will be stored unencrypted (pass --db-key-stdin to encrypt).");
-        Ok(None)
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        if opts.interactive {
-            if let Some(key) = security::key_from_prompt(
-                "Optional 64-hex database key for this new profile (Enter to skip): ",
-            )? {
-                return Ok(Some(key));
+}
+
+fn no_keyring_error() -> anyhow::Error {
+    anyhow!(
+        "Creating an encrypted profile needs a database key, and no OS keyring is available.\n\
+         Run interactively to enter or generate a key, or pipe one with --db-key-stdin \
+         (64 hex characters, for example from `head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'`).\n\
+         Keep that key: it is needed every time this profile is opened."
+    )
+}
+
+/// Key for a profile that has no account database yet (brand-new data dir,
+/// or an accounts root without accounts). The new account is then encrypted
+/// at creation by the core, like in the desktop app.
+fn new_profile_key(opts: &UnlockOptions) -> Result<DbKey> {
+    if opts.db_key_stdin {
+        return security::key_from_stdin();
+    }
+    let lookup = security::keyring_lookup();
+    let has = match &lookup {
+        security::KeyringLookup::Found(_) => Some(true),
+        security::KeyringLookup::Empty => Some(false),
+        security::KeyringLookup::Unavailable => None,
+    };
+    let can_prompt = opts.interactive
+        && (std::io::IsTerminal::is_terminal(&std::io::stdin())
+            || std::fs::File::open("/dev/tty").is_ok());
+    match plan_new_key(false, has, can_prompt) {
+        NewKeyPlan::Stdin => unreachable!(),
+        NewKeyPlan::KeyringExisting => match lookup {
+            security::KeyringLookup::Found(k) => Ok(k),
+            _ => unreachable!(),
+        },
+        NewKeyPlan::KeyringCreate => {
+            let key = security::generate_key()?;
+            if security::keyring_store(&key) {
+                eprintln!("velta: generated a database key and saved it in the OS keyring.");
+                return Ok(key);
+            }
+            // Keyring refused the write: fall back to the terminal if we can.
+            if can_prompt {
+                prompt_new_key()
+            } else {
+                Err(no_keyring_error())
             }
         }
-        Ok(None)
+        NewKeyPlan::Prompt => prompt_new_key(),
+        NewKeyPlan::Impossible => Err(no_keyring_error()),
+    }
+}
+
+fn prompt_new_key() -> Result<DbKey> {
+    let Some(answer) = security::read_masked_line(
+        "New profile database key (64 hex chars, input hidden; press Enter to generate one): ",
+    )?
+    else {
+        return Err(no_keyring_error());
+    };
+    if answer.trim().is_empty() {
+        let key = security::generate_key()?;
+        // Shown once, on stderr, never written to disk or logs.
+        eprintln!(
+            "\nGenerated database key (shown only now, save it somewhere safe):\n{}\n\
+             Velta asks for this key whenever it opens this profile and no OS keyring has it.\n",
+            key.hex()
+        );
+        // Wait, so the key can be saved before the TUI's alternate screen
+        // hides it. The answer is discarded.
+        let _ = security::read_masked_line("Press Enter once you have saved the key: ")?;
+        return Ok(key);
+    }
+    security::DbKey::parse(&answer)
+        .ok_or_else(|| anyhow!("that is not a 256-bit hex database key; nothing was created"))
+}
+
+/// A missing profile can be created only by `create` and `tui`, and only
+/// where the core itself would create one: the root is missing or empty.
+fn creatable_root(root: &Path) -> Result<()> {
+    match std::fs::read_dir(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", root.display())),
+        Ok(mut rd) => {
+            if rd.next().is_none() {
+                Ok(())
+            } else {
+                bail!(
+                    "{} exists but has no accounts.toml; refusing to create a profile there.",
+                    sanitize_line(&root.display().to_string())
+                )
+            }
+        }
     }
 }
 
 /// Resolve the key before the async runtime starts.
-pub fn prepare_key(data_dir: &Path, opts: &UnlockOptions) -> Result<Option<DbKey>> {
+///
+/// `allow_create`: `create`, `receive` and `tui` may set up a brand-new profile.
+/// Returns the key, if any.
+pub fn prepare_key(
+    data_dir: &Path,
+    opts: &UnlockOptions,
+    allow_create: bool,
+) -> Result<Option<DbKey>> {
     let root = resolve_accounts_root(data_dir);
-    if !root.join("accounts.toml").is_file() {
-        if !opts.allow_new {
+    let exists = root.join("accounts.toml").is_file();
+    if !exists {
+        if !allow_create {
             bail!(
-                "No Velta profile found at {} (no accounts.toml). Pass --data-dir <path>.",
+                "No Velta profile found at {} (no accounts.toml). Pass --data-dir <path>, \
+                 or create one with `velta create --auto`.",
                 sanitize_line(&root.display().to_string())
             );
         }
-        std::fs::create_dir_all(&root)
-            .with_context(|| format!("creating profile directory {}", root.display()))?;
-        security::ensure_profile_free(&root)?;
-        let key = obtain_new_profile_key(opts)?;
-        install_core_key(key.as_ref());
-        return Ok(key);
+        creatable_root(&root)?;
+        let key = new_profile_key(opts)?;
+        install_core_key(Some(&key));
+        return Ok(Some(key));
     }
     security::ensure_profile_free(&root)?;
     security::ensure_upgrade_finished(&root)?;
+    // An existing profile without any account database gets its first
+    // account encrypted too, when this command may create accounts.
+    if allow_create && !security::has_account_db(&root) && !opts.db_key_stdin {
+        let key = new_profile_key(opts)?;
+        install_core_key(Some(&key));
+        return Ok(Some(key));
+    }
+    if allow_create && !security::has_account_db(&root) && opts.db_key_stdin {
+        let key = security::key_from_stdin()?;
+        install_core_key(Some(&key));
+        return Ok(Some(key));
+    }
     let key = obtain_key(&root, opts)?;
     install_core_key(key.as_ref());
     Ok(key)
+}
+
+/// Mark a freshly created accounts root as Velta-encrypted storage, as the
+/// desktop app does. Only when the marker is absent.
+pub fn mark_encrypted_storage(root: &Path) {
+    if velta_dbkey::read_storage_mode(root).is_none() {
+        let _ = velta_dbkey::write_storage_mode(root, velta_dbkey::StorageMode::VeltaEncrypted);
+    }
 }
 
 impl Client {
@@ -221,7 +341,7 @@ impl Client {
                 continue;
             };
             // Sanitized here so `--json` output is clean too.
-            let addr = sanitize_line(&ctx.get_config(Config::Addr).await?.unwrap_or_default());
+            let addr = sanitize_line(&self_addr(&ctx).await);
             let name = sanitize_line(
                 &ctx.get_config(Config::Displayname)
                     .await?
@@ -546,6 +666,208 @@ pub async fn is_contact_request(ctx: &Context, chat: u32) -> bool {
         .unwrap_or(true)
 }
 
+/// The account's address: the first transport's address. The legacy
+/// `addr` config is no longer written by the core for new accounts.
+async fn self_addr(ctx: &Context) -> String {
+    ctx.get_primary_self_addr().await.unwrap_or_default()
+}
+
+/// A newly created, configured account.
+#[derive(Debug, Clone)]
+pub struct CreatedAccount {
+    pub id: u32,
+    pub addr: String,
+    pub name: String,
+    pub relay: String,
+}
+
+/// Progress and cancellation for account creation.
+pub struct CreateControl {
+    /// Receives short progress lines (already safe to show).
+    pub progress: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    /// Set to true to cancel; creation then rolls the new account back.
+    pub cancel: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+impl CreateControl {
+    pub fn none() -> Self {
+        Self {
+            progress: None,
+            cancel: None,
+        }
+    }
+
+    fn report(&self, msg: impl Into<String>) {
+        if let Some(tx) = &self.progress {
+            let _ = tx.send(msg.into());
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| *c.borrow())
+    }
+}
+
+/// Longest display name accepted.
+const MAX_NAME: usize = 200;
+
+pub fn clean_display_name(name: Option<&str>) -> Result<Option<String>> {
+    let Some(n) = name else { return Ok(None) };
+    let n = sanitize_line(n).trim().to_string();
+    if n.is_empty() {
+        return Ok(None);
+    }
+    if n.chars().count() > MAX_NAME {
+        bail!("the display name is longer than {MAX_NAME} characters");
+    }
+    Ok(Some(n))
+}
+
+async fn relay_of(ctx: &Context) -> String {
+    if let Ok(transports) = ctx.list_transports().await {
+        if let Some(t) = transports.first() {
+            if let Some((_, host)) = t.addr.rsplit_once('@') {
+                return sanitize_line(host);
+            }
+        }
+    }
+    String::new()
+}
+
+/// Create and configure a new account. On any failure or cancellation the
+/// newly added account is removed again, so no unconfigured account is left.
+pub async fn create_account(
+    client: &mut Client,
+    relay: &crate::relay::RelayChoice,
+    display_name: Option<&str>,
+    control: &CreateControl,
+) -> Result<CreatedAccount> {
+    let display_name = clean_display_name(display_name)?;
+    let id = client
+        .accounts
+        .add_account()
+        .await
+        .context("adding an account")?;
+    let result = configure_new(client, id, relay, display_name.as_deref(), control).await;
+    match result {
+        Ok(created) => {
+            let _ = client.accounts.select_account(id).await;
+            Ok(created)
+        }
+        Err(e) => {
+            if let Some(ctx) = client.accounts.get_account(id) {
+                ctx.stop_io().await;
+            }
+            match client.accounts.remove_account(id).await {
+                Ok(()) => Err(e),
+                Err(r) => Err(e.context(format!(
+                    "also failed to remove the unfinished account {id}: {r:#}"
+                ))),
+            }
+        }
+    }
+}
+
+async fn configure_new(
+    client: &Client,
+    id: u32,
+    relay: &crate::relay::RelayChoice,
+    display_name: Option<&str>,
+    control: &CreateControl,
+) -> Result<CreatedAccount> {
+    let ctx = client
+        .accounts
+        .get_account(id)
+        .ok_or_else(|| anyhow!("the new account {id} disappeared"))?;
+    if let Some(name) = display_name {
+        ctx.set_config(Config::Displayname, Some(name))
+            .await
+            .context("setting the display name")?;
+    }
+    if control.cancelled() {
+        bail!("account creation cancelled");
+    }
+    control.report(match relay {
+        crate::relay::RelayChoice::Auto => "Looking for the fastest relay…".to_string(),
+        crate::relay::RelayChoice::Link(l) => {
+            format!("Creating the account on {}…", crate::relay::relay_label(l))
+        }
+    });
+
+    // Forward ConfigureProgress of this account as progress lines.
+    let emitter = ctx.get_event_emitter();
+    let progress_tx = control.progress.clone();
+    let progress_task = tokio::spawn(async move {
+        let Some(tx) = progress_tx else { return };
+        while let Some(ev) = emitter.recv().await {
+            if ev.id != id {
+                continue;
+            }
+            if let EventType::ConfigureProgress { progress, comment } = ev.typ {
+                let line = match comment {
+                    Some(c) if !c.trim().is_empty() => sanitize_line(&c),
+                    _ if progress == 0 => "configuration failed".to_string(),
+                    _ => format!("Configuring… {}%", progress / 10),
+                };
+                let _ = tx.send(line);
+            }
+        }
+    });
+
+    let configure = async {
+        match relay {
+            crate::relay::RelayChoice::Auto => ctx.init_transports(None).await,
+            crate::relay::RelayChoice::Link(link) => ctx.add_transport_from_qr(link).await,
+        }
+    };
+    let mut configure = std::pin::pin!(configure);
+    // Cancellation is polled, not only awaited: a cancel that lands before
+    // the core registers its ongoing process would otherwise be missed.
+    let outcome: Result<()> = loop {
+        tokio::select! {
+            r = &mut configure => break r,
+            _ = tokio::time::sleep(Duration::from_millis(200)), if control.cancel.is_some() => {
+                if control.cancelled() {
+                    ctx.stop_ongoing().await;
+                }
+            }
+        }
+    };
+    progress_task.abort();
+
+    if control.cancelled() {
+        bail!("account creation cancelled");
+    }
+    outcome.context("configuring the new account")?;
+    if !ctx.is_configured().await? {
+        bail!("the new account was not configured");
+    }
+    control.report("Configured.");
+    Ok(CreatedAccount {
+        id,
+        addr: sanitize_line(&self_addr(&ctx).await),
+        name: sanitize_line(
+            &ctx.get_config(Config::Displayname)
+                .await?
+                .unwrap_or_default(),
+        ),
+        relay: relay_of(&ctx).await,
+    })
+}
+
+/// Ids of accounts that have at least one transport.
+pub async fn configured_account_ids(client: &Client) -> Vec<u32> {
+    let mut out = Vec::new();
+    for id in client.accounts.get_all() {
+        if let Some(ctx) = client.accounts.get_account(id) {
+            if ctx.is_configured().await.unwrap_or(false) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,6 +886,73 @@ mod tests {
             resolve_accounts_root(&p.join("accounts")),
             p.join("accounts")
         );
+    }
+
+    #[test]
+    fn new_profile_key_plan() {
+        use NewKeyPlan::*;
+        assert_eq!(plan_new_key(true, None, false), Stdin);
+        assert_eq!(plan_new_key(true, Some(true), true), Stdin);
+        assert_eq!(plan_new_key(false, Some(true), false), KeyringExisting);
+        assert_eq!(plan_new_key(false, Some(false), false), KeyringCreate);
+        assert_eq!(plan_new_key(false, None, true), Prompt);
+        assert_eq!(plan_new_key(false, None, false), Impossible);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_creation_leaves_no_account() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = Client::open(d.path()).await.unwrap();
+        let root = client.root().to_path_buf();
+        assert!(root.join("accounts.toml").is_file());
+        // Rejected by the core before any network traffic.
+        let bad = crate::relay::RelayChoice::Link("dclogin:nobody@invalid.invalid/?p=x".into());
+        let err = create_account(&mut client, &bad, Some("Nobody"), &CreateControl::none())
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("configuring"), "{err:#}");
+        assert!(client.accounts.get_all().is_empty());
+        assert!(configured_account_ids(&client).await.is_empty());
+        let toml = std::fs::read_to_string(root.join("accounts.toml")).unwrap();
+        assert!(!toml.contains("dir ="), "{toml}");
+        let dirs = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .count();
+        assert_eq!(dirs, 0, "account directory left behind");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_creation_leaves_no_account() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = Client::open(&d.path().join("accounts")).await.unwrap();
+        let (_tx, rx) = tokio::sync::watch::channel(true);
+        let control = CreateControl {
+            progress: None,
+            cancel: Some(rx),
+        };
+        let err = create_account(
+            &mut client,
+            &crate::relay::RelayChoice::Auto,
+            None,
+            &control,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("cancelled"), "{err:#}");
+        assert!(client.accounts.get_all().is_empty());
+    }
+
+    #[test]
+    fn display_names() {
+        assert_eq!(clean_display_name(None).unwrap(), None);
+        assert_eq!(clean_display_name(Some("  ")).unwrap(), None);
+        assert_eq!(
+            clean_display_name(Some(" A\x1b[31mb ")).unwrap().as_deref(),
+            Some("Ab")
+        );
+        assert!(clean_display_name(Some(&"x".repeat(201))).is_err());
     }
 
     #[test]

@@ -163,19 +163,293 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         app.status = format!("graphics: {}", g.protocol_name());
     }
 
-    let res = event_loop(
-        &mut term,
-        &mut app,
-        client,
-        #[cfg(feature = "graphics")]
-        gfx.as_ref(),
-    )
+    let res = async {
+        // No configured account yet: offer to create one instead of failing.
+        if core_client::configured_account_ids(client).await.is_empty() {
+            match onboard(&mut term, client).await? {
+                Some(id) => app.account = Some(id),
+                None => return Ok(()),
+            }
+        }
+        event_loop(
+            &mut term,
+            &mut app,
+            client,
+            #[cfg(feature = "graphics")]
+            gfx.as_ref(),
+        )
+        .await
+    }
     .await;
 
     client.accounts.stop_io().await;
     discard_pending_input();
     drop(guard);
     res
+}
+
+// ---------------------------------------------------------------------------
+// Onboarding: create the first account
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObField {
+    Choice,
+    Relay,
+    Name,
+}
+
+struct Onboard {
+    /// false = autopick, true = custom relay.
+    custom: bool,
+    relay: String,
+    name: String,
+    field: ObField,
+    status: String,
+    busy: bool,
+}
+
+impl Onboard {
+    fn fields(&self) -> Vec<ObField> {
+        if self.custom {
+            vec![ObField::Choice, ObField::Relay, ObField::Name]
+        } else {
+            vec![ObField::Choice, ObField::Name]
+        }
+    }
+
+    fn step(&mut self, forward: bool) {
+        let f = self.fields();
+        let i = f.iter().position(|x| *x == self.field).unwrap_or(0);
+        let n = f.len();
+        self.field = f[if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        }];
+    }
+
+    fn choice(&self) -> Result<crate::relay::RelayChoice> {
+        if self.custom {
+            crate::relay::parse_relay(&self.relay)
+        } else {
+            Ok(crate::relay::RelayChoice::Auto)
+        }
+    }
+}
+
+fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
+    let active = Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let mark = |on: bool| if on { "(•) " } else { "( ) " };
+    let field_style = |fld: ObField| {
+        if ob.field == fld && !ob.busy {
+            active
+        } else {
+            Style::default()
+        }
+    };
+    let mut lines = vec![
+        Line::from(Span::styled(
+            "Welcome to Velta",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from("This profile has no account yet. Create one:"),
+        Line::default(),
+        Line::from(vec![
+            Span::styled(
+                format!("{}Autopick fastest relay", mark(!ob.custom)),
+                field_style(ObField::Choice),
+            ),
+            Span::raw("    "),
+            Span::styled(
+                format!("{}Custom relay", mark(ob.custom)),
+                field_style(ObField::Choice),
+            ),
+        ]),
+    ];
+    if ob.custom {
+        lines.push(Line::from(vec![
+            Span::raw("Relay:  "),
+            Span::styled(
+                format!("{}▏", crate::security::sanitize_line(&ob.relay)),
+                field_style(ObField::Relay),
+            ),
+        ]));
+        lines.push(Line::from(Span::styled(
+            "        domain, https:// URL, or dcaccount:/dclogin: link",
+            dim,
+        )));
+    }
+    lines.push(Line::from(vec![
+        Span::raw("Name:   "),
+        Span::styled(
+            format!("{}▏", crate::security::sanitize_line(&ob.name)),
+            field_style(ObField::Name),
+        ),
+        Span::styled("  (optional)", dim),
+    ]));
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        if ob.busy {
+            "Esc / Ctrl+C: cancel creation"
+        } else {
+            "Tab / ↑↓: move   ←→: choose relay mode   Enter: create   Esc / Ctrl+C: quit"
+        },
+        dim,
+    )));
+    lines.push(Line::default());
+    lines.push(Line::from(crate::security::sanitize_terminal_text(
+        &ob.status, true,
+    )));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Velta · new account ");
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        f.area(),
+    );
+}
+
+/// Returns the new account id, or None when the user quit.
+async fn onboard(term: &mut Term, client: &mut Client) -> Result<Option<u32>> {
+    let mut ob = Onboard {
+        custom: false,
+        relay: String::new(),
+        name: String::new(),
+        field: ObField::Choice,
+        status: String::new(),
+        busy: false,
+    };
+    let mut input = EventStream::new();
+    loop {
+        term.draw(|f| draw_onboard(f, &ob))?;
+        let ev = input.next().await;
+        let key = match ev {
+            Some(Ok(Event::Key(k))) if k.kind != KeyEventKind::Release => k,
+            Some(Ok(Event::Paste(text))) if !ob.busy => {
+                let text: String = text.chars().filter(|c| !c.is_control()).collect();
+                match ob.field {
+                    ObField::Relay => ob.relay.push_str(text.trim()),
+                    ObField::Name => ob.name.push_str(&text),
+                    ObField::Choice => {}
+                }
+                continue;
+            }
+            Some(Ok(_)) => continue,
+            Some(Err(e)) => return Err(e.into()),
+            None => return Ok(None),
+        };
+        let ctrl_c =
+            key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+        if ctrl_c || key.code == KeyCode::Esc {
+            return Ok(None);
+        }
+        match key.code {
+            KeyCode::Tab | KeyCode::Down => ob.step(true),
+            KeyCode::BackTab | KeyCode::Up => ob.step(false),
+            KeyCode::Left | KeyCode::Right if ob.field == ObField::Choice => {
+                ob.custom = !ob.custom;
+            }
+            KeyCode::Char(' ') if ob.field == ObField::Choice => ob.custom = !ob.custom,
+            KeyCode::Backspace => match ob.field {
+                ObField::Relay => {
+                    ob.relay.pop();
+                }
+                ObField::Name => {
+                    ob.name.pop();
+                }
+                ObField::Choice => {}
+            },
+            KeyCode::Char(c) if !c.is_control() && types_text(&key) => match ob.field {
+                ObField::Relay => ob.relay.push(c),
+                ObField::Name => ob.name.push(c),
+                ObField::Choice => {}
+            },
+            KeyCode::Enter => {
+                let choice = match ob.choice() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        ob.status = format!("{e:#}");
+                        ob.field = ObField::Relay;
+                        continue;
+                    }
+                };
+                ob.busy = true;
+                ob.status = "Creating…".into();
+                let result = run_creation(term, client, &mut ob, &mut input, choice).await;
+                ob.busy = false;
+                match result {
+                    Ok(Some(created)) => return Ok(Some(created)),
+                    Ok(None) => return Ok(None),
+                    Err(e) => {
+                        ob.status = format!(
+                            "Could not create the account: {}",
+                            crate::security::sanitize_terminal_text(&format!("{e:#}"), true)
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Run creation while keeping the screen live. Ok(None): the user cancelled
+/// and chose to leave.
+async fn run_creation(
+    term: &mut Term,
+    client: &mut Client,
+    ob: &mut Onboard,
+    input: &mut EventStream,
+    choice: crate::relay::RelayChoice,
+) -> Result<Option<u32>> {
+    core_client::mark_encrypted_storage(client.root());
+    let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let name = ob.name.clone();
+    let mut quit_after = false;
+    let control = core_client::CreateControl {
+        progress: Some(ptx),
+        cancel: Some(cancel_rx),
+    };
+    let mut creation = Box::pin(core_client::create_account(
+        client,
+        &choice,
+        Some(name.as_str()),
+        &control,
+    ));
+    loop {
+        term.draw(|f| draw_onboard(f, ob))?;
+        tokio::select! {
+            biased;
+            r = &mut creation => {
+                return match r {
+                    Ok(c) => Ok(Some(c.id)),
+                    Err(_) if quit_after => Ok(None),
+                    Err(e) => Err(e),
+                };
+            }
+            Some(line) = prx.recv() => {
+                ob.status = line;
+            }
+            ev = input.next() => {
+                if let Some(Ok(Event::Key(k))) = ev {
+                    if k.kind != KeyEventKind::Release {
+                        let ctrl_c = k.modifiers.contains(KeyModifiers::CONTROL)
+                            && k.code == KeyCode::Char('c');
+                        if ctrl_c || k.code == KeyCode::Esc {
+                            quit_after = true;
+                            ob.status = "Cancelling…".into();
+                            let _ = cancel_tx.send(true);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn selected_chat(app: &App) -> Option<&ChatRow> {

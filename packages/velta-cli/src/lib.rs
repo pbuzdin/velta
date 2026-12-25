@@ -6,5 +6,6 @@ pub mod core_client;
 pub mod graphics;
 pub mod qr;
 pub mod receive;
+pub mod relay;
 pub mod security;
 pub mod tui;
