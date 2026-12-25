@@ -5421,7 +5421,14 @@ function openProfileManagement() {
       try {
         const senderName = state.account?.displayname || state.account?.addr || "Velta";
         const info = await inv("transfer_lan_connect", { receiver, senderName });
-        if (seq !== lanSeq || modalClosed || !accountIsCurrent(epoch)) return;
+        if (seq !== lanSeq || modalClosed || !accountIsCurrent(epoch)) {
+          // The modal closed, the tab changed or the account switched while
+          // connecting. The cancel at close time ran before this session was
+          // stored, so cancel again or the receiver keeps its 6-digit prompt
+          // and confirmation slot busy for up to 120 s.
+          await inv("transfer_lan_cancel").catch(() => {});
+          return;
+        }
         transferPane.innerHTML = `
           <div style="margin-top:10px;padding:12px;border:1px solid var(--hairline);border-radius:10px">
             <p class="pm-hint" style="margin-bottom:8px">${escapeHtml(t("Confirm this 6-digit code matches on {name}:", { name: info.receiverName }))}</p>

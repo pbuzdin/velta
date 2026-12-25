@@ -1,5 +1,6 @@
 //! Minimal two-pane TUI: chat list | message timeline + composer.
 
+use std::collections::HashMap;
 use std::io::{self, stdout, Stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -56,6 +57,11 @@ struct App {
     scroll_up: usize,
     focus: Focus,
     composer: String,
+    /// Chat the text in `composer` belongs to.
+    composer_chat: Option<u32>,
+    /// Unsent drafts of chats that are not open, keyed by chat id, so a
+    /// draft can never follow the selection into another chat.
+    drafts: HashMap<u32, String>,
     status: String,
     account: Option<u32>,
     graphics_on: bool,
@@ -187,6 +193,8 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         scroll_up: 0,
         focus: Focus::Chats,
         composer: String::new(),
+        composer_chat: None,
+        drafts: HashMap::new(),
         status: String::new(),
         account: cli.account,
         graphics_on,
@@ -530,8 +538,40 @@ fn selected_chat(app: &App) -> Option<&ChatRow> {
     app.chat_state.selected().and_then(|i| app.chats.get(i))
 }
 
+/// Keep `composer` tied to the selected chat. When the selection moved (mouse
+/// click or wheel, keys, or a chat list reload), the draft of the chat that
+/// was open is kept under its own chat id and the newly selected chat's own
+/// draft is shown, so Enter can only ever send a draft to the chat it was
+/// written in.
+fn sync_composer_chat(app: &mut App) {
+    let selected = selected_chat(app).map(|c| c.id);
+    if selected == app.composer_chat {
+        return;
+    }
+    if let Some(prev) = app.composer_chat {
+        let text = std::mem::take(&mut app.composer);
+        if text.is_empty() {
+            app.drafts.remove(&prev);
+        } else {
+            app.drafts.insert(prev, text);
+        }
+    }
+    // Otherwise nothing is bound yet: text already in the composer belongs
+    // to the chat that is open now.
+    app.composer_chat = selected;
+    if let Some(id) = selected {
+        if let Some(draft) = app.drafts.remove(&id) {
+            app.composer = draft;
+        }
+    } else {
+        app.composer.clear();
+    }
+}
+
 async fn reload_chats(app: &mut App, client: &Client) -> Result<()> {
     let ctx = client.context(app.account)?;
+    // Bind the draft to the chat that is open before the list can move.
+    sync_composer_chat(app);
     let keep = selected_chat(app).map(|c| c.id);
     app.chats = core_client::list_chats(&ctx).await?;
     let idx = keep
@@ -542,6 +582,8 @@ async fn reload_chats(app: &mut App, client: &Client) -> Result<()> {
     } else {
         app.chat_state.select(Some(idx.min(app.chats.len() - 1)));
     }
+    // The open chat may have disappeared from the list.
+    sync_composer_chat(app);
     Ok(())
 }
 
@@ -676,6 +718,8 @@ async fn event_loop(
     let mut last_reload = Instant::now();
     let mut frame_area = Rect::default();
     loop {
+        // Whatever moved the selection, the composer shows that chat's draft.
+        sync_composer_chat(app);
         term.draw(|f| {
             frame_area = f.area();
             draw(f, app);
@@ -707,6 +751,10 @@ async fn event_loop(
                                     app.chats.clear();
                                     app.msgs.clear();
                                     app.chat_state = ListState::default();
+                                    // Chat ids of the old profile mean nothing now.
+                                    app.composer.clear();
+                                    app.composer_chat = None;
+                                    app.drafts.clear();
                                     client.accounts.start_io().await;
                                     reload_chats(app, client).await?;
                                     reload_msgs(app, client).await?;
@@ -847,6 +895,7 @@ async fn handle_key(
                     app.focus = Focus::Timeline;
                     return Ok(());
                 }
+                sync_composer_chat(app);
                 let text = std::mem::take(&mut app.composer);
                 if !text.trim().is_empty() {
                     if let (Some(chat), Ok(ctx)) = (
@@ -1446,7 +1495,9 @@ async fn select_chat_at(app: &mut App, client: &Client, idx: usize) -> Result<()
     if app.chats.is_empty() || idx >= app.chats.len() {
         return Ok(());
     }
+    sync_composer_chat(app);
     app.chat_state.select(Some(idx));
+    sync_composer_chat(app);
     app.msgs.clear();
     app.scroll_up = 0;
     reload_msgs(app, client).await?;
@@ -1482,6 +1533,11 @@ async fn handle_mouse(app: &mut App, client: &Client, area: Rect, ev: MouseEvent
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
             let up = matches!(ev.kind, MouseEventKind::ScrollUp);
             if rect_has(areas.list_outer, ev.column, ev.row) {
+                // While writing, a wheel over the chat list must not move the
+                // selection away from the chat being written to.
+                if app.focus == Focus::Compose {
+                    return Ok(());
+                }
                 let cur = app.chat_state.selected().unwrap_or(0);
                 let next = if up {
                     cur.saturating_sub(1)
@@ -1663,6 +1719,8 @@ mod tests {
             scroll_up: 0,
             focus: Focus::Chats,
             composer: String::new(),
+            composer_chat: None,
+            drafts: HashMap::new(),
             status: String::new(),
             account: None,
             graphics_on: false,
@@ -2164,5 +2222,135 @@ mod tests {
         .unwrap();
         assert_ne!(app.focus, Focus::Compose);
         assert!(app.status.contains("read-only"));
+    }
+
+    fn two_chats_app() -> App {
+        let mut app = sample_app();
+        app.chats.push(ChatRow {
+            id: 11,
+            name: "Bob".into(),
+            preview: "yo".into(),
+            contact_request: false,
+            can_send: true,
+        });
+        app
+    }
+
+    fn mouse_at(kind: MouseEventKind, x: u16, y: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    async fn press_enter(app: &mut App, client: &core_client::Client) {
+        handle_key(
+            app,
+            client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wheel_over_chat_list_while_composing_keeps_the_draft_chat() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = two_chats_app();
+        app.focus = Focus::Compose;
+        app.composer = "for Alice".into();
+        sync_composer_chat(&mut app);
+        let area = Rect::new(0, 0, 100, 30);
+        let areas = tui_areas(area, 1);
+        for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
+            handle_mouse(
+                &mut app,
+                &client,
+                area,
+                mouse_at(kind, areas.list_inner.x + 2, areas.list_inner.y),
+            )
+            .await
+            .unwrap();
+            sync_composer_chat(&mut app);
+            assert_eq!(app.chat_state.selected(), Some(0));
+            assert_eq!(selected_chat(&app).map(|c| c.id), Some(10));
+            assert_eq!(app.composer, "for Alice");
+            assert_eq!(app.focus, Focus::Compose);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn clicking_another_chat_while_composing_does_not_carry_the_draft() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = two_chats_app();
+        app.focus = Focus::Compose;
+        app.composer = "for Alice".into();
+        sync_composer_chat(&mut app);
+        let area = Rect::new(0, 0, 100, 30);
+        let areas = tui_areas(area, 1);
+        // Second chat: each list item is two rows.
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse_at(
+                MouseEventKind::Down(MouseButton::Left),
+                areas.list_inner.x + 2,
+                areas.list_inner.y + 2,
+            ),
+        )
+        .await
+        .ok(); // sample chats are not in this empty profile
+        sync_composer_chat(&mut app);
+        assert_eq!(selected_chat(&app).map(|c| c.id), Some(11));
+        // Bob has no draft of his own, so Alice's text is not in the composer.
+        assert!(app.composer.is_empty(), "{:?}", app.composer);
+        assert_eq!(app.drafts.get(&10).map(String::as_str), Some("for Alice"));
+
+        // Enter in Bob sends nothing of Alice's draft.
+        app.focus = Focus::Compose;
+        press_enter(&mut app, &client).await;
+        assert!(app.pending_send.is_none());
+        assert!(!app.status.starts_with("sent"), "{}", app.status);
+
+        // Back on Alice, her draft is still there.
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse_at(
+                MouseEventKind::Down(MouseButton::Left),
+                areas.list_inner.x + 2,
+                areas.list_inner.y,
+            ),
+        )
+        .await
+        .ok(); // sample chats are not in this empty profile
+        sync_composer_chat(&mut app);
+        assert_eq!(selected_chat(&app).map(|c| c.id), Some(10));
+        assert_eq!(app.composer, "for Alice");
+    }
+
+    #[test]
+    fn each_chat_keeps_its_own_draft_across_keyboard_switches() {
+        let mut app = two_chats_app();
+        sync_composer_chat(&mut app);
+        app.composer = "alice draft".into();
+        app.chat_state.select(Some(1));
+        sync_composer_chat(&mut app);
+        assert!(app.composer.is_empty());
+        app.composer = "bob draft".into();
+        app.chat_state.select(Some(0));
+        sync_composer_chat(&mut app);
+        assert_eq!(app.composer, "alice draft");
+        app.chat_state.select(Some(1));
+        sync_composer_chat(&mut app);
+        assert_eq!(app.composer, "bob draft");
     }
 }
