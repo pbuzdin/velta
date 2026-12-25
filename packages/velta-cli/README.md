@@ -19,6 +19,28 @@ cargo build --release --manifest-path packages/velta-cli/Cargo.toml --features g
 
 On Linux the OS keyring backend needs `libdbus-1-dev` and a working `pkg-config`.
 
+### Android arm64 (Termux)
+
+The crate builds for `aarch64-linux-android` with NDK r27c (API 24), with and
+without `graphics`; `keyring` is not built on Android. `.github/workflows/velta-cli.yml`
+uploads release test binaries for Linux x86_64, macOS arm64, Windows x86_64 and
+Android arm64 as `velta-cli-<platform>` artifacts, each with `velta`,
+`velta-graphics` and `SHA256SUMS.txt`.
+
+In Termux, keep the binary in the Termux home (shared storage is mounted
+`noexec`), then for example:
+
+```sh
+chmod +x velta
+./velta --data-dir ~/velta-profile accounts
+./velta --data-dir ~/velta-profile tui
+```
+
+There is no OS keyring on Android, so an encrypted profile asks for its
+database key with the masked prompt, or reads it from stdin with
+`--db-key-stdin`. Without `--data-dir` the CLI looks in
+`$XDG_DATA_HOME/org.velta` or `~/.local/share/org.velta`.
+
 ## Graphics: compile time and runtime
 
 - **Compile time:** the `graphics` feature is **off by default**. Without it the

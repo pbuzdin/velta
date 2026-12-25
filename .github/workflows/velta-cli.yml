@@ -79,24 +79,53 @@ jobs:
       - name: Clippy (graphics)
         run: cargo clippy --locked --features graphics --all-targets --no-deps -- -D warnings
 
-  # The crate has its own Cargo.lock and target-specific dependencies (macOS
-  # needs socket2's "all" feature), so build it on macOS and Windows too.
-  build:
-    name: build (${{ matrix.os }})
+  # Release test binaries (#928): `velta` (default, no graphics) and
+  # `velta-graphics` (`--features graphics`) plus SHA256SUMS.txt, uploaded as
+  # one artifact per platform. Release builds also prove the crate compiles
+  # on each OS; the crate has its own Cargo.lock and target-specific
+  # dependencies (macOS needs socket2's "all" feature).
+  release:
+    name: release binaries (${{ matrix.artifact }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            artifact: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+            exe: ''
+          # macos-15 is Apple silicon (aarch64), same runner as build-macos.yml.
+          - os: macos-15
+            artifact: macos-arm64
+            target: aarch64-apple-darwin
+            exe: ''
+          - os: windows-latest
+            artifact: windows-x86_64
+            target: x86_64-pc-windows-msvc
+            exe: '.exe'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
+        shell: bash
         working-directory: packages/velta-cli
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # The OS keyring backend (keyring linux-native) links libdbus.
+      - name: Install libdbus and pkg-config
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (moving branch, Dependabot updates)
+
+      - name: Check host target
+        run: |
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          [ "$host" = "${{ matrix.target }}" ] || { echo "::error::host $host is not ${{ matrix.target }}"; exit 1; }
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -105,8 +134,92 @@ jobs:
           shared-key: velta-cli
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - name: Build (no graphics, default)
-        run: cargo build --locked --no-default-features
+      - name: Build release binaries
+        run: |
+          mkdir -p dist
+          cargo build --locked --release --no-default-features
+          cp "target/release/velta${{ matrix.exe }}" "dist/velta${{ matrix.exe }}"
+          cargo build --locked --release --features graphics
+          cp "target/release/velta${{ matrix.exe }}" "dist/velta-graphics${{ matrix.exe }}"
+          cd dist
+          if command -v sha256sum >/dev/null; then
+            sha256sum velta* > SHA256SUMS.txt
+          else
+            shasum -a 256 velta* > SHA256SUMS.txt
+          fi
+          ls -l
+          cat SHA256SUMS.txt
 
-      - name: Build (graphics)
-        run: cargo build --locked --features graphics
+      - name: Upload release binaries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: velta-cli-${{ matrix.artifact }}
+          path: packages/velta-cli/dist/
+          if-no-files-found: error
+
+  # Android arm64 (armv8) for Termux and other Android terminal emulators.
+  # Same NDK r27c and API 24 setup as build-android.yml / build-kmp.yml. The
+  # result is a bionic PIE executable (interpreter /system/bin/linker64).
+  android:
+    name: release binaries (android-arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: packages/velta-cli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (moving branch, Dependabot updates)
+        with:
+          targets: aarch64-linux-android
+
+      - name: Set up Android SDK / NDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          cmdline-tools-version: 11076708
+          packages: "ndk;27.2.12479018"
+
+      - name: Configure cargo for Android
+        run: |
+          mkdir -p ~/.cargo
+          NDK="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64"
+          cat >> ~/.cargo/config.toml <<EOF
+          [target.aarch64-linux-android]
+          linker = "$NDK/bin/aarch64-linux-android24-clang"
+          EOF
+          {
+            echo "CC_aarch64_linux_android=$NDK/bin/aarch64-linux-android24-clang"
+            echo "CXX_aarch64_linux_android=$NDK/bin/aarch64-linux-android24-clang++"
+            echo "AR_aarch64_linux_android=$NDK/bin/llvm-ar"
+            echo "RANLIB_aarch64_linux_android=$NDK/bin/llvm-ranlib"
+          } >> "$GITHUB_ENV"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: packages/velta-cli
+          shared-key: velta-cli-android
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Build release binaries (aarch64-linux-android)
+        run: |
+          mkdir -p dist
+          out=target/aarch64-linux-android/release/velta
+          cargo build --locked --release --target aarch64-linux-android --no-default-features
+          cp "$out" dist/velta
+          cargo build --locked --release --target aarch64-linux-android --features graphics
+          cp "$out" dist/velta-graphics
+          cd dist
+          sha256sum velta velta-graphics > SHA256SUMS.txt
+          file velta velta-graphics
+          ls -l
+          cat SHA256SUMS.txt
+
+      - name: Upload release binaries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: velta-cli-android-arm64
+          path: packages/velta-cli/dist/
+          if-no-files-found: error
