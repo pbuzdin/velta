@@ -2876,6 +2876,31 @@ CREATE TABLE smtp_failure (
     )
     .await?;
 
+    // Velta patch (#852): tables for the optional reaction notes. Created here
+    // and not on use: CREATE TABLE takes the write connection even if the
+    // table exists, so loading a message would wait for any running write.
+    // Like the index above, no dbversion step.
+    sql.execute(
+        "CREATE TABLE IF NOT EXISTS velta_reaction_notes (
+            msg_id INTEGER NOT NULL,
+            contact_id INTEGER NOT NULL,
+            note TEXT NOT NULL,
+            PRIMARY KEY (msg_id, contact_id)
+        )",
+        (),
+    )
+    .await?;
+    sql.execute(
+        "CREATE TABLE IF NOT EXISTS velta_pending_reaction_notes (
+            rfc724_mid TEXT NOT NULL,
+            contact_id INTEGER NOT NULL,
+            note TEXT NOT NULL,
+            PRIMARY KEY (rfc724_mid, contact_id)
+        )",
+        (),
+    )
+    .await?;
+
     let new_version = sql
         .get_raw_config_int(VERSION_CFG)
         .await?

@@ -125,48 +125,12 @@ pub fn sanitize_reaction_note(note: &str) -> Option<String> {
     }
 }
 
-/// Velta patch (#852): fork-safe storage for reaction notes, initialized lazily
-/// without colliding with upstream SQLite MIGRATIONS numbers.
-async fn velta_reaction_notes_ensure(context: &Context) -> Result<()> {
-    context
-        .sql
-        .execute(
-            "CREATE TABLE IF NOT EXISTS velta_reaction_notes (
-                msg_id INTEGER NOT NULL,
-                contact_id INTEGER NOT NULL,
-                note TEXT NOT NULL,
-                PRIMARY KEY (msg_id, contact_id)
-            )",
-            (),
-        )
-        .await?;
-    Ok(())
-}
-
-/// Velta patch (#852): fork-safe storage for pending out-of-order reaction notes.
-async fn velta_pending_reaction_notes_ensure(context: &Context) -> Result<()> {
-    context
-        .sql
-        .execute(
-            "CREATE TABLE IF NOT EXISTS velta_pending_reaction_notes (
-                rfc724_mid TEXT NOT NULL,
-                contact_id INTEGER NOT NULL,
-                note TEXT NOT NULL,
-                PRIMARY KEY (rfc724_mid, contact_id)
-            )",
-            (),
-        )
-        .await?;
-    Ok(())
-}
-
 /// Velta patch (#852): returns the stored reaction note for `(msg_id, contact_id)`, if any.
 pub(crate) async fn get_msg_reaction_note(
     context: &Context,
     msg_id: MsgId,
     contact_id: ContactId,
 ) -> Result<Option<String>> {
-    velta_reaction_notes_ensure(context).await?;
     let note: Option<String> = context
         .sql
         .query_get_value(
@@ -232,7 +196,6 @@ async fn set_msg_id_reaction(
         return Ok(());
     }
 
-    velta_reaction_notes_ensure(context).await?;
     let clean_note = if reaction.is_empty() {
         None
     } else {
@@ -341,7 +304,6 @@ async fn set_pending_reaction(
     reaction: &Reaction,
     note: Option<&str>,
 ) -> Result<()> {
-    velta_pending_reaction_notes_ensure(context).await?;
     let clean_note = if reaction.is_empty() {
         None
     } else {
@@ -604,7 +566,6 @@ pub(crate) async fn apply_pending_reactions(
         return Ok(());
     }
 
-    velta_pending_reaction_notes_ensure(context).await?;
     let pending_notes: BTreeMap<ContactId, String> = context
         .sql
         .query_map_collect(
@@ -729,7 +690,6 @@ pub async fn get_msg_reactions(context: &Context, msg_id: MsgId) -> Result<React
         calc_frequencies(&by_contact)
     };
 
-    velta_reaction_notes_ensure(context).await?;
     let mut notes_by_contact: BTreeMap<ContactId, String> = context
         .sql
         .query_map_collect(
@@ -1759,6 +1719,85 @@ So clean  ",
         assert_eq!(
             bob_r.notes_by_contact.get(&alice_id).map(String::as_str),
             Some("First!")
+        );
+        Ok(())
+    }
+
+    /// Velta patch (#852): loading reactions must not wait for the write
+    /// connection, otherwise any long write stalls loading messages.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_velta_reaction_note_reads_not_blocked_by_writer() -> Result<()> {
+        let alice = TestContext::new_alice().await;
+        let chat = alice.get_self_chat().await;
+        let msg_id = alice.send_text(chat.id, "Hello").await.sender_msg_id;
+        send_reaction_with_note(&alice, msg_id, "👍", Some("Nice")).await?;
+
+        let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let writer = {
+            let ctx = alice.ctx.clone();
+            tokio::spawn(async move {
+                ctx.sql
+                    .call_write(move |_conn| {
+                        locked_tx.send(()).ok();
+                        release_rx.recv().ok();
+                        Ok(())
+                    })
+                    .await
+            })
+        };
+        locked_rx.await?;
+
+        let reads = tokio::time::timeout(Duration::from_secs(5), async {
+            let reactions = get_msg_reactions(&alice, msg_id).await?;
+            let note = get_msg_reaction_note(&alice, msg_id, ContactId::SELF).await?;
+            anyhow::Ok((reactions, note))
+        })
+        .await;
+        release_tx.send(())?;
+        writer.await??;
+
+        let (reactions, note) = reads.expect("reading reactions waited for the writer")?;
+        assert_eq!(
+            reactions
+                .notes_by_contact
+                .get(&ContactId::SELF)
+                .map(String::as_str),
+            Some("Nice")
+        );
+        assert_eq!(note.as_deref(), Some("Nice"));
+        Ok(())
+    }
+
+    /// Velta patch (#852): a database from before reaction notes gets both
+    /// tables when it is opened or imported, without a dbversion step.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_reaction_note_tables_created_by_migrations() -> Result<()> {
+        let alice = TestContext::new_alice().await;
+        let chat = alice.get_self_chat().await;
+        let msg_id = alice.send_text(chat.id, "Hello").await.sender_msg_id;
+        let dbversion = alice.sql.get_raw_config_int("dbversion").await?;
+
+        for table in ["velta_reaction_notes", "velta_pending_reaction_notes"] {
+            alice
+                .sql
+                .execute(&format!("DROP TABLE IF EXISTS {table}"), ())
+                .await?;
+        }
+        alice.sql.run_migrations(&alice).await?;
+        for table in ["velta_reaction_notes", "velta_pending_reaction_notes"] {
+            assert!(alice.sql.table_exists(table).await?, "{table} is missing");
+        }
+        assert_eq!(alice.sql.get_raw_config_int("dbversion").await?, dbversion);
+
+        // Running them again keeps existing notes.
+        send_reaction_with_note(&alice, msg_id, "👍", Some("Nice")).await?;
+        alice.sql.run_migrations(&alice).await?;
+        assert_eq!(
+            get_msg_reaction_note(&alice, msg_id, ContactId::SELF)
+                .await?
+                .as_deref(),
+            Some("Nice")
         );
         Ok(())
     }
