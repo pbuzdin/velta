@@ -49,8 +49,10 @@ impl Host {
     pub fn from_app(app: &tauri::AppHandle) -> Self {
         Self { app: Some(app.clone()) }
     }
-    /// The Tauri app once it is attached (Android: after setup ran).
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    /// The Tauri app once it is attached (after setup ran). Android only: on
+    /// the desktops this host would have no app and no data dir, so callers
+    /// there pass their handle to [`Self::from_app`].
+    #[cfg(target_os = "android")]
     pub fn current() -> Self {
         Self { app: ui_app() }
     }
@@ -463,26 +465,15 @@ async fn unlock_with_pin(app: tauri::AppHandle, pin: String) -> Result<(), Strin
     sidecar::spawn_sidecar(&app, Some(raw), false);
     store_seal::set_app_locked(false);
     p2p::app_unlocked(&app);
-    // #621: transports booted keyless behind the lock screen; apply the
-    // saved SOCKS5 proxy / WebSocket transport now that they can be read.
-    reboot_transports_after_unlock();
     *DB_LOCK_STATUS.lock().unwrap() = None;
+    // #621: transports booted keyless behind the lock screen; apply the
+    // saved SOCKS5 proxy / WebSocket transport now that they can be read,
+    // before velta-db-unlocked reloads the page and it starts IO.
+    sidecar::boot_transports(&app).await;
     probe_db_lock(app.clone()).await;
     app.emit("velta-db-unlocked", ()).ok();
     Ok(())
     }
-}
-
-/// Desktop unlock: re-run the transport boot that ran without the key.
-#[cfg(not(target_os = "android"))]
-fn reboot_transports_after_unlock() {
-    tauri::async_runtime::spawn(async {
-        let host = Host::current();
-        proxy::boot_now(&host).await;
-        ws_transport::boot_now(&host).await;
-        #[cfg(windows)]
-        proxy::boot_now(&host).await;
-    });
 }
 
 /// Auto-lock (PIN or Windows Hello): kill the keyed sidecar and respawn
@@ -605,8 +596,8 @@ async fn unlock_with_hello(app: tauri::AppHandle) -> Result<(), String> {
         sidecar::spawn_sidecar(&app, Some(raw), false);
         store_seal::set_app_locked(false);
         p2p::app_unlocked(&app);
-        reboot_transports_after_unlock();
         *DB_LOCK_STATUS.lock().unwrap() = None;
+        sidecar::boot_transports(&app).await;
         probe_db_lock(app.clone()).await;
         app.emit("velta-db-unlocked", ()).ok();
         Ok(())
