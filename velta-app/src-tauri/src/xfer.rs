@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tauri::Manager;
 
+#[allow(unused_imports)]
 pub use velta_xfer::{sha_sidecar, write_plaintext_hash, xfer_display_text, PlainHasher, XferState, DEFAULT_TTL};
 
 /// Reads the key at use time. Android sets `VELTA_DB_KEY`; desktop leaves
