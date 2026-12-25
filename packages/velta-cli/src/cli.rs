@@ -6,7 +6,7 @@ use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 
-use crate::core_client::{self, Client};
+use crate::core_client::{self, Client, SendOutcome};
 use crate::security::{sanitize_line, sanitize_terminal_text};
 
 #[derive(Parser, Debug)]
@@ -57,8 +57,14 @@ pub enum Command {
         #[arg(long, short, default_value_t = 30)]
         limit: usize,
     },
-    /// Send a text message to a chat.
-    Send { chat_id: u32, text: Vec<String> },
+    /// Send a text message to a chat and wait until the relay accepted it.
+    Send {
+        chat_id: u32,
+        text: Vec<String>,
+        /// Seconds to wait for delivery. After that the message stays queued and the exit code is 1.
+        #[arg(long, value_name = "SECONDS", default_value_t = 60)]
+        timeout: u64,
+    },
     /// Stream core events as NDJSON until interrupted.
     Watch,
     /// Show the invite / verify QR code (optionally for a group chat).
@@ -156,22 +162,43 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
                 }
             }
         }
-        Command::Send { chat_id, text } => {
+        Command::Send {
+            chat_id,
+            text,
+            timeout,
+        } => {
             let text = text.join(" ");
             if text.trim().is_empty() {
                 bail!("message text is empty");
             }
             let ctx = client.context(cli.account)?;
-            client.accounts.start_io().await;
-            let id = core_client::send_text(&ctx, *chat_id, text).await;
-            // Give the IO loop a moment to hand the message to SMTP before exit.
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-            client.accounts.stop_io().await;
-            let id = id?;
+            let events = ctx.get_event_emitter();
+            let id = core_client::send_text(&ctx, *chat_id, text).await?;
+            ctx.start_io().await;
+            let timeout = std::time::Duration::from_secs(*timeout);
+            let waited = core_client::wait_sent(&ctx, &events, id, timeout).await;
+            ctx.stop_io().await;
+            waited?;
+            // Stopping lets a running SMTP transaction finish, so look again.
+            let outcome = core_client::send_outcome(&ctx, id).await?;
             if cli.json {
-                print_json(&json!({"msgId": id, "chatId": chat_id}));
-            } else {
-                println!("sent message {id}");
+                let (state, error) = match &outcome {
+                    SendOutcome::Delivered => ("delivered", None),
+                    SendOutcome::Failed(e) => ("failed", Some(sanitize_line(e))),
+                    SendOutcome::Queued => ("queued", None),
+                };
+                print_json(
+                    &json!({"msgId": id, "chatId": chat_id, "state": state, "error": error}),
+                );
+            }
+            match outcome {
+                SendOutcome::Delivered if cli.json => {}
+                SendOutcome::Delivered => println!("sent message {id}"),
+                SendOutcome::Failed(e) => bail!("message {id} was not sent: {e}"),
+                SendOutcome::Queued => bail!(
+                    "message {id} is queued, not sent yet. Do not send it again: it goes out \
+                     the next time Velta is online with this profile."
+                ),
             }
         }
         Command::Watch => {

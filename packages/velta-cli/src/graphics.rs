@@ -1,10 +1,10 @@
 //! Optional terminal graphics (--features graphics): bounded, pure-Rust,
 //! in-memory image decoding plus ratatui-image rendering.
 
-use std::io::{Cursor, Read};
-use std::path::Path;
+use std::io::Cursor;
 
 use anyhow::{bail, Context, Result};
+use deltachat::attachment::AttachmentReader;
 use image::{DynamicImage, ImageReader};
 use ratatui::layout::Rect;
 use ratatui::Frame;
@@ -27,15 +27,13 @@ fn too_big_file() -> anyhow::Error {
 }
 
 /// Read and decode an image fully in memory (never writes temp files).
-pub fn decode_bounded(path: &Path) -> Result<DynamicImage> {
-    let meta = std::fs::metadata(path).context("reading attachment metadata")?;
-    if meta.len() > MAX_FILE_BYTES {
+/// `blob` comes from the core's `open_blob`, which decrypts the attachments
+/// of an encrypted profile; the file on disk is ciphertext there.
+pub fn decode_bounded(blob: AttachmentReader) -> Result<DynamicImage> {
+    if blob.len() > MAX_FILE_BYTES {
         return Err(too_big_file());
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    std::fs::File::open(path)?
-        .take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    let bytes = blob.read_all().context("reading the attachment")?;
     decode_bounded_bytes(&bytes)
 }
 
@@ -132,7 +130,7 @@ mod tests {
         let p = dir.path().join("big.png");
         let f = std::fs::File::create(&p).unwrap();
         f.set_len(MAX_FILE_BYTES + 1).unwrap();
-        assert!(decode_bounded(&p).is_err());
+        assert!(decode_bounded(AttachmentReader::open(&p, None).unwrap()).is_err());
     }
 
     #[test]

@@ -37,7 +37,7 @@ velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics]
   accounts                 list accounts
   chats                    list chats
   messages <chat-id> [--limit N]
-  send <chat-id> <text...>
+  send <chat-id> <text...> [--timeout SECONDS]
   watch                    stream core events as NDJSON until Ctrl+C
   qr [chat-id]             invite / verify QR as Unicode half-blocks
   tui                      interactive two-pane UI
@@ -47,6 +47,12 @@ velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics]
 on Linux, `~/Library/Application Support/org.velta` on macOS,
 `%LOCALAPPDATA%\org.velta` on Windows). It may also point straight at the
 accounts root; the shallow and legacy nested layouts are both recognised.
+
+`send` waits until the relay has accepted the message, at most `--timeout`
+seconds (default 60). It prints `sent message N` and exits 0 only then. If the
+message failed or is still queued it exits 1. A queued message stays in the
+profile and goes out the next time Velta is online with it, so do not send it
+again. With `--json`, `state` is `delivered`, `failed` or `queued`.
 
 ### TUI keys
 
@@ -59,6 +65,11 @@ accounts root; the shallow and legacy nested layouts are both recognised.
 | `PgUp` | load older messages |
 | `p` | preview the newest image in the open chat (placeholder without graphics); any key closes it |
 | `q`, `Ctrl+C` | quit and restore the terminal |
+
+Pasted text goes into the composer as text, line breaks included; it never sends
+and never runs as commands, and outside the composer it is ignored. This needs a
+terminal with bracketed paste and does not work on Windows, where a paste still
+arrives as key presses.
 
 The loop sleeps on terminal input and core events, so idle CPU stays near zero.
 A panic hook restores the terminal.
@@ -81,6 +92,9 @@ A panic hook restores the terminal.
 - **Profile lock.** Before opening, the CLI probes the core's `accounts.lock`
   and exits with a clear message if the desktop app or another `velta` holds it.
   The probe releases the lock immediately so the core can take it.
+- **Interrupted upgrade.** If the app's one-time database encryption stopped
+  half-way, the CLI changes nothing and asks you to start the app once, which
+  finishes or rolls back the upgrade.
 - **Images (`graphics`).** Decoding is pure Rust, in memory, with no temp files:
   at most 16 MiB per file, 4096x4096 pixels, and a 128 MiB decoder allocation
   cap. Previews are never automatic; they only appear after `p`, so contact

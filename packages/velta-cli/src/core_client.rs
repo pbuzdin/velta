@@ -1,17 +1,20 @@
 //! In-process adapter over the vendored Delta Chat core (`deltachat::accounts::Accounts`).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use deltachat::accounts::Accounts;
+use deltachat::blob::open_blob;
 use deltachat::chat::{get_chat_msgs, send_text_msg, Chat, ChatId};
 use deltachat::chatlist::Chatlist;
 use deltachat::config::Config;
 use deltachat::constants::DC_GCL_NO_SPECIALS;
 use deltachat::contact::Contact;
 use deltachat::context::Context;
-use deltachat::message::{Message, MsgId, Viewtype};
+use deltachat::message::{Message, MessageState, MsgId, Viewtype};
 use deltachat::securejoin::get_securejoin_qr;
+use deltachat::{EventEmitter, EventType};
 use serde_json::{json, Value};
 
 use crate::security::{self, sanitize_line, sanitize_terminal_text, DbKey};
@@ -127,6 +130,7 @@ pub fn prepare_key(data_dir: &Path, opts: &UnlockOptions) -> Result<Option<DbKey
         );
     }
     security::ensure_profile_free(&root)?;
+    security::ensure_upgrade_finished(&root)?;
     let key = obtain_key(&root, opts)?;
     install_core_key(key.as_ref());
     Ok(key)
@@ -232,8 +236,8 @@ pub fn attachment_placeholder(msg: &Message, ctx: &Context) -> Option<String> {
         .unwrap_or_else(|| "unnamed".into());
     let size = msg
         .get_file(ctx)
-        .and_then(|p| std::fs::metadata(p).ok())
-        .map(|m| m.len());
+        .and_then(|p| open_blob(ctx, &p).ok())
+        .map(|blob| blob.len());
     Some(match size {
         Some(s) => format!("[{label}: {name}, {}]", human_size(s)),
         None => format!("[{label}: {name}]"),
@@ -365,6 +369,54 @@ pub async fn send_text(ctx: &Context, chat: u32, text: String) -> Result<u32> {
         .with_context(|| format!("no chat with id {chat}"))?;
     let id = send_text_msg(ctx, cid, text).await?;
     Ok(id.to_u32())
+}
+
+/// What became of a message handed to [`send_text`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendOutcome {
+    /// The relay accepted it.
+    Delivered,
+    /// The core gave up on it.
+    Failed(String),
+    /// Still in the core's queue, which survives a restart.
+    Queued,
+}
+
+pub async fn send_outcome(ctx: &Context, msg: u32) -> Result<SendOutcome> {
+    let msg = Message::load_from_db(ctx, MsgId::new(msg)).await?;
+    Ok(match msg.get_state() {
+        MessageState::OutDelivered | MessageState::OutMdnRcvd => SendOutcome::Delivered,
+        MessageState::OutFailed => {
+            SendOutcome::Failed(msg.error().unwrap_or_else(|| "unknown error".into()))
+        }
+        _ => SendOutcome::Queued,
+    })
+}
+
+/// Wait until the core has delivered `msg` or given up on it, at most
+/// `timeout`. IO must be running. Create `events` before sending.
+pub async fn wait_sent(
+    ctx: &Context,
+    events: &EventEmitter,
+    msg: u32,
+    timeout: Duration,
+) -> Result<SendOutcome> {
+    let settled = async {
+        while let Some(ev) = events.recv().await {
+            if let EventType::MsgDelivered { msg_id, .. } | EventType::MsgFailed { msg_id, .. } =
+                ev.typ
+            {
+                if ev.id == ctx.get_id() && msg_id.to_u32() == msg {
+                    break;
+                }
+            }
+        }
+    };
+    // The database has the answer; the events only say when to look.
+    if send_outcome(ctx, msg).await? == SendOutcome::Queued {
+        let _ = tokio::time::timeout(timeout, settled).await;
+    }
+    send_outcome(ctx, msg).await
 }
 
 pub async fn invite_qr(ctx: &Context, chat: Option<u32>) -> Result<String> {
