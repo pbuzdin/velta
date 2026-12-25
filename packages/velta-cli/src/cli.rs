@@ -36,6 +36,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_graphics: bool,
 
+    /// Disable mouse support in the TUI (mouse is enabled by default).
+    #[arg(long, global = true)]
+    pub no_mouse: bool,
+
     /// Never prompt for the database key.
     #[arg(long, global = true)]
     pub no_prompt: bool,
@@ -427,6 +431,22 @@ mod tests {
         // Exactly one of --auto / --relay.
         assert!(Cli::try_parse_from(["velta", "create"]).is_err());
         assert!(Cli::try_parse_from(["velta", "create", "--auto", "--relay", "x.org"]).is_err());
+    }
+
+    #[test]
+    fn no_mouse_flag_parses_before_and_after_subcommand() {
+        let default_cli = Cli::try_parse_from(["velta", "tui"]).unwrap();
+        assert!(!default_cli.no_mouse);
+        assert!(
+            Cli::try_parse_from(["velta", "--no-mouse", "tui"])
+                .unwrap()
+                .no_mouse
+        );
+        assert!(
+            Cli::try_parse_from(["velta", "tui", "--no-mouse"])
+                .unwrap()
+                .no_mouse
+        );
     }
 
     #[test]

@@ -1,11 +1,13 @@
 //! Minimal two-pane TUI: chat list | message timeline + composer.
 
 use std::io::{self, stdout, Stdout};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::event::{
-    DisableBracketedPaste, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    DisableBracketedPaste, DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode,
+    KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -13,7 +15,7 @@ use crossterm::terminal::{
 };
 use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
@@ -78,17 +80,50 @@ enum Preview {
     Text(String),
 }
 
+// Velta design tokens (velta.cc/design, dark primary): no pure black or white.
+const BG: Color = Color::Rgb(0x0f, 0x0f, 0x14); // --bg
+const BG_CHAT: Color = Color::Rgb(0x0b, 0x0b, 0x10); // --bg-chat (QR surface)
+const BG_SELECTED: Color = Color::Rgb(0x2b, 0x52, 0x78); // --bg-bubble-out, selected row
+const ACCENT: Color = Color::Rgb(0x5a, 0xa2, 0xe6); // --accent (actions / focused verb)
+const TEXT: Color = Color::Rgb(0xf2, 0xf2, 0xf5); // --text
+const TEXT_DIM: Color = Color::Rgb(0x8b, 0x8b, 0x96); // --text-dim
+
+fn theme_base() -> Style {
+    Style::default().fg(TEXT).bg(BG)
+}
+
+fn theme_selected() -> Style {
+    Style::default()
+        .fg(TEXT)
+        .bg(BG_SELECTED)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn theme_dim() -> Style {
+    theme_base().fg(TEXT_DIM)
+}
+
+fn theme_focus_border() -> Style {
+    theme_base().fg(ACCENT).add_modifier(Modifier::BOLD)
+}
+
+static MOUSE_ENABLED: AtomicBool = AtomicBool::new(false);
+
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
 struct TerminalGuard;
 
 impl TerminalGuard {
-    fn enter() -> Result<(Self, Term)> {
+    fn enter(mouse: bool) -> Result<(Self, Term)> {
         enable_raw_mode()?;
         // Created before the next step, so a failure there still leaves raw
-        // mode through `Drop`.
+        // mode (and mouse mode if enabled) through `Drop`.
         let guard = Self;
+        MOUSE_ENABLED.store(mouse, Ordering::SeqCst);
         execute!(stdout(), EnterAlternateScreen)?;
+        if mouse {
+            execute!(stdout(), EnableMouseCapture)?;
+        }
         // Without this a paste arrives as key presses: its first newline sends
         // and the rest runs as commands. crossterm parses pastes on Unix only;
         // on Windows the paste markers themselves would arrive as keys.
@@ -106,6 +141,9 @@ impl Drop for TerminalGuard {
 }
 
 fn restore_terminal() {
+    if MOUSE_ENABLED.swap(false, Ordering::SeqCst) {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+    }
     let _ = disable_raw_mode();
     let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen);
 }
@@ -138,7 +176,8 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
     };
 
     install_panic_hook();
-    let (guard, mut term) = TerminalGuard::enter()?;
+    let mouse_on = !cli.no_mouse;
+    let (guard, mut term) = TerminalGuard::enter(mouse_on)?;
     client.accounts.start_io().await;
 
     let mut app = App {
@@ -186,6 +225,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
             &mut term,
             &mut app,
             client,
+            mouse_on,
             #[cfg(feature = "graphics")]
             gfx.as_ref(),
         )
@@ -250,8 +290,8 @@ impl Onboard {
 }
 
 fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
-    let active = Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
-    let dim = Style::default().add_modifier(Modifier::DIM);
+    let active = theme_selected();
+    let dim = theme_dim();
     let mark = |on: bool| if on { "(•) " } else { "( ) " };
     let field_style = |fld: ObField| {
         if ob.field == fld && !ob.busy {
@@ -263,7 +303,7 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
     let mut lines = vec![
         Line::from(Span::styled(
             "Welcome to Velta",
-            Style::default().add_modifier(Modifier::BOLD),
+            theme_base().add_modifier(Modifier::BOLD),
         )),
         Line::from("This profile has no account yet. Create one:"),
         Line::default(),
@@ -315,11 +355,15 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
     lines.push(Line::from(crate::security::sanitize_terminal_text(
         &ob.status, true,
     )));
+    f.render_widget(Block::default().style(theme_base()), f.area());
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Velta · new account ");
+        .title(Span::styled(" Velta · new account ", theme_focus_border()))
+        .style(theme_base())
+        .border_style(theme_dim());
     f.render_widget(
         Paragraph::new(lines)
+            .style(theme_base())
             .block(block)
             .wrap(Wrap { trim: false }),
         f.area(),
@@ -621,6 +665,7 @@ async fn event_loop(
     term: &mut Term,
     app: &mut App,
     client: &mut Client,
+    mouse_on: bool,
     #[cfg(feature = "graphics")] gfx: Option<&crate::graphics::Graphics>,
 ) -> Result<()> {
     reload_chats(app, client).await?;
@@ -629,8 +674,12 @@ async fn event_loop(
     let emitter = client.accounts.get_event_emitter();
     let mut pending = Refresh::default();
     let mut last_reload = Instant::now();
+    let mut frame_area = Rect::default();
     loop {
-        term.draw(|f| draw(f, app))?;
+        term.draw(|f| {
+            frame_area = f.area();
+            draw(f, app);
+        })?;
         if app.quit {
             return Ok(());
         }
@@ -670,6 +719,9 @@ async fn event_loop(
                         }
                     }
                     Some(Ok(Event::Paste(text))) => handle_paste(app, &text),
+                    Some(Ok(Event::Mouse(m))) if mouse_on => {
+                        handle_mouse(app, client, frame_area, m).await?;
+                    }
                     Some(Ok(_)) => {}
                     Some(Err(e)) => return Err(e.into()),
                     None => return Ok(()),
@@ -968,10 +1020,7 @@ fn timeline_lines(app: &App) -> Vec<Line<'static>> {
     for m in &app.msgs {
         let secs = m.timestamp.rem_euclid(86_400);
         lines.push(Line::from(vec![
-            Span::styled(
-                m.from.clone(),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(m.from.clone(), theme_base().add_modifier(Modifier::BOLD)),
             Span::raw(format!(
                 "  {:02}:{:02}  {}",
                 secs / 3600,
@@ -1198,9 +1247,12 @@ async fn receive_overlay(
 
 fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
     let area = f.area();
+    f.render_widget(Block::default().style(theme_base()), area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Transfer Profile from Phone (Esc to cancel) ");
+        .title(" Transfer Profile from Phone (Esc to cancel) ")
+        .style(theme_base())
+        .border_style(theme_focus_border());
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -1214,15 +1266,12 @@ fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             format!("Incoming transfer from {sender}"),
-            Style::default().add_modifier(Modifier::BOLD),
+            theme_base().add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::raw("Confirm this 6-digit code matches on your phone:  "),
-            Span::styled(
-                format!(" {pin} "),
-                Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED),
-            ),
+            Span::styled(format!(" {pin} "), theme_selected()),
         ]));
         lines.push(Line::from(""));
         lines.push(Line::from(
@@ -1233,7 +1282,7 @@ fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             format!("Receiving profile... {pct}%"),
-            Style::default().add_modifier(Modifier::BOLD),
+            theme_base().add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(
             "Keep Velta open on your phone until the transfer finishes.",
@@ -1241,12 +1290,14 @@ fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
     }
     if !ui.note.is_empty() {
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            ui.note.clone(),
-            Style::default().add_modifier(Modifier::DIM),
-        )));
+        lines.push(Line::from(Span::styled(ui.note.clone(), theme_dim())));
     }
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(theme_base())
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
 }
 
 fn qr_block_size(qr_blocks: &str) -> (u16, usize) {
@@ -1268,17 +1319,14 @@ fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layou
         Line::from(format!("Device name on your phone: {}", ui.device_name)),
     ];
     if !ui.note.is_empty() {
-        text.push(Line::from(Span::styled(
-            ui.note.clone(),
-            Style::default().add_modifier(Modifier::DIM),
-        )));
+        text.push(Line::from(Span::styled(ui.note.clone(), theme_dim())));
     }
     let text_h = Paragraph::new(text.clone())
         .wrap(Wrap { trim: false })
         .line_count(inner.width.max(1));
 
     if (qr_w as usize) <= inner.width as usize && qr_h + 1 + text_h <= inner.height as usize {
-        let qr_style = Style::default().fg(Color::White).bg(Color::Black);
+        let qr_style = Style::default().fg(TEXT).bg(BG_CHAT);
         let qr_lines: Vec<Line> = ui
             .qr_blocks
             .lines()
@@ -1289,8 +1337,13 @@ fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layou
             .constraints([Constraint::Length(qr_h as u16 + 1), Constraint::Min(0)])
             .split(inner);
         // Never wrap QR rows: wrapping a row of blocks tears the modules apart.
-        f.render_widget(Paragraph::new(qr_lines), parts[0]);
-        f.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), parts[1]);
+        f.render_widget(Paragraph::new(qr_lines).style(qr_style), parts[0]);
+        f.render_widget(
+            Paragraph::new(text)
+                .style(theme_base())
+                .wrap(Wrap { trim: false }),
+            parts[1],
+        );
         return;
     }
 
@@ -1307,14 +1360,27 @@ fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layou
             ui.device_name
         )));
     }
-    f.render_widget(Paragraph::new(fallback).wrap(Wrap { trim: false }), inner);
+    f.render_widget(
+        Paragraph::new(fallback)
+            .style(theme_base())
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
 }
 
-fn draw(f: &mut ratatui::Frame, app: &mut App) {
-    // A paste can hold several lines; show the last ones.
-    let composer_width = f.area().width.saturating_sub(2);
-    let composer_lines = composer_rows(&app.composer, composer_width);
-    let shown_lines = composer_lines.min(COMPOSER_LINES);
+#[derive(Clone, Copy, Debug)]
+struct TuiAreas {
+    list_outer: Rect,
+    chat_outer: Rect,
+    list_inner: Rect,
+    chat_inner: Rect,
+    composer: Rect,
+    status: Rect,
+}
+
+/// Single source of truth for pane geometry, shared by `draw` and mouse
+/// hit-testing so clicks never drift from what is on screen.
+fn tui_areas(area: Rect, shown_lines: usize) -> TuiAreas {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1322,13 +1388,128 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
             Constraint::Length(shown_lines as u16 + 2),
             Constraint::Length(1),
         ])
-        .split(f.area());
+        .split(area);
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
         .split(rows[0]);
+    let frame = Block::default().borders(Borders::ALL);
+    TuiAreas {
+        list_outer: cols[0],
+        chat_outer: cols[1],
+        list_inner: frame.inner(cols[0]),
+        chat_inner: frame.inner(cols[1]),
+        composer: rows[1],
+        status: rows[2],
+    }
+}
 
-    let active = Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
+#[derive(Debug, PartialEq, Eq)]
+enum MouseAction {
+    SelectChat(usize),
+    Timeline,
+    Compose,
+    Ignore,
+}
+
+fn rect_has(r: Rect, col: u16, row: u16) -> bool {
+    col >= r.x
+        && col < r.x.saturating_add(r.width)
+        && row >= r.y
+        && row < r.y.saturating_add(r.height)
+}
+
+fn mouse_click_action(app: &App, areas: &TuiAreas, col: u16, row: u16) -> MouseAction {
+    if rect_has(areas.list_outer, col, row) {
+        if !rect_has(areas.list_inner, col, row) {
+            return MouseAction::Ignore;
+        }
+        // Each chat ListItem is two lines: title row and preview row.
+        let row_in = (row - areas.list_inner.y) as usize / 2;
+        let idx = app.chat_state.offset() + row_in;
+        return if idx < app.chats.len() {
+            MouseAction::SelectChat(idx)
+        } else {
+            MouseAction::Ignore
+        };
+    }
+    if rect_has(areas.chat_outer, col, row) {
+        MouseAction::Timeline
+    } else if rect_has(areas.composer, col, row) {
+        MouseAction::Compose
+    } else {
+        MouseAction::Ignore
+    }
+}
+
+async fn select_chat_at(app: &mut App, client: &Client, idx: usize) -> Result<()> {
+    if app.chats.is_empty() || idx >= app.chats.len() {
+        return Ok(());
+    }
+    app.chat_state.select(Some(idx));
+    app.msgs.clear();
+    app.scroll_up = 0;
+    reload_msgs(app, client).await?;
+    Ok(())
+}
+
+async fn handle_mouse(app: &mut App, client: &Client, area: Rect, ev: MouseEvent) -> Result<()> {
+    if app.preview.is_some() {
+        if matches!(ev.kind, MouseEventKind::Down(MouseButton::Left)) {
+            app.preview = None;
+        }
+        return Ok(());
+    }
+    let shown_lines =
+        composer_rows(&app.composer, area.width.saturating_sub(2)).min(COMPOSER_LINES);
+    let areas = tui_areas(area, shown_lines);
+    match ev.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            match mouse_click_action(app, &areas, ev.column, ev.row) {
+                MouseAction::SelectChat(idx) => {
+                    if app.chat_state.selected() == Some(idx) {
+                        app.focus = Focus::Timeline;
+                    } else {
+                        select_chat_at(app, client, idx).await?;
+                        app.focus = Focus::Chats;
+                    }
+                }
+                MouseAction::Timeline => app.focus = Focus::Timeline,
+                MouseAction::Compose => request_compose(app),
+                MouseAction::Ignore => {}
+            }
+        }
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            let up = matches!(ev.kind, MouseEventKind::ScrollUp);
+            if rect_has(areas.list_outer, ev.column, ev.row) {
+                let cur = app.chat_state.selected().unwrap_or(0);
+                let next = if up {
+                    cur.saturating_sub(1)
+                } else {
+                    cur.saturating_add(1).min(app.chats.len().saturating_sub(1))
+                };
+                if next != cur {
+                    select_chat_at(app, client, next).await?;
+                }
+            } else if up {
+                app.scroll_up = app.scroll_up.saturating_add(3);
+            } else {
+                app.scroll_up = app.scroll_up.saturating_sub(3);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn draw(f: &mut ratatui::Frame, app: &mut App) {
+    // A paste can hold several lines; show the last ones.
+    let composer_width = f.area().width.saturating_sub(2);
+    let composer_lines = composer_rows(&app.composer, composer_width);
+    let shown_lines = composer_lines.min(COMPOSER_LINES);
+    let areas = tui_areas(f.area(), shown_lines);
+    f.render_widget(Block::default().style(theme_base()), f.area());
+
     let items: Vec<ListItem> = app
         .chats
         .iter()
@@ -1342,26 +1523,29 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
             };
             ListItem::new(vec![
                 Line::from(format!("{mark}{}", c.name)),
+                // fg-only: keep the selected-row background behind the preview.
                 Line::from(Span::styled(
                     format!("  {}", c.preview),
-                    Style::default().add_modifier(Modifier::DIM),
+                    Style::default().fg(TEXT_DIM),
                 )),
             ])
         })
         .collect();
     let list = List::new(items)
+        .style(theme_base())
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .title(" Chats ")
+                .style(theme_base())
                 .border_style(if app.focus == Focus::Chats {
-                    active
+                    theme_focus_border()
                 } else {
-                    Style::default()
+                    theme_dim()
                 }),
         )
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-    f.render_stateful_widget(list, cols[0], &mut app.chat_state);
+        .highlight_style(theme_selected());
+    f.render_stateful_widget(list, areas.list_outer, &mut app.chat_state);
 
     let title = match selected_chat(app) {
         Some(c) if !c.can_send => format!(" {} (read-only) ", c.name),
@@ -1371,21 +1555,25 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
+        .style(theme_base())
         .border_style(if app.focus == Focus::Timeline {
-            active
+            theme_focus_border()
         } else {
-            Style::default()
+            theme_dim()
         });
-    let inner = block.inner(cols[1]);
-    f.render_widget(block, cols[1]);
+    let inner = areas.chat_inner;
+    f.render_widget(block, areas.chat_outer);
 
     if let Some(p) = app.preview.as_mut() {
         match p {
             #[cfg(feature = "graphics")]
             Preview::Image(proto) => crate::graphics::render(f, inner, proto),
-            Preview::Text(t) => {
-                f.render_widget(Paragraph::new(t.clone()).wrap(Wrap { trim: false }), inner)
-            }
+            Preview::Text(t) => f.render_widget(
+                Paragraph::new(t.clone())
+                    .style(theme_base())
+                    .wrap(Wrap { trim: false }),
+                inner,
+            ),
         }
     } else {
         let lines = timeline_lines(app);
@@ -1400,6 +1588,7 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         app.scroll_up = up;
         let offset = max_scroll - up;
         let para = Paragraph::new(lines)
+            .style(theme_base())
             .wrap(Wrap { trim: false })
             .scroll((offset.min(u16::MAX as usize) as u16, 0));
         f.render_widget(para, inner);
@@ -1414,19 +1603,21 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         " Compose (i) "
     };
     let composer = Paragraph::new(app.composer.clone())
+        .style(theme_base())
         .wrap(Wrap { trim: false })
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .title(composer_title)
+                .style(theme_base())
                 .border_style(if app.focus == Focus::Compose {
-                    active
+                    theme_focus_border()
                 } else {
-                    Style::default()
+                    theme_dim()
                 }),
         );
     let hidden = (composer_lines - shown_lines).min(u16::MAX as usize) as u16;
-    f.render_widget(composer.scroll((hidden, 0)), rows[1]);
+    f.render_widget(composer.scroll((hidden, 0)), areas.composer);
 
     let help = if app.status.is_empty() {
         "j/k move  Tab/h/l pane  i compose  g/G jump  PgUp older  p preview  R receive  q quit"
@@ -1434,7 +1625,12 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     } else {
         app.status.clone()
     };
-    f.render_widget(Paragraph::new(help), rows[2]);
+    let help_style = if app.status.is_empty() {
+        theme_dim()
+    } else {
+        theme_base()
+    };
+    f.render_widget(Paragraph::new(help).style(help_style), areas.status);
 }
 
 #[cfg(test)]
@@ -1821,6 +2017,152 @@ mod tests {
         .unwrap();
         assert_eq!(app.composer, "must not be sent");
         assert_eq!(app.focus, Focus::Timeline);
+        assert!(app.status.contains("read-only"));
+    }
+
+    #[test]
+    fn theme_uses_velta_tokens_without_pure_colors_or_reverse() {
+        assert_eq!(BG, Color::Rgb(0x0f, 0x0f, 0x14));
+        assert_eq!(TEXT, Color::Rgb(0xf2, 0xf2, 0xf5));
+        assert_eq!(BG_SELECTED, Color::Rgb(0x2b, 0x52, 0x78));
+        assert_ne!(BG, Color::Rgb(0, 0, 0));
+        assert_ne!(TEXT, Color::Rgb(0xff, 0xff, 0xff));
+        let src = include_str!("tui.rs");
+        for needle in [
+            concat!("Modifier::", "REVERSED"),
+            concat!("Color::", "White"),
+            concat!("Color::", "Black"),
+        ] {
+            assert!(!src.contains(needle), "unexpected {needle} in TUI source");
+        }
+    }
+
+    #[test]
+    fn selected_row_uses_design_surface_colors() {
+        let mut app = sample_app();
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let areas = tui_areas(Rect::new(0, 0, 100, 30), 0);
+        let x = areas.list_inner.x as usize + 1;
+        let y = areas.list_inner.y as usize;
+        let cell = &buf.content()[y * 100 + x];
+        assert_eq!(cell.bg, BG_SELECTED);
+        assert_eq!(cell.fg, TEXT);
+        let cx = areas.composer.x as usize + 2;
+        let cy = areas.composer.y as usize + 1;
+        assert_eq!(buf.content()[cy * 100 + cx].bg, BG);
+    }
+
+    #[test]
+    fn mouse_click_maps_offset_rows_and_respects_boxes() {
+        let mut app = sample_app();
+        for i in 1..3u32 {
+            app.chats.push(ChatRow {
+                id: 10 + i,
+                name: format!("Chat {i}"),
+                preview: "p".into(),
+                contact_request: false,
+                can_send: true,
+            });
+        }
+        app.chat_state = ListState::default().with_selected(Some(1)).with_offset(1);
+        let areas = tui_areas(Rect::new(0, 0, 100, 30), 0);
+        let (ix, iy) = (areas.list_inner.x, areas.list_inner.y);
+        assert_eq!(
+            mouse_click_action(&app, &areas, ix + 2, iy),
+            MouseAction::SelectChat(1)
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, ix + 2, iy + 2),
+            MouseAction::SelectChat(2)
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, ix + 2, iy + 4),
+            MouseAction::Ignore
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, areas.list_outer.x, iy),
+            MouseAction::Ignore
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, areas.chat_inner.x + 3, areas.chat_inner.y + 1),
+            MouseAction::Timeline
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, areas.composer.x + 3, areas.composer.y + 1),
+            MouseAction::Compose
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mouse_click_and_wheel_on_timeline_and_composer() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        let area = Rect::new(0, 0, 100, 30);
+        let areas = tui_areas(area, 0);
+        let mouse = |kind, x, y| MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                areas.chat_inner.x + 2,
+                areas.chat_inner.y + 1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.focus, Focus::Timeline);
+
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse(
+                MouseEventKind::ScrollUp,
+                areas.chat_inner.x + 2,
+                areas.chat_inner.y + 1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.scroll_up, 3);
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse(
+                MouseEventKind::ScrollDown,
+                areas.chat_inner.x + 2,
+                areas.chat_inner.y + 1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.scroll_up, 0);
+
+        app.chats[0].can_send = false;
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                areas.composer.x + 2,
+                areas.composer.y + 1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_ne!(app.focus, Focus::Compose);
         assert!(app.status.contains("read-only"));
     }
 }
