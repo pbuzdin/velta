@@ -291,7 +291,13 @@ Each SMTP attempt on a relay leaves a weight in `velta_smtp_karma`. The last
   alike.
 - **Samples:** a relay moves only with 3 samples or more on this network.
   Under that it ranks 0 and keeps upstream's order.
-- **Window:** 10 hours, no decay inside it. A row ages out at 10 h.
+- **Window:** 10 hours; a row ages out at 10 h. Since #896 the score is a
+  read-time EWMA: a fresh sample keeps its full pull and an old one fades
+  toward 0 with the time left in the window, so a relay that has not been
+  tried comes back on its own. Karma never reads `smtp2` counters; each
+  message gives up on its own 45-minute clock from `first_queued_at`.
+  "Reset relay scores" on the relay list clears the scores
+  (`reset_relay_karma`).
 - **Network:** the key is `sha256(salt || local route address)`. The address
   is what a UDP connect to 192.0.2.1 / 2001:db8::1 picks as the source. No
   packet is sent. A public-IP change on the same LAN keeps the key. Wasm and

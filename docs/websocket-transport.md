@@ -72,7 +72,7 @@ list, sharing, credentials, and migration behavior.
 Drawer → **WebSocket transport: <name|Off>** (`app/js/ws-transport.js`):
 saved proxies (URL + optional name + invite token, kept in
 `ws_transport.json` in the app's private data dir like the rest of the
-list; rows with a token say "with invite"), Use/Stop, **Test** (asks the proxy's
+list (sealed at rest when the profile is encrypted, #621); rows with a token say "with invite"), Use/Stop, **Test** (asks the proxy's
 `/dns/` for the profile's IMAP host — `configured_mail_server`, else the
 address's domain), Share (link; with an invite it first warns that the link grants access to
 the proxy), Delete (confirmed), and an add form (the address field also

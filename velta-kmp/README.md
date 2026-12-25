@@ -302,7 +302,7 @@ Android core `.so` unless the native-lib cache hits (inputs unchanged,
 #369), the APK job bundles it and refuses to
 upload an APK without it (artifacts: `velta-kmp-arm64-apk` and
 `velta-kmp-arm64-release-apk` for Android arm64, plus folder zips
-`velta-kmp-windows-x64`, `velta-kmp-linux-x64`, and `velta-kmp-macos-arm64`),
+`velta-kmp-windows-x64`, `velta-kmp-linux-x64`, and `velta-kmp-macos-arm64`; the desktop zips are built only when the workflow is started manually, because KMP desktop is experimental),
 and `shim-test` runs the shim's
 `cargo test`.
 

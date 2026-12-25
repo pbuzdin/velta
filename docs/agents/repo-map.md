@@ -166,6 +166,7 @@ The full annotated tree from AGENTS.md §2, per-file notes included (AGENTS.md k
 ├── packages/attachment-crypto/ # velta-attachment VLTA format (#22 / #178): wrap + seekable 64 KiB chunks; native only
 ├── packages/velta-p2p/       # velta-p2p: the ONE Velta Loop engine (iroh QUIC 1:1 + groups + folder zips + at-rest vault), shared by the Tauri shell (p2p.rs glue) and the KMP rpc-shim (loop_host.rs JNI glue); host hooks: Sink::Events callback, set_logger, set_attachment_key_provider, zip::set_uri_opener (Android SAF)
 ├── packages/velta-wasm/      # MPL wasm wrapper — README = local wasm-pack build + e2e recipes
+├── packages/velta-cli/       # velta: CLI + TUI on the in-process core and db-key-core (#928); optional graphics feature; CI velta-cli.yml
 ├── scripts/build-pwa.mjs         # C4 PWA dist builder (app/ + wasm assets + pwa-config.js + precache SW + wasm.br/gz sidecars not in PRECACHE); refuses a wasm without sqlite_export unless --allow-no-db-persist — §4.2.1; ship snapshot is git branch pwa-dist
 ├── scripts/relay-invite/         # invite-only signup: invite.py CGI (interstitial + claim) + invite-tool.py CLI + README (deploy/features/troubleshooting) — deployed to the private relay (§4.2.1 relay-list bullet)
 ├── scripts/verify-pwa-dist.mjs   # PWA dist rig: 10 checks (boot, OPFS persist incl. sqlite/, SW, identity-backup surface)

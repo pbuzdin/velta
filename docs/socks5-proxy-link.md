@@ -77,7 +77,8 @@ link before anything is applied.
    can use the proxy.
 
 Credentials are stored in `proxies.json` in the app-private data directory
-and are included in the profile's `proxy_url` while the proxy is active.
+(sealed with AES-256-GCM under a per-store key derived from the profile key
+when the profile is encrypted, #621) and are included in the profile's `proxy_url` while the proxy is active.
 Treat both the saved entry and its share link as sensitive.
 
 ## How the proxy is applied

@@ -17,8 +17,9 @@ Velta shares one web frontend (`app/`) between:
 - **Linux desktop** — the same Tauri 2 app with `deltachat-rpc-server` bundled as a sidecar; x86_64 packages (Debian, AppImage, Arch) need glibc 2.36 or newer and do not self-update yet — see [Install](#install).
 - **Android mobile** — the same Tauri 2 app, but the Delta Chat core runs in-process inside the APK. A foreground service keeps sync (and notifications) running after the app is backgrounded.
 - **Browser/PWA** — the same frontend as a static site with a WebAssembly build of the Delta Chat core in the tab. Mail rides a WebSocket proxy on a chatmail relay (the PWA origin and the proxy host can differ). A public build lives at [velta.cc/web](https://velta.cc/web); host your own: [docs/pwa-self-host.md](docs/pwa-self-host.md), one-command proxy: [docs/deploy-pwa-websocket-proxy.md](docs/deploy-pwa-websocket-proxy.md). Serving `app/` without the wasm dist falls back to a mock core (UI smoke test).
+- **Command line and terminal UI** (`packages/velta-cli`, #928) — the `velta` binary links the Delta Chat core in-process, with no sidecar and no JSON-RPC hop. It lists accounts, chats and messages, sends, streams core events, draws invite QR codes, and opens a two-pane terminal UI (`velta tui`). It opens the desktop app's profile (or one given with `--data-dir`) and refuses to start while the desktop app holds that profile. Inline image previews are an opt-in build feature (`--features graphics`). Test builds, including Android arm64 for terminal apps such as Termux, come from the `velta-cli` GitHub Actions workflow. Details: [packages/velta-cli/README.md](packages/velta-cli/README.md).
 
-The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.73.0`, vendored in `core/` and carried with Velta's patch series: 376 quilt operations across 54 files, in patches #10 onwards (relay controls, encryption at rest, reply-thread and stall fixes, transfer and sync additions), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
+The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.73.0`, vendored in `core/` and carried with Velta's patch series: 398 quilt operations across 55 files, in patches #10 onwards (relay controls, encryption at rest, reply-thread and stall fixes, transfer and sync additions), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
 
 ## Screenshots
 
@@ -165,6 +166,11 @@ Full steps: [docs/pwa-self-host.md](docs/pwa-self-host.md).
   default on). Small groups (up to 10 members) list everyone on a bare `@`;
   bigger groups start listing after the first letter.
   Details: [docs/mentions.md](docs/mentions.md).
+- **Message links** — **Copy message link** in the message menu copies a
+  `#m<8hex>` token for that message. Written in a message of the same chat,
+  the token shows as a chip; tapping it jumps to that message, or says it is
+  not available on this device. The token comes from the message's
+  Message-ID, so every member's device resolves it to the same message.
 - **Send later** — long-press or right-click Send, press Ctrl+Shift+Enter, or pick it in the attach menu to schedule a
   message: presets or a date and time. Scheduled messages show as a chip in
   the chat and in a per-chat and global list, where you can edit, send now,
@@ -1110,6 +1116,12 @@ Outgoing messages show where they are in the pipeline:
   listed there, with the people who sent it. Tap a reaction to send the
   same one; tap your own reaction (highlighted) to remove it, and picking
   another emoji replaces it. Local chats have no reactions.
+- **Reaction notes** — the reaction row has an optional **Add a note
+  (optional)…** field (up to 160 characters). The note goes out with the
+  emoji you pick and shows on that reaction's chip; Message info lists the
+  notes with the people who sent them. The chat-list reaction preview shows
+  it as "{reaction} — {note}". A plain emoji reaction is unchanged, so other
+  Delta Chat clients see it as before.
 
 Long-press/right-click one of your own messages and pick **Resend** to push
 the same message through the pipeline again — useful when the recipient says
@@ -1802,6 +1814,7 @@ by value with their integration notes — lives in
 .
 ├── app/                        # Velta web frontend (vanilla JS, no build)
 ├── velta-kmp/                  # work-in-progress Compose client (#192); Tauri remains the shipping Android app. Android adds an app-lock PIN, chat appearance, webxdc, full HTML, and Velta Loop; desktop does not encrypt its accounts dir. Relay cards can pick the sending relay and pause a transport. Notification privacy matches the web keys. Link previews: Off, Send a picture, or Load on this device. Send later, with an Android alarm while the app is closed. Dash offer and fetch on Android when the shim includes it
+├── packages/velta-cli/         # velta: command line + terminal UI on the in-process core (#928); README = build, Termux, keys, security
 ├── velta-app/                  # Tauri 2 wrapper for Windows, macOS, Linux, and Android
 │   └── src-tauri/
 │       ├── Cargo.toml          # Rust crate + deltachat-jsonrpc dependency

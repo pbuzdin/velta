@@ -504,7 +504,7 @@ never run Gradle on the Windows side.
   underlined (#427). The history LazyColumn is `bgChat`: the shell Surface
   is `bgSidebar`, and a light incoming bubble is that same `#f4f4f4`.
 - **Link previews** (`ui/LinkPreviewRules.kt`, `ui/LinkPreviewCard.kt`): Settings radios Off / Send a picture / Load on this device (`velta-link-preview`; off removes the key; legacy `"1"` and `"on"` read as fetch). Per-chat overrides live in `velta-link-preview-chats` under `accountId:chatId`. The chat menu cycles the override and, with none, shows the drawer mode — not a separate "Follow drawer" label. Fetch loads the page on this device (the site sees this IP; the settings hint says so). The composer shows a draft card. Invites are not previews. The rules test does not fetch a live site.
-- **Send later** (`ui/ScheduledRules.kt`, `ui/ScheduledUi.kt`): text only, this device, pref `velta-scheduled`. On Android the queue is sealed (`StoreSeal`: AES-256-GCM under an HMAC subkey of the database key, `vls1:` + base64) and only the next wake time is plain in `velta-scheduled-next`, so `SchedAlarm` can arm while the app is locked; a plaintext queue is sealed once on the first start with a key (`SchedVault.load`), and while locked it is neither read nor written (#809). Desktop has no database key and keeps plain JSON. The switch `velta-send-later` is on unless `"0"`. Desktop sends only while the window is open, and the sheet says so. Android arms one alarm for the next due item (`core/SchedAlarm.kt`, `SCHEDULE_EXACT_ALARM` when the user has allowed Alarms & reminders, otherwise inexact). The receiver hands the send to a one-shot `SchedSendJob` (expedited on Android 12+), because a receiver must finish within ~10 s even with `goAsync`. It runs even when background connection is off and does not leave the sync service up in that case. App lock does not start the core; a due item waits, and a wake that could not try (locked, core not up, job refused) backs off 1, 5, 15, 60 min through a streak in the plain pref `velta-scheduled-retries` (#824). Boot, package replace, clock, timezone, and the exact-alarm permission broadcast re-arm from the pref. No attachments, voice, Loop, or selected-text `>` prefix.
+- **Send later** (`ui/ScheduledRules.kt`, `ui/ScheduledUi.kt`): text only, this device, pref `velta-scheduled`. On Android the queue is sealed (`StoreSeal`: AES-256-GCM; v2 uses an HKDF-SHA256 subkey of the database key with the store id in the AAD, and v1 documents sealed under the older HMAC subkey still open and are re-sealed as v2, #621) and only the next wake time is plain in `velta-scheduled-next`, so `SchedAlarm` can arm while the app is locked; a plaintext queue is sealed once on the first start with a key (`SchedVault.load`), and while locked it is neither read nor written (#809). Desktop has no database key and keeps plain JSON. The switch `velta-send-later` is on unless `"0"`. Desktop sends only while the window is open, and the sheet says so. Android arms one alarm for the next due item (`core/SchedAlarm.kt`, `SCHEDULE_EXACT_ALARM` when the user has allowed Alarms & reminders, otherwise inexact). The receiver hands the send to a one-shot `SchedSendJob` (expedited on Android 12+), because a receiver must finish within ~10 s even with `goAsync`. It runs even when background connection is off and does not leave the sync service up in that case. App lock does not start the core; a due item waits, and a wake that could not try (locked, core not up, job refused) backs off 1, 5, 15, 60 min through a streak in the plain pref `velta-scheduled-retries` (#824). Boot, package replace, clock, timezone, and the exact-alarm permission broadcast re-arm from the pref. No attachments, voice, Loop, or selected-text `>` prefix.
 - **Velta Dash** (`ui/DashRules.kt`): a file strictly over 6 MB in a 1:1 chat with a contact who has proved Velta (`ui.velta.xfer.peer.<id>`) is offered as a `VXFER1:` card instead of the attachment. Pref `velta-iroh-xfer` is on unless `"0"`. The engine is Android-only and only when `RpcShim.dashLinked()` — a shim built before Dash fails closed. A received card can Download, show percent, Open, Retry, or Ask for the email copy. Auto-fetch stays off for groups, contact requests, text-only "all", and a configured proxy. Open in another app unseals a VLTA blob first (`unsealedBytes`); Save and Downloads still copy the sealed file. A failed offer still mails the file when it fits in 22 MB. Desktop has no Dash engine. No Lufi, no Cryptex, no composer route line. The history line still collapses the ticket to `📎 name · size` (#536).
 - **Chat screen gestures** (`touchGesturesEnabled` expect/actual in
   ui/PlatformBack.kt — Android on, desktop off, the web _mobileGestures
@@ -553,7 +553,16 @@ never run Gradle on the Windows side.
   the "Unread messages" line at the top (window widened back to it plus
   10 rows, capped at JUMP_MAX_MESSAGES); a read chat opens at the
   bottom (`AppModel.openScroll`, consumed by the screen; no seen reports
-  while it is pending). A send sets that same bottom target after its reload. Seen is stable's watermark (`rowCountsAsSeen` +
+  while it is pending). A send sets that same bottom target after its reload.
+  Since #799 the window comes from `get_chat_history_page` (ids and
+  messages in one call; falls back to the id list on an older core). A
+  paged window remembers its oldest loaded row: core answers an id it no
+  longer has with the newest page, so a deleted anchor moves to the oldest
+  row left and a loaded id is never prepended twice. A reload chains the
+  middle windows so no hole is left, a jump to a quote, search hit, pin or
+  `#m` link older than the window loads down to the target, and an unread
+  chat pages back to the first unread row instead of loading 2000 messages.
+  Seen is stable's watermark (`rowCountsAsSeen` +
   `seenThrough`). Go-down shows when >220dp from the newest row; badge =
   unread incoming not yet read here; a tap = `catchUp` (marknoticed_chat,
   no receipts for skipped rows) + jump. The manual read-up-to-here
@@ -1040,7 +1049,7 @@ that directory from `desktop-resources/common`, `desktop-resources/<os>`, and
 A file in `desktop-resources/` itself is not packaged. `velta-rpc-server` is
 tried before `deltachat-rpc-server` in each directory. `build-kmp.yml` uploads
 `velta-kmp-arm64-apk` (Android arm64), `velta-kmp-windows-x64`,
-`velta-kmp-linux-x64`, and `velta-kmp-macos-arm64`. Each desktop zip
+`velta-kmp-linux-x64`, and `velta-kmp-macos-arm64` (the desktop zips only on a manual `workflow_dispatch`, since KMP desktop is experimental). Each desktop zip
 includes `velta-rpc-server`. Not notarized. The Linux zip links against
 the ubuntu-latest glibc. The desktop sidecar gets `VELTA_ACCOUNTS_DIR` (and
 `DC_ACCOUNTS_PATH`); `velta-rpc-server` requires `VELTA_ACCOUNTS_DIR` and

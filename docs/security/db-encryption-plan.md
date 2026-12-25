@@ -10,6 +10,13 @@ Refs #178, #889, #916
 - **Plaintext destination disabled**: Tauri `convert_to_standard_storage` refuses while `PLAINTEXT_STORAGE_RETIRED` and reports `"can_convert": false`; the UI hides the Convert-to-standard button. KMP `storageConvertSupported()` is `false`, `showStorageConvert` is `false`, and `StorageBoot.Keyless` is removed so a `standard` marker cannot boot a keyed platform keyless. Leftover `standard` installs upgrade automatically on startup. `velta-encrypted-legacy/` archives from earlier conversions remain listed for explicit manual deletion.
 - **Backup confidentiality** (unchanged for stock-compatible TAR backups): the backup passphrase encrypts the exported database inside the backup archive, **while attachments inside the TAR remain plaintext**. For confidential backup storage, encrypt the whole archive externally (for example with `age` or GPG) or store it on encrypted media.
 
+## Addendum (2026-12-25, #916 follow-ups): upgrade verification and rollback limits
+
+- After the plaintext → SQLCipher swap, the new `dc.db` is re-opened with the DEK on the same boot and checked (`PRAGMA quick_check(1)`, row counts and identity against `dc.db.plain.bak`), then `plain.bak` is deleted right away. `dc.db.verifying` (a key fingerprint, never the key) is written before the swap and removed after the backup is gone.
+- The `verifying` / `migrating` markers are cleared as soon as the database is verified or opens with the key, before the backup is deleted. A used encrypted database is therefore never rolled back later to the plaintext from before the upgrade. A failed final fsync restores the plaintext like any other failed verification.
+- A rollback also moves `dc.db-wal`, `dc.db-shm` and `dc.db-journal` into the quarantine, so SQLite cannot replay the encrypted WAL into the restored plaintext. `convert` refuses a source whose WAL is still in use.
+- Tauri desktop passes the DEK to `velta-rpc-server` as the first stdin line (`--db-key-stdin`), not in its environment.
+
 ## Addendum (2026-12-18, #889, historical — defaults superseded by #916): Standard upstream-compatible storage & migration
 
 - **Standard upstream-compatible storage (default for fresh installs)**: profiles use standard unencrypted SQLite (`dc.db`) and plaintext blob files (`dc.db-blobs/`), opened without `VELTA_DB_KEY` or VLTA attachment encryption, so stock `chatmail/core` / Delta Chat can read them directly. Encryption at rest is provided below the application by the OS or volume (Android/iOS OS file-based encryption + app sandboxing; desktop BitLocker, FileVault, or LUKS/dm-crypt; or an encrypted mounted container holding the accounts directory when full-disk encryption is unavailable).

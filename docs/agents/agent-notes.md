@@ -575,3 +575,15 @@ do-not-regress rules; dates mark when the lesson was learned.
   CI's Windows `velta-kmp-windows-x64.zip` artifact is still an uncompressed tar from
   `tar -a -cf` fallback when `zip` is absent on the runner (extract with `tar` / 7-Zip, not
   Windows Explorer) — separate CI packaging cleanup still open.
+
+- **Docs sync for unreleased master after v1.5.16 (2026-12-25)** — master is
+  Tauri 1.5.17 / KMP 1.1.2-preview, untagged, on core 2.73.0; the quilt is
+  398 ops across 55 files (new since the tag: #889, #799, #896, #852, #924,
+  #898). PR #930 merged the Velta CLI/TUI `packages/velta-cli` (#928): binary
+  `velta`, core in-process, key never from argv or env, terminal output
+  sanitized, profile lock probed, `graphics` feature off by default; CI
+  `velta-cli.yml` uploads Linux x86_64, macOS arm64, Windows x86_64 and
+  Android arm64 (Termux) test zips. KMP desktop previews build only on a
+  manual `workflow_dispatch`. db-key-core clears the upgrade markers once the
+  encrypted database is verified, so a used encrypted database is never
+  rolled back to the old plaintext, and a rollback quarantines the WAL files.

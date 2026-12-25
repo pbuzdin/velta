@@ -157,11 +157,17 @@ Research: https://github.com/pbuzdin/velta/issues/31#issuecomment-5887003522.
   - Engine state at rest (12-02): the store beside the blobs
     (`<accounts>/p2p/identity.key`, `profile.json`, `peers.json`,
     `groups.json`, `messages-*.jsonl`) is sealed the same way when the
-    session has the attachment key — small files as whole-file VLTA, logs as
+    session has the attachment key — small files as v2 records (`VLTS\x02`,
+    a per-file HKDF-SHA256 subkey, the file name as AAD; #621), logs as
     append-only sealed records (`velta-p2p/src/vault.rs`, shared by the
     Tauri shell and the KMP shim). A keyless session (app locked) refuses to start a
     sealed store and never mints a fresh identity over it; engine close
-    locks the directory until the next keyed start.
+    locks the directory until the next keyed start. v1 whole-file VLTA
+    state files still open and are re-sealed as v2 on the next keyed start.
+    v1.5.16 does not know v2: started once after a rollback it wraps a v2
+    file in a whole-file VLTA, so a newer build unwraps a v2 file found
+    inside a v1 or v2 one (name check kept) and re-seals `identity.key`
+    first.
   - Folders (#459): Attach → Send folder… (local chats) — `list_folder_files`
     (picked-path gate, depth 12, dotfiles skipped) → `folder-zip.js` STORE zip
     (CRC-32, UTF-8 names, dot segments resolved) → the archive rides the normal

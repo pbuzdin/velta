@@ -14,6 +14,8 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 **Shipped in v1.5.16** (2026-12-18). It is everything on master after `v1.5.15` (2026-12-16), including core 2.72.0. User-facing notes are `.github/release-notes/v1.5.16.md`. The engineering summary is [docs/agents/release-history.md](docs/agents/release-history.md). The Kotlin preview is `versionName` 1.1.1-preview (`org.velta.kmp`), installed beside the Tauri app.
 
+**Unreleased on master:** master is now Tauri 1.5.17 and KMP 1.1.2-preview (bumped 2026-12-21, not tagged; v1.5.16 stays the latest release), on core 2.73.0. Since v1.5.16: core patches #889, #799, #896, #852, #924 and #898 (table in §4.1); reaction notes (#852); `#m<8hex>` message mentions (#924); one VeltaEncrypted storage mode with in-place upgrade of plaintext profiles (#916); sealed Tauri scheduled/proxy/WebSocket stores and HKDF subkeys (#621); the Tauri sidecar DEK over stdin; Loop protocol v4 raw group chunks (#891) and Loop state-file recovery after a rollback; the Diagnostics chat hidden from the chat list with a KMP entry, and the DevTools switch archived; core 2.73 QR text methods for invites and backup QR; KMP paged history, unread paging, notification and storage-marker fixes; KMP desktop previews only on manual `workflow_dispatch`; and the Velta CLI/TUI `packages/velta-cli` (#928, #930).
+
 ---
 
 ## 1. Project overview
@@ -72,6 +74,9 @@ Desktop has no PIN.
   only artifact FPS numbers count on. The same run uploads folder zips
   `velta-kmp-windows-x64`, `velta-kmp-linux-x64`, and `velta-kmp-macos-arm64`,
   each with `velta-rpc-server` (not notarized; Linux uses the runner glibc).
+  KMP desktop is experimental, so the desktop jobs run only on a manual
+  `workflow_dispatch` (Actions → Build KMP → Run workflow), not on PRs or
+  master pushes.
   A `:baselineprofile` module
   holds the manual Baseline Profile generator + scroll macrobenchmarks
   (#507 also brought the image LRU cache, per-message-id event updates
@@ -149,6 +154,7 @@ Top-level layout — the full annotated tree (per-file notes, docs/ contents) mo
 ├── docs/research/wasm-patches/   # 10-patch wasm series (series.txt, VENDORED.md, pinned locks + PROVENANCE); 0011 = blob sync_fs + memfs open_blob (PWA attachments, #261); README = e2e rules (attachment round-trip, IncomingMsg vs MsgsChanged, #271/#272)
 ├── packages/attachment-crypto/ # velta-attachment VLTA format (#22 / #178): wrap + seekable 64 KiB chunks; native only
 ├── packages/db-key-core/     # velta-dbkey: plaintext↔SQLCipher prepare/convert/rollback, raw storage-mode marker (#178; one VeltaEncrypted mode since #916)
+├── packages/velta-cli/       # velta: CLI + TUI linking the vendored core and db-key-core in-process (#928); optional --features graphics; own Cargo.lock; CI .github/workflows/velta-cli.yml (tests + release test binaries incl. Android arm64 / Termux); README = usage and security
 ├── packages/velta-p2p/       # velta-p2p: the ONE Velta Loop engine (iroh QUIC 1:1 + groups + folder zips + at-rest vault), shared by the Tauri shell (p2p.rs glue) and the KMP rpc-shim (loop_host.rs JNI glue); host hooks: Sink::Events callback, set_logger, set_attachment_key_provider, zip::set_uri_opener (Android SAF)
 ├── packages/velta-wasm/      # MPL wasm wrapper — README = local wasm-pack build + e2e recipes
 ├── scripts/build-pwa.mjs         # C4 PWA dist builder (app/ + wasm assets + pwa-config.js + precache SW + wasm.br/gz sidecars not in PRECACHE); refuses a wasm without sqlite_export unless --allow-no-db-persist — §4.2.1; ship snapshot is git branch pwa-dist
@@ -234,7 +240,7 @@ quilt `tools/apply-core-patches.py`** (anchor + marker ops; never hand-edit
 `core/`, never apply the wasm series in `docs/research/wasm-patches/` to
 production `core/`). The 2.63.0 re-vendor (2aac743) silently dropped two
 hand-made core edits that were never quilt ops (#12, #13 below); v1.4.64
-shipped without them. Restored 2026-10-10. Current quilt at core 2.73.0 (376 ops, 54 files;
+shipped without them. Restored 2026-10-10. Current quilt at core 2.73.0 (398 ops, 55 files;
 intent in VENDORISSUES.MD):
 
 **Refer to core patches by their GitHub tracker issue (e.g. #250), not the quilt op number.** Quilt numbers (#20, #23…) are not clickable and collide with old issue numbers. Use them only where the applicator or series files need them (op ids, `VENDORISSUES.MD` section numbers), and put the issue next to them: "#250 (quilt #29)". Closed #178 still tracks the live quilt #20 and #22-attachment ops, and closed #189 tracks quilt #24. They stay closed because the feature shipped. Wasm series work is tracked in #112 (closed) and #261.
@@ -272,6 +278,12 @@ intent in VENDORISSUES.MD):
 | #480 | Fetch batch: imap rows of one prefetch are one SQLite transaction (`insert_imap_rows`), and a multi-message `fetch_many_msgs` holds per-message `MsgsChanged` / `IncomingMsg` / chat-list events on that task only, then flushes one `ChatlistItemChanged` (no chat id) plus the last fresh `IncomingMsg` of each chat (clients notify per chat). A guard held by the caller flushes even when the fetch is cancelled. One-message fetches stay per-message. `IncomingMsgBunch` still fires once. Desktop and KMP already reload from those two events. | imap.rs, context.rs, events/chatlist_events.rs |
 | #394 | Retry a failed message on one other relay. `resend_message_via` stores the address on the message and the next SMTP wake dials only that relay. A message already in `smtp2` is not queued again (`retries` restarts at 0); the in-flight attempt is aborted so it cannot finish on the live relay and drop the bind. The chosen address also becomes the send pin (`ui.velta.send_transport`), so later messages try that relay first. An empty address picks the next candidate in send order, skipping Sent via and paused relays. Strict pin refuses. The bind lasts for that one send: sent, failed for good, or a plain retry drops it. A bound row whose relay does not connect waits for the next wake and does not hold the rows behind it. Web: bubble button, menu item, relay picker modal; on touch the bubble's action buttons sit under it at 44px. KMP: the same sheet item and dialog (`RelayRetry.kt`), `resend_message_via` over the shim. 22 ops | smtp.rs, smtp_tests.rs, scheduler.rs, param.rs, message.rs, chat.rs, jsonrpc api.rs |
 | #393 | Relay karma: each SMTP attempt on a relay is scored over a rolling 10h window (success +1, 4xx and fake-permanent 5.5.0 −2, timeout −4, refused/TLS/relay 5xx −8; recipient 5.1/5.2 and a plain network drop are not stored; a name that does not resolve counts as a timeout). Under 3 samples the score does not move upstream order. Nothing is keyed, stored or published with fewer than two relays that may send. The network key is a salted hash of the default-route local address (no packet, no phone-home); a public-IP change on the same LAN keeps the key. Salt, rows, and the `ui.velta.karma` blob are dropped from backups. The pin still goes first unless it is in the 300s backoff; strict pin is unchanged. Relays screens show the score; KMP reads the web's aria-label sentence to TalkBack. `docs/agents/relays.md` has the keys and the limits. 8 ops | smtp.rs, smtp_tests.rs, imex.rs |
+| #889 | Encrypted-storage device notice: replaces upstream's experimental DB-encryption warning on keyed profiles with Velta's own guidance. Since #916 the notice no longer names the retired "Convert to upstream-compatible storage" button, and profiles that stored the older text get it rewritten in place on the next keyed open. 1 op | context.rs |
+| #799 | Paged reads in one RPC: `get_chat_history_page` returns one window of a chat's ids and messages, so opening a chat no longer loads every message id first; `get_chatlist_page` returns a full chat list (ids and items) in one call, while incremental refresh still fetches only changed ids. The PWA and KMP use both and fall back to `get_message_ids` / `get_chatlist_entries` + `get_chatlist_items_by_entries` when the method is missing. 6 ops | chat.rs, chat/chat_tests.rs, deltachat-jsonrpc/src/api.rs |
+| #896 | Relay karma split from the message retry clock (Refs #898). Karma ranks relays with a read-time EWMA over the 10 h window (recent samples pull harder, old ones fade) and never reads `smtp2` counters. A message gives up on its own clock: bound connect misses spend `connect_failures_bound`, post-connect rejects spend `reject_failures`, an unbound miss spends neither; the budget is 45 minutes from `first_queued_at`. Known-offline does not dial. `reset_relay_karma` backs the "Reset relay scores" button on the relay list. 12 ops | smtp.rs, smtp/smtp_tests.rs, scheduler.rs, scheduler/connectivity.rs, chat.rs, imex.rs, deltachat-jsonrpc/src/api.rs |
+| #852 | Reaction with an optional short text note (up to 160 chars, "super-reaction"): `Chat-Reaction-Note` rides in the encrypted part and is omitted on plain emoji reactions, so stock peers stay compatible. Notes live in the fork-safe `velta_reaction_notes` / `velta_pending_reaction_notes` tables, created at the end of `migrations::run` (no dbversion step); they used to be created on every `get_msg_reactions`, which made opening a chat wait for running writes. RPC `send_reaction_with_note`; `notesByContact` and per-chip notes in the reactions object; optional note on `IncomingReaction`. The chat-list preview shows "{reaction} — {note}". Web and KMP add the note field to the reaction trays. 25 ops | reaction.rs, mimefactory.rs, mimeparser.rs, receive_imf.rs, summary.rs, headerdef.rs, param.rs, sql/migrations.rs, events/payload.rs, deltachat-jsonrpc api.rs + types |
+| #924 | Message mentions `#m<8hex>`: `#m` + the first 8 lowercase hex chars of SHA-256 over the RFC 5322 Message-ID, which every member stores identically. `get_message_ref(account_id, msg_id)` computes it; `find_message_by_ref(account_id, chat_id, ref_hex)` resolves it inside that one chat only (oldest wins on a collision). Web and KMP render the token as a chip that jumps to the message; the menu item "Copy message link" copies it. 3 ops | message.rs, message/message_tests.rs, deltachat-jsonrpc/src/api.rs |
+| #898 | SMTP queue stalls and follow-ups. While every IMAP connection is in error the skipped pass returns a 30 s deferral while anything is queued (it used to return Ok, read as "queue empty", and sleep), and every successful IMAP login interrupts the SMTP loop. A row that fails locally after the connect (row does not load, key does not parse, mail does not render) spends its reject budget and no longer blocks the rows behind it. The six `smtp2` retry columns (#896) are checked one by one and added in one transaction, which also repairs a half-upgraded database. With IMAP up and SMTP down, the first unbound row that reaches no relay ends dialing for the other unbound rows and read receipts of that pass (bound rows keep their own attempt), and the pause between such passes grows from 30 s to 10 min. `docs/agents/relays.md` has the details. 18 ops | smtp.rs, smtp/smtp_tests.rs, scheduler.rs |
 
 ```bash
 python3 tools/apply-core-patches.py apply        # re-insert missing ops (fails, writes nothing, on a moved anchor)
@@ -1048,7 +1060,7 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 ### 7.2 Frontend
 
 Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 287 files, 1928 tests as of 2026-12-24 (1927 pass, 1 skip)
+whole set — 290 files, 1947 tests as of 2026-12-25
 without
 python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
 binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
@@ -1394,7 +1406,12 @@ and account-switch cleared. Tests: `tests/lru-caches.test.mjs`.
 - **Data at rest is keyed (#178) on native keyed shells (Tauri desktop/Android and KMP Android) — one live mode since #916; PWA encrypts its whole OPFS snapshot.** One random
   256-bit DEK per install opens every account's SQLCipher database; it
   reaches the core as the `VELTA_DB_KEY` env var (core quilt patch #20,
-  read in `Accounts::load_accounts`/`add_account`). Custody per platform:
+  read in `Accounts::load_accounts`/`add_account`). Tauri desktop instead
+  starts `velta-rpc-server --db-key-stdin`, strips any inherited
+  `VELTA_DB_KEY` from the child and writes the DEK (an empty line =
+  keyless) as the first stdin line; the sidecar refuses to start if stdin
+  ends before that line. Callers without the flag (KMP desktop, benches,
+  tests) keep the env path. Custody per platform:
   desktop keychain (`keyring`, scoped per identity since #527:
   `chat.velta.dbkey.<identifier>` — the legacy shared `chat.velta.dbkey`
   item is adopted only when it demonstrably opens this identity's
@@ -1489,6 +1506,22 @@ and account-switch cleared. Tests: `tests/lru-caches.test.mjs`.
   `storageConvertSupported()` / `showStorageConvert` are false; KMP's
   shim `start_core` runs `db_key::prepare` pre-open, so KMP standard →
   encrypted upgrades in place without a TAR round-trip (#911 closed).
+  Upgrade rollback (#916 follow-up): `dc.db.verifying` marks a swap not yet
+  verified. The new encrypted `dc.db` is re-opened and checked (quick_check,
+  row counts, identity) on the same boot and `dc.db.plain.bak` is deleted
+  right away. The markers are cleared as soon as the database is verified or
+  opens with the key, before the backup is deleted, so a used encrypted
+  database is never rolled back to the old plaintext later. A rollback also
+  moves `dc.db-wal`/`-shm`/`-journal` into the quarantine, because SQLite
+  would replay the encrypted WAL into the restored plaintext.
+  Sealed shell stores (#621): Tauri `scheduled.json`, `proxies.json` and
+  `ws_transport.json` are AES-256-GCM sealed (`vss1:`, `store_seal.rs`)
+  under per-store HKDF-SHA256 subkeys of the live attachment key, with the
+  prefix, info string and file name as AAD. Plaintext files are sealed in
+  place on the first start with a key; while the app is locked the stores
+  are neither read nor written, and due scheduled messages wait for unlock.
+  Desktop boots the saved proxy and WebSocket transport again after unlock,
+  with the app handle.
   Interrupted pre-#916 cutovers still recover with their original sweep
   and `StorageBoot` rules. Exception: KMP Compose Desktop has no DB-key
   custody yet (`storeSealing()` false) and stays keyless. KMP desktop

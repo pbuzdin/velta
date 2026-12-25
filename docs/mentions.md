@@ -91,6 +91,18 @@ the drawer switch **Notify me when mentioned in muted chats** is on
   of other chats use the own-mention check only.
 - Delta Chat shows the raw text, code included, and does not notify.
 
+## Message mentions: `#m<8hex>` (#924)
+
+Separate from @mentions. **Copy message link** in the message menu copies
+`#m` plus the first 8 lowercase hex chars of SHA-256 over the message's
+RFC 5322 Message-ID, which every member of a chat stores identically
+(unlike the device-local msg id). Core computes and resolves it
+(`get_message_ref`, chat-scoped `find_message_by_ref`). Tauri and KMP
+render the token outside URLs and code spans as a chip in the bubble's
+link ink; a tap jumps to the message in the same chat, or toasts that it
+is not available on this device. Code: `app/js/msg-refs.js`, KMP
+`ui/MsgRefs.kt`; tests `tests/msg-refs.test.mjs`, `MsgRefsTest`.
+
 ## Future: exact fingerprint mentions
 
 A robust version would carry the mentioned fingerprints in a message header
