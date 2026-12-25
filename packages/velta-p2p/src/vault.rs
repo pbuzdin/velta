@@ -60,6 +60,23 @@ fn open_state_v2(key: &AttachmentKey, name: &str, data: &[u8]) -> Result<Vec<u8>
     key.open_record_with_info(&state_info(name), &state_aad(name), &data[STATE_MAGIC_V2.len()..])
 }
 
+/// Opens a small state file, v2 or v1 (whole-file VLTA).
+///
+/// v1.5.16 and older do not know v2: started once after a rollback, they take
+/// a v2 file for plaintext and wrap it in a v1 VLTA. Real content is hex or
+/// JSON and never starts with the v2 magic, so whatever still does is a
+/// wrapped v2 file; its name binding is checked like any other.
+fn open_state(key: &AttachmentKey, path: &Path) -> Result<Vec<u8>> {
+    let mut data = std::fs::read(path)?;
+    if !is_v2_state(&data) {
+        data = AttachmentReader::open(path, Some(key))?.read_all()?;
+    }
+    while is_v2_state(&data) {
+        data = open_state_v2(key, &name_of(path), &data)?;
+    }
+    Ok(data)
+}
+
 enum Mode {
     Keyed(AttachmentKey),
     Locked,
@@ -139,7 +156,12 @@ pub fn begin(dir: &Path, key: Option<AttachmentKey>) -> Result<()> {
         Some(key) => {
             // A crash can leave these behind.
             let _ = std::fs::remove_file(dir.join("groups.json.tmp"));
-            for path in state_files(dir) {
+            let mut files = state_files(dir);
+            // Identity first: if this pass is cut short, an older build must
+            // stop at the v2 identity, not start with the peers and groups it
+            // cannot read taken for empty and save over them.
+            files.sort_by_key(|p| name_of(p) != "identity.key");
+            for path in files {
                 if !is_sealed_file(&path) {
                     seal_existing(&path, &key).with_context(|| format!("seal {}", path.display()))?;
                 } else if !name_of(&path).starts_with("messages-")
@@ -147,7 +169,7 @@ pub fn begin(dir: &Path, key: Option<AttachmentKey>) -> Result<()> {
                 {
                     // v1 whole-file VLTA: re-seal as v2 (name-bound). If it
                     // does not open (wrong key), leave it as it is.
-                    if let Ok(plain) = AttachmentReader::open(&path, Some(&key)).and_then(|r| r.read_all()) {
+                    if let Ok(plain) = open_state(&key, &path) {
                         let sealed = seal_state_v2(&key, &name_of(&path), &plain)?;
                         replace_atomic(&path, &sealed).with_context(|| format!("reseal {}", path.display()))?;
                     }
@@ -245,15 +267,7 @@ pub fn read(path: &Path) -> Option<Vec<u8>> {
             }
             std::fs::read(path).ok()
         }
-        Access::Sealed(k) => {
-            let data = std::fs::read(path).ok()?;
-            if is_v2_state(&data) {
-                open_state_v2(&k, &name_of(path), &data).ok()
-            } else {
-                // v1: whole-file VLTA.
-                AttachmentReader::open(path, Some(&k)).ok()?.read_all().ok()
-            }
-        }
+        Access::Sealed(k) => open_state(&k, path).ok(),
     }
 }
 
@@ -521,5 +535,71 @@ mod tests {
         std::fs::copy(&peers, &profile).unwrap();
         assert!(read(&profile).is_none(), "swapped state file rejected");
         assert_eq!(read(&peers).unwrap(), br#"{"peers":["v1-peer"]}"#);
+    }
+
+    /// What v1.5.16 `begin` does to a file it does not recognize as sealed:
+    /// the bytes as they are go into a whole-file VLTA.
+    fn wrap_like_1_5_16(k: &AttachmentKey, path: &Path) {
+        let data = std::fs::read(path).unwrap();
+        let mut v1 = Vec::new();
+        velta_attachment::encrypt(k, &mut std::io::Cursor::new(&data), data.len() as u64, &mut v1).unwrap();
+        std::fs::write(path, v1).unwrap();
+    }
+
+    /// Rollback to v1.5.16 wraps every v2 file in a v1 VLTA; the next start
+    /// of this build gets the state back, also when an earlier v2 build has
+    /// already sealed the wrapped bytes once more.
+    #[test]
+    fn state_wrapped_by_a_rollback_is_recovered() {
+        let dir = tmp("rollback");
+        let k = key(7);
+        let id = dir.join("identity.key");
+        let peers = dir.join("peers.json");
+        let hex = "ef".repeat(32);
+        begin(&dir, Some(k.clone())).unwrap();
+        write(&id, hex.as_bytes()).unwrap();
+        write(&peers, br#"{"peers":[]}"#).unwrap();
+
+        // Two rollbacks in a row: each re-upgrade leaves plain v2 files.
+        for _ in 0..2 {
+            wrap_like_1_5_16(&k, &id);
+            wrap_like_1_5_16(&k, &peers);
+            begin(&dir, Some(k.clone())).unwrap();
+            assert!(std::fs::read(&id).unwrap().starts_with(STATE_MAGIC_V2));
+            assert!(read(&id).as_deref() == Some(hex.as_bytes()), "identity is back");
+            assert_eq!(read(&peers).unwrap(), br#"{"peers":[]}"#);
+        }
+
+        // v2 around v2: left by a build that re-sealed the wrapped file as is.
+        let twice = seal_state_v2(&k, "identity.key", &std::fs::read(&id).unwrap()).unwrap();
+        std::fs::write(&id, twice).unwrap();
+        begin(&dir, Some(k.clone())).unwrap();
+        assert!(read(&id).as_deref() == Some(hex.as_bytes()), "identity is back");
+
+        // The wrap does not lift the name binding, and a file that does not
+        // open stays as it is.
+        std::fs::copy(&peers, dir.join("profile.json")).unwrap();
+        wrap_like_1_5_16(&k, &dir.join("profile.json"));
+        let before = std::fs::read(dir.join("profile.json")).unwrap();
+        begin(&dir, Some(k)).unwrap();
+        assert!(read(&dir.join("profile.json")).is_none(), "swapped state file rejected");
+        assert_eq!(std::fs::read(dir.join("profile.json")).unwrap(), before);
+    }
+
+    /// A v1 -> v2 pass that fails half way has already moved the identity, so
+    /// an older build refuses to start instead of overwriting the rest.
+    #[test]
+    fn interrupted_reseal_has_moved_the_identity_first() {
+        let dir = tmp("identity-first");
+        let k = key(8);
+        let id = dir.join("identity.key");
+        std::fs::write(&id, "ab".repeat(32)).unwrap();
+        wrap_like_1_5_16(&k, &id);
+        // Directories in place of the other files make sealing them fail.
+        for name in ["groups.json", "groups.json.corrupt", "peers.json", "profile.json"] {
+            std::fs::create_dir(dir.join(name)).unwrap();
+        }
+        assert!(begin(&dir, Some(k)).is_err());
+        assert!(std::fs::read(&id).unwrap().starts_with(STATE_MAGIC_V2));
     }
 }
