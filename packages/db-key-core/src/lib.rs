@@ -25,8 +25,9 @@ pub const COUNT_TABLES: [&str; 5] = ["msgs", "chats", "contacts", "config", "key
 /// Suffixes a migration backup may hide under, for the host's dir scans.
 pub const PLAIN_BAK: &str = "plain.bak";
 
-/// Marker written before a plaintext upgrade swap and removed only after
-/// the same-boot verification deleted `plain.bak`. Unlike `migrating`
+/// Marker written before a plaintext upgrade swap and removed as soon as the
+/// new database is verified or may be handed to the core: from then on it can
+/// hold data `plain.bak` lacks, so a rollback would lose it. Unlike `migrating`
 /// (which lives only while the swap itself runs) it means "swapped, not yet
 /// verified". It holds a fingerprint of the key, never the key, so a later
 /// start rolls back only when it has that same key.
@@ -59,6 +60,22 @@ fn verifying_for_key(db: &Path, key_hex: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Durably removes both markers that allow a rollback to `plain.bak`.
+/// Whatever blocks deleting the backup (directory permissions, an open
+/// handle) can block this too, so an emptied marker counts as absent.
+fn clear_markers(db: &Path) {
+    let markers = [VERIFYING, "migrating"].map(|s| sibling(db, s));
+    if !markers.iter().any(|m| m.exists()) {
+        return;
+    }
+    for m in markers.iter().filter(|m| m.exists()) {
+        if fs::remove_file(m).is_err() {
+            let _ = fs::write(m, b"").and_then(|()| sync_file(m));
+        }
+    }
+    sync_dir(db.parent().unwrap_or(Path::new(".")));
+}
+
 /// A db we can classify.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -74,6 +91,13 @@ pub enum Kind {
 pub fn sibling(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{suffix}"));
+    db.with_file_name(name)
+}
+
+/// SQLite's own companion of `db`: `dc.db` → `dc.db-wal` / `-shm` / `-journal`.
+fn companion(db: &Path, suffix: &str) -> PathBuf {
+    let mut name = db.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
     db.with_file_name(name)
 }
 
@@ -223,6 +247,12 @@ pub fn convert(
             }
         }
         drop(v);
+        // The last close removes the source WAL. Frames still in it mean
+        // another connection is open: they would be replayed into the
+        // encrypted file after the swap, and the backup would lack them.
+        if fs::metadata(companion(db, "-wal")).is_ok_and(|m| m.len() > 0) {
+            return Err("database is still in use (WAL not checkpointed)".to_string());
+        }
         Ok(())
     };
 
@@ -254,8 +284,8 @@ pub fn convert(
         return Err("swap failed".to_string());
     }
     let _ = fs::remove_file(&marker);
-    let _ = fs::remove_file(sibling(db, "wal"));
-    let _ = fs::remove_file(sibling(db, "shm"));
+    let _ = fs::remove_file(companion(db, "-wal"));
+    let _ = fs::remove_file(companion(db, "-shm"));
     Ok(())
 }
 
@@ -264,18 +294,17 @@ pub fn convert(
 /// (`PRAGMA quick_check(1)`, cheap even on multi-GB databases) and prove by
 /// identity that it descends from `dc.db.plain.bak`, fsync the file and its
 /// directory, then delete the plaintext backup right away instead of
-/// leaving it on disk until a later start. The [`VERIFYING`] marker stays
-/// until the backup is gone.
+/// leaving it on disk until a later start. The [`VERIFYING`] marker goes
+/// first: a backup that cannot be deleted is stale from here on.
 ///
-/// On a failed verification the plaintext backup is restored (the encrypted
-/// copy is quarantined as `dc.db.locked-<ts>`, never deleted) and the
-/// account is plaintext again, so the next start retries the migration.
+/// On a failed verification or fsync the plaintext backup is restored (the
+/// encrypted copy is quarantined as `dc.db.locked-<ts>`, never deleted) and
+/// the account is plaintext again, so the next start retries the migration.
 /// A crash anywhere before the backup is deleted leaves `plain.bak` (and
 /// usually the marker) for the next start, which recovers or prunes it.
 pub fn finish_plaintext_upgrade(db: &Path, key_hex: &str, log: &dyn Fn(&str)) -> Result<(), String> {
     let bak = sibling(db, PLAIN_BAK);
     let marker = sibling(db, "migrating");
-    let verifying = sibling(db, VERIFYING);
     let dir = db.parent().unwrap_or(Path::new("."));
 
     let verify = || -> Result<(), String> {
@@ -301,22 +330,31 @@ pub fn finish_plaintext_upgrade(db: &Path, key_hex: &str, log: &dyn Fn(&str)) ->
         if bak.exists() {
             bak_superseded(db, &bak, None, key_hex)?;
         }
-        Ok(())
+        sync_file(db).map_err(|e| format!("fsync encrypted db failed: {e}"))
     };
 
     if let Err(e) = verify() {
-        if bak.exists() && opens(&bak, None) {
-            if let Err(r) = rollback_unfinished(db, &bak, &marker, log) {
-                return Err(format!("verification failed ({e}); rollback failed: {r}"));
+        let rollback = if bak.exists() && opens(&bak, None) {
+            match rollback_unfinished(db, &bak, &marker, log) {
+                Ok(()) => {
+                    clear_markers(db);
+                    sync_dir(dir);
+                    return Err(format!("verification failed ({e}); restored the plaintext database"));
+                }
+                Err(r) => format!("; rollback failed: {r}"),
             }
-            let _ = fs::remove_file(&verifying);
-            sync_dir(dir);
-            return Err(format!("verification failed ({e}); restored the plaintext database"));
+        } else {
+            String::new()
+        };
+        // Not rolled back. If the encrypted db opens, the core may write to
+        // it this session; only one that does not open may still be replaced.
+        if opens(db, Some(key_hex)) {
+            clear_markers(db);
         }
-        return Err(format!("verification failed ({e})"));
+        return Err(format!("verification failed ({e}){rollback}"));
     }
-    sync_file(db).map_err(|e| format!("fsync encrypted db failed: {e}"))?;
     sync_dir(dir);
+    clear_markers(db);
     if bak.exists() {
         // Verified: the encrypted db is the live one. A backup that cannot
         // be deleted now is pruned by the next start's identity check.
@@ -325,29 +363,41 @@ pub fn finish_plaintext_upgrade(db: &Path, key_hex: &str, log: &dyn Fn(&str)) ->
         }
         sync_dir(dir);
     }
-    let _ = fs::remove_file(&marker);
-    if bak.exists() {
-        // Backup still there (could not be deleted): keep the marker so the
-        // next start knows this backup belongs to an unverified upgrade.
-        return Ok(());
+    if !bak.exists() {
+        log(&format!("verified {} and removed its plaintext backup", db.display()));
     }
-    let _ = fs::remove_file(&verifying);
-    sync_dir(dir);
-    log(&format!("verified {} and removed its plaintext backup", db.display()));
     Ok(())
 }
 
 /// Interrupted-migration rollback, only reached with the marker present.
 /// The unreadable live file is quarantined, never deleted; errors surface.
+/// Its WAL / journal goes with it: SQLite would replay a valid one into the
+/// restored backup and overwrite it with ciphertext. They move first, so a
+/// crash in between cannot leave them beside the backup.
 pub fn rollback_unfinished(db: &Path, bak: &Path, marker: &Path, log: &dyn Fn(&str)) -> Result<(), String> {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let locked = sibling(db, &format!("locked-{ts}"));
-    fs::rename(db, &locked).map_err(|e| format!("quarantine: {e}"))?;
+    let moves: Vec<_> = ["-wal", "-shm", "-journal", ""]
+        .iter()
+        .map(|s| (companion(db, s), companion(&locked, s)))
+        .filter(|(from, _)| from.exists())
+        .collect();
+    let undo = || {
+        for (from, to) in moves.iter().rev().filter(|(from, _)| !from.exists()) {
+            let _ = fs::rename(to, from);
+        }
+    };
+    for (from, to) in &moves {
+        if let Err(e) = fs::rename(from, to) {
+            undo();
+            return Err(format!("quarantine: {e}"));
+        }
+    }
     if let Err(e) = fs::rename(bak, db) {
-        let _ = fs::rename(&locked, db);
+        undo();
         return Err(format!("restore backup: {e}"));
     }
     let _ = fs::remove_file(marker);
@@ -464,7 +514,7 @@ pub fn prepare_dbs_with_progress(
             if let Err(e) = fs::rename(&bak, db) {
                 log(&format!("restore failed for {}: {e}", db.display()));
             } else {
-                let _ = fs::remove_file(sibling(db, VERIFYING));
+                clear_markers(db);
             }
         }
     }
@@ -488,9 +538,7 @@ pub fn prepare_dbs_with_progress(
                         continue;
                     }
                     match convert(db, None, k, "plain.bak", "migrating", log)
-                        .inspect_err(|_| {
-                            let _ = fs::remove_file(sibling(db, VERIFYING));
-                        })
+                        .inspect_err(|_| clear_markers(db))
                         .and_then(|()| finish_plaintext_upgrade(db, k, log))
                     {
                         Ok(()) => {
@@ -506,10 +554,9 @@ pub fn prepare_dbs_with_progress(
                 }
                 Kind::Ours => {
                     state.already += 1;
-                    let _ = fs::remove_file(sibling(db, "migrating"));
-                    // Swapped but not verified before a crash (or a backup an
-                    // older version kept until the next start): the existing
-                    // identity check below decides; drop the marker with it.
+                    // It opens, so the core uses it from now on, whatever the
+                    // identity check below decides about the backup.
+                    clear_markers(db);
                     // The encrypted copy opens with the key. Drop the
                     // migration backup only once it is proven to hold the
                     // same data (never a fresh db over a lost file).
@@ -518,7 +565,6 @@ pub fn prepare_dbs_with_progress(
                         match key_hex.map(|k| bak_superseded(db, &bak, None, k)) {
                             Some(Ok(())) => {
                                 let _ = fs::remove_file(&bak);
-                                let _ = fs::remove_file(sibling(db, VERIFYING));
                             }
                             Some(Err(e)) => log(&format!("KEEPING backup {}: {e}", bak.display())),
                             None => {}
@@ -542,10 +588,11 @@ pub fn prepare_dbs_with_progress(
                     let unfinished_verify = key_hex.is_some_and(|k| verifying_for_key(db, k))
                         && db.exists()
                         && !opens(db, None);
-                    if (marker.exists() || unfinished_verify) && bak.exists() && opens(&bak, None) {
+                    let unfinished_swap = fs::metadata(&marker).is_ok_and(|m| m.len() > 0);
+                    if (unfinished_swap || unfinished_verify) && bak.exists() && opens(&bak, None) {
                         match rollback_unfinished(db, &bak, &marker, log) {
                             Ok(()) => {
-                                let _ = fs::remove_file(sibling(db, VERIFYING));
+                                clear_markers(db);
                                 true
                             }
                             Err(e) => {
@@ -1336,6 +1383,183 @@ mod tests {
         }
         assert!(finish_plaintext_upgrade(&db, KEY, &log_noop).is_err());
         assert!(opens(&db, None), "plaintext restored");
+    }
+
+    /// Swap `db` as the upgrade does, stopping right before verification.
+    fn swap_unverified(db: &Path) {
+        write_verifying(db, KEY).unwrap();
+        convert(db, None, KEY, PLAIN_BAK, "migrating", &log_noop).unwrap();
+    }
+
+    fn keyed_exec(db: &Path, sql: &str) {
+        let c = Connection::open(db).unwrap();
+        c.pragma_update(None, "key", format!("x'{KEY}'")).unwrap();
+        c.execute_batch(sql).unwrap();
+    }
+
+    /// The live database took new data, then stops opening. The next start
+    /// must lock it with both files untouched, never bring back `plain.bak`.
+    fn assert_live_db_is_not_rolled_back(dir: &Path, db: &Path) {
+        keyed_exec(db, "INSERT INTO msgs (txt) VALUES ('after the upgrade')");
+        let mut live = fs::read(db).unwrap();
+        live[..64].fill(0xA5);
+        fs::write(db, &live).unwrap();
+
+        let p = prepare_dbs(account_dbs(dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!((p.locked, p.migrated), (1, 0));
+        assert!(fs::read(db).unwrap() == live, "live database replaced by the old plaintext");
+        assert!(sibling(db, PLAIN_BAK).exists(), "backup kept");
+    }
+
+    #[cfg(unix)]
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Verification passed but `plain.bak` could not be deleted: that backup
+    /// is stale from now on and must not replace the live database later.
+    #[cfg(unix)]
+    #[test]
+    fn undeletable_backup_never_replaces_the_verified_db() {
+        let dir = tmpdir("bak-undeletable");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 3);
+        swap_unverified(&db);
+        fs::write(sibling(&db, "migrating"), b"1").unwrap(); // undeletable too
+        chmod(&acc, 0o555);
+        let finished = finish_plaintext_upgrade(&db, KEY, &log_noop);
+        chmod(&acc, 0o755);
+        finished.unwrap();
+        if !sibling(&db, PLAIN_BAK).exists() {
+            return; // root ignores the mode bits
+        }
+        assert_live_db_is_not_rolled_back(&dir, &db);
+    }
+
+    /// Verification AND the rollback failed, but the live database opens, so
+    /// the core may use it this session: no rollback on a later start.
+    #[cfg(unix)]
+    #[test]
+    fn failed_rollback_of_an_openable_db_is_not_repeated_later() {
+        let dir = tmpdir("rollback-fails");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 3);
+        swap_unverified(&db);
+        keyed_exec(&db, "UPDATE config SET value = 'other@example.org' WHERE keyname = 'addr'");
+        chmod(&acc, 0o555);
+        let finished = finish_plaintext_upgrade(&db, KEY, &log_noop);
+        chmod(&acc, 0o755);
+        if opens(&db, None) {
+            return; // root ignores the mode bits
+        }
+        assert!(finished.unwrap_err().contains("rollback failed"));
+        assert_live_db_is_not_rolled_back(&dir, &db);
+    }
+
+    /// The final fsync fails: not verified, so the account goes back to
+    /// plaintext like any other failed verification.
+    #[cfg(unix)]
+    #[test]
+    fn failed_fsync_restores_plaintext_and_clears_the_marker() {
+        let dir = tmpdir("fsync-fails");
+        let db = plant_plain_db(&dir.join("acc1"), 3);
+        swap_unverified(&db);
+        chmod(&db, 0o444); // sync_file needs a writable handle
+        if fs::OpenOptions::new().write(true).open(&db).is_ok() {
+            return; // root ignores the mode bits
+        }
+        assert!(finish_plaintext_upgrade(&db, KEY, &log_noop).is_err());
+        assert!(opens(&db, None), "plaintext restored");
+        assert!(!sibling(&db, VERIFYING).exists());
+    }
+
+    /// A start that opens the encrypted database hands it to the core even
+    /// when the identity check keeps the backup.
+    #[test]
+    fn kept_backup_never_replaces_an_opened_db() {
+        let dir = tmpdir("bak-kept");
+        let db = plant_plain_db(&dir.join("acc1"), 3);
+        swap_unverified(&db);
+        keyed_exec(&db, "UPDATE config SET value = 'other@example.org' WHERE keyname = 'addr'");
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!((p.already, p.use_key), (1, true));
+        assert!(!sibling(&db, VERIFYING).exists());
+        assert_live_db_is_not_rolled_back(&dir, &db);
+    }
+
+    /// A marker whose backup is already gone does not stay on disk.
+    #[test]
+    fn orphaned_verifying_marker_is_removed() {
+        let dir = tmpdir("orphan-marker");
+        let db = plant_plain_db(&dir.join("acc1"), 1);
+        swap_unverified(&db);
+        fs::remove_file(sibling(&db, PLAIN_BAK)).unwrap();
+        prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert!(!sibling(&db, VERIFYING).exists());
+    }
+
+    /// SQLite replays any valid `dc.db-wal` into the `dc.db` beside it: the
+    /// encrypted database's WAL must leave with it, or it overwrites the
+    /// restored plaintext with ciphertext.
+    #[test]
+    fn rollback_quarantines_the_wal_with_its_database() {
+        let dir = tmpdir("rollback-wal");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 4);
+        swap_unverified(&db);
+        let wal = acc.join("dc.db-wal");
+        // Un-checkpointed frames, as a killed process leaves them.
+        let c = Connection::open(&db).unwrap();
+        c.pragma_update(None, "key", format!("x'{KEY}'")).unwrap();
+        c.execute_batch("PRAGMA journal_mode=WAL; UPDATE config SET value = value; INSERT INTO msgs (txt) VALUES ('wal');")
+            .unwrap();
+        let frames = fs::read(&wal).unwrap();
+        assert!(!frames.is_empty());
+        drop(c);
+        fs::write(&wal, &frames).unwrap();
+        fs::write(&db, b"torn encrypted database").unwrap();
+
+        rollback_unfinished(&db, &sibling(&db, PLAIN_BAK), &sibling(&db, "migrating"), &log_noop).unwrap();
+        assert!(!wal.exists());
+        assert_eq!(count(&open_with(&db, None).unwrap(), "msgs").unwrap(), 4);
+        let kept = fs::read_dir(&acc).unwrap().flatten().find(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with("dc.db.locked-") && n.ends_with("-wal")
+        });
+        assert_eq!(fs::read(kept.expect("wal quarantined").path()).unwrap(), frames);
+    }
+
+    /// A rollback that cannot restore the backup puts the WAL back as well.
+    #[test]
+    fn failed_restore_puts_the_live_db_and_its_wal_back() {
+        let dir = tmpdir("rollback-undo");
+        let db = dir.join("dc.db");
+        fs::write(&db, b"live").unwrap();
+        fs::write(dir.join("dc.db-wal"), b"frames").unwrap();
+        let missing = sibling(&db, PLAIN_BAK);
+        assert!(rollback_unfinished(&db, &missing, &sibling(&db, "migrating"), &log_noop).is_err());
+        assert_eq!(fs::read(&db).unwrap(), b"live");
+        assert_eq!(fs::read(dir.join("dc.db-wal")).unwrap(), b"frames");
+    }
+
+    /// Another connection keeps the source WAL alive: the swap would leave it
+    /// beside the encrypted database, so nothing is swapped.
+    #[test]
+    fn convert_refuses_a_source_whose_wal_is_still_in_use() {
+        let dir = tmpdir("wal-busy");
+        let db = plant_plain_db(&dir.join("acc1"), 1);
+        let other = Connection::open(&db).unwrap();
+        other.execute_batch("PRAGMA journal_mode=WAL; INSERT INTO msgs (txt) VALUES ('a'); BEGIN;").unwrap();
+        count(&other, "msgs").unwrap(); // holds a read snapshot
+        let writer = Connection::open(&db).unwrap();
+        writer.execute_batch("INSERT INTO msgs (txt) VALUES ('b');").unwrap();
+
+        let r = convert(&db, None, KEY, PLAIN_BAK, "migrating", &log_noop);
+        assert!(r.is_err(), "{r:?}");
+        assert!(!sibling(&db, PLAIN_BAK).exists() && !sibling(&db, "enc").exists());
+        drop((other, writer));
+        assert_eq!(count(&open_with(&db, None).unwrap(), "msgs").unwrap(), 3);
     }
 
     /// A backup that cannot be READ (not a database, or opened with the wrong
