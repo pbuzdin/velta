@@ -65,6 +65,10 @@ pub const BEACON_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a discovered receiver stays visible after its last beacon.
 pub const RECEIVER_TTL: Duration = Duration::from_secs(5);
 
+/// Most receivers shown at once. Beacons are unauthenticated, so without a
+/// cap any device on the LAN could flood the list.
+pub const MAX_RECEIVERS: usize = 32;
+
 /// Maximum wire frame size (bytes) for handshake JSON messages.
 const MAX_FRAME_BYTES: usize = 8192;
 
@@ -858,19 +862,24 @@ impl LanScanner {
                             addrs,
                             name: pkt.name,
                         };
-                        let changed = seen.get(&pkt.node_id).map(|(r, _)| r != &rec).unwrap_or(true);
-                        seen.insert(pkt.node_id, (rec, Instant::now()));
-                        if changed {
-                            let _ = tx.send(sorted_snapshot(&seen));
+                        // The list is capped, and published by the sweep
+                        // below at most once a second.
+                        let full = seen.len() >= MAX_RECEIVERS;
+                        match seen.get_mut(&pkt.node_id) {
+                            Some((known, at)) => {
+                                *known = rec;
+                                *at = Instant::now();
+                            }
+                            None if !full => {
+                                seen.insert(pkt.node_id, (rec, Instant::now()));
+                            }
+                            None => {}
                         }
                     }
                     _ = sweep.tick() => {
                         let now = Instant::now();
-                        let before = seen.len();
                         seen.retain(|_, (_, ts)| now.duration_since(*ts) <= RECEIVER_TTL);
-                        if seen.len() != before {
-                            let _ = tx.send(sorted_snapshot(&seen));
-                        }
+                        let _ = tx.send(sorted_snapshot(&seen));
                     }
                 }
             }
@@ -1227,5 +1236,176 @@ mod tests {
         tap1.respond(true);
         assert_eq!(s1.await.unwrap().unwrap(), "DCACCEPT1:secret");
         host.stop().await;
+    }
+
+    /// A sender driven frame by frame, to pin down the handshake order.
+    async fn raw_sender(
+        addr: &NodeAddr,
+    ) -> (
+        Endpoint,
+        iroh035::endpoint::SendStream,
+        iroh035::endpoint::RecvStream,
+    ) {
+        let endpoint = Endpoint::builder()
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .unwrap();
+        let conn = endpoint.connect(addr.clone(), TRANSFER_ALPN).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        (endpoint, send, recv)
+    }
+
+    fn hello(nonce: &[u8; 16]) -> WireMsg {
+        WireMsg::Hello {
+            v: PROTOCOL_VERSION,
+            sender_nonce_commit: HEXLOWER.encode(&nonce_commit(nonce)),
+            sender_name: "Pixel Phone".into(),
+        }
+    }
+
+    async fn next_frame(recv: &mut iroh035::endpoint::RecvStream) -> WireMsg {
+        tokio::time::timeout(Duration::from_secs(5), read_frame(recv))
+            .await
+            .expect("frame within 5 s")
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn loopback_swapped_nonce_is_rejected_before_a_prompt() {
+        let (host, mut taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let (_endpoint, mut send, mut recv) = raw_sender(host.node_addr()).await;
+
+        let committed = random_nonce().unwrap();
+        write_frame(&mut send, &hello(&committed)).await.unwrap();
+
+        // The receiver's nonce goes out while ours is still only a hash.
+        let WireMsg::Challenge { receiver_nonce, .. } = next_frame(&mut recv).await else {
+            panic!("expected a challenge");
+        };
+        assert!(decode_nonce(&receiver_nonce).is_ok());
+
+        // An attacker that picks its nonce after seeing the receiver's can
+        // try about a million until the code is the one it wants (a second
+        // or so). It then does not match what it committed to.
+        let mut swapped = random_nonce().unwrap();
+        while swapped == committed {
+            swapped = random_nonce().unwrap();
+        }
+        write_frame(
+            &mut send,
+            &WireMsg::Reveal {
+                v: PROTOCOL_VERSION,
+                sender_nonce: HEXLOWER.encode(&swapped),
+            },
+        )
+        .await
+        .unwrap();
+
+        match next_frame(&mut recv).await {
+            WireMsg::Handoff {
+                accepted: false,
+                reason: Some(reason),
+                ..
+            } => {
+                assert!(reason.contains("commitment"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            taps.try_recv().is_err(),
+            "a swapped nonce must never reach a confirmation prompt"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_stalled_sender_does_not_hold_the_confirmation_slot() {
+        let step_timeout = Duration::from_secs(2);
+        let (host, mut taps) = ReceiverHost::start_with_step_timeout(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            step_timeout,
+        )
+        .await
+        .unwrap();
+        let addr = host.node_addr().clone();
+        let (_endpoint, mut send, mut recv) = raw_sender(&addr).await;
+        write_frame(&mut send, &hello(&random_nonce().unwrap()))
+            .await
+            .unwrap();
+        // The challenge proves the stalled sender holds the slot. It never
+        // reveals its nonce.
+        assert!(matches!(
+            next_frame(&mut recv).await,
+            WireMsg::Challenge { .. }
+        ));
+        let started = Instant::now();
+        let honest = SenderSession::connect_addr(addr.clone(), "Honest phone").await;
+        assert!(
+            format!("{:#}", honest.err().unwrap()).contains("busy"),
+            "the slot should be taken"
+        );
+
+        // ...until the step timeout, not for the whole handshake window.
+        let session = loop {
+            match SenderSession::connect_addr(addr.clone(), "Honest phone").await {
+                Ok(session) => break session,
+                Err(_) if started.elapsed() < Duration::from_secs(15) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(e) => panic!("the stalled sender still holds the slot: {e:#}"),
+            }
+        };
+        assert!(started.elapsed() >= step_timeout);
+        assert_eq!(session.sas.len(), 7);
+        assert!(taps.recv().await.is_some());
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn scanner_shows_at_most_max_receivers() {
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let scanner = LanScanner::start_on_port(port).unwrap();
+        let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+
+        // A device on the LAN flooding beacons, each under a fresh key.
+        for i in 0..(MAX_RECEIVERS as u64 + 40) {
+            let pkt = BeaconPacket {
+                v: 1,
+                magic: BEACON_MAGIC.to_string(),
+                node_id: format!("{i:064x}"),
+                addrs: Vec::new(),
+                name: format!("Device {i}"),
+            };
+            sender
+                .send_to(&pkt.encode().unwrap(), ("127.0.0.1", port))
+                .unwrap();
+            if i % 8 == 7 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while scanner.snapshot().len() < MAX_RECEIVERS {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the list should fill up to the cap");
+        // The rest of the flood and a sweep must not add any.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let shown = scanner.snapshot();
+        assert_eq!(shown.len(), MAX_RECEIVERS, "the list is capped");
+        assert!(shown.iter().all(|r| r.name.starts_with("Device ")));
+        scanner.stop();
     }
 }
