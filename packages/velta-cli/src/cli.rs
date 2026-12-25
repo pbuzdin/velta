@@ -69,6 +69,15 @@ pub enum Command {
     Watch,
     /// Show the invite / verify QR code (optionally for a group chat).
     Qr { chat_id: Option<u32> },
+    /// Receive a profile from another Velta device (QR code or LAN tap + 6-digit PIN).
+    Receive {
+        /// Device name advertised on the local Wi-Fi network.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Only show the QR code (disable LAN discovery beacon).
+        #[arg(long)]
+        no_lan: bool,
+    },
     /// Launch the interactive terminal UI.
     Tui,
 }
@@ -232,6 +241,9 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
                 println!("{}", sanitize_line(&data));
             }
         }
+        Command::Receive { name, no_lan } => {
+            crate::receive::run_cli(cli, client, name.as_deref(), *no_lan).await?;
+        }
         Command::Tui => {
             crate::tui::run(cli, client).await?;
         }
@@ -306,6 +318,11 @@ mod tests {
         assert!(matches!(cli.command, Command::Tui));
         let cli = Cli::try_parse_from(["velta", "qr", "7"]).unwrap();
         assert!(matches!(cli.command, Command::Qr { chat_id: Some(7) }));
+        let cli =
+            Cli::try_parse_from(["velta", "receive", "--name", "Termux", "--no-lan"]).unwrap();
+        assert!(
+            matches!(cli.command, Command::Receive { name: Some(ref n), no_lan: true } if n == "Termux")
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::Parser;
-use velta_cli::cli::{self, Cli};
+use velta_cli::cli::{self, Cli, Command};
 use velta_cli::core_client::{self, Client, UnlockOptions};
 
 fn main() {
@@ -23,6 +23,7 @@ fn real_main(cli: &Cli) -> Result<()> {
         &UnlockOptions {
             db_key_stdin: cli.db_key_stdin,
             interactive: !cli.no_prompt,
+            allow_new: matches!(cli.command, Command::Receive { .. } | Command::Tui),
         },
     )?;
     let rt = tokio::runtime::Builder::new_multi_thread()

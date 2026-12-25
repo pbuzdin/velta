@@ -23,6 +23,8 @@ graphics = ["dep:ratatui-image", "dep:image"]
 deltachat = { path = "../../core" }
 # Shared DEK format helpers and database classification (#178).
 velta-dbkey = { path = "../db-key-core" }
+velta-transfer = { path = "../velta-transfer" }
+getrandom = "0.2"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"

@@ -72,6 +72,8 @@ pub struct UnlockOptions {
     pub db_key_stdin: bool,
     /// Allow the masked prompt when no key is found elsewhere.
     pub interactive: bool,
+    /// Allow creating a brand-new profile directory when accounts.toml does not exist yet.
+    pub allow_new: bool,
 }
 
 /// Obtain the DEK without ever taking it from argv or the environment.
@@ -120,14 +122,52 @@ fn install_core_key(key: Option<&DbKey>) {
     }
 }
 
+/// Obtain or initialize a DEK for a brand-new profile directory.
+fn obtain_new_profile_key(opts: &UnlockOptions) -> Result<Option<DbKey>> {
+    if opts.db_key_stdin {
+        return Ok(Some(security::key_from_stdin()?));
+    }
+    if let Some(key) = security::key_from_keyring() {
+        return Ok(Some(key));
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let key = DbKey::generate()?;
+        if security::save_key_to_keyring(&key).is_ok() {
+            return Ok(Some(key));
+        }
+        eprintln!("velta: OS keyring unavailable; new profile will be stored unencrypted (pass --db-key-stdin to encrypt).");
+        Ok(None)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        if opts.interactive {
+            if let Some(key) = security::key_from_prompt(
+                "Optional 64-hex database key for this new profile (Enter to skip): ",
+            )? {
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
+    }
+}
+
 /// Resolve the key before the async runtime starts.
 pub fn prepare_key(data_dir: &Path, opts: &UnlockOptions) -> Result<Option<DbKey>> {
     let root = resolve_accounts_root(data_dir);
     if !root.join("accounts.toml").is_file() {
-        bail!(
-            "No Velta profile found at {} (no accounts.toml). Pass --data-dir <path>.",
-            sanitize_line(&root.display().to_string())
-        );
+        if !opts.allow_new {
+            bail!(
+                "No Velta profile found at {} (no accounts.toml). Pass --data-dir <path>.",
+                sanitize_line(&root.display().to_string())
+            );
+        }
+        std::fs::create_dir_all(&root)
+            .with_context(|| format!("creating profile directory {}", root.display()))?;
+        security::ensure_profile_free(&root)?;
+        let key = obtain_new_profile_key(opts)?;
+        install_core_key(key.as_ref());
+        return Ok(key);
     }
     security::ensure_profile_free(&root)?;
     security::ensure_upgrade_finished(&root)?;

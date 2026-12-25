@@ -1,0 +1,1095 @@
+//! LAN tap + 6-digit Short Authentication String (SAS) confirmation handoff
+//! for transferring a Velta profile from a phone (Tauri / KMP Android) to
+//! velta-cli / velta tui.
+//!
+//! Security model:
+//! - The receiver broadcasts an unauthenticated UDP LAN beacon containing ONLY
+//!   its ephemeral iroh NodeId, direct LAN addresses, and a sanitized device
+//!   label. No secret or DCACCEPT token is ever broadcast.
+//! - When the user taps the receiver on the phone, the phone connects to the
+//!   receiver over iroh 0.35 QUIC (mutual TLS 1.3 with ephemeral Ed25519 keys).
+//! - Both sides exchange 128-bit fresh random nonces and deterministically
+//!   derive a 6-digit SAS from:
+//!   SHA-256("velta-transfer-sas-v1\0" || receiver_node_id || sender_node_id || receiver_nonce || sender_nonce)
+//!   (mod 1_000_000, formatted "NNN NNN").
+//! - The 6-digit SAS is NEVER used as an encryption key; it authenticates the
+//!   mutual-TLS channel against an active LAN MITM.
+//! - Only after BOTH devices explicitly confirm the 6-digit code does the
+//!   receiver hand over its DCACCEPT1:... URI over the encrypted QUIC stream.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Context, Result};
+use data_encoding::HEXLOWER;
+use iroh035::{Endpoint, NodeAddr, NodeId, RelayMode};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use socket2::{Domain, Protocol, Socket, Type};
+use tokio::net::UdpSocket;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+/// QUIC ALPN for the LAN tap + SAS confirmation handshake.
+pub const TRANSFER_ALPN: &[u8] = b"velta/transfer-pin/1";
+
+/// UDP port for LAN receiver discovery beacons.
+pub const BEACON_PORT: u16 = 41792;
+
+/// IPv4 admin-scoped multicast group used alongside limited broadcast
+/// so discovery still works on Wi-Fi routers that filter 255.255.255.255.
+pub const BEACON_MULTICAST_V4: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 77);
+
+/// Beacon protocol magic string.
+pub const BEACON_MAGIC: &str = "velta-transfer-v1";
+
+/// Beacon broadcast interval.
+pub const BEACON_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How long a discovered receiver stays visible after its last beacon.
+pub const RECEIVER_TTL: Duration = Duration::from_secs(5);
+
+/// Maximum wire frame size (bytes) for handshake JSON messages.
+const MAX_FRAME_BYTES: usize = 8192;
+
+/// Maximum UDP beacon packet size.
+const MAX_BEACON_BYTES: usize = 1024;
+
+/// Maximum device name length after sanitization.
+const MAX_NAME_CHARS: usize = 48;
+
+/// Maximum time a single handshake / confirmation may remain pending.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Domain separation prefix for 6-digit SAS derivation.
+const SAS_DOMAIN: &[u8] = b"velta-transfer-sas-v1\0";
+
+// ---------------------------------------------------------------------------
+// Device name sanitization & SAS derivation
+// ---------------------------------------------------------------------------
+
+/// Strip control characters, ANSI escape sequences, and Unicode bidi controls
+/// from an untrusted device name, fold whitespace, and clamp length.
+pub fn sanitize_device_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_NAME_CHARS));
+    let mut chars = raw.chars().peekable();
+    let mut prev_space = true;
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if let Some(&next) = chars.peek() {
+                match next {
+                    '[' => {
+                        chars.next();
+                        for ch in chars.by_ref() {
+                            if ('\u{40}'..='\u{7e}').contains(&ch) || ch.is_control() {
+                                break;
+                            }
+                        }
+                    }
+                    ']' => {
+                        chars.next();
+                        while let Some(ch) = chars.next() {
+                            if ch == '\x07' || ch == '\u{9c}' {
+                                break;
+                            }
+                            if ch == '\x1b' && chars.peek() == Some(&'\\') {
+                                chars.next();
+                                break;
+                            }
+                        }
+                    }
+                    _ => {
+                        chars.next();
+                    }
+                }
+            }
+            continue;
+        }
+        if is_bidi(c) || c.is_control() {
+            if matches!(c, '\n' | '\r' | '\t')
+                && !prev_space
+                && out.chars().count() < MAX_NAME_CHARS
+            {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if c.is_whitespace() {
+            if !prev_space && out.chars().count() < MAX_NAME_CHARS {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if out.chars().count() >= MAX_NAME_CHARS {
+            break;
+        }
+        out.push(c);
+        prev_space = false;
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        "Velta device".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200E}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Best-effort local hostname for labeling this device on the LAN.
+pub fn default_device_name() -> String {
+    for var in ["HOSTNAME", "COMPUTERNAME"] {
+        if let Ok(v) = std::env::var(var) {
+            let s = sanitize_device_name(&v);
+            if s != "Velta device" {
+                return s;
+            }
+        }
+    }
+    if let Ok(raw) = std::fs::read_to_string("/etc/hostname") {
+        let s = sanitize_device_name(&raw);
+        if s != "Velta device" {
+            return s;
+        }
+    }
+    "Velta CLI".to_string()
+}
+
+/// Deterministically derive the 6-digit Short Authentication String (SAS)
+/// formatted as "NNN NNN" from both verified TLS 1.3 Ed25519 node IDs and
+/// both fresh 128-bit nonces.
+pub fn derive_sas(
+    receiver_node_id: &[u8; 32],
+    sender_node_id: &[u8; 32],
+    receiver_nonce: &[u8; 16],
+    sender_nonce: &[u8; 16],
+) -> String {
+    let mut h = Sha256::new();
+    h.update(SAS_DOMAIN);
+    h.update(receiver_node_id);
+    h.update(sender_node_id);
+    h.update(receiver_nonce);
+    h.update(sender_nonce);
+    let digest = h.finalize();
+    let raw = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    let code = raw % 1_000_000;
+    format!("{:03} {:03}", code / 1000, code % 1000)
+}
+
+/// Validate a handed-over DCACCEPT URI.
+pub fn validate_dcaccept_qr(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 {
+        bail!("invalid DCACCEPT transfer code length");
+    }
+    let prefix = trimmed.split(':').next().unwrap_or("");
+    let prefix_upper = prefix.to_ascii_uppercase();
+    if !prefix_upper.starts_with("DCACCEPT")
+        || !prefix_upper["DCACCEPT".len()..]
+            .chars()
+            .all(|c| c.is_ascii_digit())
+    {
+        bail!("handoff payload is not a DCACCEPT transfer code");
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        bail!("DCACCEPT transfer code contains control characters");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn random_nonce() -> Result<[u8; 16]> {
+    let mut buf = [0u8; 16];
+    getrandom::getrandom(&mut buf).map_err(|e| anyhow!("getrandom failed: {e}"))?;
+    Ok(buf)
+}
+
+fn decode_nonce(hex: &str) -> Result<[u8; 16]> {
+    let bytes = HEXLOWER
+        .decode(hex.trim().as_bytes())
+        .context("invalid nonce hex")?;
+    let arr: [u8; 16] = bytes
+        .try_into()
+        .map_err(|_| anyhow!("nonce must be 16 bytes"))?;
+    Ok(arr)
+}
+
+// ---------------------------------------------------------------------------
+// Wire protocol frames & UDP beacon
+// ---------------------------------------------------------------------------
+
+/// Unauthenticated UDP LAN discovery beacon broadcast by a waiting receiver.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BeaconPacket {
+    pub v: u8,
+    pub magic: String,
+    pub node_id: String,
+    pub addrs: Vec<SocketAddr>,
+    pub name: String,
+}
+
+impl BeaconPacket {
+    pub fn new(node_addr: &NodeAddr, name: &str) -> Self {
+        let mut addrs: Vec<SocketAddr> = node_addr
+            .direct_addresses
+            .iter()
+            .copied()
+            .filter(|a| !a.ip().is_unspecified())
+            .collect();
+        addrs.sort_by_key(|a| (a.is_ipv6(), a.ip().is_loopback(), a.to_string()));
+        addrs.truncate(8);
+        Self {
+            v: 1,
+            magic: BEACON_MAGIC.to_string(),
+            node_id: node_addr.node_id.to_string(),
+            addrs,
+            name: sanitize_device_name(name),
+        }
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(self).context("encoding beacon")?;
+        if bytes.len() > MAX_BEACON_BYTES {
+            bail!("beacon packet too large");
+        }
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        if bytes.is_empty() || bytes.len() > MAX_BEACON_BYTES {
+            bail!("beacon packet out of bounds");
+        }
+        let mut pkt: Self = serde_json::from_slice(bytes).context("parsing beacon JSON")?;
+        if pkt.v != 1 || pkt.magic != BEACON_MAGIC {
+            bail!("unexpected beacon version or magic");
+        }
+        let _: NodeId = pkt.node_id.parse().context("invalid beacon node_id")?;
+        pkt.name = sanitize_device_name(&pkt.name);
+        pkt.addrs
+            .retain(|a| a.port() != 0 && !a.ip().is_unspecified());
+        pkt.addrs.truncate(8);
+        Ok(pkt)
+    }
+}
+
+/// A nearby waiting CLI/TUI receiver discovered on the LAN.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiscoveredReceiver {
+    pub node_id: String,
+    pub addrs: Vec<SocketAddr>,
+    pub name: String,
+}
+
+impl DiscoveredReceiver {
+    pub fn to_node_addr(&self) -> Result<NodeAddr> {
+        let id: NodeId = self.node_id.parse().context("invalid receiver node_id")?;
+        Ok(NodeAddr::from_parts(id, None, self.addrs.iter().copied()))
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WireMsg {
+    Hello {
+        v: u8,
+        sender_nonce: String,
+        sender_name: String,
+    },
+    Challenge {
+        v: u8,
+        receiver_nonce: String,
+        receiver_name: String,
+    },
+    Busy,
+    Decision {
+        confirmed: bool,
+    },
+    Handoff {
+        accepted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dcaccept_qr: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+}
+
+async fn write_frame(send: &mut iroh035::endpoint::SendStream, msg: &WireMsg) -> Result<()> {
+    let payload = serde_json::to_vec(msg).context("serializing frame")?;
+    if payload.len() > MAX_FRAME_BYTES {
+        bail!("frame too large");
+    }
+    let len = (payload.len() as u32).to_be_bytes();
+    send.write_all(&len).await.context("writing frame length")?;
+    send.write_all(&payload)
+        .await
+        .context("writing frame payload")?;
+    Ok(())
+}
+
+async fn read_frame(recv: &mut iroh035::endpoint::RecvStream) -> Result<WireMsg> {
+    let mut len_buf = [0u8; 4];
+    recv.read_exact(&mut len_buf)
+        .await
+        .context("reading frame length")?;
+    let len = u32::from_be_bytes(len_buf) as usize;
+    if len == 0 || len > MAX_FRAME_BYTES {
+        bail!("invalid frame length {len}");
+    }
+    let mut buf = vec![0u8; len];
+    recv.read_exact(&mut buf)
+        .await
+        .context("reading frame payload")?;
+    serde_json::from_slice(&buf).context("decoding frame JSON")
+}
+
+// ---------------------------------------------------------------------------
+// UDP socket helpers
+// ---------------------------------------------------------------------------
+
+fn bind_beacon_listener(port: u16) -> Result<UdpSocket> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
+        .context("creating UDP beacon listener")?;
+    socket.set_reuse_address(true).ok();
+    #[cfg(all(unix, not(any(target_os = "solaris", target_os = "illumos"))))]
+    socket.set_reuse_port(true).ok();
+    socket.set_nonblocking(true)?;
+    let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
+    socket
+        .bind(&addr.into())
+        .with_context(|| format!("binding UDP beacon listener on port {port}"))?;
+    let _ = socket.join_multicast_v4(&BEACON_MULTICAST_V4, &Ipv4Addr::UNSPECIFIED);
+    let std_sock: std::net::UdpSocket = socket.into();
+    UdpSocket::from_std(std_sock).context("converting UDP listener to tokio")
+}
+
+fn bind_beacon_sender() -> Result<UdpSocket> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
+        .context("creating UDP beacon sender")?;
+    socket.set_broadcast(true).ok();
+    socket.set_multicast_ttl_v4(1).ok();
+    socket.set_nonblocking(true)?;
+    let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+    socket.bind(&addr.into()).context("binding UDP sender")?;
+    let std_sock: std::net::UdpSocket = socket.into();
+    UdpSocket::from_std(std_sock).context("converting UDP sender to tokio")
+}
+
+// ---------------------------------------------------------------------------
+// ReceiverHost (runs in velta-cli / velta tui alongside BackupAcceptor)
+// ---------------------------------------------------------------------------
+
+/// An incoming LAN tap waiting for the user on the CLI/TUI to verify the
+/// 6-digit SAS and approve or reject.
+pub struct IncomingTap {
+    pub sender_name: String,
+    pub sas: String,
+    /// Cancelled automatically if the phone cancels or disconnects before the
+    /// user answers on the CLI/TUI.
+    pub remote_cancelled: CancellationToken,
+    respond: Option<oneshot::Sender<bool>>,
+}
+
+impl IncomingTap {
+    /// Approve (true) or reject (false) the 6-digit SAS confirmation.
+    pub fn respond(mut self, accept: bool) {
+        if let Some(tx) = self.respond.take() {
+            let _ = tx.send(accept);
+        }
+    }
+}
+
+impl Drop for IncomingTap {
+    fn drop(&mut self) {
+        if let Some(tx) = self.respond.take() {
+            let _ = tx.send(false);
+        }
+    }
+}
+
+/// Runs the ephemeral iroh 0.35 endpoint and UDP LAN beacon broadcaster for a
+/// waiting CLI/TUI receiver.
+pub struct ReceiverHost {
+    endpoint: Endpoint,
+    node_addr: NodeAddr,
+    cancel: CancellationToken,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl ReceiverHost {
+    /// Start listening for LAN taps and broadcasting UDP beacons on BEACON_PORT.
+    pub async fn start(
+        device_name: String,
+        dcaccept_qr: String,
+    ) -> Result<(Self, mpsc::Receiver<IncomingTap>)> {
+        Self::start_with_beacon_port(device_name, dcaccept_qr, Some(BEACON_PORT)).await
+    }
+
+    /// Start with a custom UDP beacon port (or None to disable UDP beacons).
+    pub async fn start_with_beacon_port(
+        device_name: String,
+        dcaccept_qr: String,
+        beacon_port: Option<u16>,
+    ) -> Result<(Self, mpsc::Receiver<IncomingTap>)> {
+        let dcaccept_qr = validate_dcaccept_qr(&dcaccept_qr)?;
+        let device_name = sanitize_device_name(&device_name);
+
+        let endpoint = Endpoint::builder()
+            .alpns(vec![TRANSFER_ALPN.to_vec()])
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .context("binding transfer iroh endpoint")?;
+        let node_addr = endpoint
+            .node_addr()
+            .await
+            .context("reading transfer endpoint address")?;
+
+        let cancel = CancellationToken::new();
+        let (tap_tx, tap_rx) = mpsc::channel::<IncomingTap>(4);
+        let busy = Arc::new(AtomicBool::new(false));
+        let mut tasks = Vec::new();
+
+        if let Some(port) = beacon_port {
+            if let Ok(udp) = bind_beacon_sender() {
+                let beacon = BeaconPacket::new(&node_addr, &device_name);
+                if let Ok(payload) = beacon.encode() {
+                    let cancel_b = cancel.clone();
+                    tasks.push(tokio::spawn(async move {
+                        let bcast = SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), port);
+                        let mcast = SocketAddr::new(IpAddr::V4(BEACON_MULTICAST_V4), port);
+                        loop {
+                            let _ = udp.send_to(&payload, bcast).await;
+                            let _ = udp.send_to(&payload, mcast).await;
+                            tokio::select! {
+                                _ = cancel_b.cancelled() => break,
+                                _ = tokio::time::sleep(BEACON_INTERVAL) => {}
+                            }
+                        }
+                    }));
+                }
+            }
+        }
+
+        {
+            let ep = endpoint.clone();
+            let receiver_id = ep.node_id();
+            let cancel_a = cancel.clone();
+            let qr = Arc::new(dcaccept_qr);
+            let name = Arc::new(device_name);
+            let busy = busy.clone();
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    let incoming = tokio::select! {
+                        _ = cancel_a.cancelled() => break,
+                        inc = ep.accept() => match inc {
+                            Some(inc) => inc,
+                            None => break,
+                        }
+                    };
+                    let conn = match incoming.accept() {
+                        Ok(c) => c,
+                        Err(_) => continue,
+                    };
+                    let tap_tx = tap_tx.clone();
+                    let qr = qr.clone();
+                    let name = name.clone();
+                    let busy = busy.clone();
+                    let cancel_c = cancel_a.clone();
+                    tokio::spawn(async move {
+                        let _ = tokio::time::timeout(
+                            HANDSHAKE_TIMEOUT,
+                            handle_receiver_conn(
+                                conn,
+                                receiver_id,
+                                name,
+                                qr,
+                                busy,
+                                tap_tx,
+                                cancel_c,
+                            ),
+                        )
+                        .await;
+                    });
+                }
+            }));
+        }
+
+        Ok((
+            Self {
+                endpoint,
+                node_addr,
+                cancel,
+                tasks,
+            },
+            tap_rx,
+        ))
+    }
+
+    pub fn node_addr(&self) -> &NodeAddr {
+        &self.node_addr
+    }
+
+    pub async fn stop(self) {
+        self.cancel.cancel();
+        for t in self.tasks {
+            t.abort();
+        }
+        self.endpoint.close().await;
+    }
+}
+
+struct BusyGuard(Arc<AtomicBool>);
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+async fn handle_receiver_conn(
+    connecting: iroh035::endpoint::Connecting,
+    receiver_node_id: NodeId,
+    receiver_name: Arc<String>,
+    dcaccept_qr: Arc<String>,
+    busy: Arc<AtomicBool>,
+    tap_tx: mpsc::Sender<IncomingTap>,
+    host_cancel: CancellationToken,
+) -> Result<()> {
+    let conn = connecting.await?;
+    let sender_node_id = conn.remote_node_id()?;
+    let (mut send, mut recv) = conn.accept_bi().await?;
+
+    let hello = read_frame(&mut recv).await?;
+    let (sender_nonce_hex, sender_name) = match hello {
+        WireMsg::Hello {
+            v: 1,
+            sender_nonce,
+            sender_name,
+        } => (sender_nonce, sanitize_device_name(&sender_name)),
+        _ => {
+            let _ = write_frame(
+                &mut send,
+                &WireMsg::Handoff {
+                    accepted: false,
+                    dcaccept_qr: None,
+                    reason: Some("invalid hello".to_string()),
+                },
+            )
+            .await;
+            let _ = send.finish();
+            return Ok(());
+        }
+    };
+    let sender_nonce = decode_nonce(&sender_nonce_hex)?;
+
+    if busy.swap(true, Ordering::SeqCst) {
+        let _ = write_frame(&mut send, &WireMsg::Busy).await;
+        let _ = send.finish();
+        let _ = send.stopped().await;
+        return Ok(());
+    }
+    let _busy_guard = BusyGuard(busy);
+
+    let receiver_nonce = random_nonce()?;
+    write_frame(
+        &mut send,
+        &WireMsg::Challenge {
+            v: 1,
+            receiver_nonce: HEXLOWER.encode(&receiver_nonce),
+            receiver_name: (*receiver_name).clone(),
+        },
+    )
+    .await?;
+
+    let sas = derive_sas(
+        receiver_node_id.as_bytes(),
+        sender_node_id.as_bytes(),
+        &receiver_nonce,
+        &sender_nonce,
+    );
+
+    let (resp_tx, mut resp_rx) = oneshot::channel::<bool>();
+    let remote_cancelled = CancellationToken::new();
+    let tap = IncomingTap {
+        sender_name,
+        sas,
+        remote_cancelled: remote_cancelled.clone(),
+        respond: Some(resp_tx),
+    };
+    if tap_tx.send(tap).await.is_err() {
+        let _ = write_frame(
+            &mut send,
+            &WireMsg::Handoff {
+                accepted: false,
+                dcaccept_qr: None,
+                reason: Some("receiver closed".to_string()),
+            },
+        )
+        .await;
+        let _ = send.finish();
+        return Ok(());
+    }
+
+    let mut local_decision: Option<bool> = None;
+    let mut remote_decision: Option<bool> = None;
+
+    while local_decision.is_none() || remote_decision.is_none() {
+        tokio::select! {
+            _ = host_cancel.cancelled() => {
+                remote_cancelled.cancel();
+                let _ = write_frame(&mut send, &WireMsg::Handoff {
+                    accepted: false,
+                    dcaccept_qr: None,
+                    reason: Some("receiver cancelled".to_string()),
+                }).await;
+                let _ = send.finish();
+                return Ok(());
+            }
+            res = &mut resp_rx, if local_decision.is_none() => {
+                let ok = res.unwrap_or(false);
+                local_decision = Some(ok);
+                if !ok {
+                    let _ = write_frame(&mut send, &WireMsg::Handoff {
+                        accepted: false,
+                        dcaccept_qr: None,
+                        reason: Some("rejected on receiving device".to_string()),
+                    }).await;
+                    let _ = send.finish();
+                    let _ = send.stopped().await;
+                    return Ok(());
+                }
+            }
+            frame = read_frame(&mut recv), if remote_decision.is_none() => {
+                match frame {
+                    Ok(WireMsg::Decision { confirmed: true }) => {
+                        remote_decision = Some(true);
+                    }
+                    _ => {
+                        remote_cancelled.cancel();
+                        let _ = write_frame(&mut send, &WireMsg::Handoff {
+                            accepted: false,
+                            dcaccept_qr: None,
+                            reason: Some("cancelled on sending device".to_string()),
+                        }).await;
+                        let _ = send.finish();
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    write_frame(
+        &mut send,
+        &WireMsg::Handoff {
+            accepted: true,
+            dcaccept_qr: Some((*dcaccept_qr).clone()),
+            reason: None,
+        },
+    )
+    .await?;
+    let _ = send.finish();
+    let _ = send.stopped().await;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// LanScanner (runs on phone in Tauri / KMP Android "Add Second Device")
+// ---------------------------------------------------------------------------
+
+/// Listens for UDP LAN beacons from waiting Velta CLI/TUI receivers.
+pub struct LanScanner {
+    rx: watch::Receiver<Vec<DiscoveredReceiver>>,
+    cancel: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+impl LanScanner {
+    pub fn start() -> Result<Self> {
+        Self::start_on_port(BEACON_PORT)
+    }
+
+    pub fn start_on_port(port: u16) -> Result<Self> {
+        let udp = bind_beacon_listener(port)?;
+        let (tx, rx) = watch::channel(Vec::<DiscoveredReceiver>::new());
+        let cancel = CancellationToken::new();
+        let cancel_t = cancel.clone();
+        let task = tokio::spawn(async move {
+            let mut seen: HashMap<String, (DiscoveredReceiver, Instant)> = HashMap::new();
+            let mut buf = [0u8; MAX_BEACON_BYTES + 64];
+            let mut sweep = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    _ = cancel_t.cancelled() => break,
+                    res = udp.recv_from(&mut buf) => {
+                        let Ok((n, src)) = res else { continue };
+                        let Ok(pkt) = BeaconPacket::decode(&buf[..n]) else { continue };
+                        let mut addrs = pkt.addrs;
+                        if !src.ip().is_loopback() && !src.ip().is_unspecified() {
+                            if let Some(first_port) = addrs.first().map(|a| a.port()) {
+                                let inferred = SocketAddr::new(src.ip(), first_port);
+                                if !addrs.contains(&inferred) {
+                                    addrs.insert(0, inferred);
+                                }
+                            }
+                        }
+                        let rec = DiscoveredReceiver {
+                            node_id: pkt.node_id.clone(),
+                            addrs,
+                            name: pkt.name,
+                        };
+                        let changed = seen.get(&pkt.node_id).map(|(r, _)| r != &rec).unwrap_or(true);
+                        seen.insert(pkt.node_id, (rec, Instant::now()));
+                        if changed {
+                            let _ = tx.send(sorted_snapshot(&seen));
+                        }
+                    }
+                    _ = sweep.tick() => {
+                        let now = Instant::now();
+                        let before = seen.len();
+                        seen.retain(|_, (_, ts)| now.duration_since(*ts) <= RECEIVER_TTL);
+                        if seen.len() != before {
+                            let _ = tx.send(sorted_snapshot(&seen));
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Self { rx, cancel, task })
+    }
+
+    pub fn snapshot(&self) -> Vec<DiscoveredReceiver> {
+        self.rx.borrow().clone()
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<Vec<DiscoveredReceiver>> {
+        self.rx.clone()
+    }
+
+    pub fn stop(self) {
+        self.cancel.cancel();
+        self.task.abort();
+    }
+}
+
+fn sorted_snapshot(
+    seen: &HashMap<String, (DiscoveredReceiver, Instant)>,
+) -> Vec<DiscoveredReceiver> {
+    let mut list: Vec<DiscoveredReceiver> = seen.values().map(|(r, _)| r.clone()).collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name).then(a.node_id.cmp(&b.node_id)));
+    list
+}
+
+// ---------------------------------------------------------------------------
+// SenderSession (runs on phone when user taps a discovered receiver)
+// ---------------------------------------------------------------------------
+
+/// An active mutual-TLS iroh QUIC handshake waiting for the user on the phone
+/// to verify the 6-digit SAS and confirm or cancel.
+pub struct SenderSession {
+    endpoint: Endpoint,
+    send: iroh035::endpoint::SendStream,
+    recv: iroh035::endpoint::RecvStream,
+    pub sas: String,
+    pub receiver_name: String,
+}
+
+impl SenderSession {
+    pub async fn connect(receiver: &DiscoveredReceiver, sender_name: &str) -> Result<Self> {
+        let addr = receiver.to_node_addr()?;
+        Self::connect_addr(addr, sender_name).await
+    }
+
+    pub async fn connect_addr(receiver_addr: NodeAddr, sender_name: &str) -> Result<Self> {
+        let endpoint = Endpoint::builder()
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .context("binding sender transfer endpoint")?;
+        let conn = tokio::time::timeout(
+            Duration::from_secs(15),
+            endpoint.connect(receiver_addr, TRANSFER_ALPN),
+        )
+        .await
+        .context("timed out connecting to receiver")?
+        .context("connecting to receiver")?;
+
+        let receiver_node_id = conn.remote_node_id()?;
+        let sender_node_id = endpoint.node_id();
+        let (mut send, mut recv) = conn.open_bi().await.context("opening handshake stream")?;
+
+        let sender_nonce = random_nonce()?;
+        write_frame(
+            &mut send,
+            &WireMsg::Hello {
+                v: 1,
+                sender_nonce: HEXLOWER.encode(&sender_nonce),
+                sender_name: sanitize_device_name(sender_name),
+            },
+        )
+        .await?;
+
+        let reply = tokio::time::timeout(Duration::from_secs(15), read_frame(&mut recv))
+            .await
+            .context("timed out waiting for receiver challenge")??;
+
+        let (receiver_nonce_hex, receiver_name) = match reply {
+            WireMsg::Challenge {
+                v: 1,
+                receiver_nonce,
+                receiver_name,
+            } => (receiver_nonce, sanitize_device_name(&receiver_name)),
+            WireMsg::Busy => {
+                endpoint.close().await;
+                bail!("the receiving device is busy with another confirmation");
+            }
+            WireMsg::Handoff { reason, .. } => {
+                endpoint.close().await;
+                bail!(
+                    "{}",
+                    reason.unwrap_or_else(|| "receiver rejected the connection".to_string())
+                );
+            }
+            _ => {
+                endpoint.close().await;
+                bail!("unexpected handshake message from receiver");
+            }
+        };
+
+        let receiver_nonce = decode_nonce(&receiver_nonce_hex)?;
+        let sas = derive_sas(
+            receiver_node_id.as_bytes(),
+            sender_node_id.as_bytes(),
+            &receiver_nonce,
+            &sender_nonce,
+        );
+
+        Ok(Self {
+            endpoint,
+            send,
+            recv,
+            sas,
+            receiver_name,
+        })
+    }
+
+    pub async fn confirm(mut self) -> Result<String> {
+        write_frame(&mut self.send, &WireMsg::Decision { confirmed: true }).await?;
+        let _ = self.send.finish();
+        let reply = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut self.recv))
+            .await
+            .context("timed out waiting for confirmation on the receiving device")??;
+        self.endpoint.close().await;
+        match reply {
+            WireMsg::Handoff {
+                accepted: true,
+                dcaccept_qr: Some(qr),
+                ..
+            } => validate_dcaccept_qr(&qr),
+            WireMsg::Handoff { reason, .. } => {
+                bail!(
+                    "{}",
+                    reason.unwrap_or_else(
+                        || "transfer was rejected on the receiving device".to_string()
+                    )
+                )
+            }
+            _ => bail!("unexpected response from receiver"),
+        }
+    }
+
+    pub async fn cancel(mut self) {
+        let _ = write_frame(&mut self.send, &WireMsg::Decision { confirmed: false }).await;
+        let _ = self.send.finish();
+        self.endpoint.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sas_is_deterministic_and_sensitive_to_every_input() {
+        let r = [1u8; 32];
+        let s = [2u8; 32];
+        let rn = [3u8; 16];
+        let sn = [4u8; 16];
+        let a = derive_sas(&r, &s, &rn, &sn);
+        let b = derive_sas(&r, &s, &rn, &sn);
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 7);
+        assert_eq!(&a[3..4], " ");
+        assert!(a.chars().filter(|c| *c != ' ').all(|c| c.is_ascii_digit()));
+        assert_ne!(a, derive_sas(&s, &r, &rn, &sn));
+        let mut rn2 = rn;
+        rn2[0] ^= 1;
+        assert_ne!(a, derive_sas(&r, &s, &rn2, &sn));
+        let mut sn2 = sn;
+        sn2[15] ^= 1;
+        assert_ne!(a, derive_sas(&r, &s, &rn, &sn2));
+    }
+
+    #[test]
+    fn sanitize_strips_ansi_bidi_and_clamps() {
+        assert_eq!(
+            sanitize_device_name("\x1b[31mEvil\x1b[0m\u{202E}Host\nLine"),
+            "EvilHost Line"
+        );
+        assert_eq!(sanitize_device_name("   \t\n  "), "Velta device");
+        assert_eq!(sanitize_device_name(&"a".repeat(100)).len(), MAX_NAME_CHARS);
+    }
+
+    #[test]
+    fn validate_dcaccept_checks_scheme_and_controls() {
+        assert!(validate_dcaccept_qr("DCACCEPT1:abc&def").is_ok());
+        assert!(validate_dcaccept_qr("dcaccept2:xyz").is_ok());
+        assert!(validate_dcaccept_qr("DCBACKUP2:abc").is_err());
+        assert!(validate_dcaccept_qr("https://example.com").is_err());
+        assert!(validate_dcaccept_qr("DCACCEPT1:bad\nline").is_err());
+    }
+
+    #[test]
+    fn beacon_roundtrip_and_validation() {
+        let ep_id: NodeId = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            .parse()
+            .unwrap();
+        let addr = NodeAddr::from_parts(
+            ep_id,
+            None,
+            ["192.168.1.42:12345".parse::<SocketAddr>().unwrap()],
+        );
+        let pkt = BeaconPacket::new(&addr, "My\x1b[31mLaptop");
+        let bytes = pkt.encode().unwrap();
+        let decoded = BeaconPacket::decode(&bytes).unwrap();
+        assert_eq!(decoded.name, "MyLaptop");
+        assert_eq!(decoded.node_id, ep_id.to_string());
+        assert_eq!(decoded.addrs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn loopback_confirm_happy_path() {
+        let expected_qr = "DCACCEPT1:testtoken&127.0.0.1:12345";
+        let (host, mut taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            expected_qr.to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let addr = host.node_addr().clone();
+
+        let sender_task = tokio::spawn(async move {
+            let session = SenderSession::connect_addr(addr, "Pixel Phone")
+                .await
+                .unwrap();
+            assert_eq!(session.receiver_name, "Test CLI");
+            let sas = session.sas.clone();
+            let qr = session.confirm().await.unwrap();
+            (sas, qr)
+        });
+
+        let tap = taps.recv().await.unwrap();
+        assert_eq!(tap.sender_name, "Pixel Phone");
+        let receiver_sas = tap.sas.clone();
+        tap.respond(true);
+
+        let (sender_sas, got_qr) = sender_task.await.unwrap();
+        assert_eq!(receiver_sas, sender_sas);
+        assert_eq!(got_qr, expected_qr);
+
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_receiver_reject_aborts_without_handoff() {
+        let (host, mut taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let addr = host.node_addr().clone();
+
+        let sender_task = tokio::spawn(async move {
+            let session = SenderSession::connect_addr(addr, "Phone").await.unwrap();
+            session.confirm().await
+        });
+
+        let tap = taps.recv().await.unwrap();
+        tap.respond(false);
+
+        let err = sender_task.await.unwrap().unwrap_err();
+        assert!(format!("{err:#}").contains("rejected"));
+
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_sender_cancel_notifies_receiver() {
+        let (host, mut taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let addr = host.node_addr().clone();
+
+        let sender_task = tokio::spawn(async move {
+            let session = SenderSession::connect_addr(addr, "Phone").await.unwrap();
+            session.cancel().await;
+        });
+
+        let tap = taps.recv().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), tap.remote_cancelled.cancelled())
+            .await
+            .expect("receiver should observe sender cancellation");
+        sender_task.await.unwrap();
+
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_busy_rejects_second_concurrent_tap() {
+        let (host, mut taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let addr1 = host.node_addr().clone();
+        let addr2 = host.node_addr().clone();
+
+        let s1 = tokio::spawn(async move {
+            let session = SenderSession::connect_addr(addr1, "Phone 1").await.unwrap();
+            session.confirm().await
+        });
+        let tap1 = taps.recv().await.unwrap();
+
+        // Second concurrent tap while tap1 is pending must get Busy.
+        let err = SenderSession::connect_addr(addr2, "Phone 2")
+            .await
+            .err()
+            .unwrap();
+        assert!(format!("{err:#}").contains("busy"));
+
+        tap1.respond(true);
+        assert_eq!(s1.await.unwrap().unwrap(), "DCACCEPT1:secret");
+        host.stop().await;
+    }
+}

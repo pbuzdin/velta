@@ -169,6 +169,18 @@ impl DbKey {
     pub fn core_form(&self) -> Zeroizing<String> {
         Zeroizing::new(velta_dbkey::core_env_key(&self.0))
     }
+    /// Generate a fresh random 256-bit database key.
+    pub fn generate() -> Result<Self> {
+        let mut raw = [0u8; 32];
+        getrandom::getrandom(&mut raw).map_err(|e| anyhow!("generating database key: {e}"))?;
+        let mut hex = Zeroizing::new(String::with_capacity(64));
+        for b in raw {
+            use std::fmt::Write as _;
+            let _ = write!(&mut *hex, "{b:02x}");
+        }
+        raw.zeroize();
+        Ok(Self(hex))
+    }
 }
 
 impl std::fmt::Debug for DbKey {
@@ -207,9 +219,23 @@ pub fn key_from_keyring() -> Option<DbKey> {
     None
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn save_key_to_keyring(key: &DbKey) -> Result<()> {
+    let entry = keyring::Entry::new("chat.velta.dbkey.org.velta", "default")
+        .context("opening OS keyring entry")?;
+    entry
+        .set_password(key.hex())
+        .context("saving database key to OS keyring")
+}
+
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn key_from_keyring() -> Option<DbKey> {
     None
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn save_key_to_keyring(_key: &DbKey) -> Result<()> {
+    bail!("OS keyring is not available on this platform")
 }
 
 /// Masked interactive prompt. Only when stderr is a terminal.

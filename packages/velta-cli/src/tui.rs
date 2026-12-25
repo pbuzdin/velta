@@ -14,7 +14,7 @@ use crossterm::terminal::{
 use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Terminal;
@@ -26,6 +26,9 @@ use deltachat::EventEmitter;
 use deltachat::EventType;
 
 use crate::core_client::{self, ChatRow, Client, MsgRow, SendOutcome};
+use crate::receive::ReceiveSession;
+use crate::security::sanitize_line;
+use velta_transfer::IncomingTap;
 
 const PAGE: usize = 50;
 /// Most composer lines shown at once.
@@ -58,6 +61,17 @@ struct App {
     quit: bool,
     /// A message sent from here that the relay has not accepted yet.
     pending_send: Option<u32>,
+    /// Active QR + LAN-PIN profile receive overlay, if open.
+    receive_ui: Option<ReceiveUi>,
+}
+
+struct ReceiveUi {
+    qr_blocks: String,
+    device_name: String,
+    lan_active: bool,
+    pending_tap: Option<(String, String)>,
+    progress_permille: Option<u16>,
+    note: String,
 }
 
 enum Preview {
@@ -142,6 +156,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         preview: None,
         quit: false,
         pending_send: None,
+        receive_ui: None,
     };
     #[cfg(feature = "graphics")]
     if let Some(g) = &gfx {
@@ -301,11 +316,17 @@ fn drain_events(
 async fn event_loop(
     term: &mut Term,
     app: &mut App,
-    client: &Client,
+    client: &mut Client,
     #[cfg(feature = "graphics")] gfx: Option<&crate::graphics::Graphics>,
 ) -> Result<()> {
-    reload_chats(app, client).await?;
-    reload_msgs(app, client).await?;
+    let mut receive_sess: Option<ReceiveSession> = None;
+    let mut active_tap: Option<IncomingTap> = None;
+    if client.accounts.get_all().is_empty() {
+        start_tui_receive(app, client, &mut receive_sess).await;
+    } else {
+        reload_chats(app, client).await?;
+        reload_msgs(app, client).await?;
+    }
     let mut input = EventStream::new();
     let emitter = client.accounts.get_event_emitter();
     let mut pending = Refresh::default();
@@ -313,11 +334,27 @@ async fn event_loop(
     loop {
         term.draw(|f| draw(f, app))?;
         if app.quit {
+            if let Some(tap) = active_tap.take() {
+                tap.respond(false);
+            }
+            if let Some(sess) = receive_sess.take() {
+                sess.cancel(client).await;
+            }
             return Ok(());
         }
         let account = client.context(app.account).ok().map(|c| c.get_id());
         // Reload at most every RELOAD_INTERVAL; until then keep collecting.
         let reload_at = last_reload + RELOAD_INTERVAL;
+        let mut start_receive_requested = false;
+        let mut cancel_receive_requested = false;
+        let mut receive_done: Option<anyhow::Result<()>> = None;
+        let (mut r_acc, mut r_tap_rx, r_events) = match receive_sess.as_mut() {
+            Some(s) => (s.acceptor.as_mut(), s.tap_rx.as_mut(), Some(&s.events)),
+            None => (None, None, None),
+        };
+        let has_active_tap = active_tap.is_some();
+        let mut new_tap: Option<IncomingTap> = None;
+        let mut tap_remote_cancelled = false;
         tokio::select! {
             // Keyboard and paste first, so a flood of core events cannot
             // starve input.
@@ -325,12 +362,87 @@ async fn event_loop(
             ev = input.next() => {
                 match ev {
                     Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => {
-                        handle_key(app, client, key, #[cfg(feature = "graphics")] gfx).await?;
+                        if app.receive_ui.is_some() {
+                            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+                                app.quit = true;
+                            } else if active_tap.is_some() {
+                                match key.code {
+                                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                                        if let Some(tap) = active_tap.take() {
+                                            tap.respond(true);
+                                        }
+                                        if let Some(ui) = app.receive_ui.as_mut() {
+                                            ui.pending_tap = None;
+                                            ui.note = "Confirmed. Waiting for phone to send profile...".into();
+                                        }
+                                    }
+                                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                                        if let Some(tap) = active_tap.take() {
+                                            tap.respond(false);
+                                        }
+                                        if let Some(ui) = app.receive_ui.as_mut() {
+                                            ui.pending_tap = None;
+                                            ui.note = "Rejected. Still waiting...".into();
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            } else if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+                                cancel_receive_requested = true;
+                            }
+                        } else if app.focus != Focus::Compose && app.preview.is_none() && key.code == KeyCode::Char('R') {
+                            start_receive_requested = true;
+                        } else {
+                            handle_key(app, client, key, #[cfg(feature = "graphics")] gfx).await?;
+                        }
                     }
                     Some(Ok(Event::Paste(text))) => handle_paste(app, &text),
                     Some(Ok(_)) => {}
                     Some(Err(e)) => return Err(e.into()),
                     None => return Ok(()),
+                }
+            }
+            res = async {
+                if let Some(ref mut acc) = r_acc {
+                    return acc.await;
+                }
+                std::future::pending::<anyhow::Result<()>>().await
+            } => {
+                receive_done = Some(res);
+            }
+            tap = async {
+                if !has_active_tap {
+                    if let Some(ref mut rx) = r_tap_rx {
+                        return rx.recv().await;
+                    }
+                }
+                std::future::pending::<Option<IncomingTap>>().await
+            } => {
+                new_tap = tap;
+            }
+            _ = async {
+                if let Some(ref tap) = active_tap {
+                    tap.remote_cancelled.cancelled().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                tap_remote_cancelled = true;
+            }
+            rev = async {
+                if let Some(ev_rx) = r_events {
+                    return ev_rx.recv().await;
+                }
+                std::future::pending::<Option<CoreEvent>>().await
+            } => {
+                if let Some(ev) = rev {
+                    if let EventType::ImexProgress(p) = ev.typ {
+                        if let Some(ui) = app.receive_ui.as_mut() {
+                            if p > 0 && p < 1000 {
+                                ui.progress_permille = Some(p);
+                            }
+                        }
+                    }
                 }
             }
             ev = emitter.recv() => {
@@ -344,6 +456,72 @@ async fn event_loop(
             }
             _ = tokio::time::sleep_until(reload_at.into()), if pending.any() => {}
         }
+        if let Some(tap) = new_tap {
+            if let Some(ui) = app.receive_ui.as_mut() {
+                ui.pending_tap = Some((sanitize_line(&tap.sender_name), sanitize_line(&tap.sas)));
+                ui.note = "Verify the 6-digit code matches on your phone.".into();
+            }
+            active_tap = Some(tap);
+        }
+        if tap_remote_cancelled {
+            if let Some(tap) = active_tap.take() {
+                drop(tap);
+                if let Some(ui) = app.receive_ui.as_mut() {
+                    ui.pending_tap = None;
+                    ui.note = "Sender cancelled. Still waiting...".into();
+                }
+            }
+        }
+        if start_receive_requested {
+            start_tui_receive(app, client, &mut receive_sess).await;
+        }
+        if cancel_receive_requested {
+            if let Some(tap) = active_tap.take() {
+                tap.respond(false);
+            }
+            if let Some(sess) = receive_sess.take() {
+                sess.cancel(client).await;
+            }
+            app.receive_ui = None;
+            if client.accounts.get_all().is_empty() {
+                app.quit = true;
+            } else {
+                app.status = "profile transfer cancelled".into();
+            }
+        }
+        if let Some(res) = receive_done {
+            if let Some(tap) = active_tap.take() {
+                tap.respond(false);
+            }
+            if let Some(sess) = receive_sess.take() {
+                match res {
+                    Ok(()) => match sess.finish_success(client).await {
+                        Ok(imported) => {
+                            app.receive_ui = None;
+                            app.account = Some(imported.id);
+                            app.status = format!("profile transferred: {}", imported.addr);
+                            client.accounts.start_io().await;
+                            let _ = reload_chats(app, client).await;
+                            let _ = reload_msgs(app, client).await;
+                        }
+                        Err(e) => {
+                            app.receive_ui = None;
+                            app.status =
+                                format!("transfer error: {}", sanitize_line(&format!("{e:#}")));
+                        }
+                    },
+                    Err(e) => {
+                        sess.cancel(client).await;
+                        app.receive_ui = None;
+                        app.status =
+                            format!("transfer failed: {}", sanitize_line(&format!("{e:#}")));
+                        if client.accounts.get_all().is_empty() {
+                            app.quit = true;
+                        }
+                    }
+                }
+            }
+        }
         let open = selected_chat(app).map(|c| c.id);
         let mut id = app.pending_send;
         pending.merge(drain_events(
@@ -354,7 +532,10 @@ async fn event_loop(
             &mut app.status,
         ));
         app.pending_send = id;
-        if pending.any() && Instant::now() >= last_reload + RELOAD_INTERVAL {
+        if app.receive_ui.is_none()
+            && pending.any()
+            && Instant::now() >= last_reload + RELOAD_INTERVAL
+        {
             if pending.chats {
                 reload_chats(app, client).await?;
             }
@@ -632,7 +813,97 @@ fn timeline_lines(app: &App) -> Vec<Line<'static>> {
     lines
 }
 
+async fn start_tui_receive(
+    app: &mut App,
+    client: &mut Client,
+    receive_sess: &mut Option<ReceiveSession>,
+) {
+    match ReceiveSession::start(client, None, false).await {
+        Ok(sess) => {
+            app.receive_ui = Some(ReceiveUi {
+                qr_blocks: sess.qr_blocks.clone(),
+                device_name: sess.device_name.clone(),
+                lan_active: sess.lan_active,
+                pending_tap: None,
+                progress_permille: None,
+                note: String::new(),
+            });
+            *receive_sess = Some(sess);
+        }
+        Err(e) => {
+            app.status = format!("receive error: {}", sanitize_line(&format!("{e:#}")));
+        }
+    }
+}
+
+fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
+    let area = f.area();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Transfer Profile from Phone (Esc to cancel) ");
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let mut lines: Vec<Line> = Vec::new();
+    if let Some((sender, pin)) = &ui.pending_tap {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("Incoming transfer from {sender}"),
+            Style::default().add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::raw("Confirm this 6-digit code matches on your phone:  "),
+            Span::styled(
+                format!(" {pin} "),
+                Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED),
+            ),
+        ]));
+        lines.push(Line::from(""));
+        lines.push(Line::from(
+            "Press [Y] or [Enter] to confirm, [N] or [Esc] to reject.",
+        ));
+    } else if let Some(p) = ui.progress_permille {
+        let pct = p / 10;
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("Receiving profile... {pct}%"),
+            Style::default().add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(
+            "Keep Velta open on your phone until the transfer finishes.",
+        ));
+    } else {
+        let qr_style = Style::default().fg(Color::White).bg(Color::Black);
+        for qr_line in ui.qr_blocks.lines() {
+            lines.push(Line::from(Span::styled(qr_line.to_string(), qr_style)));
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(
+            "1. Scan this QR code in Velta on your phone (QR -> Scan), OR",
+        ));
+        if ui.lan_active {
+            lines.push(Line::from(format!(
+                "2. Open Profile -> Second device on the same Wi-Fi and tap \"{}\" (6-digit PIN).",
+                ui.device_name
+            )));
+        }
+    }
+    if !ui.note.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            ui.note.clone(),
+            Style::default().add_modifier(Modifier::DIM),
+        )));
+    }
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
 fn draw(f: &mut ratatui::Frame, app: &mut App) {
+    if let Some(ui) = &app.receive_ui {
+        draw_receive_overlay(f, ui);
+        return;
+    }
     // A paste can hold several lines; show the last ones.
     let composer_width = f.area().width.saturating_sub(2);
     let composer_lines = composer_rows(&app.composer, composer_width);
@@ -739,7 +1010,8 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     f.render_widget(composer.scroll((hidden, 0)), rows[1]);
 
     let help = if app.status.is_empty() {
-        "j/k move  Tab/h/l pane  i compose  g/G jump  PgUp older  p preview  q quit".to_string()
+        "j/k move  Tab/h/l pane  i compose  g/G jump  PgUp older  p preview  R receive  q quit"
+            .to_string()
     } else {
         app.status.clone()
     };
@@ -781,6 +1053,7 @@ mod tests {
             preview: None,
             quit: false,
             pending_send: None,
+            receive_ui: None,
         }
     }
 
@@ -789,6 +1062,28 @@ mod tests {
         term.draw(|f| draw(f, app)).unwrap();
         let buf = term.backend().buffer().clone();
         buf.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    #[test]
+    fn draws_receive_overlay_qr_and_pin_without_panicking() {
+        let mut app = sample_app();
+        app.receive_ui = Some(ReceiveUi {
+            qr_blocks: crate::qr::render_half_blocks("DCACCEPT1:demo").unwrap(),
+            device_name: "MyTermux".into(),
+            lan_active: true,
+            pending_tap: None,
+            progress_permille: None,
+            note: String::new(),
+        });
+        let s = render(&mut app);
+        assert!(s.contains("Transfer Profile from Phone"));
+        assert!(s.contains("MyTermux"));
+
+        app.receive_ui.as_mut().unwrap().pending_tap =
+            Some(("Pixel Phone".into(), "482 910".into()));
+        let s2 = render(&mut app);
+        assert!(s2.contains("Pixel Phone"));
+        assert!(s2.contains("482 910"));
     }
 
     #[test]

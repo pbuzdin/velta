@@ -14,7 +14,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.velta.kmp.core.ChatHistoryPage
 import org.velta.kmp.core.ChatListItem
 import org.velta.kmp.core.Contact
@@ -2708,6 +2712,20 @@ class AppModel(
     private var obPhaseIdx = 0
     private var imexKind: String? = null // "receive" | "restore" | "send" | "export"
     private var transferGen = 0
+
+    data class LanTransferDevice(val nodeId: String, val name: String, val rawJson: String)
+    data class LanTransferPin(val receiverName: String, val sas: String)
+
+    /** Nearby LAN receivers discovered via velta-transfer UDP beacons. */
+    var lanTransferDevices by mutableStateOf<List<LanTransferDevice>>(emptyList())
+        private set
+    var lanTransferPin by mutableStateOf<LanTransferPin?>(null)
+        private set
+    var lanTransferBusy by mutableStateOf(false)
+        private set
+    var lanTransferStatus by mutableStateOf<String?>(null)
+        private set
+    private var lanScanJob: Job? = null
 
     /** Second-device QR (this phone is the old device). */
     var secondDeviceOpen by mutableStateOf(false)
@@ -6337,6 +6355,123 @@ class AppModel(
         if (accountId == id) loadChatMembers(chatId)
     }
 
+    private fun parseLanDevices(raw: String): List<LanTransferDevice> = runCatching {
+        Json.parseToJsonElement(raw).jsonArray.mapNotNull { el ->
+            val obj = el.jsonObject
+            val nodeId = obj["node_id"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val name = obj["name"]?.jsonPrimitive?.content ?: "Velta CLI"
+            LanTransferDevice(nodeId = nodeId, name = name, rawJson = obj.toString())
+        }
+    }.getOrDefault(emptyList())
+
+    private fun startLanTransferScan() {
+        if (!platform.lanTransferAvailable()) return
+        lanScanJob?.cancel()
+        lanScanJob = scope.launch {
+            val initial = withContext(Dispatchers.IO) { platform.transferLanScanStart() }
+            lanTransferDevices = parseLanDevices(initial)
+            while (secondDeviceOpen) {
+                delay(1200)
+                if (!lanTransferBusy && lanTransferPin == null) {
+                    val raw = withContext(Dispatchers.IO) { platform.transferLanScanPoll() }
+                    val next = parseLanDevices(raw)
+                    if (next != lanTransferDevices) lanTransferDevices = next
+                }
+            }
+        }
+    }
+
+    private fun stopLanTransferScan() {
+        lanScanJob?.cancel()
+        lanScanJob = null
+        lanTransferDevices = emptyList()
+        lanTransferPin = null
+        lanTransferBusy = false
+        lanTransferStatus = null
+        if (platform.lanTransferAvailable()) {
+            scope.launch(Dispatchers.IO) {
+                platform.transferLanScanStop()
+                platform.transferLanCancel()
+            }
+        }
+    }
+
+    fun tapLanTransferDevice(device: LanTransferDevice) {
+        if (lanTransferBusy || !platform.lanTransferAvailable()) return
+        lanTransferBusy = true
+        lanTransferStatus = L.t("Connecting to {name}…").replace("{name}", device.name)
+        secondDeviceError = null
+        val senderName = accountAddr?.takeIf { it.isNotBlank() } ?: "Velta"
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                platform.transferLanConnect(device.rawJson, senderName)
+            }
+            val obj = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            val sas = obj?.get("sas")?.jsonPrimitive?.content
+            val rName = obj?.get("receiverName")?.jsonPrimitive?.content ?: device.name
+            val err = obj?.get("error")?.jsonPrimitive?.content
+            lanTransferBusy = false
+            lanTransferStatus = null
+            if (sas != null) {
+                lanTransferPin = LanTransferPin(receiverName = rName, sas = sas)
+            } else {
+                secondDeviceError = err ?: (L.t("Couldn't connect: ") + device.name)
+            }
+        }
+    }
+
+    fun cancelLanTransferPin() {
+        lanTransferPin = null
+        lanTransferStatus = null
+        lanTransferBusy = false
+        if (platform.lanTransferAvailable()) {
+            scope.launch(Dispatchers.IO) { platform.transferLanCancel() }
+        }
+    }
+
+    fun confirmLanTransfer() {
+        val pin = lanTransferPin ?: return
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        lanTransferPin = null
+        lanTransferBusy = true
+        lanTransferStatus = L.t("Waiting for confirmation on {name}…").replace("{name}", pin.receiverName)
+        secondDeviceError = null
+        val gen = ++transferGen
+        scope.launch {
+            runCatching { veltaCore.stopOngoingProcess(id) }
+            val raw = withContext(Dispatchers.IO) { platform.transferLanConfirm() }
+            val obj = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            val qr = obj?.get("qr")?.jsonPrimitive?.content
+            val err = obj?.get("error")?.jsonPrimitive?.content
+            if (qr == null) {
+                if (transferGen == gen) {
+                    lanTransferBusy = false
+                    lanTransferStatus = null
+                    secondDeviceError = err ?: "Transfer rejected"
+                }
+                return@launch
+            }
+            lanTransferStatus = L.t("Sending profile")
+            imexKind = "send"
+            try {
+                veltaCore.sendBackup(id, qr)
+                if (transferGen == gen) {
+                    showToast(L.t("Profile sent"))
+                    stopLanTransferScan()
+                    secondDeviceOpen = false
+                    secondDeviceQr = null
+                    if (imexKind == "send") imexKind = null
+                }
+            } catch (t: Throwable) {
+                if (transferGen == gen) {
+                    lanTransferBusy = false
+                    lanTransferStatus = null
+                    secondDeviceError = t.message ?: t.toString()
+                }
+            }
+        }
+    }
     /** Old device: show a QR the new device scans (stable provide_backup). */
     fun startSecondDevice() {
         val veltaCore = core ?: return
@@ -6348,6 +6483,7 @@ class AppModel(
         secondDeviceError = null
         transferPercent = null
         imexKind = "send"
+        startLanTransferScan()
         scope.launch {
             try {
                 veltaCore.provideBackup(id)
@@ -6374,6 +6510,7 @@ class AppModel(
 
     fun cancelSecondDevice() {
         transferGen++
+        stopLanTransferScan()
         secondDeviceOpen = false
         secondDeviceQr = null
         secondDeviceError = null

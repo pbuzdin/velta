@@ -133,3 +133,15 @@ A panic hook restores the terminal.
 cargo test --manifest-path packages/velta-cli/Cargo.toml --no-default-features
 cargo test --manifest-path packages/velta-cli/Cargo.toml --features graphics
 ```
+
+## Transferring a profile from your phone
+
+Run `velta receive` (or press `R` inside `velta tui`, or launch `velta tui` on an empty `--data-dir`):
+
+```sh
+velta --data-dir ~/velta-profile receive
+```
+
+Two ways to transfer on the same Wi-Fi network:
+- **Scan QR code**: open Velta on your phone, go to the QR screen → **Scan**, scan the terminal QR (`DCACCEPT1:…`), and confirm.
+- **LAN tap + 6-digit confirmation PIN**: open Velta on your phone → **Profile → Second device**, tap your CLI device under **Nearby devices on this Wi-Fi**, verify the 6-digit code matches on both devices, and confirm on both.

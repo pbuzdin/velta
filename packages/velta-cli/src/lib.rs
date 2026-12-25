@@ -5,5 +5,6 @@ pub mod core_client;
 #[cfg(feature = "graphics")]
 pub mod graphics;
 pub mod qr;
+pub mod receive;
 pub mod security;
 pub mod tui;

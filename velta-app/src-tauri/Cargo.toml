@@ -76,6 +76,7 @@ iroh-mdns-address-lookup = "0.6"
 # #470: Velta Dash (iroh 0.35) lives in velta-xfer, shared with the KMP shim.
 # No n0 relays: the host passes only the chatmail-advertised relay.
 velta-xfer = { path = "../../packages/velta-xfer" }
+velta-transfer = { path = "../../packages/velta-transfer" }
 # SHA-256: upload sidecars (lib.rs) and Windows Hello (win_hello.rs).
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp"] }

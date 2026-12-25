@@ -5027,6 +5027,7 @@ function openProfileManagement() {
         <button type="button" class="btn-text" data-recv>${escapeHtml(t("Show a QR to receive a profile"))}</button>
         <button type="button" class="btn-text" data-new>${escapeHtml(t("Receive a profile on this device…"))}</button>
       </div>
+      <div data-lan-box hidden style="margin-top:12px;border-top:1px solid var(--hairline);padding-top:10px"></div>
       <div data-transfer-pane></div>
     </div>
     <div class="pm-pane" data-pane="export" hidden>
@@ -5068,6 +5069,8 @@ function openProfileManagement() {
     if (!tab || tabsBox.classList.contains("locked")) return;
     tabsBox.querySelectorAll(".pm-tab").forEach(t => t.classList.toggle("active", t === tab));
     for (const [key, pane] of Object.entries(panes)) if (pane) pane.hidden = key !== tab.dataset.tab;
+    if (tab.dataset.tab === "device") startLanScan();
+    else stopLanScan();
   });
 
   /* -- sync only active profile (#101) -- */
@@ -5288,6 +5291,7 @@ function openProfileManagement() {
   let wakeHeld = false;
   const releaseWake = () => { if (wakeHeld) { wakeHeld = false; wakeLockRelease(); } };
   const cleanupTransfer = (explicit = false) => {
+    stopLanScan();
     if (receiverConnected && !explicit) {
       toast(t("Profile transfer continues in the background — keep Velta open on both devices"));
       return; // progHandler stays to report completion and free the wake lock
@@ -5352,6 +5356,115 @@ function openProfileManagement() {
         `<div class="qr-loading">${escapeHtml(t("Couldn't prepare the transfer:"))}<br>${escapeHtml(String(err?.message || err))}</div>`;
     });
   });
+  /* -- nearby LAN receivers (6-digit confirmation PIN) -- */
+  const lanBox = panes.device.querySelector("[data-lan-box]");
+  let lanTimer = null;
+  let lanBusy = false;
+  let lanDevices = [];
+  const stopLanScan = () => {
+    if (lanTimer) { clearInterval(lanTimer); lanTimer = null; }
+    const inv = tauriInvoke();
+    if (inv) {
+      inv("transfer_lan_scan_stop").catch(() => {});
+      inv("transfer_lan_cancel").catch(() => {});
+    }
+  };
+  const renderLanDevices = () => {
+    if (!lanBox) return;
+    if (!lanDevices.length || transferStarted || lanBusy) {
+      lanBox.hidden = true;
+      lanBox.innerHTML = "";
+      return;
+    }
+    lanBox.hidden = false;
+    lanBox.innerHTML = `<div class="pm-hint" style="margin-bottom:6px;font-weight:600">${escapeHtml(t("Nearby devices on this Wi-Fi"))}</div>` +
+      lanDevices.map((d, idx) => `<button type="button" class="btn-text" data-lan-idx="${idx}" style="display:flex;width:100%;justify-content:space-between;align-items:center;padding:8px 10px;margin-bottom:6px;border:1px solid var(--hairline);border-radius:8px;text-align:left"><span>${escapeHtml(d.name)}</span><span style="opacity:.75;font-size:12.5px">${escapeHtml(t("Tap to send"))}</span></button>`).join("");
+  };
+  const startLanScan = async () => {
+    const inv = tauriInvoke();
+    if (!inv || !state.account?.configured || !core.sendBackup) return;
+    if (lanTimer) return;
+    try {
+      lanDevices = await inv("transfer_lan_scan_start") || [];
+      renderLanDevices();
+    } catch { return; }
+    lanTimer = setInterval(async () => {
+      if (panes.device.hidden || transferStarted || lanBusy) return;
+      try {
+        const next = await inv("transfer_lan_scan_poll") || [];
+        if (JSON.stringify(next) !== JSON.stringify(lanDevices)) {
+          lanDevices = next;
+          renderLanDevices();
+        }
+      } catch {}
+    }, 1200);
+  };
+  if (lanBox) {
+    lanBox.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-lan-idx]");
+      if (!btn || lanBusy || transferStarted) return;
+      const receiver = lanDevices[Number(btn.dataset.lanIdx)];
+      const inv = tauriInvoke();
+      if (!receiver || !inv) return;
+      lanBusy = true;
+      lock(true);
+      renderLanDevices();
+      transferPane.innerHTML = `<div class="pm-hint" style="margin-top:10px">${escapeHtml(t("Connecting to {name}…", { name: receiver.name }))}</div>`;
+      try {
+        const senderName = state.account?.displayname || state.account?.addr || "Velta";
+        const info = await inv("transfer_lan_connect", { receiver, senderName });
+        transferPane.innerHTML = `
+          <div style="margin-top:10px;padding:12px;border:1px solid var(--hairline);border-radius:10px">
+            <p class="pm-hint" style="margin-bottom:8px">${escapeHtml(t("Confirm this 6-digit code matches on {name}:", { name: info.receiverName }))}</p>
+            <div style="font-family:var(--font-mono,monospace);font-size:26px;font-weight:700;letter-spacing:3px;text-align:center;padding:8px 0">${escapeHtml(info.sas)}</div>
+            <p class="pm-hint" style="margin-top:6px;opacity:.8">${escapeHtml(t("A copy of this profile, including messages, contacts and keys, will be sent. Only confirm if both devices show the same code."))}</p>
+            <div class="pm-actions">
+              <button type="button" class="btn-primary" data-lan-confirm>${escapeHtml(t("Confirm & send"))}</button>
+              <button type="button" class="btn-text" data-lan-cancel>${escapeHtml(t("Cancel"))}</button>
+            </div>
+          </div>`;
+        transferPane.querySelector("[data-lan-cancel]").addEventListener("click", async () => {
+          await inv("transfer_lan_cancel").catch(() => {});
+          lanBusy = false;
+          lock(false);
+          transferPane.innerHTML = "";
+          renderLanDevices();
+        });
+        transferPane.querySelector("[data-lan-confirm]").addEventListener("click", async () => {
+          transferPane.innerHTML = `<div class="pm-hint" style="margin-top:10px">${escapeHtml(t("Waiting for confirmation on {name}…", { name: info.receiverName }))}</div><div data-xfer></div>`;
+          const tracker = createTransferTracker({ core, kind: "send", invoke: inv }).attach(transferPane.querySelector("[data-xfer]"));
+          const onProg = (ev) => {
+            const p = ev.detail?.progress || 0;
+            if (p >= 1000) tracker.finish(true);
+            else if (p > 0) tracker.set({ stage: "sending", permille: p, seen: true });
+          };
+          core.addEventListener("imex-progress", onProg);
+          try {
+            const qr = await inv("transfer_lan_confirm");
+            await core.sendBackup(qr);
+            tracker.finish(true);
+            toast(t("Profile sent"));
+            stopLanScan();
+            close();
+          } catch (err) {
+            tracker.finish(false, err?.message || err);
+            toast(t("Transfer failed: ") + (err?.message || err));
+            lanBusy = false;
+            lock(false);
+            renderLanDevices();
+          } finally {
+            core.removeEventListener("imex-progress", onProg);
+          }
+        });
+      } catch (err) {
+        toast(t("Couldn't connect: ") + (err?.message || err));
+        lanBusy = false;
+        lock(false);
+        transferPane.innerHTML = "";
+        renderLanDevices();
+      }
+    });
+  }
   panes.device.querySelector("[data-recv]").addEventListener("click", () => {
     if (!accountIsCurrent(epoch)) return;
     // Own sheet. Account switch inside beginAcceptBackup closes this modal.

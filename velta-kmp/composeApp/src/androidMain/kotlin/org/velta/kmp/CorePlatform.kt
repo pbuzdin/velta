@@ -116,6 +116,32 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
         }
     }
 
+    override fun lanTransferAvailable(): Boolean = RpcShim.available
+
+    override fun transferLanScanStart(): String =
+        if (!RpcShim.available) "[]" else runCatching { RpcShim.transferLanScanStart() }.getOrDefault("[]")
+
+    override fun transferLanScanPoll(): String =
+        if (!RpcShim.available) "[]" else runCatching { RpcShim.transferLanScanPoll() }.getOrDefault("[]")
+
+    override fun transferLanScanStop() {
+        if (RpcShim.available) runCatching { RpcShim.transferLanScanStop() }
+    }
+
+    override fun transferLanConnect(receiverJson: String, senderName: String): String =
+        if (!RpcShim.available) """{"error":"unavailable"}"""
+        else runCatching { RpcShim.transferLanConnect(receiverJson, senderName) }
+            .getOrElse { """{"error":"${it.message ?: "connect failed"}"}""" }
+
+    override fun transferLanConfirm(): String =
+        if (!RpcShim.available) """{"error":"unavailable"}"""
+        else runCatching { RpcShim.transferLanConfirm() }
+            .getOrElse { """{"error":"${it.message ?: "confirm failed"}"}""" }
+
+    override fun transferLanCancel() {
+        if (RpcShim.available) runCatching { RpcShim.transferLanCancel() }
+    }
+
     override fun closeDash() {
         if (!RpcShim.available) return
         try {

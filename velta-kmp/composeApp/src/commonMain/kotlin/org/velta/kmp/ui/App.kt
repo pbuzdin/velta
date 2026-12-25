@@ -626,6 +626,74 @@ private fun SecondDeviceSheet(model: AppModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 12.dp),
             )
+            model.lanTransferStatus?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Velta.tokens.text,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+            if (model.lanTransferDevices.isNotEmpty() && !model.lanTransferBusy) {
+                Spacer(Modifier.size(16.dp))
+                Text(
+                    L.t("Nearby devices on this Wi-Fi"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Velta.tokens.text,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                )
+                for (dev in model.lanTransferDevices) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                            .clickable { model.tapLanTransferDevice(dev) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(dev.name, color = Velta.tokens.text, fontWeight = FontWeight.Medium)
+                        Text(
+                            L.t("Tap to send"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Velta.tokens.accent,
+                        )
+                    }
+                }
+            }
+            model.lanTransferPin?.let { pin ->
+                VeltaDialog(
+                    title = L.t("Send this profile"),
+                    confirmLabel = L.t("Confirm & send"),
+                    onConfirm = { model.confirmLanTransfer() },
+                    onDismiss = { model.cancelLanTransferPin() },
+                ) {
+                    Text(
+                        L.t("Confirm this 6-digit code matches on {name}:").replace("{name}", pin.receiverName),
+                        color = Velta.tokens.text,
+                    )
+                    Spacer(Modifier.size(12.dp))
+                    Text(
+                        pin.sas,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = Velta.tokens.text,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        L.t("A copy of this profile, including messages, contacts and keys, will be sent. Only confirm if both devices show the same code."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Velta.tokens.textDim,
+                    )
+                }
+            }
             model.secondDeviceError?.let {
                 Text(
                     L.t("Couldn't prepare the transfer:") + " " + it,
