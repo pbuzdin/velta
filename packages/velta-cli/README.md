@@ -136,6 +136,11 @@ Other commands still refuse a missing profile.
 | `R` | receive a profile from another device (outside the composer); `Esc` goes back |
 | `q`, `Ctrl+C` | quit and restore the terminal |
 
+Read-only chats (device messages, channels you cannot post in, contact
+requests, per core `can_send`) are marked `[ro]` in the chat list and
+`(read-only)` in the open chat title. They open for reading, but `i`/`Enter` do
+not open the composer and show `read-only chat — cannot send here`.
+
 Pasted text goes into the composer as text, line breaks included; it never sends
 and never runs as commands, and outside the composer it is ignored. This needs a
 terminal with bracketed paste and does not work on Windows, where a paste still

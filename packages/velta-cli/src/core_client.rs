@@ -412,6 +412,7 @@ pub struct ChatRow {
     pub name: String,
     pub preview: String,
     pub contact_request: bool,
+    pub can_send: bool,
 }
 
 pub async fn list_chats(ctx: &Context) -> Result<Vec<ChatRow>> {
@@ -428,11 +429,13 @@ pub async fn list_chats(ctx: &Context) -> Result<Vec<ChatRow>> {
             Some(p) => format!("{}: {}", p, summary.text),
             None => summary.text,
         };
+        let can_send = chat.can_send(ctx).await.unwrap_or(false);
         rows.push(ChatRow {
             id: id.to_u32(),
             name: sanitize_line(chat.get_name()),
             preview: sanitize_line(&preview.replace('\n', " ")),
             contact_request: chat.is_contact_request(),
+            can_send,
         });
     }
     Ok(rows)

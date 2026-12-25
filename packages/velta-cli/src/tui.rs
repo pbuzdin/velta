@@ -39,7 +39,7 @@ const EVENT_DRAIN_BUDGET: Duration = Duration::from_millis(20);
 /// reloads per second instead of one per event burst.
 const RELOAD_INTERVAL: Duration = Duration::from_millis(250);
 
-#[derive(PartialEq, Eq, Clone, Copy)]
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
 enum Focus {
     Chats,
     Timeline,
@@ -754,6 +754,24 @@ fn types_text(key: &KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) == key.modifiers.contains(KeyModifiers::ALT)
 }
 
+fn can_compose_selected(app: &App) -> bool {
+    selected_chat(app).is_some_and(|c| c.can_send)
+}
+
+/// Open the composer only where core allows sending (`Chat::can_send`:
+/// device chats, incoming channels, contact requests and missing keys are
+/// read-only). Read-only chats still open their timeline for reading.
+fn request_compose(app: &mut App) {
+    match selected_chat(app) {
+        Some(c) if c.can_send => app.focus = Focus::Compose,
+        Some(_) => {
+            app.status = "read-only chat — cannot send here".into();
+            app.focus = Focus::Timeline;
+        }
+        None => {}
+    }
+}
+
 async fn handle_key(
     app: &mut App,
     client: &Client,
@@ -772,6 +790,11 @@ async fn handle_key(
         match key.code {
             KeyCode::Esc => app.focus = Focus::Timeline,
             KeyCode::Enter => {
+                if !can_compose_selected(app) {
+                    app.status = "read-only chat — message not sent".into();
+                    app.focus = Focus::Timeline;
+                    return Ok(());
+                }
                 let text = std::mem::take(&mut app.composer);
                 if !text.trim().is_empty() {
                     if let (Some(chat), Ok(ctx)) = (
@@ -823,11 +846,7 @@ async fn handle_key(
         }
         KeyCode::Char('h') | KeyCode::Left => app.focus = Focus::Chats,
         KeyCode::Char('l') | KeyCode::Right => app.focus = Focus::Timeline,
-        KeyCode::Char('i') | KeyCode::Enter => {
-            if selected_chat(app).is_some() {
-                app.focus = Focus::Compose;
-            }
-        }
+        KeyCode::Char('i') | KeyCode::Enter => request_compose(app),
         KeyCode::Down | KeyCode::Char('j') => match app.focus {
             Focus::Chats => {
                 let n = app.chats.len();
@@ -1314,7 +1333,13 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         .chats
         .iter()
         .map(|c| {
-            let mark = if c.contact_request { "? " } else { "" };
+            let mark = if c.contact_request {
+                "? "
+            } else if !c.can_send {
+                "[ro] "
+            } else {
+                ""
+            };
             ListItem::new(vec![
                 Line::from(format!("{mark}{}", c.name)),
                 Line::from(Span::styled(
@@ -1338,9 +1363,11 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
     f.render_stateful_widget(list, cols[0], &mut app.chat_state);
 
-    let title = selected_chat(app)
-        .map(|c| format!(" {} ", c.name))
-        .unwrap_or_else(|| " Messages ".into());
+    let title = match selected_chat(app) {
+        Some(c) if !c.can_send => format!(" {} (read-only) ", c.name),
+        Some(c) => format!(" {} ", c.name),
+        None => " Messages ".into(),
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
@@ -1378,16 +1405,20 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         f.render_widget(para, inner);
     }
 
+    let read_only = selected_chat(app).is_some_and(|c| !c.can_send);
+    let composer_title = if read_only {
+        " Read-only (cannot send) "
+    } else if app.focus == Focus::Compose {
+        " Compose (Enter send, Esc cancel) "
+    } else {
+        " Compose (i) "
+    };
     let composer = Paragraph::new(app.composer.clone())
         .wrap(Wrap { trim: false })
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(if app.focus == Focus::Compose {
-                    " Compose (Enter send, Esc cancel) "
-                } else {
-                    " Compose (i) "
-                })
+                .title(composer_title)
                 .border_style(if app.focus == Focus::Compose {
                     active
                 } else {
@@ -1418,6 +1449,7 @@ mod tests {
                 name: "Alice".into(),
                 preview: "hi".into(),
                 contact_request: false,
+                can_send: true,
             }],
             chat_state: ListState::default().with_selected(Some(0)),
             msgs: vec![MsgRow {
@@ -1755,5 +1787,40 @@ mod tests {
         note_send_result(&mine, Some(1), &mut pending, &mut status);
         assert_eq!(pending, None);
         assert_eq!(status, "sent message 7");
+    }
+
+    #[test]
+    fn read_only_chat_refuses_composer_and_shows_markers() {
+        let mut app = sample_app();
+        app.chats[0].can_send = false;
+        request_compose(&mut app);
+        assert_eq!(app.focus, Focus::Timeline);
+        assert!(app.status.contains("read-only"));
+        let s = render(&mut app);
+        assert!(s.contains("[ro] Alice"), "{s}");
+        assert!(s.contains("Alice (read-only)"), "{s}");
+        assert!(s.contains("Read-only (cannot send)"), "{s}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn read_only_enter_send_keeps_draft_and_sends_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        app.chats[0].can_send = false;
+        app.focus = Focus::Compose;
+        app.composer = "must not be sent".into();
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.composer, "must not be sent");
+        assert_eq!(app.focus, Focus::Timeline);
+        assert!(app.status.contains("read-only"));
     }
 }
