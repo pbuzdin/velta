@@ -40,6 +40,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_prompt: bool,
 
+    /// Do not check for a newer Velta CLI release (also VELTA_NO_UPDATE_CHECK=1).
+    #[arg(long, global = true)]
+    pub no_update_check: bool,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -71,9 +75,50 @@ pub enum Command {
     Qr { chat_id: Option<u32> },
     /// Launch the interactive terminal UI.
     Tui,
+    /// Check for or install a newer Velta CLI release (cli-v* on GitHub).
+    Update {
+        /// Only check, and print the current and latest version.
+        #[arg(long)]
+        check: bool,
+        /// Install without asking for confirmation.
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Also consider pre-releases (cli-vX.Y.Z-preview.N).
+        #[arg(long)]
+        prerelease: bool,
+        /// Install this release tag, e.g. cli-v0.2.0 (may be older).
+        #[arg(long, value_name = "TAG")]
+        version: Option<String>,
+        /// Replace the binary even if it looks managed by a package manager.
+        #[arg(long)]
+        force: bool,
+        #[arg(long, hide = true)]
+        refresh_cache: bool,
+    },
 }
 
 impl Cli {
+    pub fn update_args(&self) -> Option<crate::update::UpdateArgs> {
+        match &self.command {
+            Command::Update {
+                check,
+                yes,
+                prerelease,
+                version,
+                force,
+                refresh_cache,
+            } => Some(crate::update::UpdateArgs {
+                check: *check,
+                yes: *yes,
+                prerelease: *prerelease,
+                version: version.clone(),
+                force: *force,
+                refresh_cache: *refresh_cache,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn data_dir(&self) -> PathBuf {
         self.data_dir
             .clone()
@@ -235,6 +280,8 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         Command::Tui => {
             crate::tui::run(cli, client).await?;
         }
+        // Handled in main before the profile is opened.
+        Command::Update { .. } => {}
     }
     Ok(())
 }

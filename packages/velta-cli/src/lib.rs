@@ -7,3 +7,4 @@ pub mod graphics;
 pub mod qr;
 pub mod security;
 pub mod tui;
+pub mod update;

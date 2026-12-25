@@ -1,0 +1,1206 @@
+//! Self-update for the Velta CLI/TUI (#928).
+//!
+//! Velta CLI releases are published independently of the desktop app under
+//! `cli-v*` tags. This module finds the newest such release on GitHub,
+//! caches the result for a day, verifies a downloaded binary against the
+//! release's `SHA256SUMS.txt` and swaps it in atomically.
+//!
+//! Nothing here opens the profile or needs the database key.
+
+use std::fs;
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Version this binary was built as.
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+// The repository already has 100+ releases (desktop `v*` and KMP `kmp-*`), so a
+// small page could miss the newest `cli-v*` release. 100 is the API maximum;
+// up to MAX_RELEASE_PAGES pages are read, stopping early on a short page.
+const RELEASES_URL: &str = "https://api.github.com/repos/pbuzdin/velta/releases?per_page=100";
+const MAX_RELEASE_PAGES: u32 = 3;
+const RELEASE_BY_TAG_URL: &str = "https://api.github.com/repos/pbuzdin/velta/releases/tags/";
+const TAG_PREFIX: &str = "cli-v";
+const SUMS_ASSET: &str = "SHA256SUMS.txt";
+/// How long a cached check stays fresh.
+pub const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+/// Upper bounds on downloaded bodies.
+const MAX_SUMS_BYTES: usize = 64 * 1024;
+const MAX_BINARY_BYTES: usize = 256 * 1024 * 1024;
+const MAX_NOTES_CHARS: usize = 4000;
+
+// ---------------------------------------------------------------- versions
+
+/// A `cli-v` release version: strict `MAJOR.MINOR.PATCH` plus an optional
+/// pre-release suffix (`-preview.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    /// Dot-separated pre-release identifiers; empty for a stable release.
+    pub pre: Vec<String>,
+}
+
+fn parse_number(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if s.len() > 1 && s.starts_with('0') {
+        return None;
+    }
+    s.parse().ok()
+}
+
+fn valid_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !(s.bytes().all(|b| b.is_ascii_digit()) && s.len() > 1 && s.starts_with('0'))
+}
+
+impl Version {
+    /// Parse `MAJOR.MINOR.PATCH[-PRE]` strictly.
+    pub fn parse(s: &str) -> Option<Version> {
+        if s.contains('+') {
+            return None;
+        }
+        let (core, pre) = match s.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (s, None),
+        };
+        let mut parts = core.split('.');
+        let major = parse_number(parts.next()?)?;
+        let minor = parse_number(parts.next()?)?;
+        let patch = parse_number(parts.next()?)?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let pre = match pre {
+            Some(p) => {
+                let ids: Vec<String> = p.split('.').map(str::to_string).collect();
+                if !ids.iter().all(|i| valid_ident(i)) {
+                    return None;
+                }
+                ids
+            }
+            None => Vec::new(),
+        };
+        Some(Version {
+            major,
+            minor,
+            patch,
+            pre,
+        })
+    }
+
+    /// Parse a release tag. Only `cli-v*` tags count; `v1.5.17` and
+    /// `kmp-1.1.2` are other products' releases.
+    pub fn from_tag(tag: &str) -> Option<Version> {
+        Version::parse(tag.strip_prefix(TAG_PREFIX)?)
+    }
+
+    pub fn is_prerelease(&self) -> bool {
+        !self.pre.is_empty()
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        if !self.pre.is_empty() {
+            write!(f, "-{}", self.pre.join("."))?;
+        }
+        Ok(())
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let core =
+            (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
+        if core != Ordering::Equal {
+            return core;
+        }
+        match (self.pre.is_empty(), other.pre.is_empty()) {
+            (true, true) => Ordering::Equal,
+            // A release is newer than any of its pre-releases.
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => {
+                for (a, b) in self.pre.iter().zip(other.pre.iter()) {
+                    let ord = match (a.parse::<u64>(), b.parse::<u64>()) {
+                        (Ok(x), Ok(y)) => x.cmp(&y),
+                        // Numeric identifiers are lower than alphanumeric ones.
+                        (Ok(_), Err(_)) => Ordering::Less,
+                        (Err(_), Ok(_)) => Ordering::Greater,
+                        _ => a.cmp(b),
+                    };
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                }
+                self.pre.len().cmp(&other.pre.len())
+            }
+        }
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub fn current_version() -> Version {
+    Version::parse(CURRENT_VERSION).unwrap_or(Version {
+        major: 0,
+        minor: 0,
+        patch: 0,
+        pre: Vec::new(),
+    })
+}
+
+// ---------------------------------------------------------------- releases
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GhRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    assets: Vec<GhAsset>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// A Velta CLI release worth offering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub version: Version,
+    pub tag_name: String,
+    pub notes: String,
+    pub html_url: String,
+    assets: Vec<(String, String)>,
+}
+
+impl Release {
+    fn from_gh(r: &GhRelease, version: Version) -> Release {
+        let notes: String = r.body.clone().unwrap_or_default();
+        let notes = crate::security::sanitize_terminal_text(&notes, true);
+        let notes = if notes.chars().count() > MAX_NOTES_CHARS {
+            let mut t: String = notes.chars().take(MAX_NOTES_CHARS).collect();
+            t.push_str("\n…");
+            t
+        } else {
+            notes
+        };
+        Release {
+            version,
+            tag_name: r.tag_name.clone(),
+            notes,
+            html_url: r.html_url.clone(),
+            assets: r
+                .assets
+                .iter()
+                .map(|a| (a.name.clone(), a.browser_download_url.clone()))
+                .collect(),
+        }
+    }
+
+    fn asset_url(&self, name: &str) -> Option<&str> {
+        self.assets
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, u)| u.as_str())
+    }
+}
+
+/// Newest release in a GitHub releases listing that is a `cli-v*` release.
+/// Drafts never count. Without `include_pre`, neither do GitHub
+/// pre-releases or tags with a pre-release suffix.
+pub fn pick_latest(releases: &[GhRelease], include_pre: bool) -> Option<Release> {
+    let mut best: Option<Release> = None;
+    for r in releases {
+        if r.draft {
+            continue;
+        }
+        let Some(v) = Version::from_tag(&r.tag_name) else {
+            continue;
+        };
+        if !include_pre && (r.prerelease || v.is_prerelease()) {
+            continue;
+        }
+        if best.as_ref().is_none_or(|b| v > b.version) {
+            best = Some(Release::from_gh(r, v));
+        }
+    }
+    best
+}
+
+fn client(timeout: Duration) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(format!("velta-cli/{CURRENT_VERSION}"))
+        .timeout(timeout)
+        .https_only(true)
+        .build()
+        .context("cannot build the HTTPS client")
+}
+
+/// Ask GitHub for the newest Velta CLI release.
+pub async fn fetch_latest(include_pre: bool) -> Result<Option<Release>> {
+    let client = client(CHECK_TIMEOUT)?;
+    let mut all: Vec<GhRelease> = Vec::new();
+    for page in 1..=MAX_RELEASE_PAGES {
+        let resp = client
+            .get(format!("{RELEASES_URL}&page={page}"))
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .context("cannot reach GitHub")?;
+        if !resp.status().is_success() {
+            bail!("GitHub answered {} for the release list", resp.status());
+        }
+        let list: Vec<GhRelease> = resp.json().await.context("unreadable release list")?;
+        let short = list.len() < 100;
+        all.extend(list);
+        if short {
+            break;
+        }
+    }
+    Ok(pick_latest(&all, include_pre))
+}
+
+/// Look up one `cli-v*` release by tag.
+pub async fn fetch_tag(tag: &str) -> Result<Release> {
+    let Some(v) = Version::from_tag(tag) else {
+        bail!("'{tag}' is not a Velta CLI release tag (expected cli-vMAJOR.MINOR.PATCH)");
+    };
+    let url = format!("{RELEASE_BY_TAG_URL}{tag}");
+    let resp = client(CHECK_TIMEOUT)?
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .context("cannot reach GitHub")?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        bail!("no release {tag} on GitHub");
+    }
+    if !resp.status().is_success() {
+        bail!("GitHub answered {} for {tag}", resp.status());
+    }
+    let r: GhRelease = resp.json().await.context("unreadable release")?;
+    if r.draft {
+        bail!("release {tag} is still a draft");
+    }
+    Ok(Release::from_gh(&r, v))
+}
+
+async fn download(url: &str, max: usize) -> Result<Vec<u8>> {
+    if !url.starts_with("https://") {
+        bail!("refusing a non-HTTPS download");
+    }
+    let mut resp = client(DOWNLOAD_TIMEOUT)?
+        .get(url)
+        .send()
+        .await
+        .context("download failed")?;
+    if !resp.status().is_success() {
+        bail!("download failed: HTTP {}", resp.status());
+    }
+    if resp.content_length().is_some_and(|n| n > max as u64) {
+        bail!("download is larger than expected");
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.context("download interrupted")? {
+        if body.len() + chunk.len() > max {
+            bail!("download is larger than expected");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+// ---------------------------------------------------------------- cache
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Cache {
+    #[serde(default)]
+    pub checked_at_unix: u64,
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    #[serde(default)]
+    pub tag_name: Option<String>,
+    #[serde(default)]
+    pub release_notes: Option<String>,
+    #[serde(default)]
+    pub html_url: Option<String>,
+    #[serde(default)]
+    pub dismissed_version: Option<String>,
+    /// Whether the cached result included pre-releases.
+    #[serde(default)]
+    pub prerelease: bool,
+}
+
+pub fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+impl Cache {
+    pub fn is_fresh(&self, now: u64) -> bool {
+        self.checked_at_unix != 0
+            && now >= self.checked_at_unix
+            && now - self.checked_at_unix < CACHE_TTL_SECS
+    }
+
+    /// The cached newer version, unless it was dismissed.
+    pub fn available(&self, current: &Version) -> Option<Version> {
+        let latest = Version::parse(self.latest_version.as_deref()?)?;
+        if latest <= *current {
+            return None;
+        }
+        if self.dismissed_version.as_deref() == Some(latest.to_string().as_str()) {
+            return None;
+        }
+        Some(latest)
+    }
+
+    fn record(&mut self, latest: Option<&Release>, include_pre: bool, now: u64) {
+        self.checked_at_unix = now;
+        self.prerelease = include_pre;
+        match latest {
+            Some(r) => {
+                self.latest_version = Some(r.version.to_string());
+                self.tag_name = Some(r.tag_name.clone());
+                self.release_notes = Some(r.notes.clone());
+                self.html_url = Some(r.html_url.clone());
+            }
+            None => {
+                self.latest_version = None;
+                self.tag_name = None;
+                self.release_notes = None;
+                self.html_url = None;
+            }
+        }
+    }
+}
+
+/// Cache file: inside `--data-dir` when given, else the user cache dir
+/// (`~/.cache/velta-cli/update-check.json` on Linux and Termux).
+pub fn cache_path(data_dir: Option<&Path>) -> PathBuf {
+    if let Some(d) = data_dir {
+        return d.join("velta-cli-update-check.json");
+    }
+    cache_root().join("velta-cli").join("update-check.json")
+}
+
+fn cache_root() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    #[cfg(target_os = "windows")]
+    {
+        let _ = home;
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        home.map(|h| h.join("Library/Caches"))
+            .unwrap_or_else(std::env::temp_dir)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| home.map(|h| h.join(".cache")))
+            .unwrap_or_else(std::env::temp_dir)
+    }
+}
+
+pub fn load_cache(path: &Path) -> Cache {
+    fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_cache(path: &Path, cache: &Cache) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(cache)?)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+pub fn dismiss(path: &Path, version: &str) -> Result<()> {
+    let mut c = load_cache(path);
+    c.dismissed_version = Some(version.to_string());
+    save_cache(path, &c)
+}
+
+/// Is `VELTA_NO_UPDATE_CHECK` set to a truthy value?
+pub fn env_opt_out(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
+pub fn checks_disabled(flag: bool) -> bool {
+    flag || env_opt_out(std::env::var("VELTA_NO_UPDATE_CHECK").ok().as_deref())
+}
+
+// ---------------------------------------------------------------- assets
+
+/// Release asset platform name for this build, if it is one of the four
+/// published targets.
+pub fn platform_for(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("linux", "x86_64") => Some("linux-x86_64"),
+        ("macos", "aarch64") => Some("macos-arm64"),
+        ("windows", "x86_64") => Some("windows-x86_64"),
+        ("android", "aarch64") => Some("android-arm64"),
+        _ => None,
+    }
+}
+
+pub fn current_platform() -> Option<&'static str> {
+    platform_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Release asset file name, e.g. `velta-graphics-windows-x86_64.exe`.
+pub fn asset_name(platform: &str, graphics: bool) -> String {
+    let variant = if graphics { "velta-graphics" } else { "velta" };
+    let exe = if platform.starts_with("windows") {
+        ".exe"
+    } else {
+        ""
+    };
+    format!("{variant}-{platform}{exe}")
+}
+
+pub fn current_asset_name() -> Result<String> {
+    let p = current_platform().ok_or_else(|| {
+        anyhow!(
+            "no Velta CLI release is published for {}-{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+    })?;
+    Ok(asset_name(p, cfg!(feature = "graphics")))
+}
+
+/// Find the hash recorded for exactly `name` in a `SHA256SUMS.txt`.
+pub fn expected_sha256(sums: &str, name: &str) -> Result<String> {
+    let mut found: Option<String> = None;
+    for line in sums.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((hash, file)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let file = file.trim_start().trim_start_matches('*');
+        if file != name {
+            continue;
+        }
+        let hash = hash.to_ascii_lowercase();
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("SHA256SUMS.txt has an invalid hash for {name}");
+        }
+        if found.as_ref().is_some_and(|f| *f != hash) {
+            bail!("SHA256SUMS.txt lists {name} twice with different hashes");
+        }
+        found = Some(hash);
+    }
+    found.ok_or_else(|| anyhow!("SHA256SUMS.txt has no entry for {name}"))
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Check `bytes` against the `name` entry of `sums`.
+pub fn verify_sha256(bytes: &[u8], sums: &str, name: &str) -> Result<()> {
+    let expected = expected_sha256(sums, name)?;
+    let actual = sha256_hex(bytes);
+    if actual != expected {
+        bail!(
+            "SHA-256 mismatch for {name}: expected {expected}, got {actual}. Nothing was changed."
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- install location
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Managed {
+    Homebrew,
+    System,
+}
+
+/// Is this executable path managed by a package manager or the system?
+pub fn managed_install(path: &Path) -> Option<Managed> {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("/opt/homebrew/")
+        || lower.contains("/cellar/")
+        || lower.starts_with("/home/linuxbrew/")
+        || lower.contains("/linuxbrew/.linuxbrew/")
+        || lower.contains("/scoop/apps/")
+        || lower.contains("/chocolatey/")
+    {
+        return Some(Managed::Homebrew);
+    }
+    if lower.starts_with("/usr/bin/")
+        || lower.starts_with("/usr/lib/")
+        || lower.starts_with("/usr/sbin/")
+        || lower.starts_with("/bin/")
+        || lower.starts_with("/nix/store/")
+        || lower.starts_with("/snap/")
+    {
+        return Some(Managed::System);
+    }
+    None
+}
+
+fn managed_message(m: &Managed, path: &Path) -> String {
+    match m {
+        Managed::Homebrew => format!(
+            "{} looks like a Homebrew (or other package manager) install. Update it with that package manager, e.g. 'brew upgrade', or pass --force to replace it anyway.",
+            path.display()
+        ),
+        Managed::System => format!(
+            "{} is in a system directory. Update it with your package manager, or pass --force to replace it anyway.",
+            path.display()
+        ),
+    }
+}
+
+// ---------------------------------------------------------------- replacing the binary
+
+fn old_path(exe: &Path) -> PathBuf {
+    let mut s = exe.as_os_str().to_owned();
+    s.push(".old");
+    PathBuf::from(s)
+}
+
+/// Remove a `<exe>.old` left by a previous Windows update.
+pub fn cleanup_old_exe() {
+    if let Ok(exe) = std::env::current_exe() {
+        let old = old_path(&exe);
+        if old.exists() {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
+/// Put `new_bytes` in place of the executable `exe`.
+///
+/// The new file is written next to `exe` first. On Unix it is renamed
+/// over `exe` (a running binary keeps its old inode). On Windows a
+/// running `.exe` cannot be overwritten, so the current one is renamed to
+/// `<exe>.old` first and the new one moved into place.
+pub fn replace_executable(exe: &Path, new_bytes: &[u8]) -> Result<()> {
+    let dir = exe
+        .parent()
+        .ok_or_else(|| anyhow!("cannot find the directory of {}", exe.display()))?;
+    let tmp = dir.join(format!(
+        ".velta-update-{}-{}",
+        std::process::id(),
+        now_unix()
+    ));
+    let write = (|| -> Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .with_context(|| format!("cannot write to {}", dir.display()))?;
+        f.write_all(new_bytes)?;
+        f.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = write {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+
+    #[cfg(windows)]
+    let result = (|| -> Result<()> {
+        let old = old_path(exe);
+        let _ = fs::remove_file(&old);
+        fs::rename(exe, &old).with_context(|| format!("cannot move {} aside", exe.display()))?;
+        if let Err(e) = fs::rename(&tmp, exe) {
+            let _ = fs::rename(&old, exe);
+            return Err(e).with_context(|| format!("cannot install {}", exe.display()));
+        }
+        // Fails while the old image is still running; cleaned up next start.
+        let _ = fs::remove_file(&old);
+        Ok(())
+    })();
+    #[cfg(not(windows))]
+    let result = fs::rename(&tmp, exe).with_context(|| format!("cannot replace {}", exe.display()));
+
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+// ---------------------------------------------------------------- update flow
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Downloading,
+    Verifying,
+    Installing,
+}
+
+/// Download, verify and install `release` over the running executable.
+pub async fn install_release(
+    release: &Release,
+    force: bool,
+    progress: &(dyn Fn(Stage) + Sync),
+) -> Result<()> {
+    let exe = std::env::current_exe().context("cannot find the running executable")?;
+    let exe = fs::canonicalize(&exe).unwrap_or(exe);
+    if !force {
+        if let Some(m) = managed_install(&exe) {
+            bail!("{}", managed_message(&m, &exe));
+        }
+    }
+    let name = current_asset_name()?;
+    let sums_url = release
+        .asset_url(SUMS_ASSET)
+        .ok_or_else(|| anyhow!("release {} has no {SUMS_ASSET}", release.tag_name))?;
+    let bin_url = release
+        .asset_url(&name)
+        .ok_or_else(|| anyhow!("release {} has no asset {name}", release.tag_name))?;
+
+    progress(Stage::Downloading);
+    let sums = download(sums_url, MAX_SUMS_BYTES).await?;
+    let sums = String::from_utf8(sums).context("SHA256SUMS.txt is not text")?;
+    // Fail early if the entry is missing, before fetching the binary.
+    expected_sha256(&sums, &name)?;
+    let bytes = download(bin_url, MAX_BINARY_BYTES).await?;
+
+    progress(Stage::Verifying);
+    verify_sha256(&bytes, &sums, &name)?;
+
+    progress(Stage::Installing);
+    replace_executable(&exe, &bytes)
+}
+
+/// Which release an update should go to.
+pub async fn resolve_target(version: Option<&str>, prerelease: bool) -> Result<Option<Release>> {
+    match version {
+        Some(tag) => Ok(Some(fetch_tag(tag).await?)),
+        None => fetch_latest(prerelease).await,
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateArgs {
+    pub check: bool,
+    pub yes: bool,
+    pub prerelease: bool,
+    pub version: Option<String>,
+    pub force: bool,
+    /// Hidden: refresh the cache for a background check, print nothing.
+    pub refresh_cache: bool,
+}
+
+async fn refresh_cache(path: &Path, include_pre: bool) -> Result<Cache> {
+    let latest = fetch_latest(include_pre).await?;
+    let mut cache = load_cache(path);
+    cache.record(latest.as_ref(), include_pre, now_unix());
+    let _ = save_cache(path, &cache);
+    Ok(cache)
+}
+
+/// `velta update`.
+pub async fn run_update(args: &UpdateArgs, data_dir: Option<&Path>, json: bool) -> Result<()> {
+    let path = cache_path(data_dir);
+    if args.refresh_cache {
+        let _ = refresh_cache(&path, false).await;
+        return Ok(());
+    }
+    let current = current_version();
+
+    if args.check {
+        let latest = resolve_target(args.version.as_deref(), args.prerelease).await?;
+        if args.version.is_none() {
+            let mut cache = load_cache(&path);
+            cache.record(latest.as_ref(), args.prerelease, now_unix());
+            let _ = save_cache(&path, &cache);
+        }
+        let newer = latest.as_ref().is_some_and(|r| r.version > current);
+        if json {
+            let v = serde_json::json!({
+                "current": current.to_string(),
+                "latest": latest.as_ref().map(|r| r.version.to_string()),
+                "tag": latest.as_ref().map(|r| r.tag_name.clone()),
+                "updateAvailable": newer,
+                "url": latest.as_ref().map(|r| r.html_url.clone()),
+            });
+            println!("{}", serde_json::to_string(&v)?);
+        } else {
+            match &latest {
+                Some(r) if newer => println!(
+                    "Update available: {} (current {current}). Run 'velta update'.\n{}",
+                    r.version, r.html_url
+                ),
+                Some(r) => println!(
+                    "velta {current} is up to date (latest release {}).",
+                    r.version
+                ),
+                None => println!("velta {current}: no Velta CLI release found yet."),
+            }
+        }
+        return Ok(());
+    }
+
+    let Some(release) = resolve_target(args.version.as_deref(), args.prerelease).await? else {
+        println!("velta {current}: no Velta CLI release found yet.");
+        return Ok(());
+    };
+    let explicit = args.version.is_some();
+    if !explicit && release.version <= current {
+        println!("velta {current} is up to date.");
+        return Ok(());
+    }
+    if explicit && release.version == current {
+        println!("velta {current} is already {}.", release.tag_name);
+        return Ok(());
+    }
+
+    let exe = std::env::current_exe().context("cannot find the running executable")?;
+    let exe_real = fs::canonicalize(&exe).unwrap_or(exe);
+    if !args.force {
+        if let Some(m) = managed_install(&exe_real) {
+            bail!("{}", managed_message(&m, &exe_real));
+        }
+    }
+
+    if !args.yes {
+        if json || !std::io::stdin().is_terminal() {
+            bail!("pass --yes to install {} without a prompt", release.version);
+        }
+        eprint!(
+            "Update velta {current} -> {} ({})? [y/N] ",
+            release.version, release.tag_name
+        );
+        let _ = std::io::stderr().flush();
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            println!("Update cancelled.");
+            return Ok(());
+        }
+    }
+
+    install_release(&release, args.force, &|stage| {
+        if json {
+            return;
+        }
+        match stage {
+            Stage::Downloading => eprintln!("downloading {}...", release.tag_name),
+            Stage::Verifying => eprintln!("verifying SHA-256..."),
+            Stage::Installing => eprintln!("installing..."),
+        }
+    })
+    .await?;
+
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"previous": current.to_string(), "installed": release.version.to_string(), "tag": release.tag_name})
+        );
+    } else {
+        println!("Updated velta {current} -> {}.", release.version);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- background notice (CLI)
+
+/// Should a plain CLI run look for updates at all?
+pub fn cli_notice_allowed(disabled: bool, json: bool, stderr_tty: bool) -> bool {
+    !disabled && !json && stderr_tty
+}
+
+/// Print the update notice from a fresh cache, or start a detached refresh
+/// when the cache is stale. Never blocks on the network.
+pub fn cli_notice(data_dir: Option<&Path>) {
+    let path = cache_path(data_dir);
+    let cache = load_cache(&path);
+    if cache.is_fresh(now_unix()) && !cache.prerelease {
+        if let Some(v) = cache.available(&current_version()) {
+            eprintln!(
+                "Update available: {v} (current {}). Run 'velta update'.",
+                current_version()
+            );
+        }
+        return;
+    }
+    spawn_refresh(data_dir);
+}
+
+fn spawn_refresh(data_dir: Option<&Path>) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(d) = data_dir {
+        cmd.arg("--data-dir").arg(d);
+    }
+    cmd.args(["update", "--refresh-cache"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Own process group, so Ctrl+C on the foreground command does not
+        // kill the refresh before it writes the cache.
+        cmd.process_group(0);
+    }
+    let _ = cmd.spawn();
+}
+
+// ---------------------------------------------------------------- TUI
+
+/// Result of the TUI's startup check.
+#[derive(Debug, Clone)]
+pub struct TuiUpdate {
+    pub version: String,
+    pub tag_name: String,
+    pub notes: String,
+    pub html_url: String,
+}
+
+/// Check for the TUI: cached result if fresh, otherwise fetch. `None` when
+/// there is nothing newer (or it was dismissed) or the check failed.
+pub async fn tui_check(path: PathBuf) -> Option<TuiUpdate> {
+    let cache = load_cache(&path);
+    let cache = if cache.is_fresh(now_unix()) && !cache.prerelease {
+        cache
+    } else {
+        refresh_cache(&path, false).await.ok()?
+    };
+    let v = cache.available(&current_version())?;
+    Some(TuiUpdate {
+        version: v.to_string(),
+        tag_name: cache
+            .tag_name
+            .clone()
+            .unwrap_or_else(|| format!("{TAG_PREFIX}{v}")),
+        notes: cache.release_notes.clone().unwrap_or_default(),
+        html_url: cache.html_url.clone().unwrap_or_default(),
+    })
+}
+
+/// Install `tag` for the TUI, reporting stages over `tx`.
+pub async fn tui_install(
+    tag: String,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+) -> Result<()> {
+    let release = fetch_tag(&tag).await?;
+    install_release(&release, false, &|stage| {
+        let s = match stage {
+            Stage::Downloading => "Downloading...",
+            Stage::Verifying => "Verifying SHA-256...",
+            Stage::Installing => "Installing...",
+        };
+        let _ = tx.send(s.to_string());
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(s: &str) -> Version {
+        Version::parse(s).unwrap()
+    }
+
+    #[test]
+    fn parses_cli_tags_strictly() {
+        assert_eq!(Version::from_tag("cli-v0.2.0"), Some(v("0.2.0")));
+        let pre = Version::from_tag("cli-v0.2.0-preview.1").unwrap();
+        assert!(pre.is_prerelease());
+        assert_eq!(pre.to_string(), "0.2.0-preview.1");
+        // Other products' tags are ignored.
+        assert_eq!(Version::from_tag("v1.5.17"), None);
+        assert_eq!(Version::from_tag("kmp-1.1.2"), None);
+        assert_eq!(Version::from_tag("cli-1.1.2"), None);
+        // Not strict semver.
+        for bad in [
+            "cli-v1.2",
+            "cli-v1.2.3.4",
+            "cli-v01.2.3",
+            "cli-v1.2.x",
+            "cli-v",
+            "cli-v1.2.3-",
+            "cli-v1.2.3+build",
+        ] {
+            assert_eq!(Version::from_tag(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn orders_versions() {
+        assert!(v("0.2.0") > v("0.1.9"));
+        assert!(v("0.10.0") > v("0.9.0"));
+        assert!(v("1.0.0") > v("0.99.99"));
+        assert!(v("0.2.0") > v("0.2.0-preview.1"));
+        assert!(v("0.2.0-preview.2") > v("0.2.0-preview.1"));
+        assert!(v("0.2.0-preview.10") > v("0.2.0-preview.2"));
+        assert!(v("0.2.0-rc.1") > v("0.2.0-preview.9"));
+        assert_eq!(v("0.2.0"), v("0.2.0"));
+    }
+
+    fn listing(json: &str) -> Vec<GhRelease> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn picks_newest_stable_cli_release() {
+        let list = listing(
+            r#"[
+              {"tag_name": "v1.5.17", "html_url": "u"},
+              {"tag_name": "kmp-1.1.2", "html_url": "u"},
+              {"tag_name": "cli-v0.2.0", "html_url": "u2", "body": "notes"},
+              {"tag_name": "cli-v0.3.0", "draft": true},
+              {"tag_name": "cli-v0.4.0-rc.1", "prerelease": true},
+              {"tag_name": "cli-v0.1.0"}
+            ]"#,
+        );
+        let r = pick_latest(&list, false).unwrap();
+        assert_eq!(r.version, v("0.2.0"));
+        assert_eq!(r.html_url, "u2");
+        assert_eq!(r.notes, "notes");
+        let r = pick_latest(&list, true).unwrap();
+        assert_eq!(r.version, v("0.4.0-rc.1"));
+        let none = listing(r#"[{"tag_name": "v1.5.17"}, {"tag_name": "kmp-1.1.2"}]"#);
+        assert!(pick_latest(&none, true).is_none());
+    }
+
+    #[test]
+    fn asset_names_for_every_target_and_variant() {
+        let cases = [
+            (
+                ("linux", "x86_64"),
+                "linux-x86_64",
+                "velta-linux-x86_64",
+                "velta-graphics-linux-x86_64",
+            ),
+            (
+                ("macos", "aarch64"),
+                "macos-arm64",
+                "velta-macos-arm64",
+                "velta-graphics-macos-arm64",
+            ),
+            (
+                ("windows", "x86_64"),
+                "windows-x86_64",
+                "velta-windows-x86_64.exe",
+                "velta-graphics-windows-x86_64.exe",
+            ),
+            (
+                ("android", "aarch64"),
+                "android-arm64",
+                "velta-android-arm64",
+                "velta-graphics-android-arm64",
+            ),
+        ];
+        for ((os, arch), platform, plain, gfx) in cases {
+            assert_eq!(platform_for(os, arch), Some(platform));
+            assert_eq!(asset_name(platform, false), plain);
+            assert_eq!(asset_name(platform, true), gfx);
+        }
+        assert_eq!(platform_for("linux", "aarch64"), None);
+        assert_eq!(platform_for("macos", "x86_64"), None);
+    }
+
+    #[test]
+    fn sha256_sums_parsing_and_verification() {
+        let body = b"hello";
+        let good = sha256_hex(body);
+        assert_eq!(
+            good,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        let sums = format!(
+            "{good}  velta-linux-x86_64\n{}  velta-graphics-linux-x86_64\n",
+            "0".repeat(64)
+        );
+        assert!(verify_sha256(body, &sums, "velta-linux-x86_64").is_ok());
+        // Mismatch.
+        let err = verify_sha256(b"tampered", &sums, "velta-linux-x86_64").unwrap_err();
+        assert!(format!("{err:#}").contains("mismatch"));
+        // Missing entry: a prefix of another name does not match.
+        assert!(verify_sha256(body, &sums, "velta").is_err());
+        assert!(verify_sha256(body, &sums, "velta-macos-arm64").is_err());
+        // Binary-mode marker and CRLF.
+        let star = format!("{good} *velta-windows-x86_64.exe\r\n");
+        assert!(verify_sha256(body, &star, "velta-windows-x86_64.exe").is_ok());
+        // Malformed hash.
+        assert!(expected_sha256("xyz  velta-linux-x86_64\n", "velta-linux-x86_64").is_err());
+    }
+
+    #[test]
+    fn cache_ttl_and_dismissal() {
+        let now = 1_800_000_000;
+        let mut c = Cache {
+            checked_at_unix: now - 60,
+            latest_version: Some("0.2.0".into()),
+            ..Default::default()
+        };
+        assert!(c.is_fresh(now));
+        assert!(!c.is_fresh(now + CACHE_TTL_SECS));
+        assert!(!c.is_fresh(now - 120)); // clock went backwards
+        assert!(!Cache::default().is_fresh(now));
+        let cur = v("0.1.0");
+        assert_eq!(c.available(&cur), Some(v("0.2.0")));
+        c.dismissed_version = Some("0.2.0".into());
+        assert_eq!(c.available(&cur), None);
+        // A newer release than the dismissed one shows again.
+        c.latest_version = Some("0.3.0".into());
+        assert_eq!(c.available(&cur), Some(v("0.3.0")));
+        // Not newer than current.
+        c.latest_version = Some("0.1.0".into());
+        assert_eq!(c.available(&cur), None);
+    }
+
+    #[test]
+    fn cache_round_trip_and_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = cache_path(Some(dir.path()));
+        assert_eq!(path, dir.path().join("velta-cli-update-check.json"));
+        let c = Cache {
+            checked_at_unix: 42,
+            latest_version: Some("0.2.0".into()),
+            dismissed_version: Some("0.1.5".into()),
+            ..Default::default()
+        };
+        save_cache(&path, &c).unwrap();
+        assert_eq!(load_cache(&path), c);
+        dismiss(&path, "0.2.0").unwrap();
+        assert_eq!(
+            load_cache(&path).dismissed_version.as_deref(),
+            Some("0.2.0")
+        );
+        assert_eq!(
+            load_cache(&dir.path().join("missing.json")),
+            Cache::default()
+        );
+        let default = cache_path(None);
+        assert!(
+            default.ends_with("velta-cli/update-check.json")
+                || default.ends_with("velta-cli\\update-check.json")
+        );
+    }
+
+    #[test]
+    fn opt_out_values() {
+        for t in ["1", "true", "TRUE", "yes", "Yes", "on"] {
+            assert!(env_opt_out(Some(t)), "{t}");
+        }
+        for f in ["0", "false", "no", "", "off"] {
+            assert!(!env_opt_out(Some(f)), "{f}");
+        }
+        assert!(!env_opt_out(None));
+        assert!(cli_notice_allowed(false, false, true));
+        assert!(!cli_notice_allowed(true, false, true));
+        assert!(!cli_notice_allowed(false, true, true));
+        assert!(!cli_notice_allowed(false, false, false));
+    }
+
+    #[test]
+    fn package_manager_paths() {
+        assert_eq!(
+            managed_install(Path::new("/opt/homebrew/bin/velta")),
+            Some(Managed::Homebrew)
+        );
+        assert_eq!(
+            managed_install(Path::new("/usr/local/Cellar/velta-cli/0.1.0/bin/velta")),
+            Some(Managed::Homebrew)
+        );
+        assert_eq!(
+            managed_install(Path::new("/usr/bin/velta")),
+            Some(Managed::System)
+        );
+        assert_eq!(
+            managed_install(Path::new("/usr/lib/velta/velta")),
+            Some(Managed::System)
+        );
+        assert_eq!(
+            managed_install(Path::new("/home/pavel/.local/bin/velta")),
+            None
+        );
+        assert_eq!(managed_install(Path::new("/usr/local/bin/velta")), None);
+        assert_eq!(
+            managed_install(Path::new("/data/data/com.termux/files/home/velta")),
+            None
+        );
+    }
+
+    #[test]
+    fn atomic_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir
+            .path()
+            .join(if cfg!(windows) { "velta.exe" } else { "velta" });
+        fs::write(&exe, b"old binary").unwrap();
+        replace_executable(&exe, b"new binary").unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"new binary");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&exe).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+        // No temp files left behind.
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".velta-update-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        // Replacing again works, including over a Windows .old leftover.
+        replace_executable(&exe, b"newer").unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"newer");
+    }
+}

@@ -40,6 +40,11 @@ ratatui-image = { version = "11", default-features = false, features = ["crosste
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"], optional = true }
 # Reads the account dirs named in accounts.toml.
 toml = "0.9"
+# Self-update (#928): GitHub releases over HTTPS and SHA-256 verification.
+# Both are already in Cargo.lock through the core, so no new crate versions.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native-sync-persistent"] }

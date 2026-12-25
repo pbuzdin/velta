@@ -54,7 +54,7 @@ database key with the masked prompt, or reads it from stdin with
 ## Usage
 
 ```
-velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics] [--no-prompt] <command>
+velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics] [--no-prompt] [--no-update-check] <command>
 
   accounts                 list accounts
   chats                    list chats
@@ -63,6 +63,8 @@ velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics]
   watch                    stream core events as NDJSON until Ctrl+C
   qr [chat-id]             invite / verify QR as Unicode half-blocks
   tui                      interactive two-pane UI
+  update [--check] [-y] [--prerelease] [--version TAG] [--force]
+                           check for or install a newer Velta CLI release
 ```
 
 `--data-dir` defaults to the desktop app's data dir (`~/.local/share/org.velta`
@@ -76,6 +78,55 @@ message failed or is still queued it exits 1. A queued message stays in the
 profile and goes out the next time Velta is online with it, so do not send it
 again. With `--json`, `state` is `delivered`, `failed` or `queued`.
 
+## Updates
+
+Velta CLI releases are published on their own schedule, independent of the
+desktop app, as GitHub Releases tagged `cli-vMAJOR.MINOR.PATCH` (pre-releases
+add a suffix, e.g. `cli-v0.2.0-preview.1`). Pushing such a tag runs
+`.github/workflows/velta-cli.yml`, which publishes these assets plus a combined
+`SHA256SUMS.txt`:
+
+```
+velta-linux-x86_64        velta-graphics-linux-x86_64
+velta-macos-arm64         velta-graphics-macos-arm64
+velta-windows-x86_64.exe  velta-graphics-windows-x86_64.exe
+velta-android-arm64       velta-graphics-android-arm64
+```
+
+The tag version should match the `version` in `packages/velta-cli/Cargo.toml`.
+
+- **Checking.** Plain CLI commands look at a cached check at most once a day.
+  When the cache is older, a detached background process refreshes it, so the
+  command itself never waits for the network and network errors stay silent.
+  If the cache shows a newer stable release, an interactive terminal gets one
+  line on stderr after the command:
+  `Update available: 0.2.0 (current 0.1.0). Run 'velta update'.`
+  No check or notice happens with `--json`, when stderr is not a terminal,
+  with `--no-update-check`, or with `VELTA_NO_UPDATE_CHECK=1` (`true`, `yes`
+  and `on` also count).
+- **Cache.** `~/.cache/velta-cli/update-check.json` on Linux and Termux
+  (`$XDG_CACHE_HOME`), `~/Library/Caches/velta-cli/` on macOS,
+  `%LOCALAPPDATA%\velta-cli\` on Windows. With `--data-dir PATH` it is
+  `PATH/velta-cli-update-check.json`.
+- **`velta update --check`** asks GitHub now, bypassing the cache, and prints
+  the current and latest version (JSON with `--json`). It exits 0 whether or
+  not an update is available.
+- **`velta update`** asks for confirmation (`--yes`/`-y` skips it; without a
+  terminal `--yes` is required), downloads `SHA256SUMS.txt` and the asset for
+  this platform and build (`velta` or `velta-graphics`), checks the SHA-256,
+  and only then replaces the running executable. The new file is written next
+  to it and renamed into place (mode `0755`); on Windows the running `.exe` is
+  first renamed to `<name>.old`, which is removed on the next start.
+  `--prerelease` also considers pre-releases, and `--version cli-vX.Y.Z`
+  installs that exact release, older ones included.
+- A binary under Homebrew (`/opt/homebrew/`, `Cellar/`) or in a system
+  directory (`/usr/bin/`, `/usr/lib/`, ...) is not replaced; `velta update`
+  says to use the package manager instead. `--force` overrides that.
+- `velta update` does not open the profile and never asks for the database key.
+
+The download is checked against the `SHA256SUMS.txt` of the same release, which
+catches corrupted or incomplete downloads. Release assets are not signed yet.
+
 ### TUI keys
 
 | Key | Action |
@@ -86,7 +137,18 @@ again. With `--json`, `state` is `delivered`, `failed` or `queued`.
 | `g`/`G`, Home/End | jump to top / bottom |
 | `PgUp` | load older messages |
 | `p` | preview the newest image in the open chat (placeholder without graphics); any key closes it |
+| `?` | show the key help; any key closes it |
+| `U` | open the update dialog when the status bar shows `↑ <version> [U]` |
 | `q`, `Ctrl+C` | quit and restore the terminal |
+
+The TUI checks for updates in the background at startup (same cache and
+opt-outs as the CLI) and shows a quiet `↑ 0.2.0 [U]` badge in the status bar
+when a newer release exists. `U` opens a dialog with the current and latest
+version, the release URL and the release notes (`j`/`k` scroll). `Enter` or `i`
+installs it with the same SHA-256 check, showing download, verification and
+install progress; afterwards the TUI restarts into the new binary (on Windows
+it asks you to start `velta` again). `d` dismisses that version, so the badge
+stays hidden until a newer one is released. `Esc` or `q` closes the dialog.
 
 Pasted text goes into the composer as text, line breaks included; it never sends
 and never runs as commands, and outside the composer it is ignored. This needs a
