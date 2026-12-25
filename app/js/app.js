@@ -5338,10 +5338,13 @@ function openProfileManagement() {
       if (accountIsCurrent(epoch)) {
         tracker.set({ stage: tracker.state.seen ? tracker.state.stage : "waiting" });
         transferPane.querySelector(".qr-box").innerHTML = svg;
-        // The card reserves a clear circle at 50% / 43.65% — same overlay
-        // as the invite QR.
-        transferPane.querySelector(".qr-box").insertAdjacentHTML("beforeend",
-          `<div class="qr-self"><img src="./icons/v-logo.svg" alt=""></div>`);
+        // A square create_qr_svg already carries the Velta logo
+        // (data-velta-logo). The .qr-self badge is placed for the retired
+        // 515x630 card, so only add it when that card is what came back.
+        if (!String(svg).includes("data-velta-logo")) {
+          transferPane.querySelector(".qr-box").insertAdjacentHTML("beforeend",
+            `<div class="qr-self"><img src="./icons/v-logo.svg" alt=""></div>`);
+        }
       }
     }).catch((err) => {
       tracker.finish(false, err?.message || err);

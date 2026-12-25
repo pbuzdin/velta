@@ -121,18 +121,20 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         )
     }
 
-    /** The self/group invite: [code, svg] — the code IS the canonical invite link. */
+    /** The self/group invite link. Core 2.73.0 removed
+     *  get_chat_securejoin_qr_code_svg; get_chat_securejoin_qr_code returns
+     *  the link text, and the QR view draws it locally. The second element
+     *  stays empty so existing `.first` callers keep working. */
     suspend fun inviteQr(accountId: Long, chatId: Long? = null): Pair<String, String> {
         val result = client.call(
-            "get_chat_securejoin_qr_code_svg",
+            "get_chat_securejoin_qr_code",
             RpcClient.params(
                 RpcClient.param(accountId),
                 if (chatId != null) RpcClient.param(chatId) else RpcClient.nullParam(),
             ),
         )
-        val arr = result as? JsonArray ?: return "" to ""
-        fun s(i: Int) = (arr.getOrNull(i) as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
-        return s(0) to s(1)
+        val text = (result as? JsonPrimitive)?.content ?: ""
+        return text to ""
     }
 
     suspend fun marknoticedChat(accountId: Long, chatId: Long) {
