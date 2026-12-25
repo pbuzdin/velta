@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import org.velta.kmp.core.ChatHistoryPage
 import org.velta.kmp.core.ChatListItem
 import org.velta.kmp.core.Contact
 import org.velta.kmp.core.CoreEvent
@@ -6807,9 +6808,19 @@ class AppModel(
                 jumpInFlight = false
             }
             try {
-                val ids = veltaCore.messageIds(id, chat.chatId).sorted()
+                // A paged window (#799) follows core's chat order and keeps no
+                // index: it starts at its oldest row the chat still has.
+                val paged = pagedOldestId != null && loadedForChatId == chat.chatId
+                val ids = veltaCore.messageIds(id, chat.chatId).let { if (paged) it else it.sorted() }
                 if (!stillOn(id, chat.chatId)) return@launch
-                val loadedFrom = if (loadedForChatId == chat.chatId) loadedFromIdx else ids.size
+                val loadedFrom = when {
+                    paged -> {
+                        val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
+                        ids.indexOfFirst { it in loadedIds }.let { if (it < 0) ids.size else it }
+                    }
+                    loadedForChatId == chat.chatId -> loadedFromIdx
+                    else -> ids.size
+                }
                 when (val plan = jumpPlan(ids, loadedFrom, msgId)) {
                     JumpPlan.Gone -> {
                         releaseJumpGuards()
@@ -6823,7 +6834,25 @@ class AppModel(
                         releaseJumpGuards()
                         landJump(msgId)
                     }
-                    is JumpPlan.LoadFrom -> {
+                    is JumpPlan.LoadFrom -> if (paged) {
+                        val anchor = ids.getOrNull(loadedFrom)
+                        val page = veltaCore.chatHistoryPage(id, chat.chatId, beforeId = anchor, limit = loadedFrom - plan.from)
+                        if (page == null || !stillOn(id, chat.chatId)) return@launch
+                        // hasNewer false = the anchor was deleted meanwhile (see loadPagedOlder).
+                        val older = if (anchor == null || page.hasNewer) {
+                            prependPaged(page) { releaseJumpGuards() }
+                        } else {
+                            releaseJumpGuards()
+                            emptyList()
+                        }
+                        if (chatMessages.any { it.id == msgId }) {
+                            landJump(msgId)
+                        } else {
+                            showToast(L.t("Message is higher up in history — scroll up to load it"))
+                        }
+                        watchDash(older, chat.chatId, chat.isGroup)
+                        if (chat.isGroup) loadSenderNames(veltaCore, id, older)
+                    } else {
                         val older = veltaCore.messages(id, ids.subList(plan.from, loadedFrom))
                         if (!stillOn(id, chat.chatId)) return@launch
                         val merged = (older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages).distinctBy { it.id }
@@ -7430,7 +7459,9 @@ class AppModel(
     private var loadedForChatId: Long? = null
     private var loadedFromIdx = 0
     private var loadingOlder = false
-    /** Set when this chat's window came from get_chat_history_page (#799). */
+    /** The oldest loaded row, set when this chat's window came from
+     * get_chat_history_page (#799). Core answers an id it no longer has with
+     * the newest page, so a deleted anchor must be replaced. */
     private var pagedOldestId: Long? = null
     var hasMoreMessages by mutableStateOf(false)
         private set
@@ -7604,13 +7635,24 @@ class AppModel(
         followBottom: Boolean,
         opening: Boolean,
     ) {
-        val oldest = pagedOldestId ?: return
+        var oldest = pagedOldestId ?: return
         val loaded = mutableListOf<MessageObject>()
         val seen = HashSet<Long>()
         var hasOlder = false
         var cursor = oldest
         while (true) {
             val page = veltaCore.chatHistoryPage(id, chatId, fromId = cursor, limit = JUMP_MAX_MESSAGES) ?: return
+            // The anchor row was deleted and core sent the newest page instead:
+            // start over at the oldest row that is left, or the window would
+            // jump to the newest JUMP_MAX_MESSAGES.
+            if (cursor == oldest && page.messages.none { it.id == oldest }) {
+                val live = livePagedAnchor(veltaCore, id, chatId)
+                if (live != null && live != oldest) {
+                    oldest = live
+                    cursor = live
+                    continue
+                }
+            }
             for (m in page.messages) if (seen.add(m.id)) loaded.add(m)
             // Only the FIRST page anchors at the loaded oldest row — its
             // hasOlder is the "rows below the pulled-in window" flag that
@@ -7646,17 +7688,50 @@ class AppModel(
         isGroup: Boolean,
         oldest: Long,
     ) {
-        val page = veltaCore.chatHistoryPage(id, chatId, beforeId = oldest, limit = MESSAGE_PAGE_SIZE) ?: return
+        var page = veltaCore.chatHistoryPage(id, chatId, beforeId = oldest, limit = MESSAGE_PAGE_SIZE) ?: return
+        // A page before a row always has newer rows. Without them core did not
+        // find [oldest] (deleted, the event is still on its way) and sent the
+        // newest page: ask again from the oldest row that is left.
+        if (!page.hasNewer && chatMessages.isNotEmpty()) {
+            val live = livePagedAnchor(veltaCore, id, chatId) ?: return
+            page = veltaCore.chatHistoryPage(id, chatId, beforeId = live, limit = MESSAGE_PAGE_SIZE) ?: return
+            if (!page.hasNewer) return
+        }
         if ((screen as? Screen.Chat)?.chatId != chatId) return
-        val older = page.messages.sortedBy { it.sortTimestamp ?: it.timestamp }
-        pagedOldestId = older.firstOrNull()?.id ?: oldest
-        hasMoreMessages = page.hasOlder
-        loadingOlder = false
-        pendingPrependCount = older.size
-        chatMessages = older + chatMessages
+        val older = prependPaged(page) { loadingOlder = false }
         watchDash(older, chatId, isGroup)
         if (isGroup) loadSenderNames(veltaCore, id, older)
     }
+
+    /** The oldest loaded row the chat still has; null when none is left. */
+    private suspend fun livePagedAnchor(veltaCore: VeltaCore, id: Long, chatId: Long): Long? {
+        val ids = veltaCore.messageIds(id, chatId).toHashSet()
+        return chatMessages.firstOrNull { it.id in ids }?.id
+    }
+
+    private val prependLock = Any()
+
+    /** Puts [page] in front of the paged window and returns the rows it added.
+     * Rows a concurrent load (jump / scroll) already added are skipped: a
+     * repeated id is a repeated LazyColumn key, which throws. The model runs
+     * on a thread pool, so the check and the write share a lock. [release]
+     * drops the caller's guard: after the anchor moved, before the rows show
+     * (#511). */
+    private fun prependPaged(page: ChatHistoryPage, release: () -> Unit): List<MessageObject> =
+        synchronized(prependLock) {
+            val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
+            val older = page.messages.filter { it.id !in loadedIds }.sortedBy { it.sortTimestamp ?: it.timestamp }
+            // A page that adds nothing says nothing about the rows above the
+            // window, unless it is empty: then there are none.
+            if (older.isNotEmpty() || page.messages.isEmpty()) hasMoreMessages = page.hasOlder
+            older.firstOrNull()?.let { pagedOldestId = it.id }
+            release()
+            if (older.isNotEmpty()) {
+                pendingPrependCount = older.size
+                chatMessages = older + chatMessages
+            }
+            older
+        }
 
     private suspend fun loadSenderNames(veltaCore: VeltaCore, accountId: Long, messages: List<MessageObject>) {
         // MERGE into the known map: the paging prepend passes only the older
@@ -7807,6 +7882,8 @@ class AppModel(
                 if (!touchesWindow && appended.isEmpty()) return@launch
                 val swapped = loaded.mapNotNull { m -> if (m.id in msgIds) byId[m.id] else m }
                 chatMessages = if (appended.isEmpty()) swapped else swapped + appended
+                // The oldest row may be the one that went: move the paging anchor.
+                if (pagedOldestId != null) chatMessages.firstOrNull()?.let { pagedOldestId = it.id }
                 watchDash(chatMessages, chatId, isGroup)
                 if (appended.isNotEmpty()) {
                     if (isGroup) loadSenderNames(veltaCore, id, appended)
