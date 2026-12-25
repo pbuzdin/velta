@@ -20,7 +20,7 @@ use tauri::{Emitter, Manager, State};
 pub mod p2p;
 // #470: automatic iroh file transfer (tickets, resumable hash-checked fetch).
 pub mod transfer;
-mod xfer;
+pub mod xfer;
 pub use velta_p2p::zip as loopzip;
 #[cfg(target_os = "android")]
 mod saf;
