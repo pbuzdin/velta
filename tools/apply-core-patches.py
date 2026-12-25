@@ -17221,6 +17221,138 @@ async fn test_velta_imap_reconnect_wakes_smtp() -> Result<()> {
 """,
     ),
 
+    dict(
+        id="#898 a local failure does not end the pass (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="velta_note_local_failure(context, rowid).await?;",
+        anchor="""        send_msg_to_smtp(context, connection, rowid)
+            .await
+            .context("Failed to send message")?;
+""",
+        where="replace",
+        text="""        if let Err(err) = send_msg_to_smtp(context, connection, rowid).await {
+            // The row did not load or render, or the database failed. The
+            // rows after it do not wait for it (#898).
+            warn!(context, "Failed to send message (entry {rowid}): {err:#}.");
+            velta_release_bind(connection);
+            velta_note_local_failure(context, rowid).await?;
+        }
+""",
+    ),
+    dict(
+        id="#898 velta_note_local_failure (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="async fn velta_note_local_failure(context: &Context, rowid: i64) -> Result<()> {",
+        anchor="""pub(crate) async fn msg_has_pending_smtp_job(
+""",
+        where="before",
+        text="""/// An attempt that ended in an error of our own, not in a reply. It spends
+/// the reject budget, so a row that never loads or renders fails in the end
+/// (#898). It says nothing about earlier attempts: `dup_possible` stays.
+async fn velta_note_local_failure(context: &Context, rowid: i64) -> Result<()> {
+    let Some((msg_id, dup)) = context
+        .sql
+        .query_row_optional(
+            "SELECT msg_id, dup_possible FROM smtp2 WHERE id=?",
+            (rowid,),
+            |row| Ok((row.get::<_, MsgId>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    velta_note_reject(context, rowid, msg_id, "local", dup).await
+}
+
+""",
+    ),
+    dict(
+        id="#898 local failure test (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="async fn test_velta_local_failure_does_not_block_the_queue()",
+        anchor="""async fn sorted_transport_ids(t: &TestContext) -> Result<Vec<u32>> {
+""",
+        where="before",
+        text="""/// Velta #898: a row that fails locally after the connect (here it does not
+/// load) moves its own counter and backs off. The rows behind it are sent,
+/// and the message fails once the time budget is spent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_local_failure_does_not_block_the_queue() -> Result<()> {
+    use std::sync::atomic::Ordering;
+
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    let (smtp_port, taken) = velta_smtp_server().await?;
+    velta_use_local_servers(alice, 1, smtp_port).await?;
+
+    let mut bad = crate::message::Message::new_text("bad".to_string());
+    crate::chat::send_msg(alice, chat_id, &mut bad).await?;
+    let mut good = crate::message::Message::new_text("good".to_string());
+    crate::chat::send_msg(alice, chat_id, &mut good).await?;
+    // `load_queued_mail` refuses an unencrypted row with a shared secret.
+    alice
+        .sql
+        .execute(
+            "UPDATE smtp2 SET is_encrypted=0, shared_secret='x' WHERE msg_id=?",
+            (bad.id,),
+        )
+        .await?;
+
+    let mut smtp = super::Smtp::new();
+    let wait = super::send_smtp_messages(alice, &mut smtp)
+        .await
+        .unwrap_err();
+    assert!(wait.is::<super::VeltaDeferred>(), "{wait:#}");
+    alice.assert_warn("Invalid encryption in smtp2 row").await;
+    assert_eq!(taken.load(Ordering::SeqCst), 1);
+    let good = crate::message::Message::load_from_db(alice, good.id).await?;
+    assert_eq!(good.state, crate::message::MessageState::OutDelivered);
+
+    // The bad row waits for its own backoff and is still pending.
+    let (fails, kind): (i64, String) = alice
+        .sql
+        .query_row(
+            "SELECT reject_failures, last_error_kind FROM smtp2 WHERE msg_id=?",
+            (bad.id,),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .await?;
+    assert_eq!((fails, kind.as_str()), (1, "local"));
+    assert!(
+        super::velta_due_smtp_ids(alice, crate::tools::time())
+            .await?
+            .is_empty()
+    );
+    let bad = crate::message::Message::load_from_db(alice, bad.id).await?;
+    assert_eq!(bad.state, crate::message::MessageState::OutPending);
+
+    // Budget spent: the row goes and the message fails.
+    alice
+        .sql
+        .execute(
+            "UPDATE smtp2 SET next_attempt_at=0, first_queued_at=? WHERE msg_id=?",
+            (
+                crate::tools::time() - super::VELTA_RETRY_BUDGET_SECS - 5,
+                bad.id,
+            ),
+        )
+        .await?;
+    super::send_smtp_messages(alice, &mut smtp).await?;
+    alice.assert_warn("Invalid encryption in smtp2 row").await;
+    alice
+        .assert_warn("Number of retries exceeded the limit.")
+        .await;
+    assert!(!super::msg_has_pending_smtp_job(alice, bad.id).await?);
+    let bad = crate::message::Message::load_from_db(alice, bad.id).await?;
+    assert_eq!(bad.state, crate::message::MessageState::OutFailed);
+    Ok(())
+}
+
+""",
+    ),
+
 ]
 
 

@@ -2170,6 +2170,24 @@ async fn velta_note_reject(
     Ok(())
 }
 
+/// An attempt that ended in an error of our own, not in a reply. It spends
+/// the reject budget, so a row that never loads or renders fails in the end
+/// (#898). It says nothing about earlier attempts: `dup_possible` stays.
+async fn velta_note_local_failure(context: &Context, rowid: i64) -> Result<()> {
+    let Some((msg_id, dup)) = context
+        .sql
+        .query_row_optional(
+            "SELECT msg_id, dup_possible FROM smtp2 WHERE id=?",
+            (rowid,),
+            |row| Ok((row.get::<_, MsgId>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    velta_note_reject(context, rowid, msg_id, "local", dup).await
+}
+
 pub(crate) async fn msg_has_pending_smtp_job(
     context: &Context,
     msg_id: MsgId,
@@ -2238,9 +2256,13 @@ pub(crate) async fn send_smtp_messages(context: &Context, connection: &mut Smtp)
     info!(context, "Selected rows from SMTP queue: {rowids:?}.");
     for rowid in rowids {
         // A not-yet-due row is absent, so it cannot block the ones after it.
-        send_msg_to_smtp(context, connection, rowid)
-            .await
-            .context("Failed to send message")?;
+        if let Err(err) = send_msg_to_smtp(context, connection, rowid).await {
+            // The row did not load or render, or the database failed. The
+            // rows after it do not wait for it (#898).
+            warn!(context, "Failed to send message (entry {rowid}): {err:#}.");
+            velta_release_bind(connection);
+            velta_note_local_failure(context, rowid).await?;
+        }
     }
 
     // although by slow sending, ratelimit may have been expired meanwhile,
