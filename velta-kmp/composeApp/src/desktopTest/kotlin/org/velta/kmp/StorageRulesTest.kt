@@ -11,6 +11,7 @@ import org.velta.kmp.core.showStorageDelete
 import org.velta.kmp.core.showStorageOptIn
 import org.velta.kmp.core.storageBoot
 import org.velta.kmp.core.storageNoticeOffersScreen
+import org.velta.kmp.core.upgradesStorageMarker
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -34,6 +35,32 @@ class StorageRulesTest {
         assertEquals(StorageMode.VeltaEncrypted, resolvedStorageMode(StorageMode.Standard, platformEncrypts = true))
         assertEquals(StorageMode.Standard, resolvedStorageMode(null, platformEncrypts = false))
         assertEquals(StorageMode.Standard, parseStorageMode(" standard "))
+    }
+
+    /** The boot order of AndroidCorePlatform.ensureEncryptedStorageModeForBoot:
+     *  the recovery action, then the marker. */
+    @Test
+    fun failedArchiveNeverRestoresTheParkedTreeOverTheLiveOne() {
+        var mode: StorageMode? = StorageMode.Standard
+        var converting = true
+        var legacy = true // the archive name is taken, so the rename fails
+        fun boot(): StorageBoot {
+            val action = storageBoot(mode, accountsToml = true, converting, legacy)
+            if (action == StorageBoot.ArchiveConverting && !legacy) {
+                converting = false
+                legacy = true
+            }
+            if (upgradesStorageMarker(mode, converting)) mode = StorageMode.VeltaEncrypted
+            return action
+        }
+        // Every boot retries the archive; RestoreConverting would delete the live tree.
+        repeat(3) { assertEquals(StorageBoot.ArchiveConverting, boot()) }
+        assertEquals(StorageMode.Standard, mode)
+        // The user deleted the old archive: the rename works and the marker moves on.
+        legacy = false
+        assertEquals(StorageBoot.ArchiveConverting, boot())
+        assertEquals(StorageMode.VeltaEncrypted, mode)
+        assertEquals(StorageBoot.Keyed, boot())
     }
 
     @Test

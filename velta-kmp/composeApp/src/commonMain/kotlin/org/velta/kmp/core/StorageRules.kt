@@ -54,6 +54,13 @@ internal fun storageBoot(
     else -> StorageBoot.Keyed
 }
 
+/** Whether boot may rewrite a `standard` marker, asked after the recovery action.
+ *  While the parked tree is still there (its archive rename failed), the marker
+ *  is what says the live tree is the good one: without it the next boot would
+ *  answer [StorageBoot.RestoreConverting] and delete the live tree. */
+internal fun upgradesStorageMarker(mode: StorageMode?, converting: Boolean): Boolean =
+    mode == StorageMode.Standard && !converting
+
 /** Conversion into plaintext storage is retired (#916). */
 internal fun showStorageConvert(mode: StorageMode, legacyPresent: Boolean, platformCan: Boolean): Boolean = false
 
