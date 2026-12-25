@@ -17353,6 +17353,136 @@ async fn test_velta_local_failure_does_not_block_the_queue() -> Result<()> {
 """,
     ),
 
+    dict(
+        id="#898 add the retry columns together (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="missing_retry_cols(transaction)? {",
+        anchor="""async fn velta_smtp_retry_cols(context: &Context) -> Result<()> {
+    let n: i64 = context
+        .sql
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('smtp2') WHERE name='next_attempt_at'",
+            (),
+            |row| row.get(0),
+        )
+        .await?;
+    if n > 0 {
+        return Ok(());
+    }
+    for sql in [
+        "ALTER TABLE smtp2 ADD COLUMN connect_failures_bound INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE smtp2 ADD COLUMN reject_failures INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE smtp2 ADD COLUMN first_queued_at INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE smtp2 ADD COLUMN next_attempt_at INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE smtp2 ADD COLUMN last_error_kind TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE smtp2 ADD COLUMN dup_possible INTEGER NOT NULL DEFAULT 0",
+    ] {
+        context.sql.execute(sql, ()).await?;
+    }
+    Ok(())
+}
+""",
+        where="replace",
+        text="""/// The columns #896 adds to upstream's `smtp2`.
+const VELTA_SMTP_RETRY_COLS: [(&str, &str); 6] = [
+    ("connect_failures_bound", "INTEGER NOT NULL DEFAULT 0"),
+    ("reject_failures", "INTEGER NOT NULL DEFAULT 0"),
+    ("first_queued_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("next_attempt_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("last_error_kind", "TEXT NOT NULL DEFAULT ''"),
+    ("dup_possible", "INTEGER NOT NULL DEFAULT 0"),
+];
+
+fn velta_missing_retry_cols(
+    transaction: &rusqlite::Transaction<'_>,
+) -> Result<Vec<(&'static str, &'static str)>> {
+    let mut stmt = transaction.prepare("SELECT name FROM pragma_table_info('smtp2')")?;
+    let present = stmt
+        .query_map((), |row| row.get(0))?
+        .collect::<rusqlite::Result<BTreeSet<String>>>()?;
+    Ok(VELTA_SMTP_RETRY_COLS
+        .into_iter()
+        .filter(|(name, _)| !present.contains(*name))
+        .collect())
+}
+
+/// Adds the missing retry columns in one transaction. Every column is
+/// checked: an earlier version added them one by one, so a process killed in
+/// between left only some of them (#898).
+async fn velta_smtp_retry_cols(context: &Context) -> Result<()> {
+    let query_only = true;
+    let missing = context
+        .sql
+        .transaction_ext(query_only, |transaction| {
+            velta_missing_retry_cols(transaction)
+        })
+        .await?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    context
+        .sql
+        .transaction(|transaction| {
+            // Looked up again: another task may have added them meanwhile.
+            for (name, decl) in velta_missing_retry_cols(transaction)? {
+                transaction.execute(&format!("ALTER TABLE smtp2 ADD COLUMN {name} {decl}"), ())?;
+            }
+            Ok(())
+        })
+        .await
+}
+""",
+    ),
+    dict(
+        id="#898 partial retry columns test (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="async fn test_velta_retry_cols_complete_a_partial_upgrade()",
+        anchor="""async fn sorted_transport_ids(t: &TestContext) -> Result<Vec<u32>> {
+""",
+        where="before",
+        text="""/// Velta #898: the retry columns of `smtp2` are added together. A database
+/// where an earlier version was stopped after any of the six gets the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_retry_cols_complete_a_partial_upgrade() -> Result<()> {
+    let cols = [
+        "connect_failures_bound INTEGER NOT NULL DEFAULT 0",
+        "reject_failures INTEGER NOT NULL DEFAULT 0",
+        "first_queued_at INTEGER NOT NULL DEFAULT 0",
+        "next_attempt_at INTEGER NOT NULL DEFAULT 0",
+        "last_error_kind TEXT NOT NULL DEFAULT ''",
+        "dup_possible INTEGER NOT NULL DEFAULT 0",
+    ];
+    let t = &TestContext::new_alice().await;
+    for done in 0..=cols.len() {
+        for col in &cols[..done] {
+            t.sql
+                .execute(&format!("ALTER TABLE smtp2 ADD COLUMN {col}"), ())
+                .await?;
+        }
+        // The SMTP loop and a retry from the UI may get here together.
+        let (a, b) = tokio::join!(
+            super::velta_due_smtp_ids(t, 0),
+            super::velta_due_smtp_ids(t, 0)
+        );
+        assert!(a.is_ok(), "{done} columns present: {a:?}");
+        assert!(b.is_ok(), "{done} columns present: {b:?}");
+        for col in cols {
+            let name = col.split(' ').next().unwrap();
+            assert!(
+                t.sql.col_exists("smtp2", name).await?,
+                "{done} columns present: no {name}"
+            );
+            t.sql
+                .execute(&format!("ALTER TABLE smtp2 DROP COLUMN {name}"), ())
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+""",
+    ),
+
 ]
 
 

@@ -1257,29 +1257,53 @@ pub(crate) enum SendOutcome {
     Ambiguous,
 }
 
+/// The columns #896 adds to upstream's `smtp2`.
+const VELTA_SMTP_RETRY_COLS: [(&str, &str); 6] = [
+    ("connect_failures_bound", "INTEGER NOT NULL DEFAULT 0"),
+    ("reject_failures", "INTEGER NOT NULL DEFAULT 0"),
+    ("first_queued_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("next_attempt_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("last_error_kind", "TEXT NOT NULL DEFAULT ''"),
+    ("dup_possible", "INTEGER NOT NULL DEFAULT 0"),
+];
+
+fn velta_missing_retry_cols(
+    transaction: &rusqlite::Transaction<'_>,
+) -> Result<Vec<(&'static str, &'static str)>> {
+    let mut stmt = transaction.prepare("SELECT name FROM pragma_table_info('smtp2')")?;
+    let present = stmt
+        .query_map((), |row| row.get(0))?
+        .collect::<rusqlite::Result<BTreeSet<String>>>()?;
+    Ok(VELTA_SMTP_RETRY_COLS
+        .into_iter()
+        .filter(|(name, _)| !present.contains(*name))
+        .collect())
+}
+
+/// Adds the missing retry columns in one transaction. Every column is
+/// checked: an earlier version added them one by one, so a process killed in
+/// between left only some of them (#898).
 async fn velta_smtp_retry_cols(context: &Context) -> Result<()> {
-    let n: i64 = context
+    let query_only = true;
+    let missing = context
         .sql
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('smtp2') WHERE name='next_attempt_at'",
-            (),
-            |row| row.get(0),
-        )
+        .transaction_ext(query_only, |transaction| {
+            velta_missing_retry_cols(transaction)
+        })
         .await?;
-    if n > 0 {
+    if missing.is_empty() {
         return Ok(());
     }
-    for sql in [
-        "ALTER TABLE smtp2 ADD COLUMN connect_failures_bound INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE smtp2 ADD COLUMN reject_failures INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE smtp2 ADD COLUMN first_queued_at INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE smtp2 ADD COLUMN next_attempt_at INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE smtp2 ADD COLUMN last_error_kind TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE smtp2 ADD COLUMN dup_possible INTEGER NOT NULL DEFAULT 0",
-    ] {
-        context.sql.execute(sql, ()).await?;
-    }
-    Ok(())
+    context
+        .sql
+        .transaction(|transaction| {
+            // Looked up again: another task may have added them meanwhile.
+            for (name, decl) in velta_missing_retry_cols(transaction)? {
+                transaction.execute(&format!("ALTER TABLE smtp2 ADD COLUMN {name} {decl}"), ())?;
+            }
+            Ok(())
+        })
+        .await
 }
 
 fn velta_backoff_secs(attempt: i64) -> i64 {

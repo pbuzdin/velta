@@ -1600,6 +1600,46 @@ async fn test_velta_local_failure_does_not_block_the_queue() -> Result<()> {
     Ok(())
 }
 
+/// Velta #898: the retry columns of `smtp2` are added together. A database
+/// where an earlier version was stopped after any of the six gets the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_retry_cols_complete_a_partial_upgrade() -> Result<()> {
+    let cols = [
+        "connect_failures_bound INTEGER NOT NULL DEFAULT 0",
+        "reject_failures INTEGER NOT NULL DEFAULT 0",
+        "first_queued_at INTEGER NOT NULL DEFAULT 0",
+        "next_attempt_at INTEGER NOT NULL DEFAULT 0",
+        "last_error_kind TEXT NOT NULL DEFAULT ''",
+        "dup_possible INTEGER NOT NULL DEFAULT 0",
+    ];
+    let t = &TestContext::new_alice().await;
+    for done in 0..=cols.len() {
+        for col in &cols[..done] {
+            t.sql
+                .execute(&format!("ALTER TABLE smtp2 ADD COLUMN {col}"), ())
+                .await?;
+        }
+        // The SMTP loop and a retry from the UI may get here together.
+        let (a, b) = tokio::join!(
+            super::velta_due_smtp_ids(t, 0),
+            super::velta_due_smtp_ids(t, 0)
+        );
+        assert!(a.is_ok(), "{done} columns present: {a:?}");
+        assert!(b.is_ok(), "{done} columns present: {b:?}");
+        for col in cols {
+            let name = col.split(' ').next().unwrap();
+            assert!(
+                t.sql.col_exists("smtp2", name).await?,
+                "{done} columns present: no {name}"
+            );
+            t.sql
+                .execute(&format!("ALTER TABLE smtp2 DROP COLUMN {name}"), ())
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn sorted_transport_ids(t: &TestContext) -> Result<Vec<u32>> {
     let transports = super::sorted_transports(t).await?;
     Ok(transports
