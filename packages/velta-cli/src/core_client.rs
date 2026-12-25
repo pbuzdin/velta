@@ -283,6 +283,8 @@ pub struct MsgRow {
     pub attachment: Option<String>,
     pub image_path: Option<PathBuf>,
     pub is_image: bool,
+    /// `#m<8hex>` message mention (#924), when the message has an RFC 724 Message-ID.
+    pub mention: Option<String>,
 }
 
 async fn sender_name(ctx: &Context, msg: &Message) -> String {
@@ -308,6 +310,11 @@ pub async fn msg_row(ctx: &Context, msg: &Message) -> MsgRow {
         attachment: attachment_placeholder(msg, ctx),
         image_path: if is_image { msg.get_file(ctx) } else { None },
         is_image,
+        mention: deltachat::message::get_message_ref(ctx, msg.get_id())
+            .await
+            .ok()
+            .flatten()
+            .map(|r| format!("#m{r}")),
     }
 }
 

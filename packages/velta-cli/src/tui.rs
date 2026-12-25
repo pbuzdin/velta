@@ -386,10 +386,13 @@ fn timeline_lines(app: &App) -> Vec<Line<'static>> {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw(format!(
-                "  {:02}:{:02}  #{}",
+                "  {:02}:{:02}  {}",
                 secs / 3600,
                 (secs % 3600) / 60,
-                m.id
+                m.mention
+                    .clone()
+                    .unwrap_or_else(|| format!("#{} ", m.id))
+                    .trim_end()
             )),
         ]));
         if let Some(a) = &m.attachment {
@@ -530,6 +533,7 @@ mod tests {
                 attachment: Some("[image: a.png, 2 KB]".into()),
                 image_path: None,
                 is_image: true,
+                mention: Some("#m3f9a1c02".into()),
             }],
             scroll_up: 0,
             focus: Focus::Chats,

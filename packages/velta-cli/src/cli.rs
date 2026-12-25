@@ -215,11 +215,15 @@ pub fn msg_json(r: &core_client::MsgRow) -> serde_json::Value {
         "timestamp": r.timestamp,
         "text": r.text,
         "attachment": r.attachment,
+        "mention": r.mention,
     })
 }
 
 pub fn print_msg(r: &core_client::MsgRow) {
-    println!("[{}] {} (#{})", fmt_time(r.timestamp), r.from, r.id);
+    match &r.mention {
+        Some(m) => println!("[{}] {} ({m})", fmt_time(r.timestamp), r.from),
+        None => println!("[{}] {} (#{})", fmt_time(r.timestamp), r.from, r.id),
+    }
     if let Some(a) = &r.attachment {
         println!("  {a}");
     }
