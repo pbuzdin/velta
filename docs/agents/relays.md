@@ -217,6 +217,11 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
   every 30 s (#898). A row that fails locally after the connect (it does
   not load or render) spends the same budget as a relay rejection and does
   not hold the rows behind it.
+  With IMAP up and SMTP down, one pass dials each relay once for all
+  unbound rows together, read receipts included; a bound row still gets its
+  own attempt. The pause between such passes grows with the outage, from
+  30 s to 10 min (#898); an IMAP login, a new message or `maybe_network`
+  ends it early.
   While the platform reports a network the composer offers the same dialog
   once an own send in the open chat has been pending for 20 seconds
   (`#btn-other-relay`; hidden while `navigator.onLine` is false in the

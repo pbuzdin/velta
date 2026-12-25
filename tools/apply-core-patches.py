@@ -17353,6 +17353,375 @@ async fn test_velta_local_failure_does_not_block_the_queue() -> Result<()> {
 """,
     ),
 
+    dict(
+        id="#898 add the retry columns together (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="missing_retry_cols(transaction)? {",
+        anchor="""async fn velta_smtp_retry_cols(context: &Context) -> Result<()> {
+    let n: i64 = context
+        .sql
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('smtp2') WHERE name='next_attempt_at'",
+            (),
+            |row| row.get(0),
+        )
+        .await?;
+    if n > 0 {
+        return Ok(());
+    }
+    for sql in [
+        "ALTER TABLE smtp2 ADD COLUMN connect_failures_bound INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE smtp2 ADD COLUMN reject_failures INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE smtp2 ADD COLUMN first_queued_at INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE smtp2 ADD COLUMN next_attempt_at INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE smtp2 ADD COLUMN last_error_kind TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE smtp2 ADD COLUMN dup_possible INTEGER NOT NULL DEFAULT 0",
+    ] {
+        context.sql.execute(sql, ()).await?;
+    }
+    Ok(())
+}
+""",
+        where="replace",
+        text="""/// The columns #896 adds to upstream's `smtp2`.
+const VELTA_SMTP_RETRY_COLS: [(&str, &str); 6] = [
+    ("connect_failures_bound", "INTEGER NOT NULL DEFAULT 0"),
+    ("reject_failures", "INTEGER NOT NULL DEFAULT 0"),
+    ("first_queued_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("next_attempt_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("last_error_kind", "TEXT NOT NULL DEFAULT ''"),
+    ("dup_possible", "INTEGER NOT NULL DEFAULT 0"),
+];
+
+fn velta_missing_retry_cols(
+    transaction: &rusqlite::Transaction<'_>,
+) -> Result<Vec<(&'static str, &'static str)>> {
+    let mut stmt = transaction.prepare("SELECT name FROM pragma_table_info('smtp2')")?;
+    let present = stmt
+        .query_map((), |row| row.get(0))?
+        .collect::<rusqlite::Result<BTreeSet<String>>>()?;
+    Ok(VELTA_SMTP_RETRY_COLS
+        .into_iter()
+        .filter(|(name, _)| !present.contains(*name))
+        .collect())
+}
+
+/// Adds the missing retry columns in one transaction. Every column is
+/// checked: an earlier version added them one by one, so a process killed in
+/// between left only some of them (#898).
+async fn velta_smtp_retry_cols(context: &Context) -> Result<()> {
+    let query_only = true;
+    let missing = context
+        .sql
+        .transaction_ext(query_only, |transaction| {
+            velta_missing_retry_cols(transaction)
+        })
+        .await?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    context
+        .sql
+        .transaction(|transaction| {
+            // Looked up again: another task may have added them meanwhile.
+            for (name, decl) in velta_missing_retry_cols(transaction)? {
+                transaction.execute(&format!("ALTER TABLE smtp2 ADD COLUMN {name} {decl}"), ())?;
+            }
+            Ok(())
+        })
+        .await
+}
+""",
+    ),
+    dict(
+        id="#898 partial retry columns test (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="async fn test_velta_retry_cols_complete_a_partial_upgrade()",
+        anchor="""async fn sorted_transport_ids(t: &TestContext) -> Result<Vec<u32>> {
+""",
+        where="before",
+        text="""/// Velta #898: the retry columns of `smtp2` are added together. A database
+/// where an earlier version was stopped after any of the six gets the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_retry_cols_complete_a_partial_upgrade() -> Result<()> {
+    let cols = [
+        "connect_failures_bound INTEGER NOT NULL DEFAULT 0",
+        "reject_failures INTEGER NOT NULL DEFAULT 0",
+        "first_queued_at INTEGER NOT NULL DEFAULT 0",
+        "next_attempt_at INTEGER NOT NULL DEFAULT 0",
+        "last_error_kind TEXT NOT NULL DEFAULT ''",
+        "dup_possible INTEGER NOT NULL DEFAULT 0",
+    ];
+    let t = &TestContext::new_alice().await;
+    for done in 0..=cols.len() {
+        for col in &cols[..done] {
+            t.sql
+                .execute(&format!("ALTER TABLE smtp2 ADD COLUMN {col}"), ())
+                .await?;
+        }
+        // The SMTP loop and a retry from the UI may get here together.
+        let (a, b) = tokio::join!(
+            super::velta_due_smtp_ids(t, 0),
+            super::velta_due_smtp_ids(t, 0)
+        );
+        assert!(a.is_ok(), "{done} columns present: {a:?}");
+        assert!(b.is_ok(), "{done} columns present: {b:?}");
+        for col in cols {
+            let name = col.split(' ').next().unwrap();
+            assert!(
+                t.sql.col_exists("smtp2", name).await?,
+                "{done} columns present: no {name}"
+            );
+            t.sql
+                .execute(&format!("ALTER TABLE smtp2 DROP COLUMN {name}"), ())
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+""",
+    ),
+
+    dict(
+        id="#898 no-relay state fields (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="pub(crate) velta_no_relay: bool,",
+        anchor="""    pub(crate) velta_reply_code: Option<u16>,
+}
+""",
+        where="replace",
+        text="""    pub(crate) velta_reply_code: Option<u16>,
+
+    /// An unbound row of this pass dialed every candidate and none accepted.
+    /// The other unbound rows would dial the same relays, so they wait (#898).
+    pub(crate) velta_no_relay: bool,
+
+    /// Unix time of the first of the passes in a row that ended with
+    /// `velta_no_relay`. The pause between them grows with it.
+    pub(crate) velta_no_relay_since: Option<i64>,
+}
+""",
+    ),
+    dict(
+        id="#898 no-relay pause (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="fn velta_no_relay_wait(",
+        anchor="""/// Ids whose `next_attempt_at` has arrived. A future stamp is not a dial.
+""",
+        where="before",
+        text="""/// Seconds until the next pass while no relay accepts a connection: as long
+/// as the outage has lasted, so the pause doubles, within 30 s and the cap of
+/// `velta_backoff_secs`. An IMAP login, a new message and `maybe_network`
+/// still wake the loop at once (#898).
+fn velta_no_relay_wait(since: i64, now: i64) -> u64 {
+    let lasted = now.saturating_sub(since).clamp(30, 600);
+    u64::try_from(lasted).unwrap_or(30)
+}
+
+""",
+    ),
+    dict(
+        id="#898 one unbound miss per pass (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="if smtp.velta_no_relay && !velta_bound {",
+        anchor="""    let velta_bound = smtp.velta_only.is_some();
+    if let Err(err) = smtp
+""",
+        where="replace",
+        text="""    let velta_bound = smtp.velta_only.is_some();
+    if smtp.velta_no_relay && !velta_bound {
+        return Ok(SendOutcome::NoRelayAvailable);
+    }
+    if let Err(err) = smtp
+""",
+    ),
+    dict(
+        id="#898 note the unbound miss (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="smtp.velta_no_relay |= !velta_bound",
+        anchor="""        smtp.last_send_error = Some(format!("{err:#}"));
+        if context.velta_known_offline() || context.get_connectivity() == Connectivity::NotConnected
+""",
+        where="replace",
+        text="""        smtp.last_send_error = Some(format!("{err:#}"));
+        smtp.velta_no_relay |= !velta_bound && smtp.velta_connect_attempts > 0;
+        if context.velta_known_offline() || context.get_connectivity() == Connectivity::NotConnected
+""",
+    ),
+    dict(
+        id="#898 forget the outage while offline (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied='connection.velta_no_relay_since = None;\n        if velta_has_queued_work',
+        anchor="""    // Known-offline is an IMAP error on every relay (a failed connect or
+    // maybe_network_lost), not "IO just started". Do not dial. The next
+    // IMAP login or maybe_network wakes the loop. Ok() would park it without
+    // a timer, so queued work also looks again by itself (#898).
+    if context.velta_known_offline() {
+        if velta_has_queued_work(context).await? {
+""",
+        where="replace",
+        text="""    connection.velta_no_relay = false;
+    // Known-offline is an IMAP error on every relay (a failed connect or
+    // maybe_network_lost), not "IO just started". Do not dial. The next
+    // IMAP login or maybe_network wakes the loop. Ok() would park it without
+    // a timer, so queued work also looks again by itself (#898).
+    if context.velta_known_offline() {
+        connection.velta_no_relay_since = None;
+        if velta_has_queued_work(context).await? {
+""",
+    ),
+    dict(
+        id="#898 growing pause, no read receipts (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="let look_again = if connection.velta_no_relay {",
+        anchor="""    // although by slow sending, ratelimit may have been expired meanwhile,
+    // do not attempt to send MDNs if ratelimited happened before on status-updates/sync:
+    // instead, let the caller recall this function so that more important status-updates/sync are sent out.
+    if !ratelimited {
+""",
+        where="replace",
+        text="""    let look_again = if connection.velta_no_relay {
+        let now = crate::tools::time();
+        velta_no_relay_wait(*connection.velta_no_relay_since.get_or_insert(now), now)
+    } else {
+        connection.velta_no_relay_since = None;
+        30
+    };
+
+    // although by slow sending, ratelimit may have been expired meanwhile,
+    // do not attempt to send MDNs if ratelimited happened before on status-updates/sync:
+    // instead, let the caller recall this function so that more important status-updates/sync are sent out.
+    // An MDN would dial the relays that just refused once more (#898).
+    if !ratelimited && !connection.velta_no_relay {
+""",
+    ),
+    dict(
+        id="#898 the earlier of both clocks (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="let secs = if connection.velta_no_relay {",
+        anchor="""        let secs = u64::try_from(at.saturating_sub(crate::tools::time())).unwrap_or(1);
+""",
+        where="after",
+        text="""        // The unbound rows have no stamp of their own.
+        let secs = if connection.velta_no_relay {
+            secs.min(look_again)
+        } else {
+            secs
+        };
+""",
+    ),
+    dict(
+        id="#898 pause of unscheduled rows (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="return Err(VeltaDeferred(look_again).into());",
+        anchor="""    if left > 0 {
+        // Tried and not scheduled (offline, or no relay). Look again later.
+        // Counters did not move.
+        return Err(VeltaDeferred(30).into());
+""",
+        where="replace",
+        text="""    if left > 0 || connection.velta_no_relay {
+        // Tried and not scheduled (offline, or no relay). Look again later.
+        // Counters did not move.
+        return Err(VeltaDeferred(look_again).into());
+""",
+    ),
+    dict(
+        id="#898 SMTP outage test (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="async fn test_velta_smtp_outage_dials_once_per_pass()",
+        anchor="""async fn sorted_transport_ids(t: &TestContext) -> Result<Vec<u32>> {
+""",
+        where="before",
+        text="""/// Velta #898: SMTP is down while IMAP is up. One pass dials each relay once,
+/// however many rows wait, and the pause grows with the outage up to a cap.
+/// A bound row still gets its own attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+    let chat_id = alice.create_chat_id(bob).await;
+    transport::add_pseudo_transport(alice, "bar@example.net").await?;
+
+    // The SMTP server drops connections before the greeting.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let down_port = listener.local_addr()?.port();
+    let dials = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = dials.clone();
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    velta_use_local_servers(alice, 1, down_port).await?;
+    let store = crate::scheduler::ConnectivityStore::default();
+    store.set_idle(alice);
+    *alice.connectivities.lock() = vec![store];
+
+    for text in ["one", "two", "three"] {
+        let mut msg = crate::message::Message::new_text(text.to_string());
+        crate::chat::send_msg(alice, chat_id, &mut msg).await?;
+    }
+    let mdn = "INSERT INTO smtp_mdns (msg_id, from_id, rfc724_mid) VALUES (1, 1, 'a@b')";
+    alice.sql.execute(mdn, ()).await?;
+
+    let mut smtp = super::Smtp::new();
+    let wait = async |smtp: &mut super::Smtp| {
+        let err = super::send_smtp_messages(alice, smtp).await.unwrap_err();
+        err.downcast_ref::<super::VeltaDeferred>().map(|w| w.0)
+    };
+    // Two relays, one dial each. The read receipt does not dial again.
+    let first = wait(&mut smtp).await;
+    assert_eq!(dials.swap(0, Ordering::SeqCst), 2);
+    assert_eq!(first, Some(30));
+
+    // Woken early: the pause does not grow by the number of passes.
+    assert_eq!(wait(&mut smtp).await, Some(30));
+    crate::tools::SystemTime::shift(Duration::from_secs(100));
+    assert!(matches!(wait(&mut smtp).await, Some(100..130)));
+    crate::tools::SystemTime::shift(Duration::from_secs(3600));
+    assert_eq!(wait(&mut smtp).await, Some(600));
+    assert_eq!(dials.swap(0, Ordering::SeqCst), 6);
+
+    // A bound row behind them has its own counter, and its backoff is the
+    // earlier wake.
+    let mut bound = crate::message::Message::new_text("bound".to_string());
+    crate::chat::send_msg(alice, chat_id, &mut bound).await?;
+    bound
+        .param
+        .set(crate::param::Param::VeltaSmtpBind, "bar@example.net");
+    bound.update_param(alice).await?;
+    assert!(matches!(wait(&mut smtp).await, Some(1..30)));
+    assert_eq!(dials.swap(0, Ordering::SeqCst), 3);
+    let fails = "SELECT connect_failures_bound FROM smtp2 WHERE msg_id=?";
+    assert_eq!(alice.sql.count(fails, (bound.id,)).await?, 1);
+
+    // SMTP is back: everything goes out in one pass.
+    alice.sql.execute("DELETE FROM smtp_mdns", ()).await?;
+    crate::tools::SystemTime::shift(Duration::from_secs(60));
+    let (smtp_port, taken) = velta_smtp_server().await?;
+    velta_use_local_servers(alice, 1, smtp_port).await?;
+    super::send_smtp_messages(alice, &mut smtp).await?;
+    assert_eq!(taken.load(Ordering::SeqCst), 4);
+
+    // The next outage starts from the short pause.
+    smtp.disconnect();
+    velta_use_local_servers(alice, 1, down_port).await?;
+    let mut msg = crate::message::Message::new_text("next".to_string());
+    crate::chat::send_msg(alice, chat_id, &mut msg).await?;
+    assert_eq!(wait(&mut smtp).await, Some(30));
+    alice.assert_warns_or_errors(&["SMTP"]).await;
+    Ok(())
+}
+
+""",
+    ),
+
 ]
 
 
