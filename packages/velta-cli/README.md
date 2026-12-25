@@ -1,0 +1,94 @@
+# velta-cli
+
+A minimal, secure command-line and terminal UI for Velta (#928). It links the
+vendored Delta Chat core (`deltachat`) in-process together with
+`packages/db-key-core`, so there is no sidecar, no JSON-RPC hop and no quilt
+patch: `core/` is untouched.
+
+The binary is called `velta`.
+
+## Build
+
+```sh
+# Default: no terminal-graphics code of its own.
+cargo build --release --manifest-path packages/velta-cli/Cargo.toml
+
+# With inline image previews (ratatui-image: Kitty / Sixel / iTerm2, half-block fallback).
+cargo build --release --manifest-path packages/velta-cli/Cargo.toml --features graphics
+```
+
+On Linux the OS keyring backend needs `libdbus-1-dev` and a working `pkg-config`.
+
+## Graphics: compile time and runtime
+
+- **Compile time:** the `graphics` feature is **off by default**. Without it the
+  crate adds no image decoder and no `ratatui-image`; image messages show a
+  sanitized placeholder such as `[image: photo.jpg, 120 KB]`. (The core itself
+  links the `image` crate for its own purposes either way.)
+- **Runtime:** in a `--features graphics` build, `--no-graphics` turns previews
+  off for that run. In a default build `--no-graphics` is accepted and has no
+  effect.
+
+## Usage
+
+```
+velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics] [--no-prompt] <command>
+
+  accounts                 list accounts
+  chats                    list chats
+  messages <chat-id> [--limit N]
+  send <chat-id> <text...>
+  watch                    stream core events as NDJSON until Ctrl+C
+  qr [chat-id]             invite / verify QR as Unicode half-blocks
+  tui                      interactive two-pane UI
+```
+
+`--data-dir` defaults to the desktop app's data dir (`~/.local/share/org.velta`
+on Linux, `~/Library/Application Support/org.velta` on macOS,
+`%LOCALAPPDATA%\org.velta` on Windows). It may also point straight at the
+accounts root; the shallow and legacy nested layouts are both recognised.
+
+### TUI keys
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, Up/Down | move in the focused pane (chat list or timeline) |
+| `Tab`, `h`/`l`, Left/Right | switch pane |
+| `i`, `Enter` | compose; `Enter` sends, `Esc` cancels |
+| `g`/`G`, Home/End | jump to top / bottom |
+| `PgUp` | load older messages |
+| `p` | preview the newest image in the open chat (placeholder without graphics); any key closes it |
+| `q`, `Ctrl+C` | quit and restore the terminal |
+
+The loop sleeps on terminal input and core events, so idle CPU stays near zero.
+A panic hook restores the terminal.
+
+## Security
+
+- **Database key.** The key is never read from a command-line argument or from
+  the environment. Sources, in order: `--db-key-stdin` (first line of stdin),
+  the OS keyring entry the desktop app uses, then a masked prompt (disable with
+  `--no-prompt`). Key buffers are zeroized. An inherited `VELTA_DB_KEY` is
+  dropped; the CLI sets it inside its own process only after it has the key,
+  because that is the only way the core takes it (#178), and before the async
+  runtime starts. Profiles locked with an app-lock PIN keep the key in a PIN
+  wrap rather than the keyring; pass the key with `--db-key-stdin` for those.
+- **Terminal sanitizing.** Every chat title, sender name, preview, message body
+  and file name is passed through `sanitize_terminal_text`, which removes ANSI
+  CSI / OSC / DCS / APC / PM / SOS sequences (including OSC 52 clipboard writes),
+  other escape sequences, C0/C1 controls, and Unicode bidi overrides and
+  isolates.
+- **Profile lock.** Before opening, the CLI probes the core's `accounts.lock`
+  and exits with a clear message if the desktop app or another `velta` holds it.
+  The probe releases the lock immediately so the core can take it.
+- **Images (`graphics`).** Decoding is pure Rust, in memory, with no temp files:
+  at most 16 MiB per file, 4096x4096 pixels, and a 128 MiB decoder allocation
+  cap. Previews are never automatic; they only appear after `p`, so contact
+  requests never show images unasked.
+
+## Tests
+
+```sh
+cargo test --manifest-path packages/velta-cli/Cargo.toml --no-default-features
+cargo test --manifest-path packages/velta-cli/Cargo.toml --features graphics
+```

@@ -22,6 +22,7 @@ desktop.ini
 !velta-app/src-tauri/Cargo.lock
 !velta-kmp/native/rpc-shim/Cargo.lock
 !packages/velta-xfer/Cargo.lock
+!packages/velta-cli/Cargo.lock
 # vello_cpu paint bench; keep the lock that produced results.json.
 !rust-ui/Cargo.lock
 
