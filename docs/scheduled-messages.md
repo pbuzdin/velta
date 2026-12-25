@@ -84,6 +84,12 @@ sends while a tab is open (the UI says so).
 
 - One alarm (`ScheduledAlarm.kt`) for the earliest pending/retry time,
   re-armed by Rust after every op and by Kotlin from the file.
+- A sealed queue cannot be read by Kotlin. Rust keeps the wake time in plain
+  text beside it (`scheduled-next`), or `none` when there is nothing to wake
+  for (the alarm is cancelled). Sealed without that file means it was not
+  written yet: Kotlin tries again in 15 min.
+- App locked in a cold process: the run cannot send, posts the "open Velta"
+  notification and moves a due `scheduled-next` 15 min ahead.
 - `setExactAndAllowWhileIdle(RTC_WAKEUP)` when `canScheduleExactAlarms()`
   (always true below Android 12), else `setAndAllowWhileIdle`.
 - Manifest: `SCHEDULE_EXACT_ALARM` (user-grantable, off by default on 14+),

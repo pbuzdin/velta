@@ -257,6 +257,25 @@ test("Android: exact alarm permission and receiver wiring", () => {
   assert.match(lib, /scheduled::scheduled_op/);
 });
 
+test("Android: a sealed queue with nothing due cancels the alarm", () => {
+  const rs = src("velta-app/src-tauri/src/scheduled.rs");
+  const kt = src("velta-app/src-tauri/gen/android/app/src/main/java/org/velta/ScheduledAlarm.kt");
+  // Both sides must agree on the marker; the retry is only for a missing file.
+  const marker = rs.match(/const NO_WAKE: &str = "([^"]+)"/)?.[1];
+  assert.ok(marker);
+  assert.equal(kt.match(/const val NO_WAKE = "([^"]+)"/)?.[1], marker);
+  const wakeAt = kt.slice(kt.indexOf("fun wakeAt("), kt.indexOf("private fun pending("));
+  assert.match(wakeAt, /if \(recorded == NO_WAKE\) return null[\s\S]*SEALED_RETRY_MS/);
+  assert.match(kt, /wakeAt\(AppFiles\.read\(context, NEXT_FILE\), AppFiles\.read\(context, FILE\)/);
+  assert.match(kt, /if \(next == null\) \{ am\.cancel\(pi\); return \}/);
+});
+
+test("Android: a locked cold start defers the wake although the core channel never opens", () => {
+  const rs = src("velta-app/src-tauri/src/scheduled.rs");
+  const run = rs.slice(rs.indexOf("pub async fn run_due("), rs.indexOf("pub async fn scheduled_run_due("));
+  assert.match(run, /android_core_tx\([^;]*?\.await else \{[\s\S]*?store_seal::app_locked\(\)[\s\S]*?return locked\(\);[\s\S]*?core rpc channel not ready/);
+});
+
 test("list UI renders rows, status and actions (escaped)", async () => {
   const { installChatViewGlobals, installFakeDocument } = await import("./helpers/fake-dom.mjs");
   installChatViewGlobals();
