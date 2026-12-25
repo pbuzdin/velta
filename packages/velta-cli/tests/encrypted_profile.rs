@@ -83,3 +83,40 @@ async fn waiting_for_delivery_ends_on_the_event_or_the_timeout() {
     wait_sent(&ctx, &events, id.to_u32(), long).await.unwrap();
     assert!(started.elapsed() < Duration::from_secs(30));
 }
+
+/// Paging back after the oldest loaded message was deleted must return the
+/// messages before it, not the newest ones again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn older_messages_survive_a_deleted_anchor() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = open_keyed(dir.path()).await;
+    let mut ids = Vec::new();
+    let mut chat = None;
+    for i in 0..8 {
+        let mut msg = Message::new(Viewtype::Text);
+        msg.set_text(format!("m{i}"));
+        let id = add_device_msg(&ctx, None, Some(&mut msg)).await.unwrap();
+        chat.get_or_insert(Message::load_from_db(&ctx, id).await.unwrap().get_chat_id());
+        ids.push(id);
+    }
+    let chat = chat.unwrap().to_u32();
+    let loaded = messages(&ctx, chat, 3, None).await.unwrap();
+    assert_eq!(loaded.len(), 3);
+    let anchor = loaded[0].clone();
+
+    let older = velta_cli::core_client::older_messages(&ctx, chat, 3, &anchor)
+        .await
+        .unwrap();
+    let texts: Vec<_> = older.iter().map(|m| m.text.clone()).collect();
+    assert_eq!(texts, ["m2", "m3", "m4"]);
+
+    deltachat::message::delete_msgs(&ctx, &[ids[5]])
+        .await
+        .unwrap();
+    let older = velta_cli::core_client::older_messages(&ctx, chat, 3, &anchor)
+        .await
+        .unwrap();
+    let texts: Vec<_> = older.iter().map(|m| m.text.clone()).collect();
+    assert_eq!(texts, ["m2", "m3", "m4"]);
+    assert!(older.iter().all(|m| !loaded.iter().any(|l| l.id == m.id)));
+}

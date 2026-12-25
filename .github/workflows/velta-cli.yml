@@ -12,12 +12,14 @@ on:
     paths:
       - 'packages/velta-cli/**'
       - 'packages/db-key-core/**'
+      - 'packages/attachment-crypto/**'
       - 'core/**'
       - '.github/workflows/velta-cli.yml'
   pull_request:
     paths:
       - 'packages/velta-cli/**'
       - 'packages/db-key-core/**'
+      - 'packages/attachment-crypto/**'
       - 'core/**'
       - '.github/workflows/velta-cli.yml'
 
@@ -76,3 +78,35 @@ jobs:
 
       - name: Clippy (graphics)
         run: cargo clippy --locked --features graphics --all-targets --no-deps -- -D warnings
+
+  # The crate has its own Cargo.lock and target-specific dependencies (macOS
+  # needs socket2's "all" feature), so build it on macOS and Windows too.
+  build:
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: packages/velta-cli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (moving branch, Dependabot updates)
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: packages/velta-cli
+          shared-key: velta-cli
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Build (no graphics, default)
+        run: cargo build --locked --no-default-features
+
+      - name: Build (graphics)
+        run: cargo build --locked --features graphics

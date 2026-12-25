@@ -20,11 +20,21 @@ use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wra
 use ratatui::Terminal;
 
 use crate::cli::Cli;
-use crate::core_client::{self, ChatRow, Client, MsgRow};
+use deltachat::chat::ChatId;
+use deltachat::Event as CoreEvent;
+use deltachat::EventEmitter;
+use deltachat::EventType;
+
+use crate::core_client::{self, ChatRow, Client, MsgRow, SendOutcome};
 
 const PAGE: usize = 50;
 /// Most composer lines shown at once.
 const COMPOSER_LINES: usize = 5;
+/// Longest time one pass spends taking core events off the queue.
+const EVENT_DRAIN_BUDGET: Duration = Duration::from_millis(20);
+/// Shortest gap between two event-driven reloads, so a long sync costs a few
+/// reloads per second instead of one per event burst.
+const RELOAD_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Focus {
@@ -46,6 +56,8 @@ struct App {
     graphics_on: bool,
     preview: Option<Preview>,
     quit: bool,
+    /// A message sent from here that the relay has not accepted yet.
+    pending_send: Option<u32>,
 }
 
 enum Preview {
@@ -61,6 +73,9 @@ struct TerminalGuard;
 impl TerminalGuard {
     fn enter() -> Result<(Self, Term)> {
         enable_raw_mode()?;
+        // Created before the next step, so a failure there still leaves raw
+        // mode through `Drop`.
+        let guard = Self;
         execute!(stdout(), EnterAlternateScreen)?;
         // Without this a paste arrives as key presses: its first newline sends
         // and the rest runs as commands. crossterm parses pastes on Unix only;
@@ -68,7 +83,7 @@ impl TerminalGuard {
         #[cfg(unix)]
         execute!(stdout(), crossterm::event::EnableBracketedPaste)?;
         let term = Terminal::new(CrosstermBackend::new(stdout()))?;
-        Ok((Self, term))
+        Ok((guard, term))
     }
 }
 
@@ -126,6 +141,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         graphics_on,
         preview: None,
         quit: false,
+        pending_send: None,
     };
     #[cfg(feature = "graphics")]
     if let Some(g) = &gfx {
@@ -178,14 +194,14 @@ async fn reload_msgs(app: &mut App, client: &Client) -> Result<()> {
 }
 
 async fn load_older(app: &mut App, client: &Client) -> Result<()> {
-    let (Some(chat), Some(oldest)) = (
-        selected_chat(app).map(|c| c.id),
-        app.msgs.first().map(|m| m.id),
-    ) else {
+    let (Some(chat), Some(oldest)) = (selected_chat(app).map(|c| c.id), app.msgs.first().cloned())
+    else {
         return Ok(());
     };
     let ctx = client.context(app.account)?;
-    let mut older = core_client::messages(&ctx, chat, PAGE, Some(oldest)).await?;
+    let mut older = core_client::older_messages(&ctx, chat, PAGE, &oldest).await?;
+    // Never show a message twice, whatever happened to the anchor.
+    older.retain(|m| !app.msgs.iter().any(|have| have.id == m.id));
     if older.is_empty() {
         app.status = "start of chat".into();
         return Ok(());
@@ -193,6 +209,93 @@ async fn load_older(app: &mut App, client: &Client) -> Result<()> {
     older.append(&mut app.msgs);
     app.msgs = older;
     Ok(())
+}
+
+/// What the queued core events ask the TUI to refresh.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+struct Refresh {
+    chats: bool,
+    msgs: bool,
+}
+
+impl Refresh {
+    fn merge(&mut self, other: Refresh) {
+        self.chats |= other.chats;
+        self.msgs |= other.msgs;
+    }
+
+    fn any(self) -> bool {
+        self.chats || self.msgs
+    }
+}
+
+/// Which panes a core event can change. Log lines, connectivity and progress
+/// events change nothing on screen and cause no reload.
+fn refresh_for(ev: &CoreEvent, account: Option<u32>, open_chat: Option<u32>) -> Refresh {
+    // Overflow is reported with account id 0 and means events were lost.
+    if matches!(ev.typ, EventType::EventChannelOverflow { .. }) {
+        return Refresh {
+            chats: true,
+            msgs: true,
+        };
+    }
+    if account.is_some_and(|id| ev.id != id) {
+        return Refresh::default();
+    }
+    let both = Refresh {
+        chats: true,
+        msgs: true,
+    };
+    let in_open_chat =
+        |chat: ChatId| open_chat.is_some() && chat.to_u32() == open_chat.unwrap_or(0);
+    match ev.typ {
+        EventType::IncomingMsg { chat_id, .. }
+        | EventType::MsgsChanged { chat_id, .. }
+        | EventType::ReactionsChanged { chat_id, .. }
+        | EventType::MsgDelivered { chat_id, .. }
+        | EventType::MsgFailed { chat_id, .. }
+        | EventType::MsgRead { chat_id, .. }
+        | EventType::MsgDeleted { chat_id, .. } => Refresh {
+            chats: true,
+            // chat_id 0 in MsgsChanged means "several chats".
+            msgs: chat_id.to_u32() == 0 || in_open_chat(chat_id),
+        },
+        EventType::MsgsNoticed(chat_id) | EventType::ChatModified(chat_id) => Refresh {
+            chats: true,
+            msgs: in_open_chat(chat_id),
+        },
+        EventType::ChatDeleted { chat_id } => Refresh {
+            chats: true,
+            msgs: in_open_chat(chat_id),
+        },
+        EventType::IncomingMsgBunch
+        | EventType::ChatlistChanged
+        | EventType::ContactsChanged(_) => both,
+        EventType::ChatlistItemChanged { chat_id } => Refresh {
+            chats: true,
+            msgs: chat_id.is_none_or(in_open_chat),
+        },
+        _ => Refresh::default(),
+    }
+}
+
+/// Take the events already queued, within a time budget. Never waits for new
+/// ones, so a flood of events cannot hold the loop.
+fn drain_events(
+    emitter: &EventEmitter,
+    account: Option<u32>,
+    open_chat: Option<u32>,
+    pending_send: &mut Option<u32>,
+    status: &mut String,
+) -> Refresh {
+    let end = Instant::now() + EVENT_DRAIN_BUDGET;
+    let mut refresh = Refresh::default();
+    while Instant::now() < end {
+        let Ok(ev) = emitter.try_recv() else { break };
+        refresh.merge(refresh_for(&ev, account, open_chat));
+        note_send_result(&ev, account, pending_send, status);
+    }
+    refresh
 }
 
 async fn event_loop(
@@ -205,12 +308,20 @@ async fn event_loop(
     reload_msgs(app, client).await?;
     let mut input = EventStream::new();
     let emitter = client.accounts.get_event_emitter();
+    let mut pending = Refresh::default();
+    let mut last_reload = Instant::now();
     loop {
         term.draw(|f| draw(f, app))?;
         if app.quit {
             return Ok(());
         }
+        let account = client.context(app.account).ok().map(|c| c.get_id());
+        // Reload at most every RELOAD_INTERVAL; until then keep collecting.
+        let reload_at = last_reload + RELOAD_INTERVAL;
         tokio::select! {
+            // Keyboard and paste first, so a flood of core events cannot
+            // starve input.
+            biased;
             ev = input.next() => {
                 match ev {
                     Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => {
@@ -223,13 +334,60 @@ async fn event_loop(
                 }
             }
             ev = emitter.recv() => {
-                if ev.is_none() { continue; }
-                // Coalesce bursts so a flood of events costs one reload.
-                while let Ok(Some(_)) = tokio::time::timeout(std::time::Duration::from_millis(50), emitter.recv()).await {}
+                if let Some(ev) = ev {
+                    let open = selected_chat(app).map(|c| c.id);
+                    pending.merge(refresh_for(&ev, account, open));
+                    let mut id = app.pending_send;
+                    note_send_result(&ev, account, &mut id, &mut app.status);
+                    app.pending_send = id;
+                }
+            }
+            _ = tokio::time::sleep_until(reload_at.into()), if pending.any() => {}
+        }
+        let open = selected_chat(app).map(|c| c.id);
+        let mut id = app.pending_send;
+        pending.merge(drain_events(
+            &emitter,
+            account,
+            open,
+            &mut id,
+            &mut app.status,
+        ));
+        app.pending_send = id;
+        if pending.any() && Instant::now() >= last_reload + RELOAD_INTERVAL {
+            if pending.chats {
                 reload_chats(app, client).await?;
+            }
+            if pending.msgs || pending.chats {
+                // The chat list reload can move the selection to another chat.
                 reload_msgs(app, client).await?;
             }
+            pending = Refresh::default();
+            last_reload = Instant::now();
         }
+    }
+}
+
+fn note_send_result(
+    ev: &CoreEvent,
+    account: Option<u32>,
+    pending_send: &mut Option<u32>,
+    status: &mut String,
+) {
+    let Some(id) = *pending_send else { return };
+    if account.is_some_and(|a| ev.id != a) {
+        return;
+    }
+    match ev.typ {
+        EventType::MsgDelivered { msg_id, .. } if msg_id.to_u32() == id => {
+            *status = format!("sent message {id}");
+            *pending_send = None;
+        }
+        EventType::MsgFailed { msg_id, .. } if msg_id.to_u32() == id => {
+            *status = format!("message {id} was not sent");
+            *pending_send = None;
+        }
+        _ => {}
     }
 }
 
@@ -278,8 +436,24 @@ async fn handle_key(
                         selected_chat(app).map(|c| c.id),
                         client.context(app.account),
                     ) {
+                        app.pending_send = None;
                         match core_client::send_text(&ctx, chat, text).await {
-                            Ok(_) => app.status = "sent".into(),
+                            // Queued is not sent: say so until the relay accepts it.
+                            Ok(id) => match core_client::send_outcome(&ctx, id).await {
+                                Ok(SendOutcome::Delivered) => {
+                                    app.status = format!("sent message {id}");
+                                }
+                                Ok(SendOutcome::Failed(e)) => {
+                                    app.status = format!(
+                                        "message {id} was not sent: {}",
+                                        crate::security::sanitize_line(&e)
+                                    );
+                                }
+                                _ => {
+                                    app.status = format!("message {id} queued, not sent yet");
+                                    app.pending_send = Some(id);
+                                }
+                            },
                             Err(e) => app.status = format!("send failed: {e:#}"),
                         }
                         reload_msgs(app, client).await?;
@@ -420,6 +594,14 @@ async fn preview(
     app.preview = Some(Preview::Text(placeholder));
 }
 
+/// Rows the composer text takes once wrapped to `width` columns.
+fn composer_rows(text: &str, width: u16) -> usize {
+    Paragraph::new(text.to_string())
+        .wrap(Wrap { trim: false })
+        .line_count(width)
+        .max(1)
+}
+
 fn timeline_lines(app: &App) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for m in &app.msgs {
@@ -452,7 +634,8 @@ fn timeline_lines(app: &App) -> Vec<Line<'static>> {
 
 fn draw(f: &mut ratatui::Frame, app: &mut App) {
     // A paste can hold several lines; show the last ones.
-    let composer_lines = app.composer.split('\n').count();
+    let composer_width = f.area().width.saturating_sub(2);
+    let composer_lines = composer_rows(&app.composer, composer_width);
     let shown_lines = composer_lines.min(COMPOSER_LINES);
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -521,7 +704,12 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     } else {
         let lines = timeline_lines(app);
         let height = inner.height as usize;
-        let max_scroll = lines.len().saturating_sub(height);
+        // Count rows after wrapping: a long message takes several rows, and
+        // counting logical lines left the newest messages below the view.
+        let total = Paragraph::new(lines.clone())
+            .wrap(Wrap { trim: false })
+            .line_count(inner.width);
+        let max_scroll = total.saturating_sub(height);
         let up = app.scroll_up.min(max_scroll);
         app.scroll_up = up;
         let offset = max_scroll - up;
@@ -531,20 +719,22 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         f.render_widget(para, inner);
     }
 
-    let composer = Paragraph::new(app.composer.clone()).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(if app.focus == Focus::Compose {
-                " Compose (Enter send, Esc cancel) "
-            } else {
-                " Compose (i) "
-            })
-            .border_style(if app.focus == Focus::Compose {
-                active
-            } else {
-                Style::default()
-            }),
-    );
+    let composer = Paragraph::new(app.composer.clone())
+        .wrap(Wrap { trim: false })
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(if app.focus == Focus::Compose {
+                    " Compose (Enter send, Esc cancel) "
+                } else {
+                    " Compose (i) "
+                })
+                .border_style(if app.focus == Focus::Compose {
+                    active
+                } else {
+                    Style::default()
+                }),
+        );
     let hidden = (composer_lines - shown_lines).min(u16::MAX as usize) as u16;
     f.render_widget(composer.scroll((hidden, 0)), rows[1]);
 
@@ -590,6 +780,7 @@ mod tests {
             graphics_on: false,
             preview: None,
             quit: false,
+            pending_send: None,
         }
     }
 
@@ -656,5 +847,128 @@ mod tests {
         assert!(types_text(&key(KeyModifiers::CONTROL | KeyModifiers::ALT)));
         assert!(!types_text(&key(KeyModifiers::CONTROL)));
         assert!(!types_text(&key(KeyModifiers::ALT)));
+    }
+
+    fn core_event(id: u32, typ: EventType) -> CoreEvent {
+        CoreEvent { id, typ }
+    }
+
+    #[test]
+    fn log_and_progress_events_do_not_reload() {
+        for typ in [
+            EventType::Info("imap".into()),
+            EventType::Warning("w".into()),
+            EventType::Error("e".into()),
+            EventType::ConnectivityChanged,
+            EventType::SmtpConnected("s".into()),
+        ] {
+            assert_eq!(
+                refresh_for(&core_event(1, typ), Some(1), Some(10)),
+                Refresh::default()
+            );
+        }
+    }
+
+    #[test]
+    fn message_events_reload_only_what_they_change() {
+        let incoming = core_event(
+            1,
+            EventType::IncomingMsg {
+                chat_id: ChatId::new(10),
+                msg_id: deltachat::message::MsgId::new(5),
+            },
+        );
+        assert_eq!(
+            refresh_for(&incoming, Some(1), Some(10)),
+            Refresh {
+                chats: true,
+                msgs: true
+            }
+        );
+        // Another chat: the list changes, the open timeline does not.
+        assert_eq!(
+            refresh_for(&incoming, Some(1), Some(11)),
+            Refresh {
+                chats: true,
+                msgs: false
+            }
+        );
+        // Another account: nothing.
+        assert_eq!(
+            refresh_for(&incoming, Some(2), Some(10)),
+            Refresh::default()
+        );
+        let delivered = core_event(
+            1,
+            EventType::MsgDelivered {
+                chat_id: ChatId::new(10),
+                msg_id: deltachat::message::MsgId::new(5),
+            },
+        );
+        assert!(refresh_for(&delivered, Some(1), Some(10)).msgs);
+        assert!(refresh_for(&core_event(1, EventType::ChatlistChanged), Some(1), None).chats);
+        // Lost events: reload everything, whatever the account.
+        assert_eq!(
+            refresh_for(
+                &core_event(0, EventType::EventChannelOverflow { n: 3 }),
+                Some(1),
+                Some(10)
+            ),
+            Refresh {
+                chats: true,
+                msgs: true
+            }
+        );
+    }
+
+    #[test]
+    fn wrapped_long_messages_keep_the_newest_in_view() {
+        let mut app = sample_app();
+        app.msgs = (1..=6)
+            .map(|i| MsgRow {
+                id: i,
+                chat_id: 10,
+                from: "Alice".into(),
+                outgoing: false,
+                timestamp: 1_700_000_000,
+                text: format!("{} end{i}", "word ".repeat(60)),
+                attachment: None,
+                image_path: None,
+                is_image: false,
+                mention: None,
+            })
+            .collect();
+        let text = render(&mut app);
+        assert!(text.contains("end6"), "{text}");
+        // Scrolling up reaches the oldest message.
+        app.scroll_up = usize::MAX / 2;
+        let text = render(&mut app);
+        assert!(text.contains("Alice"), "{text}");
+        assert!(!text.contains("end6"), "{text}");
+    }
+
+    #[test]
+    fn delivery_updates_the_queued_status() {
+        let mut pending = Some(7);
+        let mut status = "message 7 queued, not sent yet".to_string();
+        let other = core_event(
+            1,
+            EventType::MsgDelivered {
+                chat_id: ChatId::new(10),
+                msg_id: deltachat::message::MsgId::new(8),
+            },
+        );
+        note_send_result(&other, Some(1), &mut pending, &mut status);
+        assert_eq!(pending, Some(7));
+        let mine = core_event(
+            1,
+            EventType::MsgDelivered {
+                chat_id: ChatId::new(10),
+                msg_id: deltachat::message::MsgId::new(7),
+            },
+        );
+        note_send_result(&mine, Some(1), &mut pending, &mut status);
+        assert_eq!(pending, None);
+        assert_eq!(status, "sent message 7");
     }
 }

@@ -222,7 +222,13 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
             if cli.json {
                 print_json(&json!({"qr": data}));
             } else {
-                print!("{}", crate::qr::render_half_blocks(&data)?);
+                let qr = crate::qr::render_half_blocks(&data)?;
+                // Colours only on a terminal; redirected output stays plain.
+                if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                    print!("{}", crate::qr::with_fixed_colors(&qr));
+                } else {
+                    print!("{qr}");
+                }
                 println!("{}", sanitize_line(&data));
             }
         }

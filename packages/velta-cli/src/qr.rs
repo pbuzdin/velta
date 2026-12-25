@@ -42,6 +42,20 @@ pub fn render_half_blocks(data: &str) -> Result<String> {
     Ok(out)
 }
 
+/// The same code with explicit colours: white foreground on black background,
+/// so light modules are white and dark modules black on light and dark
+/// terminal themes alike. Without this the code is inverted on light themes.
+/// Every line ends with a reset so the colours do not leak.
+pub fn with_fixed_colors(qr: &str) -> String {
+    let mut out = String::with_capacity(qr.len() + qr.lines().count() * 12);
+    for line in qr.lines() {
+        out.push_str("\x1b[97;40m");
+        out.push_str(line);
+        out.push_str("\x1b[0m\n");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +78,17 @@ mod tests {
             matches!(lines[1].chars().nth(2), Some(' ') | Some('▄')),
             "finder corner is dark"
         );
+    }
+
+    #[test]
+    fn fixed_colors_wrap_every_line_and_reset() {
+        let s = render_half_blocks("OPENPGP4FPR:0123456789").unwrap();
+        let c = with_fixed_colors(&s);
+        let lines: Vec<&str> = c.lines().collect();
+        assert_eq!(lines.len(), s.lines().count());
+        for (plain, colored) in s.lines().zip(&lines) {
+            assert_eq!(*colored, format!("\x1b[97;40m{plain}\x1b[0m"));
+        }
     }
 
     #[test]

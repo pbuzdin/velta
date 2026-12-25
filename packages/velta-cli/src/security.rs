@@ -232,16 +232,42 @@ fn prompt_tty_available() -> bool {
     File::open("/dev/tty").is_ok()
 }
 
+/// The databases of the accounts that accounts.toml names, as the desktop
+/// shell sees them. Other subdirectories with a dc.db (leftovers, copies)
+/// are not accounts: the core never opens them, so they must not decide
+/// whether a key is needed or block the profile.
+fn listed_account_dbs(root: &Path, backups: &[&str]) -> Vec<PathBuf> {
+    let dbs = velta_dbkey::account_dbs(root, backups, &|_| {});
+    let listed = std::fs::read_to_string(root.join("accounts.toml"))
+        .ok()
+        .and_then(|s| s.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("accounts")?.as_array().cloned());
+    let Some(listed) = listed else {
+        // Unreadable or unexpected file: check every database, as before.
+        return dbs;
+    };
+    let dirs: Vec<PathBuf> = listed
+        .iter()
+        .filter_map(|a| Some(PathBuf::from(a.get("dir")?.as_str()?)))
+        .collect();
+    dbs.into_iter()
+        .filter(|db| {
+            db.parent()
+                .is_some_and(|d| dirs.iter().any(|n| root.join(n) == d))
+        })
+        .collect()
+}
+
 /// Does any account database under `root` need a key?
 pub fn has_encrypted_db(root: &Path) -> bool {
-    velta_dbkey::account_dbs(root, &["plain.bak"], &|_| {})
+    listed_account_dbs(root, &["plain.bak"])
         .iter()
         .any(|db| db.is_file() && !velta_dbkey::opens(db, None))
 }
 
-/// Does `key` open every encrypted database under `root`?
+/// Does `key` open every encrypted account database under `root`?
 pub fn key_opens_all(root: &Path, key: &DbKey) -> bool {
-    velta_dbkey::account_dbs(root, &["plain.bak"], &|_| {})
+    listed_account_dbs(root, &["plain.bak"])
         .iter()
         .filter(|db| db.is_file() && !velta_dbkey::opens(db, None))
         .all(|db| velta_dbkey::opens(db, Some(key.hex())))
@@ -254,14 +280,11 @@ pub fn key_opens_all(root: &Path, key: &DbKey) -> bool {
 /// database. While a marker is set the app may still roll back to `plain.bak`,
 /// which would drop whatever the CLI had written.
 pub fn ensure_upgrade_finished(accounts_root: &Path) -> Result<()> {
-    let listed = std::fs::read_to_string(accounts_root.join("accounts.toml"))
-        .context("reading accounts.toml")?;
-    for db in velta_dbkey::account_dbs(accounts_root, &["plain.bak", "oldkey.bak"], &|_| {}) {
-        // The app only repairs accounts that accounts.toml names.
-        let account = db.parent().and_then(|d| d.file_name()?.to_str());
-        if !account.is_some_and(|name| listed.contains(name)) {
-            continue;
-        }
+    if !accounts_root.join("accounts.toml").is_file() {
+        bail!("reading accounts.toml: no such file");
+    }
+    // The app only repairs accounts that accounts.toml names.
+    for db in listed_account_dbs(accounts_root, &["plain.bak", "oldkey.bak"]) {
         let has = |suffix: &str| {
             std::fs::metadata(velta_dbkey::sibling(&db, suffix)).is_ok_and(|m| m.len() > 0)
         };
@@ -391,7 +414,11 @@ mod tests {
     fn unfinished_upgrades_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        std::fs::write(root.join("accounts.toml"), "dir = \"acc1\"").unwrap();
+        std::fs::write(
+            root.join("accounts.toml"),
+            "[[accounts]]\nid = 1\ndir = \"acc1\"\n",
+        )
+        .unwrap();
         let (db, unlisted) = (root.join("acc1/dc.db"), root.join("old2/dc.db"));
         for d in [&db, &unlisted] {
             std::fs::create_dir(d.parent().unwrap()).unwrap();
@@ -412,6 +439,26 @@ mod tests {
         ensure_upgrade_finished(root).unwrap();
         std::fs::remove_file(&marker).unwrap();
         ensure_upgrade_finished(root).unwrap();
+    }
+
+    #[test]
+    fn key_check_ignores_databases_that_are_not_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("accounts.toml"),
+            "[[accounts]]\nid = 1\ndir = \"acc1\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("acc1")).unwrap();
+        // An empty file is a valid empty plaintext SQLite database.
+        std::fs::write(root.join("acc1/dc.db"), b"").unwrap();
+        // A leftover encrypted database that accounts.toml does not name.
+        std::fs::create_dir(root.join("stray")).unwrap();
+        std::fs::write(root.join("stray/dc.db"), [0x42u8; 64]).unwrap();
+        assert!(!has_encrypted_db(root));
+        let key = DbKey::parse(&"ab".repeat(32)).unwrap();
+        assert!(key_opens_all(root, &key));
     }
 
     #[test]

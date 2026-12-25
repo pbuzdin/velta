@@ -9,7 +9,7 @@ while read -r id _; do
   args+=(--ignore "$id")
 done < "$root/tools/audit-allowlist.txt"
 rc=0
-for d in velta-app/src-tauri velta-kmp/native/rpc-shim; do
+for d in velta-app/src-tauri velta-kmp/native/rpc-shim packages/velta-cli; do
   echo "== cargo audit: $d"
   cargo audit --file "$root/$d/Cargo.lock" "${args[@]}" || rc=1
 done

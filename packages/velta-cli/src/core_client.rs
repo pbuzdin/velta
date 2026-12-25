@@ -180,11 +180,13 @@ impl Client {
             let Some(ctx) = self.accounts.get_account(id) else {
                 continue;
             };
-            let addr = ctx.get_config(Config::Addr).await?.unwrap_or_default();
-            let name = ctx
-                .get_config(Config::Displayname)
-                .await?
-                .unwrap_or_default();
+            // Sanitized here so `--json` output is clean too.
+            let addr = sanitize_line(&ctx.get_config(Config::Addr).await?.unwrap_or_default());
+            let name = sanitize_line(
+                &ctx.get_config(Config::Displayname)
+                    .await?
+                    .unwrap_or_default(),
+            );
             out.push(json!({
                 "id": id,
                 "addr": addr,
@@ -360,6 +362,69 @@ pub async fn messages(
         }
     }
     Ok(rows)
+}
+
+async fn chat_msg_ids(ctx: &Context, chat: u32) -> Result<Vec<MsgId>> {
+    let cid = ChatId::new(chat);
+    if cid.is_special() {
+        bail!("{chat} is not a chat id");
+    }
+    Chat::load_from_db(ctx, cid)
+        .await
+        .with_context(|| format!("no chat with id {chat}"))?;
+    Ok(get_chat_msgs(ctx, cid)
+        .await?
+        .into_iter()
+        .filter_map(|it| match it {
+            deltachat::chat::ChatItem::Message { msg_id } => Some(msg_id),
+            _ => None,
+        })
+        .collect())
+}
+
+async fn rows_for(ctx: &Context, ids: &[MsgId]) -> Result<Vec<MsgRow>> {
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(msg) = Message::load_from_db_optional(ctx, *id).await? {
+            rows.push(msg_row(ctx, &msg).await);
+        }
+    }
+    Ok(rows)
+}
+
+/// The `limit` messages just before `anchor` in chat order (timestamp, id).
+/// If `anchor` was deleted meanwhile, the messages before where it was are
+/// returned, so paging back never repeats messages already shown.
+pub async fn older_messages(
+    ctx: &Context,
+    chat: u32,
+    limit: usize,
+    anchor: &MsgRow,
+) -> Result<Vec<MsgRow>> {
+    let ids = chat_msg_ids(ctx, chat).await?;
+    let end = match ids.iter().position(|m| m.to_u32() == anchor.id) {
+        Some(i) => i,
+        None => {
+            // Sorted by (timestamp, id): find the first message after the anchor.
+            let key = (anchor.timestamp, anchor.id);
+            let (mut lo, mut hi) = (0, ids.len());
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let ts = Message::load_from_db_optional(ctx, ids[mid])
+                    .await?
+                    .map(|m| m.get_timestamp())
+                    .unwrap_or(i64::MIN);
+                if (ts, ids[mid].to_u32()) <= key {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        }
+    };
+    let start = end.saturating_sub(limit);
+    rows_for(ctx, &ids[start..end]).await
 }
 
 pub async fn send_text(ctx: &Context, chat: u32, text: String) -> Result<u32> {

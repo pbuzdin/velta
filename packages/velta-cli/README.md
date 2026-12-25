@@ -72,6 +72,11 @@ terminal with bracketed paste and does not work on Windows, where a paste still
 arrives as key presses.
 
 The loop sleeps on terminal input and core events, so idle CPU stays near zero.
+Only events that change the chat list or the open timeline cause a reload, and
+reloads happen at most every 250 ms. Keyboard input is handled before queued core
+events, and taking events off the queue is capped at 20 ms per pass, so typing
+stays responsive during a large sync. A message sent from the composer shows
+`queued, not sent yet` until the relay accepts it.
 A panic hook restores the terminal.
 
 ## Security
