@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use anyhow::{bail, Result};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 
 use crate::core_client::{self, Client, SendOutcome};
@@ -82,7 +82,43 @@ pub enum Command {
         name: Option<String>,
     },
     /// Launch the interactive terminal UI.
-    Tui,
+    Tui {
+        /// Pane layout: `auto` uses one pane below 80 columns and the
+        /// two-pane split from 80 columns up; `split` and `single` force one.
+        #[arg(long, value_enum, default_value = "auto", value_name = "LAYOUT")]
+        layout: LayoutMode,
+    },
+}
+
+/// TUI pane layout preference (`--layout`).
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LayoutMode {
+    /// Single pane below 80 columns, two-pane split from 80 columns up.
+    #[default]
+    Auto,
+    /// Always the two-pane split (chat list | messages).
+    Split,
+    /// Always one pane: the chat list, or the open chat.
+    Single,
+}
+
+impl LayoutMode {
+    /// Next preference of the in-TUI toggle: auto -> single -> split -> auto.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Single,
+            Self::Single => Self::Split,
+            Self::Split => Self::Auto,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Split => "split",
+            Self::Single => "single",
+        }
+    }
 }
 
 impl Cli {
@@ -295,7 +331,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
                 );
             }
         }
-        Command::Tui => {
+        Command::Tui { .. } => {
             crate::tui::run(cli, client).await?;
         }
     }
@@ -366,7 +402,12 @@ mod tests {
     fn flags_work_after_subcommand() {
         let cli = Cli::try_parse_from(["velta", "tui", "--no-graphics", "--db-key-stdin"]).unwrap();
         assert!(cli.no_graphics && cli.db_key_stdin);
-        assert!(matches!(cli.command, Command::Tui));
+        assert!(matches!(
+            cli.command,
+            Command::Tui {
+                layout: LayoutMode::Auto
+            }
+        ));
         let cli = Cli::try_parse_from(["velta", "qr", "7"]).unwrap();
         assert!(matches!(cli.command, Command::Qr { chat_id: Some(7) }));
     }
@@ -410,6 +451,33 @@ mod tests {
         // Exactly one of --auto / --relay.
         assert!(Cli::try_parse_from(["velta", "create"]).is_err());
         assert!(Cli::try_parse_from(["velta", "create", "--auto", "--relay", "x.org"]).is_err());
+    }
+
+    #[test]
+    fn tui_layout_flag() {
+        let layout = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Command::Tui { layout } => layout,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(layout(&["velta", "tui"]), LayoutMode::Auto);
+        assert_eq!(
+            layout(&["velta", "tui", "--layout", "auto"]),
+            LayoutMode::Auto
+        );
+        assert_eq!(
+            layout(&["velta", "tui", "--layout", "split"]),
+            LayoutMode::Split
+        );
+        assert_eq!(
+            layout(&["velta", "tui", "--layout=single"]),
+            LayoutMode::Single
+        );
+        assert!(Cli::try_parse_from(["velta", "tui", "--layout", "wide"]).is_err());
+        // Only the TUI takes --layout.
+        assert!(Cli::try_parse_from(["velta", "chats", "--layout", "single"]).is_err());
+        assert_eq!(LayoutMode::Auto.next(), LayoutMode::Single);
+        assert_eq!(LayoutMode::Single.next(), LayoutMode::Split);
+        assert_eq!(LayoutMode::Split.next(), LayoutMode::Auto);
     }
 
     #[test]

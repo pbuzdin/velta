@@ -65,7 +65,8 @@ velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics]
   qr [chat-id]             invite / verify QR as Unicode half-blocks
   create --auto | --relay HOST_OR_LINK [--name NAME]
                            create a new account
-  tui                      interactive two-pane UI
+  tui [--layout auto|split|single]
+                           interactive UI (two panes, or one pane on narrow terminals)
 ```
 
 `--data-dir` defaults to the desktop app's data dir (`~/.local/share/org.velta`
@@ -130,7 +131,41 @@ Other commands still refuse a missing profile.
 | `g`/`G`, Home/End | jump to top / bottom |
 | `PgUp` | load older messages |
 | `p` | preview the newest image in the open chat (placeholder without graphics); any key closes it |
+| `L` | cycle the layout: `auto` -> `single` -> `split` -> `auto` |
+| `?` | show the help overlay; any key closes it |
+| `Esc`, `b` | single-pane layout: from the message history, back to the chat list |
 | `q`, `Ctrl+C` | quit and restore the terminal |
+
+#### Layout and portrait phones
+
+`velta tui --layout auto|split|single` chooses the pane layout (default `auto`):
+
+- `auto`: one pane at a time below 80 columns (portrait phones in Termux,
+  narrow tmux splits), and the usual 30% / 70% split from 80 columns up. The
+  layout follows the terminal width, so resizing or rotating switches it.
+- `split`: always the two-pane split, as before.
+- `single`: always one pane, even on a wide terminal.
+
+`L` (Shift+L, outside the composer) cycles `auto` -> `single` -> `split` and
+shows the new layout in the status bar.
+
+In the single-pane layout:
+
+- The chat list fills the width, with no composer row. `Enter` opens the
+  selected chat and shows its message history; `l` or Right does the same.
+- The open chat shows its message history full width with the composer below
+  it. The pane title shows the chat name and `Esc: chats`.
+- `i` starts writing. In the composer, `Esc` goes back to the message history
+  (as in the split layout), and `Enter` sends and returns to the history.
+- From the message history, `Esc` or `b` goes back to the chat list. `h` or
+  Left also returns to the list, and `Tab` switches between the list and the
+  open chat.
+
+Below 80 columns the status bar shows short hints for the current view, for
+example `↑↓ select  Enter open  ? help  q quit` on the chat list and
+`Esc chats  i write  ↑↓ scroll  ? help` in a chat in the single-pane layout.
+The `?` help overlay sizes itself to the terminal and wraps its text. Below 20
+columns or 8 rows the TUI shows `Terminal too small` instead of the panes.
 
 Pasted text goes into the composer as text, line breaks included; it never sends
 and never runs as commands, and outside the composer it is ignored. This needs a
