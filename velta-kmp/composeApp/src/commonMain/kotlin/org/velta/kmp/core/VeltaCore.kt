@@ -793,6 +793,26 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         )
     }
 
+    /** #924 rpc-core getMessageRef: get_message_ref → 8 hex chars, or "" when
+     *  the message has no RFC 5322 Message-ID. */
+    suspend fun messageRef(accountId: Long, messageId: Long): String {
+        val r = client.call(
+            "get_message_ref",
+            RpcClient.params(RpcClient.param(accountId), RpcClient.param(messageId)),
+        )
+        return (r as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
+    }
+
+    /** #924 rpc-core findMessageByRef: find_message_by_ref → local id of the
+     *  message in [chatId] with this reference, or null. */
+    suspend fun findMessageByRef(accountId: Long, chatId: Long, ref: String): Long? {
+        val r = client.call(
+            "find_message_by_ref",
+            RpcClient.params(RpcClient.param(accountId), RpcClient.param(chatId), RpcClient.param(ref)),
+        )
+        return (r as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()?.takeIf { it > 0 }
+    }
+
     /** rpc-core getMessageInfo: get_message_info_object → (Message-ID, server URLs). */
     suspend fun messageInfoObject(accountId: Long, messageId: Long): Pair<String, List<String>> {
         val o = client.call(

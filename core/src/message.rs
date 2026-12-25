@@ -2389,5 +2389,82 @@ impl Viewtype {
     }
 }
 
+/// Velta #924: short cross-device reference of a message for "#m<8hex>"
+/// message mentions. The first 8 lowercase hex chars (first 4 bytes) of
+/// SHA-256 over the RFC 5322 Message-ID, which every member of a chat
+/// stores identically (unlike the device-local `msgs.id`). `None` when the
+/// message has no Message-ID.
+pub fn message_ref_hex(rfc724_mid: &str) -> Option<String> {
+    if rfc724_mid.is_empty() {
+        return None;
+    }
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(rfc724_mid.as_bytes());
+    Some(hex::encode(&digest[..4]))
+}
+
+/// Velta #924: accepts "3f9a1c02", "#m3F9A1C02" or "m3f9a1c02" and returns
+/// the lowercase 8 hex chars; `None` for anything else.
+pub fn normalize_message_ref(ref_hex: &str) -> Option<String> {
+    let s = ref_hex.trim();
+    let s = s
+        .strip_prefix("#m")
+        .or_else(|| s.strip_prefix("#M"))
+        .or_else(|| s.strip_prefix('m'))
+        .or_else(|| s.strip_prefix('M'))
+        .unwrap_or(s);
+    if s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(s.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Velta #924: the reference of one message (`get_message_ref`).
+pub async fn get_message_ref(context: &Context, msg_id: MsgId) -> Result<Option<String>> {
+    let Some(msg) = Message::load_from_db_optional(context, msg_id).await? else {
+        return Ok(None);
+    };
+    if msg.chat_id == ChatId::TRASH {
+        return Ok(None);
+    }
+    Ok(message_ref_hex(msg.rfc724_mid()))
+}
+
+/// Velta #924: local id of the visible message in `chat_id` whose reference
+/// is `ref_hex` (`find_message_by_ref`). Scoped to that one chat, so a
+/// reference never resolves to a message in another chat. On the rare
+/// 32-bit collision inside one chat the oldest message wins.
+pub async fn find_message_by_ref(
+    context: &Context,
+    chat_id: ChatId,
+    ref_hex: &str,
+) -> Result<Option<MsgId>> {
+    let Some(want) = normalize_message_ref(ref_hex) else {
+        return Ok(None);
+    };
+    if chat_id == ChatId::TRASH {
+        return Ok(None);
+    }
+    let rows: Vec<(MsgId, String)> = context
+        .sql
+        .query_map_vec(
+            "SELECT id, rfc724_mid FROM msgs
+              WHERE chat_id=? AND hidden=0 AND rfc724_mid!=''
+              ORDER BY timestamp, id",
+            (chat_id,),
+            |row| {
+                let id: MsgId = row.get(0)?;
+                let mid: String = row.get(1)?;
+                Ok((id, mid))
+            },
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .find(|(_, mid)| message_ref_hex(mid).as_deref() == Some(want.as_str()))
+        .map(|(id, _)| id))
+}
+
 #[cfg(test)]
 mod message_tests;

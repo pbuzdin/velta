@@ -14,6 +14,7 @@ import { escapeHtml, escapeAttr } from "./components.js";
 import { findBareLinks, trimLinkEnd } from "./bare-links.js";
 import { findHashtags } from "./hashtags.js";
 import { findMentions } from "./mentions.js";
+import { findMessageRefs } from "./msg-refs.js";
 import { parseInviteLink, inviteCardHtml, isShortInviteLink, shortInviteCardHtml } from "./invites.js";
 import { inviteLinkChipHtml } from "./invite-cards.js";
 import { xferCardHtml } from "./iroh-xfer-ui.js";
@@ -153,7 +154,21 @@ function inlineWith(raw, members) {
     }
     return out + hashtagsOf(seg.slice(at));
   };
-  const hashtagsOf = seg => {
+  // #924: "#m<8hex>" message mentions are picked out before hashtags,
+  // which would otherwise claim "#m3f9a1c02" as a tag. A native <button>
+  // is keyboard focusable; chat-view resolves the ref in this chat.
+  const msgRefsOf = seg => {
+    let out = "";
+    let at = 0;
+    for (const r of findMessageRefs(seg)) {
+      out += seg.slice(at, r.start) + hold(
+        `<button type="button" class="msg-ref" data-msg-ref="${r.ref}" ` +
+        `aria-label="${escapeAttr(t("Go to mentioned message") + " " + r.text)}">${escapeHtml(r.text)}</button>`);
+      at = r.end;
+    }
+    return out + hashtagsIn(seg.slice(at));
+  };
+  const hashtagsIn = seg => {
     let out = "";
     let at = 0;
     for (const h of findHashtags(seg)) {
@@ -164,6 +179,7 @@ function inlineWith(raw, members) {
     }
     return out + seg.slice(at);
   };
+  const hashtagsOf = msgRefsOf;
   const plain = seg => {
     let out = "";
     let at = 0;

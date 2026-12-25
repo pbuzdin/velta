@@ -2078,6 +2078,21 @@ export class JsonRpcCore extends EventTarget {
     return msg;
   }
 
+  // #924: 8 hex chars of SHA-256(rfc724_mid) for "#m<8hex>" message
+  // mentions, or "" when the message has no Message-ID.
+  async getMessageRef(msgId) {
+    const { accountId } = this;
+    const ref = await this._call("get_message_ref", accountId, msgId);
+    return typeof ref === "string" ? ref : "";
+  }
+
+  // #924: local id of the message in `chatId` with this reference, or null.
+  async findMessageByRef(chatId, ref) {
+    const { accountId } = this;
+    const id = await this._call("find_message_by_ref", accountId, chatId, String(ref ?? ""));
+    return Number(id) > 0 ? Number(id) : null;
+  }
+
   // RFC 724 Message-ID and IMAP server locations. Not on the message object.
   async getMessageInfo(msgId) {
     const { accountId } = this;

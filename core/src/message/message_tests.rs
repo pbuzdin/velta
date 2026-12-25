@@ -784,3 +784,74 @@ fn test_can_fail() {
     assert!(OutDelivered.can_fail());
     assert!(OutFailed.can_fail());
 }
+
+/// Velta #924: "#m<8hex>" message mentions resolve through the Message-ID
+/// hash, only inside the chat that is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_find_message_by_ref() -> Result<()> {
+    let alice = TestContext::new_alice().await;
+    let group = chat::create_group(&alice, "Group").await?;
+    let other = chat::create_group(&alice, "Other").await?;
+    let sent = send_text_msg(&alice, group, "hello group".to_string()).await?;
+    let msg = Message::load_from_db(&alice, sent).await?;
+    let reference = message_ref_hex(msg.rfc724_mid()).expect("sent message has a Message-ID");
+    assert_eq!(reference.len(), 8);
+    assert!(
+        reference
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+
+    // Known construction: first 4 bytes of SHA-256, lowercase hex.
+    let digest = {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(b"abc@example.org")
+    };
+    assert_eq!(
+        message_ref_hex("abc@example.org"),
+        Some(hex::encode(&digest[..4]))
+    );
+    assert_eq!(message_ref_hex(""), None);
+
+    assert_eq!(
+        get_message_ref(&alice, sent).await?,
+        Some(reference.clone())
+    );
+
+    // Found in its own chat, with plain, prefixed and uppercase spellings.
+    assert_eq!(
+        find_message_by_ref(&alice, group, &reference).await?,
+        Some(sent)
+    );
+    assert_eq!(
+        find_message_by_ref(&alice, group, &format!("#m{}", reference.to_uppercase())).await?,
+        Some(sent)
+    );
+    assert_eq!(
+        find_message_by_ref(&alice, group, &reference.to_uppercase()).await?,
+        Some(sent)
+    );
+
+    // Not found from another chat; malformed references find nothing.
+    assert_eq!(find_message_by_ref(&alice, other, &reference).await?, None);
+    assert_eq!(find_message_by_ref(&alice, group, "xyz").await?, None);
+    assert_eq!(find_message_by_ref(&alice, group, "123456789").await?, None);
+    assert_eq!(
+        find_message_by_ref(&alice, ChatId::TRASH, &reference).await?,
+        None
+    );
+
+    // A message without a Message-ID has no reference.
+    let no_mid = send_text_msg(&alice, group, "no id".to_string()).await?;
+    alice
+        .sql
+        .execute("UPDATE msgs SET rfc724_mid='' WHERE id=?", (no_mid,))
+        .await?;
+    assert_eq!(get_message_ref(&alice, no_mid).await?, None);
+    assert_eq!(get_message_ref(&alice, MsgId::new(999_999)).await?, None);
+
+    // Deleted messages are gone from the chat.
+    delete_msgs(&alice, &[sent]).await?;
+    assert_eq!(find_message_by_ref(&alice, group, &reference).await?, None);
+    Ok(())
+}

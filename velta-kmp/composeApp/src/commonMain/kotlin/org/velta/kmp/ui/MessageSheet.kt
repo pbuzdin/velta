@@ -105,6 +105,7 @@ internal fun sheetCaption(a: SheetAction, pinnedLabel: Boolean = false): String 
     SheetAction.Pin -> L.t("Pin")
     SheetAction.Unpin -> L.t("Unpin")
     SheetAction.CopyText -> L.t("Copy")
+    SheetAction.CopyMention -> L.t("Copy message link")
     SheetAction.SelectText -> L.t("Select text")
     SheetAction.Forward -> L.t("Forward")
     SheetAction.Resend -> L.t("Resend")
@@ -120,13 +121,14 @@ internal fun sheetCaption(a: SheetAction, pinnedLabel: Boolean = false): String 
 private fun sheetFullLabel(a: SheetAction): String = when (a) {
     SheetAction.SaveSticker -> L.t("Save sticker")
     SheetAction.CopyText -> L.t("Copy text")
+    SheetAction.CopyMention -> L.t("Copy message link")
     SheetAction.SaveToSaved -> L.t("Save to Saved Messages")
     else -> sheetCaption(a)
 }
 
 /** chat-view.js ICO per item (outline, stroke 2 — VeltaIcons). */
 internal fun sheetIcon(a: SheetAction): ImageVector = when (a) {
-    SheetAction.CopyLink, SheetAction.CopyText -> VeltaIcons.copy
+    SheetAction.CopyLink, SheetAction.CopyText, SheetAction.CopyMention -> VeltaIcons.copy
     SheetAction.ShareLink -> VeltaIcons.share
     SheetAction.OpenLink -> VeltaIcons.openLink
     SheetAction.Reply -> VeltaIcons.reply
@@ -196,6 +198,7 @@ internal fun MessageSheetHost(model: AppModel) {
             SheetAction.Download -> model.downloadAttachment(m)
             SheetAction.Pin, SheetAction.Unpin -> model.togglePin(m)
             SheetAction.CopyText -> { clipboard.setText(AnnotatedString(xferVisibleText(m.text) { L.t(it) })); model.showToast(copied) }
+            SheetAction.CopyMention -> model.copyMessageMention(m) { token -> clipboard.setText(AnnotatedString(token)) }
             SheetAction.SelectText -> model.startSelectText(m)
             SheetAction.Forward -> model.startForward(listOf(m.id))
             SheetAction.Resend -> model.resend(m)
