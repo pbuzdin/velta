@@ -668,7 +668,7 @@ pub async fn is_contact_request(ctx: &Context, chat: u32) -> bool {
 
 /// The account's address: the first transport's address. The legacy
 /// `addr` config is no longer written by the core for new accounts.
-async fn self_addr(ctx: &Context) -> String {
+pub(crate) async fn self_addr(ctx: &Context) -> String {
     ctx.get_primary_self_addr().await.unwrap_or_default()
 }
 

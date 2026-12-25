@@ -65,6 +65,8 @@ velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics]
   qr [chat-id]             invite / verify QR as Unicode half-blocks
   create --auto | --relay HOST_OR_LINK [--name NAME]
                            create a new account
+  receive [--name NAME] [--no-lan]
+                           receive a profile from another Velta device
   tui                      interactive two-pane UI
 ```
 
@@ -106,8 +108,9 @@ object with `id`, `addr`, `name` and `relay` when `--json` is given. If
 configuring fails or you press Ctrl+C, the unfinished account is removed again.
 
 A profile that does not exist yet (`--data-dir` with no `accounts.toml`) is
-created as Velta-encrypted storage, like the desktop app. Its database key is
-chosen before anything is created:
+created as Velta-encrypted storage, like the desktop app. `create`, `receive`
+and `tui` may open such a directory; its database key is chosen before anything
+is created:
 
 - `--db-key-stdin`: the key from stdin.
 - Otherwise, if the OS keyring works: the key already stored there is reused,
@@ -115,8 +118,8 @@ chosen before anything is created:
 - Otherwise, on a terminal: a masked prompt asks for a 64-hex key. Pressing
   Enter generates one and shows it once; save it, because it is not stored
   anywhere and is needed every time the profile is opened.
-- Otherwise (`--no-prompt` or no terminal): `create` stops with an error that
-  explains how to pass a key.
+- Otherwise (`--no-prompt` or no terminal): the command stops with an error
+  that explains how to pass a key.
 
 Other commands still refuse a missing profile.
 
@@ -130,6 +133,7 @@ Other commands still refuse a missing profile.
 | `g`/`G`, Home/End | jump to top / bottom |
 | `PgUp` | load older messages |
 | `p` | preview the newest image in the open chat (placeholder without graphics); any key closes it |
+| `R` | receive a profile from another device (outside the composer); `Esc` goes back |
 | `q`, `Ctrl+C` | quit and restore the terminal |
 
 Pasted text goes into the composer as text, line breaks included; it never sends
@@ -142,7 +146,9 @@ instead of failing. Choose **Autopick fastest relay** or **Custom relay** (a
 domain, `https://` URL, or `dcaccount:`/`dclogin:` link), optionally type a
 display name, and press Enter. Progress is shown while the account is created;
 Esc or Ctrl+C cancels, and a failed attempt leaves no unfinished account. When
-the account is ready the chat view opens on it.
+the account is ready the chat view opens on it. `R` on the welcome screen
+receives a profile from another device instead; `Esc` there comes back to the
+welcome screen.
 
 The loop sleeps on terminal input and core events, so idle CPU stays near zero.
 Only events that change the chat list or the open timeline cause a reload, and
@@ -173,6 +179,14 @@ A panic hook restores the terminal.
 - **Interrupted upgrade.** If the app's one-time database encryption stopped
   half-way, the CLI changes nothing and asks you to start the app once, which
   finishes or rolls back the upgrade.
+- **Profile transfer.** The LAN beacon carries only the CLI's ephemeral key,
+  its addresses and a device name, never a secret. The phone connects over
+  QUIC with mutual TLS, and both devices show a 6-digit code derived from both
+  keys and one fresh nonce from each side. The phone commits to a hash of its
+  nonce before the CLI sends its own, so nobody relaying between the two can
+  pick a nonce until the codes match. The CLI hands over the QR accept code only
+  after the code was confirmed on both devices, and drops the waiting account
+  when the transfer is cancelled or fails.
 - **Images (`graphics`).** Decoding is pure Rust, in memory, with no temp files:
   at most 16 MiB per file, 4096x4096 pixels, and a 128 MiB decoder allocation
   cap. Previews are never automatic; they only appear after `p`, so contact
@@ -183,11 +197,13 @@ A panic hook restores the terminal.
 ```sh
 cargo test --manifest-path packages/velta-cli/Cargo.toml --no-default-features
 cargo test --manifest-path packages/velta-cli/Cargo.toml --features graphics
+# The LAN tap handshake crate, shared with the desktop app and KMP.
+cargo test --manifest-path packages/velta-cli/Cargo.toml -p velta-transfer
 ```
 
 ## Transferring a profile from your phone
 
-Run `velta receive` (or press `R` inside `velta tui`, or launch `velta tui` on an empty `--data-dir`):
+Run `velta receive`, or press `R` inside `velta tui` (on its welcome screen too):
 
 ```sh
 velta --data-dir ~/velta-profile receive

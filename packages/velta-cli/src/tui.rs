@@ -61,8 +61,6 @@ struct App {
     quit: bool,
     /// A message sent from here that the relay has not accepted yet.
     pending_send: Option<u32>,
-    /// Active QR + LAN-PIN profile receive overlay, if open.
-    receive_ui: Option<ReceiveUi>,
 }
 
 struct ReceiveUi {
@@ -156,7 +154,6 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         preview: None,
         quit: false,
         pending_send: None,
-        receive_ui: None,
     };
     #[cfg(feature = "graphics")]
     if let Some(g) = &gfx {
@@ -164,12 +161,26 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
     }
 
     let res = async {
-        // No configured account yet: offer to create one instead of failing.
+        // No configured account yet: create one, or receive it from another
+        // device, instead of failing.
         if core_client::configured_account_ids(client).await.is_empty() {
-            match onboard(&mut term, client).await? {
-                Some(id) => app.account = Some(id),
-                None => return Ok(()),
-            }
+            // What the screen just left wants the next one to show.
+            let mut note = String::new();
+            let id = loop {
+                match onboard(&mut term, client, &mut note).await? {
+                    OnboardExit::Created(id) => break Some(id),
+                    OnboardExit::Receive => {
+                        match receive_overlay(&mut term, client, &mut note).await? {
+                            ReceiveExit::Done(id) => break Some(id),
+                            ReceiveExit::Back => continue,
+                            ReceiveExit::Quit => break None,
+                        }
+                    }
+                    OnboardExit::Quit => break None,
+                }
+            };
+            let Some(id) = id else { return Ok(()) };
+            app.account = Some(id);
         }
         event_loop(
             &mut term,
@@ -294,7 +305,7 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
         if ob.busy {
             "Esc / Ctrl+C: cancel creation"
         } else {
-            "Tab / ↑↓: move   ←→: choose relay mode   Enter: create   Esc / Ctrl+C: quit"
+            "Tab / ↑↓: move   ←→: choose relay mode   Enter: create   R: receive from another device   Esc / Ctrl+C: quit"
         },
         dim,
     )));
@@ -313,14 +324,25 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
     );
 }
 
-/// Returns the new account id, or None when the user quit.
-async fn onboard(term: &mut Term, client: &mut Client) -> Result<Option<u32>> {
+/// How the welcome screen was left.
+enum OnboardExit {
+    /// An account was created.
+    Created(u32),
+    /// The user asked to receive a profile from another device instead.
+    Receive,
+    /// The user quit.
+    Quit,
+}
+
+/// Shows the welcome screen. `note` is what the previous screen wants it to
+/// start with, and is not changed here.
+async fn onboard(term: &mut Term, client: &mut Client, note: &mut String) -> Result<OnboardExit> {
     let mut ob = Onboard {
         custom: false,
         relay: String::new(),
         name: String::new(),
         field: ObField::Choice,
-        status: String::new(),
+        status: std::mem::take(note),
         busy: false,
     };
     let mut input = EventStream::new();
@@ -340,12 +362,12 @@ async fn onboard(term: &mut Term, client: &mut Client) -> Result<Option<u32>> {
             }
             Some(Ok(_)) => continue,
             Some(Err(e)) => return Err(e.into()),
-            None => return Ok(None),
+            None => return Ok(OnboardExit::Quit),
         };
         let ctrl_c =
             key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
         if ctrl_c || key.code == KeyCode::Esc {
-            return Ok(None);
+            return Ok(OnboardExit::Quit);
         }
         match key.code {
             KeyCode::Tab | KeyCode::Down => ob.step(true),
@@ -354,6 +376,12 @@ async fn onboard(term: &mut Term, client: &mut Client) -> Result<Option<u32>> {
                 ob.custom = !ob.custom;
             }
             KeyCode::Char(' ') if ob.field == ObField::Choice => ob.custom = !ob.custom,
+            // Only on the choice line: below it, `r` is typed text.
+            KeyCode::Char('r') | KeyCode::Char('R')
+                if !ob.busy && ob.field == ObField::Choice && types_text(&key) =>
+            {
+                return Ok(OnboardExit::Receive);
+            }
             KeyCode::Backspace => match ob.field {
                 ObField::Relay => {
                     ob.relay.pop();
@@ -382,8 +410,8 @@ async fn onboard(term: &mut Term, client: &mut Client) -> Result<Option<u32>> {
                 let result = run_creation(term, client, &mut ob, &mut input, choice).await;
                 ob.busy = false;
                 match result {
-                    Ok(Some(created)) => return Ok(Some(created)),
-                    Ok(None) => return Ok(None),
+                    Ok(Some(created)) => return Ok(OnboardExit::Created(created)),
+                    Ok(None) => return Ok(OnboardExit::Quit),
                     Err(e) => {
                         ob.status = format!(
                             "Could not create the account: {}",
@@ -593,14 +621,8 @@ async fn event_loop(
     client: &mut Client,
     #[cfg(feature = "graphics")] gfx: Option<&crate::graphics::Graphics>,
 ) -> Result<()> {
-    let mut receive_sess: Option<ReceiveSession> = None;
-    let mut active_tap: Option<IncomingTap> = None;
-    if client.accounts.get_all().is_empty() {
-        start_tui_receive(app, client, &mut receive_sess).await;
-    } else {
-        reload_chats(app, client).await?;
-        reload_msgs(app, client).await?;
-    }
+    reload_chats(app, client).await?;
+    reload_msgs(app, client).await?;
     let mut input = EventStream::new();
     let emitter = client.accounts.get_event_emitter();
     let mut pending = Refresh::default();
@@ -608,27 +630,11 @@ async fn event_loop(
     loop {
         term.draw(|f| draw(f, app))?;
         if app.quit {
-            if let Some(tap) = active_tap.take() {
-                tap.respond(false);
-            }
-            if let Some(sess) = receive_sess.take() {
-                sess.cancel(client).await;
-            }
             return Ok(());
         }
         let account = client.context(app.account).ok().map(|c| c.get_id());
         // Reload at most every RELOAD_INTERVAL; until then keep collecting.
         let reload_at = last_reload + RELOAD_INTERVAL;
-        let mut start_receive_requested = false;
-        let mut cancel_receive_requested = false;
-        let mut receive_done: Option<anyhow::Result<()>> = None;
-        let (mut r_acc, mut r_tap_rx, r_events) = match receive_sess.as_mut() {
-            Some(s) => (s.acceptor.as_mut(), s.tap_rx.as_mut(), Some(&s.events)),
-            None => (None, None, None),
-        };
-        let has_active_tap = active_tap.is_some();
-        let mut new_tap: Option<IncomingTap> = None;
-        let mut tap_remote_cancelled = false;
         tokio::select! {
             // Keyboard and paste first, so a flood of core events cannot
             // starve input.
@@ -636,36 +642,27 @@ async fn event_loop(
             ev = input.next() => {
                 match ev {
                     Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => {
-                        if app.receive_ui.is_some() {
-                            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-                                app.quit = true;
-                            } else if active_tap.is_some() {
-                                match key.code {
-                                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
-                                        if let Some(tap) = active_tap.take() {
-                                            tap.respond(true);
-                                        }
-                                        if let Some(ui) = app.receive_ui.as_mut() {
-                                            ui.pending_tap = None;
-                                            ui.note = "Confirmed. Waiting for phone to send profile...".into();
-                                        }
-                                    }
-                                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                                        if let Some(tap) = active_tap.take() {
-                                            tap.respond(false);
-                                        }
-                                        if let Some(ui) = app.receive_ui.as_mut() {
-                                            ui.pending_tap = None;
-                                            ui.note = "Rejected. Still waiting...".into();
-                                        }
-                                    }
-                                    _ => {}
+                        // R outside the composer and a preview: receive a
+                        // profile from another device.
+                        if app.focus != Focus::Compose
+                            && app.preview.is_none()
+                            && key.code == KeyCode::Char('R')
+                            && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        {
+                            match receive_overlay(term, client, &mut app.status).await? {
+                                ReceiveExit::Done(id) => {
+                                    // Another profile now: nothing of the old one is on screen.
+                                    app.account = Some(id);
+                                    app.chats.clear();
+                                    app.msgs.clear();
+                                    app.chat_state = ListState::default();
+                                    client.accounts.start_io().await;
+                                    reload_chats(app, client).await?;
+                                    reload_msgs(app, client).await?;
                                 }
-                            } else if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
-                                cancel_receive_requested = true;
+                                ReceiveExit::Back => {}
+                                ReceiveExit::Quit => app.quit = true,
                             }
-                        } else if app.focus != Focus::Compose && app.preview.is_none() && key.code == KeyCode::Char('R') {
-                            start_receive_requested = true;
                         } else {
                             handle_key(app, client, key, #[cfg(feature = "graphics")] gfx).await?;
                         }
@@ -674,49 +671,6 @@ async fn event_loop(
                     Some(Ok(_)) => {}
                     Some(Err(e)) => return Err(e.into()),
                     None => return Ok(()),
-                }
-            }
-            res = async {
-                if let Some(ref mut acc) = r_acc {
-                    return acc.await;
-                }
-                std::future::pending::<anyhow::Result<()>>().await
-            } => {
-                receive_done = Some(res);
-            }
-            tap = async {
-                if !has_active_tap {
-                    if let Some(ref mut rx) = r_tap_rx {
-                        return rx.recv().await;
-                    }
-                }
-                std::future::pending::<Option<IncomingTap>>().await
-            } => {
-                new_tap = tap;
-            }
-            _ = async {
-                if let Some(ref tap) = active_tap {
-                    tap.remote_cancelled.cancelled().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {
-                tap_remote_cancelled = true;
-            }
-            rev = async {
-                if let Some(ev_rx) = r_events {
-                    return ev_rx.recv().await;
-                }
-                std::future::pending::<Option<CoreEvent>>().await
-            } => {
-                if let Some(ev) = rev {
-                    if let EventType::ImexProgress(p) = ev.typ {
-                        if let Some(ui) = app.receive_ui.as_mut() {
-                            if p > 0 && p < 1000 {
-                                ui.progress_permille = Some(p);
-                            }
-                        }
-                    }
                 }
             }
             ev = emitter.recv() => {
@@ -730,72 +684,6 @@ async fn event_loop(
             }
             _ = tokio::time::sleep_until(reload_at.into()), if pending.any() => {}
         }
-        if let Some(tap) = new_tap {
-            if let Some(ui) = app.receive_ui.as_mut() {
-                ui.pending_tap = Some((sanitize_line(&tap.sender_name), sanitize_line(&tap.sas)));
-                ui.note = "Verify the 6-digit code matches on your phone.".into();
-            }
-            active_tap = Some(tap);
-        }
-        if tap_remote_cancelled {
-            if let Some(tap) = active_tap.take() {
-                drop(tap);
-                if let Some(ui) = app.receive_ui.as_mut() {
-                    ui.pending_tap = None;
-                    ui.note = "Sender cancelled. Still waiting...".into();
-                }
-            }
-        }
-        if start_receive_requested {
-            start_tui_receive(app, client, &mut receive_sess).await;
-        }
-        if cancel_receive_requested {
-            if let Some(tap) = active_tap.take() {
-                tap.respond(false);
-            }
-            if let Some(sess) = receive_sess.take() {
-                sess.cancel(client).await;
-            }
-            app.receive_ui = None;
-            if client.accounts.get_all().is_empty() {
-                app.quit = true;
-            } else {
-                app.status = "profile transfer cancelled".into();
-            }
-        }
-        if let Some(res) = receive_done {
-            if let Some(tap) = active_tap.take() {
-                tap.respond(false);
-            }
-            if let Some(sess) = receive_sess.take() {
-                match res {
-                    Ok(()) => match sess.finish_success(client).await {
-                        Ok(imported) => {
-                            app.receive_ui = None;
-                            app.account = Some(imported.id);
-                            app.status = format!("profile transferred: {}", imported.addr);
-                            client.accounts.start_io().await;
-                            let _ = reload_chats(app, client).await;
-                            let _ = reload_msgs(app, client).await;
-                        }
-                        Err(e) => {
-                            app.receive_ui = None;
-                            app.status =
-                                format!("transfer error: {}", sanitize_line(&format!("{e:#}")));
-                        }
-                    },
-                    Err(e) => {
-                        sess.cancel(client).await;
-                        app.receive_ui = None;
-                        app.status =
-                            format!("transfer failed: {}", sanitize_line(&format!("{e:#}")));
-                        if client.accounts.get_all().is_empty() {
-                            app.quit = true;
-                        }
-                    }
-                }
-            }
-        }
         let open = selected_chat(app).map(|c| c.id);
         let mut id = app.pending_send;
         pending.merge(drain_events(
@@ -806,10 +694,7 @@ async fn event_loop(
             &mut app.status,
         ));
         app.pending_send = id;
-        if app.receive_ui.is_none()
-            && pending.any()
-            && Instant::now() >= last_reload + RELOAD_INTERVAL
-        {
+        if pending.any() && Instant::now() >= last_reload + RELOAD_INTERVAL {
             if pending.chats {
                 reload_chats(app, client).await?;
             }
@@ -1087,25 +972,202 @@ fn timeline_lines(app: &App) -> Vec<Line<'static>> {
     lines
 }
 
-async fn start_tui_receive(
-    app: &mut App,
-    client: &mut Client,
-    receive_sess: &mut Option<ReceiveSession>,
-) {
-    match ReceiveSession::start(client, None, false).await {
-        Ok(sess) => {
-            app.receive_ui = Some(ReceiveUi {
-                qr_blocks: sess.qr_blocks.clone(),
-                device_name: sess.device_name.clone(),
-                lan_active: sess.lan_active,
-                pending_tap: None,
-                progress_permille: None,
-                note: String::new(),
-            });
-            *receive_sess = Some(sess);
+// ---------------------------------------------------------------------------
+// Receive a profile from another device: QR, or LAN tap with a 6-digit code
+// ---------------------------------------------------------------------------
+
+/// How the receive overlay was left.
+enum ReceiveExit {
+    /// A profile arrived and is now the open account.
+    Done(u32),
+    /// Back to wherever the overlay was opened. `status` says why, if it
+    /// did not simply get cancelled.
+    Back,
+    /// Ctrl+C: leave the TUI.
+    Quit,
+}
+
+/// What a key press means in the receive overlay.
+#[derive(Debug, PartialEq, Eq)]
+enum ReceiveKey {
+    /// Approve the 6-digit code that is waiting for an answer.
+    Confirm,
+    /// Reject it.
+    Reject,
+    /// Stop waiting and go back.
+    Back,
+    /// Leave the TUI.
+    Quit,
+}
+
+/// `tap_pending`: a 6-digit code is waiting for the user's answer. Every
+/// other key is ignored then, so a stray key neither approves nor leaves.
+fn receive_key(
+    ev: Option<Result<Event, io::Error>>,
+    tap_pending: bool,
+) -> Result<Option<ReceiveKey>> {
+    let key = match ev {
+        Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => key,
+        Some(Ok(_)) => return Ok(None),
+        Some(Err(e)) => return Err(e.into()),
+        None => return Ok(Some(ReceiveKey::Quit)),
+    };
+    let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+    Ok(Some(if ctrl_c {
+        ReceiveKey::Quit
+    } else if tap_pending {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => ReceiveKey::Confirm,
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => ReceiveKey::Reject,
+            _ => return Ok(None),
         }
+    } else {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => ReceiveKey::Back,
+            _ => return Ok(None),
+        }
+    }))
+}
+
+/// Shows the QR and waits for a phone: a QR scan, or a LAN tap whose 6-digit
+/// code the user confirms here. Unless a profile arrives, the waiting
+/// account is removed again before this returns.
+async fn receive_overlay(
+    term: &mut Term,
+    client: &mut Client,
+    status: &mut String,
+) -> Result<ReceiveExit> {
+    let mut sess = match ReceiveSession::start(client, None, false).await {
+        Ok(sess) => sess,
         Err(e) => {
-            app.status = format!("receive error: {}", sanitize_line(&format!("{e:#}")));
+            *status = format!("receive error: {}", sanitize_line(&format!("{e:#}")));
+            return Ok(ReceiveExit::Back);
+        }
+    };
+    let mut ui = ReceiveUi {
+        qr_blocks: sess.qr_blocks.clone(),
+        device_name: sess.device_name.clone(),
+        lan_active: sess.lan_active,
+        pending_tap: None,
+        progress_permille: None,
+        note: String::new(),
+    };
+    let mut input = EventStream::new();
+    let mut active_tap: Option<IncomingTap> = None;
+
+    let outcome = loop {
+        term.draw(|f| draw_receive_overlay(f, &ui))?;
+        // The select's other branches still borrow what an action changes,
+        // so its arms only record what happened.
+        let mut key = None;
+        let mut key_error = None;
+        let mut new_tap = None;
+        let mut tap_gone = false;
+        let mut finished: Option<anyhow::Result<()>> = None;
+        {
+            let (acceptor, taps, events) = (&mut sess.acceptor, &mut sess.tap_rx, &sess.events);
+            tokio::select! {
+                biased;
+                ev = input.next() => match receive_key(ev, active_tap.is_some()) {
+                    Ok(pressed) => key = pressed,
+                    Err(e) => key_error = Some(e),
+                },
+                res = async {
+                    match acceptor.as_mut() {
+                        Some(acceptor) => acceptor.await,
+                        None => std::future::pending().await,
+                    }
+                } => finished = Some(res),
+                tap = async {
+                    match (active_tap.is_none(), taps.as_mut()) {
+                        (true, Some(taps)) => taps.recv().await,
+                        _ => std::future::pending().await,
+                    }
+                } => new_tap = tap,
+                _ = async {
+                    match active_tap.as_ref() {
+                        Some(tap) => tap.remote_cancelled.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                } => tap_gone = true,
+                ev = events.recv() => {
+                    if let Some(ev) = ev {
+                        if let EventType::ImexProgress(p) = ev.typ {
+                            if p > 0 && p < 1000 {
+                                ui.progress_permille = Some(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if tap_gone {
+            if let Some(tap) = active_tap.take() {
+                // Dropping a tap answers "no".
+                drop(tap);
+                ui.pending_tap = None;
+                ui.note = "Sender cancelled. Still waiting...".into();
+            }
+        }
+        if let Some(tap) = new_tap.take() {
+            ui.pending_tap = Some((sanitize_line(&tap.sender_name), sanitize_line(&tap.sas)));
+            ui.note.clear();
+            active_tap = Some(tap);
+        }
+        // The terminal is gone: nothing can be confirmed any more.
+        if let Some(e) = key_error.take() {
+            sess.cancel(client).await;
+            return Err(e);
+        }
+        match key.take() {
+            Some(ReceiveKey::Confirm) => {
+                if let Some(tap) = active_tap.take() {
+                    tap.respond(true);
+                    ui.pending_tap = None;
+                    ui.note = "Confirmed. Waiting for the phone to send the profile...".into();
+                }
+            }
+            Some(ReceiveKey::Reject) => {
+                if let Some(tap) = active_tap.take() {
+                    tap.respond(false);
+                    ui.pending_tap = None;
+                    ui.note = "Rejected. Still waiting...".into();
+                }
+            }
+            Some(ReceiveKey::Back) => {
+                *status = "profile transfer cancelled".into();
+                sess.cancel(client).await;
+                return Ok(ReceiveExit::Back);
+            }
+            Some(ReceiveKey::Quit) => {
+                sess.cancel(client).await;
+                return Ok(ReceiveExit::Quit);
+            }
+            None => {}
+        }
+        if let Some(res) = finished.take() {
+            break res;
+        }
+    };
+
+    if let Some(tap) = active_tap.take() {
+        tap.respond(false);
+    }
+    match outcome {
+        Ok(()) => match sess.finish_success(client).await {
+            Ok(imported) => {
+                status.clear();
+                Ok(ReceiveExit::Done(imported.id))
+            }
+            Err(e) => {
+                *status = format!("transfer error: {}", sanitize_line(&format!("{e:#}")));
+                Ok(ReceiveExit::Back)
+            }
+        },
+        Err(e) => {
+            sess.cancel(client).await;
+            *status = format!("transfer failed: {}", sanitize_line(&format!("{e:#}")));
+            Ok(ReceiveExit::Back)
         }
     }
 }
@@ -1174,10 +1236,6 @@ fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
 }
 
 fn draw(f: &mut ratatui::Frame, app: &mut App) {
-    if let Some(ui) = &app.receive_ui {
-        draw_receive_overlay(f, ui);
-        return;
-    }
     // A paste can hold several lines; show the last ones.
     let composer_width = f.area().width.saturating_sub(2);
     let composer_lines = composer_rows(&app.composer, composer_width);
@@ -1327,7 +1385,6 @@ mod tests {
             preview: None,
             quit: false,
             pending_send: None,
-            receive_ui: None,
         }
     }
 
@@ -1338,26 +1395,85 @@ mod tests {
         buf.content().iter().map(|c| c.symbol()).collect()
     }
 
+    fn render_receive(ui: &ReceiveUi) -> String {
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| draw_receive_overlay(f, ui)).unwrap();
+        term.backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+
     #[test]
     fn draws_receive_overlay_qr_and_pin_without_panicking() {
-        let mut app = sample_app();
-        app.receive_ui = Some(ReceiveUi {
+        let mut ui = ReceiveUi {
             qr_blocks: crate::qr::render_half_blocks("DCACCEPT1:demo").unwrap(),
             device_name: "MyTermux".into(),
             lan_active: true,
             pending_tap: None,
             progress_permille: None,
             note: String::new(),
-        });
-        let s = render(&mut app);
+        };
+        let s = render_receive(&ui);
         assert!(s.contains("Transfer Profile from Phone"));
         assert!(s.contains("MyTermux"));
 
-        app.receive_ui.as_mut().unwrap().pending_tap =
-            Some(("Pixel Phone".into(), "482 910".into()));
-        let s2 = render(&mut app);
+        ui.pending_tap = Some(("Pixel Phone".into(), "482 910".into()));
+        let s2 = render_receive(&ui);
         assert!(s2.contains("Pixel Phone"));
         assert!(s2.contains("482 910"));
+    }
+
+    #[test]
+    fn receive_overlay_keys() {
+        use ReceiveKey::*;
+        let key = |code, modifiers| {
+            Some(Ok(Event::Key(crossterm::event::KeyEvent::new(
+                code, modifiers,
+            ))))
+        };
+        // Nothing is waiting: Esc and q go back, the rest is ignored.
+        assert_eq!(
+            receive_key(key(KeyCode::Esc, KeyModifiers::NONE), false).unwrap(),
+            Some(Back)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Char('q'), KeyModifiers::NONE), false).unwrap(),
+            Some(Back)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Enter, KeyModifiers::NONE), false).unwrap(),
+            None
+        );
+        // A code is waiting: only an explicit answer counts, and q no longer leaves.
+        assert_eq!(
+            receive_key(key(KeyCode::Enter, KeyModifiers::NONE), true).unwrap(),
+            Some(Confirm)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Char('y'), KeyModifiers::NONE), true).unwrap(),
+            Some(Confirm)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Char('N'), KeyModifiers::NONE), true).unwrap(),
+            Some(Reject)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Esc, KeyModifiers::NONE), true).unwrap(),
+            Some(Reject)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Char('q'), KeyModifiers::NONE), true).unwrap(),
+            None
+        );
+        // Ctrl+C and a closed terminal leave.
+        assert_eq!(
+            receive_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL), true).unwrap(),
+            Some(Quit)
+        );
+        assert_eq!(receive_key(None, false).unwrap(), Some(Quit));
     }
 
     #[test]

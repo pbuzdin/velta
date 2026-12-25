@@ -41,13 +41,16 @@ pub struct ReceiveSession {
 }
 
 impl ReceiveSession {
-    /// Add an unconfigured account, start `BackupAcceptor`, and (unless
-    /// `no_lan` is set) start the LAN UDP beacon + iroh SAS receiver.
+    /// Mark the profile Velta-encrypted (as the desktop app does, and before
+    /// any database exists), add an unconfigured account, start
+    /// `BackupAcceptor`, and unless `no_lan` is set start the LAN UDP beacon
+    /// and the iroh receiver for the 6-digit code.
     pub async fn start(
         client: &mut Client,
         device_name: Option<&str>,
         no_lan: bool,
     ) -> Result<Self> {
+        crate::core_client::mark_encrypted_storage(client.root());
         let account_id = client
             .accounts
             .add_account()
@@ -119,7 +122,9 @@ impl ReceiveSession {
             host.stop().await;
         }
         let _ = client.accounts.select_account(self.account_id).await;
-        let addr = sanitize_line(&self.ctx.get_config(Config::Addr).await?.unwrap_or_default());
+        // The first transport's address: the legacy `addr` config is not
+        // written for accounts created by the current core.
+        let addr = sanitize_line(&crate::core_client::self_addr(&self.ctx).await);
         let name = sanitize_line(
             &self
                 .ctx
@@ -324,5 +329,43 @@ pub async fn run_cli(
             session.cancel(client).await;
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Receiving is Velta-encrypted storage from the start, and a receive
+    /// that is called off leaves no account behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn receive_is_encrypted_storage_and_cancel_removes_the_account() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = Client::open(d.path()).await.unwrap();
+        let root = client.root().to_path_buf();
+
+        let session = ReceiveSession::start(&mut client, Some("Test CLI"), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            velta_dbkey::read_storage_mode(&root),
+            Some(velta_dbkey::StorageMode::VeltaEncrypted)
+        );
+        assert!(
+            !session.lan_active,
+            "--no-lan must not start the LAN receiver"
+        );
+        assert!(
+            session.qr_text.starts_with("DCACCEPT"),
+            "{}",
+            session.qr_text
+        );
+        assert!(session.qr_blocks.contains('█'));
+        assert_eq!(client.accounts.get_all(), vec![session.account_id]);
+
+        session.cancel(&mut client).await;
+        assert!(client.accounts.get_all().is_empty());
+        let toml = std::fs::read_to_string(root.join("accounts.toml")).unwrap();
+        assert!(!toml.contains("dir ="), "{toml}");
     }
 }
