@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.velta.kmp.core.CoreEvent
 import org.velta.kmp.core.CorePlatform
 import org.velta.kmp.core.RpcTransport
 import org.velta.kmp.ui.AppModel
@@ -188,39 +189,206 @@ class ChatPagingTest {
 
     // ---- #899 P3-1: a reload of a suffix longer than one JUMP window ----
 
-    /** Fake core get_chat_history_page over ids 1..[total] with the real
-     *  core/src/chat.rs window semantics (history_from / history_before /
-     *  history_tail): from_id is the INCLUSIVE suffix capped at limit with
-     *  hasNewer = rows above the window; before_id is the newest `limit` rows
-     *  strictly before that id; a bare limit is the newest rows. Ids are
-     *  returned ascending, timestamps ascend with the id. */
-    private class HistoryWindowRpcTransport(private val total: Int) :
-        ScriptedRpcTransport(CONNECT_CHAT_SCRIPT) {
+    /** Fake core get_chat_history_page over [order] (row ids, oldest first)
+     *  with the real core/src/chat.rs window semantics (history_from /
+     *  history_before / history_tail): from_id is the INCLUSIVE suffix capped
+     *  at limit with hasNewer = rows above the window; before_id is the newest
+     *  `limit` rows strictly before that id; a bare limit, or an id the chat
+     *  no longer has, is the newest rows with hasNewer = false. Timestamps
+     *  ascend with the chat order. */
+    private class HistoryWindowRpcTransport(private val order: List<Int>) :
+        ScriptedRpcTransport(CONNECT_CHAT_SCRIPT + ("get_messages" to "{}")) {
+        constructor(total: Int) : this((1..total).toList())
+
+        /** Rows deleted in the core; the client learns of them by event only. */
+        val deleted: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+        /** Set = the next history request is parked here instead of answered. */
+        @Volatile var holdNextPage = false
+        @Volatile var heldPage: String? = null
+
+        fun releaseHeldPage() = super.send(heldPage!!)
+
+        override fun send(line: String) {
+            if (holdNextPage && "\"get_chat_history_page\"" in line) {
+                holdNextPage = false
+                heldPage = line
+            } else {
+                super.send(line)
+            }
+        }
+
+        private fun entry(n: Int) =
+            """"$n":{"kind":"message","id":$n,"chatId":5,"fromId":2,"text":"m$n","viewType":"Text","state":16,"timestamp":${1_700_000_000 + order.indexOf(n)}}"""
+
         override fun reshape(method: String, request: JsonObject, scripted: String): String {
-            if (method != "get_chat_history_page") return scripted
-            val p = request["params"]!!.jsonArray
-            val limit = p[7].jsonPrimitive.content.toInt()
-            val arg = { i: Int -> (p[i] as? JsonPrimitive)?.content?.toLongOrNull() }
-            val window = { from: Int, to: Int, hasOlder: Boolean, hasNewer: Boolean ->
-                val ids = if (from > to) "" else (from..to).joinToString(",")
-                val entries = if (from > to) "" else (from..to).joinToString(",") { n ->
-                    """"$n":{"kind":"message","id":$n,"chatId":5,"fromId":2,"text":"m$n","viewType":"Text","state":16,"timestamp":${1_700_000_000 + n}}"""
-                }
-                """{"ids":[$ids],"messages":{$entries},"hasOlder":$hasOlder,"hasNewer":$hasNewer}"""
+            val p = request["params"] as? kotlinx.serialization.json.JsonArray
+            val rows = order.filter { it !in deleted }
+            when (method) {
+                "get_message_ids" -> return rows.joinToString(",", "[", "]")
+                "get_messages" -> return p!![1].jsonArray.map { it.jsonPrimitive.content.toInt() }
+                    .filter { it in rows }.joinToString(",", "{", "}") { entry(it) }
+                "get_chat_history_page" -> {}
+                else -> return scripted
+            }
+            val limit = p!![7].jsonPrimitive.content.toInt()
+            val arg = { i: Int -> rows.indexOf((p[i] as? JsonPrimitive)?.content?.toIntOrNull() ?: -1) }
+            val window = { from: Int, to: Int, hasNewer: Boolean ->
+                val ids = rows.subList(from, to)
+                """{"ids":[${ids.joinToString(",")}],"messages":{${ids.joinToString(",") { entry(it) }}},"hasOlder":${from > 0},"hasNewer":$hasNewer}"""
             }
             return when {
-                arg(5) != null -> {
-                    val from = arg(5)!!.toInt()
-                    val to = (from + limit - 1).coerceAtMost(total)
-                    window(from, to, from > 1, to < total)
+                arg(5) >= 0 -> {
+                    val to = (arg(5) + limit).coerceAtMost(rows.size)
+                    window(arg(5), to, to < rows.size)
                 }
-                arg(2) != null -> {
-                    val to = arg(2)!!.toInt() - 1
-                    val from = (to - limit + 1).coerceAtLeast(1)
-                    window(from, to, from > 1, true)
-                }
-                else -> window((total - limit + 1).coerceAtLeast(1), total, total > limit, false)
+                arg(2) >= 0 -> window((arg(2) - limit).coerceAtLeast(0), arg(2), true)
+                else -> window((rows.size - limit).coerceAtLeast(0), rows.size, false)
             }
+        }
+    }
+
+    /** Opens the chat of [transport] on its newest page and runs [block]. */
+    private fun onPagedChat(transport: HistoryWindowRpcTransport, block: suspend (AppModel) -> Unit) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(scriptedPlatform(transport), scope)
+        try {
+            model.connect()
+            withTimeout(10_000) { while (model.screen != AppModel.Screen.ChatList) yield() }
+            model.openChat(model.chats.first())
+            awaitState { model.chatMessages.size == AppModel.MESSAGE_PAGE_SIZE && !model.chatLoading }
+            block(model)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private fun AppModel.windowIds(): List<Long> = chatMessages.map { it.id }
+
+    private fun coreEvent(json: String) =
+        Json.decodeFromString(CoreEvent.serializer(), """{"contextId":1,"event":$json}""")
+
+    // ---- The oldest loaded row is the paging anchor; core answers an id it
+    // no longer has with the NEWEST page. ----
+
+    @Test
+    fun loadOlderAfterTheOldestLoadedRowWasDeletedAddsNoDuplicates() {
+        val transport = HistoryWindowRpcTransport(505)
+        onPagedChat(transport) { model ->
+            assertEquals(306L, model.windowIds().first())
+            transport.deleted += 306
+            model.handleEvent(coreEvent("""{"kind":"MsgDeleted","chatId":5,"msgId":306}"""))
+            awaitState { model.windowIds().first() == 307L }
+
+            model.loadOlderMessages()
+            awaitState { model.chatMessages.size > 199 }
+            assertEquals((106L..305L) + (307L..505L), model.windowIds())
+            assertTrue(model.hasMoreMessages)
+            assertEquals(
+                2,
+                transport.requests.count { "\"get_chat_history_page\"" in it },
+                "the deletion moved the anchor: one page, no retry",
+            )
+        }
+    }
+
+    @Test
+    fun loadOlderBeforeTheDeletionEventAddsNoDuplicates() {
+        // The core dropped the anchor row, the event is still on its way.
+        val transport = HistoryWindowRpcTransport(505)
+        onPagedChat(transport) { model ->
+            transport.deleted += listOf(306, 307)
+            model.loadOlderMessages()
+            awaitState { model.chatMessages.size > AppModel.MESSAGE_PAGE_SIZE }
+            val ids = model.windowIds()
+            assertEquals(ids.distinct(), ids, "a repeated id is a repeated LazyColumn key")
+            assertEquals((106L..505L).toList(), ids)
+        }
+    }
+
+    @Test
+    fun reloadAfterTheOldestLoadedRowWasDeletedKeepsTheWindow() {
+        // Core follows MsgDeleted with a MsgsChanged that names no message:
+        // the open chat reloads from an anchor that is gone.
+        val transport = HistoryWindowRpcTransport(1500)
+        onPagedChat(transport) { model ->
+            transport.deleted += 1301
+            model.handleEvent(coreEvent("""{"kind":"MsgDeleted","chatId":5,"msgId":1301}"""))
+            model.handleEvent(coreEvent("""{"kind":"MsgsChanged","chatId":5,"msgId":0}"""))
+            awaitState { model.windowIds().first() != 1301L }
+            assertEquals((1302L..1500L).toList(), model.windowIds())
+            assertTrue(model.hasMoreMessages)
+        }
+    }
+
+    // ---- Jump to a row older than the paged window ----
+
+    @Test
+    fun jumpLoadsAPagedChatDownToTheTarget() {
+        val transport = HistoryWindowRpcTransport(1000)
+        onPagedChat(transport) { model ->
+            model.jumpToMessage(500L)
+            awaitState { model.pendingJumpToId == 500L }
+            // 20 rows of context above the target, and no hole below it.
+            assertEquals((480L..1000L).toList(), model.windowIds())
+            assertEquals(321, model.pendingPrependCount)
+            assertTrue(model.hasMoreMessages)
+
+            awaitState { !model.chatLoading }
+            model.loadOlderMessages()
+            awaitState { model.chatMessages.size > 521 }
+            assertEquals((280L..1000L).toList(), model.windowIds(), "paging goes on from the jump's oldest row")
+        }
+    }
+
+    @Test
+    fun jumpFollowsTheChatOrderNotTheIdOrder() {
+        // Rows fetched late (a second device, an old mail) have high ids far up.
+        val order = (901..1000) + (1..900)
+        val transport = HistoryWindowRpcTransport(order)
+        onPagedChat(transport) { model ->
+            model.jumpToMessage(950L)
+            awaitState { model.pendingJumpToId == 950L }
+            assertEquals(order.drop(29).map { it.toLong() }, model.windowIds())
+        }
+    }
+
+    @Test
+    fun jumpInAPagedChatSkipsADeletedAnchorAndReportsAGoneTarget() {
+        val transport = HistoryWindowRpcTransport(1000)
+        onPagedChat(transport) { model ->
+            transport.deleted += listOf(700, 801)
+            model.jumpToMessage(700L)
+            awaitState { model.toast == L.t(GONE_TOAST) }
+            assertEquals(AppModel.MESSAGE_PAGE_SIZE, model.chatMessages.size)
+
+            model.jumpToMessage(750L)
+            awaitState { model.pendingJumpToId == 750L }
+            assertEquals((730L..1000L).toList(), model.windowIds())
+        }
+    }
+
+    @Test
+    fun anOlderPageLandingAfterAJumpAddsNoDuplicates() {
+        val transport = HistoryWindowRpcTransport(1000)
+        onPagedChat(transport) { model ->
+            transport.holdNextPage = true
+            model.loadOlderMessages()
+            awaitState { transport.heldPage != null }
+            model.jumpToMessage(100L)
+            awaitState { model.pendingJumpToId == 100L }
+            assertEquals((80L..1000L).toList(), model.windowIds())
+
+            transport.releaseHeldPage()
+            awaitRequests(transport, "get_chat_history_page", 3)
+            // The late page adds nothing; the next one starts at the window top.
+            withTimeout(10_000) {
+                while (model.hasMoreMessages) {
+                    model.loadOlderMessages()
+                    yield()
+                }
+            }
+            assertEquals((1L..1000L).toList(), model.windowIds())
         }
     }
 
