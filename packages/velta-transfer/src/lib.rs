@@ -12,6 +12,13 @@
 //!   derive a 6-digit SAS from:
 //!   SHA-256("velta-transfer-sas-v1\0" || receiver_node_id || sender_node_id || receiver_nonce || sender_nonce)
 //!   (mod 1_000_000, formatted "NNN NNN").
+//! - Neither side can choose a nonce that produces a code of its liking, which
+//!   would take about a million hashes: the sender first commits to
+//!   SHA-256("velta-transfer-commit-v1\0" || sender_nonce), the receiver sends
+//!   its nonce, and only then does the sender reveal its own. An attacker
+//!   between two honest devices has to fix its own nonce before it learns
+//!   either honest one, so it cannot try nonces until two sessions show the
+//!   same code.
 //! - The 6-digit SAS is NEVER used as an encryption key; it authenticates the
 //!   mutual-TLS channel against an active LAN MITM.
 //! - Only after BOTH devices explicitly confirm the 6-digit code does the
@@ -34,8 +41,13 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-/// QUIC ALPN for the LAN tap + SAS confirmation handshake.
-pub const TRANSFER_ALPN: &[u8] = b"velta/transfer-pin/1";
+/// QUIC ALPN for the LAN tap + SAS confirmation handshake. The number is the
+/// wire protocol version: a sender and a receiver with different numbers
+/// never complete a connection.
+pub const TRANSFER_ALPN: &[u8] = b"velta/transfer-pin/2";
+
+/// Handshake frame version, checked on every frame.
+const PROTOCOL_VERSION: u8 = 2;
 
 /// UDP port for LAN receiver discovery beacons.
 pub const BEACON_PORT: u16 = 41792;
@@ -65,8 +77,16 @@ const MAX_NAME_CHARS: usize = 48;
 /// Maximum time a single handshake / confirmation may remain pending.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Maximum time for one handshake step (connect, challenge, reveal). A
+/// sender that stalls before its nonce is verified must not hold the
+/// receiver's single confirmation slot for the whole handshake window.
+const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Domain separation prefix for 6-digit SAS derivation.
 const SAS_DOMAIN: &[u8] = b"velta-transfer-sas-v1\0";
+
+/// Domain separation prefix for the sender's nonce commitment.
+const COMMIT_DOMAIN: &[u8] = b"velta-transfer-commit-v1\0";
 
 // ---------------------------------------------------------------------------
 // Device name sanitization & SAS derivation
@@ -227,6 +247,28 @@ fn decode_nonce(hex: &str) -> Result<[u8; 16]> {
     Ok(arr)
 }
 
+/// The sender's commitment to its nonce. It is opened only after the
+/// receiver's own nonce is on the wire, so with honest devices neither side
+/// picks a nonce after seeing the other's.
+pub fn nonce_commit(sender_nonce: &[u8; 16]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(COMMIT_DOMAIN);
+    h.update(sender_nonce);
+    let digest = h.finalize();
+    let mut commit = [0u8; 32];
+    commit.copy_from_slice(&digest);
+    commit
+}
+
+fn decode_commit(hex: &str) -> Result<[u8; 32]> {
+    let bytes = HEXLOWER
+        .decode(hex.trim().as_bytes())
+        .context("invalid nonce commitment hex")?;
+    bytes
+        .try_into()
+        .map_err(|_| anyhow!("nonce commitment must be 32 bytes"))
+}
+
 // ---------------------------------------------------------------------------
 // Wire protocol frames & UDP beacon
 // ---------------------------------------------------------------------------
@@ -303,15 +345,22 @@ impl DiscoveredReceiver {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WireMsg {
+    /// Sender, first: commits to the sender's nonce without revealing it.
     Hello {
         v: u8,
-        sender_nonce: String,
+        sender_nonce_commit: String,
         sender_name: String,
     },
+    /// Receiver: its own nonce, chosen after seeing only the commitment.
     Challenge {
         v: u8,
         receiver_nonce: String,
         receiver_name: String,
+    },
+    /// Sender: opens the commitment once the receiver's nonce is on the wire.
+    Reveal {
+        v: u8,
+        sender_nonce: String,
     },
     Busy,
     Decision {
@@ -353,6 +402,30 @@ async fn read_frame(recv: &mut iroh035::endpoint::RecvStream) -> Result<WireMsg>
         .await
         .context("reading frame payload")?;
     serde_json::from_slice(&buf).context("decoding frame JSON")
+}
+
+/// One handshake step. A sender that stops in the middle of the handshake is
+/// dropped after `limit`, not after the whole confirmation window.
+async fn read_step(recv: &mut iroh035::endpoint::RecvStream, limit: Duration) -> Result<WireMsg> {
+    tokio::time::timeout(limit, read_frame(recv))
+        .await
+        .context("handshake step timed out")?
+}
+
+/// End the handshake with a reason for the sender and close the stream.
+async fn reject(send: &mut iroh035::endpoint::SendStream, reason: &str) -> Result<()> {
+    let _ = write_frame(
+        send,
+        &WireMsg::Handoff {
+            accepted: false,
+            dcaccept_qr: None,
+            reason: Some(reason.to_string()),
+        },
+    )
+    .await;
+    let _ = send.finish();
+    let _ = send.stopped().await;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -443,6 +516,31 @@ impl ReceiverHost {
         dcaccept_qr: String,
         beacon_port: Option<u16>,
     ) -> Result<(Self, mpsc::Receiver<IncomingTap>)> {
+        Self::start_inner(
+            device_name,
+            dcaccept_qr,
+            beacon_port,
+            HANDSHAKE_STEP_TIMEOUT,
+        )
+        .await
+    }
+
+    /// Same, without beacons and with a short step timeout, for tests.
+    #[cfg(test)]
+    async fn start_with_step_timeout(
+        device_name: String,
+        dcaccept_qr: String,
+        step_timeout: Duration,
+    ) -> Result<(Self, mpsc::Receiver<IncomingTap>)> {
+        Self::start_inner(device_name, dcaccept_qr, None, step_timeout).await
+    }
+
+    async fn start_inner(
+        device_name: String,
+        dcaccept_qr: String,
+        beacon_port: Option<u16>,
+        step_timeout: Duration,
+    ) -> Result<(Self, mpsc::Receiver<IncomingTap>)> {
         let dcaccept_qr = validate_dcaccept_qr(&dcaccept_qr)?;
         let device_name = sanitize_device_name(&device_name);
 
@@ -519,6 +617,7 @@ impl ReceiverHost {
                                 busy,
                                 tap_tx,
                                 cancel_c,
+                                step_timeout,
                             ),
                         )
                         .await;
@@ -566,33 +665,24 @@ async fn handle_receiver_conn(
     busy: Arc<AtomicBool>,
     tap_tx: mpsc::Sender<IncomingTap>,
     host_cancel: CancellationToken,
+    step_timeout: Duration,
 ) -> Result<()> {
     let conn = connecting.await?;
     let sender_node_id = conn.remote_node_id()?;
     let (mut send, mut recv) = conn.accept_bi().await?;
 
-    let hello = read_frame(&mut recv).await?;
-    let (sender_nonce_hex, sender_name) = match hello {
-        WireMsg::Hello {
-            v: 1,
-            sender_nonce,
+    // 1. The sender commits to its nonce. It has not seen ours.
+    let (commit_hex, sender_name) = match read_step(&mut recv, step_timeout).await {
+        Ok(WireMsg::Hello {
+            v: PROTOCOL_VERSION,
+            sender_nonce_commit,
             sender_name,
-        } => (sender_nonce, sanitize_device_name(&sender_name)),
-        _ => {
-            let _ = write_frame(
-                &mut send,
-                &WireMsg::Handoff {
-                    accepted: false,
-                    dcaccept_qr: None,
-                    reason: Some("invalid hello".to_string()),
-                },
-            )
-            .await;
-            let _ = send.finish();
-            return Ok(());
-        }
+        }) => (sender_nonce_commit, sanitize_device_name(&sender_name)),
+        _ => return reject(&mut send, "invalid hello").await,
     };
-    let sender_nonce = decode_nonce(&sender_nonce_hex)?;
+    let Ok(commit) = decode_commit(&commit_hex) else {
+        return reject(&mut send, "invalid nonce commitment").await;
+    };
 
     if busy.swap(true, Ordering::SeqCst) {
         let _ = write_frame(&mut send, &WireMsg::Busy).await;
@@ -602,16 +692,34 @@ async fn handle_receiver_conn(
     }
     let _busy_guard = BusyGuard(busy);
 
+    // 2. Our nonce goes out while the sender's is still only a hash.
     let receiver_nonce = random_nonce()?;
     write_frame(
         &mut send,
         &WireMsg::Challenge {
-            v: 1,
+            v: PROTOCOL_VERSION,
             receiver_nonce: HEXLOWER.encode(&receiver_nonce),
             receiver_name: (*receiver_name).clone(),
         },
     )
     .await?;
+
+    // 3. Only now does the sender open its commitment.
+    let sender_nonce_hex = match read_step(&mut recv, step_timeout).await {
+        Ok(WireMsg::Reveal {
+            v: PROTOCOL_VERSION,
+            sender_nonce,
+        }) => sender_nonce,
+        _ => return reject(&mut send, "the sending device did not finish the handshake").await,
+    };
+    let Ok(sender_nonce) = decode_nonce(&sender_nonce_hex) else {
+        return reject(&mut send, "invalid nonce").await;
+    };
+    // A sender that swaps its nonce after seeing ours is trying to pick the
+    // code. It never gets as far as a confirmation prompt.
+    if nonce_commit(&sender_nonce) != commit {
+        return reject(&mut send, "nonce commitment mismatch").await;
+    }
 
     let sas = derive_sas(
         receiver_node_id.as_bytes(),
@@ -819,7 +927,7 @@ impl SenderSession {
             .await
             .context("binding sender transfer endpoint")?;
         let conn = tokio::time::timeout(
-            Duration::from_secs(15),
+            HANDSHAKE_STEP_TIMEOUT,
             endpoint.connect(receiver_addr, TRANSFER_ALPN),
         )
         .await
@@ -830,24 +938,25 @@ impl SenderSession {
         let sender_node_id = endpoint.node_id();
         let (mut send, mut recv) = conn.open_bi().await.context("opening handshake stream")?;
 
+        // Commit to our nonce before the receiver has said anything.
         let sender_nonce = random_nonce()?;
         write_frame(
             &mut send,
             &WireMsg::Hello {
-                v: 1,
-                sender_nonce: HEXLOWER.encode(&sender_nonce),
+                v: PROTOCOL_VERSION,
+                sender_nonce_commit: HEXLOWER.encode(&nonce_commit(&sender_nonce)),
                 sender_name: sanitize_device_name(sender_name),
             },
         )
         .await?;
 
-        let reply = tokio::time::timeout(Duration::from_secs(15), read_frame(&mut recv))
+        let reply = tokio::time::timeout(HANDSHAKE_STEP_TIMEOUT, read_frame(&mut recv))
             .await
             .context("timed out waiting for receiver challenge")??;
 
         let (receiver_nonce_hex, receiver_name) = match reply {
             WireMsg::Challenge {
-                v: 1,
+                v: PROTOCOL_VERSION,
                 receiver_nonce,
                 receiver_name,
             } => (receiver_nonce, sanitize_device_name(&receiver_name)),
@@ -869,6 +978,17 @@ impl SenderSession {
         };
 
         let receiver_nonce = decode_nonce(&receiver_nonce_hex)?;
+
+        // The receiver's nonce is fixed on the wire: open the commitment now.
+        write_frame(
+            &mut send,
+            &WireMsg::Reveal {
+                v: PROTOCOL_VERSION,
+                sender_nonce: HEXLOWER.encode(&sender_nonce),
+            },
+        )
+        .await?;
+
         let sas = derive_sas(
             receiver_node_id.as_bytes(),
             sender_node_id.as_bytes(),
@@ -940,6 +1060,22 @@ mod tests {
         let mut sn2 = sn;
         sn2[15] ^= 1;
         assert_ne!(a, derive_sas(&r, &s, &rn, &sn2));
+    }
+
+    #[test]
+    fn nonce_commitment_hides_and_binds_the_nonce() {
+        let nonce = random_nonce().unwrap();
+        let commit = nonce_commit(&nonce);
+        assert_eq!(commit.len(), 32);
+        assert_ne!(
+            commit[..16],
+            nonce,
+            "the commitment must not contain the nonce"
+        );
+        assert_eq!(commit, nonce_commit(&nonce));
+        let mut other = nonce;
+        other[7] ^= 0x80;
+        assert_ne!(commit, nonce_commit(&other));
     }
 
     #[test]
@@ -1049,16 +1185,16 @@ mod tests {
         .unwrap();
         let addr = host.node_addr().clone();
 
-        let sender_task = tokio::spawn(async move {
-            let session = SenderSession::connect_addr(addr, "Phone").await.unwrap();
-            session.cancel().await;
-        });
-
+        let connect =
+            tokio::spawn(async move { SenderSession::connect_addr(addr, "Phone").await.unwrap() });
+        // The prompt comes once the nonce is verified. Cancelling before that
+        // is just a handshake that was abandoned: nothing is shown.
         let tap = taps.recv().await.unwrap();
+        let session = connect.await.unwrap();
+        tokio::spawn(async move { session.cancel().await });
         tokio::time::timeout(Duration::from_secs(5), tap.remote_cancelled.cancelled())
             .await
             .expect("receiver should observe sender cancellation");
-        sender_task.await.unwrap();
 
         host.stop().await;
     }
