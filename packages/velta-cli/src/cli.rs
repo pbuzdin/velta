@@ -69,6 +69,18 @@ pub enum Command {
     Watch,
     /// Show the invite / verify QR code (optionally for a group chat).
     Qr { chat_id: Option<u32> },
+    /// Create a new account on an autopicked or custom relay.
+    Create {
+        /// Pick the fastest relay from the core's public relay pool.
+        #[arg(long, conflicts_with = "relay", required_unless_present = "relay")]
+        auto: bool,
+        /// Relay domain, https:// URL, or dcaccount:/dclogin: link.
+        #[arg(long, value_name = "HOST_OR_LINK")]
+        relay: Option<String>,
+        /// Display name for the new account.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+    },
     /// Launch the interactive terminal UI.
     Tui,
 }
@@ -232,6 +244,57 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
                 println!("{}", sanitize_line(&data));
             }
         }
+        Command::Create { relay, name, .. } => {
+            let choice = match relay {
+                Some(r) => crate::relay::parse_relay(r)?,
+                None => crate::relay::RelayChoice::Auto,
+            };
+            core_client::mark_encrypted_storage(client.root());
+            let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let (ctx_cancel, crx) = tokio::sync::watch::channel(false);
+            let printer = tokio::spawn(async move {
+                while let Some(line) = prx.recv().await {
+                    eprintln!("{}", sanitize_line(&line));
+                }
+            });
+            let control = core_client::CreateControl {
+                progress: Some(ptx),
+                cancel: Some(crx),
+            };
+            let created = {
+                let fut = core_client::create_account(client, &choice, name.as_deref(), &control);
+                let mut fut = std::pin::pin!(fut);
+                let mut interrupted = false;
+                loop {
+                    tokio::select! {
+                        r = &mut fut => break r,
+                        _ = tokio::signal::ctrl_c(), if !interrupted => {
+                            interrupted = true;
+                            eprintln!("cancelling account creation…");
+                            let _ = ctx_cancel.send(true);
+                        }
+                    }
+                }
+            };
+            printer.abort();
+            // Configuration starts IO; stop it so the scheduler shuts down
+            // before the runtime goes away.
+            client.accounts.stop_io().await;
+            let created = created?;
+            if cli.json {
+                print_json(&json!({
+                    "id": created.id,
+                    "addr": created.addr,
+                    "name": created.name,
+                    "relay": created.relay,
+                }));
+            } else {
+                println!(
+                    "created account {}  {}  {}  relay {}",
+                    created.id, created.addr, created.name, created.relay
+                );
+            }
+        }
         Command::Tui => {
             crate::tui::run(cli, client).await?;
         }
@@ -314,6 +377,39 @@ mod tests {
         assert!(!help.contains("--db-key "), "{help}");
         assert!(Cli::try_parse_from(["velta", "--db-key", "00", "accounts"]).is_err());
         assert!(Cli::try_parse_from(["velta", "--db-key-file", "k", "accounts"]).is_err());
+    }
+
+    #[test]
+    fn parses_create() {
+        let cli = Cli::try_parse_from(["velta", "create", "--auto"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Create {
+                auto: true,
+                relay: None,
+                ..
+            }
+        ));
+        let cli = Cli::try_parse_from([
+            "velta",
+            "create",
+            "--relay",
+            "nine.testrun.org",
+            "--name",
+            "P",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Create { auto, relay, name } => {
+                assert!(!auto);
+                assert_eq!(relay.as_deref(), Some("nine.testrun.org"));
+                assert_eq!(name.as_deref(), Some("P"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Exactly one of --auto / --relay.
+        assert!(Cli::try_parse_from(["velta", "create"]).is_err());
+        assert!(Cli::try_parse_from(["velta", "create", "--auto", "--relay", "x.org"]).is_err());
     }
 
     #[test]

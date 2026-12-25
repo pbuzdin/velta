@@ -300,6 +300,99 @@ pub fn ensure_upgrade_finished(accounts_root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What the OS keyring holds for Velta's database key.
+pub enum KeyringLookup {
+    /// A usable key is stored.
+    Found(DbKey),
+    /// The keyring works but has no Velta key yet.
+    Empty,
+    /// No usable keyring (Android/Termux, no Secret Service, locked, ...).
+    Unavailable,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn keyring_lookup() -> KeyringLookup {
+    let mut reachable = false;
+    for service in ["chat.velta.dbkey.org.velta", "chat.velta.dbkey"] {
+        let Ok(entry) = keyring::Entry::new(service, "default") else {
+            continue;
+        };
+        match entry.get_password() {
+            Ok(mut pw) => {
+                reachable = true;
+                let key = DbKey::parse(&pw);
+                pw.zeroize();
+                if let Some(key) = key {
+                    return KeyringLookup::Found(key);
+                }
+            }
+            Err(keyring::Error::NoEntry) => reachable = true,
+            Err(_) => {}
+        }
+    }
+    if reachable {
+        KeyringLookup::Empty
+    } else {
+        KeyringLookup::Unavailable
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn keyring_lookup() -> KeyringLookup {
+    KeyringLookup::Unavailable
+}
+
+/// Store a new database key where the desktop app looks for it
+/// (`chat.velta.dbkey.org.velta`), and read it back to confirm. Never
+/// overwrites: callers only save when the lookup found no key.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn keyring_store(key: &DbKey) -> bool {
+    let Ok(entry) = keyring::Entry::new("chat.velta.dbkey.org.velta", "default") else {
+        return false;
+    };
+    if entry.set_password(key.hex()).is_err() {
+        return false;
+    }
+    match entry.get_password() {
+        Ok(mut pw) => {
+            let same = DbKey::parse(&pw).is_some_and(|k| k.hex() == key.hex());
+            pw.zeroize();
+            same
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn keyring_store(_key: &DbKey) -> bool {
+    false
+}
+
+/// A fresh random 256-bit database key from the OS RNG.
+pub fn generate_key() -> Result<DbKey> {
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    getrandom::fill(bytes.as_mut()).map_err(|e| anyhow!("OS random generator failed: {e}"))?;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    DbKey::parse(&hex).ok_or_else(|| anyhow!("generated key is invalid"))
+}
+
+/// Masked line from the terminal, for setting up a new profile's key.
+/// `Ok(None)` when no terminal is available.
+pub fn read_masked_line(prompt: &str) -> Result<Option<Zeroizing<String>>> {
+    if !io::stdin().is_terminal() && !prompt_tty_available() {
+        return Ok(None);
+    }
+    let answer = rpassword::prompt_password(prompt).context("reading the database key")?;
+    Ok(Some(Zeroizing::new(answer)))
+}
+
+/// Does any account database exist under `root` (listed in accounts.toml)?
+pub fn has_account_db(root: &Path) -> bool {
+    listed_account_dbs(root, &["plain.bak"])
+        .iter()
+        .any(|db| db.is_file())
+}
+
 // ---------------------------------------------------------------------------
 // Profile lock probe
 // ---------------------------------------------------------------------------
@@ -348,6 +441,15 @@ pub fn ensure_profile_free(accounts_root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_keys_are_random_hex() {
+        let a = generate_key().unwrap();
+        let b = generate_key().unwrap();
+        assert_eq!(a.hex().len(), 64);
+        assert!(a.hex().bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a.hex(), b.hex());
+    }
 
     #[test]
     fn strips_csi() {

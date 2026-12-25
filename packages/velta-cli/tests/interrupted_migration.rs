@@ -42,7 +42,9 @@ async fn refuses_an_interrupted_upgrade_and_the_app_still_recovers_it() {
         db_key_stdin: false,
         interactive: false,
     };
-    let err = prepare_key(dir.path(), &opts).unwrap_err().to_string();
+    let err = prepare_key(dir.path(), &opts, false)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("interrupted"), "{err}");
     assert!(!db.exists());
 
