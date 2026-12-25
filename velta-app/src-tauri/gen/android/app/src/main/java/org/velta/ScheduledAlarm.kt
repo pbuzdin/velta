@@ -24,6 +24,8 @@ object ScheduledAlarm {
     private const val TAG = "ScheduledAlarm"
     const val FILE = "scheduled.json"
     const val NEXT_FILE = "scheduled-next"
+    // scheduled.rs NO_WAKE: the sealed queue has nothing to wake for.
+    private const val NO_WAKE = "none"
     private const val SEALED_PREFIX = "vss1:"
     private const val SEALED_RETRY_MS = 15 * 60 * 1000L
     const val ACTION_FIRE = "org.velta.SCHEDULED_SEND"
@@ -48,6 +50,24 @@ object ScheduledAlarm {
             if (best == null || at < best) best = at
         }
         return best
+    }
+
+    /**
+     * When to arm the alarm, null = cancel it. A sealed scheduled.json (#621,
+     * "vss1:") cannot be read here; the shell keeps the plain next-wake time,
+     * or NO_WAKE, in scheduled-next beside it. Sealed without that file (an
+     * older build's queue sealed at startup) arms a near wake: the run opens
+     * the queue once a key exists and writes the file.
+     */
+    @JvmStatic
+    fun wakeAt(plainNext: String?, queue: String?, now: Long): Long? {
+        val recorded = plainNext?.trim()
+        if (recorded == NO_WAKE) return null
+        return recorded?.toLongOrNull() ?: when {
+            queue == null -> null
+            queue.trimStart().startsWith(SEALED_PREFIX) -> now + SEALED_RETRY_MS
+            else -> nextWake(queue)
+        }
     }
 
     private fun pending(context: Context): PendingIntent {
@@ -76,20 +96,8 @@ object ScheduledAlarm {
     fun rearm(context: Context) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
         // Rust writes scheduled.json into Tauri's app-local dir (dataDir).
-        // #621: a sealed scheduled.json ("vss1:") cannot be read here; the
-        // shell keeps the plain next-wake time in scheduled-next beside it.
-        // Without either (sealed by a build that wrote no scheduled-next yet)
-        // a near wake is armed: the run opens the queue once a key exists and
-        // re-arms from it.
         val next = try {
-            val plainNext = AppFiles.read(context, NEXT_FILE)?.trim()?.toLongOrNull()
-            val queue = AppFiles.read(context, FILE)
-            when {
-                plainNext != null -> plainNext
-                queue != null && queue.trimStart().startsWith(SEALED_PREFIX) -> System.currentTimeMillis() + SEALED_RETRY_MS
-                queue != null -> nextWake(queue)
-                else -> null
-            }
+            wakeAt(AppFiles.read(context, NEXT_FILE), AppFiles.read(context, FILE), System.currentTimeMillis())
         } catch (_: Exception) { null }
         val pi = pending(context)
         if (next == null) { am.cancel(pi); return }
@@ -121,6 +129,8 @@ object ScheduledAlarm {
             .setContentText(context.getString(R.string.scheduled_due_text))
             .setContentIntent(pi)
             .setAutoCancel(true)
+            // A locked app re-posts this on every retry: alert only once.
+            .setOnlyAlertOnce(true)
             .build()
         try { nm.notify(NOTIFICATION_ID, n) } catch (_: SecurityException) { }
     }
