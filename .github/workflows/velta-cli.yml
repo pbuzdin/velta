@@ -134,7 +134,31 @@ jobs:
           shared-key: velta-cli
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
+      # Git bash puts its own /usr/bin/perl ahead of Strawberry Perl, and
+      # openssl-src (vendored OpenSSL) then fails to configure. PowerShell
+      # sees Strawberry Perl, same as build-kmp.yml / build-windows.yml.
+      - name: Build release binaries (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          cargo build --locked --release --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target/release/velta.exe dist/velta.exe
+          cargo build --locked --release --features graphics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target/release/velta.exe dist/velta-graphics.exe
+          $sums = foreach ($f in 'velta.exe', 'velta-graphics.exe') {
+            $h = (Get-FileHash -Algorithm SHA256 "dist/$f").Hash.ToLower()
+            "$h  $f"
+          }
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", (($sums -join "`n") + "`n"))
+          Get-ChildItem dist | Format-Table Name, Length
+          Get-Content dist/SHA256SUMS.txt
+
       - name: Build release binaries
+        if: runner.os != 'Windows'
         run: |
           mkdir -p dist
           cargo build --locked --release --no-default-features
