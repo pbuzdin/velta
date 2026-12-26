@@ -256,8 +256,8 @@ fun myReactionNote(chips: List<ReactionChip>): String =
     chips.firstOrNull { it.mine }?.notes?.firstOrNull { it.mine }?.note.orEmpty()
 
 /** reactions.js reactionToggle: what to send (`[]` removes ours) and the
- *  optimistic chips. Same emoji removes ours unless a new/different note was
- *  typed; another replaces it. */
+ *  optimistic emoji-only chips. A note is sent by core as a normal quoted
+ *  message so non-Velta and older Velta clients see it in chat history. */
 data class ReactionPlan(
     val send: List<String>,
     val removing: Boolean,
@@ -269,10 +269,8 @@ fun reactionToggle(chips: List<ReactionChip>, emoji: String, note: String? = nul
     val cleanNote = sanitizeReactionNote(note)
     var next = chips.map { it.copy(notes = it.notes.toList()) }
     val mine = next.firstOrNull { it.mine }
-    val prevNote = mine?.notes?.firstOrNull { it.mine }?.note
     val sameEmoji = mine != null && mine.emoji == emoji
-    val updatingNote = sameEmoji && cleanNote != null && cleanNote != prevNote
-    val removing = sameEmoji && !updatingNote
+    val removing = sameEmoji && cleanNote == null
     if (mine != null) {
         next = next.map {
             if (it === mine) it.copy(mine = false, count = it.count - 1, notes = it.notes.filterNot { n -> n.mine })
@@ -281,11 +279,10 @@ fun reactionToggle(chips: List<ReactionChip>, emoji: String, note: String? = nul
     }
     if (!removing) {
         val hit = next.firstOrNull { it.emoji == emoji }
-        val mineEntry = if (cleanNote != null) listOf(ReactionNote(1L, cleanNote, true)) else emptyList()
         next = if (hit != null) next.map {
-            if (it === hit) it.copy(count = it.count + 1, mine = true, notes = mineEntry + it.notes.filterNot { n -> n.mine })
+            if (it === hit) it.copy(count = it.count + 1, mine = true, notes = it.notes.filterNot { n -> n.mine })
             else it
-        } else next + ReactionChip(emoji, 1, true, mineEntry)
+        } else next + ReactionChip(emoji, 1, true, emptyList())
     }
     val sendNote = if (!removing) cleanNote else null
     return ReactionPlan(if (removing) emptyList() else listOf(emoji), removing, next, sendNote)

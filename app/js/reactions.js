@@ -1,7 +1,10 @@
 // Own-reaction toggle + optional short text note (#852). Delta Chat core keeps
 // one reaction set per sender and send_reaction(msgId, list) REPLACES it:
 // [] removes ours, [e] replaces it. Velta sends at most one emoji, like the
-// official clients.
+// official clients. Per the chatmail model a reaction note is sent by core as
+// a normal quoted text message (visible in every client, including older Velta
+// and stock Delta Chat); reaction chips stay emoji-only for new sends. Legacy
+// chip notes from Chat-Reaction-Note headers are still displayed via notes.
 
 export const MAX_REACTION_NOTE_CHARS = 160;
 
@@ -28,10 +31,8 @@ function finalizeChip(chip) {
   return rest;
 }
 
-// Tapping the emoji we already sent removes it, UNLESS a new/different note was
-// typed (in which case it updates our note on the same emoji). Any other emoji
-// replaces our previous reaction. Returns the list + note to send and the
-// optimistic chip list (null when empty).
+// Tapping the same emoji with no note removes our reaction; any other emoji or
+// a typed note keeps/sends the emoji. Returns what to send and emoji-only chips.
 export function reactionToggle(reactions, emoji, note = null) {
   const cleanNote = note == null ? "" : sanitizeReactionNote(note);
   const list = (reactions || []).map(r => ({
@@ -39,10 +40,8 @@ export function reactionToggle(reactions, emoji, note = null) {
     ...(Array.isArray(r.notes) && r.notes.length ? { notes: r.notes.map(n => ({ ...n })) } : {}),
   }));
   const mine = list.find(r => r.mine);
-  const prevNote = mine?.notes?.find(n => n.mine)?.note || "";
   const sameEmoji = !!mine && mine.emoji === emoji;
-  const updatingNote = sameEmoji && !!cleanNote && cleanNote !== prevNote;
-  const removing = sameEmoji && !updatingNote;
+  const removing = sameEmoji && !cleanNote;
   let next = list;
   if (mine) {
     mine.mine = false;
@@ -52,17 +51,11 @@ export function reactionToggle(reactions, emoji, note = null) {
   }
   if (!removing) {
     const hit = next.find(r => r.emoji === emoji);
-    const mineNoteEntry = cleanNote ? [{ contactId: 1, note: cleanNote, mine: true }] : [];
     if (hit) {
-      hit.count = (Number(hit.count) || 0) + 1;
+      hit.count = (Number(hit.count) || 1) + 1;
       hit.mine = true;
-      const merged = [...mineNoteEntry, ...(hit.notes || []).filter(n => !n.mine)];
-      if (merged.length) hit.notes = merged;
-      else delete hit.notes;
     } else {
-      next.push(mineNoteEntry.length
-        ? { emoji, count: 1, mine: true, notes: mineNoteEntry }
-        : { emoji, count: 1, mine: true });
+      next.push({ emoji, count: 1, mine: true });
     }
   }
   const finalized = next.map(finalizeChip);

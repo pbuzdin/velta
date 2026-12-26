@@ -17,22 +17,22 @@ test("#852 sanitizeReactionNote normalizes whitespace, control chars, and length
   assert.equal(Array.from(sanitizeReactionNote(over)).length, MAX_REACTION_NOTE_CHARS);
 });
 
-test("#852 reactionToggle adds, updates, and clears reaction notes", () => {
-  // Add reaction with note
+test("#852 reactionToggle keeps new notes off chips and returns note text for message send", () => {
+  // Add reaction with note: note is sent by core as a visible message, chip stays emoji-only
   const r1 = reactionToggle(null, "🔥", "  Love this!  ");
   assert.deepEqual(r1.send, ["🔥"]);
   assert.equal(r1.note, "Love this!");
   assert.equal(r1.removing, false);
-  assert.equal(myReactionNote(r1.reactions), "Love this!");
+  assert.equal(myReactionNote(r1.reactions), "");
 
-  // Updating note on same emoji updates instead of removing
+  // Another note on same emoji keeps reaction and sends the note
   const r2 = reactionToggle(r1.reactions, "🔥", "Updated note");
   assert.deepEqual(r2.send, ["🔥"]);
   assert.equal(r2.note, "Updated note");
   assert.equal(r2.removing, false);
-  assert.equal(myReactionNote(r2.reactions), "Updated note");
+  assert.equal(myReactionNote(r2.reactions), "");
 
-  // Tapping same emoji with no note removes our reaction & note
+  // Tapping same emoji with no note removes our reaction
   const r3 = reactionToggle(r2.reactions, "🔥");
   assert.deepEqual(r3.send, []);
   assert.equal(r3.note, null);
