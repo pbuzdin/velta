@@ -188,28 +188,14 @@ pub fn key_from_stdin() -> Result<DbKey> {
     DbKey::parse(&line).ok_or_else(|| anyhow!("stdin did not contain a 256-bit hex database key"))
 }
 
-/// Look the key up in the OS keyring, where the Velta desktop app keeps it
-/// (service `chat.velta.dbkey.<identifier>`, legacy shared `chat.velta.dbkey`).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn key_from_keyring() -> Option<DbKey> {
-    for service in ["chat.velta.dbkey.org.velta", "chat.velta.dbkey"] {
-        let Ok(entry) = keyring::Entry::new(service, "default") else {
-            continue;
-        };
-        if let Ok(mut pw) = entry.get_password() {
-            let key = DbKey::parse(&pw);
-            pw.zeroize();
-            if key.is_some() {
-                return key;
-            }
-        }
-    }
-    None
-}
+pub const CLI_KEYRING_SERVICE: &str = "chat.velta.dbkey.org.velta.cli";
+pub const DESKTOP_KEYRING_SERVICES: [&str; 2] = ["chat.velta.dbkey.org.velta", "chat.velta.dbkey"];
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn key_from_keyring() -> Option<DbKey> {
-    None
+pub fn key_from_keyring(services: &[&str]) -> Option<DbKey> {
+    match keyring_lookup(services) {
+        KeyringLookup::Found(key) => Some(key),
+        _ => None,
+    }
 }
 
 /// Masked interactive prompt. Only when stderr is a terminal.
@@ -311,9 +297,9 @@ pub enum KeyringLookup {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn keyring_lookup() -> KeyringLookup {
+pub fn keyring_lookup(services: &[&str]) -> KeyringLookup {
     let mut reachable = false;
-    for service in ["chat.velta.dbkey.org.velta", "chat.velta.dbkey"] {
+    for &service in services {
         let Ok(entry) = keyring::Entry::new(service, "default") else {
             continue;
         };
@@ -338,16 +324,15 @@ pub fn keyring_lookup() -> KeyringLookup {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn keyring_lookup() -> KeyringLookup {
+pub fn keyring_lookup(_services: &[&str]) -> KeyringLookup {
     KeyringLookup::Unavailable
 }
 
-/// Store a new database key where the desktop app looks for it
-/// (`chat.velta.dbkey.org.velta`), and read it back to confirm. Never
-/// overwrites: callers only save when the lookup found no key.
+/// Store a new database key under `service`, and read it back to confirm.
+/// Callers only save when the lookup found no key.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn keyring_store(key: &DbKey) -> bool {
-    let Ok(entry) = keyring::Entry::new("chat.velta.dbkey.org.velta", "default") else {
+pub fn keyring_store(service: &str, key: &DbKey) -> bool {
+    let Ok(entry) = keyring::Entry::new(service, "default") else {
         return false;
     };
     if entry.set_password(key.hex()).is_err() {
@@ -364,7 +349,7 @@ pub fn keyring_store(key: &DbKey) -> bool {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn keyring_store(_key: &DbKey) -> bool {
+pub fn keyring_store(_service: &str, _key: &DbKey) -> bool {
     false
 }
 

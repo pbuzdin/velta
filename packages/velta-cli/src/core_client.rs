@@ -39,29 +39,40 @@ pub fn resolve_accounts_root(data_dir: &Path) -> PathBuf {
     shallow
 }
 
-/// Default Velta data dir for this platform (Tauri `AppLocalData` of `org.velta`).
-pub fn default_data_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+fn platform_data_dir(app_name: &str) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
-        home.map(|h| h.join("Library/Application Support/org.velta"))
-            .unwrap_or_else(|| PathBuf::from("org.velta"))
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|h| h.join("Library/Application Support").join(app_name))
+            .unwrap_or_else(|| PathBuf::from(app_name))
     }
     #[cfg(target_os = "windows")]
     {
         std::env::var_os("LOCALAPPDATA")
-            .map(|d| PathBuf::from(d).join("org.velta"))
-            .unwrap_or_else(|| PathBuf::from("org.velta"))
+            .map(|d| PathBuf::from(d).join(app_name))
+            .unwrap_or_else(|| PathBuf::from(app_name))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .or_else(|| home.map(|h| h.join(".local/share")))
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("org.velta")
+            .join(app_name)
     }
+}
+
+/// Default Velta CLI data dir: its own sibling directory, never Tauri's profile.
+pub fn cli_default_data_dir() -> PathBuf {
+    platform_data_dir("org.velta.cli")
+}
+
+/// Tauri desktop data dir (`AppLocalData` of `org.velta`), opened only on request.
+pub fn desktop_data_dir() -> PathBuf {
+    platform_data_dir("org.velta")
 }
 
 pub struct Client {
@@ -74,6 +85,36 @@ pub struct UnlockOptions {
     pub db_key_stdin: bool,
     /// Allow the masked prompt when no key is found elsewhere.
     pub interactive: bool,
+    /// Target is the desktop app's profile (`--desktop-profile`): use only the
+    /// desktop keyring entries, never write the CLI's keyring entry.
+    pub desktop_profile: bool,
+}
+
+fn keyring_read_services(desktop_profile: bool) -> Vec<&'static str> {
+    if desktop_profile {
+        security::DESKTOP_KEYRING_SERVICES.to_vec()
+    } else {
+        std::iter::once(security::CLI_KEYRING_SERVICE)
+            .chain(security::DESKTOP_KEYRING_SERVICES)
+            .collect()
+    }
+}
+
+/// Fresh profile creation checks only its own namespace before minting a key.
+fn keyring_create_services(desktop_profile: bool) -> Vec<&'static str> {
+    if desktop_profile {
+        security::DESKTOP_KEYRING_SERVICES.to_vec()
+    } else {
+        vec![security::CLI_KEYRING_SERVICE]
+    }
+}
+
+fn keyring_store_service(desktop_profile: bool) -> &'static str {
+    if desktop_profile {
+        security::DESKTOP_KEYRING_SERVICES[0]
+    } else {
+        security::CLI_KEYRING_SERVICE
+    }
 }
 
 /// Obtain the DEK without ever taking it from argv or the environment.
@@ -88,7 +129,7 @@ fn obtain_key(root: &Path, opts: &UnlockOptions) -> Result<Option<DbKey>> {
     if !security::has_encrypted_db(root) {
         return Ok(None);
     }
-    if let Some(key) = security::key_from_keyring() {
+    if let Some(key) = security::key_from_keyring(&keyring_read_services(opts.desktop_profile)) {
         if security::key_opens_all(root, &key) {
             return Ok(Some(key));
         }
@@ -171,7 +212,7 @@ fn new_profile_key(opts: &UnlockOptions) -> Result<DbKey> {
     if opts.db_key_stdin {
         return security::key_from_stdin();
     }
-    let lookup = security::keyring_lookup();
+    let lookup = security::keyring_lookup(&keyring_create_services(opts.desktop_profile));
     let has = match &lookup {
         security::KeyringLookup::Found(_) => Some(true),
         security::KeyringLookup::Empty => Some(false),
@@ -188,7 +229,7 @@ fn new_profile_key(opts: &UnlockOptions) -> Result<DbKey> {
         },
         NewKeyPlan::KeyringCreate => {
             let key = security::generate_key()?;
-            if security::keyring_store(&key) {
+            if security::keyring_store(keyring_store_service(opts.desktop_profile), &key) {
                 eprintln!("velta: generated a database key and saved it in the OS keyring.");
                 return Ok(key);
             }
@@ -261,8 +302,8 @@ pub fn prepare_key(
     if !exists {
         if !allow_create {
             bail!(
-                "No Velta profile found at {} (no accounts.toml). Pass --data-dir <path>, \
-                 or create one with `velta create --auto`.",
+                "No Velta profile found at {} (no accounts.toml). Pass --data-dir <path> or \
+                 --desktop-profile to open an existing profile, or create one with `velta create --auto`.",
                 sanitize_line(&root.display().to_string())
             );
         }
@@ -1085,6 +1126,64 @@ mod tests {
             resolve_accounts_root(&p.join("accounts")),
             p.join("accounts")
         );
+    }
+
+    #[test]
+    fn cli_and_desktop_data_dirs_are_separate_siblings() {
+        let cli = cli_default_data_dir();
+        let desktop = desktop_data_dir();
+        assert_ne!(cli, desktop);
+        assert_eq!(cli.file_name().unwrap(), "org.velta.cli");
+        assert_eq!(desktop.file_name().unwrap(), "org.velta");
+        assert_eq!(cli.parent(), desktop.parent());
+    }
+
+    #[test]
+    fn keyring_services_separate_cli_from_desktop() {
+        assert_eq!(
+            keyring_create_services(false),
+            vec![security::CLI_KEYRING_SERVICE]
+        );
+        assert_eq!(keyring_store_service(false), security::CLI_KEYRING_SERVICE);
+        assert_eq!(
+            keyring_read_services(false),
+            vec![
+                security::CLI_KEYRING_SERVICE,
+                security::DESKTOP_KEYRING_SERVICES[0],
+                security::DESKTOP_KEYRING_SERVICES[1],
+            ]
+        );
+        assert_eq!(
+            keyring_read_services(true),
+            security::DESKTOP_KEYRING_SERVICES.to_vec()
+        );
+        assert_eq!(
+            keyring_create_services(true),
+            security::DESKTOP_KEYRING_SERVICES.to_vec()
+        );
+        assert_eq!(
+            keyring_store_service(true),
+            security::DESKTOP_KEYRING_SERVICES[0]
+        );
+    }
+
+    #[test]
+    fn missing_profile_error_points_to_flags() {
+        let d = tempfile::tempdir().unwrap();
+        let err = prepare_key(
+            &d.path().join("absent"),
+            &UnlockOptions {
+                db_key_stdin: false,
+                interactive: false,
+                desktop_profile: false,
+            },
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("--data-dir <path>"), "{err}");
+        assert!(err.contains("--desktop-profile"), "{err}");
+        assert!(err.contains("velta create --auto"), "{err}");
     }
 
     #[test]

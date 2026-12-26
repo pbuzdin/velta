@@ -28,6 +28,7 @@ fn main() {
 }
 
 fn real_main(cli: &Cli) -> Result<()> {
+    cli.validate()?;
     velta_cli::update::cleanup_old_exe();
     // `velta update` never opens the profile, so it never asks for its key.
     if let Some(args) = cli.update_args() {
@@ -53,6 +54,7 @@ fn real_main(cli: &Cli) -> Result<()> {
         &UnlockOptions {
             db_key_stdin: cli.db_key_stdin,
             interactive: !cli.no_prompt,
+            desktop_profile: cli.desktop_profile,
         },
         allow_create,
     )?;
