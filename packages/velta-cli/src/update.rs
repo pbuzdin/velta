@@ -583,6 +583,7 @@ pub fn managed_install(path: &Path) -> Option<Managed> {
         || lower.starts_with("/bin/")
         || lower.starts_with("/nix/store/")
         || lower.starts_with("/snap/")
+        || lower.starts_with("/data/data/com.termux/files/usr/bin/")
     {
         return Some(Managed::System);
     }
@@ -1212,6 +1213,10 @@ mod tests {
             None
         );
         assert_eq!(managed_install(Path::new("/usr/local/bin/velta")), None);
+        assert_eq!(
+            managed_install(Path::new("/data/data/com.termux/files/usr/bin/velta")),
+            Some(Managed::System)
+        );
         assert_eq!(
             managed_install(Path::new("/data/data/com.termux/files/home/velta")),
             None
