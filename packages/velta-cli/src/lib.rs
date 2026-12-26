@@ -9,5 +9,6 @@ pub mod qr;
 pub mod receive;
 pub mod relay;
 pub mod security;
+pub mod slash;
 pub mod tui;
 pub mod update;

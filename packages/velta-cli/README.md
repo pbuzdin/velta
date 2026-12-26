@@ -183,11 +183,15 @@ catches corrupted or incomplete downloads. Release assets are not signed yet.
 | `Tab`, `h`/`l`, Left/Right | switch pane |
 | `i`, `Enter` | compose; `Enter` sends, `Esc` cancels |
 | `g`/`G`, Home/End | jump to top / bottom |
-| `PgUp` | load older messages |
+| `Ctrl+Up`, `PgUp` | load and scroll older messages (history paging; `j`/`k` only moves the selected row) |
+| `Ctrl+Down` | scroll back to newer messages |
 | `p` | preview the newest image in the open chat (placeholder without graphics); any key closes it |
 | `r`, `R`, `Ctrl+R` | in message pane: attach selected message as a reply and focus composer; `Esc` cancels the reply first |
 | `@` + text | in composer: mention member autocomplete (`Tab`/`Enter` insert, `Esc` closes) |
 | `P` | receive a profile from another device (outside the composer); `Esc` goes back (`R` on the welcome screen also opens receive) |
+| `n` | open composer pre-filled with `/new ` to start a chat (draft-safe; respects read-only chats, works with zero chats) |
+| `I` | show invite QR for the current chat (`Esc`/`Enter`/`q` or click closes) |
+| `/` | command menu autocomplete (in composer when text starts with `/`) |
 | `L` | cycle the layout: `auto` -> `single` -> `split` -> `auto` |
 | `U` | open the update dialog when the status bar shows `↑ <version> [U]` |
 | `?` | show the help overlay; any key closes it |
@@ -249,6 +253,31 @@ lists everyone only in groups of up to 10 other members, larger groups list
 matches from `@` + one character. Up/Down choose, `Enter`/`Tab` insert, `Esc`
 closes until the next edit.
 
+### `/` command menu
+
+Typing `/` at the start of the composer opens local TUI commands above the
+composer, filtered by the first token. `↑`/`↓` choose, `Tab` or `Enter` inserts
+`/cmd ` (never auto-runs); once a space is typed the menu closes and `Enter`
+executes a recognized local command:
+
+- `/new <address-or-invite> [name]` — start a 1:1 chat by address, or paste an invite link (`https://…` / `OPENPGP4FPR:…`) to join with securejoin keys right away (`n` prefills `/new `). A brand-new bare address has no key yet, so its chat starts read-only until you share your invite QR (`I`) or use their invite link.
+- `/group <name>` — create a group chat and open it.
+- `/add <email>` — add a member to the open group. Core only allows adding **key-contacts** (contacts whose encryption key is already known); for a friend not yet in key contacts, share the group invite QR (`I` / `/invite`) so they join via securejoin.
+- `/invite` (`I` outside composer) — show invite QR (and invite text) for the current chat, or your own invite QR when no chat is selected. QR and link use Velta's `https://velta.cc/join/?…` form (also used by `velta qr`).
+- `/join <invite link or QR>` — join an invite via `join_securejoin` and open it; accepts `https://velta.cc/join/?…`, `https://i.delta.chat/#…`, and `OPENPGP4FPR:…`.
+- `/receive` — receive a profile from a phone (`P` outside composer too).
+- `/help` (`?`) — help overlay; `/welcome` (`/about`) — version and features card.
+- `/say <text>` — send literal text starting with `/` if a bot command collides with a local one.
+
+`/new`, `/group` and `/join` work even when no chat is selected (a fresh profile's
+first chats); only `/say` and `/add` need an open chat. A command that fails keeps
+the typed command in the composer so you can fix it instead of re-pasting.
+
+Unknown `/...` tokens (`/start`, `/giphy cats`, etc.) are sent as ordinary message
+text, so bot commands keep working. The chat list pane is titled `Velta · Chats` (`Chats` on very narrow split panes),
+the terminal window title is set to `Velta CLI` while TUI runs (PowerShell resets
+its own title after TUI exits), and the welcome screen shows the Velta CLI version.
+
 Mouse is on by default in the chat view: click a chat to select it (click it again
 to focus messages), click the timeline or composer to focus them, and scroll with
 the wheel. Pass `--no-mouse` to disable mouse reporting. While mouse reporting is
@@ -264,7 +293,7 @@ terminal with bracketed paste and does not work on Windows, where a paste still
 arrives as key presses.
 
 When the profile has no configured account, `velta tui` shows a welcome screen
-instead of failing. Choose **Autopick fastest relay** or **Custom relay** (a
+instead of failing. Choose **Autopick fastest relay** or **Enter relay domain** (a
 domain, `https://` URL, or `dcaccount:`/`dclogin:` link), optionally type a
 display name, and press Enter. Progress is shown while the account is created;
 Esc or Ctrl+C cancels, and a failed attempt leaves no unfinished account. When

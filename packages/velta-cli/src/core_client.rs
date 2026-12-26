@@ -6,14 +6,16 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context as _, Result};
 use deltachat::accounts::Accounts;
 use deltachat::blob::open_blob;
-use deltachat::chat::{get_chat_contacts, get_chat_msgs, send_msg, Chat, ChatId};
+use deltachat::chat::{
+    add_contact_to_chat, create_group, get_chat_contacts, get_chat_msgs, send_msg, Chat, ChatId,
+};
 use deltachat::chatlist::Chatlist;
 use deltachat::config::Config;
 use deltachat::constants::DC_GCL_NO_SPECIALS;
 use deltachat::contact::{Contact, ContactId};
 use deltachat::context::Context;
 use deltachat::message::{Message, MessageState, MsgId, Viewtype};
-use deltachat::securejoin::get_securejoin_qr;
+use deltachat::securejoin::{get_securejoin_qr, join_securejoin};
 use deltachat::{EventEmitter, EventType};
 use serde_json::{json, Value};
 
@@ -664,6 +666,135 @@ pub async fn chat_mention_members(
     Ok(out)
 }
 
+/// Start (or open) a 1:1 chat with an address (`/new`).
+pub async fn start_chat_by_addr(ctx: &Context, addr: &str, name: &str) -> Result<u32> {
+    let contact_id = Contact::create(ctx, name.trim(), addr.trim()).await?;
+    let chat_id = ChatId::create_for_contact(ctx, contact_id).await?;
+    Ok(chat_id.to_u32())
+}
+
+/// Create a group chat (`/group`).
+pub async fn new_group(ctx: &Context, name: &str) -> Result<u32> {
+    let clean = sanitize_line(name);
+    let clean = clean.trim();
+    if clean.is_empty() {
+        bail!("group name is empty");
+    }
+    Ok(create_group(ctx, clean).await?.to_u32())
+}
+
+/// Add a member by address to a group (`/add`; core checks group and key-contact).
+pub async fn add_member_to_chat(ctx: &Context, chat: u32, addr: &str) -> Result<()> {
+    let addr = addr.trim();
+    // Reuse an existing (e.g. securejoin) contact so its key/contact flag is kept;
+    // `Contact::create` can mint a bare address-contact without a fingerprint.
+    let contact_id =
+        match Contact::lookup_id_by_addr(ctx, addr, deltachat::contact::Origin::IncomingReplyTo)
+            .await?
+        {
+            Some(id) => id,
+            None => Contact::create(ctx, "", addr).await?,
+        };
+    add_contact_to_chat(ctx, ChatId::new(chat), contact_id).await?;
+    Ok(())
+}
+
+const CORE_INVITE_PREFIX: &str = "https://i.delta.chat/#";
+const CORE_INVITE_NOSLASH_PREFIX: &str = "https://i.delta.chat#";
+
+/// Invite QR links share as Velta's `/join/` landing URL; the query holds the
+/// byte-identical fragment payload (same rule as app/js/invite-domains.js).
+fn velta_share_link(qr: &str) -> String {
+    if let Some(rest) = qr
+        .strip_prefix(CORE_INVITE_PREFIX)
+        .or_else(|| qr.strip_prefix(CORE_INVITE_NOSLASH_PREFIX))
+    {
+        format!("https://velta.cc/join/?{rest}")
+    } else {
+        qr.to_string()
+    }
+}
+
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &s[prefix.len()..])
+}
+
+fn percent_decode(input: &str) -> String {
+    fn hex(b: u8) -> Option<u8> {
+        Some(match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        })
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn extract_openpgp_invite(raw: &str) -> Option<String> {
+    let mut s = raw.trim().trim_start_matches(['?', '#']);
+    if s.starts_with("https://") || s.starts_with("http://") {
+        let cut = s.find(['#', '?'])?;
+        s = &s[cut + 1..];
+    }
+    if let Some(rest) = strip_prefix_ci(s, "openpgp4fpr:") {
+        s = rest;
+    }
+    let unescaped = s.replace("%23", "#");
+    let s = unescaped.trim_start_matches(['?', '#']);
+    let (fp, params) = match s.split_once(['#', '&']) {
+        Some((f, p)) => (f, p),
+        None => (s, ""),
+    };
+    if fp.len() != 40 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if params.is_empty() {
+        Some(format!("OPENPGP4FPR:{fp}"))
+    } else {
+        Some(format!("OPENPGP4FPR:{fp}#{params}"))
+    }
+}
+
+/// Core's `qr.rs` only parses `i.delta.chat` and `OPENPGP4FPR:` strings, so
+/// convert `velta.cc/join/?…` links (also `?invite=`) before joining.
+fn normalize_invite_code(code: &str) -> String {
+    let s = code.trim();
+    let Some(rest) = strip_prefix_ci(s, "https://velta.cc/join/")
+        .or_else(|| strip_prefix_ci(s, "http://velta.cc/join/"))
+    else {
+        return s.to_string();
+    };
+    let rest = rest.trim_start_matches(['?', '#']);
+    if let Some(value) = rest.strip_prefix("invite=") {
+        return extract_openpgp_invite(&percent_decode(value)).unwrap_or_else(|| s.to_string());
+    }
+    extract_openpgp_invite(rest).unwrap_or_else(|| s.to_string())
+}
+
+/// Join via invite link or QR string (`/join`).
+pub async fn join_invite_link(ctx: &Context, code: &str) -> Result<u32> {
+    Ok(join_securejoin(ctx, &normalize_invite_code(code))
+        .await?
+        .to_u32())
+}
+
 /// What became of a message handed to [`send_text`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendOutcome {
@@ -723,7 +854,7 @@ pub async fn invite_qr(ctx: &Context, chat: Option<u32>) -> Result<String> {
         }
         None => None,
     };
-    get_securejoin_qr(ctx, cid).await
+    Ok(velta_share_link(&get_securejoin_qr(ctx, cid).await?))
 }
 
 /// Is this chat a contact request (auto-preview stays off there)?
@@ -1027,6 +1158,57 @@ mod tests {
     fn sizes() {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(120 * 1024), "120 KB");
+    }
+
+    #[test]
+    fn velta_qr_link_rewrites_core_hosts() {
+        let fpr = "0123456789ABCDEF0123456789ABCDEF01234567";
+        let params = "v=3&i=inv1&s=auth1&a=ada%40example.org&n=Ada";
+        let expected = format!("https://velta.cc/join/?{fpr}&{params}");
+        assert_eq!(
+            velta_share_link(&format!("{CORE_INVITE_PREFIX}{fpr}&{params}")),
+            expected
+        );
+        assert_eq!(
+            velta_share_link(&format!("{CORE_INVITE_NOSLASH_PREFIX}{fpr}&{params}")),
+            expected
+        );
+        assert_eq!(
+            velta_share_link("OPENPGP4FPR:ABCD#v=3"),
+            "OPENPGP4FPR:ABCD#v=3"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn velta_invite_link_normalizes_to_core_qr() {
+        let fpr = "0123456789ABCDEF0123456789ABCDEF01234567";
+        let params = "v=3&i=9JEXlxAqGM0&s=0V7LzL9cxRL&a=ada%40example.org&n=Ada";
+        let share = format!("https://velta.cc/join/?{fpr}&{params}");
+        let canonical = format!("https://i.delta.chat/#{fpr}&{params}");
+        assert_eq!(normalize_invite_code(&canonical), canonical);
+
+        let d = tempfile::tempdir().unwrap();
+        let mut client = Client::open(d.path()).await.unwrap();
+        let id = client.accounts.add_account().await.unwrap();
+        let ctx = client.accounts.get_account(id).unwrap();
+
+        let wrapped = format!(
+            "https://velta.cc/join/?invite=OPENPGP4FPR%3A{fpr}%23v%3D3%26i%3D9JEXlxAqGM0%26s%3D0V7LzL9cxRL%26a%3Dada%2540example.org%26n%3DAda"
+        );
+        for input in [share.clone(), wrapped] {
+            let normalized = normalize_invite_code(&input);
+            assert_eq!(normalized, format!("OPENPGP4FPR:{fpr}#{params}"));
+            let parsed = deltachat::qr::check_qr(&ctx, &normalized).await.unwrap();
+            match parsed {
+                deltachat::qr::Qr::AskVerifyContact {
+                    fingerprint, addrs, ..
+                } => {
+                    assert_eq!(fingerprint.hex().to_uppercase(), fpr);
+                    assert!(addrs.iter().any(|a| a == "ada@example.org"), "{addrs:?}");
+                }
+                other => panic!("expected contact invite, got {other:?}"),
+            }
+        }
     }
 
     async fn group_with_msg(ctx: &Context, name: &str) -> (u32, u32) {

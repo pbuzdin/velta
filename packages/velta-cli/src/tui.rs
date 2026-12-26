@@ -13,7 +13,7 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
 };
 use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
@@ -79,6 +79,13 @@ struct ReplyTarget {
     preview: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TuiOverlayRequest {
+    ReceiveProfile,
+    InviteQr(Option<u32>),
+    About,
+}
+
 struct App {
     chats: Vec<ChatRow>,
     chat_state: ListState,
@@ -100,6 +107,9 @@ struct App {
     members_chat: Option<u32>,
     mention_sel: usize,
     mention_dismissed: bool,
+    slash_sel: usize,
+    slash_dismissed: bool,
+    requested_overlay: Option<TuiOverlayRequest>,
     status: String,
     account: Option<u32>,
     graphics_on: bool,
@@ -211,6 +221,7 @@ impl TerminalGuard {
         let guard = Self;
         MOUSE_ENABLED.store(mouse, Ordering::SeqCst);
         execute!(stdout(), EnterAlternateScreen)?;
+        execute!(stdout(), SetTitle("Velta CLI"))?;
         if mouse {
             execute!(stdout(), EnableMouseCapture)?;
         }
@@ -285,6 +296,9 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         members_chat: None,
         mention_sel: 0,
         mention_dismissed: false,
+        slash_sel: 0,
+        slash_dismissed: false,
+        requested_overlay: None,
         status: String::new(),
         account: cli.account,
         graphics_on,
@@ -443,10 +457,10 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
     };
     let mut lines = vec![
         Line::from(Span::styled(
-            "Welcome to Velta",
+            format!("Welcome to Velta CLI v{}", crate::update::CURRENT_VERSION),
             theme_base().add_modifier(Modifier::BOLD),
         )),
-        Line::from("This profile has no account yet. Create one:"),
+        Line::from("This profile has no account yet. Create one or receive from your phone:"),
         Line::default(),
         Line::from(vec![
             Span::styled(
@@ -455,7 +469,7 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
             ),
             Span::raw("    "),
             Span::styled(
-                format!("{}Custom relay", mark(ob.custom)),
+                format!("{}Enter relay domain", mark(ob.custom)),
                 field_style(ObField::Choice),
             ),
         ]),
@@ -903,47 +917,32 @@ async fn event_loop(
             ev = input.next() => {
                 match ev {
                     Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => {
-                        // P outside the composer and a preview: receive a
-                        // profile from another device (`R` is reply now).
-                        if app.focus != Focus::Compose
-                            && app.preview.is_none()
-                            && !app.show_help
-                            && app.update_modal.is_none()
-                            && key.code == KeyCode::Char('P')
-                            && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        {
-                            match receive_overlay(term, client, &mut app.status).await? {
-                                ReceiveExit::Done(id) => {
-                                    // Another profile now: nothing of the old one is on screen.
-                                    app.account = Some(id);
-                                    app.chats.clear();
-                                    app.msgs.clear();
-                                    app.chat_state = ListState::default();
-                                    // Chat ids of the old profile mean nothing now.
-                                    app.composer.clear();
-                                    app.composer_chat = None;
-                                    app.drafts.clear();
-                                    app.reply_to = None;
-                                    app.msg_selected = None;
-                                    app.members.clear();
-                                    app.members_chat = None;
-                                    client.accounts.start_io().await;
-                                    reload_chats(app, client).await?;
-                                    reload_msgs(app, client).await?;
-                                }
-                                ReceiveExit::Back => {}
-                                ReceiveExit::Quit => app.quit = true,
+                        handle_key(
+                            app,
+                            client,
+                            key,
+                            &update_tx,
+                            #[cfg(feature = "graphics")]
+                            gfx,
+                        )
+                        .await?;
+                        match app.requested_overlay.take() {
+                            Some(TuiOverlayRequest::ReceiveProfile) => {
+                                run_receive_overlay(app, term, client).await?;
                             }
-                        } else {
-                            handle_key(
-                                app,
-                                client,
-                                key,
-                                &update_tx,
-                                #[cfg(feature = "graphics")]
-                                gfx,
-                            )
-                            .await?;
+                            Some(TuiOverlayRequest::InviteQr(id)) => {
+                                match invite_qr_overlay(term, client, app.account, id).await {
+                                    Ok(quit) => app.quit |= quit,
+                                    Err(e) => {
+                                        app.status =
+                                            format!("invite failed: {}", sanitize_line(&format!("{e:#}")));
+                                    }
+                                }
+                            }
+                            Some(TuiOverlayRequest::About) => {
+                                app.quit |= about_overlay(term).await?;
+                            }
+                            None => {}
                         }
                     }
                     Some(Ok(Event::Paste(text))) => {
@@ -1072,6 +1071,8 @@ fn handle_paste(app: &mut App, text: &str) {
     );
     app.mention_dismissed = false;
     app.mention_sel = 0;
+    app.slash_dismissed = false;
+    app.slash_sel = 0;
 }
 
 /// Does this key type its character? Ctrl+X and Alt+X do not, but AltGr
@@ -1082,6 +1083,30 @@ fn types_text(key: &KeyEvent) -> bool {
 
 /// Keys outside the composer that only move focus or change the view.
 /// Returns true when the key was handled.
+/// Open the slash composer pre-filled with a command prefix (never clobbering
+/// an existing non-empty draft).
+/// Prefill `/new ` in the composer. Works with zero chats (`selected_chat` None),
+/// while a selected read-only chat keeps `request_compose`'s refusal.
+fn open_slash_prefill(app: &mut App, prefix: &str) {
+    if !app.composer.trim().is_empty() {
+        app.status = "clear or send the current draft first, or use a / command directly".into();
+        return;
+    }
+    if selected_chat(app).is_some() {
+        request_compose(app);
+        if app.focus != Focus::Compose {
+            return;
+        }
+    } else {
+        app.focus = Focus::Compose;
+    }
+    app.composer = prefix.to_string();
+    app.composer_chat = selected_chat(app).map(|c| c.id);
+    app.slash_sel = 0;
+    app.slash_dismissed = false;
+    app.mention_dismissed = true;
+}
+
 fn view_key(app: &mut App, code: KeyCode) -> bool {
     let single = app.single_pane();
     match code {
@@ -1134,6 +1159,15 @@ fn view_key(app: &mut App, code: KeyCode) -> bool {
                 app.focus = Focus::Timeline;
             }
         }
+        KeyCode::Char('P') => {
+            app.requested_overlay = Some(TuiOverlayRequest::ReceiveProfile);
+        }
+        KeyCode::Char('I') => {
+            app.requested_overlay = Some(TuiOverlayRequest::InviteQr(
+                selected_chat(app).map(|c| c.id),
+            ));
+        }
+        KeyCode::Char('n') => open_slash_prefill(app, "/new "),
         KeyCode::Char('i') | KeyCode::Enter => request_compose(app),
         _ => return false,
     }
@@ -1154,7 +1188,9 @@ fn request_compose(app: &mut App) {
             app.status = "read-only chat — cannot send here".into();
             app.focus = Focus::Timeline;
         }
-        None => {}
+        None => {
+            app.status = "no chat selected — press n or use /new <email> to start one".into();
+        }
     }
 }
 
@@ -1220,6 +1256,248 @@ fn complete_mention(app: &mut App, candidates: &[crate::mentions::Member]) {
     app.mention_sel = 0;
 }
 
+async fn run_receive_overlay(app: &mut App, term: &mut Term, client: &mut Client) -> Result<()> {
+    match receive_overlay(term, client, &mut app.status).await? {
+        ReceiveExit::Done(id) => {
+            // Another profile now: nothing of the old one is on screen.
+            app.account = Some(id);
+            app.chats.clear();
+            app.msgs.clear();
+            app.chat_state = ListState::default();
+            // Chat ids of the old profile mean nothing now.
+            app.composer.clear();
+            app.composer_chat = None;
+            app.drafts.clear();
+            app.reply_to = None;
+            app.msg_selected = None;
+            app.members.clear();
+            app.members_chat = None;
+            client.accounts.start_io().await;
+            reload_chats(app, client).await?;
+            reload_msgs(app, client).await?;
+        }
+        ReceiveExit::Back => {}
+        ReceiveExit::Quit => app.quit = true,
+    }
+    Ok(())
+}
+
+fn clear_composer_draft(app: &mut App) {
+    if let Some(prev) = app.composer_chat.take() {
+        app.drafts.remove(&prev);
+    }
+    app.composer.clear();
+    app.reply_to = None;
+    app.mention_dismissed = false;
+    app.slash_dismissed = true;
+}
+
+fn select_loaded_chat_by_id(app: &mut App, id: u32) {
+    if let Some(pos) = app.chats.iter().position(|c| c.id == id) {
+        sync_composer_chat(app);
+        app.chat_state.select(Some(pos));
+        sync_composer_chat(app);
+    }
+}
+
+fn slash_candidates_for(app: &App) -> Vec<crate::slash::SlashCmd> {
+    if app.slash_dismissed || app.focus != Focus::Compose {
+        return Vec::new();
+    }
+    let Some(q) = crate::slash::slash_query(&app.composer) else {
+        return Vec::new();
+    };
+    crate::slash::filter_commands(&q)
+}
+
+fn complete_slash(app: &mut App, items: &[crate::slash::SlashCmd]) {
+    if items.is_empty() {
+        return;
+    }
+    let idx = app.slash_sel.min(items.len() - 1);
+    app.composer = crate::slash::completion_text(&items[idx]);
+    app.slash_sel = 0;
+}
+
+/// Run a local `/` command. Only `/say` and `/add` need a selected chat;
+/// `/new`, `/group` and `/join` are how a fresh profile gets its first chat.
+/// The composer draft is cleared on success and kept on failure so a typo or
+/// bad invite link never eats the typed text.
+async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::LocalCmd) {
+    use crate::slash::LocalCmd;
+    match cmd {
+        LocalCmd::Help => {
+            app.show_help = true;
+            app.focus = Focus::Timeline;
+            clear_composer_draft(app);
+        }
+        LocalCmd::About => {
+            app.requested_overlay = Some(TuiOverlayRequest::About);
+            app.focus = Focus::Timeline;
+            clear_composer_draft(app);
+        }
+        LocalCmd::Receive => {
+            app.requested_overlay = Some(TuiOverlayRequest::ReceiveProfile);
+            app.focus = Focus::Timeline;
+            clear_composer_draft(app);
+        }
+        LocalCmd::Invite => {
+            app.requested_overlay = Some(TuiOverlayRequest::InviteQr(
+                selected_chat(app).map(|c| c.id),
+            ));
+            app.focus = Focus::Timeline;
+            clear_composer_draft(app);
+        }
+        LocalCmd::Say { text } => {
+            let Some(chat_id) = selected_chat(app).map(|c| c.id) else {
+                app.status = "select a chat first for /say".into();
+                return;
+            };
+            if !can_compose_selected(app) {
+                app.status = "read-only chat — message not sent".into();
+                return;
+            }
+            let Ok(ctx) = client.context(app.account) else {
+                app.status = "no account context available".into();
+                return;
+            };
+            app.pending_send = None;
+            match core_client::send_reply(&ctx, chat_id, text, None).await {
+                Ok(id) => {
+                    clear_composer_draft(app);
+                    match core_client::send_outcome(&ctx, id).await {
+                        Ok(SendOutcome::Delivered) => app.status = format!("sent message {id}"),
+                        Ok(SendOutcome::Failed(e)) => {
+                            app.status = format!(
+                                "message {id} was not sent: {}",
+                                crate::security::sanitize_line(&e)
+                            );
+                        }
+                        _ => {
+                            app.status = format!("message {id} queued, not sent yet");
+                            app.pending_send = Some(id);
+                        }
+                    }
+                    let _ = reload_msgs(app, client).await;
+                    app.msg_selected = None;
+                    app.scroll_up = 0;
+                    app.focus = Focus::Timeline;
+                }
+                Err(e) => app.status = format!("send failed: {}", sanitize_line(&format!("{e:#}"))),
+            }
+        }
+        LocalCmd::NewChat { addr, name } => {
+            let Ok(ctx) = client.context(app.account) else {
+                app.status = "no account context available".into();
+                return;
+            };
+            let upper = addr.to_ascii_uppercase();
+            let is_invite = addr.starts_with("http://")
+                || addr.starts_with("https://")
+                || upper.starts_with("OPENPGP4FPR:");
+            let opened = if is_invite {
+                core_client::join_invite_link(&ctx, &addr).await
+            } else {
+                core_client::start_chat_by_addr(&ctx, &addr, &name).await
+            };
+            match opened {
+                Ok(id) => {
+                    clear_composer_draft(app);
+                    let _ = reload_chats(app, client).await;
+                    select_loaded_chat_by_id(app, id);
+                    let _ = reload_msgs(app, client).await;
+                    app.focus = Focus::Timeline;
+                    let writable = app
+                        .chats
+                        .iter()
+                        .find(|c| c.id == id)
+                        .map(|c| c.can_send)
+                        .unwrap_or(false);
+                    app.status = if writable {
+                        format!("chat open: {}", sanitize_line(&addr))
+                    } else {
+                        format!(
+                            "chat opened; {} has no key yet — share invite QR (I) or use their invite link",
+                            sanitize_line(&addr)
+                        )
+                    };
+                }
+                Err(e) => {
+                    app.status =
+                        format!("could not start chat: {}", sanitize_line(&format!("{e:#}")))
+                }
+            }
+        }
+        LocalCmd::NewGroup { name } => {
+            let Ok(ctx) = client.context(app.account) else {
+                app.status = "no account context available".into();
+                return;
+            };
+            match core_client::new_group(&ctx, &name).await {
+                Ok(id) => {
+                    clear_composer_draft(app);
+                    let _ = reload_chats(app, client).await;
+                    select_loaded_chat_by_id(app, id);
+                    let _ = reload_msgs(app, client).await;
+                    app.focus = Focus::Timeline;
+                    app.status = "created group — add with /add <email> or I for invite QR".into();
+                }
+                Err(e) => {
+                    app.status = format!(
+                        "could not create group: {}",
+                        sanitize_line(&format!("{e:#}"))
+                    )
+                }
+            }
+        }
+        LocalCmd::AddMember { addr } => {
+            let Some(chat_id) = selected_chat(app).map(|c| c.id) else {
+                app.status = "select a chat first for /add".into();
+                return;
+            };
+            let Ok(ctx) = client.context(app.account) else {
+                app.status = "no account context available".into();
+                return;
+            };
+            match core_client::add_member_to_chat(&ctx, chat_id, &addr).await {
+                Ok(()) => {
+                    clear_composer_draft(app);
+                    app.members_chat = None;
+                    let _ = reload_msgs(app, client).await;
+                    app.status = format!("added {}", sanitize_line(&addr));
+                    app.focus = Focus::Timeline;
+                }
+                Err(e) => {
+                    app.status = format!("add member failed: {}", sanitize_line(&format!("{e:#}")))
+                }
+            }
+        }
+        LocalCmd::Join { code } => {
+            let Ok(ctx) = client.context(app.account) else {
+                app.status = "no account context available".into();
+                return;
+            };
+            match core_client::join_invite_link(&ctx, &code).await {
+                Ok(id) => {
+                    clear_composer_draft(app);
+                    ctx.start_io().await;
+                    let _ = reload_chats(app, client).await;
+                    select_loaded_chat_by_id(app, id);
+                    let _ = reload_msgs(app, client).await;
+                    app.focus = Focus::Timeline;
+                    app.status = "joined via invite (key exchange finishes in background)".into();
+                }
+                Err(e) => {
+                    app.status = format!(
+                        "could not join invite: {}",
+                        sanitize_line(&format!("{e:#}"))
+                    )
+                }
+            }
+        }
+    }
+}
+
 async fn handle_key(
     app: &mut App,
     client: &Client,
@@ -1268,6 +1546,29 @@ async fn handle_key(
                 _ => {}
             }
         }
+        // `/` command menu takes keys after the mention picker and before send.
+        let slash_items = slash_candidates_for(app);
+        if !slash_items.is_empty() {
+            match key.code {
+                KeyCode::Down => {
+                    app.slash_sel = (app.slash_sel + 1) % slash_items.len();
+                    return Ok(());
+                }
+                KeyCode::Up => {
+                    app.slash_sel = (app.slash_sel + slash_items.len() - 1) % slash_items.len();
+                    return Ok(());
+                }
+                KeyCode::Tab | KeyCode::Enter => {
+                    complete_slash(app, &slash_items);
+                    return Ok(());
+                }
+                KeyCode::Esc => {
+                    app.slash_dismissed = true;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         match key.code {
             KeyCode::Esc => {
                 // Esc cancels an attached reply first; a second Esc leaves the composer.
@@ -1276,6 +1577,13 @@ async fn handle_key(
                 }
             }
             KeyCode::Enter => {
+                if let Some(parsed) = crate::slash::parse_local_command(&app.composer) {
+                    match parsed {
+                        Ok(cmd) => run_local_command(app, client, cmd).await,
+                        Err(msg) => app.status = msg,
+                    }
+                    return Ok(());
+                }
                 if !can_compose_selected(app) {
                     app.status = "read-only chat — message not sent".into();
                     app.focus = Focus::Timeline;
@@ -1284,50 +1592,74 @@ async fn handle_key(
                 }
                 sync_composer_chat(app);
                 let text = std::mem::take(&mut app.composer);
-                let reply_id = app.reply_to.as_ref().map(|r| r.msg_id);
+                let reply_target = app.reply_to.take();
                 if !text.trim().is_empty() {
-                    app.reply_to = None;
+                    let reply_id = reply_target.as_ref().map(|r| r.msg_id);
                     app.mention_dismissed = false;
-                    if let (Some(chat), Ok(ctx)) = (
+                    match (
                         selected_chat(app).map(|c| c.id),
                         client.context(app.account),
                     ) {
-                        app.pending_send = None;
-                        match core_client::send_reply(&ctx, chat, text, reply_id).await {
-                            // Queued is not sent: say so until the relay accepts it.
-                            Ok(id) => match core_client::send_outcome(&ctx, id).await {
-                                Ok(SendOutcome::Delivered) => {
-                                    app.status = format!("sent message {id}");
+                        (Some(chat), Ok(ctx)) => {
+                            app.pending_send = None;
+                            match core_client::send_reply(&ctx, chat, text.clone(), reply_id).await
+                            {
+                                // Queued is not sent: say so until the relay accepts it.
+                                Ok(id) => {
+                                    match core_client::send_outcome(&ctx, id).await {
+                                        Ok(SendOutcome::Delivered) => {
+                                            app.status = format!("sent message {id}");
+                                        }
+                                        Ok(SendOutcome::Failed(e)) => {
+                                            app.status = format!(
+                                                "message {id} was not sent: {}",
+                                                sanitize_line(&e)
+                                            );
+                                        }
+                                        _ => {
+                                            app.status =
+                                                format!("message {id} queued, not sent yet");
+                                            app.pending_send = Some(id);
+                                        }
+                                    }
+                                    reload_msgs(app, client).await?;
+                                    app.msg_selected = None;
+                                    app.scroll_up = 0;
+                                    app.focus = Focus::Timeline;
                                 }
-                                Ok(SendOutcome::Failed(e)) => {
+                                Err(e) => {
                                     app.status = format!(
-                                        "message {id} was not sent: {}",
-                                        crate::security::sanitize_line(&e)
+                                        "send failed: {}",
+                                        sanitize_line(&format!("{e:#}"))
                                     );
+                                    app.composer = text;
+                                    app.reply_to = reply_target;
                                 }
-                                _ => {
-                                    app.status = format!("message {id} queued, not sent yet");
-                                    app.pending_send = Some(id);
-                                }
-                            },
-                            Err(e) => app.status = format!("send failed: {e:#}"),
+                            }
                         }
-                        reload_msgs(app, client).await?;
-                        app.msg_selected = None;
-                        app.scroll_up = 0;
+                        _ => {
+                            app.status = "no account context available — message not sent".into();
+                            app.composer = text;
+                            app.reply_to = reply_target;
+                        }
                     }
+                } else {
+                    app.focus = Focus::Timeline;
                 }
-                app.focus = Focus::Timeline;
             }
             KeyCode::Backspace => {
                 app.composer.pop();
                 app.mention_sel = 0;
                 app.mention_dismissed = false;
+                app.slash_sel = 0;
+                app.slash_dismissed = false;
             }
             KeyCode::Char(c) if !c.is_control() && types_text(&key) => {
                 app.composer.push(c);
                 app.mention_sel = 0;
                 app.mention_dismissed = false;
+                app.slash_sel = 0;
+                app.slash_dismissed = false;
             }
             _ => {}
         }
@@ -1345,6 +1677,18 @@ async fn handle_key(
 
     if view_key(app, key.code) {
         return Ok(());
+    }
+    // History paging for keyboards without PgUp: Ctrl+up older, Ctrl+down newer.
+    if app.focus != Focus::Chats && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if key.code == KeyCode::Up {
+            load_older(app, client).await?;
+            app.scroll_up += 10;
+            return Ok(());
+        }
+        if key.code == KeyCode::Down {
+            app.scroll_up = app.scroll_up.saturating_sub(10);
+            return Ok(());
+        }
     }
     match key.code {
         KeyCode::Down | KeyCode::Char('j') => match app.focus {
@@ -1466,36 +1810,34 @@ fn composer_rows(text: &str, width: u16) -> usize {
 
 fn msg_lines(m: &MsgRow) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    {
-        let secs = m.timestamp.rem_euclid(86_400);
-        lines.push(Line::from(vec![
-            Span::styled(m.from.clone(), theme_base().add_modifier(Modifier::BOLD)),
-            Span::raw(format!(
-                "  {:02}:{:02}  {}",
-                secs / 3600,
-                (secs % 3600) / 60,
-                m.mention
-                    .clone()
-                    .unwrap_or_else(|| format!("#{} ", m.id))
-                    .trim_end()
-            )),
-        ]));
-        if let Some(q) = &m.quote {
-            let first = q.lines().next().unwrap_or("");
-            let snippet: String = first.chars().take(80).collect();
-            lines.push(Line::from(Span::styled(
-                format!("  \u{2502} {snippet}"),
-                theme_dim(),
-            )));
-        }
-        if let Some(a) = &m.attachment {
-            lines.push(Line::from(format!("  {a}")));
-        }
-        for l in m.text.lines() {
-            lines.push(Line::from(format!("  {l}")));
-        }
-        lines.push(Line::default());
+    let secs = m.timestamp.rem_euclid(86_400);
+    lines.push(Line::from(vec![
+        Span::styled(m.from.clone(), theme_base().add_modifier(Modifier::BOLD)),
+        Span::raw(format!(
+            "  {:02}:{:02}  {}",
+            secs / 3600,
+            (secs % 3600) / 60,
+            m.mention
+                .clone()
+                .unwrap_or_else(|| format!("#{} ", m.id))
+                .trim_end()
+        )),
+    ]));
+    if let Some(q) = &m.quote {
+        let first = q.lines().next().unwrap_or("");
+        let snippet: String = first.chars().take(80).collect();
+        lines.push(Line::from(Span::styled(
+            format!("  \u{2502} {snippet}"),
+            theme_dim(),
+        )));
     }
+    if let Some(a) = &m.attachment {
+        lines.push(Line::from(format!("  {a}")));
+    }
+    for l in m.text.lines() {
+        lines.push(Line::from(format!("  {l}")));
+    }
+    lines.push(Line::default());
     lines
 }
 
@@ -1510,9 +1852,12 @@ fn mention_window(sel: usize, count: usize) -> usize {
     }
 }
 
-fn mention_popup_rect(area: Rect, areas: &TuiAreas, count: usize) -> Rect {
+const MENTION_POPUP_WIDTH: u16 = 44;
+const SLASH_POPUP_WIDTH: u16 = 58;
+
+fn popup_above_composer(area: Rect, areas: &TuiAreas, count: usize, width: u16) -> Rect {
     let visible = count.min(MENTION_VISIBLE);
-    let w = area.width.min(44);
+    let w = area.width.min(width);
     let x = area.x + (area.width.saturating_sub(w)) / 2;
     let wanted_h = (visible as u16) + 2;
     let room_above = areas.composer.y.saturating_sub(areas.chat_outer.y + 1);
@@ -1532,6 +1877,42 @@ fn mention_popup_rect(area: Rect, areas: &TuiAreas, count: usize) -> Rect {
         width: w,
         height: h,
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PopupClick {
+    Complete(usize),
+    Consume,
+    Dismiss,
+    Pass,
+}
+
+fn popup_click(
+    area: Rect,
+    areas: &TuiAreas,
+    width: u16,
+    count: usize,
+    cur_sel: usize,
+    ev: &MouseEvent,
+) -> PopupClick {
+    if count == 0 || !matches!(ev.kind, MouseEventKind::Down(MouseButton::Left)) {
+        return PopupClick::Pass;
+    }
+    let rect = popup_above_composer(area, areas, count, width);
+    if !rect_has(rect, ev.column, ev.row) {
+        return PopupClick::Dismiss;
+    }
+    let sel = cur_sel.min(count - 1);
+    let start = mention_window(sel, count);
+    let visible = (count - start).min(MENTION_VISIBLE) as u16;
+    let inner_y = rect.y + 1;
+    if ev.row >= inner_y && ev.row < inner_y + visible {
+        let idx = start + (ev.row - inner_y) as usize;
+        if idx < count {
+            return PopupClick::Complete(idx);
+        }
+    }
+    PopupClick::Consume
 }
 
 fn draw_mention_popup(
@@ -2059,23 +2440,42 @@ async fn handle_mouse(app: &mut App, client: &Client, area: Rect, ev: MouseEvent
     let areas = app_areas(app, area);
     let candidates = mention_candidates_for(app);
     if !candidates.is_empty() {
-        let rect = mention_popup_rect(area, &areas, candidates.len());
-        if matches!(ev.kind, MouseEventKind::Down(MouseButton::Left)) {
-            if rect_has(rect, ev.column, ev.row) {
-                let sel = app.mention_sel.min(candidates.len() - 1);
-                let start = mention_window(sel, candidates.len());
-                let visible = (candidates.len() - start).min(MENTION_VISIBLE) as u16;
-                let inner_y = rect.y + 1;
-                if ev.row >= inner_y && ev.row < inner_y + visible {
-                    let idx = start + (ev.row - inner_y) as usize;
-                    if idx < candidates.len() {
-                        app.mention_sel = idx;
-                        complete_mention(app, &candidates);
-                    }
-                }
+        match popup_click(
+            area,
+            &areas,
+            MENTION_POPUP_WIDTH,
+            candidates.len(),
+            app.mention_sel,
+            &ev,
+        ) {
+            PopupClick::Complete(idx) => {
+                app.mention_sel = idx;
+                complete_mention(app, &candidates);
                 return Ok(());
             }
-            app.mention_dismissed = true;
+            PopupClick::Consume => return Ok(()),
+            PopupClick::Dismiss => app.mention_dismissed = true,
+            PopupClick::Pass => {}
+        }
+    }
+    let slash_items = slash_candidates_for(app);
+    if !slash_items.is_empty() {
+        match popup_click(
+            area,
+            &areas,
+            SLASH_POPUP_WIDTH,
+            slash_items.len(),
+            app.slash_sel,
+            &ev,
+        ) {
+            PopupClick::Complete(idx) => {
+                app.slash_sel = idx;
+                complete_slash(app, &slash_items);
+                return Ok(());
+            }
+            PopupClick::Consume => return Ok(()),
+            PopupClick::Dismiss => app.slash_dismissed = true,
+            PopupClick::Pass => {}
         }
     }
     match ev.kind {
@@ -2131,6 +2531,190 @@ fn fit(text: &str, width: u16) -> String {
     text.chars().take(width as usize).collect()
 }
 
+fn draw_slash_popup(
+    f: &mut ratatui::Frame,
+    items: &[crate::slash::SlashCmd],
+    sel: usize,
+    rect: Rect,
+) {
+    Clear.render(rect, f.buffer_mut());
+    let sel = sel.min(items.len().saturating_sub(1));
+    let start = mention_window(sel, items.len());
+    let end = (start + MENTION_VISIBLE).min(items.len());
+    let lines: Vec<Line> = items[start..end]
+        .iter()
+        .map(|c| {
+            let usage = if c.args_hint.is_empty() {
+                format!("/{}", c.name)
+            } else {
+                format!("/{} {}", c.name, c.args_hint)
+            };
+            Line::from(vec![
+                Span::raw(format!(" {usage}")),
+                Span::styled(format!(" — {}", c.summary), Style::default().fg(TEXT_DIM)),
+            ])
+        })
+        .collect();
+    let inner = Rect {
+        x: rect.x + 1,
+        y: rect.y + 1,
+        width: rect.width.saturating_sub(2),
+        height: rect.height.saturating_sub(2),
+    };
+    f.render_widget(
+        Paragraph::new(lines).style(theme_base()).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Commands (↑↓ Tab/Enter insert) ")
+                .style(theme_base())
+                .border_style(theme_focus_border()),
+        ),
+        rect,
+    );
+    if sel >= start && sel < end && inner.height > 0 {
+        f.buffer_mut().set_style(
+            Rect::new(inner.x, inner.y + (sel - start) as u16, inner.width, 1),
+            theme_selected(),
+        );
+    }
+}
+
+/// Shared modal loop for non-interactive info/QR overlays. Returns true when
+/// the whole TUI should quit (Ctrl+C); Esc/Enter/q/click closes just the modal.
+async fn wait_modal_close(term: &mut Term, draw_fn: impl Fn(&mut ratatui::Frame)) -> Result<bool> {
+    let mut input = EventStream::new();
+    loop {
+        term.draw(|f| draw_fn(f))?;
+        match input.next().await {
+            Some(Ok(Event::Key(k))) if k.kind != KeyEventKind::Release => {
+                if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+                    return Ok(true);
+                }
+                if matches!(k.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
+                    return Ok(false);
+                }
+            }
+            Some(Ok(Event::Mouse(m)))
+                if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) =>
+            {
+                return Ok(false);
+            }
+            Some(Ok(_)) => {}
+            Some(Err(_)) | None => return Ok(false),
+        }
+    }
+}
+
+async fn invite_qr_overlay(
+    term: &mut Term,
+    client: &Client,
+    account: Option<u32>,
+    chat_id: Option<u32>,
+) -> Result<bool> {
+    let ctx = client.context(account)?;
+    let qr_text = core_client::invite_qr(&ctx, chat_id).await?;
+    let qr_blocks = crate::qr::render_half_blocks(&qr_text)?;
+    wait_modal_close(term, |f| draw_invite_qr(f, &qr_blocks, &qr_text)).await
+}
+
+fn draw_invite_qr(f: &mut ratatui::Frame, qr_blocks: &str, qr_text: &str) {
+    let area = f.area();
+    f.render_widget(Block::default().style(theme_base()), area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Invite QR (Esc/Enter closes) ")
+        .style(theme_base())
+        .border_style(theme_focus_border());
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let (qr_w, qr_h) = qr_block_size(qr_blocks);
+    let safe_text = crate::security::sanitize_line(qr_text);
+    let mut text = vec![Line::from(
+        "Scan in Velta on the other device, or share this invite:",
+    )];
+    text.push(Line::from(safe_text.clone()));
+    text.push(Line::from("Esc / Enter / q closes"));
+    let text_h = Paragraph::new(text.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(inner.width.max(1));
+
+    if (qr_w as usize) <= inner.width as usize && qr_h + 1 + text_h <= inner.height as usize {
+        let qr_style = Style::default().fg(TEXT).bg(BG_CHAT);
+        let qr_lines: Vec<Line> = qr_blocks
+            .lines()
+            .map(|l| Line::from(Span::styled(l.to_string(), qr_style)))
+            .collect();
+        let parts = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(qr_h as u16 + 1), Constraint::Min(0)])
+            .split(inner);
+        f.render_widget(Paragraph::new(qr_lines).style(qr_style), parts[0]);
+        f.render_widget(
+            Paragraph::new(text)
+                .style(theme_base())
+                .wrap(Wrap { trim: false }),
+            parts[1],
+        );
+        return;
+    }
+
+    let fallback = vec![
+        Line::from(format!(
+            "Terminal too small for the invite QR ({qr_w}x{qr_h}) — enlarge terminal."
+        )),
+        Line::from("Invite text:"),
+        Line::from(safe_text),
+    ];
+    f.render_widget(
+        Paragraph::new(fallback)
+            .style(theme_base())
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
+fn about_lines() -> Vec<Line<'static>> {
+    vec![
+        Line::from(Span::styled(
+            format!("Velta CLI v{}", crate::update::CURRENT_VERSION),
+            theme_focus_border(),
+        )),
+        Line::from("Minimal terminal messenger on the Velta core."),
+        Line::default(),
+        Line::from("• Create accounts on a chatmail relay or autopick"),
+        Line::from("• Receive your profile from a phone (QR or LAN PIN)"),
+        Line::from("• Replies, quotes, and @mention suggestions"),
+        Line::from("• Groups, member add, invite QR, and join by invite"),
+        Line::from("• Slash command menu (type / in the composer)"),
+        Line::default(),
+        Line::from("Type / for commands, ? for all hotkeys."),
+        Line::from("Esc / Enter / q closes"),
+    ]
+}
+
+async fn about_overlay(term: &mut Term) -> Result<bool> {
+    wait_modal_close(term, |f| {
+        let area = f.area();
+        let lines = about_lines();
+        let rect = popup_rect(area, 62, lines.len() as u16 + 2);
+        Clear.render(rect, f.buffer_mut());
+        f.render_widget(
+            Paragraph::new(lines).style(theme_base()).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Velta · Welcome ")
+                    .style(theme_base())
+                    .border_style(theme_focus_border()),
+            ),
+            rect,
+        );
+    })
+    .await
+}
+
 /// Bottom hotkey bar: ALWAYS shows keys for the current focus — `app.status`
 /// lives on its own line above and never replaces these hints.
 fn hotkey_line(app: &App, width: u16) -> String {
@@ -2151,16 +2735,14 @@ fn hotkey_line(app: &App, width: u16) -> String {
         };
     }
     match app.focus {
-        Focus::Compose => "Enter send  Esc back  @ mention  Ctrl+C quit".into(),
-        Focus::Chats => {
-            "j/k move  Tab pane  Enter/i write  P receive  L layout  ? help  q quit".into()
-        }
+        Focus::Compose => "Enter send  Esc back  @ mention  / commands  Ctrl+C quit".into(),
+        Focus::Chats => "j/k move  / cmds  i write  L layout  P receive  ? help  q quit".into(),
         Focus::Timeline if app.single_pane() => {
-            "Esc chats  \u{2191}\u{2193} select  i write  R reply  PgUp older  ? help  q quit"
+            "Esc chats  \u{2191}\u{2193} select  i write  R reply  Ctrl+\u{2191} older  ? help  q quit"
                 .into()
         }
         Focus::Timeline => {
-            "\u{2191}\u{2193} select  i write  R reply  PgUp older  Tab pane  ? help  q quit".into()
+            "\u{2191}\u{2193} select  i write  R reply  Ctrl+\u{2191} older  Tab pane  ? help  q quit".into()
         }
     }
 }
@@ -2190,22 +2772,22 @@ fn popup_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
 
 const HELP_LINES: &[&str] = &[
     "\u{2191}\u{2193}/j/k  select chat or message row",
-    "Tab, h/l  switch pane",
-    "i  compose (Enter sends, Esc leaves)",
+    "Tab, h/l  switch pane    /  command menu",
+    "/new /group /add /invite /join /receive",
+    "/say /help /welcome (Tab insert, Esc close)",
+    "n  new chat     I  invite QR     U  update",
+    "i  compose (Enter sends)  Enter  open chat",
     "r/R/Ctrl+R  reply to selected message",
-    "Esc  cancel reply, then leave composer",
+    "Esc  close menu/reply, then leave composer",
     "@...  mention member (Tab/Enter insert)",
-    "Enter  open chat (single) / compose",
     "Esc, b  back to chats (single pane)",
-    "g/G  jump top / bottom  PgUp older",
+    "g/G top/bot  Ctrl+\u{2191}/PgUp older  Ctrl+\u{2193} newer",
     "p  preview newest image",
     "P  receive a profile from another device",
     "L  layout: auto -> single -> split",
-    "U  update dialog when available",
     "?  help    q, Ctrl+C  quit",
     "",
     "--layout auto|split|single",
-    "auto: one pane below 80 columns, split from 80",
     "",
     "any key closes",
 ];
@@ -2295,7 +2877,11 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(" Chats ")
+                    .title(if areas.list_outer.width >= 20 {
+                        " Velta · Chats "
+                    } else {
+                        " Chats "
+                    })
                     .style(theme_base())
                     .border_style(if app.focus == Focus::Chats {
                         theme_focus_border()
@@ -2455,8 +3041,15 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
 
     let mention_items = mention_candidates_for(app);
     if !mention_items.is_empty() && app.preview.is_none() && areas.show_composer {
-        let rect = mention_popup_rect(area, &areas, mention_items.len());
+        let rect = popup_above_composer(area, &areas, mention_items.len(), MENTION_POPUP_WIDTH);
         draw_mention_popup(f, &mention_items, app.mention_sel, rect);
+    }
+    if mention_items.is_empty() && app.preview.is_none() && areas.show_composer {
+        let slash_items = slash_candidates_for(app);
+        if !slash_items.is_empty() {
+            let rect = popup_above_composer(area, &areas, slash_items.len(), SLASH_POPUP_WIDTH);
+            draw_slash_popup(f, &slash_items, app.slash_sel, rect);
+        }
     }
     if app.show_help {
         draw_help(f);
@@ -2625,6 +3218,9 @@ mod tests {
             members_chat: None,
             mention_sel: 0,
             mention_dismissed: false,
+            slash_sel: 0,
+            slash_dismissed: false,
+            requested_overlay: None,
             status: String::new(),
             account: None,
             graphics_on: false,
@@ -3861,5 +4457,405 @@ mod tests {
             "Esc on mention popup stays in composer"
         );
         assert_eq!(app.composer, "@al");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slash_menu_inserts_first_then_enter_executes_local_command() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer = "/inv".into();
+        assert_eq!(slash_candidates_for(&app).len(), 1);
+
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.composer, "/invite ", "menu Enter only inserts command");
+        assert_eq!(app.requested_overlay, None, "insert never auto-runs");
+
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            app.requested_overlay,
+            Some(TuiOverlayRequest::InviteQr(Some(app.chats[0].id)))
+        );
+        assert!(app.composer.is_empty(), "executed command clears composer");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slash_usage_error_keeps_composer_and_bot_commands_pass_through() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer = "/group ".into();
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(app.status.contains("usage: /group"), "{}", app.status);
+        assert_eq!(app.composer, "/group ", "usage error keeps text to fix");
+        assert_eq!(app.focus, Focus::Compose);
+
+        // Unknown / token (/start bot command) is treated as ordinary text:
+        // with no account context the send fails and keeps text + focus to fix.
+        app.composer = "/start".into();
+        app.slash_dismissed = true;
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.requested_overlay, None);
+        assert_eq!(app.focus, Focus::Compose);
+        assert_eq!(app.composer, "/start");
+    }
+
+    #[test]
+    fn chrome_and_about_and_invite_render() {
+        let mut app = sample_app();
+        let screen = render(&mut app);
+        assert!(screen.contains("Velta · Chats"), "{screen}");
+        let about: String = about_lines()
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
+            .collect();
+        assert!(about.contains("Velta CLI v"), "{about}");
+        assert!(about.contains("Slash command menu"), "{about}");
+
+        let qr_blocks = crate::qr::render_half_blocks("https://velta.cc/join/?demo").unwrap();
+        let mut term = Terminal::new(TestBackend::new(100, 50)).unwrap();
+        term.draw(|f| draw_invite_qr(f, &qr_blocks, "https://velta.cc/join/?demo"))
+            .unwrap();
+        let s: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(s.contains("Invite QR"), "{s}");
+        assert!(s.contains("https://velta.cc/join/?demo"), "{s}");
+    }
+
+    #[test]
+    fn onboard_custom_relay_label_says_enter_relay_domain() {
+        let ob = Onboard {
+            custom: true,
+            relay: String::new(),
+            name: String::new(),
+            field: ObField::Relay,
+            status: String::new(),
+            busy: false,
+        };
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        term.draw(|f| draw_onboard(f, &ob)).unwrap();
+        let s: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(s.contains("Enter relay domain"), "{s}");
+        assert!(!s.contains("Custom relay"), "{s}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chat_creating_commands_work_with_zero_chats_and_failed_draft_survives() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+
+        let empty_app = |composer: &str| {
+            let mut app = sample_app();
+            app.chats.clear();
+            app.msgs.clear();
+            app.chat_state.select(None);
+            app.composer_chat = None;
+            app.composer = composer.to_string();
+            app.focus = Focus::Compose;
+            app
+        };
+
+        // `n` prefill opens the composer even when no chat exists.
+        let mut app = empty_app("");
+        open_slash_prefill(&mut app, "/new ");
+        assert_eq!(app.focus, Focus::Compose);
+        assert_eq!(app.composer, "/new ");
+
+        // /join with a broken link must reach core (not the chat gate) and keep the draft.
+        let mut app = empty_app("/join not-a-valid-invite");
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(
+            app.status.starts_with("could not join invite:"),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.composer, "/join not-a-valid-invite");
+
+        // /new and /group create a profile's first chats without a selected chat.
+        let mut app = empty_app("/new ada@example.org Ada");
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.status.starts_with("chat open"), "{}", app.status);
+        assert!(!app.chats.is_empty());
+        assert!(app.composer.is_empty(), "successful command clears draft");
+
+        let mut app = empty_app("/group Alpine Hikers");
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.status.starts_with("created group"), "{}", app.status);
+        assert!(app.chats.iter().any(|c| c.name == "Alpine Hikers"));
+        assert!(app.composer.is_empty());
+
+        // Only /say and /add still require a selected chat, and also keep text.
+        let mut app = empty_app("/say hello");
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert_eq!(app.status, "select a chat first for /say");
+        assert_eq!(app.composer, "/say hello");
+    }
+
+    #[test]
+    fn popup_click_matches_geometry_and_scroll_window() {
+        let area = Rect::new(0, 0, 100, 30);
+        let areas = tui_areas(area, 1, PaneLayout::Split, Focus::Compose);
+        let rect = popup_above_composer(area, &areas, 8, SLASH_POPUP_WIDTH);
+        assert_eq!(rect.width, SLASH_POPUP_WIDTH);
+        assert_eq!(rect.y + rect.height, areas.composer.y);
+
+        let left = MouseEventKind::Down(MouseButton::Left);
+        // Second item row with selection at top (window starts at 0).
+        let ev = mouse_at(left, rect.x + 2, rect.y + 2);
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 8, 0, &ev),
+            PopupClick::Complete(1)
+        );
+        // Scrolled window: selection 7 of 8 shows rows starting at index 3.
+        let first_row = mouse_at(left, rect.x + 2, rect.y + 1);
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 8, 7, &first_row),
+            PopupClick::Complete(3)
+        );
+        // Border consumes without selecting; outside dismisses; wheel passes.
+        let border = mouse_at(left, rect.x + 2, rect.y);
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 8, 0, &border),
+            PopupClick::Consume
+        );
+        let outside = mouse_at(left, rect.x - 1, rect.y + 2);
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 8, 0, &outside),
+            PopupClick::Dismiss
+        );
+        let wheel = mouse_at(MouseEventKind::ScrollDown, rect.x + 2, rect.y + 2);
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 8, 0, &wheel),
+            PopupClick::Pass
+        );
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 0, 0, &first_row),
+            PopupClick::Pass
+        );
+    }
+
+    #[test]
+    fn n_prefill_respects_read_only_chat() {
+        let mut app = sample_app();
+        app.chats[0].can_send = false;
+        app.focus = Focus::Chats;
+        assert!(view_key(&mut app, KeyCode::Char('n')));
+        assert_eq!(app.focus, Focus::Timeline);
+        assert!(app.composer.is_empty());
+        assert!(app.status.contains("read-only"), "{}", app.status);
+
+        app.chats[0].can_send = true;
+        app.focus = Focus::Chats;
+        assert!(view_key(&mut app, KeyCode::Char('n')));
+        assert_eq!(app.focus, Focus::Compose);
+        assert_eq!(app.composer, "/new ");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_reply_send_restores_draft_and_reply_target() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer_chat = Some(10);
+        app.composer = "reply draft".into();
+        app.reply_to = Some(ReplyTarget {
+            msg_id: 42,
+            from: "Alice".into(),
+            preview: "orig".into(),
+        });
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(app.status.starts_with("send failed:"), "{}", app.status);
+        assert_eq!(app.composer, "reply draft");
+        assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(42));
+        assert_eq!(app.focus, Focus::Compose);
+
+        // Missing account context also restores draft and reply target.
+        let d2 = tempfile::tempdir().unwrap();
+        let client_no_acct = core_client::Client::open(d2.path()).await.unwrap();
+        app.composer = "second draft".into();
+        app.reply_to = Some(ReplyTarget {
+            msg_id: 43,
+            from: "Alice".into(),
+            preview: "orig2".into(),
+        });
+        handle_key(
+            &mut app,
+            &client_no_acct,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.composer, "second draft");
+        assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(43));
+        assert_eq!(app.focus, Focus::Compose);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slash_error_statuses_strip_escape_codes() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+        let mut app = sample_app();
+
+        let commands = [
+            crate::slash::LocalCmd::NewChat {
+                addr: "bad\u{1b}[31m\u{1b}]8;;https://evil".into(),
+                name: String::new(),
+            },
+            crate::slash::LocalCmd::Join {
+                code: "https://velta.cc/join/?bad\u{1b}[2J".into(),
+            },
+            crate::slash::LocalCmd::Say {
+                text: "/say hi".into(),
+            },
+        ];
+        for cmd in commands {
+            app.status.clear();
+            run_local_command(&mut app, &client, cmd).await;
+            assert!(!app.status.is_empty());
+            assert!(
+                !app.status.contains('\u{1b}'),
+                "escape in status: {:?}",
+                app.status
+            );
+            assert!(
+                !app.status.chars().any(char::is_control),
+                "{:?}",
+                app.status
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ctrl_arrows_page_history_without_moving_row_selection() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Timeline;
+        app.msg_selected = None;
+        app.scroll_up = 0;
+        let tx = &tokio::sync::mpsc::unbounded_channel().0;
+
+        // Bare Up moves message-row selection without paging.
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            tx,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(app.msg_selected.is_some());
+        assert_eq!(app.scroll_up, 0);
+
+        // Ctrl+Up pages older history instead of moving the message selection.
+        app.msgs.clear();
+        app.msg_selected = None;
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL),
+            tx,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.scroll_up, 10);
+        assert_eq!(app.msg_selected, None);
+
+        // Ctrl+Down scrolls newer, saturating at 0.
+        for _ in 0..2 {
+            handle_key(
+                &mut app,
+                &client,
+                KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL),
+                tx,
+                #[cfg(feature = "graphics")]
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(app.scroll_up, 0);
     }
 }
