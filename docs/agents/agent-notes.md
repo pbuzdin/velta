@@ -587,3 +587,40 @@ do-not-regress rules; dates mark when the lesson was learned.
   manual `workflow_dispatch`. db-key-core clears the upgrade markers once the
   encrypted database is verified, so a used encrypted database is never
   rolled back to the old plaintext, and a rollback quarantines the WAL files.
+- **Velta CLI/TUI releases and package managers (2026-12-26)** — PRs #941–#951
+  landed CLI account creation (`create --auto` / `--relay`, TUI welcome with
+  **Autopick fastest relay** or **Enter relay domain**), profile transfer /
+  receive (`DCACCEPT`, LAN PIN + QR, `R` in TUI), `velta update` self-update
+  (`src/update.rs`) and TUI upgrades (single-pane portrait layout, Velta dark
+  tokens without pure black/white, mouse default on with `--no-mouse` opt-out
+  and Shift+drag copy, bottom hotkey bar always on with status row above,
+  read-only chats enforced via `Chat::can_send`, message row selection with
+  `r`/`R`/`Ctrl+R` replies and quote bars, `@` mention picker with Velta
+  `@Name (CODE)` tokens, `/` local command menu (`/new` `/group` `/add`
+  `/invite` `/join` `/receive` `/help` `/welcome` `/say`; never auto-run on
+  insert; drafts kept on failure; `/new` `/group` `/join` work with zero
+  selected chats), `Velta` window title (`SetTitle("Velta CLI")`) and
+  `Velta · Chats` list title, `Ctrl+↑`/`PgUp` older and `Ctrl+↓` newer history
+  paging alongside `j`/`k` row selection). Invite QR and `velta qr` now emit
+  `https://velta.cc/join/?…` links (same payload rule as
+  `app/js/invite-domains.js`), and `/join` / `/new` normalize those links back
+  to `OPENPGP4FPR:` for core `join_securejoin` (core's `qr.rs` only parses
+  `i.delta.chat` and `OPENPGP4FPR:`). Version is `1.0.1` (`Cargo.toml` must
+  equal the tag without `cli-v`; `velta update` only tracks `cli-v*` tags, not
+  desktop `v*` tags). CI #946/#947 skip JS/browser tests on CLI-only paths and
+  skip 10+ min release builds on PRs (PRs run `test`: fmt, clippy `-D warnings`
+  with/without graphics, tests, `velta-transfer` and the `build-packages.sh`
+  smoke test). Pushing tag `cli-vX.Y.Z` on the merged master commit runs
+  `velta-cli.yml` (`test`, 4-platform release builds incl. `aarch64-linux-android`
+  NDK bionic binary, `publish`) to create GitHub Release `cli-vX.Y.Z` with raw
+  `velta`/`velta-graphics` binaries + `SHA256SUMS.txt` (used by `velta update`,
+  do not rename these assets) plus package files and `SHA256SUMS-packages.txt`
+  from `packages/velta-cli/scripts/build-packages.sh`. Package managers are
+  updated by scheduled workflows **inside each package repo** (no cross-repo
+  PATs): Homebrew formula `Formula/velta-cli.rb` in `pbuzdin/homebrew-velta`
+  (every 20 min, tests `brew install` on macOS ARM and Linux), Scoop bucket
+  `pbuzdin/scoop-bucket` `bucket/velta-cli.json` (every 20 min, verifies
+  `scoop install` on Windows) and APT repos in `pbuzdin/velta-packages` on
+  GitHub Pages at `https://pbuzdin.github.io/velta-packages/{linux,termux}/`
+  (every 15 min; `amd64` for Debian/Ubuntu with `Depends: libdbus-1-3`,
+  `aarch64` for Termux; verifies Docker `apt install` and `/system/bin/linker64`).
