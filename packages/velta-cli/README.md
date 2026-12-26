@@ -380,6 +380,9 @@ reloads happen at most every 250 ms. Keyboard input is handled before queued cor
 events, and taking events off the queue is capped at 20 ms per pass, so typing
 stays responsive during a large sync. A message sent from the composer shows
 `queued, not sent yet` until the relay accepts it.
+If the chat you are writing to disappears from the list (deleted or archived on
+another device), the composer closes and typed keys are ignored until `Esc` or a
+click. The draft is kept with that chat and is shown again if the chat returns.
 A panic hook restores the terminal.
 
 ## Security

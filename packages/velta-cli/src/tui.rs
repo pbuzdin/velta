@@ -101,6 +101,10 @@ struct App {
     /// Unsent drafts of chats that are not open, keyed by chat id, so a
     /// draft can never follow the selection into another chat.
     drafts: HashMap<u32, String>,
+    /// The chat being written to vanished from the list. Keys are held back
+    /// until Esc or a click, so the rest of the sentence cannot act on (or go
+    /// to) the chat that got selected instead.
+    chat_gone: bool,
     reply_to: Option<ReplyTarget>,
     /// Mention candidates for `members_chat` (cached per open chat).
     members: Vec<crate::mentions::Member>,
@@ -291,6 +295,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         composer: String::new(),
         composer_chat: None,
         drafts: HashMap::new(),
+        chat_gone: false,
         reply_to: None,
         members: Vec::new(),
         members_chat: None,
@@ -720,22 +725,34 @@ fn sync_composer_chat(app: &mut App) {
     }
 }
 
+const CHAT_GONE_COMPOSING: &str = "chat is gone, its draft is kept; press Esc";
+
 async fn reload_chats(app: &mut App, client: &Client) -> Result<()> {
     let ctx = client.context(app.account)?;
     // Bind the draft to the chat that is open before the list can move.
     sync_composer_chat(app);
     let keep = selected_chat(app).map(|c| c.id);
     app.chats = core_client::list_chats(&ctx).await?;
-    let idx = keep
-        .and_then(|id| app.chats.iter().position(|c| c.id == id))
-        .unwrap_or(0);
-    if app.chats.is_empty() {
+    let kept = keep.and_then(|id| app.chats.iter().position(|c| c.id == id));
+    // Composing without a chat (`/new ...`): the first chat to appear must
+    // not become the recipient of the text.
+    let composing_unbound = keep.is_none() && app.focus == Focus::Compose;
+    if app.chats.is_empty() || composing_unbound {
         app.chat_state.select(None);
     } else {
-        app.chat_state.select(Some(idx.min(app.chats.len() - 1)));
+        app.chat_state.select(Some(kept.unwrap_or(0)));
     }
     // The open chat may have disappeared from the list.
     sync_composer_chat(app);
+    if keep.is_some() && kept.is_none() {
+        if app.focus == Focus::Compose {
+            app.chat_gone = true;
+            app.status = CHAT_GONE_COMPOSING.into();
+        } else {
+            app.status = "the open chat is gone from the list".into();
+        }
+        app.focus = Focus::Chats;
+    }
     Ok(())
 }
 
@@ -1298,6 +1315,7 @@ fn select_loaded_chat_by_id(app: &mut App, id: u32) {
         sync_composer_chat(app);
         app.chat_state.select(Some(pos));
         sync_composer_chat(app);
+        app.chat_gone = false;
     }
 }
 
@@ -1521,6 +1539,15 @@ async fn handle_key(
     }
     if app.update_modal.is_some() {
         handle_update_key(app, key.code, update_tx);
+        return Ok(());
+    }
+    if app.chat_gone {
+        if key.code == KeyCode::Esc {
+            app.chat_gone = false;
+            app.status.clear();
+        } else {
+            app.status = CHAT_GONE_COMPOSING.into();
+        }
         return Ok(());
     }
     if app.focus == Focus::Compose {
@@ -2481,6 +2508,9 @@ async fn handle_mouse(app: &mut App, client: &Client, area: Rect, ev: MouseEvent
     }
     match ev.kind {
         MouseEventKind::Down(MouseButton::Left) => {
+            if std::mem::take(&mut app.chat_gone) {
+                app.status.clear();
+            }
             match mouse_click_action(app, &areas, ev.column, ev.row) {
                 MouseAction::SelectChat(idx) => {
                     if app.chat_state.selected() == Some(idx) {
@@ -3214,6 +3244,7 @@ mod tests {
             composer: String::new(),
             composer_chat: None,
             drafts: HashMap::new(),
+            chat_gone: false,
             reply_to: None,
             members: Vec::new(),
             members_chat: None,
@@ -3847,6 +3878,154 @@ mod tests {
         sync_composer_chat(&mut app);
         assert_eq!(selected_chat(&app).map(|c| c.id), Some(10));
         assert_eq!(app.composer, "for Alice");
+    }
+
+    async fn press_key(app: &mut App, client: &core_client::Client, code: KeyCode) {
+        handle_key(
+            app,
+            client,
+            KeyEvent::new(code, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Two real group chats; "Written to" is open. Returns the ids of the
+    /// chat that is open and of the other one.
+    async fn app_with_open_chat(client: &mut core_client::Client) -> (App, u32, u32) {
+        let account = client.accounts.add_account().await.unwrap();
+        let mut app = sample_app();
+        app.account = Some(account);
+        let ctx = client.context(app.account).unwrap();
+        let open = core_client::new_group(&ctx, "Written to").await.unwrap();
+        let other = core_client::new_group(&ctx, "Bystander").await.unwrap();
+        app.chats.clear();
+        app.msgs.clear();
+        app.chat_state.select(None);
+        reload_chats(&mut app, client).await.unwrap();
+        select_loaded_chat_by_id(&mut app, open);
+        assert_eq!(selected_chat(&app).map(|c| c.id), Some(open));
+        (app, open, other)
+    }
+
+    /// The open chat is archived on another device in the middle of a
+    /// sentence: the rest of it and Enter must not reach another chat.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn typing_does_not_follow_a_vanished_chat_into_another_one() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let (mut app, open, other) = app_with_open_chat(&mut client).await;
+        let ctx = client.context(app.account).unwrap();
+        app.focus = Focus::Compose;
+        app.composer = "see you ".into();
+        let before = core_client::messages(&ctx, other, PAGE, None)
+            .await
+            .unwrap()
+            .len();
+
+        let archived = deltachat::chat::ChatVisibility::Archived;
+        ChatId::new(open)
+            .set_visibility(&ctx, archived)
+            .await
+            .unwrap();
+        reload_chats(&mut app, &client).await.unwrap();
+        assert_ne!(app.focus, Focus::Compose);
+        assert!(app.status.contains("is gone"), "{}", app.status);
+
+        // "i" would open the composer of the chat selected now, "q" would quit.
+        for c in "in the bar, quick".chars() {
+            press_key(&mut app, &client, KeyCode::Char(c)).await;
+        }
+        press_key(&mut app, &client, KeyCode::Enter).await;
+        assert_ne!(app.focus, Focus::Compose);
+        assert!(!app.quit);
+        assert!(app.composer.is_empty(), "{:?}", app.composer);
+        assert!(app.status.contains("is gone"), "{}", app.status);
+        let after = core_client::messages(&ctx, other, PAGE, None)
+            .await
+            .unwrap()
+            .len();
+        assert_eq!(after, before);
+
+        // Esc confirms the notice, then keys work again.
+        press_key(&mut app, &client, KeyCode::Esc).await;
+        assert!(app.status.is_empty(), "{}", app.status);
+        press_key(&mut app, &client, KeyCode::Char('i')).await;
+        assert_eq!(app.focus, Focus::Compose);
+        assert!(app.composer.is_empty(), "{:?}", app.composer);
+        app.focus = Focus::Chats;
+
+        // The draft comes back together with its chat.
+        let normal = deltachat::chat::ChatVisibility::Normal;
+        ChatId::new(open)
+            .set_visibility(&ctx, normal)
+            .await
+            .unwrap();
+        reload_chats(&mut app, &client).await.unwrap();
+        assert_eq!(selected_chat(&app).map(|c| c.id), Some(other));
+        select_loaded_chat_by_id(&mut app, open);
+        assert_eq!(app.composer, "see you ");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vanished_chat_is_reported_while_reading_too() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let (mut app, open, _) = app_with_open_chat(&mut client).await;
+        let ctx = client.context(app.account).unwrap();
+        app.focus = Focus::Timeline;
+        ChatId::new(open).delete(&ctx).await.unwrap();
+        reload_chats(&mut app, &client).await.unwrap();
+        assert_eq!(app.focus, Focus::Chats);
+        assert!(app.status.contains("is gone"), "{}", app.status);
+        // Nothing was being typed, so keys are not held back.
+        press_key(&mut app, &client, KeyCode::Char('?')).await;
+        assert!(app.show_help);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reload_keeps_composing_while_the_open_chat_is_still_listed() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let (mut app, open, other) = app_with_open_chat(&mut client).await;
+        let ctx = client.context(app.account).unwrap();
+        app.focus = Focus::Compose;
+        app.composer = "still here".into();
+        ChatId::new(other).delete(&ctx).await.unwrap();
+        reload_chats(&mut app, &client).await.unwrap();
+        assert_eq!(selected_chat(&app).map(|c| c.id), Some(open));
+        assert_eq!(app.focus, Focus::Compose);
+        assert_eq!(app.composer, "still here");
+        assert!(app.status.is_empty(), "{}", app.status);
+    }
+
+    /// `n` opens the composer without any chat. The first chat to appear
+    /// must not become the recipient of what is being typed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_chat_does_not_take_over_an_open_composer() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let account = client.accounts.add_account().await.unwrap();
+        let ctx = client.context(Some(account)).unwrap();
+        let mut app = sample_app();
+        app.account = Some(account);
+        app.chats.clear();
+        app.msgs.clear();
+        app.chat_state.select(None);
+        open_slash_prefill(&mut app, "/new ");
+        core_client::new_group(&ctx, "Incoming").await.unwrap();
+        reload_chats(&mut app, &client).await.unwrap();
+        assert_eq!(app.chats.len(), 1);
+        assert_eq!(selected_chat(&app).map(|c| c.id), None);
+        assert_eq!(app.focus, Focus::Compose);
+        assert_eq!(app.composer, "/new ");
+        // Out of the composer, the next reload selects a chat as usual.
+        app.focus = Focus::Chats;
+        reload_chats(&mut app, &client).await.unwrap();
+        assert_eq!(app.chat_state.selected(), Some(0));
     }
 
     #[test]
