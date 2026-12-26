@@ -20,7 +20,9 @@ use sha2::{Digest, Sha256};
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 // The repository already has 100+ releases (desktop `v*` and KMP `kmp-*`), so a
 // small page could miss the newest `cli-v*` release. 100 is the API maximum;
-// up to MAX_RELEASE_PAGES pages are read, stopping early on a short page.
+// up to MAX_RELEASE_PAGES pages are read, stopping early on a short page and
+// as soon as any `cli-v*` tag shows up — releases are newest-first, so the
+// newest CLI release is on the first page that contains one (#968).
 const RELEASES_URL: &str = "https://api.github.com/repos/pbuzdin/velta/releases?per_page=100";
 const MAX_RELEASE_PAGES: u32 = 3;
 const RELEASE_BY_TAG_URL: &str = "https://api.github.com/repos/pbuzdin/velta/releases/tags/";
@@ -263,10 +265,18 @@ fn client(timeout: Duration) -> Result<reqwest::Client> {
         .context("cannot build the HTTPS client")
 }
 
+/// A full page without any `cli-v*` tag means the newest CLI release is not
+/// on it — keep paging (within the bound). A short page is the end of the
+/// list: whatever was seen is all there is.
+fn page_has_cli_release(page: &[GhRelease]) -> bool {
+    page.iter().any(|r| r.tag_name.starts_with(TAG_PREFIX))
+}
+
 /// Ask GitHub for the newest Velta CLI release.
 pub async fn fetch_latest(include_pre: bool) -> Result<Option<Release>> {
     let client = client(CHECK_TIMEOUT)?;
     let mut all: Vec<GhRelease> = Vec::new();
+    let mut saw_any_cli = false;
     for page in 1..=MAX_RELEASE_PAGES {
         let resp = client
             .get(format!("{RELEASES_URL}&page={page}"))
@@ -279,10 +289,17 @@ pub async fn fetch_latest(include_pre: bool) -> Result<Option<Release>> {
         }
         let list: Vec<GhRelease> = resp.json().await.context("unreadable release list")?;
         let short = list.len() < 100;
+        saw_any_cli |= page_has_cli_release(&list);
         all.extend(list);
-        if short {
+        if short || saw_any_cli {
             break;
         }
+    }
+    if !saw_any_cli {
+        eprintln!(
+            "velta: scanned up to {} releases and found none tagged {TAG_PREFIX}*",
+            all.len()
+        );
     }
     Ok(pick_latest(&all, include_pre))
 }
@@ -448,9 +465,15 @@ pub fn save_cache(path: &Path, cache: &Cache) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(cache)?)?;
-    fs::rename(&tmp, path)?;
+    // Unique per attempt: every plain CLI command can detach a refresh-cache
+    // child while the cache is stale, and concurrent writers sharing one
+    // fixed tmp name have published truncated caches (#968).
+    let tmp = path.with_extension(format!("json.tmp-{}-{}", std::process::id(), now_unix()));
+    let write = fs::write(&tmp, serde_json::to_vec_pretty(cache)?);
+    if let Err(e) = write.and_then(|()| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -1063,6 +1086,39 @@ mod tests {
         assert_eq!(r.version, v("0.4.0-rc.1"));
         let none = listing(r#"[{"tag_name": "v1.5.17"}, {"tag_name": "kmp-1.1.2"}]"#);
         assert!(pick_latest(&none, true).is_none());
+    }
+
+    #[test]
+    fn paging_stops_at_the_first_page_holding_a_cli_release() {
+        // #968: releases are newest-first, so the newest `cli-v*` is on the
+        // first page that contains any — later pages only hold older ones.
+        let desktop_only: Vec<GhRelease> =
+            listing(r#"[{"tag_name": "v1.5.17"}, {"tag_name": "kmp-1.1.2"}]"#);
+        assert!(!page_has_cli_release(&desktop_only));
+        let with_cli = listing(
+            r#"[
+              {"tag_name": "v1.5.16"},
+              {"tag_name": "kmp-1.1.1-preview", "prerelease": true},
+              {"tag_name": "cli-v1.0.1"}
+            ]"#,
+        );
+        assert!(page_has_cli_release(&with_cli));
+    }
+
+    #[test]
+    fn save_cache_leaves_no_tmp_files_behind() {
+        // #968: the tmp name is unique per attempt, and a successful save
+        // renames it away — including over an existing cache file.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-check.json");
+        save_cache(&path, &Cache::default()).unwrap();
+        save_cache(&path, &Cache::default()).unwrap();
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, ["update-check.json"], "{entries:?}");
+        assert_eq!(load_cache(&path).dismissed_version, None);
     }
 
     #[test]
