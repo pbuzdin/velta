@@ -1895,5 +1895,13 @@
   "Permanently delete the old Velta-only encrypted profiles? Only do this after verifying your messages, attachments, and keys in standard storage.": "Supprimer définitivement les anciens profils chiffrés Velta ? Ne faites cela qu'après avoir vérifié vos messages, pièces jointes et clés dans le stockage standard.",
   "Deleted old encrypted profiles ({size} freed).": "Anciens profils chiffrés supprimés ({size} libérés).",
   "Add a note (optional)…": "Ajouter une note (facultatif)…",
-  "Reaction note": "Note de réaction"
+  "Reaction note": "Note de réaction",
+  "Nearby devices on this Wi-Fi": "Appareils à proximité sur ce Wi-Fi",
+  "Tap to send": "Appuyer pour envoyer",
+  "Connecting to {name}…": "Connexion à {name}…",
+  "Confirm this 6-digit code matches on {name}:": "Vérifiez que ce code à 6 chiffres correspond sur {name} :",
+  "A copy of this profile, including messages, contacts and keys, will be sent. Only confirm if both devices show the same code.": "Une copie de ce profil, y compris les messages, contacts et clés, sera envoyée. Ne confirmez que si les deux appareils affichent le même code.",
+  "Confirm & send": "Confirmer et envoyer",
+  "Waiting for confirmation on {name}…": "En attente de confirmation sur {name}…",
+  "Couldn't connect: ": "Impossible de se connecter : "
 }

@@ -36,6 +36,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_graphics: bool,
 
+    /// Disable mouse support in the TUI (mouse is enabled by default).
+    #[arg(long, global = true)]
+    pub no_mouse: bool,
+
     /// Never prompt for the database key.
     #[arg(long, global = true)]
     pub no_prompt: bool,
@@ -80,6 +84,15 @@ pub enum Command {
         /// Display name for the new account.
         #[arg(long, value_name = "NAME")]
         name: Option<String>,
+    },
+    /// Receive a profile from another Velta device (QR code or LAN tap + 6-digit PIN).
+    Receive {
+        /// Device name advertised on the local Wi-Fi network.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Only show the QR code (disable LAN discovery beacon).
+        #[arg(long)]
+        no_lan: bool,
     },
     /// Launch the interactive terminal UI.
     Tui,
@@ -295,6 +308,9 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
                 );
             }
         }
+        Command::Receive { name, no_lan } => {
+            crate::receive::run_cli(cli, client, name.as_deref(), *no_lan).await?;
+        }
         Command::Tui => {
             crate::tui::run(cli, client).await?;
         }
@@ -369,6 +385,11 @@ mod tests {
         assert!(matches!(cli.command, Command::Tui));
         let cli = Cli::try_parse_from(["velta", "qr", "7"]).unwrap();
         assert!(matches!(cli.command, Command::Qr { chat_id: Some(7) }));
+        let cli =
+            Cli::try_parse_from(["velta", "receive", "--name", "Termux", "--no-lan"]).unwrap();
+        assert!(
+            matches!(cli.command, Command::Receive { name: Some(ref n), no_lan: true } if n == "Termux")
+        );
     }
 
     #[test]
@@ -410,6 +431,22 @@ mod tests {
         // Exactly one of --auto / --relay.
         assert!(Cli::try_parse_from(["velta", "create"]).is_err());
         assert!(Cli::try_parse_from(["velta", "create", "--auto", "--relay", "x.org"]).is_err());
+    }
+
+    #[test]
+    fn no_mouse_flag_parses_before_and_after_subcommand() {
+        let default_cli = Cli::try_parse_from(["velta", "tui"]).unwrap();
+        assert!(!default_cli.no_mouse);
+        assert!(
+            Cli::try_parse_from(["velta", "--no-mouse", "tui"])
+                .unwrap()
+                .no_mouse
+        );
+        assert!(
+            Cli::try_parse_from(["velta", "tui", "--no-mouse"])
+                .unwrap()
+                .no_mouse
+        );
     }
 
     #[test]

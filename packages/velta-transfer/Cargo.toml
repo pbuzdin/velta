@@ -1,0 +1,18 @@
+[package]
+name = "velta-transfer"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "LAN tap + 6-digit SAS confirmation handoff for Velta profile transfer (iroh 0.35)"
+
+[dependencies]
+anyhow = "1"
+data-encoding = "2"
+getrandom = "0.2"
+iroh035 = { package = "iroh", version = "0.35", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+socket2 = { version = "0.5", features = ["all"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio-util = "0.7"

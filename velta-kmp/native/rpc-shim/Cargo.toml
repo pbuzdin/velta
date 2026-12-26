@@ -101,8 +101,10 @@ tempfile = "3"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 velta-xfer = { path = "../../../packages/velta-xfer" }
+velta-transfer = { path = "../../../packages/velta-transfer" }
 
 [dev-dependencies]
+velta-transfer = { path = "../../../packages/velta-transfer" }
 # #469: the mixed-version Loop test dials a 1.x engine from an iroh 0.35
 # endpoint (a released <= 1.5.x Velta). Same 0.35 the core already links.
 iroh035 = { package = "iroh", version = "0.35", default-features = false, features = ["discovery-local-network"] }

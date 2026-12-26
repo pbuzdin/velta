@@ -11,6 +11,7 @@ on:
     branches: [master]
     paths:
       - 'packages/velta-cli/**'
+      - 'packages/velta-transfer/**'
       - 'packages/db-key-core/**'
       - 'packages/attachment-crypto/**'
       - 'core/**'
@@ -18,6 +19,7 @@ on:
   pull_request:
     paths:
       - 'packages/velta-cli/**'
+      - 'packages/velta-transfer/**'
       - 'packages/db-key-core/**'
       - 'packages/attachment-crypto/**'
       - 'core/**'
@@ -63,7 +65,15 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: rustfmt
-        run: cargo fmt --check
+        run: |
+          cargo fmt --check
+          cargo fmt --check --manifest-path ../velta-transfer/Cargo.toml
+
+      # packages/velta-transfer is a path dependency of this crate, of the
+      # Tauri shell and of the KMP shim, so none of their `cargo test` runs
+      # its own tests. This is the only place they run.
+      - name: Tests (velta-transfer)
+        run: cargo test --locked -p velta-transfer
 
       - name: Tests (no graphics, default)
         run: cargo test --locked --no-default-features
@@ -78,6 +88,9 @@ jobs:
 
       - name: Clippy (graphics)
         run: cargo clippy --locked --features graphics --all-targets --no-deps -- -D warnings
+
+      - name: Clippy (velta-transfer)
+        run: cargo clippy --locked -p velta-transfer --all-targets --no-deps -- -D warnings
 
   # Release test binaries (#928): `velta` (default, no graphics) and
   # `velta-graphics` (`--features graphics`) plus SHA256SUMS.txt, uploaded as
