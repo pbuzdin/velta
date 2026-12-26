@@ -1676,6 +1676,7 @@ struct TuiAreas {
     chat_inner: Rect,
     composer: Rect,
     status: Rect,
+    hints: Rect,
     /// The chat list is on screen (always in split, only on the list view in single pane).
     show_list: bool,
     /// The message history is on screen.
@@ -1704,6 +1705,7 @@ fn tui_areas(area: Rect, shown_lines: usize, layout: PaneLayout, focus: Focus) -
             Constraint::Min(3),
             Constraint::Length(composer_h),
             Constraint::Length(1),
+            Constraint::Length(1),
         ])
         .split(area);
     let (list_outer, chat_outer) = if single {
@@ -1723,6 +1725,7 @@ fn tui_areas(area: Rect, shown_lines: usize, layout: PaneLayout, focus: Focus) -
         chat_inner: frame.inner(chat_outer),
         composer: rows[1],
         status: rows[2],
+        hints: rows[3],
         show_list,
         show_chat,
         show_composer,
@@ -1860,14 +1863,10 @@ fn fit(text: &str, width: u16) -> String {
     text.chars().take(width as usize).collect()
 }
 
-/// Status-bar text: a pending status message, else key hints. Narrow
-/// terminals get short hints for the active view so nothing is clipped.
-fn status_line(app: &App, width: u16) -> String {
-    if !app.status.is_empty() {
-        return app.status.clone();
-    }
+/// Bottom hotkey bar: ALWAYS shows keys for the current focus — `app.status`
+/// lives on its own line above and never replaces these hints.
+fn hotkey_line(app: &App, width: u16) -> String {
     if width < 40 {
-        // Very narrow (split panes, small windows): keep the hints short.
         return match app.focus {
             Focus::Compose => "Enter send  Esc back".into(),
             Focus::Chats => "Enter open  ? help  q quit".into(),
@@ -1878,15 +1877,22 @@ fn status_line(app: &App, width: u16) -> String {
     if width < SPLIT_MIN_WIDTH {
         return match app.focus {
             Focus::Compose => "Enter send  Esc back  Ctrl+C quit".into(),
-            Focus::Chats => "\u{2191}\u{2193} select  Enter open  ? help  q quit".into(),
-            Focus::Timeline if app.single_pane() => {
-                "Esc chats  i write  \u{2191}\u{2193} scroll  ? help".into()
-            }
-            Focus::Timeline => "i write  \u{2191}\u{2193} scroll  ? help  q quit".into(),
+            Focus::Chats => "\u{2191}\u{2193} select  Enter open  R receive  ? help  q quit".into(),
+            Focus::Timeline if app.single_pane() => "Esc chats  i write  R receive  ? help".into(),
+            Focus::Timeline => "i write  R receive  PgUp older  ? help".into(),
         };
     }
-    "j/k move  Tab/h/l pane  i compose  g/G jump  PgUp older  p preview  R receive  L layout  ? help  q quit"
-        .into()
+    match app.focus {
+        Focus::Compose => "Enter send  Esc back  Ctrl+C quit".into(),
+        Focus::Chats => "j/k move  Tab pane  Enter/i write  R receive  L layout  ? help  q quit".into(),
+        Focus::Timeline if app.single_pane() => {
+            "Esc chats  i write  \u{2191}\u{2193} scroll  PgUp older  R receive  ? help  q quit".into()
+        }
+        Focus::Timeline => {
+            "\u{2191}\u{2193} scroll  Tab pane  i write  PgUp older  p preview  R receive  L layout  ? help  q quit"
+                .into()
+        }
+    }
 }
 
 /// A rectangle centred in `area`, at most `max_w` x `max_h`, always inside
@@ -2111,29 +2117,29 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         f.render_widget(composer.scroll((hidden, 0)), areas.composer);
     }
 
-    let help = fit(&status_line(app, area.width), area.width);
-    let help_style = if app.status.is_empty() {
-        theme_dim()
-    } else {
-        theme_base()
-    };
+    f.render_widget(
+        Paragraph::new(app.status.clone()).style(theme_base()),
+        areas.status,
+    );
+    let hints = fit(&hotkey_line(app, area.width), area.width);
     match &app.update {
         Some(u) => {
-            let badge = format!(" ↑ {} [U] ", u.version);
+            let badge = format!(" \u{2191} {} [U] ", u.version);
             let cols = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([
                     Constraint::Min(0),
                     Constraint::Length(badge.chars().count() as u16),
                 ])
-                .split(areas.status);
-            f.render_widget(Paragraph::new(help).style(help_style), cols[0]);
+                .split(areas.hints);
+            let hints = fit(&hints, cols[0].width);
+            f.render_widget(Paragraph::new(hints).style(theme_dim()), cols[0]);
             f.render_widget(
                 Paragraph::new(badge).style(theme_base().fg(ACCENT).add_modifier(Modifier::BOLD)),
                 cols[1],
             );
         }
-        None => f.render_widget(Paragraph::new(help).style(help_style), areas.status),
+        None => f.render_widget(Paragraph::new(hints).style(theme_dim()), areas.hints),
     }
 
     if app.show_help {
@@ -3343,6 +3349,33 @@ mod tests {
             wide[0].contains("Transfer Profile from Phone"),
             "{}",
             wide[0]
+        );
+    }
+
+    #[test]
+    fn hotkeys_stay_visible_when_status_is_set() {
+        let mut app = sample_app();
+        app.status = "sent message 7".into();
+        app.layout = LayoutMode::Split;
+        app.width = 120;
+        let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row = |y: usize| -> String {
+            buf.content()[y * 120..(y + 1) * 120]
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+        };
+        assert!(
+            row(28).contains("sent message 7"),
+            "status row: {}",
+            row(28)
+        );
+        assert!(
+            row(29).contains("? help") && row(29).contains("q quit"),
+            "hints row: {}",
+            row(29)
         );
     }
 }

@@ -237,6 +237,9 @@ requests, per core `can_send`) are marked `[ro]` in the chat list and
 `(read-only)` in the open chat title. They open for reading, but `i`/`Enter` do
 not open the composer and show `read-only chat — cannot send here`.
 
+The bottom of the TUI always shows two lines: the status line (last action or
+error) above a permanent hotkey bar for the focused pane (`?` opens full help).
+
 Mouse is on by default in the chat view: click a chat to select it (click it again
 to focus messages), click the timeline or composer to focus them, and scroll with
 the wheel. Pass `--no-mouse` to disable mouse reporting. While mouse reporting is
