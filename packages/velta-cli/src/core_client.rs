@@ -6,14 +6,16 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context as _, Result};
 use deltachat::accounts::Accounts;
 use deltachat::blob::open_blob;
-use deltachat::chat::{get_chat_contacts, get_chat_msgs, send_msg, Chat, ChatId};
+use deltachat::chat::{
+    add_contact_to_chat, create_group, get_chat_contacts, get_chat_msgs, send_msg, Chat, ChatId,
+};
 use deltachat::chatlist::Chatlist;
 use deltachat::config::Config;
 use deltachat::constants::DC_GCL_NO_SPECIALS;
 use deltachat::contact::{Contact, ContactId};
 use deltachat::context::Context;
 use deltachat::message::{Message, MessageState, MsgId, Viewtype};
-use deltachat::securejoin::get_securejoin_qr;
+use deltachat::securejoin::{get_securejoin_qr, join_securejoin};
 use deltachat::{EventEmitter, EventType};
 use serde_json::{json, Value};
 
@@ -662,6 +664,44 @@ pub async fn chat_mention_members(
         });
     }
     Ok(out)
+}
+
+/// Start (or open) a 1:1 chat with an address (`/new`).
+pub async fn start_chat_by_addr(ctx: &Context, addr: &str, name: &str) -> Result<u32> {
+    let contact_id = Contact::create(ctx, name.trim(), addr.trim()).await?;
+    let chat_id = ChatId::create_for_contact(ctx, contact_id).await?;
+    Ok(chat_id.to_u32())
+}
+
+/// Create a group chat (`/group`).
+pub async fn new_group(ctx: &Context, name: &str) -> Result<u32> {
+    let clean = sanitize_line(name);
+    let clean = clean.trim();
+    if clean.is_empty() {
+        bail!("group name is empty");
+    }
+    Ok(create_group(ctx, clean).await?.to_u32())
+}
+
+/// Add a member by address to a group (`/add`; core checks group and key-contact).
+pub async fn add_member_to_chat(ctx: &Context, chat: u32, addr: &str) -> Result<()> {
+    let addr = addr.trim();
+    // Reuse an existing (e.g. securejoin) contact so its key/contact flag is kept;
+    // `Contact::create` can mint a bare address-contact without a fingerprint.
+    let contact_id =
+        match Contact::lookup_id_by_addr(ctx, addr, deltachat::contact::Origin::IncomingReplyTo)
+            .await?
+        {
+            Some(id) => id,
+            None => Contact::create(ctx, "", addr).await?,
+        };
+    add_contact_to_chat(ctx, ChatId::new(chat), contact_id).await?;
+    Ok(())
+}
+
+/// Join via invite link or QR string (`/join`).
+pub async fn join_invite_link(ctx: &Context, code: &str) -> Result<u32> {
+    Ok(join_securejoin(ctx, code.trim()).await?.to_u32())
 }
 
 /// What became of a message handed to [`send_text`].
