@@ -355,6 +355,7 @@ private fun LockScreen(model: AppModel) {
 @Composable
 private fun AccountsScreen(model: AppModel) {
     PlatformBackHandler { model.backFromAccounts() }
+    var pinAsk by remember { mutableStateOf<PinAsk?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -432,13 +433,16 @@ private fun AccountsScreen(model: AppModel) {
                 BatteryRow(model)
             }
             item {
-                AppLockRow(model)
+                AppLockRow(model, onPinAsk = { pinAsk = it })
             }
             item { SyncOnlyRow(model) }
             item { BackupRows(model) }
             item { ProxyRow(model) }
         }
     }
+    // Outside the LazyColumn: in an item the dialog gets an unbounded height
+    // and its full-screen layout collapses the body, PIN fields included, to 0dp.
+    pinAsk?.let { which -> PinDialog(model, which) { pinAsk = null } }
 }
 
 /** #101: only the open profile syncs. Sits with the profile actions. */
@@ -738,7 +742,7 @@ private fun LocalNameDialog(model: AppModel) {
 /** P4 phase-4 port: enable/disable the app lock (prompt runs per tap),
  * stable's "Lock when hidden" picker, and the last failure (#334). */
 @Composable
-private fun AppLockRow(model: AppModel) {
+private fun AppLockRow(model: AppModel, onPinAsk: (PinAsk) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -765,7 +769,6 @@ private fun AppLockRow(model: AppModel) {
             )
         }
         if (model.pinSupported) {
-            var ask by remember { mutableStateOf<PinAsk?>(null) }
             Text(
                 L.t("App-lock PIN (6+ characters)"),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -777,13 +780,12 @@ private fun AppLockRow(model: AppModel) {
                 if (model.pinBusy) {
                     CircularProgressIndicator(Modifier.padding(start = 8.dp).size(18.dp))
                 } else if (model.pinLockOn) {
-                    TextButton(onClick = { ask = PinAsk.Change }) { Text(L.t("Change PIN")) }
-                    TextButton(onClick = { ask = PinAsk.Remove }) { Text(L.t("Remove PIN")) }
+                    TextButton(onClick = { onPinAsk(PinAsk.Change) }) { Text(L.t("Change PIN")) }
+                    TextButton(onClick = { onPinAsk(PinAsk.Remove) }) { Text(L.t("Remove PIN")) }
                 } else {
-                    TextButton(onClick = { ask = PinAsk.Set }) { Text(L.t("Save PIN")) }
+                    TextButton(onClick = { onPinAsk(PinAsk.Set) }) { Text(L.t("Save PIN")) }
                 }
             }
-            ask?.let { which -> PinDialog(model, which) { ask = null } }
         }
         if (model.appLockOn || model.pinLockOn) {
             var open by remember { mutableStateOf(false) }
