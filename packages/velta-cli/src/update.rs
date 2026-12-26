@@ -20,11 +20,13 @@ use sha2::{Digest, Sha256};
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 // The repository already has 100+ releases (desktop `v*` and KMP `kmp-*`), so a
 // small page could miss the newest `cli-v*` release. 100 is the API maximum;
-// up to MAX_RELEASE_PAGES pages are read, stopping early on a short page and
-// as soon as any `cli-v*` tag shows up — releases are newest-first, so the
-// newest CLI release is on the first page that contains one (#968).
+// pages are read until a short page (the end of the list) or
+// MAX_RELEASE_PAGES. The list is not ordered by `cli-v*` semver, and a
+// prerelease is not a stable release, so the scan must not stop at the
+// first `cli-v*` tag (#968). 10 pages is 1000 releases, a safety bound.
 const RELEASES_URL: &str = "https://api.github.com/repos/pbuzdin/velta/releases?per_page=100";
-const MAX_RELEASE_PAGES: u32 = 3;
+const RELEASES_PER_PAGE: usize = 100;
+const MAX_RELEASE_PAGES: u32 = 10;
 const RELEASE_BY_TAG_URL: &str = "https://api.github.com/repos/pbuzdin/velta/releases/tags/";
 const TAG_PREFIX: &str = "cli-v";
 const SUMS_ASSET: &str = "SHA256SUMS.txt";
@@ -265,19 +267,31 @@ fn client(timeout: Duration) -> Result<reqwest::Client> {
         .context("cannot build the HTTPS client")
 }
 
-/// A full page without any `cli-v*` tag means the newest CLI release is not
-/// on it — keep paging (within the bound). A short page is the end of the
-/// list: whatever was seen is all there is.
-fn page_has_cli_release(page: &[GhRelease]) -> bool {
-    page.iter().any(|r| r.tag_name.starts_with(TAG_PREFIX))
+/// Request the next page only while this one was full and the bound remains.
+/// A `cli-v*` tag on the page is not a reason to stop.
+fn should_fetch_next(page_len: usize, pages_read: u32) -> bool {
+    page_len >= RELEASES_PER_PAGE && pages_read < MAX_RELEASE_PAGES
+}
+
+/// Releases the scan keeps from pages already fetched, in listing order.
+/// Later pages are ignored once a short page ends the list or the bound is hit.
+fn releases_considered(pages: &[Vec<GhRelease>]) -> Vec<GhRelease> {
+    let mut all = Vec::new();
+    for (i, page) in pages.iter().enumerate() {
+        all.extend(page.iter().cloned());
+        if !should_fetch_next(page.len(), i as u32 + 1) {
+            break;
+        }
+    }
+    all
 }
 
 /// Ask GitHub for the newest Velta CLI release.
 pub async fn fetch_latest(include_pre: bool) -> Result<Option<Release>> {
     let client = client(CHECK_TIMEOUT)?;
-    let mut all: Vec<GhRelease> = Vec::new();
-    let mut saw_any_cli = false;
-    for page in 1..=MAX_RELEASE_PAGES {
+    let mut pages: Vec<Vec<GhRelease>> = Vec::new();
+    let mut page = 1u32;
+    loop {
         let resp = client
             .get(format!("{RELEASES_URL}&page={page}"))
             .header("Accept", "application/vnd.github+json")
@@ -288,16 +302,23 @@ pub async fn fetch_latest(include_pre: bool) -> Result<Option<Release>> {
             bail!("GitHub answered {} for the release list", resp.status());
         }
         let list: Vec<GhRelease> = resp.json().await.context("unreadable release list")?;
-        let short = list.len() < 100;
-        saw_any_cli |= page_has_cli_release(&list);
-        all.extend(list);
-        if short || saw_any_cli {
+        let len = list.len();
+        pages.push(list);
+        if !should_fetch_next(len, page) {
             break;
         }
+        page += 1;
     }
-    if !saw_any_cli {
+    let truncated = pages.len() as u32 >= MAX_RELEASE_PAGES
+        && pages.last().is_some_and(|p| p.len() >= RELEASES_PER_PAGE);
+    let all = releases_considered(&pages);
+    if truncated {
         eprintln!(
-            "velta: scanned up to {} releases and found none tagged {TAG_PREFIX}*",
+            "velta: stopped scanning GitHub releases after {MAX_RELEASE_PAGES} pages; a newer {TAG_PREFIX}* release may be past that bound"
+        );
+    } else if !all.iter().any(|r| r.tag_name.starts_with(TAG_PREFIX)) {
+        eprintln!(
+            "velta: scanned {} releases and found none tagged {TAG_PREFIX}*",
             all.len()
         );
     }
@@ -1088,21 +1109,82 @@ mod tests {
         assert!(pick_latest(&none, true).is_none());
     }
 
+    fn page_of(tags: &[(&str, bool)], full: bool) -> Vec<GhRelease> {
+        let mut items: Vec<serde_json::Value> = tags
+            .iter()
+            .map(|(tag, pre)| serde_json::json!({"tag_name": tag, "prerelease": pre}))
+            .collect();
+        if full {
+            while items.len() < RELEASES_PER_PAGE {
+                items.push(serde_json::json!({"tag_name": "v1.0.0"}));
+            }
+        }
+        serde_json::from_value(serde_json::Value::Array(items)).unwrap()
+    }
+
+    fn picked(pages: &[Vec<GhRelease>], include_pre: bool) -> Option<String> {
+        pick_latest(&releases_considered(pages), include_pre).map(|r| r.version.to_string())
+    }
+
     #[test]
-    fn paging_stops_at_the_first_page_holding_a_cli_release() {
-        // #968: releases are newest-first, so the newest `cli-v*` is on the
-        // first page that contains any — later pages only hold older ones.
-        let desktop_only: Vec<GhRelease> =
-            listing(r#"[{"tag_name": "v1.5.17"}, {"tag_name": "kmp-1.1.2"}]"#);
-        assert!(!page_has_cli_release(&desktop_only));
-        let with_cli = listing(
-            r#"[
-              {"tag_name": "v1.5.16"},
-              {"tag_name": "kmp-1.1.1-preview", "prerelease": true},
-              {"tag_name": "cli-v1.0.1"}
-            ]"#,
-        );
-        assert!(page_has_cli_release(&with_cli));
+    fn scan_keeps_paging_past_an_older_cli_release() {
+        // GitHub listed cli-v1.0.1 before cli-v1.0.2-preview, so a newer
+        // cli-v* tag can be on a later page.
+        let pages = [
+            page_of(&[("cli-v1.0.1", false)], true),
+            page_of(&[("cli-v1.0.2", false)], false),
+        ];
+        assert_eq!(picked(&pages, false).as_deref(), Some("1.0.2"));
+        assert_eq!(picked(&pages, true).as_deref(), Some("1.0.2"));
+
+        let pages = [
+            page_of(&[("cli-v1.0.1", false)], true),
+            page_of(&[("cli-v1.0.2-preview", true)], false),
+        ];
+        assert_eq!(picked(&pages, true).as_deref(), Some("1.0.2-preview"));
+        assert_eq!(picked(&pages, false).as_deref(), Some("1.0.1"));
+    }
+
+    #[test]
+    fn stable_scan_does_not_stop_on_a_preview() {
+        // A preview on page 1 is not a stable release. Stopping there would
+        // make the stable channel report no release.
+        let pages = [
+            page_of(&[("cli-v1.0.2-preview", true)], true),
+            page_of(&[("cli-v1.0.1", false)], false),
+        ];
+        assert_eq!(picked(&pages, false).as_deref(), Some("1.0.1"));
+    }
+
+    #[test]
+    fn preview_scan_picks_the_highest_semver_across_pages() {
+        let pages = [
+            page_of(&[("v1.5.17", false), ("cli-v1.0.2-preview", true)], true),
+            page_of(
+                &[("cli-v1.0.3-preview", true), ("cli-v1.0.1", false)],
+                false,
+            ),
+        ];
+        assert_eq!(picked(&pages, true).as_deref(), Some("1.0.3-preview"));
+    }
+
+    #[test]
+    fn scan_stops_at_a_short_page_and_at_the_page_bound() {
+        let pages = [
+            page_of(&[("cli-v1.0.1", false)], false),
+            page_of(&[("cli-v9.0.0", false)], false),
+        ];
+        assert_eq!(picked(&pages, false).as_deref(), Some("1.0.1"));
+
+        let mut pages: Vec<Vec<GhRelease>> = (0..MAX_RELEASE_PAGES)
+            .map(|_| page_of(&[("v1.0.0", false)], true))
+            .collect();
+        pages[0] = page_of(&[("cli-v1.0.1", false)], true);
+        pages.push(page_of(&[("cli-v9.0.0", false)], false));
+        assert_eq!(picked(&pages, false).as_deref(), Some("1.0.1"));
+        assert!(should_fetch_next(RELEASES_PER_PAGE, 1));
+        assert!(!should_fetch_next(RELEASES_PER_PAGE, MAX_RELEASE_PAGES));
+        assert!(!should_fetch_next(RELEASES_PER_PAGE - 1, 1));
     }
 
     #[test]
