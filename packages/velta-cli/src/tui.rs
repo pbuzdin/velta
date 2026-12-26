@@ -271,10 +271,12 @@ fn install_panic_hook() {
     }));
 }
 
-/// With the key piped to stdin, crossterm reads keys from `/dev/tty`, which
-/// macOS cannot poll with kqueue, and it panics. The terminal device behind
-/// stdout can be polled, so make it stdin; the key has been read by now.
-#[cfg(target_os = "macos")]
+/// With the key piped to stdin (`--db-key-stdin`), stdin is the pipe, so the
+/// graphics query cannot read the terminal's replies and falls back to
+/// half-blocks. On macOS crossterm also reads keys from `/dev/tty`, which
+/// kqueue cannot poll, and it panics. The terminal device behind stdout can
+/// be polled, so make it stdin; the key has been read by now.
+#[cfg(unix)]
 fn stdin_from_terminal() {
     use std::io::IsTerminal;
     if !io::stdin().is_terminal() && stdout().is_terminal() {
@@ -284,6 +286,9 @@ fn stdin_from_terminal() {
 
 pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
     let graphics_on = cli.graphics_enabled();
+    // Before graphics detection, which queries the terminal through stdin.
+    #[cfg(unix)]
+    stdin_from_terminal();
     #[cfg(feature = "graphics")]
     let gfx = if graphics_on {
         Some(crate::graphics::Graphics::detect())
@@ -291,8 +296,6 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         None
     };
 
-    #[cfg(target_os = "macos")]
-    stdin_from_terminal();
     install_panic_hook();
     let mouse_on = !cli.no_mouse;
     let (guard, mut term) = TerminalGuard::enter(mouse_on)?;
@@ -3474,6 +3477,66 @@ mod tests {
             Some(Quit)
         );
         assert_eq!(receive_key(None, false).unwrap(), Some(Quit));
+    }
+
+    /// Child half of `piped_stdin_becomes_the_terminal_before_detection`.
+    #[cfg(unix)]
+    #[test]
+    fn stdin_from_terminal_child() {
+        use std::io::IsTerminal;
+        let Some(case) = std::env::var_os("VELTA_TEST_STDIN_FROM_TERMINAL") else {
+            return;
+        };
+        assert!(!io::stdin().is_terminal(), "child stdin should be the pipe");
+        stdin_from_terminal();
+        // With a terminal on stdout stdin becomes it; without one it stays the pipe.
+        println!("stdin_tty={}", io::stdin().is_terminal());
+        assert_eq!(io::stdin().is_terminal(), case == "tty");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn piped_stdin_becomes_the_terminal_before_detection() {
+        // Runs the child test with stdin piped and stdout either on a pty or
+        // on a pipe, like `--db-key-stdin tui` in a terminal or redirected.
+        let exe = std::env::current_exe().unwrap();
+        let script = r#"
+import os, pty, subprocess, sys
+exe, case = sys.argv[1], sys.argv[2]
+env = dict(os.environ, VELTA_TEST_STDIN_FROM_TERMINAL=case)
+cmd = [exe, "tui::tests::stdin_from_terminal_child", "--exact", "--nocapture"]
+if case == "tty":
+    master, slave = pty.openpty()
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=slave, stderr=slave, env=env)
+    os.close(slave)
+else:
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    master = p.stdout.fileno()
+p.stdin.write(b"not-a-key\n")
+p.stdin.close()
+out = b""
+while True:
+    try:
+        chunk = os.read(master, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+sys.stdout.buffer.write(out)
+sys.exit(p.wait())
+"#;
+        for (case, want) in [("tty", "stdin_tty=true"), ("pipe", "stdin_tty=false")] {
+            let out = std::process::Command::new("python3")
+                .args(["-c", script])
+                .arg(&exe)
+                .arg(case)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{case}: {text}");
+            assert!(text.contains(want), "{case}: {text}");
+        }
     }
 
     #[cfg(unix)]
