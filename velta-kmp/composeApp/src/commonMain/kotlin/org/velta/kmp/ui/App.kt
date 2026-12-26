@@ -670,35 +670,6 @@ private fun SecondDeviceSheet(model: AppModel) {
                     }
                 }
             }
-            model.lanTransferPin?.let { pin ->
-                VeltaDialog(
-                    title = L.t("Send this profile"),
-                    confirmLabel = L.t("Confirm & send"),
-                    onConfirm = { model.confirmLanTransfer() },
-                    onDismiss = { model.cancelLanTransferPin() },
-                ) {
-                    Text(
-                        L.t("Confirm this 6-digit code matches on {name}:").replace("{name}", pin.receiverName),
-                        color = Velta.tokens.text,
-                    )
-                    Spacer(Modifier.size(12.dp))
-                    Text(
-                        pin.sas,
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        color = Velta.tokens.text,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        L.t("A copy of this profile, including messages, contacts and keys, will be sent. Only confirm if both devices show the same code."),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Velta.tokens.textDim,
-                    )
-                }
-            }
             model.secondDeviceError?.let {
                 Text(
                     L.t("Couldn't prepare the transfer:") + " " + it,
@@ -709,6 +680,37 @@ private fun SecondDeviceSheet(model: AppModel) {
             TextButton(onClick = { model.cancelSecondDevice() }, modifier = Modifier.padding(top = 8.dp)) {
                 Text(L.t("Cancel"))
             }
+        }
+    }
+    // Outside the scrolling column: there the dialog gets an unbounded height
+    // and its full-screen layout collapses the body, code included, to 0dp.
+    model.lanTransferPin?.let { pin ->
+        VeltaDialog(
+            title = L.t("Send this profile"),
+            confirmLabel = L.t("Confirm & send"),
+            onConfirm = { model.confirmLanTransfer() },
+            onDismiss = { model.cancelLanTransferPin() },
+        ) {
+            Text(
+                L.t("Confirm this 6-digit code matches on {name}:").replace("{name}", pin.receiverName),
+                color = Velta.tokens.text,
+            )
+            Spacer(Modifier.size(12.dp))
+            Text(
+                pin.sas,
+                style = MaterialTheme.typography.headlineMedium,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                color = Velta.tokens.text,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.size(8.dp))
+            Text(
+                L.t("A copy of this profile, including messages, contacts and keys, will be sent. Only confirm if both devices show the same code."),
+                style = MaterialTheme.typography.bodySmall,
+                color = Velta.tokens.textDim,
+            )
         }
     }
 }
