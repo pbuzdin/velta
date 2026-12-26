@@ -469,7 +469,7 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
             ),
             Span::raw("    "),
             Span::styled(
-                format!("{}Custom relay", mark(ob.custom)),
+                format!("{}Enter relay domain", mark(ob.custom)),
                 field_style(ObField::Choice),
             ),
         ]),
@@ -1085,15 +1085,14 @@ fn types_text(key: &KeyEvent) -> bool {
 /// Returns true when the key was handled.
 /// Open the slash composer pre-filled with a command prefix (never clobbering
 /// an existing non-empty draft).
+/// Prefill `/new ` in the composer; `/new` works even with zero chats, so do
+/// not route through `request_compose` (which requires a selected chat).
 fn open_slash_prefill(app: &mut App, prefix: &str) {
     if !app.composer.trim().is_empty() {
         app.status = "clear or send the current draft first, or use a / command directly".into();
         return;
     }
-    request_compose(app);
-    if app.focus != Focus::Compose {
-        return;
-    }
+    app.focus = Focus::Compose;
     app.composer = prefix.to_string();
     app.composer_chat = selected_chat(app).map(|c| c.id);
     app.slash_sel = 0;
@@ -1182,7 +1181,9 @@ fn request_compose(app: &mut App) {
             app.status = "read-only chat — cannot send here".into();
             app.focus = Focus::Timeline;
         }
-        None => {}
+        None => {
+            app.status = "no chat selected — press n or use /new <email> to start one".into();
+        }
     }
 }
 
@@ -1311,140 +1312,165 @@ fn complete_slash(app: &mut App, items: &[crate::slash::SlashCmd]) {
     app.slash_sel = 0;
 }
 
+/// Run a local `/` command. Only `/say` and `/add` need a selected chat;
+/// `/new`, `/group` and `/join` are how a fresh profile gets its first chat.
+/// The composer draft is cleared on success and kept on failure so a typo or
+/// bad invite link never eats the typed text.
 async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::LocalCmd) {
-    clear_composer_draft(app);
+    use crate::slash::LocalCmd;
     match cmd {
-        crate::slash::LocalCmd::Help => {
+        LocalCmd::Help => {
             app.show_help = true;
             app.focus = Focus::Timeline;
+            clear_composer_draft(app);
         }
-        crate::slash::LocalCmd::About => {
+        LocalCmd::About => {
             app.requested_overlay = Some(TuiOverlayRequest::About);
             app.focus = Focus::Timeline;
+            clear_composer_draft(app);
         }
-        crate::slash::LocalCmd::Receive => {
+        LocalCmd::Receive => {
             app.requested_overlay = Some(TuiOverlayRequest::ReceiveProfile);
             app.focus = Focus::Timeline;
+            clear_composer_draft(app);
         }
-        crate::slash::LocalCmd::Invite => {
+        LocalCmd::Invite => {
             app.requested_overlay = Some(TuiOverlayRequest::InviteQr(
                 selected_chat(app).map(|c| c.id),
             ));
             app.focus = Focus::Timeline;
+            clear_composer_draft(app);
         }
-        other => {
+        LocalCmd::Say { text } => {
             let Some(chat_id) = selected_chat(app).map(|c| c.id) else {
-                app.status = "select a chat first".into();
+                app.status = "select a chat first for /say".into();
                 return;
             };
+            if !can_compose_selected(app) {
+                app.status = "read-only chat — message not sent".into();
+                return;
+            }
             let Ok(ctx) = client.context(app.account) else {
                 app.status = "no account context available".into();
                 return;
             };
-            match other {
-                crate::slash::LocalCmd::Say { text } => {
-                    if !can_compose_selected(app) {
-                        app.status = "read-only chat — message not sent".into();
-                        return;
-                    }
-                    app.pending_send = None;
-                    match core_client::send_reply(&ctx, chat_id, text, None).await {
-                        Ok(id) => match core_client::send_outcome(&ctx, id).await {
-                            Ok(SendOutcome::Delivered) => app.status = format!("sent message {id}"),
-                            Ok(SendOutcome::Failed(e)) => {
-                                app.status = format!(
-                                    "message {id} was not sent: {}",
-                                    crate::security::sanitize_line(&e)
-                                );
-                            }
-                            _ => {
-                                app.status = format!("message {id} queued, not sent yet");
-                                app.pending_send = Some(id);
-                            }
-                        },
-                        Err(e) => app.status = format!("send failed: {e:#}"),
+            app.pending_send = None;
+            match core_client::send_reply(&ctx, chat_id, text, None).await {
+                Ok(id) => {
+                    clear_composer_draft(app);
+                    match core_client::send_outcome(&ctx, id).await {
+                        Ok(SendOutcome::Delivered) => app.status = format!("sent message {id}"),
+                        Ok(SendOutcome::Failed(e)) => {
+                            app.status = format!(
+                                "message {id} was not sent: {}",
+                                crate::security::sanitize_line(&e)
+                            );
+                        }
+                        _ => {
+                            app.status = format!("message {id} queued, not sent yet");
+                            app.pending_send = Some(id);
+                        }
                     }
                     let _ = reload_msgs(app, client).await;
                     app.msg_selected = None;
                     app.scroll_up = 0;
                     app.focus = Focus::Timeline;
                 }
-                crate::slash::LocalCmd::NewChat { addr, name } => {
-                    let upper = addr.to_ascii_uppercase();
-                    let is_invite = addr.starts_with("http://")
-                        || addr.starts_with("https://")
-                        || upper.starts_with("OPENPGP4FPR:");
-                    let opened = if is_invite {
-                        core_client::join_invite_link(&ctx, &addr).await
+                Err(e) => app.status = format!("send failed: {e:#}"),
+            }
+        }
+        LocalCmd::NewChat { addr, name } => {
+            let Ok(ctx) = client.context(app.account) else {
+                app.status = "no account context available".into();
+                return;
+            };
+            let upper = addr.to_ascii_uppercase();
+            let is_invite = addr.starts_with("http://")
+                || addr.starts_with("https://")
+                || upper.starts_with("OPENPGP4FPR:");
+            let opened = if is_invite {
+                core_client::join_invite_link(&ctx, &addr).await
+            } else {
+                core_client::start_chat_by_addr(&ctx, &addr, &name).await
+            };
+            match opened {
+                Ok(id) => {
+                    clear_composer_draft(app);
+                    let _ = reload_chats(app, client).await;
+                    select_loaded_chat_by_id(app, id);
+                    let _ = reload_msgs(app, client).await;
+                    app.focus = Focus::Timeline;
+                    let writable = app
+                        .chats
+                        .iter()
+                        .find(|c| c.id == id)
+                        .map(|c| c.can_send)
+                        .unwrap_or(false);
+                    app.status = if writable {
+                        format!("chat open: {}", sanitize_line(&addr))
                     } else {
-                        core_client::start_chat_by_addr(&ctx, &addr, &name).await
+                        format!(
+                            "chat opened; {} has no key yet — share invite QR (I) or use their invite link",
+                            sanitize_line(&addr)
+                        )
                     };
-                    match opened {
-                        Ok(id) => {
-                            let _ = reload_chats(app, client).await;
-                            select_loaded_chat_by_id(app, id);
-                            let _ = reload_msgs(app, client).await;
-                            app.focus = Focus::Timeline;
-                            let writable = app
-                                .chats
-                                .iter()
-                                .find(|c| c.id == id)
-                                .map(|c| c.can_send)
-                                .unwrap_or(false);
-                            app.status = if writable {
-                                format!("chat open: {}", sanitize_line(&addr))
-                            } else {
-                                format!(
-                                    "chat opened; {} has no key yet — share invite QR (I) or use their invite link",
-                                    sanitize_line(&addr)
-                                )
-                            };
-                        }
-                        Err(e) => app.status = format!("could not start chat: {e:#}"),
-                    }
                 }
-                crate::slash::LocalCmd::NewGroup { name } => {
-                    match core_client::new_group(&ctx, &name).await {
-                        Ok(id) => {
-                            let _ = reload_chats(app, client).await;
-                            select_loaded_chat_by_id(app, id);
-                            let _ = reload_msgs(app, client).await;
-                            app.focus = Focus::Timeline;
-                            app.status =
-                                "created group — add with /add <email> or I for invite QR".into();
-                        }
-                        Err(e) => app.status = format!("could not create group: {e:#}"),
-                    }
+                Err(e) => app.status = format!("could not start chat: {e:#}"),
+            }
+        }
+        LocalCmd::NewGroup { name } => {
+            let Ok(ctx) = client.context(app.account) else {
+                app.status = "no account context available".into();
+                return;
+            };
+            match core_client::new_group(&ctx, &name).await {
+                Ok(id) => {
+                    clear_composer_draft(app);
+                    let _ = reload_chats(app, client).await;
+                    select_loaded_chat_by_id(app, id);
+                    let _ = reload_msgs(app, client).await;
+                    app.focus = Focus::Timeline;
+                    app.status = "created group — add with /add <email> or I for invite QR".into();
                 }
-                crate::slash::LocalCmd::AddMember { addr } => {
-                    match core_client::add_member_to_chat(&ctx, chat_id, &addr).await {
-                        Ok(()) => {
-                            app.members_chat = None;
-                            let _ = reload_msgs(app, client).await;
-                            app.status = format!("added {}", sanitize_line(&addr));
-                            app.focus = Focus::Timeline;
-                        }
-                        Err(e) => app.status = format!("add member failed: {e:#}"),
-                    }
+                Err(e) => app.status = format!("could not create group: {e:#}"),
+            }
+        }
+        LocalCmd::AddMember { addr } => {
+            let Some(chat_id) = selected_chat(app).map(|c| c.id) else {
+                app.status = "select a chat first for /add".into();
+                return;
+            };
+            let Ok(ctx) = client.context(app.account) else {
+                app.status = "no account context available".into();
+                return;
+            };
+            match core_client::add_member_to_chat(&ctx, chat_id, &addr).await {
+                Ok(()) => {
+                    clear_composer_draft(app);
+                    app.members_chat = None;
+                    let _ = reload_msgs(app, client).await;
+                    app.status = format!("added {}", sanitize_line(&addr));
+                    app.focus = Focus::Timeline;
                 }
-                crate::slash::LocalCmd::Join { code } => {
-                    match core_client::join_invite_link(&ctx, &code).await {
-                        Ok(id) => {
-                            ctx.start_io().await;
-                            let _ = reload_chats(app, client).await;
-                            select_loaded_chat_by_id(app, id);
-                            let _ = reload_msgs(app, client).await;
-                            app.focus = Focus::Timeline;
-                            app.status =
-                                "joined via invite (key exchange finishes in background)".into();
-                        }
-                        Err(e) => app.status = format!("could not join invite: {e:#}"),
-                    }
+                Err(e) => app.status = format!("add member failed: {e:#}"),
+            }
+        }
+        LocalCmd::Join { code } => {
+            let Ok(ctx) = client.context(app.account) else {
+                app.status = "no account context available".into();
+                return;
+            };
+            match core_client::join_invite_link(&ctx, &code).await {
+                Ok(id) => {
+                    clear_composer_draft(app);
+                    ctx.start_io().await;
+                    let _ = reload_chats(app, client).await;
+                    select_loaded_chat_by_id(app, id);
+                    let _ = reload_msgs(app, client).await;
+                    app.focus = Focus::Timeline;
+                    app.status = "joined via invite (key exchange finishes in background)".into();
                 }
-                crate::slash::LocalCmd::Help
-                | crate::slash::LocalCmd::About
-                | crate::slash::LocalCmd::Receive
-                | crate::slash::LocalCmd::Invite => unreachable!(),
+                Err(e) => app.status = format!("could not join invite: {e:#}"),
             }
         }
     }
@@ -4459,9 +4485,9 @@ mod tests {
         assert!(about.contains("Velta CLI v"), "{about}");
         assert!(about.contains("Slash command menu"), "{about}");
 
-        let qr_blocks = crate::qr::render_half_blocks("https://i.delta.chat/#demo").unwrap();
+        let qr_blocks = crate::qr::render_half_blocks("https://velta.cc/join/?demo").unwrap();
         let mut term = Terminal::new(TestBackend::new(100, 50)).unwrap();
-        term.draw(|f| draw_invite_qr(f, &qr_blocks, "https://i.delta.chat/#demo"))
+        term.draw(|f| draw_invite_qr(f, &qr_blocks, "https://velta.cc/join/?demo"))
             .unwrap();
         let s: String = term
             .backend()
@@ -4471,6 +4497,94 @@ mod tests {
             .map(|c| c.symbol())
             .collect();
         assert!(s.contains("Invite QR"), "{s}");
-        assert!(s.contains("https://i.delta.chat/#demo"), "{s}");
+        assert!(s.contains("https://velta.cc/join/?demo"), "{s}");
+    }
+
+    #[test]
+    fn onboard_custom_relay_label_says_enter_relay_domain() {
+        let ob = Onboard {
+            custom: true,
+            relay: String::new(),
+            name: String::new(),
+            field: ObField::Relay,
+            status: String::new(),
+            busy: false,
+        };
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        term.draw(|f| draw_onboard(f, &ob)).unwrap();
+        let s: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(s.contains("Enter relay domain"), "{s}");
+        assert!(!s.contains("Custom relay"), "{s}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chat_creating_commands_work_with_zero_chats_and_failed_draft_survives() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+
+        let empty_app = |composer: &str| {
+            let mut app = sample_app();
+            app.chats.clear();
+            app.msgs.clear();
+            app.chat_state.select(None);
+            app.composer_chat = None;
+            app.composer = composer.to_string();
+            app.focus = Focus::Compose;
+            app
+        };
+
+        // `n` prefill opens the composer even when no chat exists.
+        let mut app = empty_app("");
+        open_slash_prefill(&mut app, "/new ");
+        assert_eq!(app.focus, Focus::Compose);
+        assert_eq!(app.composer, "/new ");
+
+        // /join with a broken link must reach core (not the chat gate) and keep the draft.
+        let mut app = empty_app("/join not-a-valid-invite");
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(
+            app.status.starts_with("could not join invite:"),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.composer, "/join not-a-valid-invite");
+
+        // /new and /group create a profile's first chats without a selected chat.
+        let mut app = empty_app("/new ada@example.org Ada");
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.status.starts_with("chat open"), "{}", app.status);
+        assert!(!app.chats.is_empty());
+        assert!(app.composer.is_empty(), "successful command clears draft");
+
+        let mut app = empty_app("/group Alpine Hikers");
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.status.starts_with("created group"), "{}", app.status);
+        assert!(app.chats.iter().any(|c| c.name == "Alpine Hikers"));
+        assert!(app.composer.is_empty());
+
+        // Only /say and /add still require a selected chat, and also keep text.
+        let mut app = empty_app("/say hello");
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert_eq!(app.status, "select a chat first for /say");
+        assert_eq!(app.composer, "/say hello");
     }
 }

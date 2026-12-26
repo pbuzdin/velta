@@ -262,11 +262,15 @@ executes a recognized local command:
 - `/new <address-or-invite> [name]` — start a 1:1 chat by address, or paste an invite link (`https://…` / `OPENPGP4FPR:…`) to join with securejoin keys right away (`n` prefills `/new `). A brand-new bare address has no key yet, so its chat starts read-only until you share your invite QR (`I`) or use their invite link.
 - `/group <name>` — create a group chat and open it.
 - `/add <email>` — add a member to the open group. Core only allows adding **key-contacts** (contacts whose encryption key is already known); for a friend not yet in key contacts, share the group invite QR (`I` / `/invite`) so they join via securejoin.
-- `/invite` (`I` outside composer) — show invite QR (and invite text) for the current chat, or your own invite QR when no chat is selected.
-- `/join <invite link or QR>` — join an invite via `join_securejoin` and open it.
+- `/invite` (`I` outside composer) — show invite QR (and invite text) for the current chat, or your own invite QR when no chat is selected. QR and link use Velta's `https://velta.cc/join/?…` form (also used by `velta qr`).
+- `/join <invite link or QR>` — join an invite via `join_securejoin` and open it; accepts `https://velta.cc/join/?…`, `https://i.delta.chat/#…`, and `OPENPGP4FPR:…`.
 - `/receive` — receive a profile from a phone (`P` outside composer too).
 - `/help` (`?`) — help overlay; `/welcome` (`/about`) — version and features card.
 - `/say <text>` — send literal text starting with `/` if a bot command collides with a local one.
+
+`/new`, `/group` and `/join` work even when no chat is selected (a fresh profile's
+first chats); only `/say` and `/add` need an open chat. A command that fails keeps
+the typed command in the composer so you can fix it instead of re-pasting.
 
 Unknown `/...` tokens (`/start`, `/giphy cats`, etc.) are sent as ordinary message
 text, so bot commands keep working. The chat list pane is titled `Velta · Chats` (`Chats` on very narrow split panes),
@@ -288,7 +292,7 @@ terminal with bracketed paste and does not work on Windows, where a paste still
 arrives as key presses.
 
 When the profile has no configured account, `velta tui` shows a welcome screen
-instead of failing. Choose **Autopick fastest relay** or **Custom relay** (a
+instead of failing. Choose **Autopick fastest relay** or **Enter relay domain** (a
 domain, `https://` URL, or `dcaccount:`/`dclogin:` link), optionally type a
 display name, and press Enter. Progress is shown while the account is created;
 Esc or Ctrl+C cancels, and a failed attempt leaves no unfinished account. When
