@@ -21,7 +21,7 @@ fn real_main(cli: &Cli) -> Result<()> {
     // Only `create`, `receive` and `tui` may set up a brand-new profile.
     let allow_create = matches!(
         cli.command,
-        cli::Command::Create { .. } | cli::Command::Receive { .. } | cli::Command::Tui
+        cli::Command::Create { .. } | cli::Command::Receive { .. } | cli::Command::Tui { .. }
     );
     let _key = core_client::prepare_key(
         &data_dir,
