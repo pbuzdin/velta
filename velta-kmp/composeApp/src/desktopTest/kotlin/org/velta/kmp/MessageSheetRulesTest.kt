@@ -286,14 +286,15 @@ class MessageSheetRulesTest {
         assertEquals(listOf("🔥"), p1.send)
         assertEquals("So good", p1.note)
         assertFalse(p1.removing)
-        assertEquals("So good", myReactionNote(p1.chips))
+        assertEquals("", myReactionNote(p1.chips))
+        assertTrue(p1.chips[0].notes.isEmpty())
 
         // Same emoji with a new note updates rather than removing.
         val p2 = reactionToggle(p1.chips, "🔥", "Updated")
         assertEquals(listOf("🔥"), p2.send)
         assertEquals("Updated", p2.note)
         assertFalse(p2.removing)
-        assertEquals("Updated", myReactionNote(p2.chips))
+        assertEquals("", myReactionNote(p2.chips))
 
         // Tapping same emoji without a note removes our reaction & note.
         val p3 = reactionToggle(p2.chips, "🔥")

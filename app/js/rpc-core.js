@@ -2259,7 +2259,7 @@ export class JsonRpcCore extends EventTarget {
   }
 
   // send_reaction replaces our whole set: [] removes it, [e] replaces it.
-  // When a short text note is attached (#852), send_reaction_with_note carries it.
+  // With a note (#852), core sends the note as a normal quoted message and the emoji as a reaction.
   async setReaction(chatId, msgId, emojis, note = null) {
     const { accountId, accountEpoch } = this;
     const list = Array.isArray(emojis) ? emojis : [];

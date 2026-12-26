@@ -15726,8 +15726,13 @@ pub async fn send_reaction(context: &Context, msg_id: MsgId, reaction: &str) -> 
     send_reaction_with_note(context, msg_id, reaction, None).await
 }
 
-/// Velta patch (#852): sends a reaction to message `msg_id` with an optional
-/// short text note, overriding previously sent reactions and notes.
+/// Velta patch (#852): sends an emoji reaction with an optional short text note.
+///
+/// Per the chatmail model human-readable text is a normal chat message, not
+/// hidden reaction metadata: the note travels as a normal quoted reply message
+/// (`set_quote`, standard `In-Reply-To` and `> ` quote body) so older Velta and
+/// stock Delta Chat peers display it in chat history. Only the emoji is sent as
+/// a hidden RFC 9078 reaction, without `Chat-Reaction-Note`.
 pub async fn send_reaction_with_note(
     context: &Context,
     msg_id: MsgId,
@@ -15750,11 +15755,14 @@ pub async fn send_reaction_with_note(
         bail!("Reaction not allowed: {}", reaction.as_str());
     }
 
+    if let Some(ref note_text) = clean_note {
+        let mut note_msg = Message::new_text(note_text.clone());
+        note_msg.set_quote(context, Some(&msg)).await?;
+        send_msg(context, chat_id, &mut note_msg).await?;
+    }
+
     let mut reaction_msg = Message::new_text(reaction.as_str().to_string());
     reaction_msg.set_reaction();
-    if let Some(ref note_text) = clean_note {
-        reaction_msg.param.set(Param::VeltaReactionNote, note_text);
-    }
     reaction_msg.in_reply_to = Some(msg.rfc724_mid);
     reaction_msg.hidden = true;
 
@@ -15769,7 +15777,7 @@ pub async fn send_reaction_with_note(
         ContactId::SELF,
         reaction_msg.timestamp_sort,
         &reaction,
-        clean_note.as_deref(),
+        None,
     )
     .await?;
     Ok(reaction_msg_id)
@@ -16070,17 +16078,7 @@ pub(crate) async fn set_msg_reaction_if_present(
 }
 """,
         where="replace",
-        text="""        // MDN request was ignored, but reaction was not.
-        let reactions = get_msg_reactions(bob, bob_msg.id).await?;
-        assert_eq!(reactions.by_contact.len(), 1);
-        assert_eq!(reactions.frequencies.len(), 1);
-        assert_eq!(reactions.frequencies[0].reaction.as_str(), "👀");
-        assert_eq!(reactions.frequencies[0].count, 1);
-
-        Ok(())
-    }
-
-    #[test]
+        text="""    #[test]
     fn test_reaction_note_sanitize_bounds() {
         assert_eq!(sanitize_reaction_note(""), None);
         assert_eq!(sanitize_reaction_note("   \\r\\n\\t  "), None);
@@ -16129,8 +16127,9 @@ pub(crate) async fn set_msg_reaction_if_present(
         let r = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
         assert!(r.notes_by_contact.is_empty());
 
-        // 2. Reaction with note carries Chat-Reaction-Note, preserves emoji-only body,
-        //    emits IncomingReaction with note, and appears in chatlist summary.
+        // 2. New reaction note follows chatmail: emoji rides a hidden RFC 9078
+        //    reaction without custom headers, and the note travels as a normal
+        //    visible quoted message that every client shows in chat history.
         send_reaction_with_note(
             bob,
             bob_msg.id,
@@ -16141,27 +16140,40 @@ So clean  ",
             ),
         )
         .await?;
-        let note_sent = bob.pop_sent_msg().await;
+        let p1 = bob.pop_sent_msg().await;
+        let p2 = bob.pop_sent_msg().await;
+        assert!(
+            bob.pop_sent_msg_opt().await.is_none(),
+            "note send must produce one reaction message and one text message"
+        );
+        let first_is_rx = {
+            let mime1 =
+                crate::mimeparser::MimeMessage::from_bytes(alice, p1.payload().as_bytes()).await?;
+            mime1.parts.iter().any(|part| part.is_reaction)
+        };
+        let (rx_sent, note_sent) = if first_is_rx { (p1, p2) } else { (p2, p1) };
+
+        let rx_mime =
+            crate::mimeparser::MimeMessage::from_bytes(alice, rx_sent.payload().as_bytes()).await?;
+        assert!(rx_mime.parts.iter().any(|part| part.is_reaction));
+        assert!(rx_mime.reaction_note.is_none());
+        assert!(
+            rx_mime
+                .get_header(crate::headerdef::HeaderDef::ChatReactionNote)
+                .is_none(),
+            "new sends must not put note text on hidden reaction mail"
+        );
+
         let note_mime =
             crate::mimeparser::MimeMessage::from_bytes(alice, note_sent.payload().as_bytes())
                 .await?;
-        assert_eq!(
-            note_mime.reaction_note.as_deref(),
-            Some("Love this! So clean")
-        );
-        assert_eq!(note_mime.parts.len(), 1);
-        assert!(note_mime.parts[0].is_reaction);
-        assert_eq!(note_mime.parts[0].msg.trim(), "🔥");
-        let bob_r = get_msg_reactions(bob, bob_msg.id).await?;
-        assert_eq!(
-            bob_r
-                .notes_by_contact
-                .get(&ContactId::SELF)
-                .map(String::as_str),
-            Some("Love this! So clean")
+        assert!(
+            note_mime.parts.iter().all(|part| !part.is_reaction),
+            "note message must be a normal text message, not a reaction"
         );
 
         receive_imf(alice, note_sent.payload().as_bytes(), false).await?;
+        receive_imf(alice, rx_sent.payload().as_bytes(), false).await?;
         let ev = alice
             .evtracker
             .get_matching(|evt| matches!(evt, EventType::IncomingReaction { .. }))
@@ -16169,7 +16181,7 @@ So clean  ",
         match ev {
             EventType::IncomingReaction { reaction, note, .. } => {
                 assert_eq!(reaction.as_str(), "🔥");
-                assert_eq!(note.as_deref(), Some("Love this! So clean"));
+                assert_eq!(note, None);
             }
             _ => panic!("expected IncomingReaction"),
         }
@@ -16180,54 +16192,70 @@ So clean  ",
             alice_r.by_contact.get(&bob_contact_id).map(|x| x.as_str()),
             Some("🔥")
         );
-        assert_eq!(
-            alice_r
-                .notes_by_contact
-                .get(&bob_contact_id)
-                .map(String::as_str),
-            Some("Love this! So clean")
+        assert!(
+            alice_r.notes_by_contact.is_empty(),
+            "new note is a message, not chip metadata"
         );
 
-        // Chat-list summary should include the note. The note is separated
-        // from the emoji by an em dash — wrapping it in quotes would render
-        // unbalanced quotes when the note itself contains '"'.
+        let mut found_note = false;
+        for item in crate::chat::get_chat_msgs(alice, alice_chat.id).await? {
+            if let crate::chat::ChatItem::Message { msg_id } = item {
+                let m = Message::load_from_db(alice, msg_id).await?;
+                if m.text.trim() == "Love this! So clean" {
+                    assert!(!m.hidden, "note message must not be hidden");
+                    assert_eq!(
+                        m.param.get_int(Param::Reaction).unwrap_or_default(),
+                        0,
+                        "note message must not be flagged as reaction"
+                    );
+                    assert_eq!(
+                        m.quoted_text().as_deref().map(str::trim),
+                        Some("Hello Bob"),
+                        "note message should quote the reacted-to message"
+                    );
+                    found_note = true;
+                }
+            }
+        }
+        assert!(found_note, "note must be stored as a visible chat message");
+
         let chatlist = Chatlist::try_load(alice, 0, None, None).await?;
         let summary = chatlist.get_summary(alice, 0, None).await?;
         assert!(
-            summary.text.contains("🔥 — Love this! So clean"),
-            "expected summary to include the reaction note, got: {}",
+            summary.text.contains("Love this! So clean"),
+            "expected chat preview to show the note message, got: {}",
             summary.text
         );
 
-        // A note containing quotes must not unbalance the preview.
-        send_reaction_with_note(bob, bob_msg.id, "🚀", Some("He said \\"hi\\"")).await?;
-        let quoted_note_sent = bob.pop_sent_msg().await;
-        receive_imf(alice, quoted_note_sent.payload().as_bytes(), false).await?;
-        let quoted_chatlist = Chatlist::try_load(alice, 0, None, None).await?;
-        let quoted_summary = quoted_chatlist.get_summary(alice, 0, None).await?;
-        assert!(
-            quoted_summary.text.contains("🚀 — He said \\"hi\\""),
-            "expected a note with quotes to stay balanced, got: {}",
-            quoted_summary.text
-        );
-
-        // 3. Updating reaction without a note clears the note.
-        send_reaction(bob, bob_msg.id, "❤️").await?;
-        let update_sent = bob.pop_sent_msg().await;
-        receive_imf(alice, update_sent.payload().as_bytes(), false).await?;
-        let alice_r2 = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
+        // 3. Legacy Chat-Reaction-Note headers from older Velta builds are still
+        //    accepted and shown on the reaction chip (backward compat).
+        let orig = Message::load_from_db(bob, bob_msg.id).await?;
+        let mut legacy_rx = Message::new_text("🚀".to_string());
+        legacy_rx.set_reaction();
+        legacy_rx
+            .param
+            .set(Param::VeltaReactionNote, "Legacy chip note");
+        legacy_rx.in_reply_to = Some(orig.rfc724_mid.clone());
+        legacy_rx.hidden = true;
+        send_msg(bob, alice_chat.id, &mut legacy_rx).await?;
+        let legacy_sent = bob.pop_sent_msg().await;
+        receive_imf(alice, legacy_sent.payload().as_bytes(), false).await?;
+        let alice_rl = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
         assert_eq!(
-            alice_r2.by_contact.get(&bob_contact_id).map(|x| x.as_str()),
-            Some("❤️")
+            alice_rl
+                .notes_by_contact
+                .get(&bob_contact_id)
+                .map(String::as_str),
+            Some("Legacy chip note")
         );
-        assert!(alice_r2.notes_by_contact.is_empty());
 
-        // 4. Retracting reaction clears both reaction and note.
-        send_reaction_with_note(bob, bob_msg.id, "🎉", Some("temp")).await?;
-        let with_note = bob.pop_sent_msg().await;
-        receive_imf(alice, with_note.payload().as_bytes(), false).await?;
+        // 4. Retracting reaction clears reaction and sends no note message.
         send_reaction_with_note(bob, bob_msg.id, "", Some("ignored")).await?;
         let retract = bob.pop_sent_msg().await;
+        assert!(
+            bob.pop_sent_msg_opt().await.is_none(),
+            "retract must not send a note text message"
+        );
         receive_imf(alice, retract.payload().as_bytes(), false).await?;
         let alice_r3 = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
         assert!(alice_r3.is_empty());
@@ -16245,8 +16273,16 @@ So clean  ",
         let alice_chat = alice.create_chat(bob).await;
         let sent_msg = alice.send_text(alice_chat.id, "Hello out of order").await;
 
-        // Alice reacts with a note to her own message before Bob receives the message.
-        send_reaction_with_note(alice, sent_msg.sender_msg_id, "👏", Some("First!")).await?;
+        // Legacy header-only note arrives before the target message and is
+        // buffered in the pending table until the message lands. New-format
+        // notes are normal messages and do not depend on this table.
+        let orig = Message::load_from_db(alice, sent_msg.sender_msg_id).await?;
+        let mut legacy_rx = Message::new_text("👏".to_string());
+        legacy_rx.set_reaction();
+        legacy_rx.param.set(Param::VeltaReactionNote, "First!");
+        legacy_rx.in_reply_to = Some(orig.rfc724_mid.clone());
+        legacy_rx.hidden = true;
+        send_msg(alice, alice_chat.id, &mut legacy_rx).await?;
         let alice_reaction = alice.pop_sent_msg().await;
 
         // Bob receives Alice's reaction first (stored as pending), then Alice's message.
@@ -16273,7 +16309,16 @@ So clean  ",
         let alice = TestContext::new_alice().await;
         let chat = alice.get_self_chat().await;
         let msg_id = alice.send_text(chat.id, "Hello").await.sender_msg_id;
-        send_reaction_with_note(&alice, msg_id, "👍", Some("Nice")).await?;
+        set_msg_id_reaction(
+            &alice,
+            msg_id,
+            chat.id,
+            ContactId::SELF,
+            crate::tools::time(),
+            &Reaction::new("👍"),
+            Some("Nice"),
+        )
+        .await?;
 
         let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -16334,7 +16379,16 @@ So clean  ",
         assert_eq!(alice.sql.get_raw_config_int("dbversion").await?, dbversion);
 
         // Running them again keeps existing notes.
-        send_reaction_with_note(&alice, msg_id, "👍", Some("Nice")).await?;
+        set_msg_id_reaction(
+            &alice,
+            msg_id,
+            chat.id,
+            ContactId::SELF,
+            crate::tools::time(),
+            &Reaction::new("👍"),
+            Some("Nice"),
+        )
+        .await?;
         alice.sql.run_migrations(&alice).await?;
         assert_eq!(
             get_msg_reaction_note(&alice, msg_id, ContactId::SELF)
@@ -16344,8 +16398,7 @@ So clean  ",
         );
         Ok(())
     }
-}
-""",
+}""",
     ),
     dict(
         id="#852 import set_msg_reaction_with_note (receive_imf.rs)",
@@ -16655,7 +16708,7 @@ impl From<Reactions> for JsonrpcReactions {
 """,
         where="after",
         text="""
-    /// Velta patch (#852): sends a reaction with an optional short text note.
+    /// Velta patch (#852): sends a reaction and an optional note as a normal quoted message.
     async fn send_reaction_with_note(
         &self,
         account_id: u32,

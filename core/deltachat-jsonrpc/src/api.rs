@@ -2805,7 +2805,7 @@ impl CommandApi {
         Ok(message_id.to_u32())
     }
 
-    /// Velta patch (#852): sends a reaction with an optional short text note.
+    /// Velta patch (#852): sends a reaction and an optional note as a normal quoted message.
     async fn send_reaction_with_note(
         &self,
         account_id: u32,
