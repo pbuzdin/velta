@@ -398,13 +398,27 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          pre=()
-          case "$TAG" in
-            cli-v*-*) pre=(--prerelease) ;;
-          esac
+          # State the flags explicitly — gh defaults have already bitten twice:
+          # an unset --latest makes the newest stable release the repo-wide
+          # "Latest" (stealing the badge from desktop v* releases), and the
+          # only fix then was hand-flagging the release as prerelease, which
+          # blinded `velta update` (issue #960). A dash after cli-v
+          # (cli-v1.0.2-preview) is a pre-release; plain tags are stable.
+          # cli releases never claim the repo "Latest": desktop v* own it.
+          if [[ "$TAG" == cli-v*-* ]]; then pre=true; else pre=false; fi
+          flags=(--prerelease="$pre" --latest=false)
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" out/* pkgs/* --repo "$GITHUB_REPOSITORY" --clobber
+            # Re-assert on every publish run so a drifted flag self-heals.
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
           else
             gh release create "$TAG" out/* pkgs/* --repo "$GITHUB_REPOSITORY" \
-              --title "Velta CLI ${TAG#cli-v}" --generate-notes --verify-tag "${pre[@]}"
+              --title "Velta CLI ${TAG#cli-v}" --generate-notes --verify-tag "${flags[@]}"
+          fi
+          # Gate: the published state must match the tag class, or the stable
+          # channel goes dark while the run stays green.
+          state="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.prerelease')"
+          if [ "$state" != "$pre" ]; then
+            echo "::error::release $TAG published with prerelease=$state, expected $pre"
+            exit 1
           fi
