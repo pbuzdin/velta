@@ -7,6 +7,68 @@ patch: `core/` is untouched.
 
 The binary is called `velta`.
 
+## Install (prebuilt)
+
+Velta CLI releases are GitHub Releases tagged `cli-vMAJOR.MINOR.PATCH`
+(e.g. `cli-v1.0.1`). Each release carries raw `velta` and `velta-graphics`
+binaries for self-update (`velta update`) plus package archives and `.deb`
+packages.
+
+### macOS and Linux: Homebrew formula
+
+`pbuzdin/homebrew-velta` has the formula `velta-cli` for macOS Apple Silicon
+(`macos-arm64`) and Linux x86_64 (`linux-x86_64`):
+
+```sh
+brew install pbuzdin/velta/velta-cli
+velta --version
+```
+
+### Windows: Scoop
+
+```powershell
+scoop bucket add pbuzdin https://github.com/pbuzdin/scoop-bucket
+scoop install velta-cli
+```
+
+### Debian / Ubuntu (APT repository on GitHub Pages)
+
+Linux x86_64 packages are served from the `velta-packages` GitHub Pages APT
+repository (`libdbus-1-3` is pulled in automatically):
+
+```sh
+echo "deb [trusted=yes] https://pbuzdin.github.io/velta-packages/linux ./" \
+  | sudo tee /etc/apt/sources.list.d/velta-cli.list
+sudo apt update
+sudo apt install velta-cli
+```
+
+Or download `velta-cli_<version>_amd64.deb` from the GitHub Release and run
+`sudo apt install ./velta-cli_<version>_amd64.deb`.
+
+### Android: Termux (APT repository on GitHub Pages)
+
+Android arm64 Termux packages are served from the `termux` APT directory of
+the same Pages repository. Installing through `pkg` puts `velta` on PATH in
+Termux's executable prefix:
+
+```sh
+echo "deb [trusted=yes] https://pbuzdin.github.io/velta-packages/termux ./" \
+  > "$PREFIX/etc/apt/sources.list.d/velta-cli.list"
+pkg update
+pkg install velta-cli
+```
+
+Or download `velta-cli_<version>_aarch64.deb` from the GitHub Release and run
+`pkg install ./velta-cli_<version>_aarch64.deb`.
+
+### Direct binary download
+
+Raw executables on each GitHub Release: `velta-linux-x86_64`,
+`velta-macos-arm64`, `velta-windows-x86_64.exe`, `velta-android-arm64` (and
+`velta-graphics-*` variants), verified against `SHA256SUMS.txt`. `velta update`
+upgrades an existing install in place from newer `cli-v*` releases.
+
 ## Build
 
 ```sh

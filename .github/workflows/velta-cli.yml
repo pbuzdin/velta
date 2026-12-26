@@ -95,6 +95,31 @@ jobs:
           cargo fmt --check
           cargo fmt --check --manifest-path ../velta-transfer/Cargo.toml
 
+      # Tests release packaging on every PR without waiting for a tag push.
+      - name: Smoke-test package builder
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' packages/velta-cli/Cargo.toml | head -n1)"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          for n in linux mac win android; do
+            printf '#!/bin/sh\necho velta\n' > "$tmp/in-$n"
+            chmod 0755 "$tmp/in-$n"
+          done
+          bash packages/velta-cli/scripts/build-packages.sh \
+            "$ver" "$tmp/in-linux" "$tmp/in-mac" "$tmp/in-win" "$tmp/in-android" "$tmp/out"
+          [ -s "$tmp/out/SHA256SUMS-packages.txt" ]
+          [ "$(ls "$tmp/out" | wc -l)" = 6 ]
+          [ "$(dpkg-deb -f "$tmp/out/velta-cli_${ver}_amd64.deb" Architecture)" = amd64 ]
+          [ "$(dpkg-deb -f "$tmp/out/velta-cli_${ver}_amd64.deb" Version)" = "$ver" ]
+          [ "$(dpkg-deb -f "$tmp/out/velta-cli_${ver}_amd64.deb" Depends)" = libdbus-1-3 ]
+          [ "$(dpkg-deb -f "$tmp/out/velta-cli_${ver}_aarch64.deb" Architecture)" = aarch64 ]
+          tar -tzf "$tmp/out/velta-$ver-linux-x86_64.tar.gz" | grep -qx 'velta'
+          tar -tzf "$tmp/out/velta-$ver-macos-arm64.tar.gz" | grep -qx 'velta'
+          python3 -m zipfile -l "$tmp/out/velta-$ver-windows-x86_64.zip" | grep -q 'velta.exe'
+
       # packages/velta-transfer is a path dependency of this crate, of the
       # Tauri shell and of the KMP shim, so none of their `cargo test` runs
       # its own tests. This is the only place they run.
@@ -351,6 +376,22 @@ jobs:
           ls -l
           cat SHA256SUMS.txt
 
+      # Archives for Homebrew / Scoop and .deb packages for Debian/Ubuntu and
+      # Termux APT. Raw velta-* binaries above stay untouched for `velta update`.
+      - name: Build archive and .deb packages
+        run: |
+          set -euo pipefail
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' packages/velta-cli/Cargo.toml | head -n1)"
+          bash packages/velta-cli/scripts/build-packages.sh \
+            "$ver" \
+            artifacts/velta-cli-linux-x86_64/velta \
+            artifacts/velta-cli-macos-arm64/velta \
+            artifacts/velta-cli-windows-x86_64/velta.exe \
+            artifacts/velta-cli-android-arm64/velta \
+            pkgs
+          ls -l pkgs
+          cat pkgs/SHA256SUMS-packages.txt
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -362,8 +403,8 @@ jobs:
             cli-v*-*) pre=(--prerelease) ;;
           esac
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" out/* pkgs/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" \
+            gh release create "$TAG" out/* pkgs/* --repo "$GITHUB_REPOSITORY" \
               --title "Velta CLI ${TAG#cli-v}" --generate-notes --verify-tag "${pre[@]}"
           fi
