@@ -200,6 +200,29 @@ pub fn convert(
     let enc = sibling(db, "enc");
     let _ = fs::remove_file(&enc);
 
+    // std::fs::rename REPLACES an existing backup on Windows and Unix, so
+    // the swap below must never run over a backup the live database does not
+    // provably descend from. The core can have recreated a fresh dc.db after
+    // a crash lost the live file (restore rename failed once, #962):
+    // exporting that fresh db over the real backup would destroy the only
+    // plaintext copy. Refuse before touching anything — the migration
+    // retries next start with both files intact. A backup that never held
+    // an identity has nothing of value in it and is replaced regardless
+    // (same rule as [`bak_superseded`]).
+    let bak = sibling(db, bak_suffix);
+    if bak.exists() {
+        let (bak_addr, bak_keys) = db_identity(&bak, src_key)?;
+        if bak_addr.is_some() || !bak_keys.is_empty() {
+            let live = db_identity(db, src_key)?;
+            if live != (bak_addr, bak_keys) {
+                return Err(format!(
+                    "refusing to replace existing {}: the live database does not descend from it",
+                    bak.display()
+                ));
+            }
+        }
+    }
+
     let run = || -> Result<(), String> {
         let plain = open_with(db, src_key)?;
         plain
@@ -405,6 +428,46 @@ pub fn rollback_unfinished(db: &Path, bak: &Path, marker: &Path, log: &dyn Fn(&s
     Ok(())
 }
 
+/// Only "no row" and "no such table/column" (SQLITE_ERROR) mean "this
+/// database holds no identity". Any other failure (not a database, wrong
+/// key, busy, I/O, corrupt) means the file could not be READ, which proves
+/// nothing: keep the backup instead of deleting it as identityless.
+fn absent<T: Default>(r: rusqlite::Result<T>) -> Result<T, String> {
+    match r {
+        Ok(v) => Ok(v),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(T::default()),
+        // Prepare errors (no such table/column) arrive as SqlInputError.
+        Err(rusqlite::Error::SqliteFailure(e, _))
+        | Err(rusqlite::Error::SqlInputError { error: e, .. })
+            if e.code == rusqlite::ErrorCode::Unknown =>
+        {
+            Ok(T::default())
+        }
+        Err(e) => Err(format!("cannot read identity: {e}")),
+    }
+}
+
+/// The identity of the account a database holds: address and OpenPGP key
+/// material. [`None`]/empty means the database holds no identity (fresh or
+/// near-empty). Read failures surface — an unreadable database proves
+/// nothing, see [`absent`].
+fn db_identity(path: &Path, key_hex: Option<&str>) -> Result<(Option<String>, String), String> {
+    let conn = open_with(path, key_hex)?;
+    let addr = absent(conn.query_row(
+        "SELECT value FROM config WHERE keyname='addr'",
+        [],
+        |r| r.get::<_, Option<String>>(0),
+    ))?;
+    let keys = absent(conn.query_row(
+        "SELECT coalesce(group_concat(hex(public_key)), '') FROM \
+         (SELECT public_key FROM keypairs ORDER BY id)",
+        [],
+        |r| r.get::<_, Option<String>>(0),
+    ))?
+    .unwrap_or_default();
+    Ok((addr, keys))
+}
+
 /// Before the migration backup is deleted: the encrypted live database
 /// must descend from the backup, never be a fresh db created over a lost
 /// file. Row counts prove nothing — real use shrinks them (message
@@ -421,48 +484,14 @@ pub fn bak_superseded(
     bak_key: Option<&str>,
     key_hex: &str,
 ) -> Result<(), String> {
-    let plain = open_with(bak, bak_key)?;
-    let enc = open_with(db, Some(key_hex))?;
-    // Only "no row" and "no such table/column" (SQLITE_ERROR) mean "this
-    // database holds no identity". Any other failure (not a database, wrong
-    // key, busy, I/O, corrupt) means the file could not be READ, which proves
-    // nothing: keep the backup instead of deleting it as identityless.
-    fn absent<T: Default>(r: rusqlite::Result<T>) -> Result<T, String> {
-        match r {
-            Ok(v) => Ok(v),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(T::default()),
-            // Prepare errors (no such table/column) arrive as SqlInputError.
-            Err(rusqlite::Error::SqliteFailure(e, _))
-            | Err(rusqlite::Error::SqlInputError { error: e, .. })
-                if e.code == rusqlite::ErrorCode::Unknown =>
-            {
-                Ok(T::default())
-            }
-            Err(e) => Err(format!("cannot read identity: {e}")),
-        }
-    }
-    let addr = |c: &Connection| -> Result<Option<String>, String> {
-        absent(c.query_row("SELECT value FROM config WHERE keyname='addr'", [], |r| {
-            r.get::<_, Option<String>>(0)
-        }))
-    };
-    let keys = |c: &Connection| -> Result<String, String> {
-        absent(c.query_row(
-            "SELECT coalesce(group_concat(hex(public_key)), '') FROM \
-             (SELECT public_key FROM keypairs ORDER BY id)",
-            [],
-            |r| r.get::<_, Option<String>>(0),
-        ))
-        .map(Option::unwrap_or_default)
-    };
-    let (bak_addr, bak_keys) = (addr(&plain)?, keys(&plain)?);
+    let (bak_addr, bak_keys) = db_identity(bak, bak_key)?;
     if bak_addr.is_none() && bak_keys.is_empty() {
         return Ok(());
     }
-    if bak_addr != addr(&enc)? {
+    if bak_addr != db_identity(db, Some(key_hex))?.0 {
         return Err("identity (addr) differs from backup".to_string());
     }
-    if bak_keys != keys(&enc)? {
+    if bak_keys != db_identity(db, Some(key_hex))?.1 {
         return Err("key material differs from backup".to_string());
     }
     Ok(())
@@ -1383,6 +1412,73 @@ mod tests {
         }
         assert!(finish_plaintext_upgrade(&db, KEY, &log_noop).is_err());
         assert!(opens(&db, None), "plaintext restored");
+    }
+
+    /// #962: the swap's first rename replaces an existing backup. When the
+    /// core recreated a fresh (identity-less) dc.db after a crash lost the
+    /// live file, converting it over the real backup would destroy the only
+    /// plaintext copy — convert refuses and leaves both files untouched.
+    #[test]
+    fn convert_refuses_a_fresh_db_over_an_identity_backup() {
+        let dir = tmpdir("bakguard-fresh");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 3);
+        let bak = sibling(&db, PLAIN_BAK);
+        fs::rename(&db, &bak).unwrap();
+        // The fresh, identity-less database the core creates over a lost
+        // live file: counted tables exist, no addr, no keypairs.
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE msgs (id INTEGER PRIMARY KEY, txt TEXT);
+                 CREATE TABLE chats (id INTEGER PRIMARY KEY);
+                 CREATE TABLE contacts (id INTEGER PRIMARY KEY);
+                 CREATE TABLE config (id INTEGER PRIMARY KEY, keyname TEXT, value TEXT);
+                 CREATE TABLE keypairs (id INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        let err = convert(&db, None, KEY, PLAIN_BAK, "migrating", &log_noop).unwrap_err();
+        assert!(err.contains("refusing to replace"), "{err}");
+        assert!(opens(&bak, None), "real backup untouched");
+        assert_eq!(count(&Connection::open(&bak).unwrap(), "msgs").unwrap(), 3);
+        assert!(opens(&db, None), "live db untouched");
+        assert!(!sibling(&db, "migrating").exists(), "no marker left behind");
+        assert!(!sibling(&db, "enc").exists());
+    }
+
+    /// #962, the allowed replaces: a backup that never held an identity is
+    /// replaced (nothing of value, same rule as bak_superseded), and a
+    /// backup with the same identity (a retry of the same migration) is
+    /// replaced by the identical plaintext.
+    #[test]
+    fn convert_replaces_only_valueless_or_matching_backups() {
+        // Identityless backup.
+        let dir = tmpdir("bakguard-idless");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 2);
+        let bak = sibling(&db, PLAIN_BAK);
+        fs::rename(&db, &bak).unwrap();
+        {
+            let c = Connection::open(&bak).unwrap();
+            c.execute("DELETE FROM config WHERE keyname = 'addr'", []).unwrap();
+        }
+        plant_plain_db(&acc, 1);
+        assert!(convert(&db, None, KEY, PLAIN_BAK, "migrating", &log_noop).is_ok());
+
+        // Backup with the same identity: a retry, replaced fine.
+        let dir = tmpdir("bakguard-match");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 1);
+        let bak = sibling(&db, PLAIN_BAK);
+        fs::rename(&db, &bak).unwrap();
+        fs::copy(&bak, &db).unwrap();
+        assert!(convert(&db, None, KEY, PLAIN_BAK, "migrating", &log_noop).is_ok());
+        assert_eq!(
+            count(&Connection::open(&bak).unwrap(), "msgs").unwrap(),
+            1,
+            "backup now holds the (identical) migrated-from plaintext"
+        );
     }
 
     /// Swap `db` as the upgrade does, stopping right before verification.
