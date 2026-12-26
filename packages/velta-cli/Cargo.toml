@@ -57,6 +57,11 @@ keyring = { version = "3", features = ["windows-native", "apple-native", "linux-
 [target.'cfg(target_vendor = "apple")'.dependencies]
 socket2 = { version = "0.5", features = ["all"] }
 
+# Puts the terminal on stdin when the key was piped in (crossterm on macOS).
+# Already in Cargo.lock through crossterm.
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1", features = ["stdio"] }
+
 [dev-dependencies]
 tempfile = "3"
 

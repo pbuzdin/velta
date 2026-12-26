@@ -400,7 +400,9 @@ A panic hook restores the terminal.
   it has the key, because that is the only way the core takes it (#178), and
   before the async runtime starts. Profiles locked with an app-lock PIN keep
   the key in a PIN wrap rather than the keyring; pass the key with
-  `--db-key-stdin` for those.
+  `--db-key-stdin` for those. When the TUI restarts after an update, a key that
+  came from `--db-key-stdin` is handed over through a pipe on the new process's
+  stdin, never through its environment, its arguments or a file.
 - **Terminal sanitizing.** Every chat title, sender name, preview, message body
   and file name is passed through `sanitize_terminal_text`, which removes ANSI
   CSI / OSC / DCS / APC / PM / SOS sequences (including OSC 52 clipboard writes),

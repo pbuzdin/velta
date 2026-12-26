@@ -271,6 +271,17 @@ fn install_panic_hook() {
     }));
 }
 
+/// With the key piped to stdin, crossterm reads keys from `/dev/tty`, which
+/// macOS cannot poll with kqueue, and it panics. The terminal device behind
+/// stdout can be polled, so make it stdin; the key has been read by now.
+#[cfg(target_os = "macos")]
+fn stdin_from_terminal() {
+    use std::io::IsTerminal;
+    if !io::stdin().is_terminal() && stdout().is_terminal() {
+        let _ = rustix::stdio::dup2_stdin(stdout());
+    }
+}
+
 pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
     let graphics_on = cli.graphics_enabled();
     #[cfg(feature = "graphics")]
@@ -280,6 +291,8 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         None
     };
 
+    #[cfg(target_os = "macos")]
+    stdin_from_terminal();
     install_panic_hook();
     let mouse_on = !cli.no_mouse;
     let (guard, mut term) = TerminalGuard::enter(mouse_on)?;
@@ -368,7 +381,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
     drop(guard);
     res?;
     if app.restart {
-        restart_into_new_binary(app.restart_exe.as_deref())?;
+        restart_into_new_binary(app.restart_exe.as_deref(), cli.db_key_stdin)?;
     }
     Ok(())
 }
@@ -377,7 +390,10 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
 ///
 /// `installed` is the path captured before the atomic replace. On Linux and
 /// Termux, `current_exe` afterwards is `<path> (deleted)` and cannot be run.
-fn restart_into_new_binary(installed: Option<&Path>) -> Result<()> {
+///
+/// With `--db-key-stdin` the first process has already consumed the key, so
+/// the new one gets it the same way, through a pipe on its stdin.
+fn restart_into_new_binary(installed: Option<&Path>, db_key_stdin: bool) -> Result<()> {
     let exe = crate::update::restart_path(installed.map(Path::to_path_buf))?;
     let cmd = restart_command(&exe);
     #[cfg(unix)]
@@ -385,15 +401,34 @@ fn restart_into_new_binary(installed: Option<&Path>) -> Result<()> {
         use anyhow::Context;
         use std::os::unix::process::CommandExt;
         let mut cmd = cmd;
+        if db_key_stdin {
+            // Set by `install_core_key` in this process, never inherited.
+            let key = std::env::var("VELTA_DB_KEY").map(zeroize::Zeroizing::new);
+            if let Some(key) = key.ok().and_then(|k| crate::security::DbKey::parse(&k)) {
+                cmd.stdin(key_pipe(&key).context("updated; start velta again")?);
+            }
+        }
         let err = cmd.exec();
         Err(err).context("updated, but could not restart; start velta again")
     }
     #[cfg(not(unix))]
     {
-        let _ = cmd;
+        let _ = (cmd, db_key_stdin);
         println!("velta was updated. Start velta again to use the new version.");
         Ok(())
     }
+}
+
+/// A pipe that holds the key line and then ends. The key exists only in the
+/// kernel's pipe buffer until the new process reads it.
+#[cfg(unix)]
+fn key_pipe(key: &crate::security::DbKey) -> io::Result<io::PipeReader> {
+    use std::io::Write;
+    let (reader, mut writer) = io::pipe()?;
+    let line = zeroize::Zeroizing::new(format!("{}\n", key.hex()));
+    // Far below the pipe capacity, so this cannot block without a reader.
+    writer.write_all(line.as_bytes())?;
+    Ok(reader)
 }
 
 fn restart_command(exe: &Path) -> std::process::Command {
@@ -3427,6 +3462,17 @@ mod tests {
             Some(Quit)
         );
         assert_eq!(receive_key(None, false).unwrap(), Some(Quit));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_hands_the_key_over_as_one_stdin_line() {
+        let key = crate::security::DbKey::parse(&"ab".repeat(32)).unwrap();
+        let mut cat = std::process::Command::new("cat");
+        cat.stdin(key_pipe(&key).unwrap());
+        // `cat` returns, so the pipe also ends after the key.
+        let out = cat.output().unwrap();
+        assert_eq!(out.stdout, format!("{}\n", key.hex()).as_bytes());
     }
 
     #[test]
