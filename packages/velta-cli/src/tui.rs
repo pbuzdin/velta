@@ -1473,6 +1473,47 @@ async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::Lo
                 Err(e) => app.status = format!("send failed: {}", sanitize_line(&format!("{e:#}"))),
             }
         }
+        LocalCmd::Attach { path, caption } => {
+            let Some(chat_id) = selected_chat(app).map(|c| c.id) else {
+                app.status = "select a chat first for /attach".into();
+                return;
+            };
+            if !can_compose_selected(app) {
+                app.status = "read-only chat — message not sent".into();
+                return;
+            }
+            let Ok(ctx) = client.context(app.account) else {
+                app.status = "no account context available".into();
+                return;
+            };
+            app.pending_send = None;
+            // Like /say, an armed reply banner rides along with the attachment.
+            let reply_id = app.reply_to.as_ref().map(|r| r.msg_id);
+            let caption = (!caption.is_empty()).then_some(caption);
+            match core_client::send_file(&ctx, chat_id, Path::new(&path), caption, reply_id).await {
+                Ok(id) => {
+                    clear_composer_draft(app);
+                    match core_client::send_outcome(&ctx, id).await {
+                        Ok(SendOutcome::Delivered) => app.status = format!("sent message {id}"),
+                        Ok(SendOutcome::Failed(e)) => {
+                            app.status = format!(
+                                "message {id} was not sent: {}",
+                                crate::security::sanitize_line(&e)
+                            );
+                        }
+                        _ => {
+                            app.status = format!("message {id} queued, not sent yet");
+                            app.pending_send = Some(id);
+                        }
+                    }
+                    let _ = reload_msgs(app, client).await;
+                    app.msg_selected = None;
+                    app.scroll_up = 0;
+                    app.focus = Focus::Timeline;
+                }
+                Err(e) => app.status = format!("send failed: {}", sanitize_line(&format!("{e:#}"))),
+            }
+        }
         LocalCmd::NewChat { addr, name } => {
             let Ok(ctx) = client.context(app.account) else {
                 app.status = "no account context available".into();
@@ -2867,7 +2908,7 @@ const HELP_LINES: &[&str] = &[
     "\u{2191}\u{2193}/j/k  select chat or message row",
     "Tab, h/l  switch pane    /  command menu",
     "/new /group /add /invite /join /receive",
-    "/say /help /welcome (Tab insert, Esc close)",
+    "/attach /say /help /welcome (Tab insert, Esc close)",
     "n  new chat     I  invite QR     U  update",
     "i  compose (Enter sends)  Enter  open chat",
     "r/R/Ctrl+R  reply to selected message",
@@ -4981,6 +5022,97 @@ mod tests {
         run_local_command(&mut app, &client, cmd).await;
         assert_eq!(app.status, "select a chat first for /say");
         assert_eq!(app.composer, "/say hello");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attach_reports_missing_file_and_keeps_draft_and_reply() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let account = client.accounts.add_account().await.unwrap();
+        let ctx = client.context(Some(account)).unwrap();
+        deltachat::transport::add_pseudo_transport(&ctx, "me@example.org")
+            .await
+            .unwrap();
+        let chat = core_client::new_group(&ctx, "Attach").await.unwrap();
+        let mut app = sample_app();
+        app.account = Some(account);
+        reload_chats(&mut app, &client).await.unwrap();
+        select_loaded_chat_by_id(&mut app, chat);
+
+        let missing = d.path().join("nope.png");
+        app.composer = format!(r#"/attach "{}" caption"#, missing.display());
+        app.reply_to = Some(ReplyTarget {
+            msg_id: 42,
+            from: "me".into(),
+            preview: "orig".into(),
+        });
+        let draft = app.composer.clone();
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(
+            app.status.contains("cannot read attachment"),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.composer, draft, "failed /attach keeps the draft");
+        assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(42));
+
+        // A real file is queued as an image attachment with its caption.
+        let png = d.path().join("pic.png");
+        std::fs::write(&png, b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\xda\x63\xfc\xcf\xc0\x50\x0f\x00\x04\x85\x01\x80\x84\xa9\x8c\x21\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82").unwrap();
+        app.reply_to = None;
+        app.composer = format!("/attach {} hello", png.display());
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.composer.is_empty(), "{}", app.status);
+        let rows = core_client::messages(&ctx, chat, 10, None).await.unwrap();
+        let last = rows.last().unwrap();
+        let sent = deltachat::message::Message::load_from_db(
+            &ctx,
+            deltachat::message::MsgId::new(last.id),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent.get_viewtype(), deltachat::message::Viewtype::Image);
+        assert_eq!(sent.get_text(), "hello");
+
+        // An armed reply banner rides along: a cross-chat quote is rejected by core.
+        app.chats.iter_mut().for_each(|c| c.can_send = true);
+        let other = core_client::new_group(&ctx, "Other").await.unwrap();
+        let cross = deltachat::chat::get_chat_msgs(&ctx, deltachat::chat::ChatId::new(other))
+            .await
+            .unwrap()
+            .into_iter()
+            .find_map(|it| match it {
+                deltachat::chat::ChatItem::Message { msg_id } => Some(msg_id.to_u32()),
+                _ => None,
+            })
+            .unwrap();
+        app.reply_to = Some(ReplyTarget {
+            msg_id: cross,
+            from: "me".into(),
+            preview: "over there".into(),
+        });
+        app.composer = format!("/attach {}", png.display());
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.status.contains("another chat"), "{}", app.status);
+        assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(cross));
+
+        // Read-only chats refuse /attach like text sends.
+        app.chats.iter_mut().for_each(|c| c.can_send = false);
+        app.composer = format!("/attach {}", png.display());
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.status.contains("read-only"), "{}", app.status);
     }
 
     #[test]

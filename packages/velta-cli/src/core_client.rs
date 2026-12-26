@@ -666,6 +666,74 @@ pub async fn send_reply(
     Ok(id.to_u32())
 }
 
+/// Image extensions sent as `Viewtype::Image`; anything else goes as a file.
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+pub fn attachment_viewtype(path: &Path) -> Viewtype {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+        Viewtype::Image
+    } else {
+        Viewtype::File
+    }
+}
+
+/// Expand a leading `~/` to the home directory (the TUI composer has no shell).
+pub fn expand_tilde(path: &str) -> PathBuf {
+    let home = || std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    match (path.strip_prefix("~/"), path == "~") {
+        (Some(rest), _) => {
+            home().map_or_else(|| PathBuf::from(path), |h| PathBuf::from(h).join(rest))
+        }
+        (None, true) => home().map_or_else(|| PathBuf::from(path), PathBuf::from),
+        (None, false) => PathBuf::from(path),
+    }
+}
+
+/// Send a file or image from `path`, with an optional caption and reply target.
+pub async fn send_file(
+    ctx: &Context,
+    chat: u32,
+    path: &Path,
+    caption: Option<String>,
+    reply_to: Option<u32>,
+) -> Result<u32> {
+    let path = expand_tilde(&path.to_string_lossy());
+    let shown = sanitize_line(&path.display().to_string());
+    let meta =
+        std::fs::metadata(&path).with_context(|| format!("cannot read attachment {shown}"))?;
+    if !meta.is_file() {
+        bail!("attachment is not a file: {shown}");
+    }
+    std::fs::File::open(&path).with_context(|| format!("cannot read attachment {shown}"))?;
+
+    let cid = ChatId::new(chat);
+    Chat::load_from_db(ctx, cid)
+        .await
+        .with_context(|| format!("no chat with id {chat}"))?;
+    let mut m = Message::new(attachment_viewtype(&path));
+    m.set_file_and_deduplicate(ctx, &path, None)
+        .with_context(|| format!("cannot attach {shown}"))?;
+    if let Some(text) = caption.filter(|t| !t.trim().is_empty()) {
+        m.set_text(text);
+    }
+    if let Some(rid) = reply_to {
+        let target = Message::load_from_db_optional(ctx, MsgId::new(rid))
+            .await?
+            .context("the message to reply to no longer exists")?;
+        if target.get_chat_id() != cid {
+            bail!("cannot reply to a message from another chat");
+        }
+        m.set_quote(ctx, Some(&target)).await?;
+    }
+    let id = send_msg(ctx, cid, &mut m).await?;
+    Ok(id.to_u32())
+}
+
 /// Group members for `@` mention suggestions (self excluded; code = first
 /// 4 hex chars of fingerprint when a public key exists, else empty).
 pub async fn chat_mention_members(
@@ -1335,6 +1403,90 @@ mod tests {
             })
             .expect("group info message");
         (chat_id, msg_id)
+    }
+
+    #[test]
+    fn attachment_viewtype_follows_image_extensions() {
+        for p in ["a.png", "a.JPG", "b.jpeg", "c.gif", "d.webp", "e.BMP"] {
+            assert_eq!(attachment_viewtype(Path::new(p)), Viewtype::Image, "{p}");
+        }
+        for p in ["a.pdf", "b.txt", "c.mp4", "noext", "d.png.txt"] {
+            assert_eq!(attachment_viewtype(Path::new(p)), Viewtype::File, "{p}");
+        }
+    }
+
+    #[test]
+    fn tilde_expands_only_as_a_home_prefix() {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap();
+        assert_eq!(expand_tilde("~/pics/a.png"), home.join("pics/a.png"));
+        assert_eq!(expand_tilde("~"), home);
+        assert_eq!(expand_tilde("/tmp/~a"), PathBuf::from("/tmp/~a"));
+        assert_eq!(expand_tilde("~bob/a"), PathBuf::from("~bob/a"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn send_file_attaches_images_and_files_with_caption_and_quote() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = Client::open(d.path()).await.unwrap();
+        let id = client.accounts.add_account().await.unwrap();
+        let ctx = client.accounts.get_account(id).unwrap();
+        deltachat::transport::add_pseudo_transport(&ctx, "me@example.org")
+            .await
+            .unwrap();
+        let (chat, info_msg) = group_with_msg(&ctx, "Files").await;
+
+        let png = d.path().join("photo.PNG");
+        std::fs::write(&png, b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\xda\x63\xfc\xcf\xc0\x50\x0f\x00\x04\x85\x01\x80\x84\xa9\x8c\x21\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82").unwrap();
+        let mid = send_file(&ctx, chat, &png, Some("look".into()), Some(info_msg))
+            .await
+            .unwrap();
+        let m = Message::load_from_db(&ctx, MsgId::new(mid)).await.unwrap();
+        assert_eq!(m.get_viewtype(), Viewtype::Image);
+        // Core renames sent images to image_<timestamp>.<ext>.
+        assert!(m.get_filename().unwrap().ends_with(".PNG"));
+        assert_eq!(m.get_text(), "look");
+        assert!(m.quoted_message(&ctx).await.unwrap().is_some());
+
+        let txt = d.path().join("notes.txt");
+        std::fs::write(&txt, b"hello").unwrap();
+        let mid = send_file(&ctx, chat, &txt, None, None).await.unwrap();
+        let m = Message::load_from_db(&ctx, MsgId::new(mid)).await.unwrap();
+        assert_eq!(m.get_viewtype(), Viewtype::File);
+        assert_eq!(m.get_filename().as_deref(), Some("notes.txt"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn send_file_rejects_missing_paths_and_directories() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = Client::open(d.path()).await.unwrap();
+        let id = client.accounts.add_account().await.unwrap();
+        let ctx = client.accounts.get_account(id).unwrap();
+        let (chat, _) = group_with_msg(&ctx, "Files").await;
+        let before = get_chat_msgs(&ctx, ChatId::new(chat)).await.unwrap().len();
+
+        let missing = d.path().join("missing.png");
+        let err = send_file(&ctx, chat, &missing, None, None)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("cannot read attachment"),
+            "{err:#}"
+        );
+
+        let err = send_file(&ctx, chat, d.path(), None, None)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("attachment is not a file"),
+            "{err:#}"
+        );
+        assert_eq!(
+            get_chat_msgs(&ctx, ChatId::new(chat)).await.unwrap().len(),
+            before
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
