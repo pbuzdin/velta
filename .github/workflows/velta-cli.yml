@@ -413,3 +413,12 @@ jobs:
             gh release create "$TAG" out/* pkgs/* --repo "$GITHUB_REPOSITORY" \
               --title "Velta CLI ${TAG#cli-v}" --generate-notes --verify-tag "${pre[@]}"
           fi
+
+      # Rolling versions.txt for velta update: one plain github.com download
+      # instead of scanning the releases API. Lives on the cli-latest
+      # pre-release (never "Latest", so desktop releases/latest is untouched).
+      - name: Update cli-latest versions.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: bash packages/velta-cli/scripts/update-versions-txt.sh

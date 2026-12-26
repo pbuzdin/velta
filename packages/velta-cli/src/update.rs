@@ -26,6 +26,14 @@ const MAX_RELEASE_PAGES: u32 = 3;
 const RELEASE_BY_TAG_URL: &str = "https://api.github.com/repos/pbuzdin/velta/releases/tags/";
 const TAG_PREFIX: &str = "cli-v";
 const SUMS_ASSET: &str = "SHA256SUMS.txt";
+/// Rolling versions.txt (stable= / preview= lines) on the cli-latest
+/// pre-release, rewritten by velta-cli.yml on every cli-v* release. A plain
+/// github.com download, so update checks do not spend the API rate limit.
+const VERSIONS_URL: &str =
+    "https://github.com/pbuzdin/velta/releases/download/cli-latest/versions.txt";
+const DOWNLOAD_BASE: &str = "https://github.com/pbuzdin/velta/releases/download/";
+const RELEASE_PAGE_BASE: &str = "https://github.com/pbuzdin/velta/releases/tag/";
+const MAX_VERSIONS_BYTES: usize = 16 * 1024;
 /// How long a cached check stays fresh.
 pub const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -263,8 +271,105 @@ fn client(timeout: Duration) -> Result<reqwest::Client> {
         .context("cannot build the HTTPS client")
 }
 
-/// Ask GitHub for the newest Velta CLI release.
+/// Parse versions.txt: key=value lines, ignoring blank lines, #
+/// comments and unknown keys. A channel counts only with a valid cli-v*
+/// tag, and stable only with a stable version.
+pub fn parse_versions_txt(text: &str) -> (Option<String>, Option<String>) {
+    let mut stable = None;
+    let mut preview = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        let Some(v) = Version::from_tag(value) else {
+            continue;
+        };
+        match key.trim() {
+            "stable" if !v.is_prerelease() => stable = Some(value.to_string()),
+            "preview" => preview = Some(value.to_string()),
+            _ => {}
+        }
+    }
+    (stable, preview)
+}
+
+/// A release described only by its tag: asset URLs follow the fixed
+/// releases/download/<tag>/<asset> layout, so no API call is needed.
+/// Release notes are not available this way.
+fn release_from_tag(tag: &str, version: Version) -> Release {
+    let mut assets = vec![(
+        SUMS_ASSET.to_string(),
+        format!("{DOWNLOAD_BASE}{tag}/{SUMS_ASSET}"),
+    )];
+    for platform in [
+        "linux-x86_64",
+        "macos-arm64",
+        "windows-x86_64",
+        "android-arm64",
+    ] {
+        for graphics in [false, true] {
+            let name = asset_name(platform, graphics);
+            let url = format!("{DOWNLOAD_BASE}{tag}/{name}");
+            assets.push((name, url));
+        }
+    }
+    Release {
+        version,
+        tag_name: tag.to_string(),
+        notes: String::new(),
+        html_url: format!("{RELEASE_PAGE_BASE}{tag}"),
+        assets,
+    }
+}
+
+/// Newest release named by versions.txt for this channel. Stable takes
+/// stable=; preview takes the higher of stable= and preview=, so a
+/// preview install is not left behind by a newer stable. None when the
+/// file names nothing usable, so the caller falls back to the API.
+pub fn pick_from_versions_txt(text: &str, include_pre: bool) -> Option<Release> {
+    let (stable, preview) = parse_versions_txt(text);
+    let mut tags: Vec<String> = stable.into_iter().collect();
+    if include_pre {
+        tags.extend(preview);
+    }
+    tags.into_iter()
+        .filter_map(|t| Version::from_tag(&t).map(|v| (t, v)))
+        .max_by(|a, b| a.1.cmp(&b.1))
+        .map(|(t, v)| release_from_tag(&t, v))
+}
+
+async fn fetch_versions_txt(include_pre: bool) -> Option<Release> {
+    let resp = client(CHECK_TIMEOUT)
+        .ok()?
+        .get(VERSIONS_URL)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.bytes().await.ok()?;
+    if body.len() > MAX_VERSIONS_BYTES {
+        return None;
+    }
+    pick_from_versions_txt(std::str::from_utf8(&body).ok()?, include_pre)
+}
+
+/// Ask GitHub for the newest Velta CLI release: versions.txt first, then
+/// the releases API if that file is missing or unusable.
 pub async fn fetch_latest(include_pre: bool) -> Result<Option<Release>> {
+    if let Some(r) = fetch_versions_txt(include_pre).await {
+        return Ok(Some(r));
+    }
+    fetch_latest_from_api(include_pre).await
+}
+
+async fn fetch_latest_from_api(include_pre: bool) -> Result<Option<Release>> {
     let client = client(CHECK_TIMEOUT)?;
     let mut all: Vec<GhRelease> = Vec::new();
     for page in 1..=MAX_RELEASE_PAGES {
@@ -1340,5 +1445,78 @@ mod tests {
             "fallback still deleted: {fallback}; current_exe after swap was {after}"
         );
         assert!(real.exists());
+    }
+
+    #[test]
+    fn versions_txt_parsing() {
+        let text = "# channels\n\n  stable = cli-v1.0.1  \npreview=cli-v1.0.2-preview\nfuture=cli-v9.0.0\nnot a pair\n";
+        assert_eq!(
+            parse_versions_txt(text),
+            (
+                Some("cli-v1.0.1".to_string()),
+                Some("cli-v1.0.2-preview".to_string())
+            )
+        );
+        // Invalid tags and a pre-release in stable are ignored.
+        let bad = "stable=cli-v1.0.2-preview\npreview=v1.5.16\nstable=cli-v01.0.0\n";
+        assert_eq!(parse_versions_txt(bad), (None, None));
+        assert_eq!(parse_versions_txt("<html>404</html>"), (None, None));
+    }
+
+    #[test]
+    fn versions_txt_channel_selection() {
+        let text = "stable=cli-v1.0.1\npreview=cli-v1.0.2-preview\n";
+        assert_eq!(
+            pick_from_versions_txt(text, false).unwrap().tag_name,
+            "cli-v1.0.1"
+        );
+        assert_eq!(
+            pick_from_versions_txt(text, true).unwrap().tag_name,
+            "cli-v1.0.2-preview"
+        );
+
+        // A newer stable wins over an older preview.
+        let text = "stable=cli-v1.0.3\npreview=cli-v1.0.2-preview\n";
+        assert_eq!(
+            pick_from_versions_txt(text, true).unwrap().tag_name,
+            "cli-v1.0.3"
+        );
+        assert_eq!(
+            pick_from_versions_txt(text, false).unwrap().tag_name,
+            "cli-v1.0.3"
+        );
+
+        // Only a preview published: stable finds nothing (API fallback),
+        // preview uses it.
+        let text = "preview=cli-v1.0.2-preview\n";
+        assert!(pick_from_versions_txt(text, false).is_none());
+        assert_eq!(
+            pick_from_versions_txt(text, true).unwrap().tag_name,
+            "cli-v1.0.2-preview"
+        );
+        // Only a stable published: preview uses it.
+        let text = "stable=cli-v1.0.1\n";
+        assert_eq!(
+            pick_from_versions_txt(text, true).unwrap().tag_name,
+            "cli-v1.0.1"
+        );
+        assert!(pick_from_versions_txt("", true).is_none());
+    }
+
+    #[test]
+    fn versions_txt_release_uses_direct_download_urls() {
+        let r = pick_from_versions_txt("stable=cli-v1.0.1\n", false).unwrap();
+        assert_eq!(
+            r.asset_url(SUMS_ASSET),
+            Some("https://github.com/pbuzdin/velta/releases/download/cli-v1.0.1/SHA256SUMS.txt")
+        );
+        assert_eq!(
+            r.asset_url("velta-graphics-windows-x86_64.exe"),
+            Some("https://github.com/pbuzdin/velta/releases/download/cli-v1.0.1/velta-graphics-windows-x86_64.exe")
+        );
+        assert_eq!(
+            r.html_url,
+            "https://github.com/pbuzdin/velta/releases/tag/cli-v1.0.1"
+        );
     }
 }
