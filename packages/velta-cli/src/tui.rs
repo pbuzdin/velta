@@ -1449,7 +1449,12 @@ async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::Lo
                 return;
             };
             app.pending_send = None;
-            match core_client::send_reply(&ctx, chat_id, text, None).await {
+            // /say honours an attached reply banner exactly like Enter does:
+            // sending with reply_to = None silently dropped the quote the
+            // user armed with `r`, and clear_composer_draft then ate the
+            // banner without notice (#965).
+            let reply_id = app.reply_to.as_ref().map(|r| r.msg_id);
+            match core_client::send_reply(&ctx, chat_id, text, reply_id).await {
                 Ok(id) => {
                     clear_composer_draft(app);
                     match core_client::send_outcome(&ctx, id).await {
@@ -5094,6 +5099,73 @@ mod tests {
         assert_eq!(app.composer, "second draft");
         assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(43));
         assert_eq!(app.focus, Focus::Compose);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn say_sends_the_attached_reply_and_consumes_the_banner() {
+        // #965: `r` on a message, then `/say …` — the armed reply id must
+        // ride the /say send like it would a normal Enter send. The account
+        // here cannot deliver (no transport), so the pass-through is pinned
+        // through core's own reply validation instead of delivery.
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let account = client.accounts.add_account().await.unwrap();
+        let ctx = client.context(Some(account)).unwrap();
+        let chat_a = core_client::new_group(&ctx, "Say reply").await.unwrap();
+        let chat_b = core_client::new_group(&ctx, "Other").await.unwrap();
+        // A fresh group carries a locally created group-info message — use
+        // it as the cross-chat reply target (real sends are impossible on
+        // an account without a transport).
+        let cross_msg = deltachat::chat::get_chat_msgs(&ctx, deltachat::chat::ChatId::new(chat_b))
+            .await
+            .unwrap()
+            .into_iter()
+            .find_map(|it| match it {
+                deltachat::chat::ChatItem::Message { msg_id } => Some(msg_id.to_u32()),
+                _ => None,
+            })
+            .expect("group info message");
+        let mut app = sample_app();
+        app.account = Some(account);
+        app.chats.clear();
+        app.msgs.clear();
+        app.chat_state.select(None);
+        reload_chats(&mut app, &client).await.unwrap();
+        select_loaded_chat_by_id(&mut app, chat_a);
+        app.reply_to = Some(ReplyTarget {
+            msg_id: cross_msg,
+            from: "me".into(),
+            preview: "over there".into(),
+        });
+        app.composer = "/say hello there".into();
+        app.focus = Focus::Compose;
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        // Passing the id made core reject the cross-chat quote. The old code
+        // sent reply_to = None and would only fail later with "create send
+        // jobs" — never with this error.
+        assert!(
+            app.status.contains("another chat"),
+            "reply id must reach core: {}",
+            app.status
+        );
+        assert_eq!(
+            app.reply_to.as_ref().map(|r| r.msg_id),
+            Some(cross_msg),
+            "failed send keeps the banner"
+        );
+        assert_eq!(
+            app.composer, "/say hello there",
+            "failed send keeps the draft"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
