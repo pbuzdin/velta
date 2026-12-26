@@ -1182,10 +1182,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn velta_invite_link_normalizes_to_core_qr() {
         let fpr = "0123456789ABCDEF0123456789ABCDEF01234567";
-        let share =
-            format!("https://velta.cc/join/?{fpr}&v=3&i=inv1&s=auth1&a=ada%40example.org&n=Ada");
-        let canonical =
-            format!("https://i.delta.chat/#{fpr}&v=3&i=inv1&s=auth1&a=ada%40example.org&n=Ada");
+        let params = "v=3&i=9JEXlxAqGM0&s=0V7LzL9cxRL&a=ada%40example.org&n=Ada";
+        let share = format!("https://velta.cc/join/?{fpr}&{params}");
+        let canonical = format!("https://i.delta.chat/#{fpr}&{params}");
         assert_eq!(normalize_invite_code(&canonical), canonical);
 
         let d = tempfile::tempdir().unwrap();
@@ -1194,20 +1193,17 @@ mod tests {
         let ctx = client.accounts.get_account(id).unwrap();
 
         let wrapped = format!(
-            "https://velta.cc/join/?invite=OPENPGP4FPR%3A{fpr}%23v%3D3%26i%3Dinv1%26s%3Dauth1%26a%3Dada%2540example.org%26n%3DAda"
+            "https://velta.cc/join/?invite=OPENPGP4FPR%3A{fpr}%23v%3D3%26i%3D9JEXlxAqGM0%26s%3D0V7LzL9cxRL%26a%3Dada%2540example.org%26n%3DAda"
         );
         for input in [share.clone(), wrapped] {
             let normalized = normalize_invite_code(&input);
-            assert_eq!(
-                normalized,
-                format!("OPENPGP4FPR:{fpr}#v=3&i=inv1&s=auth1&a=ada%40example.org&n=Ada")
-            );
+            assert_eq!(normalized, format!("OPENPGP4FPR:{fpr}#{params}"));
             let parsed = deltachat::qr::check_qr(&ctx, &normalized).await.unwrap();
             match parsed {
                 deltachat::qr::Qr::AskVerifyContact {
                     fingerprint, addrs, ..
                 } => {
-                    assert_eq!(fingerprint.to_string().to_uppercase(), fpr);
+                    assert_eq!(fingerprint.hex().to_uppercase(), fpr);
                     assert!(addrs.iter().any(|a| a == "ada@example.org"), "{addrs:?}");
                 }
                 other => panic!("expected contact invite, got {other:?}"),
