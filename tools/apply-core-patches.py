@@ -15789,7 +15789,10 @@ pub async fn send_reaction_with_note(
     let is_broadcast = matches!(chat.typ, Chattype::OutBroadcast | Chattype::InBroadcast);
 
     let reaction = if is_broadcast {
-        let base = reaction.split(REACTION_NOTE_NBSP).next().unwrap_or(reaction);
+        let base = reaction
+            .split(REACTION_NOTE_NBSP)
+            .next()
+            .unwrap_or(reaction);
         let rx = Reaction::new(base);
         if !is_allowed_reaction(&rx) {
             bail!("Reaction not allowed: {}", rx.as_str());
@@ -16216,13 +16219,7 @@ pub(crate) async fn set_msg_reaction_if_present(
         let msgs_before = crate::chat::get_chat_msgs(alice, alice_chat.id)
             .await?
             .len();
-        send_reaction_with_note(
-            bob,
-            bob_msg.id,
-            "🔥",
-            Some("  Love   this!\\nSo clean  "),
-        )
-        .await?;
+        send_reaction_with_note(bob, bob_msg.id, "🔥", Some("  Love   this!\\nSo clean  ")).await?;
         let rx_sent = bob.pop_sent_msg().await;
         assert!(
             bob.pop_sent_msg_opt().await.is_none(),
@@ -16261,7 +16258,9 @@ pub(crate) async fn set_msg_reaction_if_present(
         );
         assert!(alice_r.notes_by_contact.is_empty());
         assert_eq!(
-            crate::chat::get_chat_msgs(alice, alice_chat.id).await?.len(),
+            crate::chat::get_chat_msgs(alice, alice_chat.id)
+                .await?
+                .len(),
             msgs_before,
             "reaction note must not add a visible chat message"
         );
