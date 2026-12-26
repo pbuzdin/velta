@@ -20,16 +20,16 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::chat::{send_msg, Chat, ChatId};
+use crate::chat::{Chat, ChatId, send_msg};
 use crate::chatlist_events;
 use crate::constants::Chattype;
 use crate::contact::ContactId;
 use crate::context::Context;
 use crate::events::EventType;
-use crate::message::{rfc724_mid_exists, Message, MsgId};
+use crate::message::{Message, MsgId, rfc724_mid_exists};
 use crate::param::Param;
 use crate::reaction::broadcast_reactions::{
     is_allowed_reaction, load_broadcast_reactions, modify_frequencies, refine_frequencies,
@@ -773,14 +773,14 @@ mod tests {
     use crate::config::Config;
 
     use crate::key::{load_self_public_key, load_self_secret_key};
-    use crate::message::{delete_msgs, markseen_msgs, MessageState, Viewtype};
-    use crate::pgp::{pgp_time, pk_encrypt, SeipdVersion};
+    use crate::message::{MessageState, Viewtype, delete_msgs, markseen_msgs};
+    use crate::pgp::{SeipdVersion, pgp_time, pk_encrypt};
     use crate::receive_imf::receive_imf;
     use crate::sql::housekeeping;
     use crate::test_utils;
+    use crate::test_utils::E2EE_INFO_MSGS;
     use crate::test_utils::TestContext;
     use crate::test_utils::TestContextManager;
-    use crate::test_utils::E2EE_INFO_MSGS;
     use crate::tools::SystemTime;
     use std::time::Duration;
 
