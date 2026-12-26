@@ -605,19 +605,62 @@ fn managed_message(m: &Managed, path: &Path) -> String {
 
 // ---------------------------------------------------------------- replacing the binary
 
+/// Where the current binary is parked during a Windows swap. Unique per
+/// attempt: a stale parked file still held open by a running instance must
+/// not block the next update by occupying a fixed name (#967).
 fn old_path(exe: &Path) -> PathBuf {
     let mut s = exe.as_os_str().to_owned();
-    s.push(".old");
+    s.push(format!(".old-{}-{}", std::process::id(), now_unix()));
     PathBuf::from(s)
 }
 
-/// Remove a `<exe>.old` left by a previous Windows update.
+/// Clean up after a previous Windows update. A crashed updater can leave
+/// the install without a binary and the old one parked at `<exe>.old-…`;
+/// if the real binary is missing, the newest parked copy is restored,
+/// otherwise the parked copies are removed.
 pub fn cleanup_old_exe() {
     if let Ok(exe) = std::env::current_exe() {
-        let old = old_path(&exe);
-        if old.exists() {
-            let _ = fs::remove_file(old);
+        cleanup_parked(&exe);
+    }
+}
+
+/// The working half of [`cleanup_old_exe`], taking the exe path so tests
+/// can drive it without being the binary under cleanup.
+fn cleanup_parked(exe: &Path) {
+    let (dir, name) = match (exe.parent(), exe.file_name()) {
+        (Some(dir), Some(name)) => (dir.to_path_buf(), name.to_owned()),
+        _ => return,
+    };
+    let prefix = format!("{}.old", name.to_string_lossy());
+    let mut olds: Vec<PathBuf> = match fs::read_dir(&dir) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+            })
+            .collect(),
+        Err(_) => return,
+    };
+    olds.sort();
+    if olds.is_empty() {
+        return;
+    }
+    if !exe.exists() {
+        // Crash between the two swap renames: restore the newest parked
+        // binary so the install is not left without a velta (#967).
+        let newest = olds.pop().expect("non-empty checked above");
+        if fs::rename(&newest, exe).is_ok() {
+            for p in &olds {
+                let _ = fs::remove_file(p);
+            }
+            return;
         }
+        olds.push(newest);
+    }
+    for p in olds {
+        let _ = fs::remove_file(p);
     }
 }
 
@@ -658,8 +701,11 @@ pub fn replace_executable(exe: &Path, new_bytes: &[u8]) -> Result<()> {
 
     #[cfg(windows)]
     let result = (|| -> Result<()> {
+        // Parked under a unique name, so a stale `.old-…` still held open by
+        // a running instance cannot occupy the name and abort the update
+        // (#967). The crash window between the two renames self-heals on the
+        // next start via cleanup_old_exe.
         let old = old_path(exe);
-        let _ = fs::remove_file(&old);
         fs::rename(exe, &old).with_context(|| format!("cannot move {} aside", exe.display()))?;
         if let Err(e) = fs::rename(&tmp, exe) {
             let _ = fs::rename(&old, exe);
@@ -999,6 +1045,19 @@ pub async fn tui_install(
 mod tests {
     use super::*;
 
+    /// `fs::canonicalize` returns a `\\?\`-prefixed verbatim path on Windows;
+    /// the plain form the process APIs report never matches it byte-for-byte.
+    fn plain_path(p: PathBuf) -> PathBuf {
+        let s = p.as_os_str().to_string_lossy().into_owned();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        match s.strip_prefix(r"\\?\") {
+            Some(rest) => PathBuf::from(rest),
+            None => p,
+        }
+    }
+
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
     }
@@ -1257,6 +1316,30 @@ mod tests {
     }
 
     #[test]
+    fn crashed_update_park_is_swept_or_restored() {
+        // #967: a crash between the two swap renames leaves the install
+        // without a binary and the old one parked at a unique `.old-…`
+        // name. Cleanup restores the newest parked copy in that case and
+        // sweeps parked copies when the real binary is fine.
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("velta.exe");
+        let o1 = dir.path().join("velta.exe.old-1-100");
+        let o2 = dir.path().join("velta.exe.old-2-200");
+        fs::write(&o1, b"older parked").unwrap();
+        fs::write(&o2, b"newest parked").unwrap();
+        cleanup_parked(&exe);
+        assert_eq!(fs::read(&exe).unwrap(), b"newest parked", "restore newest");
+        assert!(!o1.exists() && !o2.exists(), "parked copies swept");
+
+        // Binary fine, parked leftovers from in-place attempts: swept.
+        fs::write(&o1, b"stale").unwrap();
+        fs::write(&o2, b"stale").unwrap();
+        cleanup_parked(&exe);
+        assert_eq!(fs::read(&exe).unwrap(), b"newest parked");
+        assert!(!o1.exists() && !o2.exists());
+    }
+
+    #[test]
     fn background_refresh_does_not_inherit_the_database_key() {
         let cmd = refresh_command(Path::new("velta"), Some(Path::new("/data")));
         assert!(cmd.get_envs().any(|e| e == ("VELTA_DB_KEY".as_ref(), None)));
@@ -1312,32 +1395,40 @@ mod tests {
 {stderr}"
         );
         let field = |name: &str| {
-            stdout
-                .lines()
-                .find_map(|l| l.strip_prefix(name))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "missing {name} in {stdout}
+            plain_path(PathBuf::from(
+                stdout
+                    .lines()
+                    .find_map(|l| l.strip_prefix(name))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "missing {name} in {stdout}
 {stderr}"
-                    )
-                })
-                .to_string()
+                        )
+                    })
+                    .to_string(),
+            ))
         };
         let before = field("BEFORE=");
         let resolved = field("RESOLVED=");
         let fallback = field("FALLBACK=");
         let after = field("AFTER=");
-        let real = fs::canonicalize(&dst).unwrap();
+        // fs::canonicalize returns a \\?\-prefixed verbatim path on Windows
+        // while the probe prints plain paths; strip the prefix before
+        // comparing, or every assert below fails on this platform alone.
+        let real = plain_path(fs::canonicalize(&dst).unwrap());
         assert_eq!(Path::new(&before), real.as_path(), "captured before swap");
         assert_eq!(Path::new(&resolved), real.as_path(), "restart path");
         assert!(
             !resolved.ends_with(" (deleted)"),
-            "restart path still deleted: {resolved}"
+            "restart path still deleted: {}",
+            resolved.display()
         );
         assert_eq!(Path::new(&fallback), real.as_path(), "fallback after swap");
         assert!(
             !fallback.ends_with(" (deleted)"),
-            "fallback still deleted: {fallback}; current_exe after swap was {after}"
+            "fallback still deleted: {}; current_exe after swap was {}",
+            fallback.display(),
+            after.display()
         );
         assert!(real.exists());
     }
