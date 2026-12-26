@@ -25,6 +25,7 @@ on:
     branches: [master]
     paths:
       - '**/Cargo.toml'
+      - '!packages/velta-cli/**'
       - '**/Cargo.lock'
       - '**/.cargo/config.toml'
       - '.github/workflows/build-macos.yml'
