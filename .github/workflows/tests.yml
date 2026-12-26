@@ -5,9 +5,40 @@ name: tests
 
 on:
   workflow_dispatch:
+  # Skip the JS and browser suites when every changed file is in a path
+  # none of tests/**/*.test.mjs or the three Playwright e2e scripts reads:
+  # the CLI/TUI crate, experiments, archives, screenshots, release notes and
+  # root notes. Not ignored on purpose: docs/** (tests read
+  # docs/design-tokens.html, docs/design-components.html,
+  # docs/security/db-encryption-plan.md and docs/research/wasm-patches/),
+  # README.md and AGENTS.md (read by tests), .github/workflows/** (read by
+  # workflow-pins, ci-cache-scope and others), velta-kmp/**, velta-app/**,
+  # packages/db-key-core/** and the other packages/** crates, design/**,
+  # packaging/**. paths-ignore skips a run only when ALL changed files match.
+  # workflow_dispatch stays unfiltered.
   push:
     branches: [master]
+    paths-ignore: &tests-paths-ignore
+      - 'packages/velta-cli/**'
+      - 'rust-ui/**'
+      - 'spikes/**'
+      - 'archive/**'
+      - 'screenshots/**'
+      - 'velta-kmp-fix2/**'
+      - '.github/release-notes/**'
+      - '.github/codeql/**'
+      - 'CORE-CAPABILITIES.MD'
+      - 'COREUPDATE.md'
+      - 'EXPECTED-FINDINGS.MD'
+      - 'SECURITYAUDIT.MD'
+      - 'SECURITYAUDIT.TRIAGE.json'
+      - 'VENDOR-REVIEW.MD'
+      - 'VENDORISSUES.MD'
+      - 'LICENSE'
+      - 'IMG_20260808_215950.jpg'
+      - '.gitattributes'
   pull_request:
+    paths-ignore: *tests-paths-ignore
 
 permissions:
   contents: read
