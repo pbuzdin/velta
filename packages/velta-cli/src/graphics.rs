@@ -76,6 +76,7 @@ impl Graphics {
     /// starts reading input.
     pub fn detect() -> Self {
         let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+        keep_kitty_placeholder_colors(picker.protocol_type());
         Self { picker }
     }
 
@@ -85,6 +86,16 @@ impl Graphics {
 
     pub fn prepare(&self, img: DynamicImage) -> StatefulProtocol {
         self.picker.new_resize_protocol(img)
+    }
+}
+
+/// Kitty draws images with Unicode placeholders (U=1), which carry the image
+/// id in each cell's foreground colour. crossterm drops foreground colours when
+/// NO_COLOR is set, so those previews come out blank (#981). Here the colour
+/// is protocol data, not decoration, so keep emitting it for Kitty.
+fn keep_kitty_placeholder_colors(protocol: ratatui_image::picker::ProtocolType) {
+    if protocol == ratatui_image::picker::ProtocolType::Kitty {
+        crossterm::style::force_color_output(true);
     }
 }
 
@@ -99,6 +110,10 @@ pub fn render(frame: &mut Frame, area: Rect, proto: &mut StatefulProtocol) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::backend::CrosstermBackend;
+    use ratatui::Terminal;
+    use ratatui_image::picker::ProtocolType;
+
     use image::{ImageBuffer, Rgb};
 
     fn png(w: u32, h: u32) -> Vec<u8> {
@@ -136,5 +151,120 @@ mod tests {
     #[test]
     fn rejects_non_images() {
         assert!(decode_bounded_bytes(b"not an image at all").is_err());
+    }
+
+    const CHILD: &str = "VELTA_TEST_GRAPHICS_CHILD";
+    const CHILD_FIX: &str = "VELTA_TEST_GRAPHICS_FIX";
+
+    /// Draw one preview through the real crossterm backend and return the bytes
+    /// the terminal would receive.
+    fn draw_through_crossterm(protocol: ProtocolType, fix: bool) -> String {
+        let mut picker = Picker::halfblocks();
+        picker.set_protocol_type(protocol);
+        if fix {
+            keep_kitty_placeholder_colors(picker.protocol_type());
+        }
+        let mut proto = picker.new_resize_protocol(decode_bounded_bytes(&png(16, 8)).unwrap());
+        let mut out = Vec::new();
+        {
+            let mut term = Terminal::new(CrosstermBackend::new(&mut out)).unwrap();
+            term.draw(|f| render(f, f.area(), &mut proto)).unwrap();
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// crossterm reads NO_COLOR once per process, so each case runs in a fresh
+    /// child process with the environment it needs. Returns the drawn bytes.
+    fn emitted(test: &str, protocol: &str, no_color: bool, fix: bool) -> String {
+        if let Ok(case) = std::env::var(CHILD) {
+            let protocol = match case.as_str() {
+                "kitty" => ProtocolType::Kitty,
+                _ => ProtocolType::Halfblocks,
+            };
+            let fix = std::env::var(CHILD_FIX).as_deref() == Ok("1");
+            print!("<<{}>>", draw_through_crossterm(protocol, fix));
+            std::process::exit(0);
+        }
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", test, "--nocapture"])
+            .env(CHILD, protocol)
+            .env(CHILD_FIX, if fix { "1" } else { "0" })
+            .env_remove("NO_COLOR");
+        if no_color {
+            cmd.env("NO_COLOR", "1");
+        }
+        let out = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success(), "{stdout}");
+        let start = stdout.find("<<").expect("child output") + 2;
+        let end = stdout.rfind(">>").expect("child output");
+        stdout[start..end].to_string()
+    }
+
+    /// Truecolor foreground SGR: how Kitty placeholder cells carry the image id.
+    fn has_fg_color(bytes: &str) -> bool {
+        bytes.contains("[38;2;") || bytes.contains(";38;2;")
+    }
+
+    #[test]
+    fn no_color_blanks_kitty_placeholders_without_the_fix() {
+        let bytes = emitted(
+            "graphics::tests::no_color_blanks_kitty_placeholders_without_the_fix",
+            "kitty",
+            true,
+            false,
+        );
+        assert!(bytes.contains('\u{10EEEE}'), "placeholders missing");
+        assert!(
+            !has_fg_color(&bytes),
+            "expected NO_COLOR to drop fg: {bytes:?}"
+        );
+    }
+
+    #[test]
+    fn kitty_placeholders_keep_their_id_color_with_no_color() {
+        let bytes = emitted(
+            "graphics::tests::kitty_placeholders_keep_their_id_color_with_no_color",
+            "kitty",
+            true,
+            true,
+        );
+        assert!(bytes.contains('\u{10EEEE}'), "placeholders missing");
+        assert!(has_fg_color(&bytes), "fg id colour missing: {bytes:?}");
+    }
+
+    #[test]
+    fn kitty_placeholders_keep_their_id_color_without_no_color() {
+        let bytes = emitted(
+            "graphics::tests::kitty_placeholders_keep_their_id_color_without_no_color",
+            "kitty",
+            false,
+            true,
+        );
+        assert!(has_fg_color(&bytes), "fg id colour missing: {bytes:?}");
+    }
+
+    #[test]
+    fn no_color_is_still_honoured_for_halfblocks() {
+        let bytes = emitted(
+            "graphics::tests::no_color_is_still_honoured_for_halfblocks",
+            "halfblocks",
+            true,
+            true,
+        );
+        assert!(
+            !has_fg_color(&bytes),
+            "halfblocks should stay uncoloured: {bytes:?}"
+        );
+        let plain = emitted(
+            "graphics::tests::no_color_is_still_honoured_for_halfblocks",
+            "halfblocks",
+            false,
+            true,
+        );
+        assert!(
+            has_fg_color(&plain),
+            "halfblocks normally coloured: {plain:?}"
+        );
     }
 }
