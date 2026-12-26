@@ -1756,36 +1756,34 @@ fn composer_rows(text: &str, width: u16) -> usize {
 
 fn msg_lines(m: &MsgRow) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    {
-        let secs = m.timestamp.rem_euclid(86_400);
-        lines.push(Line::from(vec![
-            Span::styled(m.from.clone(), theme_base().add_modifier(Modifier::BOLD)),
-            Span::raw(format!(
-                "  {:02}:{:02}  {}",
-                secs / 3600,
-                (secs % 3600) / 60,
-                m.mention
-                    .clone()
-                    .unwrap_or_else(|| format!("#{} ", m.id))
-                    .trim_end()
-            )),
-        ]));
-        if let Some(q) = &m.quote {
-            let first = q.lines().next().unwrap_or("");
-            let snippet: String = first.chars().take(80).collect();
-            lines.push(Line::from(Span::styled(
-                format!("  \u{2502} {snippet}"),
-                theme_dim(),
-            )));
-        }
-        if let Some(a) = &m.attachment {
-            lines.push(Line::from(format!("  {a}")));
-        }
-        for l in m.text.lines() {
-            lines.push(Line::from(format!("  {l}")));
-        }
-        lines.push(Line::default());
+    let secs = m.timestamp.rem_euclid(86_400);
+    lines.push(Line::from(vec![
+        Span::styled(m.from.clone(), theme_base().add_modifier(Modifier::BOLD)),
+        Span::raw(format!(
+            "  {:02}:{:02}  {}",
+            secs / 3600,
+            (secs % 3600) / 60,
+            m.mention
+                .clone()
+                .unwrap_or_else(|| format!("#{} ", m.id))
+                .trim_end()
+        )),
+    ]));
+    if let Some(q) = &m.quote {
+        let first = q.lines().next().unwrap_or("");
+        let snippet: String = first.chars().take(80).collect();
+        lines.push(Line::from(Span::styled(
+            format!("  \u{2502} {snippet}"),
+            theme_dim(),
+        )));
     }
+    if let Some(a) = &m.attachment {
+        lines.push(Line::from(format!("  {a}")));
+    }
+    for l in m.text.lines() {
+        lines.push(Line::from(format!("  {l}")));
+    }
+    lines.push(Line::default());
     lines
 }
 
@@ -1800,9 +1798,12 @@ fn mention_window(sel: usize, count: usize) -> usize {
     }
 }
 
-fn mention_popup_rect(area: Rect, areas: &TuiAreas, count: usize) -> Rect {
+const MENTION_POPUP_WIDTH: u16 = 44;
+const SLASH_POPUP_WIDTH: u16 = 58;
+
+fn popup_above_composer(area: Rect, areas: &TuiAreas, count: usize, width: u16) -> Rect {
     let visible = count.min(MENTION_VISIBLE);
-    let w = area.width.min(44);
+    let w = area.width.min(width);
     let x = area.x + (area.width.saturating_sub(w)) / 2;
     let wanted_h = (visible as u16) + 2;
     let room_above = areas.composer.y.saturating_sub(areas.chat_outer.y + 1);
@@ -1822,6 +1823,42 @@ fn mention_popup_rect(area: Rect, areas: &TuiAreas, count: usize) -> Rect {
         width: w,
         height: h,
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PopupClick {
+    Complete(usize),
+    Consume,
+    Dismiss,
+    Pass,
+}
+
+fn popup_click(
+    area: Rect,
+    areas: &TuiAreas,
+    width: u16,
+    count: usize,
+    cur_sel: usize,
+    ev: &MouseEvent,
+) -> PopupClick {
+    if count == 0 || !matches!(ev.kind, MouseEventKind::Down(MouseButton::Left)) {
+        return PopupClick::Pass;
+    }
+    let rect = popup_above_composer(area, areas, count, width);
+    if !rect_has(rect, ev.column, ev.row) {
+        return PopupClick::Dismiss;
+    }
+    let sel = cur_sel.min(count - 1);
+    let start = mention_window(sel, count);
+    let visible = (count - start).min(MENTION_VISIBLE) as u16;
+    let inner_y = rect.y + 1;
+    if ev.row >= inner_y && ev.row < inner_y + visible {
+        let idx = start + (ev.row - inner_y) as usize;
+        if idx < count {
+            return PopupClick::Complete(idx);
+        }
+    }
+    PopupClick::Consume
 }
 
 fn draw_mention_popup(
@@ -2349,44 +2386,42 @@ async fn handle_mouse(app: &mut App, client: &Client, area: Rect, ev: MouseEvent
     let areas = app_areas(app, area);
     let candidates = mention_candidates_for(app);
     if !candidates.is_empty() {
-        let rect = mention_popup_rect(area, &areas, candidates.len());
-        if matches!(ev.kind, MouseEventKind::Down(MouseButton::Left)) {
-            if rect_has(rect, ev.column, ev.row) {
-                let sel = app.mention_sel.min(candidates.len() - 1);
-                let start = mention_window(sel, candidates.len());
-                let visible = (candidates.len() - start).min(MENTION_VISIBLE) as u16;
-                let inner_y = rect.y + 1;
-                if ev.row >= inner_y && ev.row < inner_y + visible {
-                    let idx = start + (ev.row - inner_y) as usize;
-                    if idx < candidates.len() {
-                        app.mention_sel = idx;
-                        complete_mention(app, &candidates);
-                    }
-                }
+        match popup_click(
+            area,
+            &areas,
+            MENTION_POPUP_WIDTH,
+            candidates.len(),
+            app.mention_sel,
+            &ev,
+        ) {
+            PopupClick::Complete(idx) => {
+                app.mention_sel = idx;
+                complete_mention(app, &candidates);
                 return Ok(());
             }
-            app.mention_dismissed = true;
+            PopupClick::Consume => return Ok(()),
+            PopupClick::Dismiss => app.mention_dismissed = true,
+            PopupClick::Pass => {}
         }
     }
     let slash_items = slash_candidates_for(app);
     if !slash_items.is_empty() {
-        let rect = slash_popup_rect(area, &areas, slash_items.len());
-        if matches!(ev.kind, MouseEventKind::Down(MouseButton::Left)) {
-            if rect_has(rect, ev.column, ev.row) {
-                let sel = app.slash_sel.min(slash_items.len() - 1);
-                let start = mention_window(sel, slash_items.len());
-                let visible = (slash_items.len() - start).min(MENTION_VISIBLE) as u16;
-                let inner_y = rect.y + 1;
-                if ev.row >= inner_y && ev.row < inner_y + visible {
-                    let idx = start + (ev.row - inner_y) as usize;
-                    if idx < slash_items.len() {
-                        app.slash_sel = idx;
-                        complete_slash(app, &slash_items);
-                    }
-                }
+        match popup_click(
+            area,
+            &areas,
+            SLASH_POPUP_WIDTH,
+            slash_items.len(),
+            app.slash_sel,
+            &ev,
+        ) {
+            PopupClick::Complete(idx) => {
+                app.slash_sel = idx;
+                complete_slash(app, &slash_items);
                 return Ok(());
             }
-            app.slash_dismissed = true;
+            PopupClick::Consume => return Ok(()),
+            PopupClick::Dismiss => app.slash_dismissed = true,
+            PopupClick::Pass => {}
         }
     }
     match ev.kind {
@@ -2440,30 +2475,6 @@ async fn handle_mouse(app: &mut App, client: &Client, area: Rect, ev: MouseEvent
 /// fine for the hint line; wide glyphs only make it shorter).
 fn fit(text: &str, width: u16) -> String {
     text.chars().take(width as usize).collect()
-}
-
-fn slash_popup_rect(area: Rect, areas: &TuiAreas, count: usize) -> Rect {
-    let visible = count.min(MENTION_VISIBLE);
-    let w = area.width.min(58);
-    let x = area.x + (area.width.saturating_sub(w)) / 2;
-    let wanted_h = (visible as u16) + 2;
-    let room_above = areas.composer.y.saturating_sub(areas.chat_outer.y + 1);
-    let h = if room_above >= wanted_h {
-        wanted_h
-    } else {
-        wanted_h.min(area.height)
-    };
-    let y = if room_above >= wanted_h {
-        areas.composer.y.saturating_sub(h)
-    } else {
-        area.y + (area.height.saturating_sub(h)) / 2
-    };
-    Rect {
-        x,
-        y,
-        width: w,
-        height: h,
-    }
 }
 
 fn draw_slash_popup(
@@ -2976,13 +2987,13 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
 
     let mention_items = mention_candidates_for(app);
     if !mention_items.is_empty() && app.preview.is_none() && areas.show_composer {
-        let rect = mention_popup_rect(area, &areas, mention_items.len());
+        let rect = popup_above_composer(area, &areas, mention_items.len(), MENTION_POPUP_WIDTH);
         draw_mention_popup(f, &mention_items, app.mention_sel, rect);
     }
     if mention_items.is_empty() && app.preview.is_none() && areas.show_composer {
         let slash_items = slash_candidates_for(app);
         if !slash_items.is_empty() {
-            let rect = slash_popup_rect(area, &areas, slash_items.len());
+            let rect = popup_above_composer(area, &areas, slash_items.len(), SLASH_POPUP_WIDTH);
             draw_slash_popup(f, &slash_items, app.slash_sel, rect);
         }
     }
@@ -4586,5 +4597,48 @@ mod tests {
         run_local_command(&mut app, &client, cmd).await;
         assert_eq!(app.status, "select a chat first for /say");
         assert_eq!(app.composer, "/say hello");
+    }
+
+    #[test]
+    fn popup_click_matches_geometry_and_scroll_window() {
+        let area = Rect::new(0, 0, 100, 30);
+        let areas = tui_areas(area, 1, PaneLayout::Split, Focus::Compose);
+        let rect = popup_above_composer(area, &areas, 8, SLASH_POPUP_WIDTH);
+        assert_eq!(rect.width, SLASH_POPUP_WIDTH);
+        assert_eq!(rect.y + rect.height, areas.composer.y);
+
+        let left = MouseEventKind::Down(MouseButton::Left);
+        // Second item row with selection at top (window starts at 0).
+        let ev = mouse_at(left, rect.x + 2, rect.y + 2);
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 8, 0, &ev),
+            PopupClick::Complete(1)
+        );
+        // Scrolled window: selection 7 of 8 shows rows starting at index 3.
+        let first_row = mouse_at(left, rect.x + 2, rect.y + 1);
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 8, 7, &first_row),
+            PopupClick::Complete(3)
+        );
+        // Border consumes without selecting; outside dismisses; wheel passes.
+        let border = mouse_at(left, rect.x + 2, rect.y);
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 8, 0, &border),
+            PopupClick::Consume
+        );
+        let outside = mouse_at(left, rect.x - 1, rect.y + 2);
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 8, 0, &outside),
+            PopupClick::Dismiss
+        );
+        let wheel = mouse_at(MouseEventKind::ScrollDown, rect.x + 2, rect.y + 2);
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 8, 0, &wheel),
+            PopupClick::Pass
+        );
+        assert_eq!(
+            popup_click(area, &areas, SLASH_POPUP_WIDTH, 0, 0, &first_row),
+            PopupClick::Pass
+        );
     }
 }
