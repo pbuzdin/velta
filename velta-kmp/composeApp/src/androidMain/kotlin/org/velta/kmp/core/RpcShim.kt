@@ -49,6 +49,19 @@ object RpcShim {
     /** One Dash request line. 0 = queued, -1 = engine is not up. */
     external fun sendDashLine(line: String): Int
 
+    /** Start LAN UDP beacon scanner for waiting Velta CLI/TUI receivers. Returns JSON array. */
+    external fun transferLanScanStart(): String
+    /** Poll discovered LAN receivers as a JSON array. */
+    external fun transferLanScanPoll(): String
+    /** Stop LAN receiver scanner. */
+    external fun transferLanScanStop()
+    /** Connect to a discovered LAN receiver over mutual-TLS iroh QUIC. Returns JSON {sas, receiverName} or {error}. */
+    external fun transferLanConnect(receiverJson: String, senderName: String): String
+    /** Confirm 6-digit SAS and await DCACCEPT1:... handoff. Returns JSON {qr} or {error}. */
+    external fun transferLanConfirm(): String
+    /** Cancel pending LAN transfer handshake. */
+    external fun transferLanCancel()
+
     /**
      * Plaintext bytes of a blob. Core seals attachments at rest under the
      * session key, so image decoders cannot read the file directly; legacy

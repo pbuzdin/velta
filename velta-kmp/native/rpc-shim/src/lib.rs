@@ -33,6 +33,9 @@ mod loop_host;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod dash_host;
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod transfer_host;
 
 /// Engine log line. `p2p.rs` calls this; it is not the core session log.
 /// stderr ALWAYS: in the desktop sidecar (#424) stdout is the RPC channel —
@@ -988,4 +991,79 @@ mod tests {
             "stop consumed the signal"
         );
     }
+}
+
+#[cfg(target_os = "android")]
+fn jni_string_out<'local>(env: &mut JNIEnv<'local>, s: &str) -> jni::sys::jstring {
+    env.new_string(s)
+        .map(|js| js.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_kmp_core_RpcShim_transferLanScanStart<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jni::sys::jstring {
+    let out = transfer_host::scan_start();
+    jni_string_out(&mut env, &out)
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_kmp_core_RpcShim_transferLanScanPoll<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jni::sys::jstring {
+    let out = transfer_host::scan_poll();
+    jni_string_out(&mut env, &out)
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_kmp_core_RpcShim_transferLanScanStop(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    transfer_host::scan_stop();
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_kmp_core_RpcShim_transferLanConnect<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    receiver_json: JString<'local>,
+    sender_name: JString<'local>,
+) -> jni::sys::jstring {
+    let r: String = match env.get_string(&receiver_json) {
+        Ok(s) => s.into(),
+        Err(_) => return jni_string_out(&mut env, r#"{"error":"bad receiver"}"#),
+    };
+    let n: String = match env.get_string(&sender_name) {
+        Ok(s) => s.into(),
+        Err(_) => "Velta".to_string(),
+    };
+    let out = transfer_host::connect(r, n);
+    jni_string_out(&mut env, &out)
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_kmp_core_RpcShim_transferLanConfirm<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jni::sys::jstring {
+    let out = transfer_host::confirm();
+    jni_string_out(&mut env, &out)
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_kmp_core_RpcShim_transferLanCancel(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    transfer_host::cancel();
 }

@@ -191,4 +191,13 @@ interface CorePlatform {
 
     /** Delete the preserved encrypted archive. Never called by convert itself. */
     fun deleteLegacyEncrypted(): Boolean = false
+
+    /** LAN tap + 6-digit SAS confirmation profile transfer (Android JNI shim). */
+    fun lanTransferAvailable(): Boolean = false
+    fun transferLanScanStart(): String = "[]"
+    fun transferLanScanPoll(): String = "[]"
+    fun transferLanScanStop() {}
+    fun transferLanConnect(receiverJson: String, senderName: String): String = """{"error":"unsupported"}"""
+    fun transferLanConfirm(): String = """{"error":"unsupported"}"""
+    fun transferLanCancel() {}
 }

@@ -7181,6 +7181,7 @@ dependencies = [
  "tokio",
  "toml",
  "velta-dbkey",
+ "velta-transfer",
  "zeroize",
 ]
 
@@ -7189,6 +7190,22 @@ name = "velta-dbkey"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+]
+
+[[package]]
+name = "velta-transfer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "data-encoding",
+ "getrandom 0.2.17",
+ "iroh",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2 0.5.10",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

@@ -2,6 +2,8 @@ package org.velta.kmp
 
 import android.content.ComponentName
 import android.content.Context
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import android.content.pm.PackageManager
 import org.velta.kmp.ui.AppIconChoice
 import org.velta.kmp.ui.APP_ICON_PREF
@@ -114,6 +116,35 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
             println("velta-kmp: dash start threw: $t")
             null
         }
+    }
+
+    override fun lanTransferAvailable(): Boolean = RpcShim.available
+
+    override fun transferLanScanStart(): String =
+        if (!RpcShim.available) "[]" else runCatching { RpcShim.transferLanScanStart() }.getOrDefault("[]")
+
+    override fun transferLanScanPoll(): String =
+        if (!RpcShim.available) "[]" else runCatching { RpcShim.transferLanScanPoll() }.getOrDefault("[]")
+
+    override fun transferLanScanStop() {
+        if (RpcShim.available) runCatching { RpcShim.transferLanScanStop() }
+    }
+
+    override fun transferLanConnect(receiverJson: String, senderName: String): String =
+        if (!RpcShim.available) """{"error":"unavailable"}"""
+        else runCatching { RpcShim.transferLanConnect(receiverJson, senderName) }
+            .getOrElse { lanErrorJson(it.message ?: "connect failed") }
+
+    override fun transferLanConfirm(): String =
+        if (!RpcShim.available) """{"error":"unavailable"}"""
+        else runCatching { RpcShim.transferLanConfirm() }
+            .getOrElse { lanErrorJson(it.message ?: "confirm failed") }
+
+    private fun lanErrorJson(message: String): String =
+        JsonObject(mapOf("error" to JsonPrimitive(message))).toString()
+
+    override fun transferLanCancel() {
+        if (RpcShim.available) runCatching { RpcShim.transferLanCancel() }
     }
 
     override fun closeDash() {
