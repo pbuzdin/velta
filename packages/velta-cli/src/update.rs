@@ -608,6 +608,7 @@ fn managed_message(m: &Managed, path: &Path) -> String {
 /// Where the current binary is parked during a Windows swap. Unique per
 /// attempt: a stale parked file still held open by a running instance must
 /// not block the next update by occupying a fixed name (#967).
+#[cfg(windows)]
 fn old_path(exe: &Path) -> PathBuf {
     let mut s = exe.as_os_str().to_owned();
     s.push(format!(".old-{}-{}", std::process::id(), now_unix()));
