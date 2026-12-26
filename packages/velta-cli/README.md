@@ -131,7 +131,7 @@ velta [--data-dir PATH | --desktop-profile] [--account ID] [--db-key-stdin] [--j
                            receive a profile from another Velta device
   tui [--layout auto|split|single]
                            interactive UI (two panes, or one pane on narrow terminals)
-  update [--check] [-y] [--prerelease] [--version TAG] [--force]
+  update [--check] [-y] [--prerelease] [--version TAG] [--force] [--rollback]
                            check for or install a newer Velta CLI release
 ```
 
@@ -240,6 +240,11 @@ The tag version should match the `version` in `packages/velta-cli/Cargo.toml`.
   first renamed to `<name>.old`, which is removed on the next start.
   `--prerelease` also considers pre-releases, and `--version cli-vX.Y.Z`
   installs that exact release, older ones included.
+- **Previous version.** Each update (including one started from the TUI)
+  saves the binary it replaces as `<name>.prev` next to the executable, keeping
+  only one previous copy. **`velta update --rollback`** puts that copy back,
+  offline, and saves the binary it replaced, so running it again undoes the
+  rollback. Without a saved copy it fails with `no previous version saved`.
 - A binary under Homebrew (`/opt/homebrew/`, `Cellar/`) or in a system
   directory (`/usr/bin/`, `/usr/lib/`, Termux's `$PREFIX/bin/`, ...) is not
   replaced; `velta update` says to use the package manager instead. `--force`
