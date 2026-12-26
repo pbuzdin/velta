@@ -599,7 +599,7 @@ do-not-regress rules; dates mark when the lesson was learned.
   `@Name (CODE)` tokens, `/` local command menu (`/new` `/group` `/add`
   `/invite` `/join` `/receive` `/help` `/welcome` `/say`; never auto-run on
   insert; drafts kept on failure; `/new` `/group` `/join` work with zero
-  selected chats), `Velta` window title (`SetTitle("Velta CLI")`) and
+  selected chats), `Velta CLI` window title (`SetTitle("Velta CLI")`) and
   `Velta · Chats` list title, `Ctrl+↑`/`PgUp` older and `Ctrl+↓` newer history
   paging alongside `j`/`k` row selection). Invite QR and `velta qr` now emit
   `https://velta.cc/join/?…` links (same payload rule as
