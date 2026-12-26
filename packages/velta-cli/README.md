@@ -179,13 +179,15 @@ catches corrupted or incomplete downloads. Release assets are not signed yet.
 
 | Key | Action |
 | --- | --- |
-| `j`/`k`, Up/Down | move in the focused pane (chat list or timeline) |
+| `j`/`k`, Up/Down | select chat in chat list, or select a message row (highlighted with the selected-row surface) in message pane |
 | `Tab`, `h`/`l`, Left/Right | switch pane |
 | `i`, `Enter` | compose; `Enter` sends, `Esc` cancels |
 | `g`/`G`, Home/End | jump to top / bottom |
 | `PgUp` | load older messages |
 | `p` | preview the newest image in the open chat (placeholder without graphics); any key closes it |
-| `R` | receive a profile from another device (outside the composer); `Esc` goes back |
+| `r`, `R`, `Ctrl+R` | in message pane: attach selected message as a reply and focus composer; `Esc` cancels the reply first |
+| `@` + text | in composer: mention member autocomplete (`Tab`/`Enter` insert, `Esc` closes) |
+| `P` | receive a profile from another device (outside the composer); `Esc` goes back (`R` on the welcome screen also opens receive) |
 | `L` | cycle the layout: `auto` -> `single` -> `split` -> `auto` |
 | `U` | open the update dialog when the status bar shows `↑ <version> [U]` |
 | `?` | show the help overlay; any key closes it |
@@ -239,6 +241,13 @@ not open the composer and show `read-only chat — cannot send here`.
 
 The bottom of the TUI always shows two lines: the status line (last action or
 error) above a permanent hotkey bar for the focused pane (`?` opens full help).
+
+`@` mentions follow the same format as Velta's other clients (`@Name (CODE) ` when
+a key fingerprint is known, `@Name ` otherwise — `docs/mentions.md`). Typing `@`
+at a word boundary in a group opens suggestions above the composer: bare `@`
+lists everyone only in groups of up to 10 other members, larger groups list
+matches from `@` + one character. Up/Down choose, `Enter`/`Tab` insert, `Esc`
+closes until the next edit.
 
 Mouse is on by default in the chat view: click a chat to select it (click it again
 to focus messages), click the timeline or composer to focus them, and scroll with
@@ -316,7 +325,7 @@ cargo test --manifest-path packages/velta-cli/Cargo.toml -p velta-transfer
 
 ## Transferring a profile from your phone
 
-Run `velta receive`, or press `R` inside `velta tui` (on its welcome screen too):
+Run `velta receive`, or press `P` inside `velta tui` (on its welcome screen `R` also opens it):
 
 ```sh
 velta --data-dir ~/velta-profile receive

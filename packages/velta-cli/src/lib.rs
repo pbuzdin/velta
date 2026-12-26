@@ -4,6 +4,7 @@ pub mod cli;
 pub mod core_client;
 #[cfg(feature = "graphics")]
 pub mod graphics;
+pub mod mentions;
 pub mod qr;
 pub mod receive;
 pub mod relay;

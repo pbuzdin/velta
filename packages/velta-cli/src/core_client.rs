@@ -6,11 +6,11 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context as _, Result};
 use deltachat::accounts::Accounts;
 use deltachat::blob::open_blob;
-use deltachat::chat::{get_chat_msgs, send_text_msg, Chat, ChatId};
+use deltachat::chat::{get_chat_contacts, get_chat_msgs, send_msg, Chat, ChatId};
 use deltachat::chatlist::Chatlist;
 use deltachat::config::Config;
 use deltachat::constants::DC_GCL_NO_SPECIALS;
-use deltachat::contact::Contact;
+use deltachat::contact::{Contact, ContactId};
 use deltachat::context::Context;
 use deltachat::message::{Message, MessageState, MsgId, Viewtype};
 use deltachat::securejoin::get_securejoin_qr;
@@ -454,6 +454,8 @@ pub struct MsgRow {
     pub is_image: bool,
     /// `#m<8hex>` message mention (#924), when the message has an RFC 724 Message-ID.
     pub mention: Option<String>,
+    /// Quoted/replied-to text (`Param::Quote`), when this is a reply.
+    pub quote: Option<String>,
 }
 
 async fn sender_name(ctx: &Context, msg: &Message) -> String {
@@ -484,6 +486,7 @@ pub async fn msg_row(ctx: &Context, msg: &Message) -> MsgRow {
             .ok()
             .flatten()
             .map(|r| format!("#m{r}")),
+        quote: msg.quoted_text().map(|t| sanitize_terminal_text(&t, true)),
     }
 }
 
@@ -591,12 +594,74 @@ pub async fn older_messages(
 }
 
 pub async fn send_text(ctx: &Context, chat: u32, text: String) -> Result<u32> {
+    send_reply(ctx, chat, text, None).await
+}
+
+/// Send text with an optional reply target message id from the same chat.
+pub async fn send_reply(
+    ctx: &Context,
+    chat: u32,
+    text: String,
+    reply_to: Option<u32>,
+) -> Result<u32> {
     let cid = ChatId::new(chat);
     Chat::load_from_db(ctx, cid)
         .await
         .with_context(|| format!("no chat with id {chat}"))?;
-    let id = send_text_msg(ctx, cid, text).await?;
+    let mut m = Message::new_text(text);
+    if let Some(rid) = reply_to {
+        let target = Message::load_from_db_optional(ctx, MsgId::new(rid))
+            .await?
+            .context("the message to reply to no longer exists")?;
+        if target.get_chat_id() != cid {
+            bail!("cannot reply to a message from another chat");
+        }
+        m.set_quote(ctx, Some(&target)).await?;
+    }
+    let id = send_msg(ctx, cid, &mut m).await?;
     Ok(id.to_u32())
+}
+
+/// Group members for `@` mention suggestions (self excluded; code = first
+/// 4 hex chars of fingerprint when a public key exists, else empty).
+pub async fn chat_mention_members(
+    ctx: &Context,
+    chat: u32,
+) -> Result<Vec<crate::mentions::Member>> {
+    let cid = ChatId::new(chat);
+    let chat_obj = Chat::load_from_db(ctx, cid).await?;
+    if chat_obj.get_type() != deltachat::constants::Chattype::Group {
+        return Ok(Vec::new());
+    }
+    let ids = get_chat_contacts(ctx, cid).await?;
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        if id == ContactId::SELF {
+            continue;
+        }
+        let c = Contact::get_by_id(ctx, id).await?;
+        let has_key = c.public_key(ctx).await.ok().flatten().is_some();
+        let code = if has_key {
+            c.fingerprint()
+                .map(|f| {
+                    let h = f.hex();
+                    if h.len() >= 40 {
+                        h[..4].to_string()
+                    } else {
+                        String::new()
+                    }
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        out.push(crate::mentions::Member {
+            id: id.to_u32(),
+            name: sanitize_line(c.get_display_name()),
+            code,
+        });
+    }
+    Ok(out)
 }
 
 /// What became of a message handed to [`send_text`].
@@ -962,5 +1027,89 @@ mod tests {
     fn sizes() {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(120 * 1024), "120 KB");
+    }
+
+    async fn group_with_msg(ctx: &Context, name: &str) -> (u32, u32) {
+        let chat_id = deltachat::chat::create_group(ctx, name)
+            .await
+            .unwrap()
+            .to_u32();
+        let msgs = get_chat_msgs(ctx, ChatId::new(chat_id)).await.unwrap();
+        let msg_id = msgs
+            .iter()
+            .find_map(|it| match it {
+                deltachat::chat::ChatItem::Message { msg_id } => Some(msg_id.to_u32()),
+                _ => None,
+            })
+            .expect("group info message");
+        (chat_id, msg_id)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reply_to_other_chat_message_is_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = Client::open(d.path()).await.unwrap();
+        let id = client.accounts.add_account().await.unwrap();
+        let ctx = client.accounts.get_account(id).unwrap();
+        let (chat_a, msg_a) = group_with_msg(&ctx, "Group A").await;
+        let (chat_b, _) = group_with_msg(&ctx, "Group B").await;
+        assert_ne!(chat_a, chat_b);
+        let before_b = get_chat_msgs(&ctx, ChatId::new(chat_b))
+            .await
+            .unwrap()
+            .len();
+
+        let err = send_reply(&ctx, chat_b, "cross-chat quote".into(), Some(msg_a))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("cannot reply to a message from another chat"),
+            "{err:#}"
+        );
+        assert_eq!(
+            get_chat_msgs(&ctx, ChatId::new(chat_b))
+                .await
+                .unwrap()
+                .len(),
+            before_b,
+            "rejected cross-chat reply must not add a message"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reply_to_deleted_message_is_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = Client::open(d.path()).await.unwrap();
+        let id = client.accounts.add_account().await.unwrap();
+        let ctx = client.accounts.get_account(id).unwrap();
+        let (chat_a, msg_a) = group_with_msg(&ctx, "Group A").await;
+
+        deltachat::message::delete_msgs(&ctx, &[MsgId::new(msg_a)])
+            .await
+            .unwrap();
+        assert!(Message::load_from_db_optional(&ctx, MsgId::new(msg_a))
+            .await
+            .unwrap()
+            .is_none());
+        let after_delete = get_chat_msgs(&ctx, ChatId::new(chat_a))
+            .await
+            .unwrap()
+            .len();
+
+        let err = send_reply(&ctx, chat_a, "quote deleted".into(), Some(msg_a))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("the message to reply to no longer exists"),
+            "{err:#}"
+        );
+        assert_eq!(
+            get_chat_msgs(&ctx, ChatId::new(chat_a))
+                .await
+                .unwrap()
+                .len(),
+            after_delete,
+            "rejected deleted-target reply must not add a message"
+        );
     }
 }

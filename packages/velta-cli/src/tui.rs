@@ -72,12 +72,21 @@ enum Focus {
     Compose,
 }
 
+#[derive(Clone, Debug)]
+struct ReplyTarget {
+    msg_id: u32,
+    from: String,
+    preview: String,
+}
+
 struct App {
     chats: Vec<ChatRow>,
     chat_state: ListState,
     msgs: Vec<MsgRow>,
     /// Lines scrolled up from the bottom of the timeline.
     scroll_up: usize,
+    /// Explicitly selected message row in the timeline (`None` = follow newest / wheel scroll).
+    msg_selected: Option<usize>,
     focus: Focus,
     composer: String,
     /// Chat the text in `composer` belongs to.
@@ -85,6 +94,12 @@ struct App {
     /// Unsent drafts of chats that are not open, keyed by chat id, so a
     /// draft can never follow the selection into another chat.
     drafts: HashMap<u32, String>,
+    reply_to: Option<ReplyTarget>,
+    /// Mention candidates for `members_chat` (cached per open chat).
+    members: Vec<crate::mentions::Member>,
+    members_chat: Option<u32>,
+    mention_sel: usize,
+    mention_dismissed: bool,
     status: String,
     account: Option<u32>,
     graphics_on: bool,
@@ -260,10 +275,16 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         chat_state: ListState::default(),
         msgs: Vec::new(),
         scroll_up: 0,
+        msg_selected: None,
         focus: Focus::Chats,
         composer: String::new(),
         composer_chat: None,
         drafts: HashMap::new(),
+        reply_to: None,
+        members: Vec::new(),
+        members_chat: None,
+        mention_sel: 0,
+        mention_dismissed: false,
         status: String::new(),
         account: cli.account,
         graphics_on,
@@ -660,6 +681,10 @@ fn sync_composer_chat(app: &mut App) {
     if selected == app.composer_chat {
         return;
     }
+    app.reply_to = None;
+    app.msg_selected = None;
+    app.mention_sel = 0;
+    app.mention_dismissed = false;
     if let Some(prev) = app.composer_chat {
         let text = std::mem::take(&mut app.composer);
         if text.is_empty() {
@@ -702,11 +727,24 @@ async fn reload_chats(app: &mut App, client: &Client) -> Result<()> {
 async fn reload_msgs(app: &mut App, client: &Client) -> Result<()> {
     let Some(chat) = selected_chat(app).map(|c| c.id) else {
         app.msgs.clear();
+        app.msg_selected = None;
         return Ok(());
     };
+    let prev_sel_id = app.msg_selected.and_then(|i| app.msgs.get(i)).map(|m| m.id);
     let ctx = client.context(app.account)?;
     let want = app.msgs.len().max(PAGE);
     app.msgs = core_client::messages(&ctx, chat, want, None).await?;
+    if app.msg_selected.is_some() {
+        app.msg_selected = prev_sel_id
+            .and_then(|id| app.msgs.iter().position(|m| m.id == id))
+            .or_else(|| app.msgs.len().checked_sub(1));
+    }
+    if app.members_chat != Some(chat) {
+        app.members = core_client::chat_mention_members(&ctx, chat)
+            .await
+            .unwrap_or_default();
+        app.members_chat = Some(chat);
+    }
     Ok(())
 }
 
@@ -723,8 +761,12 @@ async fn load_older(app: &mut App, client: &Client) -> Result<()> {
         app.status = "start of chat".into();
         return Ok(());
     }
+    let added = older.len();
     older.append(&mut app.msgs);
     app.msgs = older;
+    if let Some(s) = app.msg_selected {
+        app.msg_selected = Some(s + added);
+    }
     Ok(())
 }
 
@@ -861,13 +903,13 @@ async fn event_loop(
             ev = input.next() => {
                 match ev {
                     Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => {
-                        // R outside the composer and a preview: receive a
-                        // profile from another device.
+                        // P outside the composer and a preview: receive a
+                        // profile from another device (`R` is reply now).
                         if app.focus != Focus::Compose
                             && app.preview.is_none()
                             && !app.show_help
                             && app.update_modal.is_none()
-                            && key.code == KeyCode::Char('R')
+                            && key.code == KeyCode::Char('P')
                             && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
                         {
                             match receive_overlay(term, client, &mut app.status).await? {
@@ -881,6 +923,10 @@ async fn event_loop(
                                     app.composer.clear();
                                     app.composer_chat = None;
                                     app.drafts.clear();
+                                    app.reply_to = None;
+                                    app.msg_selected = None;
+                                    app.members.clear();
+                                    app.members_chat = None;
                                     client.accounts.start_io().await;
                                     reload_chats(app, client).await?;
                                     reload_msgs(app, client).await?;
@@ -1024,6 +1070,8 @@ fn handle_paste(app: &mut App, text: &str) {
         text.chars()
             .filter(|c| matches!(c, '\n' | '\t') || !c.is_control()),
     );
+    app.mention_dismissed = false;
+    app.mention_sel = 0;
 }
 
 /// Does this key type its character? Ctrl+X and Alt+X do not, but AltGr
@@ -1110,6 +1158,68 @@ fn request_compose(app: &mut App) {
     }
 }
 
+/// Move the selected message row in the timeline (like the chat list).
+fn move_msg_selection(app: &mut App, delta: isize) {
+    let n = app.msgs.len();
+    if n == 0 {
+        app.msg_selected = None;
+        return;
+    }
+    let cur = app.msg_selected.map(|i| i as isize).unwrap_or(n as isize);
+    app.msg_selected = Some((cur + delta).clamp(0, n as isize - 1) as usize);
+}
+
+/// Attach the selected (or newest) message as a reply banner and open composer.
+fn attach_reply_selected(app: &mut App) {
+    if !can_compose_selected(app) {
+        request_compose(app);
+        return;
+    }
+    let idx = app
+        .msg_selected
+        .unwrap_or_else(|| app.msgs.len().saturating_sub(1));
+    if let Some(m) = app.msgs.get(idx) {
+        let preview: String = m
+            .text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(48)
+            .collect();
+        app.reply_to = Some(ReplyTarget {
+            msg_id: m.id,
+            from: m.from.clone(),
+            preview,
+        });
+        app.mention_dismissed = true;
+        request_compose(app);
+    }
+}
+
+fn mention_candidates_for(app: &App) -> Vec<crate::mentions::Member> {
+    if app.mention_dismissed || app.focus != Focus::Compose {
+        return Vec::new();
+    }
+    let Some((_, q)) = crate::mentions::mention_query(&app.composer) else {
+        return Vec::new();
+    };
+    crate::mentions::mention_candidates(&app.members, &q)
+}
+
+fn complete_mention(app: &mut App, candidates: &[crate::mentions::Member]) {
+    if candidates.is_empty() {
+        return;
+    }
+    let Some((start, _)) = crate::mentions::mention_query(&app.composer) else {
+        return;
+    };
+    let idx = app.mention_sel.min(candidates.len() - 1);
+    let token = crate::mentions::mention_token(&candidates[idx]);
+    app.composer.replace_range(start.., &token);
+    app.mention_sel = 0;
+}
+
 async fn handle_key(
     app: &mut App,
     client: &Client,
@@ -1135,23 +1245,55 @@ async fn handle_key(
         return Ok(());
     }
     if app.focus == Focus::Compose {
+        // Mention suggestion list takes keys before Enter-to-send (docs/mentions.md).
+        let candidates = mention_candidates_for(app);
+        if !candidates.is_empty() {
+            match key.code {
+                KeyCode::Down => {
+                    app.mention_sel = (app.mention_sel + 1) % candidates.len();
+                    return Ok(());
+                }
+                KeyCode::Up => {
+                    app.mention_sel = (app.mention_sel + candidates.len() - 1) % candidates.len();
+                    return Ok(());
+                }
+                KeyCode::Tab | KeyCode::Enter => {
+                    complete_mention(app, &candidates);
+                    return Ok(());
+                }
+                KeyCode::Esc => {
+                    app.mention_dismissed = true;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         match key.code {
-            KeyCode::Esc => app.focus = Focus::Timeline,
+            KeyCode::Esc => {
+                // Esc cancels an attached reply first; a second Esc leaves the composer.
+                if app.reply_to.take().is_none() {
+                    app.focus = Focus::Timeline;
+                }
+            }
             KeyCode::Enter => {
                 if !can_compose_selected(app) {
                     app.status = "read-only chat — message not sent".into();
                     app.focus = Focus::Timeline;
+                    app.reply_to = None;
                     return Ok(());
                 }
                 sync_composer_chat(app);
                 let text = std::mem::take(&mut app.composer);
+                let reply_id = app.reply_to.as_ref().map(|r| r.msg_id);
                 if !text.trim().is_empty() {
+                    app.reply_to = None;
+                    app.mention_dismissed = false;
                     if let (Some(chat), Ok(ctx)) = (
                         selected_chat(app).map(|c| c.id),
                         client.context(app.account),
                     ) {
                         app.pending_send = None;
-                        match core_client::send_text(&ctx, chat, text).await {
+                        match core_client::send_reply(&ctx, chat, text, reply_id).await {
                             // Queued is not sent: say so until the relay accepts it.
                             Ok(id) => match core_client::send_outcome(&ctx, id).await {
                                 Ok(SendOutcome::Delivered) => {
@@ -1171,6 +1313,7 @@ async fn handle_key(
                             Err(e) => app.status = format!("send failed: {e:#}"),
                         }
                         reload_msgs(app, client).await?;
+                        app.msg_selected = None;
                         app.scroll_up = 0;
                     }
                 }
@@ -1178,10 +1321,25 @@ async fn handle_key(
             }
             KeyCode::Backspace => {
                 app.composer.pop();
+                app.mention_sel = 0;
+                app.mention_dismissed = false;
             }
-            KeyCode::Char(c) if !c.is_control() && types_text(&key) => app.composer.push(c),
+            KeyCode::Char(c) if !c.is_control() && types_text(&key) => {
+                app.composer.push(c);
+                app.mention_sel = 0;
+                app.mention_dismissed = false;
+            }
             _ => {}
         }
+        return Ok(());
+    }
+
+    // `r`, `R`, and `Ctrl+R` attach the selected message as a reply.
+    if app.focus == Focus::Timeline
+        && matches!(key.code, KeyCode::Char('r') | KeyCode::Char('R'))
+        && !key.modifiers.contains(KeyModifiers::ALT)
+    {
+        attach_reply_selected(app);
         return Ok(());
     }
 
@@ -1204,7 +1362,7 @@ async fn handle_key(
                     reload_msgs(app, client).await?;
                 }
             }
-            _ => app.scroll_up = app.scroll_up.saturating_sub(1),
+            _ => move_msg_selection(app, 1),
         },
         KeyCode::Up | KeyCode::Char('k') => match app.focus {
             Focus::Chats => {
@@ -1216,7 +1374,7 @@ async fn handle_key(
                     reload_msgs(app, client).await?;
                 }
             }
-            _ => app.scroll_up += 1,
+            _ => move_msg_selection(app, -1),
         },
         KeyCode::PageUp => {
             if app.focus != Focus::Chats {
@@ -1233,7 +1391,7 @@ async fn handle_key(
                 }
             } else {
                 load_older(app, client).await?;
-                app.scroll_up = usize::MAX / 2;
+                app.msg_selected = Some(0);
             }
         }
         KeyCode::Char('G') | KeyCode::End => {
@@ -1244,6 +1402,7 @@ async fn handle_key(
                     reload_msgs(app, client).await?;
                 }
             } else {
+                app.msg_selected = app.msgs.len().checked_sub(1);
                 app.scroll_up = 0;
             }
         }
@@ -1305,9 +1464,9 @@ fn composer_rows(text: &str, width: u16) -> usize {
         .max(1)
 }
 
-fn timeline_lines(app: &App) -> Vec<Line<'static>> {
+fn msg_lines(m: &MsgRow) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    for m in &app.msgs {
+    {
         let secs = m.timestamp.rem_euclid(86_400);
         lines.push(Line::from(vec![
             Span::styled(m.from.clone(), theme_base().add_modifier(Modifier::BOLD)),
@@ -1321,6 +1480,14 @@ fn timeline_lines(app: &App) -> Vec<Line<'static>> {
                     .trim_end()
             )),
         ]));
+        if let Some(q) = &m.quote {
+            let first = q.lines().next().unwrap_or("");
+            let snippet: String = first.chars().take(80).collect();
+            lines.push(Line::from(Span::styled(
+                format!("  \u{2502} {snippet}"),
+                theme_dim(),
+            )));
+        }
         if let Some(a) = &m.attachment {
             lines.push(Line::from(format!("  {a}")));
         }
@@ -1330,6 +1497,84 @@ fn timeline_lines(app: &App) -> Vec<Line<'static>> {
         lines.push(Line::default());
     }
     lines
+}
+
+const MENTION_VISIBLE: usize = 5;
+
+fn mention_window(sel: usize, count: usize) -> usize {
+    let visible = count.min(MENTION_VISIBLE);
+    if count <= MENTION_VISIBLE || sel < visible {
+        0
+    } else {
+        (sel + 1 - visible).min(count - visible)
+    }
+}
+
+fn mention_popup_rect(area: Rect, areas: &TuiAreas, count: usize) -> Rect {
+    let visible = count.min(MENTION_VISIBLE);
+    let w = area.width.min(44);
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    let wanted_h = (visible as u16) + 2;
+    let room_above = areas.composer.y.saturating_sub(areas.chat_outer.y + 1);
+    let h = if room_above >= wanted_h {
+        wanted_h
+    } else {
+        wanted_h.min(area.height)
+    };
+    let y = if room_above >= wanted_h {
+        areas.composer.y.saturating_sub(h)
+    } else {
+        area.y + (area.height.saturating_sub(h)) / 2
+    };
+    Rect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
+}
+
+fn draw_mention_popup(
+    f: &mut ratatui::Frame,
+    candidates: &[crate::mentions::Member],
+    sel: usize,
+    rect: Rect,
+) {
+    Clear.render(rect, f.buffer_mut());
+    let sel = sel.min(candidates.len().saturating_sub(1));
+    let start = mention_window(sel, candidates.len());
+    let end = (start + MENTION_VISIBLE).min(candidates.len());
+    let lines: Vec<Line> = candidates[start..end]
+        .iter()
+        .map(|m| {
+            Line::from(vec![
+                Span::raw(format!(" {}", m.name)),
+                Span::styled(format!("  {}", m.code), Style::default().fg(TEXT_DIM)),
+            ])
+        })
+        .collect();
+    let inner = Rect {
+        x: rect.x + 1,
+        y: rect.y + 1,
+        width: rect.width.saturating_sub(2),
+        height: rect.height.saturating_sub(2),
+    };
+    f.render_widget(
+        Paragraph::new(lines).style(theme_base()).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Mention (↑↓ Tab/Enter, Esc) ")
+                .style(theme_base())
+                .border_style(theme_focus_border()),
+        ),
+        rect,
+    );
+    if sel >= start && sel < end && inner.height > 0 {
+        f.buffer_mut().set_style(
+            Rect::new(inner.x, inner.y + (sel - start) as u16, inner.width, 1),
+            theme_selected(),
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1812,6 +2057,27 @@ async fn handle_mouse(app: &mut App, client: &Client, area: Rect, ev: MouseEvent
         return Ok(());
     }
     let areas = app_areas(app, area);
+    let candidates = mention_candidates_for(app);
+    if !candidates.is_empty() {
+        let rect = mention_popup_rect(area, &areas, candidates.len());
+        if matches!(ev.kind, MouseEventKind::Down(MouseButton::Left)) {
+            if rect_has(rect, ev.column, ev.row) {
+                let sel = app.mention_sel.min(candidates.len() - 1);
+                let start = mention_window(sel, candidates.len());
+                let visible = (candidates.len() - start).min(MENTION_VISIBLE) as u16;
+                let inner_y = rect.y + 1;
+                if ev.row >= inner_y && ev.row < inner_y + visible {
+                    let idx = start + (ev.row - inner_y) as usize;
+                    if idx < candidates.len() {
+                        app.mention_sel = idx;
+                        complete_mention(app, &candidates);
+                    }
+                }
+                return Ok(());
+            }
+            app.mention_dismissed = true;
+        }
+    }
     match ev.kind {
         MouseEventKind::Down(MouseButton::Left) => {
             match mouse_click_action(app, &areas, ev.column, ev.row) {
@@ -1847,8 +2113,10 @@ async fn handle_mouse(app: &mut App, client: &Client, area: Rect, ev: MouseEvent
                     select_chat_at(app, client, next).await?;
                 }
             } else if up {
+                app.msg_selected = None;
                 app.scroll_up = app.scroll_up.saturating_add(3);
             } else {
+                app.msg_selected = None;
                 app.scroll_up = app.scroll_up.saturating_sub(3);
             }
         }
@@ -1877,20 +2145,22 @@ fn hotkey_line(app: &App, width: u16) -> String {
     if width < SPLIT_MIN_WIDTH {
         return match app.focus {
             Focus::Compose => "Enter send  Esc back  Ctrl+C quit".into(),
-            Focus::Chats => "\u{2191}\u{2193} select  Enter open  R receive  ? help  q quit".into(),
-            Focus::Timeline if app.single_pane() => "Esc chats  i write  R receive  ? help".into(),
-            Focus::Timeline => "i write  R receive  PgUp older  ? help".into(),
+            Focus::Chats => "\u{2191}\u{2193} select  Enter open  P receive  ? help  q quit".into(),
+            Focus::Timeline if app.single_pane() => "Esc chats  i write  R reply  ? help".into(),
+            Focus::Timeline => "i write  R reply  ? help".into(),
         };
     }
     match app.focus {
-        Focus::Compose => "Enter send  Esc back  Ctrl+C quit".into(),
-        Focus::Chats => "j/k move  Tab pane  Enter/i write  R receive  L layout  ? help  q quit".into(),
+        Focus::Compose => "Enter send  Esc back  @ mention  Ctrl+C quit".into(),
+        Focus::Chats => {
+            "j/k move  Tab pane  Enter/i write  P receive  L layout  ? help  q quit".into()
+        }
         Focus::Timeline if app.single_pane() => {
-            "Esc chats  i write  \u{2191}\u{2193} scroll  PgUp older  R receive  ? help  q quit".into()
+            "Esc chats  \u{2191}\u{2193} select  i write  R reply  PgUp older  ? help  q quit"
+                .into()
         }
         Focus::Timeline => {
-            "\u{2191}\u{2193} scroll  Tab pane  i write  PgUp older  p preview  R receive  L layout  ? help  q quit"
-                .into()
+            "\u{2191}\u{2193} select  i write  R reply  PgUp older  Tab pane  ? help  q quit".into()
         }
     }
 }
@@ -1919,19 +2189,20 @@ fn popup_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
 }
 
 const HELP_LINES: &[&str] = &[
-    "j/k, \u{2191}/\u{2193}   move in the focused pane",
-    "Tab, h/l    switch pane",
-    "i           compose; Enter sends, Esc leaves the composer",
-    "Enter       compose (split); open the chat (single pane, chat list)",
-    "Esc, b      single pane: back from the chat to the chat list",
-    "g/G         jump to top / bottom",
-    "PgUp        load older messages",
-    "p           preview the newest image",
-    "R           receive a profile from another device",
-    "L           layout: auto -> single -> split",
-    "U           update available: open the update dialog",
-    "?           this help",
-    "q, Ctrl+C   quit",
+    "\u{2191}\u{2193}/j/k  select chat or message row",
+    "Tab, h/l  switch pane",
+    "i  compose (Enter sends, Esc leaves)",
+    "r/R/Ctrl+R  reply to selected message",
+    "Esc  cancel reply, then leave composer",
+    "@...  mention member (Tab/Enter insert)",
+    "Enter  open chat (single) / compose",
+    "Esc, b  back to chats (single pane)",
+    "g/G  jump top / bottom  PgUp older",
+    "p  preview newest image",
+    "P  receive a profile from another device",
+    "L  layout: auto -> single -> split",
+    "U  update dialog when available",
+    "?  help    q, Ctrl+C  quit",
     "",
     "--layout auto|split|single",
     "auto: one pane below 80 columns, split from 80",
@@ -2071,7 +2342,13 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
                 ),
             }
         } else {
-            let lines = timeline_lines(app);
+            let groups: Vec<Vec<Line>> = app.msgs.iter().map(msg_lines).collect();
+            let mut lines: Vec<Line> = Vec::new();
+            let mut starts = Vec::with_capacity(groups.len());
+            for g in &groups {
+                starts.push(lines.len());
+                lines.extend(g.iter().cloned());
+            }
             let height = inner.height as usize;
             // Count rows after wrapping: a long message takes several rows, and
             // counting logical lines left the newest messages below the view.
@@ -2079,25 +2356,59 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
                 .wrap(Wrap { trim: false })
                 .line_count(inner.width.max(1));
             let max_scroll = total.saturating_sub(height);
-            let up = app.scroll_up.min(max_scroll);
-            app.scroll_up = up;
-            let offset = max_scroll - up;
+            let mut offset = max_scroll - app.scroll_up.min(max_scroll);
+            let mut highlight: Option<(usize, usize)> = None;
+            if let Some(sel) = app.msg_selected.filter(|s| *s < groups.len()) {
+                let start = starts[sel];
+                let end = start + groups[sel].len().saturating_sub(1).max(1);
+                let wrapped_start = Paragraph::new(lines[..start].to_vec())
+                    .wrap(Wrap { trim: false })
+                    .line_count(inner.width.max(1));
+                let wrapped_end = Paragraph::new(lines[..end].to_vec())
+                    .wrap(Wrap { trim: false })
+                    .line_count(inner.width.max(1));
+                if wrapped_start < offset {
+                    offset = wrapped_start.min(max_scroll);
+                } else if wrapped_end > offset + height {
+                    offset = wrapped_end.saturating_sub(height).min(max_scroll);
+                }
+                app.scroll_up = max_scroll - offset;
+                highlight = Some((wrapped_start, wrapped_end));
+            }
             let para = Paragraph::new(lines)
                 .style(theme_base())
                 .wrap(Wrap { trim: false })
                 .scroll((offset.min(u16::MAX as usize) as u16, 0));
             f.render_widget(para, inner);
+            if let Some((ws, we)) = highlight {
+                let top = (ws as isize - offset as isize).max(0) as usize;
+                let bot = (we as isize - offset as isize).clamp(top as isize, inner.height as isize)
+                    as usize;
+                if bot > top {
+                    f.buffer_mut().set_style(
+                        Rect::new(
+                            inner.x,
+                            inner.y + top as u16,
+                            inner.width,
+                            (bot - top) as u16,
+                        ),
+                        theme_selected(),
+                    );
+                }
+            }
         }
     }
 
     if areas.show_composer {
         let read_only = selected_chat(app).is_some_and(|c| !c.can_send);
-        let composer_title = if read_only {
-            " Read-only (cannot send) "
+        let composer_title = if let Some(r) = &app.reply_to {
+            format!(" Reply to {}: {} (Esc cancels) ", r.from, r.preview)
+        } else if read_only {
+            " Read-only (cannot send) ".to_string()
         } else if app.focus == Focus::Compose {
-            " Compose (Enter send, Esc cancel) "
+            " Compose (Enter send, Esc cancel) ".to_string()
         } else {
-            " Compose (i) "
+            " Compose (i) ".to_string()
         };
         let composer = Paragraph::new(app.composer.clone())
             .style(theme_base())
@@ -2142,6 +2453,11 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         None => f.render_widget(Paragraph::new(hints).style(theme_dim()), areas.hints),
     }
 
+    let mention_items = mention_candidates_for(app);
+    if !mention_items.is_empty() && app.preview.is_none() && areas.show_composer {
+        let rect = mention_popup_rect(area, &areas, mention_items.len());
+        draw_mention_popup(f, &mention_items, app.mention_sel, rect);
+    }
     if app.show_help {
         draw_help(f);
     }
@@ -2296,12 +2612,19 @@ mod tests {
                 image_path: None,
                 is_image: true,
                 mention: Some("#m3f9a1c02".into()),
+                quote: None,
             }],
             scroll_up: 0,
+            msg_selected: None,
             focus: Focus::Chats,
             composer: String::new(),
             composer_chat: None,
             drafts: HashMap::new(),
+            reply_to: None,
+            members: Vec::new(),
+            members_chat: None,
+            mention_sel: 0,
+            mention_dismissed: false,
             status: String::new(),
             account: None,
             graphics_on: false,
@@ -2596,6 +2919,7 @@ mod tests {
                 image_path: None,
                 is_image: false,
                 mention: None,
+                quote: None,
             })
             .collect();
         let text = render(&mut app);
@@ -3057,7 +3381,7 @@ mod tests {
         assert!(
             rows[35].contains("L layout")
                 && rows[35].contains("? help")
-                && rows[35].contains("R receive"),
+                && rows[35].contains("P receive"),
             "{}",
             rows[35]
         );
@@ -3377,5 +3701,165 @@ mod tests {
             "hints row: {}",
             row(29)
         );
+    }
+
+    fn push_test_msg(app: &mut App, id: u32, text: &str) {
+        app.msgs.push(MsgRow {
+            id,
+            chat_id: 10,
+            from: "Bob".into(),
+            outgoing: false,
+            timestamp: 1_700_000_100,
+            text: text.into(),
+            attachment: None,
+            image_path: None,
+            is_image: false,
+            mention: None,
+            quote: None,
+        });
+    }
+
+    #[test]
+    fn message_row_selection_moves_and_highlights_wrapped_rows() {
+        let mut app = sample_app();
+        app.msgs.clear();
+        push_test_msg(&mut app, 1, "first body");
+        push_test_msg(&mut app, 2, "second body");
+        app.msgs[1].quote = Some("quoted line".into());
+        push_test_msg(&mut app, 3, "third body");
+        assert_eq!(app.msg_selected, None);
+        move_msg_selection(&mut app, -1);
+        assert_eq!(app.msg_selected, Some(2));
+        move_msg_selection(&mut app, -1);
+        assert_eq!(app.msg_selected, Some(1));
+
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let screen: Vec<String> = buf
+            .content()
+            .chunks(100)
+            .map(|row| row.iter().map(|c| c.symbol()).collect())
+            .collect();
+        assert!(
+            screen.iter().any(|r| r.contains("\u{2502} quoted line")),
+            "{screen:?}"
+        );
+        let found_row = screen
+            .iter()
+            .position(|r| r.contains("second body"))
+            .unwrap();
+        let areas = app_areas(&app, Rect::new(0, 0, 100, 30));
+        let cx = areas.chat_inner.x as usize + 2;
+        assert_eq!(buf.content()[found_row * 100 + cx].bg, BG_SELECTED);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reply_attach_esc_cancels_banner_before_leaving_composer() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Timeline;
+        app.msg_selected = Some(0);
+        attach_reply_selected(&mut app);
+        assert_eq!(app.focus, Focus::Compose);
+        assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(1));
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let s: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(s.contains("Reply to Alice"), "{s}");
+
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        handle_key(
+            &mut app,
+            &client,
+            esc,
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(app.reply_to.is_none(), "first Esc clears reply banner");
+        assert_eq!(app.focus, Focus::Compose, "first Esc keeps composer open");
+        handle_key(
+            &mut app,
+            &client,
+            esc,
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.focus, Focus::Timeline, "second Esc leaves composer");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mention_popup_enter_inserts_token_instead_of_sending() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer = "hi @al".into();
+        app.members = vec![crate::mentions::Member {
+            id: 2,
+            name: "Alice".into(),
+            code: "C0FE".into(),
+        }];
+        assert_eq!(mention_candidates_for(&app).len(), 1);
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let s: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(s.contains("Mention"), "{s}");
+
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.composer, "hi @Alice (C0FE) ");
+        assert_eq!(app.focus, Focus::Compose);
+        assert!(
+            mention_candidates_for(&app).is_empty(),
+            "popup closes after insert"
+        );
+
+        app.composer = "@al".into();
+        assert_eq!(mention_candidates_for(&app).len(), 1);
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(mention_candidates_for(&app).is_empty());
+        assert_eq!(
+            app.focus,
+            Focus::Compose,
+            "Esc on mention popup stays in composer"
+        );
+        assert_eq!(app.composer, "@al");
     }
 }
