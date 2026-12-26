@@ -1667,12 +1667,19 @@ async fn handle_key(
                 }
             }
             KeyCode::Enter => {
-                if let Some(parsed) = crate::slash::parse_local_command(&app.composer) {
-                    match parsed {
-                        Ok(cmd) => run_local_command(app, client, cmd).await,
-                        Err(msg) => app.status = msg,
+                // A multi-line paste is message text even when its first line
+                // parses as a command: `/add a@b\n<long note>` must not
+                // perform the membership add from the paste's first token nor
+                // discard the rest of the paste (#964). Typed input never
+                // contains newlines — Enter sends instead of inserting one.
+                if !app.composer.contains('\n') {
+                    if let Some(parsed) = crate::slash::parse_local_command(&app.composer) {
+                        match parsed {
+                            Ok(cmd) => run_local_command(app, client, cmd).await,
+                            Err(msg) => app.status = msg,
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
                 if !can_compose_selected(app) {
                     app.status = "read-only chat — message not sent".into();
@@ -5096,6 +5103,67 @@ mod tests {
         assert_eq!(app.focus, Focus::Compose);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn multiline_paste_starting_with_a_command_sends_as_text() {
+        // #964: `/add a@b\n<long note>` must not perform the membership add
+        // from the paste's first token nor drop the note — it is a message.
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer_chat = Some(10);
+        app.composer = "/add bob@example.org\nthe rest of my long note".into();
+        app.reply_to = Some(ReplyTarget {
+            msg_id: 42,
+            from: "Alice".into(),
+            preview: "orig".into(),
+        });
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        // The command path would answer "select a chat first for /add"; the
+        // paste went down the message path instead (no account → send not
+        // attempted) and both the draft and the reply target survive.
+        assert!(
+            !app.status.contains("/add"),
+            "paste must be sent as text: {}",
+            app.status
+        );
+        assert_eq!(
+            app.composer,
+            "/add bob@example.org\nthe rest of my long note"
+        );
+        assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(42));
+
+        // Same for a multi-line /say paste: text, not the command.
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer_chat = Some(10);
+        app.composer = "/say line one\nline two".into();
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !app.status.contains("/say"),
+            "paste must be sent as text: {}",
+            app.status
+        );
+        assert_eq!(app.composer, "/say line one\nline two");
+    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn slash_error_statuses_strip_escape_codes() {
         let d = tempfile::tempdir().unwrap();
