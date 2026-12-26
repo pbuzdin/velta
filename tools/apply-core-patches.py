@@ -16078,7 +16078,17 @@ pub(crate) async fn set_msg_reaction_if_present(
 }
 """,
         where="replace",
-        text="""    #[test]
+        text="""        // MDN request was ignored, but reaction was not.
+        let reactions = get_msg_reactions(bob, bob_msg.id).await?;
+        assert_eq!(reactions.by_contact.len(), 1);
+        assert_eq!(reactions.frequencies.len(), 1);
+        assert_eq!(reactions.frequencies[0].reaction.as_str(), "👀");
+        assert_eq!(reactions.frequencies[0].count, 1);
+
+        Ok(())
+    }
+
+    #[test]
     fn test_reaction_note_sanitize_bounds() {
         assert_eq!(sanitize_reaction_note(""), None);
         assert_eq!(sanitize_reaction_note("   \\r\\n\\t  "), None);
@@ -16237,7 +16247,7 @@ So clean  ",
             .set(Param::VeltaReactionNote, "Legacy chip note");
         legacy_rx.in_reply_to = Some(orig.rfc724_mid.clone());
         legacy_rx.hidden = true;
-        send_msg(bob, alice_chat.id, &mut legacy_rx).await?;
+        send_msg(bob, bob_msg.chat_id, &mut legacy_rx).await?;
         let legacy_sent = bob.pop_sent_msg().await;
         receive_imf(alice, legacy_sent.payload().as_bytes(), false).await?;
         let alice_rl = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;

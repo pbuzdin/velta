@@ -1704,7 +1704,7 @@ So clean  ",
             .set(Param::VeltaReactionNote, "Legacy chip note");
         legacy_rx.in_reply_to = Some(orig.rfc724_mid.clone());
         legacy_rx.hidden = true;
-        send_msg(bob, alice_chat.id, &mut legacy_rx).await?;
+        send_msg(bob, bob_msg.chat_id, &mut legacy_rx).await?;
         let legacy_sent = bob.pop_sent_msg().await;
         receive_imf(alice, legacy_sent.payload().as_bytes(), false).await?;
         let alice_rl = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
