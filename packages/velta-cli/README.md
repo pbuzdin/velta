@@ -183,12 +183,13 @@ catches corrupted or incomplete downloads. Release assets are not signed yet.
 | `Tab`, `h`/`l`, Left/Right | switch pane |
 | `i`, `Enter` | compose; `Enter` sends, `Esc` cancels |
 | `g`/`G`, Home/End | jump to top / bottom |
-| `PgUp` | load older messages |
+| `Ctrl+Up`, `PgUp` | load and scroll older messages (history paging; `j`/`k` only moves the selected row) |
+| `Ctrl+Down` | scroll back to newer messages |
 | `p` | preview the newest image in the open chat (placeholder without graphics); any key closes it |
 | `r`, `R`, `Ctrl+R` | in message pane: attach selected message as a reply and focus composer; `Esc` cancels the reply first |
 | `@` + text | in composer: mention member autocomplete (`Tab`/`Enter` insert, `Esc` closes) |
 | `P` | receive a profile from another device (outside the composer); `Esc` goes back (`R` on the welcome screen also opens receive) |
-| `n` | open composer pre-filled with `/new ` to start a chat (draft-safe) |
+| `n` | open composer pre-filled with `/new ` to start a chat (draft-safe; respects read-only chats, works with zero chats) |
 | `I` | show invite QR for the current chat (`Esc`/`Enter`/`q` or click closes) |
 | `/` | command menu autocomplete (in composer when text starts with `/`) |
 | `L` | cycle the layout: `auto` -> `single` -> `split` -> `auto` |

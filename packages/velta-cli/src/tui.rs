@@ -1085,14 +1085,21 @@ fn types_text(key: &KeyEvent) -> bool {
 /// Returns true when the key was handled.
 /// Open the slash composer pre-filled with a command prefix (never clobbering
 /// an existing non-empty draft).
-/// Prefill `/new ` in the composer; `/new` works even with zero chats, so do
-/// not route through `request_compose` (which requires a selected chat).
+/// Prefill `/new ` in the composer. Works with zero chats (`selected_chat` None),
+/// while a selected read-only chat keeps `request_compose`'s refusal.
 fn open_slash_prefill(app: &mut App, prefix: &str) {
     if !app.composer.trim().is_empty() {
         app.status = "clear or send the current draft first, or use a / command directly".into();
         return;
     }
-    app.focus = Focus::Compose;
+    if selected_chat(app).is_some() {
+        request_compose(app);
+        if app.focus != Focus::Compose {
+            return;
+        }
+    } else {
+        app.focus = Focus::Compose;
+    }
     app.composer = prefix.to_string();
     app.composer_chat = selected_chat(app).map(|c| c.id);
     app.slash_sel = 0;
@@ -1376,7 +1383,7 @@ async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::Lo
                     app.scroll_up = 0;
                     app.focus = Focus::Timeline;
                 }
-                Err(e) => app.status = format!("send failed: {e:#}"),
+                Err(e) => app.status = format!("send failed: {}", sanitize_line(&format!("{e:#}"))),
             }
         }
         LocalCmd::NewChat { addr, name } => {
@@ -1415,7 +1422,10 @@ async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::Lo
                         )
                     };
                 }
-                Err(e) => app.status = format!("could not start chat: {e:#}"),
+                Err(e) => {
+                    app.status =
+                        format!("could not start chat: {}", sanitize_line(&format!("{e:#}")))
+                }
             }
         }
         LocalCmd::NewGroup { name } => {
@@ -1432,7 +1442,12 @@ async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::Lo
                     app.focus = Focus::Timeline;
                     app.status = "created group — add with /add <email> or I for invite QR".into();
                 }
-                Err(e) => app.status = format!("could not create group: {e:#}"),
+                Err(e) => {
+                    app.status = format!(
+                        "could not create group: {}",
+                        sanitize_line(&format!("{e:#}"))
+                    )
+                }
             }
         }
         LocalCmd::AddMember { addr } => {
@@ -1452,7 +1467,9 @@ async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::Lo
                     app.status = format!("added {}", sanitize_line(&addr));
                     app.focus = Focus::Timeline;
                 }
-                Err(e) => app.status = format!("add member failed: {e:#}"),
+                Err(e) => {
+                    app.status = format!("add member failed: {}", sanitize_line(&format!("{e:#}")))
+                }
             }
         }
         LocalCmd::Join { code } => {
@@ -1470,7 +1487,12 @@ async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::Lo
                     app.focus = Focus::Timeline;
                     app.status = "joined via invite (key exchange finishes in background)".into();
                 }
-                Err(e) => app.status = format!("could not join invite: {e:#}"),
+                Err(e) => {
+                    app.status = format!(
+                        "could not join invite: {}",
+                        sanitize_line(&format!("{e:#}"))
+                    )
+                }
             }
         }
     }
@@ -1570,40 +1592,60 @@ async fn handle_key(
                 }
                 sync_composer_chat(app);
                 let text = std::mem::take(&mut app.composer);
-                let reply_id = app.reply_to.as_ref().map(|r| r.msg_id);
+                let reply_target = app.reply_to.take();
                 if !text.trim().is_empty() {
-                    app.reply_to = None;
+                    let reply_id = reply_target.as_ref().map(|r| r.msg_id);
                     app.mention_dismissed = false;
-                    if let (Some(chat), Ok(ctx)) = (
+                    match (
                         selected_chat(app).map(|c| c.id),
                         client.context(app.account),
                     ) {
-                        app.pending_send = None;
-                        match core_client::send_reply(&ctx, chat, text, reply_id).await {
-                            // Queued is not sent: say so until the relay accepts it.
-                            Ok(id) => match core_client::send_outcome(&ctx, id).await {
-                                Ok(SendOutcome::Delivered) => {
-                                    app.status = format!("sent message {id}");
+                        (Some(chat), Ok(ctx)) => {
+                            app.pending_send = None;
+                            match core_client::send_reply(&ctx, chat, text.clone(), reply_id).await
+                            {
+                                // Queued is not sent: say so until the relay accepts it.
+                                Ok(id) => {
+                                    match core_client::send_outcome(&ctx, id).await {
+                                        Ok(SendOutcome::Delivered) => {
+                                            app.status = format!("sent message {id}");
+                                        }
+                                        Ok(SendOutcome::Failed(e)) => {
+                                            app.status = format!(
+                                                "message {id} was not sent: {}",
+                                                sanitize_line(&e)
+                                            );
+                                        }
+                                        _ => {
+                                            app.status =
+                                                format!("message {id} queued, not sent yet");
+                                            app.pending_send = Some(id);
+                                        }
+                                    }
+                                    reload_msgs(app, client).await?;
+                                    app.msg_selected = None;
+                                    app.scroll_up = 0;
+                                    app.focus = Focus::Timeline;
                                 }
-                                Ok(SendOutcome::Failed(e)) => {
+                                Err(e) => {
                                     app.status = format!(
-                                        "message {id} was not sent: {}",
-                                        crate::security::sanitize_line(&e)
+                                        "send failed: {}",
+                                        sanitize_line(&format!("{e:#}"))
                                     );
+                                    app.composer = text;
+                                    app.reply_to = reply_target;
                                 }
-                                _ => {
-                                    app.status = format!("message {id} queued, not sent yet");
-                                    app.pending_send = Some(id);
-                                }
-                            },
-                            Err(e) => app.status = format!("send failed: {e:#}"),
+                            }
                         }
-                        reload_msgs(app, client).await?;
-                        app.msg_selected = None;
-                        app.scroll_up = 0;
+                        _ => {
+                            app.status = "no account context available — message not sent".into();
+                            app.composer = text;
+                            app.reply_to = reply_target;
+                        }
                     }
+                } else {
+                    app.focus = Focus::Timeline;
                 }
-                app.focus = Focus::Timeline;
             }
             KeyCode::Backspace => {
                 app.composer.pop();
@@ -1635,6 +1677,18 @@ async fn handle_key(
 
     if view_key(app, key.code) {
         return Ok(());
+    }
+    // History paging for keyboards without PgUp: Ctrl+up older, Ctrl+down newer.
+    if app.focus != Focus::Chats && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if key.code == KeyCode::Up {
+            load_older(app, client).await?;
+            app.scroll_up += 10;
+            return Ok(());
+        }
+        if key.code == KeyCode::Down {
+            app.scroll_up = app.scroll_up.saturating_sub(10);
+            return Ok(());
+        }
     }
     match key.code {
         KeyCode::Down | KeyCode::Char('j') => match app.focus {
@@ -2684,11 +2738,11 @@ fn hotkey_line(app: &App, width: u16) -> String {
         Focus::Compose => "Enter send  Esc back  @ mention  / commands  Ctrl+C quit".into(),
         Focus::Chats => "j/k move  / cmds  i write  L layout  P receive  ? help  q quit".into(),
         Focus::Timeline if app.single_pane() => {
-            "Esc chats  \u{2191}\u{2193} select  i write  R reply  PgUp older  ? help  q quit"
+            "Esc chats  \u{2191}\u{2193} select  i write  R reply  Ctrl+\u{2191} older  ? help  q quit"
                 .into()
         }
         Focus::Timeline => {
-            "\u{2191}\u{2193} select  i write  R reply  PgUp older  Tab pane  ? help  q quit".into()
+            "\u{2191}\u{2193} select  i write  R reply  Ctrl+\u{2191} older  Tab pane  ? help  q quit".into()
         }
     }
 }
@@ -2727,7 +2781,7 @@ const HELP_LINES: &[&str] = &[
     "Esc  close menu/reply, then leave composer",
     "@...  mention member (Tab/Enter insert)",
     "Esc, b  back to chats (single pane)",
-    "g/G  jump top / bottom  PgUp older",
+    "g/G top/bot  Ctrl+\u{2191}/PgUp older  Ctrl+\u{2193} newer",
     "p  preview newest image",
     "P  receive a profile from another device",
     "L  layout: auto -> single -> split",
@@ -4466,7 +4520,7 @@ mod tests {
         assert_eq!(app.focus, Focus::Compose);
 
         // Unknown / token (/start bot command) is treated as ordinary text:
-        // composer text is taken for normal send path (no account -> no send, focus Timeline).
+        // with no account context the send fails and keeps text + focus to fix.
         app.composer = "/start".into();
         app.slash_dismissed = true;
         handle_key(
@@ -4480,8 +4534,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(app.requested_overlay, None);
-        assert_eq!(app.focus, Focus::Timeline);
-        assert!(app.composer.is_empty());
+        assert_eq!(app.focus, Focus::Compose);
+        assert_eq!(app.composer, "/start");
     }
 
     #[test]
@@ -4640,5 +4694,168 @@ mod tests {
             popup_click(area, &areas, SLASH_POPUP_WIDTH, 0, 0, &first_row),
             PopupClick::Pass
         );
+    }
+
+    #[test]
+    fn n_prefill_respects_read_only_chat() {
+        let mut app = sample_app();
+        app.chats[0].can_send = false;
+        app.focus = Focus::Chats;
+        assert!(view_key(&mut app, KeyCode::Char('n')));
+        assert_eq!(app.focus, Focus::Timeline);
+        assert!(app.composer.is_empty());
+        assert!(app.status.contains("read-only"), "{}", app.status);
+
+        app.chats[0].can_send = true;
+        app.focus = Focus::Chats;
+        assert!(view_key(&mut app, KeyCode::Char('n')));
+        assert_eq!(app.focus, Focus::Compose);
+        assert_eq!(app.composer, "/new ");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_reply_send_restores_draft_and_reply_target() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer_chat = Some(10);
+        app.composer = "reply draft".into();
+        app.reply_to = Some(ReplyTarget {
+            msg_id: 42,
+            from: "Alice".into(),
+            preview: "orig".into(),
+        });
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(app.status.starts_with("send failed:"), "{}", app.status);
+        assert_eq!(app.composer, "reply draft");
+        assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(42));
+        assert_eq!(app.focus, Focus::Compose);
+
+        // Missing account context also restores draft and reply target.
+        let d2 = tempfile::tempdir().unwrap();
+        let client_no_acct = core_client::Client::open(d2.path()).await.unwrap();
+        app.composer = "second draft".into();
+        app.reply_to = Some(ReplyTarget {
+            msg_id: 43,
+            from: "Alice".into(),
+            preview: "orig2".into(),
+        });
+        handle_key(
+            &mut app,
+            &client_no_acct,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.composer, "second draft");
+        assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(43));
+        assert_eq!(app.focus, Focus::Compose);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slash_error_statuses_strip_escape_codes() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+        let mut app = sample_app();
+
+        let commands = [
+            crate::slash::LocalCmd::NewChat {
+                addr: "bad\u{1b}[31m\u{1b}]8;;https://evil".into(),
+                name: String::new(),
+            },
+            crate::slash::LocalCmd::Join {
+                code: "https://velta.cc/join/?bad\u{1b}[2J".into(),
+            },
+            crate::slash::LocalCmd::Say {
+                text: "/say hi".into(),
+            },
+        ];
+        for cmd in commands {
+            app.status.clear();
+            run_local_command(&mut app, &client, cmd).await;
+            assert!(!app.status.is_empty());
+            assert!(
+                !app.status.contains('\u{1b}'),
+                "escape in status: {:?}",
+                app.status
+            );
+            assert!(
+                !app.status.chars().any(char::is_control),
+                "{:?}",
+                app.status
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ctrl_arrows_page_history_without_moving_row_selection() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Timeline;
+        app.msg_selected = None;
+        app.scroll_up = 0;
+        let tx = &tokio::sync::mpsc::unbounded_channel().0;
+
+        // Bare Up moves message-row selection without paging.
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            tx,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(app.msg_selected.is_some());
+        assert_eq!(app.scroll_up, 0);
+
+        // Ctrl+Up pages older history instead of moving the message selection.
+        app.msgs.clear();
+        app.msg_selected = None;
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL),
+            tx,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.scroll_up, 10);
+        assert_eq!(app.msg_selected, None);
+
+        // Ctrl+Down scrolls newer, saturating at 0.
+        for _ in 0..2 {
+            handle_key(
+                &mut app,
+                &client,
+                KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL),
+                tx,
+                #[cfg(feature = "graphics")]
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(app.scroll_up, 0);
     }
 }
