@@ -342,6 +342,8 @@ executes a recognized local command:
 - `/help` (`?`) — help overlay; `/welcome` (`/about`) — version and features card.
 - `/say <text>` — send literal text starting with `/` if a bot command collides with a local one.
 
+If the chat `/new` or `/join` opens is archived, it is moved back to the chat list
+(the TUI has no archive view; the change syncs to your other devices).
 `/new`, `/group` and `/join` work even when no chat is selected (a fresh profile's
 first chats); only `/say` and `/add` need an open chat. A command that fails keeps
 the typed command in the composer so you can fix it instead of re-pasting.

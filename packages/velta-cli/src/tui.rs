@@ -1347,6 +1347,30 @@ fn complete_slash(app: &mut App, items: &[crate::slash::SlashCmd]) {
     app.slash_sel = 0;
 }
 
+/// Open the chat a `/new`, `/group` or `/join` command returned. Returns
+/// false, with a status line, when it is not the selected chat afterwards: the
+/// next message would then go to the previous chat.
+async fn open_command_chat(
+    app: &mut App,
+    client: &Client,
+    ctx: &deltachat::context::Context,
+    id: u32,
+) -> bool {
+    clear_composer_draft(app);
+    // There is no archive view here, so an archived chat has to come back.
+    let _ = core_client::unarchive_chat(ctx, id).await;
+    let _ = reload_chats(app, client).await;
+    select_loaded_chat_by_id(app, id);
+    let _ = reload_msgs(app, client).await;
+    app.focus = Focus::Timeline;
+    let opened = selected_chat(app).is_some_and(|c| c.id == id);
+    if !opened {
+        app.focus = Focus::Chats;
+        app.status = "that chat is not in the list, so it was not opened".into();
+    }
+    opened
+}
+
 /// Run a local `/` command. Only `/say` and `/add` need a selected chat;
 /// `/new`, `/group` and `/join` are how a fresh profile gets its first chat.
 /// The composer draft is cleared on success and kept on failure so a typo or
@@ -1430,11 +1454,9 @@ async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::Lo
             };
             match opened {
                 Ok(id) => {
-                    clear_composer_draft(app);
-                    let _ = reload_chats(app, client).await;
-                    select_loaded_chat_by_id(app, id);
-                    let _ = reload_msgs(app, client).await;
-                    app.focus = Focus::Timeline;
+                    if !open_command_chat(app, client, &ctx, id).await {
+                        return;
+                    }
                     let writable = app
                         .chats
                         .iter()
@@ -1463,11 +1485,9 @@ async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::Lo
             };
             match core_client::new_group(&ctx, &name).await {
                 Ok(id) => {
-                    clear_composer_draft(app);
-                    let _ = reload_chats(app, client).await;
-                    select_loaded_chat_by_id(app, id);
-                    let _ = reload_msgs(app, client).await;
-                    app.focus = Focus::Timeline;
+                    if !open_command_chat(app, client, &ctx, id).await {
+                        return;
+                    }
                     app.status = "created group — add with /add <email> or I for invite QR".into();
                 }
                 Err(e) => {
@@ -1507,12 +1527,10 @@ async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::Lo
             };
             match core_client::join_invite_link(&ctx, &code).await {
                 Ok(id) => {
-                    clear_composer_draft(app);
                     ctx.start_io().await;
-                    let _ = reload_chats(app, client).await;
-                    select_loaded_chat_by_id(app, id);
-                    let _ = reload_msgs(app, client).await;
-                    app.focus = Focus::Timeline;
+                    if !open_command_chat(app, client, &ctx, id).await {
+                        return;
+                    }
                     app.status = "joined via invite (key exchange finishes in background)".into();
                 }
                 Err(e) => {
@@ -4042,6 +4060,76 @@ mod tests {
         app.focus = Focus::Chats;
         reload_chats(&mut app, &client).await.unwrap();
         assert_eq!(app.chat_state.selected(), Some(0));
+    }
+
+    /// `/new` for an archived contact: the TUI has no archive view, so the
+    /// chat comes back to the list and is the one that is open afterwards.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn new_and_join_open_an_archived_chat() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let (mut app, previous, _) = app_with_open_chat(&mut client).await;
+        let ctx = client.context(app.account).unwrap();
+        let archived = deltachat::chat::ChatVisibility::Archived;
+
+        let ada = core_client::start_chat_by_addr(&ctx, "ada@example.org", "Ada")
+            .await
+            .unwrap();
+        ChatId::new(ada)
+            .set_visibility(&ctx, archived)
+            .await
+            .unwrap();
+        let cmd = crate::slash::LocalCmd::NewChat {
+            addr: "ada@example.org".into(),
+            name: String::new(),
+        };
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.status.starts_with("chat opened"), "{}", app.status);
+        assert_eq!(selected_chat(&app).map(|c| c.id), Some(ada));
+
+        // An invite to a group this account is already in returns that group.
+        select_loaded_chat_by_id(&mut app, previous);
+        let group = core_client::new_group(&ctx, "Hikers").await.unwrap();
+        let grpid = deltachat::chat::Chat::load_from_db(&ctx, ChatId::new(group))
+            .await
+            .unwrap()
+            .grpid;
+        let invite = format!(
+            "https://i.delta.chat/#{}&v=3&x={grpid}&i=abcdefghijk&s=lmnopqrstuv\
+             &a=bob%40example.org&n=Bob&g=Hikers",
+            "AB".repeat(20)
+        );
+        ChatId::new(group)
+            .set_visibility(&ctx, archived)
+            .await
+            .unwrap();
+        let cmd = crate::slash::LocalCmd::Join { code: invite };
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.status.starts_with("joined"), "{}", app.status);
+        assert_eq!(selected_chat(&app).map(|c| c.id), Some(group));
+
+        // A group is always new, so it is listed right away.
+        let cmd = crate::slash::LocalCmd::NewGroup {
+            name: "Fresh".into(),
+        };
+        run_local_command(&mut app, &client, cmd).await;
+        assert_eq!(
+            selected_chat(&app).map(|c| c.name.clone()).as_deref(),
+            Some("Fresh")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_chat_that_is_not_listed_is_not_reported_as_open() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let (mut app, previous, _) = app_with_open_chat(&mut client).await;
+        let ctx = client.context(app.account).unwrap();
+        app.focus = Focus::Compose;
+        assert!(!open_command_chat(&mut app, &client, &ctx, 9999).await);
+        assert_eq!(selected_chat(&app).map(|c| c.id), Some(previous));
+        assert_eq!(app.focus, Focus::Chats);
+        assert!(app.status.contains("not opened"), "{}", app.status);
     }
 
     #[test]
