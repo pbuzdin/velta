@@ -189,13 +189,20 @@ mod tests {
         cmd.args(["--exact", test, "--nocapture"])
             .env(CHILD, protocol)
             .env(CHILD_FIX, if fix { "1" } else { "0" })
-            .env_remove("NO_COLOR");
+            .env_remove("NO_COLOR")
+            // Terminal::new asks crossterm for the window size, which fails
+            // when TERM is unset (as on CI).
+            .env("TERM", "xterm");
         if no_color {
             cmd.env("NO_COLOR", "1");
         }
         let out = cmd.output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(out.status.success(), "{stdout}");
+        assert!(
+            out.status.success(),
+            "{stdout} STDERR {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let start = stdout.find("<<").expect("child output") + 2;
         let end = stdout.rfind(">>").expect("child output");
         stdout[start..end].to_string()
