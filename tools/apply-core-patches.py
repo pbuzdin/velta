@@ -16408,7 +16408,8 @@ So clean  ",
         );
         Ok(())
     }
-}""",
+}
+""",
     ),
     dict(
         id="#852 import set_msg_reaction_with_note (receive_imf.rs)",
