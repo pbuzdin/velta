@@ -216,6 +216,14 @@ velta-android-arm64       velta-graphics-android-arm64
 ```
 
 The tag version should match the `version` in `packages/velta-cli/Cargo.toml`.
+The publish step pins both release flags to the tag class — a dash after
+`cli-v` publishes as a pre-release, a plain tag as stable — and always passes
+`--latest=false`, so CLI releases never claim the repository-wide "Latest"
+badge (desktop `v*` releases keep it). It re-asserts both flags on re-upload
+and fails the run if the published `prerelease` state drifts from the tag
+class; `velta update` scans stable releases only, so a stable release flagged
+prerelease would blind it (that is how `cli-v1.0.1` went dark — see issue
+#960).
 
 - **Checking.** Plain CLI commands look at a cached check at most once a day.
   When the cache is older, a detached background process refreshes it, so the
