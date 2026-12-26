@@ -6385,7 +6385,10 @@ private fun MessageBubble(
                     val reactions = reactionChips(message.reactions)
                     if (reactions.isNotEmpty() && !sticker) {
                         Spacer(Modifier.size(2.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             reactions.forEach { chip ->
                                 val base = if (chip.count > 1) "${chip.emoji} ${chip.count}" else chip.emoji
                                 val firstNote = chip.notes.firstOrNull()?.note

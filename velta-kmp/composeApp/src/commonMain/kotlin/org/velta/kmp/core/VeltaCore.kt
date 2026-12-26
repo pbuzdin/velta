@@ -207,7 +207,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
 
     /** Toggle the user's reaction (sending the same emoji again removes it).
      *  When [note] is non-blank (#852), calls send_reaction_with_note so the
-     *  short text note rides in the encrypted Chat-Reaction-Note header. */
+     *  short text note rides inside the <= 29-byte RFC 9078 reaction chip. */
     suspend fun sendReaction(accountId: Long, messageId: Long, emoji: List<String>, note: String? = null) {
         val emojis = kotlinx.serialization.json.buildJsonArray {
             emoji.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }

@@ -256,7 +256,7 @@ function reactionChipsHtml(reactions) {
     const noteHtml = firstNote ? `<span class="reaction-chip-note">${escapeHtml(firstNote)}${extra}</span>` : "";
     const titleAttr = notes.length ? ` title="${escapeAttr(notes.map(n => n.note).join(" · "))}"` : "";
     const noteAria = firstNote ? `, ${escapeAttr(firstNote)}` : "";
-    return `<button type="button" class="reaction-chip${r.mine ? " mine" : ""}${firstNote ? " has-note" : ""}"${titleAttr} aria-pressed="${r.mine ? "true" : "false"}" aria-label="${escapeAttr(r.emoji)} ${Number(r.count) || 0}${noteAria}${r.mine ? escapeAttr(t(", your reaction, tap to remove")) : ""}" data-react="${escapeAttr(r.emoji)}">${escapeHtml(r.emoji)} ${Number(r.count) || 0}${noteHtml}</button>`;
+    return `<button type="button" class="reaction-chip${r.mine ? " mine" : ""}${firstNote ? " has-note" : ""}"${titleAttr} aria-pressed="${r.mine ? "true" : "false"}" aria-label="${escapeAttr(r.emoji)} ${Number(r.count) || 0}${noteAria}${r.mine ? escapeAttr(t(", your reaction, tap to remove")) : ""}" data-react="${escapeAttr(r.emoji)}"><span class="reaction-chip-text">${escapeHtml(r.emoji)}</span> ${Number(r.count) || 0}${noteHtml}</button>`;
   }).join("");
 }
 
@@ -4291,10 +4291,12 @@ export class ChatView {
     }
     const pressedClean = /^https?:/i.test(linkHref || "")
       ? (trackingStripEnabled() ? stripTrackingUrl(linkHref) : linkHref) : "";
+    const allowNote = canReact && this.chat?.chatType !== "OutBroadcast" && this.chat?.chatType !== "InBroadcast";
     showMessageSheet({
       reactions: canReact ? SHEET_REACTIONS : [],
       selected: myReaction(m.reactions),
       selectedNote: myReactionNote(m.reactions),
+      allowNote,
       onReact: (emoji, note) => { if (this._isCurrent(session)) return this._toggleReaction(session.chatId, m.id, emoji, note); },
       items: [...SHEET_PAIRS.flatMap(k => buckets.get(k)), ...tail],
       links: links.length && !(links.length === 1 && links[0] === pressedClean) ? links : [],
@@ -4345,11 +4347,13 @@ export class ChatView {
     // The bar anchors right over this row's hover chips — hide them until
     // it closes, or it swallows their clicks.
     rowEl?.classList.add("bar-open");
+    const allowNote = canReact && this.chat?.chatType !== "OutBroadcast" && this.chat?.chatType !== "InBroadcast";
     const close = showActionBar({
       items: barItems,
       reactions: canReact ? SHEET_REACTIONS : [],
       selected: myReaction(m.reactions),
       selectedNote: myReactionNote(m.reactions),
+      allowNote,
       onReact: (emoji, note) => { if (this._isCurrent(session)) return this._toggleReaction(session.chatId, m.id, emoji, note); },
       anchor,
       own: rowEl?.classList.contains("out") || false,

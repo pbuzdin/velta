@@ -191,8 +191,153 @@ fun deleteConfirmChoices(canForAll: Boolean): List<DeleteChoice> =
 fun shownReactions(reactions: List<String>, selected: String?): List<String> =
     if (selected != null && selected !in reactions) listOf(selected) + reactions.dropLast(1) else reactions
 
-/** Maximum length of a reaction note (#852), matching core MAX_REACTION_NOTE_CHARS. */
+/** Maximum length of a legacy reaction note (#852), matching core MAX_REACTION_NOTE_CHARS. */
 const val MAX_REACTION_NOTE_CHARS = 160
+
+/** Maximum UTF-8 byte length of a single RFC 9078 reaction token (`emoji.len() < 30`). */
+const val MAX_REACTION_WIRE_BYTES = 29
+
+/** Non-breaking space (`U+00A0`, 2 UTF-8 bytes) joining `<emoji>` and `<note>` inside one chip. */
+const val REACTION_NOTE_NBSP = '\u00A0'
+
+/** Default emoji byte length baseline before an emoji is chosen (standard 4-byte emoji). */
+const val DEFAULT_REACTION_EMOJI_BYTES = 4
+
+/** Parsed `<emoji>\u00A0<note>` chip token. */
+data class ParsedReaction(val emoji: String, val note: String)
+
+fun splitReactionChip(raw: String?): ParsedReaction {
+    val s = raw.orEmpty()
+    val idx = s.indexOf(REACTION_NOTE_NBSP)
+    if (idx < 0) return ParsedReaction(s, "")
+    return ParsedReaction(
+        emoji = s.substring(0, idx),
+        note = s.substring(idx + 1).replace(REACTION_NOTE_NBSP, ' '),
+    )
+}
+
+/** Live remaining UTF-8 byte budget and English/Cyrillic symbol counts for a reaction note. */
+data class ReactionNoteBudget(
+    val maxNoteBytes: Int,
+    val usedBytes: Int,
+    val remainingBytes: Int,
+    val remainingEn: Int,
+    val remainingRu: Int,
+)
+
+private fun isReactionControlOrSpace(ch: Char): Boolean = ch.isISOControl() || ch.isWhitespace()
+
+private fun utf8Len(s: String): Int = s.encodeToByteArray().size
+
+fun reactionNoteBudget(emoji: String?, note: String = ""): ReactionNoteBudget {
+    val base = emoji?.let { splitReactionChip(it).emoji }.orEmpty()
+    val emojiBytes = if (base.isNotEmpty()) utf8Len(base) else DEFAULT_REACTION_EMOJI_BYTES
+    val maxNoteBytes = (MAX_REACTION_WIRE_BYTES - emojiBytes - 2).coerceAtLeast(0)
+    var usedBytes = 0
+    var prevSpace = true
+    var i = 0
+    while (i < note.length) {
+        val ch = note[i]
+        if (ch.isHighSurrogate() && i + 1 < note.length && note[i + 1].isLowSurrogate()) {
+            usedBytes += utf8Len(note.substring(i, i + 2))
+            prevSpace = false
+            i += 2
+            continue
+        }
+        if (isReactionControlOrSpace(ch)) {
+            if (!prevSpace) {
+                usedBytes += 2
+                prevSpace = true
+            }
+        } else {
+            usedBytes += utf8Len(ch.toString())
+            prevSpace = false
+        }
+        i += 1
+    }
+    val remainingBytes = (maxNoteBytes - usedBytes).coerceAtLeast(0)
+    return ReactionNoteBudget(
+        maxNoteBytes = maxNoteBytes,
+        usedBytes = usedBytes,
+        remainingBytes = remainingBytes,
+        remainingEn = remainingBytes,
+        remainingRu = remainingBytes / 2,
+    )
+}
+
+/** Clamps live note input to the 29-byte RFC 9078 budget without splitting a surrogate pair. */
+fun clampReactionNote(emoji: String?, note: String): String {
+    val maxNoteBytes = reactionNoteBudget(emoji, "").maxNoteBytes
+    if (maxNoteBytes <= 0) return ""
+    val out = StringBuilder()
+    var used = 0
+    var prevSpace = true
+    var i = 0
+    while (i < note.length) {
+        val ch = note[i]
+        if (ch.isHighSurrogate() && i + 1 < note.length && note[i + 1].isLowSurrogate()) {
+            val pair = note.substring(i, i + 2)
+            val len = utf8Len(pair)
+            if (used + len > maxNoteBytes) break
+            out.append(pair)
+            used += len
+            prevSpace = false
+            i += 2
+            continue
+        }
+        if (isReactionControlOrSpace(ch)) {
+            if (prevSpace) {
+                out.append(ch)
+            } else {
+                if (used + 2 > maxNoteBytes) break
+                out.append(ch)
+                used += 2
+                prevSpace = true
+            }
+        } else {
+            val len = utf8Len(ch.toString())
+            if (used + len > maxNoteBytes) break
+            out.append(ch)
+            used += len
+            prevSpace = false
+        }
+        i += 1
+    }
+    return out.toString()
+}
+
+/** Mirrors core/src/reaction.rs encode_reaction_with_note byte-for-byte. */
+fun encodeReactionWithNote(emoji: String, note: String? = null): String {
+    val cleanNote = sanitizeReactionNote(note) ?: return emoji
+    val base = splitReactionChip(emoji).emoji
+    if (base.isEmpty()) return ""
+    val budget = (MAX_REACTION_WIRE_BYTES - utf8Len(base) - 2).coerceAtLeast(0)
+    if (budget <= 0) return base
+    val encoded = StringBuilder()
+    var used = 0
+    var i = 0
+    while (i < cleanNote.length) {
+        val ch = cleanNote[i]
+        if (ch.isHighSurrogate() && i + 1 < cleanNote.length && cleanNote[i + 1].isLowSurrogate()) {
+            val pair = cleanNote.substring(i, i + 2)
+            val len = utf8Len(pair)
+            if (used + len > budget) break
+            encoded.append(pair)
+            used += len
+            i += 2
+            continue
+        }
+        val outCh = if (ch == ' ') REACTION_NOTE_NBSP else ch
+        val len = utf8Len(outCh.toString())
+        if (used + len > budget) break
+        encoded.append(outCh)
+        used += len
+        i += 1
+    }
+    val trimmed = encoded.toString().trimEnd(REACTION_NOTE_NBSP)
+    if (trimmed.isEmpty()) return base
+    return "$base$REACTION_NOTE_NBSP$trimmed"
+}
 
 /** Normalizes an optional short reaction note (trims, collapses control/whitespace, bounds length). */
 fun sanitizeReactionNote(note: String?): String? {
@@ -248,16 +393,20 @@ fun reactionChips(reactions: kotlinx.serialization.json.JsonElement?): List<Reac
     }
 }
 
-/** reactions.js myReaction. */
-fun myReaction(chips: List<ReactionChip>): String? = chips.firstOrNull { it.mine }?.emoji
+/** reactions.js myReaction: base emoji (strips any inline \u00A0 note). */
+fun myReaction(chips: List<ReactionChip>): String? =
+    chips.firstOrNull { it.mine }?.emoji?.let { splitReactionChip(it).emoji }
 
-/** reactions.js myReactionNote (#852). */
-fun myReactionNote(chips: List<ReactionChip>): String =
-    chips.firstOrNull { it.mine }?.notes?.firstOrNull { it.mine }?.note.orEmpty()
+/** reactions.js myReactionNote (#852): inline RFC 9078 chip note, falling back to legacy header note. */
+fun myReactionNote(chips: List<ReactionChip>): String {
+    val mine = chips.firstOrNull { it.mine } ?: return ""
+    val inline = splitReactionChip(mine.emoji).note
+    if (inline.isNotEmpty()) return inline
+    return mine.notes.firstOrNull { it.mine }?.note.orEmpty()
+}
 
 /** reactions.js reactionToggle: what to send (`[]` removes ours) and the
- *  optimistic emoji-only chips. A note is sent by core as a normal quoted
- *  message so non-Velta and older Velta clients see it in chat history. */
+ *  optimistic RFC 9078 reaction chips (`<emoji>\u00A0<note>` <= 29 UTF-8 bytes). */
 data class ReactionPlan(
     val send: List<String>,
     val removing: Boolean,
@@ -267,25 +416,28 @@ data class ReactionPlan(
 
 fun reactionToggle(chips: List<ReactionChip>, emoji: String, note: String? = null): ReactionPlan {
     val cleanNote = sanitizeReactionNote(note)
+    val targetWire = if (cleanNote != null) encodeReactionWithNote(emoji, cleanNote) else emoji
+    val targetSplit = splitReactionChip(targetWire)
     var next = chips.map { it.copy(notes = it.notes.toList()) }
     val mine = next.firstOrNull { it.mine }
-    val sameEmoji = mine != null && mine.emoji == emoji
-    val removing = sameEmoji && cleanNote == null
+    val removing = mine != null && mine.emoji == targetWire
     if (mine != null) {
         next = next.map {
             if (it === mine) it.copy(mine = false, count = it.count - 1, notes = it.notes.filterNot { n -> n.mine })
             else it
         }.filter { it.count > 0 }
     }
-    if (!removing) {
-        val hit = next.firstOrNull { it.emoji == emoji }
+    if (!removing && targetWire.isNotEmpty()) {
+        val hit = next.firstOrNull { it.emoji == targetWire }
         next = if (hit != null) next.map {
             if (it === hit) it.copy(count = it.count + 1, mine = true, notes = it.notes.filterNot { n -> n.mine })
             else it
-        } else next + ReactionChip(emoji, 1, true, emptyList())
+        } else next + ReactionChip(targetWire, 1, true, emptyList())
     }
-    val sendNote = if (!removing) cleanNote else null
-    return ReactionPlan(if (removing) emptyList() else listOf(emoji), removing, next, sendNote)
+    val sendEmoji = if (targetSplit.note.isNotEmpty()) targetSplit.emoji else targetWire
+    val sendNote = if (!removing && targetSplit.note.isNotEmpty()) targetSplit.note else null
+    val sendList = if (removing || targetWire.isEmpty()) emptyList() else listOf(sendEmoji)
+    return ReactionPlan(sendList, removing, next, sendNote)
 }
 
 fun isHttpLink(href: String): Boolean =

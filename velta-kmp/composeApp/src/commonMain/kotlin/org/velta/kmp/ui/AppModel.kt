@@ -5745,6 +5745,12 @@ class AppModel(
 
     fun canDeleteForAllIds(ids: List<Long>): Boolean = canDeleteForAll(sheetChat, ids.map { msgById(it) })
 
+    fun isOpenChatBroadcast(): Boolean {
+        val cid = currentChatId() ?: return false
+        val item = chats.firstOrNull { it.id == cid } ?: archivedChats.firstOrNull { it.id == cid }
+        return item?.chatType == "OutBroadcast" || item?.chatType == "InBroadcast"
+    }
+
     /** Own-reaction toggle with optional short note (#852) and optimistic chips. */
     fun react(message: MessageObject, emoji: String, note: String? = null) {
         val veltaCore = core
@@ -5758,7 +5764,8 @@ class AppModel(
                 veltaCore.sendReaction(id, message.id, plan.send, plan.note)
                 reloadOpenChat()
             } catch (t: Throwable) {
-                println("velta-kmp: react failed: $t")
+                val prefix = if (plan.removing) L.t("Couldn't remove reaction: ") else L.t("Couldn't react: ")
+                showToast(prefix + (t.message ?: t.toString()))
             }
         }
     }

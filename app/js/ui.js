@@ -8,6 +8,7 @@ import { trackingStripEnabled, setTrackingStripEnabled } from "./trackers.js";
 import { APP_VERSION } from "./version.gen.js";
 import { formatSplashVersion } from "./format.js";
 import { searchEmoji } from "./emoji.js";
+import { reactionNoteBudget, clampReactionNote, sanitizeReactionNote } from "./reactions.js";
 import { isAndroid, isTauri, tauriInvoke } from "./tauri.js";
 import { canViewTransition, morphMedia, decodeSoon, fitBox } from "./view-transitions.js";
 import { shellProxy } from "./shell-proxy.js";
@@ -177,28 +178,47 @@ export function showContextMenu(items, x, y, { anchorEl = null, area = "below-en
 // Optional short text note input for reactions (#852). Unobtrusive so single-tap
 // emoji reactions stay effortless; pressing Enter updates the selected emoji or
 // focuses the first quick reaction.
-function buildReactionNoteInput({ initial = "", selected = null, onSubmit, onPickFirst } = {}) {
+function buildReactionNoteInput({ initial = "", selected = null, onSubmit, onNoop, onPickFirst } = {}) {
   const wrap = document.createElement("div");
   wrap.className = "msg-react-note-wrap";
   const input = document.createElement("input");
   input.type = "text";
   input.className = "msg-react-note";
-  input.maxLength = 160;
   input.placeholder = t("Add a note (optional)…");
   input.setAttribute("aria-label", t("Reaction note"));
-  if (initial) input.value = initial;
+  const counter = document.createElement("span");
+  counter.className = "msg-react-note-count";
+  counter.setAttribute("aria-live", "polite");
+  const updateCounter = () => {
+    const b = reactionNoteBudget(selected, input.value);
+    counter.textContent = t("{en} EN · {ru} RU", { en: b.remainingEn, ru: b.remainingRu });
+    counter.classList.toggle("at-limit", b.remainingBytes === 0);
+  };
+  if (initial) input.value = clampReactionNote(selected, initial);
+  updateCounter();
+  input.addEventListener("input", () => {
+    const clamped = clampReactionNote(selected, input.value);
+    if (clamped !== input.value) input.value = clamped;
+    updateCounter();
+  });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      if (selected) onSubmit?.(selected, input.value);
-      else onPickFirst?.();
+      if (selected) {
+        const clean = sanitizeReactionNote(input.value);
+        const initClean = sanitizeReactionNote(initial);
+        if (!clean && !initClean) onNoop?.();
+        else onSubmit?.(selected, input.value);
+      } else {
+        onPickFirst?.();
+      }
     }
   });
-  wrap.append(input);
-  return { wrap, input };
+  wrap.append(input, counter);
+  return { wrap, input, counter };
 }
 
-export function showActionBar({ items, reactions = [], selected = null, selectedNote = "", onReact, anchor = null, own = false, scrollEl = null, onClosed = null }) {
+export function showActionBar({ items, reactions = [], selected = null, selectedNote = "", allowNote = true, onReact, anchor = null, own = false, scrollEl = null, onClosed = null }) {
   closeAllPopups();
   const bar = document.createElement("div");
   bar.className = "ctx-menu msg-action-bar";
@@ -213,11 +233,12 @@ export function showActionBar({ items, reactions = [], selected = null, selected
   let noteWrap = null;
   let noteInput = null;
   const fireReact = (emoji) => { close(); onReact?.(emoji, noteInput ? noteInput.value : ""); };
-  if (reactions.length) {
+  if (reactions.length && allowNote) {
     const built = buildReactionNoteInput({
       initial: selectedNote,
       selected,
       onSubmit: (emoji) => fireReact(emoji),
+      onNoop: () => close(),
       onPickFirst: () => reacts.querySelector(".msg-bar-react")?.focus(),
     });
     noteWrap = built.wrap;
@@ -444,15 +465,22 @@ export function buildEmojiTray({ onReact, onBack } = {}) {
 // message sheet and the desktop context menu: one row of quick reactions
 // ending in a monochrome smiley that swaps the row for Back + search + grid.
 // Caller appends { reacts, tray } in that order (tray starts hidden).
-export function buildReactionRow({ reactions, selected = null, selectedNote = "", onReact, onMore = null }) {
+export function buildReactionRow({ reactions, selected = null, selectedNote = "", allowNote = true, onReact, onMore = null }) {
   const reacts = document.createElement("div");
   reacts.className = "msg-reacts";
-  const { wrap: noteWrap, input: noteInput } = buildReactionNoteInput({
-    initial: selectedNote,
-    selected,
-    onSubmit: (emoji) => { closeAllPopups(); onReact?.(emoji, noteInput.value); },
-    onPickFirst: () => reacts.querySelector(".msg-react")?.focus(),
-  });
+  let noteWrap = null;
+  let noteInput = null;
+  if (allowNote) {
+    const built = buildReactionNoteInput({
+      initial: selectedNote,
+      selected,
+      onSubmit: (emoji) => { closeAllPopups(); onReact?.(emoji, noteInput.value); },
+      onNoop: () => closeAllPopups(),
+      onPickFirst: () => reacts.querySelector(".msg-react")?.focus(),
+    });
+    noteWrap = built.wrap;
+    noteInput = built.input;
+  }
   const shown = selected && !reactions.includes(selected) ? [selected, ...reactions.slice(0, -1)] : reactions;
   for (const emoji of shown) {
     const b = document.createElement("button");
@@ -461,7 +489,7 @@ export function buildReactionRow({ reactions, selected = null, selectedNote = ""
     b.textContent = emoji;
     b.setAttribute("aria-pressed", emoji === selected ? "true" : "false");
     b.setAttribute("aria-label", emoji === selected ? t("Remove reaction {emoji}", { emoji }) : emoji);
-    b.addEventListener("click", () => { closeAllPopups(); onReact?.(emoji, noteInput.value); });
+    b.addEventListener("click", () => { closeAllPopups(); onReact?.(emoji, noteInput ? noteInput.value : ""); });
     reacts.append(b);
   }
   const more = document.createElement("button");
@@ -470,13 +498,13 @@ export function buildReactionRow({ reactions, selected = null, selectedNote = ""
   more.setAttribute("aria-label", t("More emoji"));
   more.innerHTML = SMILEY_SVG;
   const tray = buildEmojiTray({
-    onReact: (emoji) => onReact?.(emoji, noteInput.value),
-    onBack: () => { tray.hidden = true; reacts.hidden = false; noteWrap.hidden = false; },
+    onReact: (emoji) => onReact?.(emoji, noteInput ? noteInput.value : ""),
+    onBack: () => { tray.hidden = true; reacts.hidden = false; if (noteWrap) noteWrap.hidden = false; },
   });
   more.addEventListener("click", () => {
     if (onMore) { onMore(tray); return; }
     reacts.hidden = true;
-    noteWrap.hidden = true;
+    if (noteWrap) noteWrap.hidden = true;
     tray.hidden = false;
     tray.open();
   });
@@ -646,7 +674,7 @@ export const POP_QUICK_REACTIONS = 6;
 // `anchorEl` (the bubble) is the CSS anchor-positioning path: the popover is
 // placed by main.css (.msg-pop.anchored) against the bubble and the chat
 // pane, no measuring. `anchor` + `bounds` (rects) are the JS fallback.
-export function showMessageSheet({ reactions = [], selected = null, selectedNote = "", onReact, items, links = [], onOpenLink, anchor = null, bounds = null, own = false, anchorEl = null }) {
+export function showMessageSheet({ reactions = [], selected = null, selectedNote = "", allowNote = true, onReact, items, links = [], onOpenLink, anchor = null, bounds = null, own = false, anchorEl = null }) {
   closeAllPopups();
   const cssAnchor = !!anchorEl && anchorPositioningSupported();
   const pop = cssAnchor ? wideMessagePop() : wantsMessagePop(anchor, bounds);
@@ -671,12 +699,13 @@ export function showMessageSheet({ reactions = [], selected = null, selectedNote
   if (reactions.length) {
     const quick = reactions.slice(0, pop ? POP_QUICK_REACTIONS : SHEET_QUICK_REACTIONS);
     const { reacts, tray, noteWrap } = buildReactionRow({
-      reactions: quick, selected, selectedNote, onReact,
+      reactions: quick, selected, selectedNote, allowNote, onReact,
       onMore: (tr) => openSheetPicker(menu, tr),
     });
     tray.classList.add("msg-sheet-picker");
     picker = tray;
-    menu.append(reacts, noteWrap, tray);
+    if (noteWrap) menu.append(reacts, noteWrap, tray);
+    else menu.append(reacts, tray);
   }
 
   const actions = document.createElement("div");

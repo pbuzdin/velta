@@ -246,39 +246,57 @@ internal fun MessageSheetHost(model: AppModel) {
                         .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                 ) {
                     if (canReact) {
+                        val selectedEmoji = myReaction(chips)
+                        val allowNote = !model.isOpenChatBroadcast()
                         ReactionRow(
-                            selected = myReaction(chips),
-                            onReact = { emoji -> close(); model.react(m, emoji, reactionNote) },
+                            selected = selectedEmoji,
+                            onReact = { emoji -> close(); model.react(m, emoji, if (allowNote) reactionNote else null) },
                             onMore = { picking = true },
                         )
-                        val notePlaceholder = L.t("Add a note (optional)…")
-                        val noteLabel = L.t("Reaction note")
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(tokens.bg, RoundedCornerShape(10.dp))
-                                .border(1.dp, tokens.border, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                        ) {
-                            if (reactionNote.isEmpty()) {
+                        if (allowNote) {
+                            val notePlaceholder = L.t("Add a note (optional)…")
+                            val noteLabel = L.t("Reaction note")
+                            val budget = reactionNoteBudget(selectedEmoji, reactionNote)
+                            val counterText = L.t("{en} EN · {ru} RU")
+                                .replace("{en}", budget.remainingEn.toString())
+                                .replace("{ru}", budget.remainingRu.toString())
+                            Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(tokens.bg, RoundedCornerShape(10.dp))
+                                        .border(1.dp, tokens.border, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                ) {
+                                    if (reactionNote.isEmpty()) {
+                                        Text(
+                                            notePlaceholder,
+                                            color = tokens.textDim,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = reactionNote,
+                                        onValueChange = { reactionNote = clampReactionNote(selectedEmoji, it) },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = tokens.text, fontSize = 13.sp),
+                                        cursorBrush = SolidColor(tokens.accent),
+                                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = noteLabel },
+                                    )
+                                }
                                 Text(
-                                    notePlaceholder,
-                                    color = tokens.textDim,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    counterText,
+                                    color = if (budget.remainingBytes == 0) tokens.danger else tokens.textDim,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (budget.remainingBytes == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier
+                                        .align(Alignment.End)
+                                        .padding(top = 3.dp, end = 2.dp),
                                 )
                             }
-                            BasicTextField(
-                                value = reactionNote,
-                                onValueChange = { if (it.length <= MAX_REACTION_NOTE_CHARS) reactionNote = it },
-                                singleLine = true,
-                                textStyle = TextStyle(color = tokens.text, fontSize = 13.sp),
-                                cursorBrush = SolidColor(tokens.accent),
-                                modifier = Modifier.fillMaxWidth().semantics { contentDescription = noteLabel },
-                            )
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

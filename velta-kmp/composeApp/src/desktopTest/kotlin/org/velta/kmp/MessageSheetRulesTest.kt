@@ -24,9 +24,15 @@ import org.velta.kmp.ui.messageInfoStateKeys
 import org.velta.kmp.ui.messageSheetActions
 import org.velta.kmp.ui.messageSheetRows
 import org.velta.kmp.ui.MAX_REACTION_NOTE_CHARS
+import org.velta.kmp.ui.MAX_REACTION_WIRE_BYTES
+import org.velta.kmp.ui.REACTION_NOTE_NBSP
+import org.velta.kmp.ui.clampReactionNote
+import org.velta.kmp.ui.encodeReactionWithNote
 import org.velta.kmp.ui.myReaction
 import org.velta.kmp.ui.myReactionNote
+import org.velta.kmp.ui.reactionNoteBudget
 import org.velta.kmp.ui.sanitizeReactionNote
+import org.velta.kmp.ui.splitReactionChip
 import org.velta.kmp.ui.reactionChips
 import org.velta.kmp.ui.reactionToggle
 import org.velta.kmp.ui.sheetLinks
@@ -282,26 +288,65 @@ class MessageSheetRulesTest {
         assertEquals("Love this!", sanitizeReactionNote("  Love\n\tthis!  "))
         assertEquals(MAX_REACTION_NOTE_CHARS, sanitizeReactionNote("a".repeat(MAX_REACTION_NOTE_CHARS + 30))?.length)
 
+        // RFC 9078 <= 29-byte encoding, Cyrillic 2-byte math, and prefill roundtrip
+        val en = encodeReactionWithNote("👍", "  love   it  ")
+        assertEquals("👍\u00A0love\u00A0it", en)
+        assertTrue(en.encodeToByteArray().size <= MAX_REACTION_WIRE_BYTES)
+        assertEquals("👍", splitReactionChip(en).emoji)
+        assertEquals("love it", splitReactionChip(en).note)
+
+        val ru = encodeReactionWithNote("🔥", "супер круто")
+        assertEquals("🔥\u00A0супер\u00A0круто", ru)
+        assertEquals(28, ru.encodeToByteArray().size)
+
+        val ruTrunc = encodeReactionWithNote("🔥", "абвгдежзийклмноп")
+        assertEquals("🔥\u00A0абвгдежзийк", ruTrunc)
+        assertEquals(28, ruTrunc.encodeToByteArray().size)
+
+        val baseBudget = reactionNoteBudget(null, "")
+        assertEquals(23, baseBudget.remainingEn)
+        assertEquals(11, baseBudget.remainingRu)
+
+        val cyrBudget = reactionNoteBudget("🔥", "абвгдежзийк")
+        assertEquals(1, cyrBudget.remainingEn)
+        assertEquals(0, cyrBudget.remainingRu)
+        assertEquals("абвгдежзийк", clampReactionNote("🔥", "абвгдежзийклм"))
+        assertFalse(encodeReactionWithNote("👍", "abcdefghijklmnopqrstuv wx").endsWith(REACTION_NOTE_NBSP))
+
         val p1 = reactionToggle(emptyList(), "🔥", "  So good  ")
         assertEquals(listOf("🔥"), p1.send)
         assertEquals("So good", p1.note)
         assertFalse(p1.removing)
-        assertEquals("", myReactionNote(p1.chips))
-        assertTrue(p1.chips[0].notes.isEmpty())
+        assertEquals("🔥\u00A0So\u00A0good", p1.chips[0].emoji)
+        assertEquals("🔥", myReaction(p1.chips))
+        assertEquals("So good", myReactionNote(p1.chips))
 
-        // Same emoji with a new note updates rather than removing.
+        // Same emoji with a new note updates chip rather than removing.
         val p2 = reactionToggle(p1.chips, "🔥", "Updated")
         assertEquals(listOf("🔥"), p2.send)
         assertEquals("Updated", p2.note)
         assertFalse(p2.removing)
-        assertEquals("", myReactionNote(p2.chips))
+        assertEquals("🔥\u00A0Updated", p2.chips[0].emoji)
+        assertEquals("Updated", myReactionNote(p2.chips))
 
-        // Tapping same emoji without a note removes our reaction & note.
-        val p3 = reactionToggle(p2.chips, "🔥")
-        assertEquals(emptyList<String>(), p3.send)
+        // Clearing note on same emoji keeps plain emoji.
+        val p3 = reactionToggle(p2.chips, "🔥", "")
+        assertEquals(listOf("🔥"), p3.send)
         assertEquals(null, p3.note)
-        assertTrue(p3.removing)
-        assertTrue(p3.chips.isEmpty())
+        assertFalse(p3.removing)
+        assertEquals("🔥", p3.chips[0].emoji)
+
+        // Tapping same plain emoji again removes our reaction.
+        val p4 = reactionToggle(p3.chips, "🔥")
+        assertEquals(emptyList<String>(), p4.send)
+        assertEquals(null, p4.note)
+        assertTrue(p4.removing)
+        assertTrue(p4.chips.isEmpty())
+
+        // Tapping a noted chip directly removes our reaction.
+        val p5 = reactionToggle(p1.chips, p1.chips[0].emoji)
+        assertTrue(p5.removing)
+        assertEquals(emptyList<String>(), p5.send)
     }
 
     @Test

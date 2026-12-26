@@ -1896,6 +1896,7 @@
   "Deleted old encrypted profiles ({size} freed).": "Старые зашифрованные профили удалены (освобождено {size}).",
   "Add a note (optional)…": "Добавить заметку (необязательно)…",
   "Reaction note": "Заметка к реакции",
+  "{en} EN · {ru} RU": "{en} англ. · {ru} кир.",
   "Nearby devices on this Wi-Fi": "Устройства рядом в этой сети Wi-Fi",
   "Tap to send": "Нажмите для отправки",
   "Connecting to {name}…": "Подключение к {name}…",
