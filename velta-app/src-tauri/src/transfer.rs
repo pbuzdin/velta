@@ -3,12 +3,14 @@
 
 use serde::Serialize;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use velta_transfer::{DiscoveredReceiver, LanScanner, SenderSession};
 
 #[derive(Default)]
 pub struct TransferState {
     scanner: Mutex<Option<LanScanner>>,
     pending: Mutex<Option<SenderSession>>,
+    confirm_cancel: Mutex<Option<CancellationToken>>,
 }
 
 #[derive(Serialize)]
@@ -78,11 +80,26 @@ pub async fn transfer_lan_confirm(
         .await
         .take()
         .ok_or_else(|| "no pending transfer confirmation".to_string())?;
-    session.confirm().await.map_err(|e| format!("{e:#}"))
+    let cancel = CancellationToken::new();
+    *state.confirm_cancel.lock().await = Some(cancel.clone());
+    // On cancel the `session.confirm()` future is dropped, which drops the
+    // session's QUIC streams and endpoint and aborts the receiver's prompt.
+    let result = tokio::select! {
+        res = session.confirm() => res.map_err(|e| format!("{e:#}")),
+        _ = cancel.cancelled() => Err("transfer cancelled".to_string()),
+    };
+    let mut guard = state.confirm_cancel.lock().await;
+    if guard.as_ref().is_some_and(|t| t == &cancel) {
+        *guard = None;
+    }
+    result
 }
 
 #[tauri::command]
 pub async fn transfer_lan_cancel(state: tauri::State<'_, TransferState>) -> Result<(), String> {
+    if let Some(cancel) = state.confirm_cancel.lock().await.take() {
+        cancel.cancel();
+    }
     if let Some(session) = state.pending.lock().await.take() {
         session.cancel().await;
     }

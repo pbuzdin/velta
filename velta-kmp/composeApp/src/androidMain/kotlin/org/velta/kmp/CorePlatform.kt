@@ -2,6 +2,8 @@ package org.velta.kmp
 
 import android.content.ComponentName
 import android.content.Context
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import android.content.pm.PackageManager
 import org.velta.kmp.ui.AppIconChoice
 import org.velta.kmp.ui.APP_ICON_PREF
@@ -131,12 +133,15 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
     override fun transferLanConnect(receiverJson: String, senderName: String): String =
         if (!RpcShim.available) """{"error":"unavailable"}"""
         else runCatching { RpcShim.transferLanConnect(receiverJson, senderName) }
-            .getOrElse { """{"error":"${it.message ?: "connect failed"}"}""" }
+            .getOrElse { lanErrorJson(it.message ?: "connect failed") }
 
     override fun transferLanConfirm(): String =
         if (!RpcShim.available) """{"error":"unavailable"}"""
         else runCatching { RpcShim.transferLanConfirm() }
-            .getOrElse { """{"error":"${it.message ?: "confirm failed"}"}""" }
+            .getOrElse { lanErrorJson(it.message ?: "confirm failed") }
+
+    private fun lanErrorJson(message: String): String =
+        JsonObject(mapOf("error" to JsonPrimitive(message))).toString()
 
     override fun transferLanCancel() {
         if (RpcShim.available) runCatching { RpcShim.transferLanCancel() }

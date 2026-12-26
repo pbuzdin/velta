@@ -136,6 +136,20 @@ Other commands still refuse a missing profile.
 | `R` | receive a profile from another device (outside the composer); `Esc` goes back |
 | `q`, `Ctrl+C` | quit and restore the terminal |
 
+Read-only chats (device messages, channels you cannot post in, contact
+requests, per core `can_send`) are marked `[ro]` in the chat list and
+`(read-only)` in the open chat title. They open for reading, but `i`/`Enter` do
+not open the composer and show `read-only chat — cannot send here`.
+
+Mouse is on by default in the chat view: click a chat to select it (click it again
+to focus messages), click the timeline or composer to focus them, and scroll with
+the wheel. Pass `--no-mouse` to disable mouse reporting. While mouse reporting is
+on, hold **Shift** while dragging to select and copy terminal text normally.
+Colors follow the dark `velta.cc/design` tokens (`#0f0f14` background, `#f2f2f5`
+text, `#5aa2e6` accent for focused borders, `#2b5278` selected rows, `#8b8b96` dim
+hints) — no pure black or white; QR codes use `#f2f2f5` on `#0b0b10` to stay
+high-contrast and scannable.
+
 Pasted text goes into the composer as text, line breaks included; it never sends
 and never runs as commands, and outside the composer it is ignored. This needs a
 terminal with bracketed paste and does not work on Windows, where a paste still
@@ -210,5 +224,5 @@ velta --data-dir ~/velta-profile receive
 ```
 
 Two ways to transfer on the same Wi-Fi network:
-- **Scan QR code**: open Velta on your phone, go to the QR screen → **Scan**, scan the terminal QR (`DCACCEPT1:…`), and confirm.
+- **Scan QR code**: open Velta on your phone, go to the QR screen → **Scan**, scan the terminal QR (`DCACCEPT1:…`), and confirm. In `velta tui` a QR never wraps mid-code: if it does not fit the pane, the overlay shows the required size and the LAN device name instead, and redraws as soon as the terminal is enlarged.
 - **LAN tap + 6-digit confirmation PIN**: open Velta on your phone → **Profile → Second device**, tap your CLI device under **Nearby devices on this Wi-Fi**, verify the 6-digit code matches on both devices, and confirm on both.

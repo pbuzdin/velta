@@ -46,7 +46,7 @@ test("get_backup uses the long transfer timeout, not 30 s", async () => {
 test("app.js: sender cancel only explicit after receiver connected; receive does not stop_ongoing", () => {
   const src = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
   assert.match(src, /if \(receiverConnected && !explicit\)/);
-  assert.match(src, /onClose: \(\) => cleanupTransfer\(false\)/);
+  assert.match(src, /onClose: \(\) => \{ modalClosed = true; lanSeq\+\+; cleanupTransfer\(false\); \}/);
   assert.match(src, /cleanupTransfer\(true\)/);
   assert.doesNotMatch(src, /receiveSecondDeviceProfile\(epoch, \(\) => \{ transferStarted = true; \}\)/);
   assert.match(src, /profileReceiveRunning \|\| core\.backupReceiveRunning/);

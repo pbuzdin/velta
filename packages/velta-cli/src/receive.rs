@@ -10,7 +10,7 @@ use deltachat::context::Context;
 use deltachat::imex::BackupAcceptor;
 use deltachat::{EventEmitter, EventType};
 use serde_json::json;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use velta_transfer::{IncomingTap, ReceiverHost};
 
 use crate::cli::Cli;
@@ -147,6 +147,31 @@ pub async fn run_cli(
     device_name: Option<&str>,
     no_lan: bool,
 ) -> Result<()> {
+    // One stdin reader for the whole session: per-tap reader threads would
+    // outlive a cancelled prompt and eat the next prompt's answer.
+    let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
+        loop {
+            let mut line = String::new();
+            match input.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) if stdin_tx.send(line).is_err() => break,
+                Ok(_) => {}
+            }
+        }
+    });
+    run_cli_with_stdin(cli, client, device_name, no_lan, stdin_rx).await
+}
+
+async fn run_cli_with_stdin(
+    cli: &Cli,
+    client: &mut Client,
+    device_name: Option<&str>,
+    no_lan: bool,
+    mut stdin_rx: mpsc::UnboundedReceiver<String>,
+) -> Result<()> {
     let mut session = ReceiveSession::start(client, device_name, no_lan).await?;
 
     if cli.json {
@@ -174,14 +199,26 @@ pub async fn run_cli(
         println!("Press Ctrl-C to cancel.");
     }
 
+    #[cfg(test)]
+    if let Some(host) = &session.lan_host {
+        if let Some(tx) = TEST_LAN_ADDR.lock().unwrap().take() {
+            let addr = host.node_addr();
+            let _ = tx.send(velta_transfer::DiscoveredReceiver {
+                node_id: addr.node_id.to_string(),
+                addrs: addr.direct_addresses.iter().copied().collect(),
+                name: session.device_name.clone(),
+            });
+        }
+    }
+
     let mut acceptor = session
         .acceptor
         .take()
         .ok_or_else(|| anyhow!("backup acceptor missing"))?;
     let mut last_pct: Option<u16> = None;
     let mut pending_tap: Option<IncomingTap> = None;
-    let mut pending_ans: Option<oneshot::Receiver<bool>> = None;
-
+    // Once stdin reaches EOF nobody can answer a LAN confirmation any more.
+    let mut stdin_closed = false;
     let outcome: Result<()> = loop {
         let has_tap = pending_tap.is_some();
         let remote_cancel_fut = async {
@@ -192,10 +229,10 @@ pub async fn run_cli(
             }
         };
         let answer_fut = async {
-            if let Some(ref mut rx) = pending_ans {
-                rx.await.ok()
+            if has_tap && !stdin_closed {
+                stdin_rx.recv().await
             } else {
-                std::future::pending::<Option<bool>>().await
+                std::future::pending::<Option<String>>().await
             }
         };
         let tap_recv_fut = async {
@@ -237,7 +274,9 @@ pub async fn run_cli(
             }
             tap = tap_recv_fut => {
                 let Some(tap) = tap else { continue };
-                if cli.no_prompt {
+                if cli.no_prompt || stdin_closed {
+                    // No answer can come from a closed stdin: reject at once
+                    // instead of holding the confirmation slot.
                     tap.respond(false);
                     continue;
                 }
@@ -251,21 +290,10 @@ pub async fn run_cli(
                     print!("Approve transfer? [y/N]: ");
                     let _ = io::stdout().flush();
                 }
-                let (ans_tx, ans_rx) = oneshot::channel();
-                std::thread::spawn(move || {
-                    let mut line = String::new();
-                    let ok = io::stdin()
-                        .lock()
-                        .read_line(&mut line)
-                        .is_ok()
-                        && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-                    let _ = ans_tx.send(ok);
-                });
+                while stdin_rx.try_recv().is_ok() {}
                 pending_tap = Some(tap);
-                pending_ans = Some(ans_rx);
             }
             _ = remote_cancel_fut => {
-                pending_ans = None;
                 if let Some(tap) = pending_tap.take() {
                     drop(tap);
                     if !cli.json {
@@ -273,16 +301,32 @@ pub async fn run_cli(
                     }
                 }
             }
-            ans = answer_fut => {
-                pending_ans = None;
-                if let Some(tap) = pending_tap.take() {
-                    let approved = ans.unwrap_or(false);
-                    tap.respond(approved);
-                    if !cli.json {
-                        if approved {
-                            println!("Confirmed. Waiting for phone to send profile...");
-                        } else {
-                            println!("Rejected. Still waiting...");
+            line = answer_fut => {
+                match line {
+                    Some(line) => {
+                        if let Some(tap) = pending_tap.take() {
+                            let approved =
+                                matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+                            tap.respond(approved);
+                            if !cli.json {
+                                if approved {
+                                    println!("Confirmed. Waiting for phone to send profile...");
+                                } else {
+                                    println!("Rejected. Still waiting...");
+                                }
+                            }
+                        }
+                    }
+                    // stdin hit EOF (closed pipe or /dev/null). Stop polling it:
+                    // a closed receiver returns None immediately and would spin.
+                    // Nobody can confirm the pending code, so reject it.
+                    None => {
+                        stdin_closed = true;
+                        if let Some(tap) = pending_tap.take() {
+                            tap.respond(false);
+                            if !cli.json {
+                                println!("\nInput closed. Transfer rejected. Still waiting for the QR scan...");
+                            }
                         }
                     }
                 }
@@ -333,8 +377,14 @@ pub async fn run_cli(
 }
 
 #[cfg(test)]
+static TEST_LAN_ADDR: std::sync::Mutex<
+    Option<tokio::sync::oneshot::Sender<velta_transfer::DiscoveredReceiver>>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     /// Receiving is Velta-encrypted storage from the start, and a receive
     /// that is called off leaves no account behind.
@@ -367,5 +417,80 @@ mod tests {
         assert!(client.accounts.get_all().is_empty());
         let toml = std::fs::read_to_string(root.join("accounts.toml")).unwrap();
         assert!(!toml.contains("dir ="), "{toml}");
+    }
+
+    /// stdin at EOF while a LAN tap waits for its 6-digit confirmation: the
+    /// tap is rejected, the loop keeps waiting for the QR scan without
+    /// spinning on the closed stdin, and a later tap is rejected at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stdin_eof_during_pending_confirmation_rejects_without_spinning() {
+        use clap::Parser;
+        let d = tempfile::tempdir().unwrap();
+        let mut client = Client::open(d.path()).await.unwrap();
+        let cli = Cli::try_parse_from(["velta", "receive", "--name", "EOF test"]).unwrap();
+        let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
+        *TEST_LAN_ADDR.lock().unwrap() = Some(addr_tx);
+        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
+
+        let run = run_cli_with_stdin(&cli, &mut client, Some("EOF test"), false, stdin_rx);
+        tokio::pin!(run);
+
+        let mut receiver = None;
+        let mut addr_rx = addr_rx;
+        let receiver = loop {
+            tokio::select! {
+                biased;
+                res = &mut run => panic!("receive ended early: {res:?}"),
+                got = &mut addr_rx, if receiver.is_none() => {
+                    receiver = Some(got.expect("LAN receiver address"));
+                }
+                _ = tokio::time::sleep(Duration::from_millis(20)), if receiver.is_some() => {
+                    break receiver.take().unwrap();
+                }
+            }
+        };
+
+        // Phone taps; the CLI shows the code and waits for an answer.
+        let target = receiver.clone();
+        let phone = tokio::spawn(async move {
+            let session = velta_transfer::SenderSession::connect(&target, "Phone")
+                .await
+                .unwrap();
+            session.confirm().await
+        });
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!phone.is_finished(), "tap should wait for confirmation");
+
+        // stdin hits EOF (/dev/null or a closed pipe).
+        drop(stdin_tx);
+
+        let rejected = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                res = &mut run => panic!("receive ended early: {res:?}"),
+                res = phone => res.unwrap(),
+            }
+        })
+        .await
+        .expect("EOF must reject the pending confirmation instead of spinning");
+        let err = rejected.unwrap_err();
+        assert!(format!("{err:#}").contains("rejected"), "{err:#}");
+
+        // A later tap is rejected immediately because stdin is closed.
+        let target = receiver.clone();
+        let later = tokio::spawn(async move {
+            let session = velta_transfer::SenderSession::connect(&target, "Phone 2")
+                .await
+                .unwrap();
+            session.confirm().await
+        });
+        let rejected = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                res = &mut run => panic!("receive ended early: {res:?}"),
+                res = later => res.unwrap(),
+            }
+        })
+        .await
+        .expect("later tap must be rejected while stdin is closed");
+        assert!(rejected.is_err());
     }
 }
