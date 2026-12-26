@@ -20,9 +20,13 @@ use sha2::{Digest, Sha256};
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 // The repository already has 100+ releases (desktop `v*` and KMP `kmp-*`), so a
 // small page could miss the newest `cli-v*` release. 100 is the API maximum;
-// up to MAX_RELEASE_PAGES pages are read, stopping early on a short page.
+// pages are read until a short page (the end of the list) or
+// MAX_RELEASE_PAGES. The list is not ordered by `cli-v*` semver, and a
+// prerelease is not a stable release, so the scan must not stop at the
+// first `cli-v*` tag (#968). 10 pages is 1000 releases, a safety bound.
 const RELEASES_URL: &str = "https://api.github.com/repos/pbuzdin/velta/releases?per_page=100";
-const MAX_RELEASE_PAGES: u32 = 3;
+const RELEASES_PER_PAGE: usize = 100;
+const MAX_RELEASE_PAGES: u32 = 10;
 const RELEASE_BY_TAG_URL: &str = "https://api.github.com/repos/pbuzdin/velta/releases/tags/";
 const TAG_PREFIX: &str = "cli-v";
 const SUMS_ASSET: &str = "SHA256SUMS.txt";
@@ -360,6 +364,25 @@ async fn fetch_versions_txt(include_pre: bool) -> Option<Release> {
     pick_from_versions_txt(std::str::from_utf8(&body).ok()?, include_pre)
 }
 
+/// Request the next page only while this one was full and the bound remains.
+/// A `cli-v*` tag on the page is not a reason to stop.
+fn should_fetch_next(page_len: usize, pages_read: u32) -> bool {
+    page_len >= RELEASES_PER_PAGE && pages_read < MAX_RELEASE_PAGES
+}
+
+/// Releases the scan keeps from pages already fetched, in listing order.
+/// Later pages are ignored once a short page ends the list or the bound is hit.
+fn releases_considered(pages: &[Vec<GhRelease>]) -> Vec<GhRelease> {
+    let mut all = Vec::new();
+    for (i, page) in pages.iter().enumerate() {
+        all.extend(page.iter().cloned());
+        if !should_fetch_next(page.len(), i as u32 + 1) {
+            break;
+        }
+    }
+    all
+}
+
 /// Ask GitHub for the newest Velta CLI release: versions.txt first, then
 /// the releases API if that file is missing or unusable.
 pub async fn fetch_latest(include_pre: bool) -> Result<Option<Release>> {
@@ -371,8 +394,9 @@ pub async fn fetch_latest(include_pre: bool) -> Result<Option<Release>> {
 
 async fn fetch_latest_from_api(include_pre: bool) -> Result<Option<Release>> {
     let client = client(CHECK_TIMEOUT)?;
-    let mut all: Vec<GhRelease> = Vec::new();
-    for page in 1..=MAX_RELEASE_PAGES {
+    let mut pages: Vec<Vec<GhRelease>> = Vec::new();
+    let mut page = 1u32;
+    loop {
         let resp = client
             .get(format!("{RELEASES_URL}&page={page}"))
             .header("Accept", "application/vnd.github+json")
@@ -383,11 +407,25 @@ async fn fetch_latest_from_api(include_pre: bool) -> Result<Option<Release>> {
             bail!("GitHub answered {} for the release list", resp.status());
         }
         let list: Vec<GhRelease> = resp.json().await.context("unreadable release list")?;
-        let short = list.len() < 100;
-        all.extend(list);
-        if short {
+        let len = list.len();
+        pages.push(list);
+        if !should_fetch_next(len, page) {
             break;
         }
+        page += 1;
+    }
+    let truncated = pages.len() as u32 >= MAX_RELEASE_PAGES
+        && pages.last().is_some_and(|p| p.len() >= RELEASES_PER_PAGE);
+    let all = releases_considered(&pages);
+    if truncated {
+        eprintln!(
+            "velta: stopped scanning GitHub releases after {MAX_RELEASE_PAGES} pages; a newer {TAG_PREFIX}* release may be past that bound"
+        );
+    } else if !all.iter().any(|r| r.tag_name.starts_with(TAG_PREFIX)) {
+        eprintln!(
+            "velta: scanned {} releases and found none tagged {TAG_PREFIX}*",
+            all.len()
+        );
     }
     Ok(pick_latest(&all, include_pre))
 }
@@ -553,9 +591,15 @@ pub fn save_cache(path: &Path, cache: &Cache) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(cache)?)?;
-    fs::rename(&tmp, path)?;
+    // Unique per attempt: every plain CLI command can detach a refresh-cache
+    // child while the cache is stale, and concurrent writers sharing one
+    // fixed tmp name have published truncated caches (#968).
+    let tmp = path.with_extension(format!("json.tmp-{}-{}", std::process::id(), now_unix()));
+    let write = fs::write(&tmp, serde_json::to_vec_pretty(cache)?);
+    if let Err(e) = write.and_then(|()| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -710,19 +754,124 @@ fn managed_message(m: &Managed, path: &Path) -> String {
 
 // ---------------------------------------------------------------- replacing the binary
 
+/// Where the current binary is parked during a Windows swap. Unique per
+/// attempt: a stale parked file still held open by a running instance must
+/// not block the next update by occupying a fixed name (#967).
+#[cfg(windows)]
 fn old_path(exe: &Path) -> PathBuf {
     let mut s = exe.as_os_str().to_owned();
-    s.push(".old");
+    s.push(format!(".old-{}-{}", std::process::id(), now_unix()));
     PathBuf::from(s)
 }
 
-/// Remove a `<exe>.old` left by a previous Windows update.
+/// Clean up after a previous Windows update.
+///
+/// A crash between the two swap renames removes the install binary, so
+/// that path cannot start itself and this cannot run from it. It runs
+/// when some binary does start: the install path once it exists again,
+/// or a parked `<exe>.old` / `<exe>.old-<pid>-<ts>` copy the user runs.
+/// A parked copy is mapped back to `<exe>` so its siblings are found.
+/// If `<exe>` is then missing, the newest parked copy is restored;
+/// if `<exe>` is present, parked leftovers are removed.
 pub fn cleanup_old_exe() {
     if let Ok(exe) = std::env::current_exe() {
-        let old = old_path(&exe);
-        if old.exists() {
-            let _ = fs::remove_file(old);
+        cleanup_parked(&install_exe_path(&exe));
+    }
+}
+
+/// Parked ids `(pid, unix secs)` when `file_name` is `<exe_name>.old`
+/// (legacy, ids 0) or `<exe_name>.old-<pid>-<ts>`. Otherwise `None`.
+fn parked_ids(file_name: &str, exe_name: &str) -> Option<(u64, u64)> {
+    let rest = file_name.strip_prefix(exe_name)?;
+    if rest == ".old" {
+        return Some((0, 0));
+    }
+    let rest = rest.strip_prefix(".old-")?;
+    let (pid, ts) = rest.split_once('-')?;
+    if pid.is_empty()
+        || ts.is_empty()
+        || !pid.bytes().all(|b| b.is_ascii_digit())
+        || !ts.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((pid.parse().ok()?, ts.parse().ok()?))
+}
+
+/// If `current` is a parked copy, the install path it belongs to.
+/// Otherwise `current` itself. The missing install binary cannot be
+/// `current_exe`, so recovery depends on starting a parked copy.
+fn install_exe_path(current: &Path) -> PathBuf {
+    let Some(name) = current.file_name().and_then(|n| n.to_str()) else {
+        return current.to_path_buf();
+    };
+    if let Some(base) = name.strip_suffix(".old") {
+        if !base.is_empty() {
+            return current.with_file_name(base);
         }
+    }
+    if let Some(idx) = name.rfind(".old-") {
+        let base = &name[..idx];
+        if !base.is_empty() && parked_ids(name, base).is_some() {
+            return current.with_file_name(base);
+        }
+    }
+    current.to_path_buf()
+}
+
+/// Newest parked copy last: modification time, then the timestamp and
+/// pid in the name. Filename order is not chronological (`.old-9-…`
+/// sorts after `.old-10-…`).
+fn parked_rank(path: &Path, exe_name: &str) -> (SystemTime, u64, u64) {
+    let mtime = fs::metadata(path)
+        .and_then(|m| m.modified())
+        .unwrap_or(UNIX_EPOCH);
+    let ids = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| parked_ids(n, exe_name))
+        .unwrap_or((0, 0));
+    (mtime, ids.1, ids.0)
+}
+
+/// The working half of [`cleanup_old_exe`], taking the install path so
+/// tests can drive it without being the binary under cleanup.
+fn cleanup_parked(exe: &Path) {
+    let (dir, name) = match (exe.parent(), exe.file_name()) {
+        (Some(dir), Some(name)) => (dir.to_path_buf(), name.to_string_lossy().into_owned()),
+        _ => return,
+    };
+    let mut olds: Vec<PathBuf> = match fs::read_dir(&dir) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| parked_ids(n, &name).is_some())
+            })
+            .collect(),
+        Err(_) => return,
+    };
+    if olds.is_empty() {
+        return;
+    }
+    olds.sort_by_key(|p| parked_rank(p, &name));
+    if !exe.exists() {
+        // Crash between the two swap renames: restore the newest parked
+        // binary so the install is not left without a velta (#967).
+        // A failed restore must not fall through and delete the parked
+        // copies: they are the last good binary.
+        let newest = olds.pop().expect("non-empty checked above");
+        if fs::rename(&newest, exe).is_ok() {
+            for p in &olds {
+                let _ = fs::remove_file(p);
+            }
+        }
+        return;
+    }
+    for p in olds {
+        let _ = fs::remove_file(p);
     }
 }
 
@@ -763,8 +912,12 @@ pub fn replace_executable(exe: &Path, new_bytes: &[u8]) -> Result<()> {
 
     #[cfg(windows)]
     let result = (|| -> Result<()> {
+        // Parked under a unique name, so a stale `.old-…` still held open by
+        // a running instance cannot occupy the name and abort the update
+        // (#967). If a crash lands between the two renames, the install
+        // path is gone and cannot start itself; cleanup_old_exe restores a
+        // parked copy only when a parked copy (or a later install) starts.
         let old = old_path(exe);
-        let _ = fs::remove_file(&old);
         fs::rename(exe, &old).with_context(|| format!("cannot move {} aside", exe.display()))?;
         if let Err(e) = fs::rename(&tmp, exe) {
             let _ = fs::rename(&old, exe);
@@ -1104,6 +1257,19 @@ pub async fn tui_install(
 mod tests {
     use super::*;
 
+    /// `fs::canonicalize` returns a `\\?\`-prefixed verbatim path on Windows;
+    /// the plain form the process APIs report never matches it byte-for-byte.
+    fn plain_path(p: PathBuf) -> PathBuf {
+        let s = p.as_os_str().to_string_lossy().into_owned();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        match s.strip_prefix(r"\\?\") {
+            Some(rest) => PathBuf::from(rest),
+            None => p,
+        }
+    }
+
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
     }
@@ -1168,6 +1334,100 @@ mod tests {
         assert_eq!(r.version, v("0.4.0-rc.1"));
         let none = listing(r#"[{"tag_name": "v1.5.17"}, {"tag_name": "kmp-1.1.2"}]"#);
         assert!(pick_latest(&none, true).is_none());
+    }
+
+    fn page_of(tags: &[(&str, bool)], full: bool) -> Vec<GhRelease> {
+        let mut items: Vec<serde_json::Value> = tags
+            .iter()
+            .map(|(tag, pre)| serde_json::json!({"tag_name": tag, "prerelease": pre}))
+            .collect();
+        if full {
+            while items.len() < RELEASES_PER_PAGE {
+                items.push(serde_json::json!({"tag_name": "v1.0.0"}));
+            }
+        }
+        serde_json::from_value(serde_json::Value::Array(items)).unwrap()
+    }
+
+    fn picked(pages: &[Vec<GhRelease>], include_pre: bool) -> Option<String> {
+        pick_latest(&releases_considered(pages), include_pre).map(|r| r.version.to_string())
+    }
+
+    #[test]
+    fn scan_keeps_paging_past_an_older_cli_release() {
+        // GitHub listed cli-v1.0.1 before cli-v1.0.2-preview, so a newer
+        // cli-v* tag can be on a later page.
+        let pages = [
+            page_of(&[("cli-v1.0.1", false)], true),
+            page_of(&[("cli-v1.0.2", false)], false),
+        ];
+        assert_eq!(picked(&pages, false).as_deref(), Some("1.0.2"));
+        assert_eq!(picked(&pages, true).as_deref(), Some("1.0.2"));
+
+        let pages = [
+            page_of(&[("cli-v1.0.1", false)], true),
+            page_of(&[("cli-v1.0.2-preview", true)], false),
+        ];
+        assert_eq!(picked(&pages, true).as_deref(), Some("1.0.2-preview"));
+        assert_eq!(picked(&pages, false).as_deref(), Some("1.0.1"));
+    }
+
+    #[test]
+    fn stable_scan_does_not_stop_on_a_preview() {
+        // A preview on page 1 is not a stable release. Stopping there would
+        // make the stable channel report no release.
+        let pages = [
+            page_of(&[("cli-v1.0.2-preview", true)], true),
+            page_of(&[("cli-v1.0.1", false)], false),
+        ];
+        assert_eq!(picked(&pages, false).as_deref(), Some("1.0.1"));
+    }
+
+    #[test]
+    fn preview_scan_picks_the_highest_semver_across_pages() {
+        let pages = [
+            page_of(&[("v1.5.17", false), ("cli-v1.0.2-preview", true)], true),
+            page_of(
+                &[("cli-v1.0.3-preview", true), ("cli-v1.0.1", false)],
+                false,
+            ),
+        ];
+        assert_eq!(picked(&pages, true).as_deref(), Some("1.0.3-preview"));
+    }
+
+    #[test]
+    fn scan_stops_at_a_short_page_and_at_the_page_bound() {
+        let pages = [
+            page_of(&[("cli-v1.0.1", false)], false),
+            page_of(&[("cli-v9.0.0", false)], false),
+        ];
+        assert_eq!(picked(&pages, false).as_deref(), Some("1.0.1"));
+
+        let mut pages: Vec<Vec<GhRelease>> = (0..MAX_RELEASE_PAGES)
+            .map(|_| page_of(&[("v1.0.0", false)], true))
+            .collect();
+        pages[0] = page_of(&[("cli-v1.0.1", false)], true);
+        pages.push(page_of(&[("cli-v9.0.0", false)], false));
+        assert_eq!(picked(&pages, false).as_deref(), Some("1.0.1"));
+        assert!(should_fetch_next(RELEASES_PER_PAGE, 1));
+        assert!(!should_fetch_next(RELEASES_PER_PAGE, MAX_RELEASE_PAGES));
+        assert!(!should_fetch_next(RELEASES_PER_PAGE - 1, 1));
+    }
+
+    #[test]
+    fn save_cache_leaves_no_tmp_files_behind() {
+        // #968: the tmp name is unique per attempt, and a successful save
+        // renames it away — including over an existing cache file.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-check.json");
+        save_cache(&path, &Cache::default()).unwrap();
+        save_cache(&path, &Cache::default()).unwrap();
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, ["update-check.json"], "{entries:?}");
+        assert_eq!(load_cache(&path).dismissed_version, None);
     }
 
     #[test]
@@ -1362,6 +1622,125 @@ mod tests {
     }
 
     #[test]
+    fn crashed_update_park_is_swept_or_restored() {
+        // #967: a crash between the two swap renames leaves the install
+        // without a binary and the old one parked at a unique `.old-…`
+        // name. Cleanup restores the newest parked copy in that case and
+        // sweeps parked copies when the real binary is fine.
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("velta.exe");
+        let o1 = dir.path().join("velta.exe.old-1-100");
+        let o2 = dir.path().join("velta.exe.old-2-200");
+        fs::write(&o1, b"older parked").unwrap();
+        fs::write(&o2, b"newest parked").unwrap();
+        cleanup_parked(&exe);
+        assert_eq!(fs::read(&exe).unwrap(), b"newest parked", "restore newest");
+        assert!(!o1.exists() && !o2.exists(), "parked copies swept");
+
+        // Binary fine, parked leftovers from in-place attempts: swept.
+        fs::write(&o1, b"stale").unwrap();
+        fs::write(&o2, b"stale").unwrap();
+        cleanup_parked(&exe);
+        assert_eq!(fs::read(&exe).unwrap(), b"newest parked");
+        assert!(!o1.exists() && !o2.exists());
+    }
+
+    fn set_mtime(path: &Path, secs: u64) {
+        let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    #[test]
+    fn newest_parked_copy_is_chosen_by_mtime_not_name() {
+        // `.old-9-…` sorts after `.old-10-…` by filename, so a name sort
+        // would restore the older pid-9 copy. mtime must win.
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("velta.exe");
+        let older = dir.path().join("velta.exe.old-9-100");
+        let newer = dir.path().join("velta.exe.old-10-200");
+        fs::write(&older, b"pid 9 older").unwrap();
+        fs::write(&newer, b"pid 10 newer").unwrap();
+        set_mtime(&older, 100);
+        set_mtime(&newer, 200);
+        cleanup_parked(&exe);
+        assert_eq!(fs::read(&exe).unwrap(), b"pid 10 newer");
+        assert!(!older.exists() && !newer.exists());
+    }
+
+    #[test]
+    fn failed_restore_keeps_parked_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("velta.exe");
+        let o1 = dir.path().join("velta.exe.old-1-100");
+        let o2 = dir.path().join("velta.exe.old-2-200");
+        fs::write(&o1, b"older parked").unwrap();
+        fs::write(&o2, b"newest parked").unwrap();
+        // Unix: a non-writable directory makes rename fail.
+        // Windows: the directory readonly bit does not block rename, but a
+        // handle opened without FILE_SHARE_DELETE does.
+        #[cfg(unix)]
+        {
+            let mut perms = fs::metadata(dir.path()).unwrap().permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(dir.path(), perms).unwrap();
+        }
+        #[cfg(windows)]
+        let _locks: Vec<fs::File> = [&o1, &o2]
+            .into_iter()
+            .map(|p| {
+                use std::os::windows::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(1)
+                    .open(p)
+                    .unwrap()
+            })
+            .collect();
+        cleanup_parked(&exe);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let mut perms = fs::metadata(dir.path()).unwrap().permissions();
+            perms.set_readonly(false);
+            fs::set_permissions(dir.path(), perms).unwrap();
+        }
+        assert!(!exe.exists(), "restore must not invent a binary");
+        assert_eq!(fs::read(&o1).unwrap(), b"older parked");
+        assert_eq!(fs::read(&o2).unwrap(), b"newest parked");
+    }
+
+    #[test]
+    fn parked_copy_recovers_the_missing_install_path() {
+        // The missing install binary cannot start, so cleanup_old_exe only
+        // sees a crash if a parked copy is the process that starts.
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("velta.exe");
+        let older = dir.path().join("velta.exe.old-9-100");
+        let newer = dir.path().join("velta.exe.old-10-200");
+        fs::write(&older, b"pid 9 older").unwrap();
+        fs::write(&newer, b"pid 10 newer").unwrap();
+        set_mtime(&older, 100);
+        set_mtime(&newer, 200);
+
+        assert_eq!(install_exe_path(&exe), exe);
+        assert_eq!(install_exe_path(&older), exe);
+        assert_eq!(install_exe_path(&dir.path().join("velta.exe.old")), exe);
+        assert_eq!(
+            install_exe_path(&dir.path().join("velta.exe.notes")),
+            dir.path().join("velta.exe.notes")
+        );
+
+        cleanup_parked(&install_exe_path(&older));
+        assert_eq!(fs::read(&exe).unwrap(), b"pid 10 newer");
+        assert!(!older.exists() && !newer.exists());
+    }
+
+    #[test]
     fn background_refresh_does_not_inherit_the_database_key() {
         let cmd = refresh_command(Path::new("velta"), Some(Path::new("/data")));
         assert!(cmd.get_envs().any(|e| e == ("VELTA_DB_KEY".as_ref(), None)));
@@ -1417,32 +1796,40 @@ mod tests {
 {stderr}"
         );
         let field = |name: &str| {
-            stdout
-                .lines()
-                .find_map(|l| l.strip_prefix(name))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "missing {name} in {stdout}
+            plain_path(PathBuf::from(
+                stdout
+                    .lines()
+                    .find_map(|l| l.strip_prefix(name))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "missing {name} in {stdout}
 {stderr}"
-                    )
-                })
-                .to_string()
+                        )
+                    })
+                    .to_string(),
+            ))
         };
         let before = field("BEFORE=");
         let resolved = field("RESOLVED=");
         let fallback = field("FALLBACK=");
         let after = field("AFTER=");
-        let real = fs::canonicalize(&dst).unwrap();
+        // fs::canonicalize returns a \\?\-prefixed verbatim path on Windows
+        // while the probe prints plain paths; strip the prefix before
+        // comparing, or every assert below fails on this platform alone.
+        let real = plain_path(fs::canonicalize(&dst).unwrap());
         assert_eq!(Path::new(&before), real.as_path(), "captured before swap");
         assert_eq!(Path::new(&resolved), real.as_path(), "restart path");
         assert!(
             !resolved.ends_with(" (deleted)"),
-            "restart path still deleted: {resolved}"
+            "restart path still deleted: {}",
+            resolved.display()
         );
         assert_eq!(Path::new(&fallback), real.as_path(), "fallback after swap");
         assert!(
             !fallback.ends_with(" (deleted)"),
-            "fallback still deleted: {fallback}; current_exe after swap was {after}"
+            "fallback still deleted: {}; current_exe after swap was {}",
+            fallback.display(),
+            after.display()
         );
         assert!(real.exists());
     }

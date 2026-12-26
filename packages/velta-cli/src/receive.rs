@@ -86,7 +86,14 @@ impl ReceiveSession {
             (None, None, false)
         } else {
             match ReceiverHost::start(label.clone(), qr_text.clone()).await {
-                Ok((host, rx)) => (Some(host), Some(rx), true),
+                // LAN is only "active" when the discovery beacons are really
+                // going out; the iroh endpoint can be up while the beacon
+                // socket is dead, and then "tap <name> on your phone" would
+                // instruct the user to do something impossible (#966).
+                Ok((host, rx)) => {
+                    let live = host.beacons_live();
+                    (Some(host), Some(rx), live)
+                }
                 Err(_) => (None, None, false),
             }
         };

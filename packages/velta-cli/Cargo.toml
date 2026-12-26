@@ -57,13 +57,18 @@ keyring = { version = "3", features = ["windows-native", "apple-native", "linux-
 [target.'cfg(target_vendor = "apple")'.dependencies]
 socket2 = { version = "0.5", features = ["all"] }
 
-# Puts the terminal on stdin when the key was piped in (crossterm on macOS).
+# Puts the terminal on stdin when the key was piped in, before graphics
+# detection queries it, and so crossterm can poll it on macOS.
 # Already in Cargo.lock through crossterm.
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["stdio"] }
 
 [dev-dependencies]
 tempfile = "3"
+# Same version + feature set as velta-dbkey's (bundled SQLCipher), so cargo
+# reuses the artifact that dependency already builds. Tests use it to mint a
+# real encrypted dc.db for the keyring fallthrough test (#961).
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [profile.release]
 lto = true

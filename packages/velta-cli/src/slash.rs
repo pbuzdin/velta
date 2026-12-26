@@ -52,6 +52,11 @@ pub const SLASH_COMMANDS: &[SlashCmd] = &[
         summary: "show version and features card",
     },
     SlashCmd {
+        name: "attach",
+        args_hint: "<path> [caption]",
+        summary: "send a file or image to this chat",
+    },
+    SlashCmd {
         name: "say",
         args_hint: "<text>",
         summary: "send literal text starting with /",
@@ -93,6 +98,30 @@ pub enum LocalCmd {
     Help,
     About,
     Say { text: String },
+    Attach { path: String, caption: String },
+}
+
+/// Split `/attach` arguments into the path and the optional caption. The path
+/// may be wrapped in `"` or `'` so it can contain spaces.
+fn parse_attach_args(rest: &str) -> Result<(String, String), String> {
+    let usage = || "usage: /attach <path> [caption]".to_string();
+    let rest = rest.trim();
+    let (path, caption) = match rest.chars().next() {
+        Some(q @ ('"' | '\'')) => {
+            let body = &rest[1..];
+            let end = body.find(q).ok_or_else(usage)?;
+            (&body[..end], body[end + 1..].trim())
+        }
+        Some(_) => match rest.find(char::is_whitespace) {
+            Some(i) => (&rest[..i], rest[i..].trim()),
+            None => (rest, ""),
+        },
+        None => return Err(usage()),
+    };
+    if path.is_empty() {
+        return Err(usage());
+    }
+    Ok((path.to_string(), caption.to_string()))
 }
 
 /// Parse a line starting with `/` as a local TUI command. `Ok(None)` means
@@ -171,6 +200,10 @@ pub fn parse_local_command(text: &str) -> Option<Result<LocalCmd, String>> {
                 text: rest.to_string(),
             }))
         }
+        "attach" => match parse_attach_args(rest) {
+            Ok((path, caption)) => Some(Ok(LocalCmd::Attach { path, caption })),
+            Err(e) => Some(Err(e)),
+        },
         _ => None,
     }
 }
@@ -226,5 +259,47 @@ mod tests {
         assert_eq!(parse_local_command("/giphy cats"), None);
         assert_eq!(parse_local_command("/"), None);
         assert_eq!(parse_local_command("ordinary text"), None);
+    }
+
+    #[test]
+    fn parses_attach_with_caption_quotes_and_missing_path() {
+        let attach = |path: &str, caption: &str| {
+            Some(Ok(LocalCmd::Attach {
+                path: path.into(),
+                caption: caption.into(),
+            }))
+        };
+        assert_eq!(
+            parse_local_command("/attach photo.png"),
+            attach("photo.png", "")
+        );
+        assert_eq!(
+            parse_local_command("/attach photo.png look at  this "),
+            attach("photo.png", "look at  this")
+        );
+        assert_eq!(
+            parse_local_command(r#"/attach "my photos/a b.png" nice shot"#),
+            attach("my photos/a b.png", "nice shot")
+        );
+        assert_eq!(
+            parse_local_command("/attach 'my photos/a b.png'"),
+            attach("my photos/a b.png", "")
+        );
+        assert_eq!(
+            parse_local_command("/attach ~/a.png hi"),
+            attach("~/a.png", "hi")
+        );
+        for bad in [
+            "/attach",
+            "/attach   ",
+            r#"/attach """#,
+            r#"/attach "open.png"#,
+        ] {
+            assert!(
+                matches!(parse_local_command(bad), Some(Err(e)) if e.contains("usage: /attach")),
+                "{bad}"
+            );
+        }
+        assert!(filter_commands("at").iter().any(|c| c.name == "attach"));
     }
 }
