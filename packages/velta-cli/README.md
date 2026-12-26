@@ -101,8 +101,8 @@ chmod +x velta
 
 There is no OS keyring on Android, so an encrypted profile asks for its
 database key with the masked prompt, or reads it from stdin with
-`--db-key-stdin`. Without `--data-dir` the CLI looks in
-`$XDG_DATA_HOME/org.velta` or `~/.local/share/org.velta`.
+`--db-key-stdin`. Without `--data-dir` the CLI uses its own default data dir
+(`$XDG_DATA_HOME/org.velta.cli` or `~/.local/share/org.velta.cli`).
 
 ## Graphics: compile time and runtime
 
@@ -117,7 +117,7 @@ database key with the masked prompt, or reads it from stdin with
 ## Usage
 
 ```
-velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics] [--no-prompt] [--no-update-check] <command>
+velta [--data-dir PATH | --desktop-profile] [--account ID] [--db-key-stdin] [--json] [--no-graphics] [--no-prompt] [--no-update-check] <command>
 
   accounts                 list accounts
   chats                    list chats
@@ -135,10 +135,19 @@ velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics]
                            check for or install a newer Velta CLI release
 ```
 
-`--data-dir` defaults to the desktop app's data dir (`~/.local/share/org.velta`
-on Linux, `~/Library/Application Support/org.velta` on macOS,
-`%LOCALAPPDATA%\org.velta` on Windows). It may also point straight at the
-accounts root; the shallow and legacy nested layouts are both recognised.
+By default the CLI uses its **own** profile, separate from the Velta desktop
+app: `~/.local/share/org.velta.cli` on Linux (`$XDG_DATA_HOME/org.velta.cli` if
+set), `~/Library/Application Support/org.velta.cli` on macOS, and
+`%LOCALAPPDATA%\org.velta.cli` on Windows. Bare `velta` commands never open or
+modify the desktop app's profile.
+
+To use the desktop app's profile instead, pass `--desktop-profile` explicitly
+(or `--data-dir <path>` pointing at its data dir or accounts root — the two
+flags conflict). `--data-dir` may also point straight at an accounts root; the
+shallow and legacy nested layouts are both recognised. Even with
+`--desktop-profile` or `--data-dir`, the CLI refuses to open a profile while
+the desktop app or another `velta` holds `accounts.lock` (quit the desktop app
+first).
 
 `send` waits until the relay has accepted the message, at most `--timeout`
 seconds (default 60). It prints `sent message N` and exits 0 only then. If the
@@ -178,8 +187,10 @@ and `tui` may open such a directory; its database key is chosen before anything
 is created:
 
 - `--db-key-stdin`: the key from stdin.
-- Otherwise, if the OS keyring works: the key already stored there is reused,
-  or a new key is generated and saved in the keyring.
+- Otherwise, if the OS keyring works: a key already stored under the profile's
+  keyring service is reused, or a new key is generated and saved there
+  (`chat.velta.dbkey.org.velta.cli` for CLI profiles; the desktop app's service
+  `chat.velta.dbkey.org.velta` under `--desktop-profile`).
 - Otherwise, on a terminal: a masked prompt asks for a 64-hex key. Pressing
   Enter generates one and shows it once; save it, because it is not stored
   anywhere and is needed every time the profile is opened.
@@ -375,12 +386,16 @@ A panic hook restores the terminal.
 
 - **Database key.** The key is never read from a command-line argument or from
   the environment. Sources, in order: `--db-key-stdin` (first line of stdin),
-  the OS keyring entry the desktop app uses, then a masked prompt (disable with
-  `--no-prompt`). Key buffers are zeroized. An inherited `VELTA_DB_KEY` is
-  dropped; the CLI sets it inside its own process only after it has the key,
-  because that is the only way the core takes it (#178), and before the async
-  runtime starts. Profiles locked with an app-lock PIN keep the key in a PIN
-  wrap rather than the keyring; pass the key with `--db-key-stdin` for those.
+  the OS keyring (CLI service `chat.velta.dbkey.org.velta.cli` first, then the
+  desktop entries `chat.velta.dbkey.org.velta` and `chat.velta.dbkey`, each
+  verified against every encrypted database before use; with
+  `--desktop-profile` only the desktop entries are checked), then a masked
+  prompt (disable with `--no-prompt`). Key buffers are zeroized. An inherited
+  `VELTA_DB_KEY` is dropped; the CLI sets it inside its own process only after
+  it has the key, because that is the only way the core takes it (#178), and
+  before the async runtime starts. Profiles locked with an app-lock PIN keep
+  the key in a PIN wrap rather than the keyring; pass the key with
+  `--db-key-stdin` for those.
 - **Terminal sanitizing.** Every chat title, sender name, preview, message body
   and file name is passed through `sanitize_terminal_text`, which removes ANSI
   CSI / OSC / DCS / APC / PM / SOS sequences (including OSC 52 clipboard writes),

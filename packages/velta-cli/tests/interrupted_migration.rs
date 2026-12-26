@@ -41,6 +41,7 @@ async fn refuses_an_interrupted_upgrade_and_the_app_still_recovers_it() {
     let opts = UnlockOptions {
         db_key_stdin: false,
         interactive: false,
+        desktop_profile: false,
     };
     let err = prepare_key(dir.path(), &opts, false)
         .unwrap_err()

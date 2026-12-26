@@ -6,7 +6,7 @@ use std::io::{self, stdout, Stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode,
     KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -378,6 +378,7 @@ fn restart_into_new_binary(installed: Option<&Path>) -> Result<()> {
     cmd.args(std::env::args_os().skip(1));
     #[cfg(unix)]
     {
+        use anyhow::Context;
         use std::os::unix::process::CommandExt;
         let err = cmd.exec();
         Err(err).context("updated, but could not restart; start velta again")

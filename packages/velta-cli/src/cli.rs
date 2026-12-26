@@ -16,9 +16,13 @@ use crate::security::{sanitize_line, sanitize_terminal_text};
     about = "Minimal, secure CLI and TUI for Velta"
 )]
 pub struct Cli {
-    /// Velta data dir (or the accounts root itself). Defaults to the desktop app's profile.
+    /// Velta data dir (or the accounts root itself). Defaults to the CLI's own profile directory.
     #[arg(long, global = true, value_name = "PATH")]
     pub data_dir: Option<PathBuf>,
+
+    /// Use the Velta desktop app's profile directory (mutually exclusive with --data-dir).
+    #[arg(long, global = true, conflicts_with = "data_dir")]
+    pub desktop_profile: bool,
 
     /// Account id to use (default: the selected account).
     #[arg(long, global = true, value_name = "ID")]
@@ -181,9 +185,20 @@ impl Cli {
     }
 
     pub fn data_dir(&self) -> PathBuf {
-        self.data_dir
-            .clone()
-            .unwrap_or_else(core_client::default_data_dir)
+        match (&self.data_dir, self.desktop_profile) {
+            (Some(dir), _) => dir.clone(),
+            (None, true) => core_client::desktop_data_dir(),
+            (None, false) => core_client::cli_default_data_dir(),
+        }
+    }
+
+    /// Cross-level global args bypass clap's `conflicts_with` when one flag is
+    /// before the subcommand and the other after it, so check again at runtime.
+    pub fn validate(&self) -> Result<()> {
+        if self.desktop_profile && self.data_dir.is_some() {
+            bail!("--desktop-profile cannot be combined with --data-dir");
+        }
+        Ok(())
     }
 
     /// Graphics are on only in builds compiled with the feature and without --no-graphics.
@@ -478,6 +493,56 @@ mod tests {
         assert!(
             matches!(cli.command, Command::Receive { name: Some(ref n), no_lan: true } if n == "Termux")
         );
+    }
+
+    #[test]
+    fn desktop_profile_is_opt_in_and_conflicts_with_data_dir() {
+        let cli = Cli::try_parse_from(["velta", "tui"]).unwrap();
+        assert!(!cli.desktop_profile);
+        cli.validate().unwrap();
+        assert_eq!(cli.data_dir(), core_client::cli_default_data_dir());
+
+        let cli = Cli::try_parse_from(["velta", "--desktop-profile", "tui"]).unwrap();
+        assert!(cli.desktop_profile);
+        cli.validate().unwrap();
+        assert_eq!(cli.data_dir(), core_client::desktop_data_dir());
+
+        let cli = Cli::try_parse_from(["velta", "tui", "--desktop-profile"]).unwrap();
+        assert!(cli.desktop_profile);
+        cli.validate().unwrap();
+
+        let rejected = |args: &[&str]| match Cli::try_parse_from(args) {
+            Ok(cli) => cli.validate().is_err(),
+            Err(_) => true,
+        };
+        assert!(rejected(&[
+            "velta",
+            "--desktop-profile",
+            "--data-dir",
+            "/tmp/x",
+            "tui"
+        ]));
+        assert!(rejected(&[
+            "velta",
+            "--data-dir",
+            "/tmp/x",
+            "tui",
+            "--desktop-profile"
+        ]));
+        assert!(rejected(&[
+            "velta",
+            "tui",
+            "--data-dir",
+            "/tmp/x",
+            "--desktop-profile"
+        ]));
+        assert!(rejected(&[
+            "velta",
+            "tui",
+            "--desktop-profile",
+            "--data-dir",
+            "/tmp/x"
+        ]));
     }
 
     #[test]
