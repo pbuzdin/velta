@@ -46,6 +46,7 @@ on:
     branches: [master]
     paths:
       - '**/Cargo.toml'
+      - '!packages/velta-cli/**'
       - '**/Cargo.lock'
       - '**/.cargo/config.toml'
       - 'velta-app/src-tauri/gen/android/**/*.gradle*'

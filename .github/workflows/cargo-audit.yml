@@ -14,11 +14,9 @@ on:
       - 'tools/audit-allowlist.txt'
       - 'tools/cargo-audit.sh'
       - '.github/workflows/cargo-audit.yml'
-  push:
-    branches: [master]
-    paths:
-      - '**/Cargo.lock'
-      - 'tools/audit-allowlist.txt'
+  # No push trigger: a lockfile change is audited by the PR that changes it,
+  # and re-auditing the identical tree after the merge duplicates the run.
+  # The weekly schedule is the drift safety net.
 
 permissions:
   contents: read

@@ -31,10 +31,13 @@ on:
       - "packages/db-key-core/**"
       - ".github/workflows/build-kmp.yml"
 
-# Cancel superseded PR runs only. Push and workflow_dispatch keep a
-# unique group per run so they are never cancelled (same as before).
+# Cancel superseded PR runs, and master push runs that a newer master
+# commit has already made stale: three back-to-back merges used to queue
+# three full Gradle/NDK builds of which only the newest produced an APK
+# anyone would use. Dispatches keep a unique group per run so a manual
+# build is never cancelled.
 concurrency:
-  group: build-kmp-${{ github.event.pull_request.number || github.run_id }}
+  group: build-kmp-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
   cancel-in-progress: true
 
 permissions:
