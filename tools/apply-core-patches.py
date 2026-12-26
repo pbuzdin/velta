@@ -15320,6 +15320,50 @@ pub fn sanitize_reaction_note(note: &str) -> Option<String> {
     }
 }
 
+/// Velta patch (#852): maximum UTF-8 byte length of a single RFC 9078 reaction
+/// token accepted by upstream [`Reaction::new`] (`emoji.len() < 30`).
+pub const MAX_REACTION_WIRE_BYTES: usize = 29;
+
+/// Velta patch (#852): non-breaking space (`U+00A0`, 2 UTF-8 bytes) used to join
+/// `<emoji>` and `<note>` inside a single RFC 9078 reaction token so upstream
+/// Delta Chat's `split_ascii_whitespace` keeps the whole chip intact.
+pub const REACTION_NOTE_NBSP: char = '\\u{00A0}';
+
+/// Velta patch (#852): encodes an emoji and optional short text note into a
+/// single RFC 9078 reaction token of at most [`MAX_REACTION_WIRE_BYTES`] UTF-8
+/// bytes. ASCII spaces in the sanitized note become `U+00A0`; text exceeding
+/// the byte budget is truncated at a valid UTF-8 char boundary.
+pub fn encode_reaction_with_note(emoji: &str, note: Option<&str>) -> String {
+    let clean_note = note.and_then(sanitize_reaction_note);
+    let Some(note_text) = clean_note else {
+        return Reaction::new(emoji).as_str().to_string();
+    };
+    let base_raw = emoji.split(REACTION_NOTE_NBSP).next().unwrap_or(emoji);
+    let base = Reaction::new(base_raw);
+    if base.is_empty() {
+        return String::new();
+    }
+    let sep_len = REACTION_NOTE_NBSP.len_utf8();
+    let budget = MAX_REACTION_WIRE_BYTES.saturating_sub(base.as_str().len() + sep_len);
+    if budget == 0 {
+        return base.as_str().to_string();
+    }
+    let mut encoded = String::new();
+    for ch in note_text.chars() {
+        let out_ch = if ch == ' ' { REACTION_NOTE_NBSP } else { ch };
+        let ch_len = out_ch.len_utf8();
+        if encoded.len() + ch_len > budget {
+            break;
+        }
+        encoded.push(out_ch);
+    }
+    let encoded = encoded.trim_end_matches(REACTION_NOTE_NBSP);
+    if encoded.is_empty() {
+        return base.as_str().to_string();
+    }
+    format!("{}{}{}", base.as_str(), REACTION_NOTE_NBSP, encoded)
+}
+
 /// Velta patch (#852): returns the stored reaction note for `(msg_id, contact_id)`, if any.
 pub(crate) async fn get_msg_reaction_note(
     context: &Context,
@@ -15728,38 +15772,33 @@ pub async fn send_reaction(context: &Context, msg_id: MsgId, reaction: &str) -> 
 
 /// Velta patch (#852): sends an emoji reaction with an optional short text note.
 ///
-/// Per the chatmail model human-readable text is a normal chat message, not
-/// hidden reaction metadata: the note travels as a normal quoted reply message
-/// (`set_quote`, standard `In-Reply-To` and `> ` quote body) so older Velta and
-/// stock Delta Chat peers display it in chat history. Only the emoji is sent as
-/// a hidden RFC 9078 reaction, without `Chat-Reaction-Note`.
+/// Encodes `<emoji>\\u{00A0}<note>` into a single hidden RFC 9078 reaction token
+/// of at most [`MAX_REACTION_WIRE_BYTES`] (29) UTF-8 bytes so stock Delta Chat
+/// and Velta both render the note directly inside the reaction chip with zero
+/// chat-history clutter. Broadcast channels only permit standard emojis, so
+/// notes are stripped there.
 pub async fn send_reaction_with_note(
     context: &Context,
     msg_id: MsgId,
     reaction: &str,
     note: Option<&str>,
 ) -> Result<MsgId> {
-    let reaction = Reaction::new(reaction);
-    let clean_note = if reaction.is_empty() {
-        None
-    } else {
-        note.and_then(sanitize_reaction_note)
-    };
     let msg = Message::load_from_db(context, msg_id).await?;
     let chat_id = msg.chat_id;
     let chat = Chat::load_from_db(context, chat_id).await?;
+    let is_broadcast = matches!(chat.typ, Chattype::OutBroadcast | Chattype::InBroadcast);
 
-    if matches!(chat.typ, Chattype::OutBroadcast | Chattype::InBroadcast)
-        && !is_allowed_reaction(&reaction)
-    {
-        bail!("Reaction not allowed: {}", reaction.as_str());
-    }
-
-    if let Some(ref note_text) = clean_note {
-        let mut note_msg = Message::new_text(note_text.clone());
-        note_msg.set_quote(context, Some(&msg)).await?;
-        send_msg(context, chat_id, &mut note_msg).await?;
-    }
+    let reaction = if is_broadcast {
+        let base = reaction.split(REACTION_NOTE_NBSP).next().unwrap_or(reaction);
+        let rx = Reaction::new(base);
+        if !is_allowed_reaction(&rx) {
+            bail!("Reaction not allowed: {}", rx.as_str());
+        }
+        rx
+    } else {
+        let encoded = encode_reaction_with_note(reaction, note);
+        Reaction::new(&encoded)
+    };
 
     let mut reaction_msg = Message::new_text(reaction.as_str().to_string());
     reaction_msg.set_reaction();
@@ -16101,6 +16140,39 @@ pub(crate) async fn set_msg_reaction_if_present(
         assert_eq!(cleaned.chars().count(), MAX_REACTION_NOTE_CHARS);
     }
 
+    #[test]
+    fn test_encode_reaction_with_note_rfc9078() {
+        // ASCII note with spaces -> U+00A0, fits within 29 UTF-8 bytes
+        let en = encode_reaction_with_note("👍", Some("  love   it  "));
+        assert_eq!(en, "👍\\u{00A0}love\\u{00A0}it");
+        assert!(en.len() <= MAX_REACTION_WIRE_BYTES);
+        assert_eq!(Reaction::new(&en).as_str(), en);
+
+        // Cyrillic note (2 bytes per char): 4 + 2 + 22 = 28 bytes <= 29
+        let ru = encode_reaction_with_note("🔥", Some("супер круто"));
+        assert_eq!(ru, "🔥\\u{00A0}супер\\u{00A0}круто");
+        assert_eq!(ru.len(), 28);
+        assert_eq!(Reaction::new(&ru).as_str(), ru);
+
+        // Truncates cleanly at a UTF-8 char boundary when over 29 bytes
+        let ru_long = encode_reaction_with_note("🔥", Some("абвгдежзийклмноп"));
+        assert_eq!(ru_long, "🔥\\u{00A0}абвгдежзийк");
+        assert_eq!(ru_long.len(), 28);
+        assert_eq!(Reaction::new(&ru_long).as_str(), ru_long);
+
+        // Trailing NBSP after truncation is trimmed
+        let trailing = encode_reaction_with_note("👍", Some("abcdefghijklmnopqrstuv wx"));
+        assert!(!trailing.ends_with(REACTION_NOTE_NBSP));
+        assert!(trailing.len() <= MAX_REACTION_WIRE_BYTES);
+        assert_eq!(Reaction::new(&trailing).as_str(), trailing);
+
+        // Empty reaction stays empty
+        assert_eq!(encode_reaction_with_note("", Some("ignored")), "");
+
+        // No note passes through Reaction::new unchanged
+        assert_eq!(encode_reaction_with_note("🚀", None), "🚀");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_reaction_note_mime_roundtrip_and_clear() -> Result<()> {
         let mut tcm = TestContextManager::new();
@@ -16137,32 +16209,25 @@ pub(crate) async fn set_msg_reaction_if_present(
         let r = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
         assert!(r.notes_by_contact.is_empty());
 
-        // 2. New reaction note follows chatmail: emoji rides a hidden RFC 9078
-        //    reaction without custom headers, and the note travels as a normal
-        //    visible quoted message that every client shows in chat history.
+        // 2. New reaction note encodes <emoji>\\u{00A0}<note> into a single
+        //    <= 29-byte hidden RFC 9078 reaction without custom headers or
+        //    visible chat messages, so every Delta Chat client shows the note
+        //    inside the reaction chip.
+        let msgs_before = crate::chat::get_chat_msgs(alice, alice_chat.id)
+            .await?
+            .len();
         send_reaction_with_note(
             bob,
             bob_msg.id,
             "🔥",
-            Some(
-                "  Love   this!
-So clean  ",
-            ),
+            Some("  Love   this!\\nSo clean  "),
         )
         .await?;
-        let p1 = bob.pop_sent_msg().await;
-        let p2 = bob.pop_sent_msg().await;
+        let rx_sent = bob.pop_sent_msg().await;
         assert!(
             bob.pop_sent_msg_opt().await.is_none(),
-            "note send must produce one reaction message and one text message"
+            "note send must produce only a single hidden RFC 9078 reaction"
         );
-        let first_is_rx = {
-            let mime1 =
-                crate::mimeparser::MimeMessage::from_bytes(alice, p1.payload().as_bytes()).await?;
-            mime1.parts.iter().any(|part| part.is_reaction)
-        };
-        let (rx_sent, note_sent) = if first_is_rx { (p1, p2) } else { (p2, p1) };
-
         let rx_mime =
             crate::mimeparser::MimeMessage::from_bytes(alice, rx_sent.payload().as_bytes()).await?;
         assert!(rx_mime.parts.iter().any(|part| part.is_reaction));
@@ -16171,26 +16236,18 @@ So clean  ",
             rx_mime
                 .get_header(crate::headerdef::HeaderDef::ChatReactionNote)
                 .is_none(),
-            "new sends must not put note text on hidden reaction mail"
+            "new sends must not emit Chat-Reaction-Note header"
         );
 
-        let note_mime =
-            crate::mimeparser::MimeMessage::from_bytes(alice, note_sent.payload().as_bytes())
-                .await?;
-        assert!(
-            note_mime.parts.iter().all(|part| !part.is_reaction),
-            "note message must be a normal text message, not a reaction"
-        );
-
-        receive_imf(alice, note_sent.payload().as_bytes(), false).await?;
         receive_imf(alice, rx_sent.payload().as_bytes(), false).await?;
+        let expected_chip = "🔥\\u{00A0}Love\\u{00A0}this!\\u{00A0}So\\u{00A0}clean";
         let ev = alice
             .evtracker
             .get_matching(|evt| matches!(evt, EventType::IncomingReaction { .. }))
             .await;
         match ev {
             EventType::IncomingReaction { reaction, note, .. } => {
-                assert_eq!(reaction.as_str(), "🔥");
+                assert_eq!(reaction.as_str(), expected_chip);
                 assert_eq!(note, None);
             }
             _ => panic!("expected IncomingReaction"),
@@ -16200,41 +16257,24 @@ So clean  ",
         let alice_r = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
         assert_eq!(
             alice_r.by_contact.get(&bob_contact_id).map(|x| x.as_str()),
-            Some("🔥")
+            Some(expected_chip)
         );
-        assert!(
-            alice_r.notes_by_contact.is_empty(),
-            "new note is a message, not chip metadata"
+        assert!(alice_r.notes_by_contact.is_empty());
+        assert_eq!(
+            crate::chat::get_chat_msgs(alice, alice_chat.id).await?.len(),
+            msgs_before,
+            "reaction note must not add a visible chat message"
         );
 
-        let mut found_note = false;
-        for item in crate::chat::get_chat_msgs(alice, alice_chat.id).await? {
-            if let crate::chat::ChatItem::Message { msg_id } = item {
-                let m = Message::load_from_db(alice, msg_id).await?;
-                if m.text.trim() == "Love this! So clean" {
-                    assert!(!m.hidden, "note message must not be hidden");
-                    assert_eq!(
-                        m.param.get_int(Param::Reaction).unwrap_or_default(),
-                        0,
-                        "note message must not be flagged as reaction"
-                    );
-                    assert_eq!(
-                        m.quoted_text().as_deref().map(str::trim),
-                        Some("Hello Bob"),
-                        "note message should quote the reacted-to message"
-                    );
-                    found_note = true;
-                }
-            }
-        }
-        assert!(found_note, "note must be stored as a visible chat message");
-
-        let chatlist = Chatlist::try_load(alice, 0, None, None).await?;
-        let summary = chatlist.get_summary(alice, 0, None).await?;
-        assert!(
-            summary.text.contains("Love this! So clean"),
-            "expected chat preview to show the note message, got: {}",
-            summary.text
+        // 2b. Cyrillic note roundtrip replaces previous chip cleanly.
+        send_reaction_with_note(bob, bob_msg.id, "👍", Some("супер круто")).await?;
+        let ru_sent = bob.pop_sent_msg().await;
+        assert!(bob.pop_sent_msg_opt().await.is_none());
+        receive_imf(alice, ru_sent.payload().as_bytes(), false).await?;
+        let alice_ru = get_msg_reactions(alice, sent_msg.sender_msg_id).await?;
+        assert_eq!(
+            alice_ru.by_contact.get(&bob_contact_id).map(|x| x.as_str()),
+            Some("👍\\u{00A0}супер\\u{00A0}круто")
         );
 
         // 3. Legacy Chat-Reaction-Note headers from older Velta builds are still
@@ -16719,7 +16759,7 @@ impl From<Reactions> for JsonrpcReactions {
 """,
         where="after",
         text="""
-    /// Velta patch (#852): sends a reaction and an optional note as a normal quoted message.
+    /// Velta patch (#852): sends an RFC 9078 reaction chip with an optional short text note (<= 29 UTF-8 bytes).
     async fn send_reaction_with_note(
         &self,
         account_id: u32,

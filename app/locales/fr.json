@@ -1896,6 +1896,7 @@
   "Deleted old encrypted profiles ({size} freed).": "Anciens profils chiffrés supprimés ({size} libérés).",
   "Add a note (optional)…": "Ajouter une note (facultatif)…",
   "Reaction note": "Note de réaction",
+  "{en} EN · {ru} RU": "{en} EN · {ru} cyr.",
   "Nearby devices on this Wi-Fi": "Appareils à proximité sur ce Wi-Fi",
   "Tap to send": "Appuyer pour envoyer",
   "Connecting to {name}…": "Connexion à {name}…",

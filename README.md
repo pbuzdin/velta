@@ -1117,14 +1117,13 @@ Outgoing messages show where they are in the pipeline:
   same one; tap your own reaction (highlighted) to remove it, and picking
   another emoji replaces it. Local chats have no reactions.
 - **Reaction notes** — the reaction row has an optional **Add a note
-  (optional)…** field (up to 160 characters). Following the chatmail model,
-  the emoji goes out as a normal reaction chip and the note is sent as a
-  normal text message quoting the reacted-to message, so everyone in the
-  chat sees the note in chat history — including people on older Velta or
-  stock Delta Chat clients. A plain emoji reaction is unchanged. Notes sent
-  by older Velta builds with the proprietary `Chat-Reaction-Note` header
-  still render on their reaction chips in Velta, but new Velta versions send
-  every note as a visible quoted message.
+  (optional)…** field with a live English / Cyrillic remaining character
+  counter. The emoji and note are encoded into a single standard RFC 9078
+  reaction chip (`<emoji>\u00A0<note>`, at most 29 UTF-8 bytes), so every
+  Delta Chat client renders the note right inside the reaction chip with no
+  chat-history clutter. Broadcast channels allow standard emojis only.
+  Legacy notes from older Velta builds with the `Chat-Reaction-Note` header
+  still render on their reaction chips in Velta.
 
 Long-press/right-click one of your own messages and pick **Resend** to push
 the same message through the pipeline again — useful when the recipient says
