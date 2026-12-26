@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -85,6 +85,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 /// sender that stalls before its nonce is verified must not hold the
 /// receiver's single confirmation slot for the whole handshake window.
 const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Cap on in-flight handshake tasks spawned by the accept loop (#966).
+const MAX_CONCURRENT_HANDSHAKES: usize = 8;
 
 /// Domain separation prefix for 6-digit SAS derivation.
 const SAS_DOMAIN: &[u8] = b"velta-transfer-sas-v1\0";
@@ -439,6 +442,11 @@ async fn reject(send: &mut iroh035::endpoint::SendStream, reason: &str) -> Resul
 fn bind_beacon_listener(port: u16) -> Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
         .context("creating UDP beacon listener")?;
+    // SO_REUSEADDR on Windows lets any other process bind the same UDP port
+    // and silently capture the beacons (#966); the listener is single-owner
+    // there. Unix keeps it (plus SO_REUSEPORT where available) so multicast
+    // and a quickly restarted receiver bind cleanly.
+    #[cfg(not(target_os = "windows"))]
     socket.set_reuse_address(true).ok();
     #[cfg(all(unix, not(any(target_os = "solaris", target_os = "illumos"))))]
     socket.set_reuse_port(true).ok();
@@ -503,6 +511,7 @@ pub struct ReceiverHost {
     node_addr: NodeAddr,
     cancel: CancellationToken,
     tasks: Vec<JoinHandle<()>>,
+    beacons_live: bool,
 }
 
 impl ReceiverHost {
@@ -562,25 +571,57 @@ impl ReceiverHost {
         let cancel = CancellationToken::new();
         let (tap_tx, tap_rx) = mpsc::channel::<IncomingTap>(4);
         let busy = Arc::new(AtomicBool::new(false));
+        // The accept loop spawns a task per connection; a flood must not grow
+        // without bound (#966). Extra connections wait here, draining is
+        // bounded, and the outer HANDSHAKE_TIMEOUT still applies per task.
+        let handshakes = Arc::new(Semaphore::new(MAX_CONCURRENT_HANDSHAKES));
         let mut tasks = Vec::new();
 
+        let mut beacons_live = beacon_port.is_none();
         if let Some(port) = beacon_port {
-            if let Ok(udp) = bind_beacon_sender() {
-                let beacon = BeaconPacket::new(&node_addr, &device_name);
-                if let Ok(payload) = beacon.encode() {
-                    let cancel_b = cancel.clone();
-                    tasks.push(tokio::spawn(async move {
-                        let bcast = SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), port);
-                        let mcast = SocketAddr::new(IpAddr::V4(BEACON_MULTICAST_V4), port);
-                        loop {
-                            let _ = udp.send_to(&payload, bcast).await;
-                            let _ = udp.send_to(&payload, mcast).await;
-                            tokio::select! {
-                                _ = cancel_b.cancelled() => break,
-                                _ = tokio::time::sleep(BEACON_INTERVAL) => {}
-                            }
+            match bind_beacon_sender() {
+                Ok(udp) => {
+                    let beacon = BeaconPacket::new(&node_addr, &device_name);
+                    match beacon.encode() {
+                        Ok(payload) => {
+                            beacons_live = true;
+                            let cancel_b = cancel.clone();
+                            tasks.push(tokio::spawn(async move {
+                                let bcast = SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), port);
+                                let mcast = SocketAddr::new(IpAddr::V4(BEACON_MULTICAST_V4), port);
+                                let mut logged = false;
+                                loop {
+                                    if udp.send_to(&payload, bcast).await.is_err()
+                                        && udp.send_to(&payload, mcast).await.is_err()
+                                        && !logged
+                                    {
+                                        // Discovery is dead if neither broadcast
+                                        // nor multicast gets out; say so once
+                                        // instead of failing silently (#966).
+                                        eprintln!(
+                                            "velta-transfer: beacon broadcasts are failing; \
+                                             LAN discovery will not work"
+                                        );
+                                        logged = true;
+                                    }
+                                    tokio::select! {
+                                        _ = cancel_b.cancelled() => break,
+                                        _ = tokio::time::sleep(BEACON_INTERVAL) => {}
+                                    }
+                                }
+                            }));
                         }
-                    }));
+                        Err(e) => {
+                            eprintln!(
+                                "velta-transfer: encoding beacon failed: {e}; LAN discovery is off"
+                            )
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "velta-transfer: binding beacon sender failed: {e}; LAN discovery is off"
+                    )
                 }
             }
         }
@@ -610,7 +651,12 @@ impl ReceiverHost {
                     let name = name.clone();
                     let busy = busy.clone();
                     let cancel_c = cancel_a.clone();
+                    let sem = handshakes.clone();
                     tokio::spawn(async move {
+                        let _permit = match sem.acquire_owned().await {
+                            Ok(p) => p,
+                            Err(_) => return,
+                        };
                         let _ = tokio::time::timeout(
                             HANDSHAKE_TIMEOUT,
                             handle_receiver_conn(
@@ -636,6 +682,7 @@ impl ReceiverHost {
                 node_addr,
                 cancel,
                 tasks,
+                beacons_live,
             },
             tap_rx,
         ))
@@ -643,6 +690,13 @@ impl ReceiverHost {
 
     pub fn node_addr(&self) -> &NodeAddr {
         &self.node_addr
+    }
+
+    /// Whether UDP discovery beacons are actually going out. `false` means
+    /// the QR code still works but phone-side LAN discovery cannot see this
+    /// receiver — hosts must not claim LAN is active (#966).
+    pub fn beacons_live(&self) -> bool {
+        self.beacons_live
     }
 
     pub async fn stop(self) {
@@ -697,14 +751,6 @@ async fn handle_receiver_conn(
         return reject(&mut send, "invalid nonce commitment").await;
     };
 
-    if busy.swap(true, Ordering::SeqCst) {
-        let _ = write_frame(&mut send, &WireMsg::Busy).await;
-        let _ = send.finish();
-        let _ = send.stopped().await;
-        return Ok(());
-    }
-    let _busy_guard = BusyGuard(busy);
-
     // 2. Our nonce goes out while the sender's is still only a hash.
     let receiver_nonce = random_nonce()?;
     write_frame(
@@ -740,6 +786,20 @@ async fn handle_receiver_conn(
         &receiver_nonce,
         &sender_nonce,
     );
+
+    // Only here, with the sender's nonce proven against its commitment and
+    // the SAS derived, does this connection take the single confirmation
+    // slot (#966). Grabbing it earlier let a flood of connections that do
+    // nothing more than a Hello hold the slot for the step timeout each,
+    // answering the real phone with Busy. SAS-verified senders are rare and
+    // user-visible, so the slot is theirs for the confirmation itself.
+    if busy.swap(true, Ordering::SeqCst) {
+        let _ = write_frame(&mut send, &WireMsg::Busy).await;
+        let _ = send.finish();
+        let _ = send.stopped().await;
+        return Ok(());
+    }
+    let _busy_guard = BusyGuard(busy);
 
     let (resp_tx, mut resp_rx) = oneshot::channel::<bool>();
     let remote_cancelled = CancellationToken::new();
@@ -1044,6 +1104,10 @@ impl SenderSession {
                 dcaccept_qr: Some(qr),
                 ..
             } => validate_dcaccept_qr(&qr),
+            // With the confirmation slot taken only at SAS (#966), a second
+            // concurrent sender learns it is busy here, at confirm, instead
+            // of at discovery.
+            WireMsg::Busy => bail!("the receiving device is busy with another confirmation"),
             WireMsg::Handoff { reason, .. } => {
                 bail!(
                     "{}",
@@ -1243,11 +1307,10 @@ mod tests {
         });
         let tap1 = taps.recv().await.unwrap();
 
-        // Second concurrent tap while tap1 is pending must get Busy.
-        let err = SenderSession::connect_addr(addr2, "Phone 2")
-            .await
-            .err()
-            .unwrap();
+        // Second concurrent tap: the slot is taken only at SAS (#966), so
+        // the second phone still gets a session — its confirm hits Busy.
+        let session2 = SenderSession::connect_addr(addr2, "Phone 2").await.unwrap();
+        let err = session2.confirm().await.err().unwrap();
         assert!(format!("{err:#}").contains("busy"));
 
         tap1.respond(true);
@@ -1357,30 +1420,17 @@ mod tests {
         write_frame(&mut send, &hello(&random_nonce().unwrap()))
             .await
             .unwrap();
-        // The challenge proves the stalled sender holds the slot. It never
-        // reveals its nonce.
         assert!(matches!(
             next_frame(&mut recv).await,
             WireMsg::Challenge { .. }
         ));
-        let started = Instant::now();
-        let honest = SenderSession::connect_addr(addr.clone(), "Honest phone").await;
-        assert!(
-            format!("{:#}", honest.err().unwrap()).contains("busy"),
-            "the slot should be taken"
-        );
-
-        // ...until the step timeout, not for the whole handshake window.
-        let session = loop {
-            match SenderSession::connect_addr(addr.clone(), "Honest phone").await {
-                Ok(session) => break session,
-                Err(_) if started.elapsed() < Duration::from_secs(15) => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                Err(e) => panic!("the stalled sender still holds the slot: {e:#}"),
-            }
-        };
-        assert!(started.elapsed() >= step_timeout);
+        // #966: the confirmation slot is taken only at SAS, after the
+        // sender's nonce is proven. A sender that stalls before the reveal
+        // never takes it — an honest phone connects right away, instead of
+        // waiting out the stalled connection's step timeout.
+        let session = SenderSession::connect_addr(addr, "Honest phone")
+            .await
+            .unwrap_or_else(|e| panic!("a stalled sender held the slot: {e:#}"));
         assert_eq!(session.sas.len(), 7);
         assert!(taps.recv().await.is_some());
         host.stop().await;

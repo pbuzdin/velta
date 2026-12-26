@@ -118,6 +118,21 @@ fn keyring_store_service(desktop_profile: bool) -> &'static str {
     }
 }
 
+/// The first keyring candidate that actually opens the profile's databases —
+/// not the first parseable entry. A stale or foreign entry (the CLI's own,
+/// after bare `velta create` populated it) must not mask a desktop entry
+/// that opens the profile (#961). `lookup` is injected so tests can stand
+/// in for the OS keyring.
+fn keyring_key_that_opens(
+    root: &Path,
+    services: &[&str],
+    lookup: &dyn Fn(&str) -> Option<security::DbKey>,
+) -> Option<security::DbKey> {
+    services
+        .iter()
+        .find_map(|&service| lookup(service).filter(|key| security::key_opens_all(root, key)))
+}
+
 /// Obtain the DEK without ever taking it from argv or the environment.
 fn obtain_key(root: &Path, opts: &UnlockOptions) -> Result<Option<DbKey>> {
     if opts.db_key_stdin {
@@ -130,10 +145,12 @@ fn obtain_key(root: &Path, opts: &UnlockOptions) -> Result<Option<DbKey>> {
     if !security::has_encrypted_db(root) {
         return Ok(None);
     }
-    if let Some(key) = security::key_from_keyring(&keyring_read_services(opts.desktop_profile)) {
-        if security::key_opens_all(root, &key) {
-            return Ok(Some(key));
-        }
+    if let Some(key) = keyring_key_that_opens(
+        root,
+        &keyring_read_services(opts.desktop_profile),
+        &|service| security::key_from_keyring(&[service]),
+    ) {
+        return Ok(Some(key));
     }
     if opts.interactive {
         if let Some(key) = security::key_from_prompt("Velta database key (64 hex chars): ")? {
@@ -1147,6 +1164,67 @@ mod tests {
         assert_eq!(cli.file_name().unwrap(), "org.velta.cli");
         assert_eq!(desktop.file_name().unwrap(), "org.velta");
         assert_eq!(cli.parent(), desktop.parent());
+    }
+
+    #[test]
+    fn keyring_lookup_falls_through_to_a_key_that_opens() {
+        // Issue #961: the CLI's own keyring entry exists (bare `velta create`
+        // populated it) but does not open this `--data-dir` profile; the
+        // desktop entry after it does. First-parseable-wins used to stop at
+        // the CLI entry and head for the prompt.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("accounts.toml"),
+            "[[accounts]]\nid = 1\ndir = \"acc1\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("acc1")).unwrap();
+        let db = root.join("acc1/dc.db");
+        // A real plaintext db with the tables convert() row-counts; convert
+        // then encrypts it with `right` so only that key opens the profile.
+        let plain = rusqlite::Connection::open(&db).unwrap();
+        for table in ["msgs", "chats", "contacts", "config", "keypairs"] {
+            plain
+                .execute(
+                    &format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY)"),
+                    [],
+                )
+                .unwrap();
+        }
+        drop(plain);
+        let wrong_hex = "ab".repeat(32);
+        let right_hex = "cd".repeat(32);
+        let wrong = security::DbKey::parse(&wrong_hex).unwrap();
+        let right = security::DbKey::parse(&right_hex).unwrap();
+        velta_dbkey::convert(&db, None, right.hex(), "plain.bak", "migrating", &|_| {}).unwrap();
+        assert!(!security::key_opens_all(root, &wrong));
+
+        let services = keyring_read_services(false);
+        let lookup = |service: &str| {
+            if service == security::CLI_KEYRING_SERVICE {
+                security::DbKey::parse(&wrong_hex)
+            } else if service == security::DESKTOP_KEYRING_SERVICES[0] {
+                security::DbKey::parse(&right_hex)
+            } else {
+                None
+            }
+        };
+        let found = keyring_key_that_opens(root, &services, &lookup).unwrap();
+        assert_eq!(found.hex(), right.hex());
+
+        // And the old behavior's failure mode: if no candidate opens, we get
+        // None (the caller prompts), never a key that does not open.
+        assert!(
+            keyring_key_that_opens(root, &services, &|service| if service
+                == security::CLI_KEYRING_SERVICE
+            {
+                security::DbKey::parse(&wrong_hex)
+            } else {
+                None
+            })
+            .is_none()
+        );
     }
 
     #[test]
