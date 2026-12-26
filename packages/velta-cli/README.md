@@ -220,6 +220,10 @@ The tag version should match the `version` in `packages/velta-cli/Cargo.toml`.
 - **Checking.** Plain CLI commands look at a cached check at most once a day.
   When the cache is older, a detached background process refreshes it, so the
   command itself never waits for the network and network errors stay silent.
+  The refresh reads a tiny `versions.txt` first — a rolling asset on the
+  `cli-latest` release, rewritten by the publish workflow after every
+  `cli-v*` release, naming the current `stable=` and `preview=` tags — and
+  only pages the GitHub releases API when that file is missing or unusable.
   If the cache shows a newer stable release, an interactive terminal gets one
   line on stderr after the command:
   `Update available: 0.2.0 (current 0.1.0). Run 'velta update'.`

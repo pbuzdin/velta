@@ -7161,7 +7161,7 @@ dependencies = [
 
 [[package]]
 name = "velta-cli"
-version = "1.0.2-preview"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "clap",
