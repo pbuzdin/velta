@@ -65,7 +65,10 @@ velta [--data-dir PATH] [--account ID] [--db-key-stdin] [--json] [--no-graphics]
   qr [chat-id]             invite / verify QR as Unicode half-blocks
   create --auto | --relay HOST_OR_LINK [--name NAME]
                            create a new account
-  tui                      interactive two-pane UI
+  receive [--name NAME] [--no-lan]
+                           receive a profile from another Velta device
+  tui [--layout auto|split|single]
+                           interactive UI (two panes, or one pane on narrow terminals)
   update [--check] [-y] [--prerelease] [--version TAG] [--force]
                            check for or install a newer Velta CLI release
 ```
@@ -108,8 +111,9 @@ object with `id`, `addr`, `name` and `relay` when `--json` is given. If
 configuring fails or you press Ctrl+C, the unfinished account is removed again.
 
 A profile that does not exist yet (`--data-dir` with no `accounts.toml`) is
-created as Velta-encrypted storage, like the desktop app. Its database key is
-chosen before anything is created:
+created as Velta-encrypted storage, like the desktop app. `create`, `receive`
+and `tui` may open such a directory; its database key is chosen before anything
+is created:
 
 - `--db-key-stdin`: the key from stdin.
 - Otherwise, if the OS keyring works: the key already stored there is reused,
@@ -117,8 +121,8 @@ chosen before anything is created:
 - Otherwise, on a terminal: a masked prompt asks for a 64-hex key. Pressing
   Enter generates one and shows it once; save it, because it is not stored
   anywhere and is needed every time the profile is opened.
-- Otherwise (`--no-prompt` or no terminal): `create` stops with an error that
-  explains how to pass a key.
+- Otherwise (`--no-prompt` or no terminal): the command stops with an error
+  that explains how to pass a key.
 
 Other commands still refuse a missing profile.
 
@@ -181,8 +185,11 @@ catches corrupted or incomplete downloads. Release assets are not signed yet.
 | `g`/`G`, Home/End | jump to top / bottom |
 | `PgUp` | load older messages |
 | `p` | preview the newest image in the open chat (placeholder without graphics); any key closes it |
-| `?` | show the key help; any key closes it |
+| `R` | receive a profile from another device (outside the composer); `Esc` goes back |
+| `L` | cycle the layout: `auto` -> `single` -> `split` -> `auto` |
 | `U` | open the update dialog when the status bar shows `↑ <version> [U]` |
+| `?` | show the help overlay; any key closes it |
+| `Esc`, `b` | single-pane layout: from the message history, back to the chat list |
 | `q`, `Ctrl+C` | quit and restore the terminal |
 
 The TUI checks for updates in the background at startup (same cache and
@@ -194,6 +201,51 @@ install progress; afterwards the TUI restarts into the new binary (on Windows
 it asks you to start `velta` again). `d` dismisses that version, so the badge
 stays hidden until a newer one is released. `Esc` or `q` closes the dialog.
 
+#### Layout and portrait phones
+
+`velta tui --layout auto|split|single` chooses the pane layout (default `auto`):
+
+- `auto`: one pane at a time below 80 columns (portrait phones in Termux,
+  narrow tmux splits), and the usual 30% / 70% split from 80 columns up. The
+  layout follows the terminal width, so resizing or rotating switches it.
+- `split`: always the two-pane split, as before.
+- `single`: always one pane, even on a wide terminal.
+
+`L` (Shift+L, outside the composer) cycles `auto` -> `single` -> `split` and
+shows the new layout in the status bar.
+
+In the single-pane layout:
+
+- The chat list fills the width, with no composer row. `Enter` opens the
+  selected chat and shows its message history; `l` or Right does the same.
+- The open chat shows its message history full width with the composer below
+  it. The pane title shows the chat name and `Esc: chats`.
+- `i` starts writing. In the composer, `Esc` goes back to the message history
+  (as in the split layout), and `Enter` sends and returns to the history.
+- From the message history, `Esc` or `b` goes back to the chat list. `h` or
+  Left also returns to the list, and `Tab` switches between the list and the
+  open chat.
+
+Below 80 columns the status bar shows short hints for the current view, for
+example `↑↓ select  Enter open  ? help  q quit` on the chat list and
+`Esc chats  i write  ↑↓ scroll  ? help` in a chat in the single-pane layout.
+The `?` help overlay sizes itself to the terminal and wraps its text. Below 20
+columns or 8 rows the TUI shows `Terminal too small` instead of the panes.
+
+Read-only chats (device messages, channels you cannot post in, contact
+requests, per core `can_send`) are marked `[ro]` in the chat list and
+`(read-only)` in the open chat title. They open for reading, but `i`/`Enter` do
+not open the composer and show `read-only chat — cannot send here`.
+
+Mouse is on by default in the chat view: click a chat to select it (click it again
+to focus messages), click the timeline or composer to focus them, and scroll with
+the wheel. Pass `--no-mouse` to disable mouse reporting. While mouse reporting is
+on, hold **Shift** while dragging to select and copy terminal text normally.
+Colors follow the dark `velta.cc/design` tokens (`#0f0f14` background, `#f2f2f5`
+text, `#5aa2e6` accent for focused borders, `#2b5278` selected rows, `#8b8b96` dim
+hints) — no pure black or white; QR codes use `#f2f2f5` on `#0b0b10` to stay
+high-contrast and scannable.
+
 Pasted text goes into the composer as text, line breaks included; it never sends
 and never runs as commands, and outside the composer it is ignored. This needs a
 terminal with bracketed paste and does not work on Windows, where a paste still
@@ -204,7 +256,9 @@ instead of failing. Choose **Autopick fastest relay** or **Custom relay** (a
 domain, `https://` URL, or `dcaccount:`/`dclogin:` link), optionally type a
 display name, and press Enter. Progress is shown while the account is created;
 Esc or Ctrl+C cancels, and a failed attempt leaves no unfinished account. When
-the account is ready the chat view opens on it.
+the account is ready the chat view opens on it. `R` on the welcome screen
+receives a profile from another device instead; `Esc` there comes back to the
+welcome screen.
 
 The loop sleeps on terminal input and core events, so idle CPU stays near zero.
 Only events that change the chat list or the open timeline cause a reload, and
@@ -235,6 +289,14 @@ A panic hook restores the terminal.
 - **Interrupted upgrade.** If the app's one-time database encryption stopped
   half-way, the CLI changes nothing and asks you to start the app once, which
   finishes or rolls back the upgrade.
+- **Profile transfer.** The LAN beacon carries only the CLI's ephemeral key,
+  its addresses and a device name, never a secret. The phone connects over
+  QUIC with mutual TLS, and both devices show a 6-digit code derived from both
+  keys and one fresh nonce from each side. The phone commits to a hash of its
+  nonce before the CLI sends its own, so nobody relaying between the two can
+  pick a nonce until the codes match. The CLI hands over the QR accept code only
+  after the code was confirmed on both devices, and drops the waiting account
+  when the transfer is cancelled or fails.
 - **Images (`graphics`).** Decoding is pure Rust, in memory, with no temp files:
   at most 16 MiB per file, 4096x4096 pixels, and a 128 MiB decoder allocation
   cap. Previews are never automatic; they only appear after `p`, so contact
@@ -245,4 +307,18 @@ A panic hook restores the terminal.
 ```sh
 cargo test --manifest-path packages/velta-cli/Cargo.toml --no-default-features
 cargo test --manifest-path packages/velta-cli/Cargo.toml --features graphics
+# The LAN tap handshake crate, shared with the desktop app and KMP.
+cargo test --manifest-path packages/velta-cli/Cargo.toml -p velta-transfer
 ```
+
+## Transferring a profile from your phone
+
+Run `velta receive`, or press `R` inside `velta tui` (on its welcome screen too):
+
+```sh
+velta --data-dir ~/velta-profile receive
+```
+
+Two ways to transfer on the same Wi-Fi network:
+- **Scan QR code**: open Velta on your phone, go to the QR screen → **Scan**, scan the terminal QR (`DCACCEPT1:…`), and confirm. In `velta tui` a QR never wraps mid-code: if it does not fit the pane, the overlay shows the required size and the LAN device name instead, and redraws as soon as the terminal is enlarged.
+- **LAN tap + 6-digit confirmation PIN**: open Velta on your phone → **Profile → Second device**, tap your CLI device under **Nearby devices on this Wi-Fi**, verify the 6-digit code matches on both devices, and confirm on both.

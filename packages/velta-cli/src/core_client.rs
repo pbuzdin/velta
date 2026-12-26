@@ -247,7 +247,7 @@ fn creatable_root(root: &Path) -> Result<()> {
 
 /// Resolve the key before the async runtime starts.
 ///
-/// `allow_create`: `create` and `tui` may set up a brand-new profile.
+/// `allow_create`: `create`, `receive` and `tui` may set up a brand-new profile.
 /// Returns the key, if any.
 pub fn prepare_key(
     data_dir: &Path,
@@ -412,6 +412,7 @@ pub struct ChatRow {
     pub name: String,
     pub preview: String,
     pub contact_request: bool,
+    pub can_send: bool,
 }
 
 pub async fn list_chats(ctx: &Context) -> Result<Vec<ChatRow>> {
@@ -428,11 +429,13 @@ pub async fn list_chats(ctx: &Context) -> Result<Vec<ChatRow>> {
             Some(p) => format!("{}: {}", p, summary.text),
             None => summary.text,
         };
+        let can_send = chat.can_send(ctx).await.unwrap_or(false);
         rows.push(ChatRow {
             id: id.to_u32(),
             name: sanitize_line(chat.get_name()),
             preview: sanitize_line(&preview.replace('\n', " ")),
             contact_request: chat.is_contact_request(),
+            can_send,
         });
     }
     Ok(rows)
@@ -668,7 +671,7 @@ pub async fn is_contact_request(ctx: &Context, chat: u32) -> bool {
 
 /// The account's address: the first transport's address. The legacy
 /// `addr` config is no longer written by the core for new accounts.
-async fn self_addr(ctx: &Context) -> String {
+pub(crate) async fn self_addr(ctx: &Context) -> String {
     ctx.get_primary_self_addr().await.unwrap_or_default()
 }
 

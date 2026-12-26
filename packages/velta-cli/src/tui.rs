@@ -1,11 +1,15 @@
-//! Minimal two-pane TUI: chat list | message timeline + composer.
+//! TUI: chat list | message timeline + composer, or one pane at a time on
+//! narrow terminals (portrait phones, narrow tmux splits).
 
+use std::collections::HashMap;
 use std::io::{self, stdout, Stdout};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use crossterm::event::{
-    DisableBracketedPaste, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    DisableBracketedPaste, DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode,
+    KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -13,20 +17,23 @@ use crossterm::terminal::{
 };
 use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Widget, Wrap};
 use ratatui::Terminal;
 use std::path::{Path, PathBuf};
 
-use crate::cli::Cli;
+use crate::cli::{Cli, LayoutMode};
 use deltachat::chat::ChatId;
 use deltachat::Event as CoreEvent;
 use deltachat::EventEmitter;
 use deltachat::EventType;
 
 use crate::core_client::{self, ChatRow, Client, MsgRow, SendOutcome};
+use crate::receive::ReceiveSession;
+use crate::security::sanitize_line;
+use velta_transfer::IncomingTap;
 
 const PAGE: usize = 50;
 /// Most composer lines shown at once.
@@ -36,8 +43,29 @@ const EVENT_DRAIN_BUDGET: Duration = Duration::from_millis(20);
 /// Shortest gap between two event-driven reloads, so a long sync costs a few
 /// reloads per second instead of one per event burst.
 const RELOAD_INTERVAL: Duration = Duration::from_millis(250);
+/// `auto` layout: fewer columns than this show one pane at a time.
+const SPLIT_MIN_WIDTH: u16 = 80;
+/// Below this width or height the panes are replaced by a short notice.
+const MIN_WIDTH: u16 = 20;
+const MIN_HEIGHT: u16 = 8;
 
-#[derive(PartialEq, Eq, Clone, Copy)]
+/// The layout actually drawn.
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+enum PaneLayout {
+    Split,
+    Single,
+}
+
+fn resolve_layout(mode: LayoutMode, width: u16) -> PaneLayout {
+    match mode {
+        LayoutMode::Split => PaneLayout::Split,
+        LayoutMode::Single => PaneLayout::Single,
+        LayoutMode::Auto if width < SPLIT_MIN_WIDTH => PaneLayout::Single,
+        LayoutMode::Auto => PaneLayout::Split,
+    }
+}
+
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
 enum Focus {
     Chats,
     Timeline,
@@ -52,6 +80,11 @@ struct App {
     scroll_up: usize,
     focus: Focus,
     composer: String,
+    /// Chat the text in `composer` belongs to.
+    composer_chat: Option<u32>,
+    /// Unsent drafts of chats that are not open, keyed by chat id, so a
+    /// draft can never follow the selection into another chat.
+    drafts: HashMap<u32, String>,
     status: String,
     account: Option<u32>,
     graphics_on: bool,
@@ -59,16 +92,20 @@ struct App {
     quit: bool,
     /// A message sent from here that the relay has not accepted yet.
     pending_send: Option<u32>,
+    /// Layout preference (`--layout`, cycled with `L`).
+    layout: LayoutMode,
+    /// Terminal width of the last draw, so keys resolve `auto` the same way.
+    width: u16,
     /// A newer Velta CLI release, when the startup check found one.
     update: Option<crate::update::TuiUpdate>,
     update_modal: Option<UpdateModal>,
-    show_help: bool,
     /// Where the update check keeps its cache (for dismissing a version).
     update_cache: PathBuf,
     /// Quit and start the newly installed binary.
     restart: bool,
     /// Executable installed by the update, captured before the swap.
     restart_exe: Option<PathBuf>,
+    show_help: bool,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -93,23 +130,75 @@ enum UpdateMsg {
     Failed(String),
 }
 
+impl App {
+    fn pane_layout(&self) -> PaneLayout {
+        resolve_layout(self.layout, self.width)
+    }
+
+    fn single_pane(&self) -> bool {
+        self.pane_layout() == PaneLayout::Single
+    }
+}
+
+struct ReceiveUi {
+    qr_blocks: String,
+    device_name: String,
+    lan_active: bool,
+    pending_tap: Option<(String, String)>,
+    progress_permille: Option<u16>,
+    note: String,
+}
+
 enum Preview {
     #[cfg(feature = "graphics")]
     Image(Box<ratatui_image::protocol::StatefulProtocol>),
     Text(String),
 }
 
+// Velta design tokens (velta.cc/design, dark primary): no pure black or white.
+const BG: Color = Color::Rgb(0x0f, 0x0f, 0x14); // --bg
+const BG_CHAT: Color = Color::Rgb(0x0b, 0x0b, 0x10); // --bg-chat (QR surface)
+const BG_SELECTED: Color = Color::Rgb(0x2b, 0x52, 0x78); // --bg-bubble-out, selected row
+const ACCENT: Color = Color::Rgb(0x5a, 0xa2, 0xe6); // --accent (actions / focused verb)
+const TEXT: Color = Color::Rgb(0xf2, 0xf2, 0xf5); // --text
+const TEXT_DIM: Color = Color::Rgb(0x8b, 0x8b, 0x96); // --text-dim
+
+fn theme_base() -> Style {
+    Style::default().fg(TEXT).bg(BG)
+}
+
+fn theme_selected() -> Style {
+    Style::default()
+        .fg(TEXT)
+        .bg(BG_SELECTED)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn theme_dim() -> Style {
+    theme_base().fg(TEXT_DIM)
+}
+
+fn theme_focus_border() -> Style {
+    theme_base().fg(ACCENT).add_modifier(Modifier::BOLD)
+}
+
+static MOUSE_ENABLED: AtomicBool = AtomicBool::new(false);
+
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
 struct TerminalGuard;
 
 impl TerminalGuard {
-    fn enter() -> Result<(Self, Term)> {
+    fn enter(mouse: bool) -> Result<(Self, Term)> {
         enable_raw_mode()?;
         // Created before the next step, so a failure there still leaves raw
-        // mode through `Drop`.
+        // mode (and mouse mode if enabled) through `Drop`.
         let guard = Self;
+        MOUSE_ENABLED.store(mouse, Ordering::SeqCst);
         execute!(stdout(), EnterAlternateScreen)?;
+        if mouse {
+            execute!(stdout(), EnableMouseCapture)?;
+        }
         // Without this a paste arrives as key presses: its first newline sends
         // and the rest runs as commands. crossterm parses pastes on Unix only;
         // on Windows the paste markers themselves would arrive as keys.
@@ -127,6 +216,9 @@ impl Drop for TerminalGuard {
 }
 
 fn restore_terminal() {
+    if MOUSE_ENABLED.swap(false, Ordering::SeqCst) {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+    }
     let _ = disable_raw_mode();
     let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen);
 }
@@ -159,7 +251,8 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
     };
 
     install_panic_hook();
-    let (guard, mut term) = TerminalGuard::enter()?;
+    let mouse_on = !cli.no_mouse;
+    let (guard, mut term) = TerminalGuard::enter(mouse_on)?;
     client.accounts.start_io().await;
 
     let mut app = App {
@@ -169,15 +262,22 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         scroll_up: 0,
         focus: Focus::Chats,
         composer: String::new(),
+        composer_chat: None,
+        drafts: HashMap::new(),
         status: String::new(),
         account: cli.account,
         graphics_on,
         preview: None,
         quit: false,
         pending_send: None,
+        layout: match cli.command {
+            crate::cli::Command::Tui { layout } => layout,
+            _ => LayoutMode::Auto,
+        },
+        width: term.size().map(|s| s.width).unwrap_or(SPLIT_MIN_WIDTH),
+        show_help: false,
         update: None,
         update_modal: None,
-        show_help: false,
         update_cache: crate::update::cache_path(cli.data_dir.as_deref()),
         restart: false,
         restart_exe: None,
@@ -189,17 +289,32 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
 
     let check_updates = !crate::update::checks_disabled(cli.no_update_check);
     let res = async {
-        // No configured account yet: offer to create one instead of failing.
+        // No configured account yet: create one, or receive it from another
+        // device, instead of failing.
         if core_client::configured_account_ids(client).await.is_empty() {
-            match onboard(&mut term, client).await? {
-                Some(id) => app.account = Some(id),
-                None => return Ok(()),
-            }
+            // What the screen just left wants the next one to show.
+            let mut note = String::new();
+            let id = loop {
+                match onboard(&mut term, client, &mut note).await? {
+                    OnboardExit::Created(id) => break Some(id),
+                    OnboardExit::Receive => {
+                        match receive_overlay(&mut term, client, &mut note).await? {
+                            ReceiveExit::Done(id) => break Some(id),
+                            ReceiveExit::Back => continue,
+                            ReceiveExit::Quit => break None,
+                        }
+                    }
+                    OnboardExit::Quit => break None,
+                }
+            };
+            let Some(id) = id else { return Ok(()) };
+            app.account = Some(id);
         }
         event_loop(
             &mut term,
             &mut app,
             client,
+            mouse_on,
             check_updates,
             #[cfg(feature = "graphics")]
             gfx.as_ref(),
@@ -291,8 +406,12 @@ impl Onboard {
 }
 
 fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
-    let active = Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
-    let dim = Style::default().add_modifier(Modifier::DIM);
+    if too_small(f.area()) {
+        draw_too_small(f);
+        return;
+    }
+    let active = theme_selected();
+    let dim = theme_dim();
     let mark = |on: bool| if on { "(•) " } else { "( ) " };
     let field_style = |fld: ObField| {
         if ob.field == fld && !ob.busy {
@@ -304,7 +423,7 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
     let mut lines = vec![
         Line::from(Span::styled(
             "Welcome to Velta",
-            Style::default().add_modifier(Modifier::BOLD),
+            theme_base().add_modifier(Modifier::BOLD),
         )),
         Line::from("This profile has no account yet. Create one:"),
         Line::default(),
@@ -345,8 +464,10 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
     lines.push(Line::from(Span::styled(
         if ob.busy {
             "Esc / Ctrl+C: cancel creation"
+        } else if ob.field == ObField::Choice {
+            "Tab / ↑↓: move   ←→: choose relay mode   Enter: create   R: receive from another device   Esc / Ctrl+C: quit"
         } else {
-            "Tab / ↑↓: move   ←→: choose relay mode   Enter: create   Esc / Ctrl+C: quit"
+            "Tab / ↑↓: move   Enter: create   Esc / Ctrl+C: quit"
         },
         dim,
     )));
@@ -354,25 +475,40 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
     lines.push(Line::from(crate::security::sanitize_terminal_text(
         &ob.status, true,
     )));
+    f.render_widget(Block::default().style(theme_base()), f.area());
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Velta · new account ");
+        .title(Span::styled(" Velta · new account ", theme_focus_border()))
+        .style(theme_base())
+        .border_style(theme_dim());
     f.render_widget(
         Paragraph::new(lines)
+            .style(theme_base())
             .block(block)
             .wrap(Wrap { trim: false }),
         f.area(),
     );
 }
 
-/// Returns the new account id, or None when the user quit.
-async fn onboard(term: &mut Term, client: &mut Client) -> Result<Option<u32>> {
+/// How the welcome screen was left.
+enum OnboardExit {
+    /// An account was created.
+    Created(u32),
+    /// The user asked to receive a profile from another device instead.
+    Receive,
+    /// The user quit.
+    Quit,
+}
+
+/// Shows the welcome screen. `note` is what the previous screen wants it to
+/// start with, and is not changed here.
+async fn onboard(term: &mut Term, client: &mut Client, note: &mut String) -> Result<OnboardExit> {
     let mut ob = Onboard {
         custom: false,
         relay: String::new(),
         name: String::new(),
         field: ObField::Choice,
-        status: String::new(),
+        status: std::mem::take(note),
         busy: false,
     };
     let mut input = EventStream::new();
@@ -392,12 +528,12 @@ async fn onboard(term: &mut Term, client: &mut Client) -> Result<Option<u32>> {
             }
             Some(Ok(_)) => continue,
             Some(Err(e)) => return Err(e.into()),
-            None => return Ok(None),
+            None => return Ok(OnboardExit::Quit),
         };
         let ctrl_c =
             key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
         if ctrl_c || key.code == KeyCode::Esc {
-            return Ok(None);
+            return Ok(OnboardExit::Quit);
         }
         match key.code {
             KeyCode::Tab | KeyCode::Down => ob.step(true),
@@ -406,6 +542,12 @@ async fn onboard(term: &mut Term, client: &mut Client) -> Result<Option<u32>> {
                 ob.custom = !ob.custom;
             }
             KeyCode::Char(' ') if ob.field == ObField::Choice => ob.custom = !ob.custom,
+            // Only on the choice line: below it, `r` is typed text.
+            KeyCode::Char('r') | KeyCode::Char('R')
+                if !ob.busy && ob.field == ObField::Choice && types_text(&key) =>
+            {
+                return Ok(OnboardExit::Receive);
+            }
             KeyCode::Backspace => match ob.field {
                 ObField::Relay => {
                     ob.relay.pop();
@@ -434,8 +576,8 @@ async fn onboard(term: &mut Term, client: &mut Client) -> Result<Option<u32>> {
                 let result = run_creation(term, client, &mut ob, &mut input, choice).await;
                 ob.busy = false;
                 match result {
-                    Ok(Some(created)) => return Ok(Some(created)),
-                    Ok(None) => return Ok(None),
+                    Ok(Some(created)) => return Ok(OnboardExit::Created(created)),
+                    Ok(None) => return Ok(OnboardExit::Quit),
                     Err(e) => {
                         ob.status = format!(
                             "Could not create the account: {}",
@@ -508,8 +650,40 @@ fn selected_chat(app: &App) -> Option<&ChatRow> {
     app.chat_state.selected().and_then(|i| app.chats.get(i))
 }
 
+/// Keep `composer` tied to the selected chat. When the selection moved (mouse
+/// click or wheel, keys, or a chat list reload), the draft of the chat that
+/// was open is kept under its own chat id and the newly selected chat's own
+/// draft is shown, so Enter can only ever send a draft to the chat it was
+/// written in.
+fn sync_composer_chat(app: &mut App) {
+    let selected = selected_chat(app).map(|c| c.id);
+    if selected == app.composer_chat {
+        return;
+    }
+    if let Some(prev) = app.composer_chat {
+        let text = std::mem::take(&mut app.composer);
+        if text.is_empty() {
+            app.drafts.remove(&prev);
+        } else {
+            app.drafts.insert(prev, text);
+        }
+    }
+    // Otherwise nothing is bound yet: text already in the composer belongs
+    // to the chat that is open now.
+    app.composer_chat = selected;
+    if let Some(id) = selected {
+        if let Some(draft) = app.drafts.remove(&id) {
+            app.composer = draft;
+        }
+    } else {
+        app.composer.clear();
+    }
+}
+
 async fn reload_chats(app: &mut App, client: &Client) -> Result<()> {
     let ctx = client.context(app.account)?;
+    // Bind the draft to the chat that is open before the list can move.
+    sync_composer_chat(app);
     let keep = selected_chat(app).map(|c| c.id);
     app.chats = core_client::list_chats(&ctx).await?;
     let idx = keep
@@ -520,6 +694,8 @@ async fn reload_chats(app: &mut App, client: &Client) -> Result<()> {
     } else {
         app.chat_state.select(Some(idx.min(app.chats.len() - 1)));
     }
+    // The open chat may have disappeared from the list.
+    sync_composer_chat(app);
     Ok(())
 }
 
@@ -642,7 +818,8 @@ fn drain_events(
 async fn event_loop(
     term: &mut Term,
     app: &mut App,
-    client: &Client,
+    client: &mut Client,
+    mouse_on: bool,
     check_updates: bool,
     #[cfg(feature = "graphics")] gfx: Option<&crate::graphics::Graphics>,
 ) -> Result<()> {
@@ -663,8 +840,14 @@ async fn event_loop(
             }
         });
     }
+    let mut frame_area = Rect::default();
     loop {
-        term.draw(|f| draw(f, app))?;
+        // Whatever moved the selection, the composer shows that chat's draft.
+        sync_composer_chat(app);
+        term.draw(|f| {
+            frame_area = f.area();
+            draw(f, app);
+        })?;
         if app.quit {
             return Ok(());
         }
@@ -678,17 +861,55 @@ async fn event_loop(
             ev = input.next() => {
                 match ev {
                     Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => {
-                        handle_key(
-                            app,
-                            client,
-                            key,
-                            &update_tx,
-                            #[cfg(feature = "graphics")]
-                            gfx,
-                        )
-                        .await?;
+                        // R outside the composer and a preview: receive a
+                        // profile from another device.
+                        if app.focus != Focus::Compose
+                            && app.preview.is_none()
+                            && !app.show_help
+                            && app.update_modal.is_none()
+                            && key.code == KeyCode::Char('R')
+                            && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        {
+                            match receive_overlay(term, client, &mut app.status).await? {
+                                ReceiveExit::Done(id) => {
+                                    // Another profile now: nothing of the old one is on screen.
+                                    app.account = Some(id);
+                                    app.chats.clear();
+                                    app.msgs.clear();
+                                    app.chat_state = ListState::default();
+                                    // Chat ids of the old profile mean nothing now.
+                                    app.composer.clear();
+                                    app.composer_chat = None;
+                                    app.drafts.clear();
+                                    client.accounts.start_io().await;
+                                    reload_chats(app, client).await?;
+                                    reload_msgs(app, client).await?;
+                                }
+                                ReceiveExit::Back => {}
+                                ReceiveExit::Quit => app.quit = true,
+                            }
+                        } else {
+                            handle_key(
+                                app,
+                                client,
+                                key,
+                                &update_tx,
+                                #[cfg(feature = "graphics")]
+                                gfx,
+                            )
+                            .await?;
+                        }
                     }
-                    Some(Ok(Event::Paste(text))) => handle_paste(app, &text),
+                    Some(Ok(Event::Paste(text))) => {
+                        if app.show_help {
+                            app.show_help = false;
+                        } else {
+                            handle_paste(app, &text);
+                        }
+                    }
+                    Some(Ok(Event::Mouse(m))) if mouse_on => {
+                        handle_mouse(app, client, frame_area, m).await?;
+                    }
                     Some(Ok(_)) => {}
                     Some(Err(e)) => return Err(e.into()),
                     None => return Ok(()),
@@ -811,6 +1032,84 @@ fn types_text(key: &KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) == key.modifiers.contains(KeyModifiers::ALT)
 }
 
+/// Keys outside the composer that only move focus or change the view.
+/// Returns true when the key was handled.
+fn view_key(app: &mut App, code: KeyCode) -> bool {
+    let single = app.single_pane();
+    match code {
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('?') => app.show_help = true,
+        KeyCode::Char('U') => {
+            if app.update.is_some() {
+                app.update_modal = Some(UpdateModal {
+                    scroll: 0,
+                    state: InstallState::Idle,
+                    message: String::new(),
+                });
+            } else {
+                app.status = format!(
+                    "velta {}: no update available",
+                    crate::update::CURRENT_VERSION
+                );
+            }
+        }
+        KeyCode::Char('L') => {
+            app.layout = app.layout.next();
+            let shown = match resolve_layout(app.layout, app.width) {
+                PaneLayout::Split => "split",
+                PaneLayout::Single => "single pane",
+            };
+            app.status = if app.layout == LayoutMode::Auto {
+                format!("layout: auto ({shown})")
+            } else {
+                format!("layout: {shown}")
+            };
+        }
+        KeyCode::Tab => {
+            app.focus = match app.focus {
+                Focus::Chats => Focus::Timeline,
+                _ => Focus::Chats,
+            }
+        }
+        // Single pane: Esc or b in the message history goes back to the chats.
+        KeyCode::Esc if single && app.focus == Focus::Timeline => app.focus = Focus::Chats,
+        KeyCode::Char('b') if single && app.focus == Focus::Timeline => app.focus = Focus::Chats,
+        KeyCode::Char('h') | KeyCode::Left => app.focus = Focus::Chats,
+        // Single pane: opening the chat from the list shows its history.
+        KeyCode::Char('l') | KeyCode::Right => {
+            if !single || selected_chat(app).is_some() {
+                app.focus = Focus::Timeline;
+            }
+        }
+        KeyCode::Enter if single && app.focus == Focus::Chats => {
+            if selected_chat(app).is_some() {
+                app.focus = Focus::Timeline;
+            }
+        }
+        KeyCode::Char('i') | KeyCode::Enter => request_compose(app),
+        _ => return false,
+    }
+    true
+}
+
+fn can_compose_selected(app: &App) -> bool {
+    selected_chat(app).is_some_and(|c| c.can_send)
+}
+
+/// Open the composer only where core allows sending (`Chat::can_send`:
+/// device chats, incoming channels, contact requests and missing keys are
+/// read-only). Read-only chats still open their timeline for reading.
+fn request_compose(app: &mut App) {
+    match selected_chat(app) {
+        Some(c) if c.can_send => app.focus = Focus::Compose,
+        Some(_) => {
+            app.status = "read-only chat — cannot send here".into();
+            app.focus = Focus::Timeline;
+        }
+        None => {}
+    }
+}
+
 async fn handle_key(
     app: &mut App,
     client: &Client,
@@ -827,6 +1126,7 @@ async fn handle_key(
         return Ok(());
     }
     if app.show_help {
+        // Any key closes the help overlay.
         app.show_help = false;
         return Ok(());
     }
@@ -838,6 +1138,12 @@ async fn handle_key(
         match key.code {
             KeyCode::Esc => app.focus = Focus::Timeline,
             KeyCode::Enter => {
+                if !can_compose_selected(app) {
+                    app.status = "read-only chat — message not sent".into();
+                    app.focus = Focus::Timeline;
+                    return Ok(());
+                }
+                sync_composer_chat(app);
                 let text = std::mem::take(&mut app.composer);
                 if !text.trim().is_empty() {
                     if let (Some(chat), Ok(ctx)) = (
@@ -879,36 +1185,10 @@ async fn handle_key(
         return Ok(());
     }
 
+    if view_key(app, key.code) {
+        return Ok(());
+    }
     match key.code {
-        KeyCode::Char('q') => app.quit = true,
-        KeyCode::Char('?') => app.show_help = true,
-        KeyCode::Char('U') => {
-            if app.update.is_some() {
-                app.update_modal = Some(UpdateModal {
-                    scroll: 0,
-                    state: InstallState::Idle,
-                    message: String::new(),
-                });
-            } else {
-                app.status = format!(
-                    "velta {}: no update available",
-                    crate::update::CURRENT_VERSION
-                );
-            }
-        }
-        KeyCode::Tab => {
-            app.focus = match app.focus {
-                Focus::Chats => Focus::Timeline,
-                _ => Focus::Chats,
-            }
-        }
-        KeyCode::Char('h') | KeyCode::Left => app.focus = Focus::Chats,
-        KeyCode::Char('l') | KeyCode::Right => app.focus = Focus::Timeline,
-        KeyCode::Char('i') | KeyCode::Enter => {
-            if selected_chat(app).is_some() {
-                app.focus = Focus::Compose;
-            }
-        }
         KeyCode::Down | KeyCode::Char('j') => match app.focus {
             Focus::Chats => {
                 let n = app.chats.len();
@@ -1030,10 +1310,7 @@ fn timeline_lines(app: &App) -> Vec<Line<'static>> {
     for m in &app.msgs {
         let secs = m.timestamp.rem_euclid(86_400);
         lines.push(Line::from(vec![
-            Span::styled(
-                m.from.clone(),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(m.from.clone(), theme_base().add_modifier(Modifier::BOLD)),
             Span::raw(format!(
                 "  {:02}:{:02}  {}",
                 secs / 3600,
@@ -1055,117 +1332,790 @@ fn timeline_lines(app: &App) -> Vec<Line<'static>> {
     lines
 }
 
-fn draw(f: &mut ratatui::Frame, app: &mut App) {
-    // A paste can hold several lines; show the last ones.
-    let composer_width = f.area().width.saturating_sub(2);
-    let composer_lines = composer_rows(&app.composer, composer_width);
-    let shown_lines = composer_lines.min(COMPOSER_LINES);
+// ---------------------------------------------------------------------------
+// Receive a profile from another device: QR, or LAN tap with a 6-digit code
+// ---------------------------------------------------------------------------
+
+/// How the receive overlay was left.
+enum ReceiveExit {
+    /// A profile arrived and is now the open account.
+    Done(u32),
+    /// Back to wherever the overlay was opened. `status` says why, if it
+    /// did not simply get cancelled.
+    Back,
+    /// Ctrl+C: leave the TUI.
+    Quit,
+}
+
+/// What a key press means in the receive overlay.
+#[derive(Debug, PartialEq, Eq)]
+enum ReceiveKey {
+    /// Approve the 6-digit code that is waiting for an answer.
+    Confirm,
+    /// Reject it.
+    Reject,
+    /// Stop waiting and go back.
+    Back,
+    /// Leave the TUI.
+    Quit,
+}
+
+/// `tap_pending`: a 6-digit code is waiting for the user's answer. Every
+/// other key is ignored then, so a stray key neither approves nor leaves.
+fn receive_key(
+    ev: Option<Result<Event, io::Error>>,
+    tap_pending: bool,
+) -> Result<Option<ReceiveKey>> {
+    let key = match ev {
+        Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => key,
+        Some(Ok(_)) => return Ok(None),
+        Some(Err(e)) => return Err(e.into()),
+        None => return Ok(Some(ReceiveKey::Quit)),
+    };
+    let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+    Ok(Some(if ctrl_c {
+        ReceiveKey::Quit
+    } else if tap_pending {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => ReceiveKey::Confirm,
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => ReceiveKey::Reject,
+            _ => return Ok(None),
+        }
+    } else {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => ReceiveKey::Back,
+            _ => return Ok(None),
+        }
+    }))
+}
+
+/// Shows the QR and waits for a phone: a QR scan, or a LAN tap whose 6-digit
+/// code the user confirms here. Unless a profile arrives, the waiting
+/// account is removed again before this returns.
+async fn receive_overlay(
+    term: &mut Term,
+    client: &mut Client,
+    status: &mut String,
+) -> Result<ReceiveExit> {
+    let mut sess = match ReceiveSession::start(client, None, false).await {
+        Ok(sess) => sess,
+        Err(e) => {
+            *status = format!("receive error: {}", sanitize_line(&format!("{e:#}")));
+            return Ok(ReceiveExit::Back);
+        }
+    };
+    let mut ui = ReceiveUi {
+        qr_blocks: sess.qr_blocks.clone(),
+        device_name: sess.device_name.clone(),
+        lan_active: sess.lan_active,
+        pending_tap: None,
+        progress_permille: None,
+        note: String::new(),
+    };
+    let mut input = EventStream::new();
+    let mut active_tap: Option<IncomingTap> = None;
+
+    let outcome = loop {
+        if let Err(e) = term.draw(|f| draw_receive_overlay(f, &ui)) {
+            sess.cancel(client).await;
+            return Err(e.into());
+        }
+        // The select's other branches still borrow what an action changes,
+        // so its arms only record what happened.
+        let mut key = None;
+        let mut key_error = None;
+        let mut new_tap = None;
+        let mut tap_gone = false;
+        let mut finished: Option<anyhow::Result<()>> = None;
+        {
+            let (acceptor, taps, events) = (&mut sess.acceptor, &mut sess.tap_rx, &sess.events);
+            tokio::select! {
+                biased;
+                ev = input.next() => match receive_key(ev, active_tap.is_some()) {
+                    Ok(pressed) => key = pressed,
+                    Err(e) => key_error = Some(e),
+                },
+                res = async {
+                    match acceptor.as_mut() {
+                        Some(acceptor) => acceptor.await,
+                        None => std::future::pending().await,
+                    }
+                } => finished = Some(res),
+                tap = async {
+                    match (active_tap.is_none(), taps.as_mut()) {
+                        (true, Some(taps)) => taps.recv().await,
+                        _ => std::future::pending().await,
+                    }
+                } => new_tap = tap,
+                _ = async {
+                    match active_tap.as_ref() {
+                        Some(tap) => tap.remote_cancelled.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                } => tap_gone = true,
+                ev = events.recv() => {
+                    if let Some(ev) = ev {
+                        if let EventType::ImexProgress(p) = ev.typ {
+                            if p > 0 && p < 1000 {
+                                ui.progress_permille = Some(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if tap_gone {
+            if let Some(tap) = active_tap.take() {
+                // Dropping a tap answers "no".
+                drop(tap);
+                ui.pending_tap = None;
+                ui.note = "Sender cancelled. Still waiting...".into();
+            }
+        }
+        if let Some(tap) = new_tap.take() {
+            ui.pending_tap = Some((sanitize_line(&tap.sender_name), sanitize_line(&tap.sas)));
+            ui.note.clear();
+            active_tap = Some(tap);
+        }
+        // The terminal is gone: nothing can be confirmed any more.
+        if let Some(e) = key_error.take() {
+            sess.cancel(client).await;
+            return Err(e);
+        }
+        match key.take() {
+            Some(ReceiveKey::Confirm) => {
+                if let Some(tap) = active_tap.take() {
+                    tap.respond(true);
+                    ui.pending_tap = None;
+                    ui.note = "Confirmed. Waiting for the phone to send the profile...".into();
+                }
+            }
+            Some(ReceiveKey::Reject) => {
+                if let Some(tap) = active_tap.take() {
+                    tap.respond(false);
+                    ui.pending_tap = None;
+                    ui.note = "Rejected. Still waiting...".into();
+                }
+            }
+            Some(ReceiveKey::Back) => {
+                *status = "profile transfer cancelled".into();
+                sess.cancel(client).await;
+                return Ok(ReceiveExit::Back);
+            }
+            Some(ReceiveKey::Quit) => {
+                sess.cancel(client).await;
+                return Ok(ReceiveExit::Quit);
+            }
+            None => {}
+        }
+        if let Some(res) = finished.take() {
+            break res;
+        }
+    };
+
+    if let Some(tap) = active_tap.take() {
+        tap.respond(false);
+    }
+    match outcome {
+        Ok(()) => match sess.finish_success(client).await {
+            Ok(imported) => {
+                status.clear();
+                Ok(ReceiveExit::Done(imported.id))
+            }
+            Err(e) => {
+                *status = format!("transfer error: {}", sanitize_line(&format!("{e:#}")));
+                Ok(ReceiveExit::Back)
+            }
+        },
+        Err(e) => {
+            sess.cancel(client).await;
+            *status = format!("transfer failed: {}", sanitize_line(&format!("{e:#}")));
+            Ok(ReceiveExit::Back)
+        }
+    }
+}
+
+fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
+    let area = f.area();
+    if too_small(area) {
+        draw_too_small(f);
+        return;
+    }
+    f.render_widget(Block::default().style(theme_base()), area);
+    // The full title needs about 46 columns; narrower terminals get a short one.
+    let title = if area.width < 48 {
+        " Receive profile (Esc) "
+    } else {
+        " Transfer Profile from Phone (Esc to cancel) "
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(title)
+        .style(theme_base())
+        .border_style(theme_focus_border());
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    if ui.pending_tap.is_none() && ui.progress_permille.is_none() {
+        draw_receive_qr(f, ui, inner);
+        return;
+    }
+
+    let mut lines: Vec<Line> = Vec::new();
+    if let Some((sender, pin)) = &ui.pending_tap {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("Incoming transfer from {sender}"),
+            theme_base().add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::raw("Confirm this 6-digit code matches on your phone:  "),
+            Span::styled(format!(" {pin} "), theme_selected()),
+        ]));
+        lines.push(Line::from(""));
+        lines.push(Line::from(
+            "Press [Y] or [Enter] to confirm, [N] or [Esc] to reject.",
+        ));
+    } else if let Some(p) = ui.progress_permille {
+        let pct = p / 10;
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("Receiving profile... {pct}%"),
+            theme_base().add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(
+            "Keep Velta open on your phone until the transfer finishes.",
+        ));
+    }
+    if !ui.note.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(ui.note.clone(), theme_dim())));
+    }
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(theme_base())
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
+fn qr_block_size(qr_blocks: &str) -> (u16, usize) {
+    let w = qr_blocks
+        .lines()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(0);
+    (w.min(u16::MAX as usize) as u16, qr_blocks.lines().count())
+}
+
+fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layout::Rect) {
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let (qr_w, qr_h) = qr_block_size(&ui.qr_blocks);
+    let mut text = vec![
+        Line::from("Scan in Velta (QR -> Scan), or tap this device on the same Wi-Fi:"),
+        Line::from(format!("Device name on your phone: {}", ui.device_name)),
+    ];
+    if !ui.note.is_empty() {
+        text.push(Line::from(Span::styled(ui.note.clone(), theme_dim())));
+    }
+    let text_h = Paragraph::new(text.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(inner.width.max(1));
+
+    if (qr_w as usize) <= inner.width as usize && qr_h + 1 + text_h <= inner.height as usize {
+        let qr_style = Style::default().fg(TEXT).bg(BG_CHAT);
+        let qr_lines: Vec<Line> = ui
+            .qr_blocks
+            .lines()
+            .map(|l| Line::from(Span::styled(l.to_string(), qr_style)))
+            .collect();
+        let parts = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(qr_h as u16 + 1), Constraint::Min(0)])
+            .split(inner);
+        // Never wrap QR rows: wrapping a row of blocks tears the modules apart.
+        f.render_widget(Paragraph::new(qr_lines).style(qr_style), parts[0]);
+        f.render_widget(
+            Paragraph::new(text)
+                .style(theme_base())
+                .wrap(Wrap { trim: false }),
+            parts[1],
+        );
+        return;
+    }
+
+    let mut fallback = vec![
+        Line::from(format!(
+            "Terminal too small for the QR code ({qr_w}x{qr_h} cells needed for the QR alone)."
+        )),
+        Line::from("Enlarge the terminal; the QR redraws as soon as it fits."),
+    ];
+    if ui.lan_active {
+        fallback.push(Line::default());
+        fallback.push(Line::from(format!(
+            "Or on your phone open Profile -> Second device and tap \"{}\" (6-digit PIN) — no QR needed.",
+            ui.device_name
+        )));
+    }
+    f.render_widget(
+        Paragraph::new(fallback)
+            .style(theme_base())
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TuiAreas {
+    list_outer: Rect,
+    chat_outer: Rect,
+    list_inner: Rect,
+    chat_inner: Rect,
+    composer: Rect,
+    status: Rect,
+    /// The chat list is on screen (always in split, only on the list view in single pane).
+    show_list: bool,
+    /// The message history is on screen.
+    show_chat: bool,
+    /// The composer row is on screen (never on the single-pane chat list).
+    show_composer: bool,
+}
+
+/// Single source of truth for pane geometry, shared by `draw` and mouse
+/// hit-testing so clicks never drift from what is on screen, and never land
+/// on a pane that the single-pane layout hides.
+fn tui_areas(area: Rect, shown_lines: usize, layout: PaneLayout, focus: Focus) -> TuiAreas {
+    let single = layout == PaneLayout::Single;
+    let show_list = !single || focus == Focus::Chats;
+    let show_chat = !single || focus != Focus::Chats;
+    // The chat list in single-pane mode has no composer row.
+    let show_composer = show_chat;
+    let composer_h = if show_composer {
+        shown_lines as u16 + 2
+    } else {
+        0
+    };
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(3),
-            Constraint::Length(shown_lines as u16 + 2),
+            Constraint::Length(composer_h),
             Constraint::Length(1),
         ])
-        .split(f.area());
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
-        .split(rows[0]);
+        .split(area);
+    let (list_outer, chat_outer) = if single {
+        (rows[0], rows[0])
+    } else {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
+            .split(rows[0]);
+        (cols[0], cols[1])
+    };
+    let frame = Block::default().borders(Borders::ALL);
+    TuiAreas {
+        list_outer,
+        chat_outer,
+        list_inner: frame.inner(list_outer),
+        chat_inner: frame.inner(chat_outer),
+        composer: rows[1],
+        status: rows[2],
+        show_list,
+        show_chat,
+        show_composer,
+    }
+}
 
-    let active = Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED);
-    let items: Vec<ListItem> = app
-        .chats
-        .iter()
-        .map(|c| {
-            let mark = if c.contact_request { "? " } else { "" };
-            ListItem::new(vec![
-                Line::from(format!("{mark}{}", c.name)),
-                Line::from(Span::styled(
-                    format!("  {}", c.preview),
-                    Style::default().add_modifier(Modifier::DIM),
-                )),
-            ])
-        })
-        .collect();
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Chats ")
-                .border_style(if app.focus == Focus::Chats {
-                    active
-                } else {
-                    Style::default()
-                }),
-        )
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-    f.render_stateful_widget(list, cols[0], &mut app.chat_state);
+/// Geometry for the layout `app` is showing right now.
+fn app_areas(app: &App, area: Rect) -> TuiAreas {
+    let composer_width = area.width.saturating_sub(2);
+    let shown_lines = composer_rows(&app.composer, composer_width.max(1)).min(COMPOSER_LINES);
+    tui_areas(area, shown_lines, app.pane_layout(), app.focus)
+}
 
-    let title = selected_chat(app)
-        .map(|c| format!(" {} ", c.name))
-        .unwrap_or_else(|| " Messages ".into());
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title)
-        .border_style(if app.focus == Focus::Timeline {
-            active
+#[derive(Debug, PartialEq, Eq)]
+enum MouseAction {
+    SelectChat(usize),
+    Timeline,
+    Compose,
+    Ignore,
+}
+
+fn rect_has(r: Rect, col: u16, row: u16) -> bool {
+    col >= r.x
+        && col < r.x.saturating_add(r.width)
+        && row >= r.y
+        && row < r.y.saturating_add(r.height)
+}
+
+fn mouse_click_action(app: &App, areas: &TuiAreas, col: u16, row: u16) -> MouseAction {
+    if areas.show_list && rect_has(areas.list_outer, col, row) {
+        if !rect_has(areas.list_inner, col, row) {
+            return MouseAction::Ignore;
+        }
+        // Each chat ListItem is two lines: title row and preview row.
+        let row_in = (row - areas.list_inner.y) as usize / 2;
+        let idx = app.chat_state.offset() + row_in;
+        return if idx < app.chats.len() {
+            MouseAction::SelectChat(idx)
         } else {
-            Style::default()
-        });
-    let inner = block.inner(cols[1]);
-    f.render_widget(block, cols[1]);
+            MouseAction::Ignore
+        };
+    }
+    if areas.show_chat && rect_has(areas.chat_outer, col, row) {
+        MouseAction::Timeline
+    } else if areas.show_composer && rect_has(areas.composer, col, row) {
+        MouseAction::Compose
+    } else {
+        MouseAction::Ignore
+    }
+}
 
-    if let Some(p) = app.preview.as_mut() {
-        match p {
-            #[cfg(feature = "graphics")]
-            Preview::Image(proto) => crate::graphics::render(f, inner, proto),
-            Preview::Text(t) => {
-                f.render_widget(Paragraph::new(t.clone()).wrap(Wrap { trim: false }), inner)
+async fn select_chat_at(app: &mut App, client: &Client, idx: usize) -> Result<()> {
+    if app.chats.is_empty() || idx >= app.chats.len() {
+        return Ok(());
+    }
+    sync_composer_chat(app);
+    app.chat_state.select(Some(idx));
+    sync_composer_chat(app);
+    app.msgs.clear();
+    app.scroll_up = 0;
+    reload_msgs(app, client).await?;
+    Ok(())
+}
+
+async fn handle_mouse(app: &mut App, client: &Client, area: Rect, ev: MouseEvent) -> Result<()> {
+    if too_small(area) {
+        return Ok(());
+    }
+    if app.preview.is_some() {
+        if matches!(ev.kind, MouseEventKind::Down(MouseButton::Left)) {
+            app.preview = None;
+        }
+        return Ok(());
+    }
+    if app.show_help {
+        // Like a key, a click closes the help overlay and does nothing else.
+        if matches!(ev.kind, MouseEventKind::Down(MouseButton::Left)) {
+            app.show_help = false;
+        }
+        return Ok(());
+    }
+    if app.update_modal.is_some() {
+        // The update dialog handles keys only; clicks behind it do nothing.
+        return Ok(());
+    }
+    let areas = app_areas(app, area);
+    match ev.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            match mouse_click_action(app, &areas, ev.column, ev.row) {
+                MouseAction::SelectChat(idx) => {
+                    if app.chat_state.selected() == Some(idx) {
+                        // Second click opens the chat (shows it in single pane).
+                        app.focus = Focus::Timeline;
+                    } else {
+                        select_chat_at(app, client, idx).await?;
+                        app.focus = Focus::Chats;
+                    }
+                }
+                MouseAction::Timeline => app.focus = Focus::Timeline,
+                MouseAction::Compose => request_compose(app),
+                MouseAction::Ignore => {}
             }
         }
-    } else {
-        let lines = timeline_lines(app);
-        let height = inner.height as usize;
-        // Count rows after wrapping: a long message takes several rows, and
-        // counting logical lines left the newest messages below the view.
-        let total = Paragraph::new(lines.clone())
-            .wrap(Wrap { trim: false })
-            .line_count(inner.width);
-        let max_scroll = total.saturating_sub(height);
-        let up = app.scroll_up.min(max_scroll);
-        app.scroll_up = up;
-        let offset = max_scroll - up;
-        let para = Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((offset.min(u16::MAX as usize) as u16, 0));
-        f.render_widget(para, inner);
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            let up = matches!(ev.kind, MouseEventKind::ScrollUp);
+            if areas.show_list && rect_has(areas.list_outer, ev.column, ev.row) {
+                // While writing, a wheel over the chat list must not move the
+                // selection away from the chat being written to.
+                if app.focus == Focus::Compose {
+                    return Ok(());
+                }
+                let cur = app.chat_state.selected().unwrap_or(0);
+                let next = if up {
+                    cur.saturating_sub(1)
+                } else {
+                    cur.saturating_add(1).min(app.chats.len().saturating_sub(1))
+                };
+                if next != cur {
+                    select_chat_at(app, client, next).await?;
+                }
+            } else if up {
+                app.scroll_up = app.scroll_up.saturating_add(3);
+            } else {
+                app.scroll_up = app.scroll_up.saturating_sub(3);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Cut `text` to at most `width` terminal columns (ASCII-width estimate is
+/// fine for the hint line; wide glyphs only make it shorter).
+fn fit(text: &str, width: u16) -> String {
+    text.chars().take(width as usize).collect()
+}
+
+/// Status-bar text: a pending status message, else key hints. Narrow
+/// terminals get short hints for the active view so nothing is clipped.
+fn status_line(app: &App, width: u16) -> String {
+    if !app.status.is_empty() {
+        return app.status.clone();
+    }
+    if width < 40 {
+        // Very narrow (split panes, small windows): keep the hints short.
+        return match app.focus {
+            Focus::Compose => "Enter send  Esc back".into(),
+            Focus::Chats => "Enter open  ? help  q quit".into(),
+            Focus::Timeline if app.single_pane() => "Esc chats  i write  ? help".into(),
+            Focus::Timeline => "i write  ? help  q quit".into(),
+        };
+    }
+    if width < SPLIT_MIN_WIDTH {
+        return match app.focus {
+            Focus::Compose => "Enter send  Esc back  Ctrl+C quit".into(),
+            Focus::Chats => "\u{2191}\u{2193} select  Enter open  ? help  q quit".into(),
+            Focus::Timeline if app.single_pane() => {
+                "Esc chats  i write  \u{2191}\u{2193} scroll  ? help".into()
+            }
+            Focus::Timeline => "i write  \u{2191}\u{2193} scroll  ? help  q quit".into(),
+        };
+    }
+    "j/k move  Tab/h/l pane  i compose  g/G jump  PgUp older  p preview  R receive  L layout  ? help  q quit"
+        .into()
+}
+
+/// A rectangle centred in `area`, at most `max_w` x `max_h`, always inside
+/// `area` and never zero-sized in a way that breaks rendering.
+fn popup_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
+    let w = area
+        .width
+        .saturating_sub(2)
+        .min(max_w)
+        .max(1)
+        .min(area.width);
+    let h = area
+        .height
+        .saturating_sub(2)
+        .min(max_h)
+        .max(1)
+        .min(area.height);
+    Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    }
+}
+
+const HELP_LINES: &[&str] = &[
+    "j/k, \u{2191}/\u{2193}   move in the focused pane",
+    "Tab, h/l    switch pane",
+    "i           compose; Enter sends, Esc leaves the composer",
+    "Enter       compose (split); open the chat (single pane, chat list)",
+    "Esc, b      single pane: back from the chat to the chat list",
+    "g/G         jump to top / bottom",
+    "PgUp        load older messages",
+    "p           preview the newest image",
+    "R           receive a profile from another device",
+    "L           layout: auto -> single -> split",
+    "U           update available: open the update dialog",
+    "?           this help",
+    "q, Ctrl+C   quit",
+    "",
+    "--layout auto|split|single",
+    "auto: one pane below 80 columns, split from 80",
+    "",
+    "any key closes",
+];
+
+fn draw_help(f: &mut ratatui::Frame) {
+    let area = f.area();
+    // Size the popup to the wrapped text, so narrow screens lose no lines.
+    let inner_w = area.width.saturating_sub(4).clamp(1, 62);
+    let lines: Vec<Line> = HELP_LINES.iter().map(|l| Line::from(*l)).collect();
+    let needed = Paragraph::new(lines.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(inner_w);
+    let rect = popup_rect(
+        area,
+        64,
+        (needed.min(u16::MAX as usize) as u16).saturating_add(2),
+    );
+    Clear.render(rect, f.buffer_mut());
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(theme_base())
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Help ")
+                    .style(theme_base())
+                    .border_style(theme_focus_border()),
+            )
+            .wrap(Wrap { trim: false }),
+        rect,
+    );
+}
+
+fn draw_too_small(f: &mut ratatui::Frame) {
+    f.render_widget(
+        Paragraph::new("Terminal too small")
+            .style(theme_base())
+            .wrap(Wrap { trim: false }),
+        f.area(),
+    );
+}
+
+fn too_small(area: Rect) -> bool {
+    area.width < MIN_WIDTH || area.height < MIN_HEIGHT
+}
+
+fn draw(f: &mut ratatui::Frame, app: &mut App) {
+    let area = f.area();
+    app.width = area.width;
+    if too_small(area) {
+        f.render_widget(Block::default().style(theme_base()), area);
+        draw_too_small(f);
+        return;
+    }
+    let single = app.pane_layout() == PaneLayout::Single;
+    // A paste can hold several lines; show the last ones.
+    let composer_width = area.width.saturating_sub(2);
+    let composer_lines = composer_rows(&app.composer, composer_width.max(1));
+    let shown_lines = composer_lines.min(COMPOSER_LINES);
+    let areas = tui_areas(area, shown_lines, app.pane_layout(), app.focus);
+    f.render_widget(Block::default().style(theme_base()), area);
+
+    if areas.show_list {
+        let items: Vec<ListItem> = app
+            .chats
+            .iter()
+            .map(|c| {
+                let mark = if c.contact_request {
+                    "? "
+                } else if !c.can_send {
+                    "[ro] "
+                } else {
+                    ""
+                };
+                ListItem::new(vec![
+                    Line::from(format!("{mark}{}", c.name)),
+                    // fg-only: keep the selected-row background behind the preview.
+                    Line::from(Span::styled(
+                        format!("  {}", c.preview),
+                        Style::default().fg(TEXT_DIM),
+                    )),
+                ])
+            })
+            .collect();
+        let list = List::new(items)
+            .style(theme_base())
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Chats ")
+                    .style(theme_base())
+                    .border_style(if app.focus == Focus::Chats {
+                        theme_focus_border()
+                    } else {
+                        theme_dim()
+                    }),
+            )
+            .highlight_style(theme_selected());
+        f.render_stateful_widget(list, areas.list_outer, &mut app.chat_state);
     }
 
-    let composer = Paragraph::new(app.composer.clone())
-        .wrap(Wrap { trim: false })
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(if app.focus == Focus::Compose {
-                    " Compose (Enter send, Esc cancel) "
-                } else {
-                    " Compose (i) "
-                })
-                .border_style(if app.focus == Focus::Compose {
-                    active
-                } else {
-                    Style::default()
-                }),
-        );
-    let hidden = (composer_lines - shown_lines).min(u16::MAX as usize) as u16;
-    f.render_widget(composer.scroll((hidden, 0)), rows[1]);
+    if areas.show_chat {
+        let title = match selected_chat(app) {
+            Some(c) if !c.can_send && single => {
+                format!(" {} (read-only) \u{b7} Esc: chats ", c.name)
+            }
+            Some(c) if !c.can_send => format!(" {} (read-only) ", c.name),
+            Some(c) if single => format!(" {} \u{b7} Esc: chats ", c.name),
+            Some(c) => format!(" {} ", c.name),
+            None if single => " Messages \u{b7} Esc: chats ".into(),
+            None => " Messages ".into(),
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(title)
+            .style(theme_base())
+            .border_style(if app.focus == Focus::Timeline {
+                theme_focus_border()
+            } else {
+                theme_dim()
+            });
+        let inner = areas.chat_inner;
+        f.render_widget(block, areas.chat_outer);
 
-    let help = if app.status.is_empty() {
-        "j/k move  Tab/h/l pane  i compose  g/G jump  PgUp older  p preview  ? help  q quit"
-            .to_string()
+        if let Some(p) = app.preview.as_mut() {
+            match p {
+                #[cfg(feature = "graphics")]
+                Preview::Image(proto) => crate::graphics::render(f, inner, proto),
+                Preview::Text(t) => f.render_widget(
+                    Paragraph::new(t.clone())
+                        .style(theme_base())
+                        .wrap(Wrap { trim: false }),
+                    inner,
+                ),
+            }
+        } else {
+            let lines = timeline_lines(app);
+            let height = inner.height as usize;
+            // Count rows after wrapping: a long message takes several rows, and
+            // counting logical lines left the newest messages below the view.
+            let total = Paragraph::new(lines.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(inner.width.max(1));
+            let max_scroll = total.saturating_sub(height);
+            let up = app.scroll_up.min(max_scroll);
+            app.scroll_up = up;
+            let offset = max_scroll - up;
+            let para = Paragraph::new(lines)
+                .style(theme_base())
+                .wrap(Wrap { trim: false })
+                .scroll((offset.min(u16::MAX as usize) as u16, 0));
+            f.render_widget(para, inner);
+        }
+    }
+
+    if areas.show_composer {
+        let read_only = selected_chat(app).is_some_and(|c| !c.can_send);
+        let composer_title = if read_only {
+            " Read-only (cannot send) "
+        } else if app.focus == Focus::Compose {
+            " Compose (Enter send, Esc cancel) "
+        } else {
+            " Compose (i) "
+        };
+        let composer = Paragraph::new(app.composer.clone())
+            .style(theme_base())
+            .wrap(Wrap { trim: false })
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(composer_title)
+                    .style(theme_base())
+                    .border_style(if app.focus == Focus::Compose {
+                        theme_focus_border()
+                    } else {
+                        theme_dim()
+                    }),
+            );
+        let hidden = (composer_lines - shown_lines).min(u16::MAX as usize) as u16;
+        f.render_widget(composer.scroll((hidden, 0)), areas.composer);
+    }
+
+    let help = fit(&status_line(app, area.width), area.width);
+    let help_style = if app.status.is_empty() {
+        theme_dim()
     } else {
-        app.status.clone()
+        theme_base()
     };
     match &app.update {
         Some(u) => {
@@ -1176,14 +2126,14 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
                     Constraint::Min(0),
                     Constraint::Length(badge.chars().count() as u16),
                 ])
-                .split(rows[2]);
-            f.render_widget(Paragraph::new(help), cols[0]);
+                .split(areas.status);
+            f.render_widget(Paragraph::new(help).style(help_style), cols[0]);
             f.render_widget(
-                Paragraph::new(badge).style(Style::default().add_modifier(Modifier::REVERSED)),
+                Paragraph::new(badge).style(theme_base().fg(ACCENT).add_modifier(Modifier::BOLD)),
                 cols[1],
             );
         }
-        None => f.render_widget(Paragraph::new(help), rows[2]),
+        None => f.render_widget(Paragraph::new(help).style(help_style), areas.status),
     }
 
     if app.show_help {
@@ -1194,46 +2144,12 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     }
 }
 
-fn centered(area: ratatui::layout::Rect, width: u16, height: u16) -> ratatui::layout::Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    ratatui::layout::Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    }
-}
-
-const HELP_LINES: &[&str] = &[
-    "j/k, Up/Down     move in the focused pane",
-    "Tab, h/l         switch pane",
-    "i, Enter         compose; Enter sends, Esc cancels",
-    "g/G, Home/End    jump to top / bottom",
-    "PgUp             load older messages",
-    "p                preview the newest image (any key closes)",
-    "U                update available: open the update dialog",
-    "q, Ctrl+C        quit",
-    "",
-    "any key closes this help",
-];
-
-fn draw_help(f: &mut ratatui::Frame) {
-    let area = centered(f.area(), 60, HELP_LINES.len() as u16 + 2);
-    f.render_widget(Clear, area);
-    let lines: Vec<Line> = HELP_LINES.iter().map(|l| Line::from(*l)).collect();
-    f.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" Keys ")),
-        area,
-    );
-}
-
 fn draw_update_modal(f: &mut ratatui::Frame, app: &mut App) {
     let Some(u) = app.update.clone() else { return };
     let Some(m) = &mut app.update_modal else {
         return;
     };
-    let area = centered(f.area(), 72, 20);
+    let area = popup_rect(f.area(), 72, 20);
     f.render_widget(Clear, area);
     let mut lines = vec![
         Line::from(format!(
@@ -1259,14 +2175,18 @@ fn draw_update_modal(f: &mut ratatui::Frame, app: &mut App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(format!(" Update available: {} ", u.version))
-        .title_bottom(Line::from(format!(" {actions} ")));
+        .title_bottom(Line::from(format!(" {actions} ")))
+        .style(theme_base())
+        .border_style(theme_focus_border());
     let inner = block.inner(area);
     f.render_widget(block, area);
     let parts = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(1), Constraint::Length(2)])
         .split(inner);
-    let para = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let para = Paragraph::new(lines)
+        .style(theme_base())
+        .wrap(Wrap { trim: false });
     let total = para.line_count(parts[0].width);
     let max = total
         .saturating_sub(parts[0].height as usize)
@@ -1275,7 +2195,9 @@ fn draw_update_modal(f: &mut ratatui::Frame, app: &mut App) {
     f.render_widget(para.scroll((m.scroll, 0)), parts[0]);
     if !m.message.is_empty() {
         f.render_widget(
-            Paragraph::new(m.message.clone()).wrap(Wrap { trim: false }),
+            Paragraph::new(m.message.clone())
+                .style(theme_base())
+                .wrap(Wrap { trim: false }),
             parts[1],
         );
     }
@@ -1354,6 +2276,7 @@ mod tests {
                 name: "Alice".into(),
                 preview: "hi".into(),
                 contact_request: false,
+                can_send: true,
             }],
             chat_state: ListState::default().with_selected(Some(0)),
             msgs: vec![MsgRow {
@@ -1371,15 +2294,19 @@ mod tests {
             scroll_up: 0,
             focus: Focus::Chats,
             composer: String::new(),
+            composer_chat: None,
+            drafts: HashMap::new(),
             status: String::new(),
             account: None,
             graphics_on: false,
             preview: None,
             quit: false,
             pending_send: None,
+            layout: LayoutMode::Split,
+            width: 80,
+            show_help: false,
             update: None,
             update_modal: None,
-            show_help: false,
             update_cache: PathBuf::new(),
             restart: false,
             restart_exe: None,
@@ -1391,6 +2318,131 @@ mod tests {
         term.draw(|f| draw(f, app)).unwrap();
         let buf = term.backend().buffer().clone();
         buf.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    fn render_receive_rows(ui: &ReceiveUi, w: u16, h: u16) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw_receive_overlay(f, ui)).unwrap();
+        let buf = term.backend().buffer().clone();
+        buf.content()
+            .chunks(w as usize)
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect()
+    }
+
+    fn render_receive(ui: &ReceiveUi) -> String {
+        render_receive_rows(ui, 80, 24).join("\n")
+    }
+
+    #[test]
+    fn draws_receive_overlay_qr_and_pin_without_panicking() {
+        let mut ui = ReceiveUi {
+            qr_blocks: crate::qr::render_half_blocks("DCACCEPT1:demo").unwrap(),
+            device_name: "MyTermux".into(),
+            lan_active: true,
+            pending_tap: None,
+            progress_permille: None,
+            note: String::new(),
+        };
+        let s = render_receive(&ui);
+        assert!(s.contains("Transfer Profile from Phone"));
+        assert!(s.contains("MyTermux"));
+
+        ui.pending_tap = Some(("Pixel Phone".into(), "482 910".into()));
+        let s2 = render_receive(&ui);
+        assert!(s2.contains("Pixel Phone"));
+        assert!(s2.contains("482 910"));
+    }
+
+    #[test]
+    fn real_size_dcaccept_qr_never_wraps_and_falls_back_when_too_big() {
+        // Same size class as a real DCACCEPT1 string (JSON NodeAddr inside).
+        let payload = format!("DCACCEPT1:{}", "a".repeat(240));
+        let qr_blocks = crate::qr::render_half_blocks(&payload).unwrap();
+        let (qr_w, qr_h) = qr_block_size(&qr_blocks);
+        assert!(
+            qr_h > 20,
+            "real-size QR is taller than an 80x24 pane: {qr_h}"
+        );
+        let ui = ReceiveUi {
+            qr_blocks: qr_blocks.clone(),
+            device_name: "MyTermux".into(),
+            lan_active: true,
+            pending_tap: None,
+            progress_permille: None,
+            note: String::new(),
+        };
+
+        // Standard 80x24 terminal: honest fallback with LAN instructions, no torn QR.
+        let small = render_receive_rows(&ui, 80, 24);
+        let small_joined = small.join("\n");
+        assert!(small_joined.contains("too small"), "{small_joined}");
+        assert!(small_joined.contains("MyTermux"), "{small_joined}");
+        assert!(!small_joined.contains('█'), "no torn QR rows in fallback");
+
+        // Large enough terminal: every QR row appears intact on one screen row.
+        let w = qr_w + 4;
+        let h = (qr_h + 10) as u16;
+        let big = render_receive_rows(&ui, w, h);
+        for qr_line in qr_blocks.lines() {
+            assert!(
+                big.iter().any(|row| row.contains(qr_line)),
+                "QR row was wrapped or clipped: {qr_line:?}"
+            );
+        }
+        assert!(big
+            .join("\n")
+            .contains("Device name on your phone: MyTermux"));
+    }
+
+    #[test]
+    fn receive_overlay_keys() {
+        use ReceiveKey::*;
+        let key = |code, modifiers| {
+            Some(Ok(Event::Key(crossterm::event::KeyEvent::new(
+                code, modifiers,
+            ))))
+        };
+        // Nothing is waiting: Esc and q go back, the rest is ignored.
+        assert_eq!(
+            receive_key(key(KeyCode::Esc, KeyModifiers::NONE), false).unwrap(),
+            Some(Back)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Char('q'), KeyModifiers::NONE), false).unwrap(),
+            Some(Back)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Enter, KeyModifiers::NONE), false).unwrap(),
+            None
+        );
+        // A code is waiting: only an explicit answer counts, and q no longer leaves.
+        assert_eq!(
+            receive_key(key(KeyCode::Enter, KeyModifiers::NONE), true).unwrap(),
+            Some(Confirm)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Char('y'), KeyModifiers::NONE), true).unwrap(),
+            Some(Confirm)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Char('N'), KeyModifiers::NONE), true).unwrap(),
+            Some(Reject)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Esc, KeyModifiers::NONE), true).unwrap(),
+            Some(Reject)
+        );
+        assert_eq!(
+            receive_key(key(KeyCode::Char('q'), KeyModifiers::NONE), true).unwrap(),
+            None
+        );
+        // Ctrl+C and a closed terminal leave.
+        assert_eq!(
+            receive_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL), true).unwrap(),
+            Some(Quit)
+        );
+        assert_eq!(receive_key(None, false).unwrap(), Some(Quit));
     }
 
     #[test]
@@ -1572,5 +2624,725 @@ mod tests {
         note_send_result(&mine, Some(1), &mut pending, &mut status);
         assert_eq!(pending, None);
         assert_eq!(status, "sent message 7");
+    }
+
+    #[test]
+    fn read_only_chat_refuses_composer_and_shows_markers() {
+        let mut app = sample_app();
+        app.chats[0].can_send = false;
+        request_compose(&mut app);
+        assert_eq!(app.focus, Focus::Timeline);
+        assert!(app.status.contains("read-only"));
+        let s = render(&mut app);
+        assert!(s.contains("[ro] Alice"), "{s}");
+        assert!(s.contains("Alice (read-only)"), "{s}");
+        assert!(s.contains("Read-only (cannot send)"), "{s}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn read_only_enter_send_keeps_draft_and_sends_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        app.chats[0].can_send = false;
+        app.focus = Focus::Compose;
+        app.composer = "must not be sent".into();
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.composer, "must not be sent");
+        assert_eq!(app.focus, Focus::Timeline);
+        assert!(app.status.contains("read-only"));
+    }
+
+    #[test]
+    fn theme_uses_velta_tokens_without_pure_colors_or_reverse() {
+        assert_eq!(BG, Color::Rgb(0x0f, 0x0f, 0x14));
+        assert_eq!(TEXT, Color::Rgb(0xf2, 0xf2, 0xf5));
+        assert_eq!(BG_SELECTED, Color::Rgb(0x2b, 0x52, 0x78));
+        assert_ne!(BG, Color::Rgb(0, 0, 0));
+        assert_ne!(TEXT, Color::Rgb(0xff, 0xff, 0xff));
+        let src = include_str!("tui.rs");
+        for needle in [
+            concat!("Modifier::", "REVERSED"),
+            concat!("Color::", "White"),
+            concat!("Color::", "Black"),
+        ] {
+            assert!(!src.contains(needle), "unexpected {needle} in TUI source");
+        }
+    }
+
+    #[test]
+    fn selected_row_uses_design_surface_colors() {
+        let mut app = sample_app();
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let areas = tui_areas(Rect::new(0, 0, 100, 30), 0, PaneLayout::Split, Focus::Chats);
+        let x = areas.list_inner.x as usize + 1;
+        let y = areas.list_inner.y as usize;
+        let cell = &buf.content()[y * 100 + x];
+        assert_eq!(cell.bg, BG_SELECTED);
+        assert_eq!(cell.fg, TEXT);
+        let cx = areas.composer.x as usize + 2;
+        let cy = areas.composer.y as usize + 1;
+        assert_eq!(buf.content()[cy * 100 + cx].bg, BG);
+    }
+
+    #[test]
+    fn mouse_click_maps_offset_rows_and_respects_boxes() {
+        let mut app = sample_app();
+        for i in 1..3u32 {
+            app.chats.push(ChatRow {
+                id: 10 + i,
+                name: format!("Chat {i}"),
+                preview: "p".into(),
+                contact_request: false,
+                can_send: true,
+            });
+        }
+        app.chat_state = ListState::default().with_selected(Some(1)).with_offset(1);
+        let areas = tui_areas(Rect::new(0, 0, 100, 30), 0, PaneLayout::Split, Focus::Chats);
+        let (ix, iy) = (areas.list_inner.x, areas.list_inner.y);
+        assert_eq!(
+            mouse_click_action(&app, &areas, ix + 2, iy),
+            MouseAction::SelectChat(1)
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, ix + 2, iy + 2),
+            MouseAction::SelectChat(2)
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, ix + 2, iy + 4),
+            MouseAction::Ignore
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, areas.list_outer.x, iy),
+            MouseAction::Ignore
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, areas.chat_inner.x + 3, areas.chat_inner.y + 1),
+            MouseAction::Timeline
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, areas.composer.x + 3, areas.composer.y + 1),
+            MouseAction::Compose
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mouse_click_and_wheel_on_timeline_and_composer() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        let area = Rect::new(0, 0, 100, 30);
+        let areas = tui_areas(area, 0, PaneLayout::Split, Focus::Chats);
+        let mouse = |kind, x, y| MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                areas.chat_inner.x + 2,
+                areas.chat_inner.y + 1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.focus, Focus::Timeline);
+
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse(
+                MouseEventKind::ScrollUp,
+                areas.chat_inner.x + 2,
+                areas.chat_inner.y + 1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.scroll_up, 3);
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse(
+                MouseEventKind::ScrollDown,
+                areas.chat_inner.x + 2,
+                areas.chat_inner.y + 1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.scroll_up, 0);
+
+        app.chats[0].can_send = false;
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                areas.composer.x + 2,
+                areas.composer.y + 1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_ne!(app.focus, Focus::Compose);
+        assert!(app.status.contains("read-only"));
+    }
+
+    fn two_chats_app() -> App {
+        let mut app = sample_app();
+        app.chats.push(ChatRow {
+            id: 11,
+            name: "Bob".into(),
+            preview: "yo".into(),
+            contact_request: false,
+            can_send: true,
+        });
+        app
+    }
+
+    fn mouse_at(kind: MouseEventKind, x: u16, y: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    async fn press_enter(app: &mut App, client: &core_client::Client) {
+        handle_key(
+            app,
+            client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wheel_over_chat_list_while_composing_keeps_the_draft_chat() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = two_chats_app();
+        app.focus = Focus::Compose;
+        app.composer = "for Alice".into();
+        sync_composer_chat(&mut app);
+        let area = Rect::new(0, 0, 100, 30);
+        let areas = tui_areas(area, 1, PaneLayout::Split, Focus::Compose);
+        for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
+            handle_mouse(
+                &mut app,
+                &client,
+                area,
+                mouse_at(kind, areas.list_inner.x + 2, areas.list_inner.y),
+            )
+            .await
+            .unwrap();
+            sync_composer_chat(&mut app);
+            assert_eq!(app.chat_state.selected(), Some(0));
+            assert_eq!(selected_chat(&app).map(|c| c.id), Some(10));
+            assert_eq!(app.composer, "for Alice");
+            assert_eq!(app.focus, Focus::Compose);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn clicking_another_chat_while_composing_does_not_carry_the_draft() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = two_chats_app();
+        app.focus = Focus::Compose;
+        app.composer = "for Alice".into();
+        sync_composer_chat(&mut app);
+        let area = Rect::new(0, 0, 100, 30);
+        let areas = tui_areas(area, 1, PaneLayout::Split, Focus::Compose);
+        // Second chat: each list item is two rows.
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse_at(
+                MouseEventKind::Down(MouseButton::Left),
+                areas.list_inner.x + 2,
+                areas.list_inner.y + 2,
+            ),
+        )
+        .await
+        .ok(); // sample chats are not in this empty profile
+        sync_composer_chat(&mut app);
+        assert_eq!(selected_chat(&app).map(|c| c.id), Some(11));
+        // Bob has no draft of his own, so Alice's text is not in the composer.
+        assert!(app.composer.is_empty(), "{:?}", app.composer);
+        assert_eq!(app.drafts.get(&10).map(String::as_str), Some("for Alice"));
+
+        // Enter in Bob sends nothing of Alice's draft.
+        app.focus = Focus::Compose;
+        press_enter(&mut app, &client).await;
+        assert!(app.pending_send.is_none());
+        assert!(!app.status.starts_with("sent"), "{}", app.status);
+
+        // Back on Alice, her draft is still there.
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse_at(
+                MouseEventKind::Down(MouseButton::Left),
+                areas.list_inner.x + 2,
+                areas.list_inner.y,
+            ),
+        )
+        .await
+        .ok(); // sample chats are not in this empty profile
+        sync_composer_chat(&mut app);
+        assert_eq!(selected_chat(&app).map(|c| c.id), Some(10));
+        assert_eq!(app.composer, "for Alice");
+    }
+
+    #[test]
+    fn each_chat_keeps_its_own_draft_across_keyboard_switches() {
+        let mut app = two_chats_app();
+        sync_composer_chat(&mut app);
+        app.composer = "alice draft".into();
+        app.chat_state.select(Some(1));
+        sync_composer_chat(&mut app);
+        assert!(app.composer.is_empty());
+        app.composer = "bob draft".into();
+        app.chat_state.select(Some(0));
+        sync_composer_chat(&mut app);
+        assert_eq!(app.composer, "alice draft");
+        app.chat_state.select(Some(1));
+        sync_composer_chat(&mut app);
+        assert_eq!(app.composer, "bob draft");
+    }
+
+    fn render_at(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw(f, app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        buf.content()
+            .chunks((w as usize).max(1))
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect()
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        if app.preview.is_some() {
+            app.preview = None;
+            return;
+        }
+        if app.show_help {
+            app.show_help = false;
+            return;
+        }
+        if app.focus == Focus::Compose {
+            match code {
+                KeyCode::Esc => app.focus = Focus::Timeline,
+                KeyCode::Enter => app.focus = Focus::Timeline,
+                KeyCode::Backspace => {
+                    app.composer.pop();
+                }
+                KeyCode::Char(c) => app.composer.push(c),
+                _ => {}
+            }
+            return;
+        }
+        view_key(app, code);
+    }
+
+    #[test]
+    fn layout_resolution() {
+        assert_eq!(resolve_layout(LayoutMode::Auto, 48), PaneLayout::Single);
+        assert_eq!(resolve_layout(LayoutMode::Auto, 79), PaneLayout::Single);
+        assert_eq!(resolve_layout(LayoutMode::Auto, 80), PaneLayout::Split);
+        assert_eq!(resolve_layout(LayoutMode::Auto, 120), PaneLayout::Split);
+        for w in [1, 20, 48, 79, 80, 120, 400] {
+            assert_eq!(resolve_layout(LayoutMode::Split, w), PaneLayout::Split);
+            assert_eq!(resolve_layout(LayoutMode::Single, w), PaneLayout::Single);
+        }
+    }
+
+    #[test]
+    fn portrait_chat_list_is_full_width_without_composer() {
+        let mut app = sample_app();
+        app.layout = LayoutMode::Auto;
+        let rows = render_at(&mut app, 48, 30);
+        let screen = rows.join("\n");
+        assert_eq!(app.pane_layout(), PaneLayout::Single);
+        assert!(
+            rows[0].starts_with('\u{250c}') && rows[0].ends_with('\u{2510}'),
+            "{}",
+            rows[0]
+        );
+        assert!(rows[0].contains("Chats"));
+        assert!(screen.contains("Alice"));
+        assert!(screen.contains("hi"));
+        assert!(!screen.contains("Compose"), "{screen}");
+        assert!(!screen.contains("hello"), "{screen}");
+        assert!(
+            rows[29].contains("select") && rows[29].contains("? help"),
+            "{}",
+            rows[29]
+        );
+    }
+
+    #[test]
+    fn portrait_chat_history_shows_messages_composer_and_back_hint() {
+        let mut app = sample_app();
+        app.layout = LayoutMode::Auto;
+        app.focus = Focus::Timeline;
+        let rows = render_at(&mut app, 48, 30);
+        let screen = rows.join("\n");
+        assert!(
+            rows[0].contains("Alice") && rows[0].contains("Esc: chats"),
+            "{}",
+            rows[0]
+        );
+        assert!(!screen.contains("Chats "), "{screen}");
+        assert!(screen.contains("hello") && screen.contains("world"));
+        assert!(screen.contains("Compose (i)"));
+        assert!(
+            rows[29].contains("Esc chats") && rows[29].contains("i write"),
+            "{}",
+            rows[29]
+        );
+        // Full width.
+        assert!(rows[0].starts_with('\u{250c}') && rows[0].trim_end().ends_with('\u{2510}'));
+    }
+
+    #[test]
+    fn desktop_auto_keeps_the_split() {
+        let mut app = sample_app();
+        app.layout = LayoutMode::Auto;
+        let rows = render_at(&mut app, 120, 36);
+        let screen = rows.join("\n");
+        assert_eq!(app.pane_layout(), PaneLayout::Split);
+        assert!(
+            rows[0].contains("Chats") && rows[0].contains("Alice"),
+            "{}",
+            rows[0]
+        );
+        assert!(!rows[0].contains("Esc: chats"));
+        assert!(screen.contains("hello"));
+        assert!(screen.contains("Compose (i)"));
+        assert!(
+            rows[35].contains("L layout")
+                && rows[35].contains("? help")
+                && rows[35].contains("R receive"),
+            "{}",
+            rows[35]
+        );
+        // Same picture as an explicit split.
+        let mut forced = sample_app();
+        forced.layout = LayoutMode::Split;
+        assert_eq!(rows, render_at(&mut forced, 120, 36));
+    }
+
+    #[test]
+    fn forced_split_on_a_narrow_terminal_still_splits_with_compact_hints() {
+        let mut app = sample_app();
+        app.layout = LayoutMode::Split;
+        let rows = render_at(&mut app, 48, 30);
+        assert!(rows[0].contains("Chats"), "{}", rows[0]);
+        assert!(rows.join("\n").contains("Compose"));
+        assert!(rows[29].contains("? help"), "{}", rows[29]);
+        assert!(rows[29].chars().count() <= 48);
+    }
+
+    #[test]
+    fn forced_single_on_desktop_is_one_pane() {
+        let mut app = sample_app();
+        app.layout = LayoutMode::Single;
+        let rows = render_at(&mut app, 120, 36);
+        assert!(!rows.join("\n").contains("Compose"));
+        app.focus = Focus::Timeline;
+        let rows = render_at(&mut app, 120, 36);
+        assert!(rows[0].contains("Esc: chats"), "{}", rows[0]);
+    }
+
+    #[test]
+    fn tiny_terminals_do_not_panic() {
+        for (w, h) in [(20, 10), (19, 10), (20, 7), (1, 1), (0, 0), (5, 3), (48, 4)] {
+            for focus in [Focus::Chats, Focus::Timeline, Focus::Compose] {
+                for layout in [LayoutMode::Auto, LayoutMode::Split, LayoutMode::Single] {
+                    let mut app = sample_app();
+                    app.focus = focus;
+                    app.layout = layout;
+                    app.composer = "some text that wraps\nmore".into();
+                    app.show_help = true;
+                    app.preview = Some(Preview::Text("[image]".into()));
+                    let _ = render_at(&mut app, w, h);
+                    app.preview = None;
+                    let _ = render_at(&mut app, w, h);
+                }
+            }
+            let ob = Onboard {
+                custom: true,
+                relay: "nine.testrun.org".into(),
+                name: "P".into(),
+                field: ObField::Relay,
+                status: String::new(),
+                busy: false,
+            };
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| draw_onboard(f, &ob)).unwrap();
+            let ui = ReceiveUi {
+                qr_blocks: crate::qr::render_half_blocks("DCACCEPT1:demo").unwrap(),
+                device_name: "MyTermux".into(),
+                lan_active: true,
+                pending_tap: Some(("Phone".into(), "123456".into())),
+                progress_permille: None,
+                note: String::new(),
+            };
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| draw_receive_overlay(f, &ui)).unwrap();
+        }
+    }
+
+    #[test]
+    fn help_overlay_fits_portrait_and_wraps() {
+        let mut app = sample_app();
+        app.layout = LayoutMode::Auto;
+        app.show_help = true;
+        let rows = render_at(&mut app, 48, 30);
+        let screen = rows.join("\n");
+        assert!(screen.contains("Help"), "{screen}");
+        assert!(
+            screen.contains("layout: auto -> single -> split")
+                || screen.contains("single -> split"),
+            "{screen}"
+        );
+        assert!(screen.contains("--layout auto|split|single"), "{screen}");
+        assert!(screen.contains("receive a profile"), "{screen}");
+        // Wrapped help is sized to fit: the last line is visible.
+        assert!(screen.contains("any key closes"), "{screen}");
+        for (w, h) in [(48, 30), (120, 36), (20, 10), (22, 9)] {
+            let mut app = sample_app();
+            app.show_help = true;
+            let rows = render_at(&mut app, w, h);
+            assert!(rows.iter().all(|r| r.chars().count() == w as usize));
+        }
+    }
+
+    #[test]
+    fn single_pane_navigation() {
+        let mut app = sample_app();
+        app.layout = LayoutMode::Single;
+        app.width = 48;
+        assert!(app.focus == Focus::Chats);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.focus == Focus::Timeline);
+        // Esc in the composer goes to the history, the next Esc to the chats.
+        press(&mut app, KeyCode::Char('i'));
+        assert!(app.focus == Focus::Compose);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.focus == Focus::Timeline);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.focus == Focus::Chats);
+        // b from the history.
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('b'));
+        assert!(app.focus == Focus::Chats);
+        // Tab cycles list <-> history.
+        press(&mut app, KeyCode::Tab);
+        assert!(app.focus == Focus::Timeline);
+        press(&mut app, KeyCode::Tab);
+        assert!(app.focus == Focus::Chats);
+        // h / l move between list and history.
+        press(&mut app, KeyCode::Char('l'));
+        assert!(app.focus == Focus::Timeline);
+        press(&mut app, KeyCode::Char('h'));
+        assert!(app.focus == Focus::Chats);
+    }
+
+    #[test]
+    fn split_navigation_is_unchanged() {
+        let mut app = sample_app();
+        app.layout = LayoutMode::Split;
+        // Enter on the chat list composes, as before.
+        press(&mut app, KeyCode::Enter);
+        assert!(app.focus == Focus::Compose);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.focus == Focus::Timeline);
+        // Esc and b in the history do nothing in split mode.
+        press(&mut app, KeyCode::Esc);
+        assert!(app.focus == Focus::Timeline);
+        press(&mut app, KeyCode::Char('b'));
+        assert!(app.focus == Focus::Timeline);
+        press(&mut app, KeyCode::Tab);
+        assert!(app.focus == Focus::Chats);
+    }
+
+    #[test]
+    fn typing_esc_and_b_in_the_composer_is_text_or_leave() {
+        let mut app = sample_app();
+        app.layout = LayoutMode::Single;
+        app.focus = Focus::Compose;
+        press(&mut app, KeyCode::Char('b'));
+        assert_eq!(app.composer, "b");
+        assert!(app.focus == Focus::Compose);
+    }
+
+    #[test]
+    fn layout_toggle_cycles_and_notes_it() {
+        let mut app = sample_app();
+        app.layout = LayoutMode::Auto;
+        app.width = 48;
+        press(&mut app, KeyCode::Char('L'));
+        assert_eq!(app.layout, LayoutMode::Single);
+        assert_eq!(app.status, "layout: single pane");
+        press(&mut app, KeyCode::Char('L'));
+        assert_eq!(app.layout, LayoutMode::Split);
+        assert_eq!(app.status, "layout: split");
+        press(&mut app, KeyCode::Char('L'));
+        assert_eq!(app.layout, LayoutMode::Auto);
+        assert_eq!(app.status, "layout: auto (single pane)");
+        app.width = 120;
+        app.layout = LayoutMode::Split;
+        press(&mut app, KeyCode::Char('L'));
+        assert_eq!(app.status, "layout: auto (split)");
+        // Lowercase l still switches pane.
+        app.focus = Focus::Chats;
+        press(&mut app, KeyCode::Char('l'));
+        assert!(app.focus == Focus::Timeline);
+    }
+
+    #[test]
+    fn help_key_opens_and_any_key_closes() {
+        let mut app = sample_app();
+        press(&mut app, KeyCode::Char('?'));
+        assert!(app.show_help);
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.show_help && !app.quit);
+        // In the composer ? is text.
+        app.focus = Focus::Compose;
+        press(&mut app, KeyCode::Char('?'));
+        assert!(!app.show_help && app.composer == "?");
+    }
+
+    #[test]
+    fn empty_chat_list_enter_stays_on_the_list() {
+        let mut app = sample_app();
+        app.layout = LayoutMode::Single;
+        app.chats.clear();
+        app.chat_state.select(None);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.focus == Focus::Chats);
+    }
+
+    #[test]
+    fn single_pane_mouse_only_hits_the_visible_pane() {
+        let mut app = two_chats_app();
+        app.layout = LayoutMode::Single;
+        app.width = 48;
+        let area = Rect::new(0, 0, 48, 30);
+
+        // Chat list view: the whole pane is the list, no composer.
+        app.focus = Focus::Chats;
+        let areas = app_areas(&app, area);
+        assert!(areas.show_list && !areas.show_chat && !areas.show_composer);
+        assert_eq!(
+            mouse_click_action(&app, &areas, 40, areas.list_inner.y + 2),
+            MouseAction::SelectChat(1)
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, 10, areas.composer.y),
+            MouseAction::Ignore
+        );
+
+        // Open chat view: the same spot is the timeline, never a chat row,
+        // so a click cannot silently switch to another chat.
+        app.focus = Focus::Timeline;
+        let areas = app_areas(&app, area);
+        assert!(!areas.show_list && areas.show_chat && areas.show_composer);
+        assert_eq!(
+            mouse_click_action(&app, &areas, 40, areas.chat_inner.y + 2),
+            MouseAction::Timeline
+        );
+        assert_eq!(
+            mouse_click_action(&app, &areas, 10, areas.composer.y + 1),
+            MouseAction::Compose
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn single_pane_wheel_in_open_chat_keeps_the_selection() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = two_chats_app();
+        app.layout = LayoutMode::Single;
+        app.width = 48;
+        app.focus = Focus::Timeline;
+        let area = Rect::new(0, 0, 48, 30);
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse_at(MouseEventKind::ScrollUp, 20, 5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.chat_state.selected(), Some(0));
+        assert_eq!(app.scroll_up, 3);
+
+        // Help overlay: a click only closes it.
+        app.show_help = true;
+        app.focus = Focus::Chats;
+        handle_mouse(
+            &mut app,
+            &client,
+            area,
+            mouse_at(MouseEventKind::Down(MouseButton::Left), 10, 3),
+        )
+        .await
+        .unwrap();
+        assert!(!app.show_help);
+        assert_eq!(app.chat_state.selected(), Some(0));
+        assert_eq!(app.focus, Focus::Chats);
+    }
+
+    #[test]
+    fn receive_overlay_narrow_title_fits() {
+        let ui = ReceiveUi {
+            qr_blocks: crate::qr::render_half_blocks("DCACCEPT1:demo").unwrap(),
+            device_name: "MyTermux".into(),
+            lan_active: true,
+            pending_tap: Some(("Phone".into(), "123456".into())),
+            progress_permille: None,
+            note: String::new(),
+        };
+        let rows = render_receive_rows(&ui, 40, 20);
+        assert!(rows[0].contains("Receive profile (Esc)"), "{}", rows[0]);
+        let joined = rows.join("\n");
+        assert!(joined.contains("123456"), "{joined}");
+        let wide = render_receive_rows(&ui, 80, 24);
+        assert!(
+            wide[0].contains("Transfer Profile from Phone"),
+            "{}",
+            wide[0]
+        );
     }
 }
