@@ -1028,4 +1028,88 @@ mod tests {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(120 * 1024), "120 KB");
     }
+
+    async fn group_with_msg(ctx: &Context, name: &str) -> (u32, u32) {
+        let chat_id = deltachat::chat::create_group(ctx, name)
+            .await
+            .unwrap()
+            .to_u32();
+        let msgs = get_chat_msgs(ctx, ChatId::new(chat_id)).await.unwrap();
+        let msg_id = msgs
+            .iter()
+            .find_map(|it| match it {
+                deltachat::chat::ChatItem::Message { msg_id } => Some(msg_id.to_u32()),
+                _ => None,
+            })
+            .expect("group info message");
+        (chat_id, msg_id)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reply_to_other_chat_message_is_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = Client::open(d.path()).await.unwrap();
+        let id = client.accounts.add_account().await.unwrap();
+        let ctx = client.accounts.get_account(id).unwrap();
+        let (chat_a, msg_a) = group_with_msg(&ctx, "Group A").await;
+        let (chat_b, _) = group_with_msg(&ctx, "Group B").await;
+        assert_ne!(chat_a, chat_b);
+        let before_b = get_chat_msgs(&ctx, ChatId::new(chat_b))
+            .await
+            .unwrap()
+            .len();
+
+        let err = send_reply(&ctx, chat_b, "cross-chat quote".into(), Some(msg_a))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("cannot reply to a message from another chat"),
+            "{err:#}"
+        );
+        assert_eq!(
+            get_chat_msgs(&ctx, ChatId::new(chat_b))
+                .await
+                .unwrap()
+                .len(),
+            before_b,
+            "rejected cross-chat reply must not add a message"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reply_to_deleted_message_is_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = Client::open(d.path()).await.unwrap();
+        let id = client.accounts.add_account().await.unwrap();
+        let ctx = client.accounts.get_account(id).unwrap();
+        let (chat_a, msg_a) = group_with_msg(&ctx, "Group A").await;
+
+        deltachat::message::delete_msgs(&ctx, &[MsgId::new(msg_a)])
+            .await
+            .unwrap();
+        assert!(Message::load_from_db_optional(&ctx, MsgId::new(msg_a))
+            .await
+            .unwrap()
+            .is_none());
+        let after_delete = get_chat_msgs(&ctx, ChatId::new(chat_a))
+            .await
+            .unwrap()
+            .len();
+
+        let err = send_reply(&ctx, chat_a, "quote deleted".into(), Some(msg_a))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("the message to reply to no longer exists"),
+            "{err:#}"
+        );
+        assert_eq!(
+            get_chat_msgs(&ctx, ChatId::new(chat_a))
+                .await
+                .unwrap()
+                .len(),
+            after_delete,
+            "rejected deleted-target reply must not add a message"
+        );
+    }
 }
