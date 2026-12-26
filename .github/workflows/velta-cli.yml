@@ -123,8 +123,15 @@ jobs:
   # one artifact per platform. Release builds also prove the crate compiles
   # on each OS; the crate has its own Cargo.lock and target-specific
   # dependencies (macOS needs socket2's "all" feature).
+  #
+  # Not on pull requests: a cold release build (a Cargo.lock change, or a
+  # cache miss after GitHub evicts entries past the repo's 10 GB) takes
+  # 10+ minutes per platform, and macos-arm64 can sit queued before that.
+  # PRs run only `test` (fmt + tests + clippy); pushes to master, cli-v*
+  # tags and manual runs still build all four platforms.
   release:
     name: release binaries (${{ matrix.artifact }})
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -170,7 +177,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: packages/velta-cli
-          shared-key: velta-cli
+          shared-key: velta-cli-release
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # Git bash puts its own /usr/bin/perl ahead of Strawberry Perl, and
@@ -225,6 +232,7 @@ jobs:
   # result is a bionic PIE executable (interpreter /system/bin/linker64).
   android:
     name: release binaries (android-arm64)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     defaults:
