@@ -6,7 +6,7 @@ use std::io::{self, stdout, Stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode,
     KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -22,6 +22,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Widget, Wrap};
 use ratatui::Terminal;
+use std::path::{Path, PathBuf};
 
 use crate::cli::{Cli, LayoutMode};
 use deltachat::chat::ChatId;
@@ -95,7 +96,38 @@ struct App {
     layout: LayoutMode,
     /// Terminal width of the last draw, so keys resolve `auto` the same way.
     width: u16,
+    /// A newer Velta CLI release, when the startup check found one.
+    update: Option<crate::update::TuiUpdate>,
+    update_modal: Option<UpdateModal>,
+    /// Where the update check keeps its cache (for dismissing a version).
+    update_cache: PathBuf,
+    /// Quit and start the newly installed binary.
+    restart: bool,
+    /// Executable installed by the update, captured before the swap.
+    restart_exe: Option<PathBuf>,
     show_help: bool,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum InstallState {
+    Idle,
+    Working,
+    Installed,
+    Failed,
+}
+
+struct UpdateModal {
+    scroll: u16,
+    state: InstallState,
+    message: String,
+}
+
+/// Messages from the background update tasks.
+enum UpdateMsg {
+    Found(crate::update::TuiUpdate),
+    Progress(String),
+    Installed(PathBuf),
+    Failed(String),
 }
 
 impl App {
@@ -244,12 +276,18 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         },
         width: term.size().map(|s| s.width).unwrap_or(SPLIT_MIN_WIDTH),
         show_help: false,
+        update: None,
+        update_modal: None,
+        update_cache: crate::update::cache_path(cli.data_dir.as_deref()),
+        restart: false,
+        restart_exe: None,
     };
     #[cfg(feature = "graphics")]
     if let Some(g) = &gfx {
         app.status = format!("graphics: {}", g.protocol_name());
     }
 
+    let check_updates = !crate::update::checks_disabled(cli.no_update_check);
     let res = async {
         // No configured account yet: create one, or receive it from another
         // device, instead of failing.
@@ -277,6 +315,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
             &mut app,
             client,
             mouse_on,
+            check_updates,
             #[cfg(feature = "graphics")]
             gfx.as_ref(),
         )
@@ -287,7 +326,33 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
     client.accounts.stop_io().await;
     discard_pending_input();
     drop(guard);
-    res
+    res?;
+    if app.restart {
+        restart_into_new_binary(app.restart_exe.as_deref())?;
+    }
+    Ok(())
+}
+
+/// Start the binary that was just installed, with the same arguments.
+///
+/// `installed` is the path captured before the atomic replace. On Linux and
+/// Termux, `current_exe` afterwards is `<path> (deleted)` and cannot be run.
+fn restart_into_new_binary(installed: Option<&Path>) -> Result<()> {
+    let exe = crate::update::restart_path(installed.map(Path::to_path_buf))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(std::env::args_os().skip(1));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = cmd.exec();
+        Err(err).context("updated, but could not restart; start velta again")
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cmd;
+        println!("velta was updated. Start velta again to use the new version.");
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -755,6 +820,7 @@ async fn event_loop(
     app: &mut App,
     client: &mut Client,
     mouse_on: bool,
+    check_updates: bool,
     #[cfg(feature = "graphics")] gfx: Option<&crate::graphics::Graphics>,
 ) -> Result<()> {
     reload_chats(app, client).await?;
@@ -763,6 +829,17 @@ async fn event_loop(
     let emitter = client.accounts.get_event_emitter();
     let mut pending = Refresh::default();
     let mut last_reload = Instant::now();
+    // Update check runs in the background; startup never waits for it.
+    let (update_tx, mut update_rx) = tokio::sync::mpsc::unbounded_channel::<UpdateMsg>();
+    if check_updates {
+        let tx = update_tx.clone();
+        let path = app.update_cache.clone();
+        tokio::spawn(async move {
+            if let Some(found) = crate::update::tui_check(path).await {
+                let _ = tx.send(UpdateMsg::Found(found));
+            }
+        });
+    }
     let mut frame_area = Rect::default();
     loop {
         // Whatever moved the selection, the composer shows that chat's draft.
@@ -789,6 +866,7 @@ async fn event_loop(
                         if app.focus != Focus::Compose
                             && app.preview.is_none()
                             && !app.show_help
+                            && app.update_modal.is_none()
                             && key.code == KeyCode::Char('R')
                             && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
                         {
@@ -811,7 +889,15 @@ async fn event_loop(
                                 ReceiveExit::Quit => app.quit = true,
                             }
                         } else {
-                            handle_key(app, client, key, #[cfg(feature = "graphics")] gfx).await?;
+                            handle_key(
+                                app,
+                                client,
+                                key,
+                                &update_tx,
+                                #[cfg(feature = "graphics")]
+                                gfx,
+                            )
+                            .await?;
                         }
                     }
                     Some(Ok(Event::Paste(text))) => {
@@ -827,6 +913,40 @@ async fn event_loop(
                     Some(Ok(_)) => {}
                     Some(Err(e)) => return Err(e.into()),
                     None => return Ok(()),
+                }
+            }
+            msg = update_rx.recv() => {
+                match msg {
+                    Some(UpdateMsg::Found(found)) => app.update = Some(found),
+                    Some(UpdateMsg::Progress(text)) => {
+                        if let Some(m) = &mut app.update_modal {
+                            m.message = text;
+                        }
+                    }
+                    Some(UpdateMsg::Installed(exe)) => {
+                        app.restart_exe = Some(exe);
+                        if let Some(m) = &mut app.update_modal {
+                            m.state = InstallState::Installed;
+                            let v = app.update.as_ref().map(|u| u.version.clone()).unwrap_or_default();
+                            if cfg!(windows) {
+                                m.message = format!("Installed {v}. Quit and start velta again to use it.");
+                            } else {
+                                m.message = format!("Installed {v}. Restarting…");
+                                app.restart = true;
+                                app.quit = true;
+                            }
+                        }
+                    }
+                    Some(UpdateMsg::Failed(e)) => {
+                        if let Some(m) = &mut app.update_modal {
+                            m.state = InstallState::Failed;
+                            m.message = format!(
+                                "Update failed: {}",
+                                crate::security::sanitize_terminal_text(&e, true)
+                            );
+                        }
+                    }
+                    None => {}
                 }
             }
             ev = emitter.recv() => {
@@ -890,7 +1010,11 @@ fn note_send_result(
 /// Pasted text only ever goes into the open composer. It never sends, and it
 /// never runs as commands.
 fn handle_paste(app: &mut App, text: &str) {
-    if app.focus != Focus::Compose || app.preview.is_some() {
+    if app.focus != Focus::Compose
+        || app.preview.is_some()
+        || app.show_help
+        || app.update_modal.is_some()
+    {
         app.status = "press i to compose, then paste".into();
         return;
     }
@@ -915,6 +1039,20 @@ fn view_key(app: &mut App, code: KeyCode) -> bool {
     match code {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.show_help = true,
+        KeyCode::Char('U') => {
+            if app.update.is_some() {
+                app.update_modal = Some(UpdateModal {
+                    scroll: 0,
+                    state: InstallState::Idle,
+                    message: String::new(),
+                });
+            } else {
+                app.status = format!(
+                    "velta {}: no update available",
+                    crate::update::CURRENT_VERSION
+                );
+            }
+        }
         KeyCode::Char('L') => {
             app.layout = app.layout.next();
             let shown = match resolve_layout(app.layout, app.width) {
@@ -976,6 +1114,7 @@ async fn handle_key(
     app: &mut App,
     client: &Client,
     key: KeyEvent,
+    update_tx: &tokio::sync::mpsc::UnboundedSender<UpdateMsg>,
     #[cfg(feature = "graphics")] gfx: Option<&crate::graphics::Graphics>,
 ) -> Result<()> {
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -989,6 +1128,10 @@ async fn handle_key(
     if app.show_help {
         // Any key closes the help overlay.
         app.show_help = false;
+        return Ok(());
+    }
+    if app.update_modal.is_some() {
+        handle_update_key(app, key.code, update_tx);
         return Ok(());
     }
     if app.focus == Focus::Compose {
@@ -1661,6 +1804,10 @@ async fn handle_mouse(app: &mut App, client: &Client, area: Rect, ev: MouseEvent
         }
         return Ok(());
     }
+    if app.update_modal.is_some() {
+        // The update dialog handles keys only; clicks behind it do nothing.
+        return Ok(());
+    }
     let areas = app_areas(app, area);
     match ev.kind {
         MouseEventKind::Down(MouseButton::Left) => {
@@ -1776,6 +1923,7 @@ const HELP_LINES: &[&str] = &[
     "p           preview the newest image",
     "R           receive a profile from another device",
     "L           layout: auto -> single -> split",
+    "U           update available: open the update dialog",
     "?           this help",
     "q, Ctrl+C   quit",
     "",
@@ -1969,10 +2117,150 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     } else {
         theme_base()
     };
-    f.render_widget(Paragraph::new(help).style(help_style), areas.status);
+    match &app.update {
+        Some(u) => {
+            let badge = format!(" ↑ {} [U] ", u.version);
+            let cols = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Min(0),
+                    Constraint::Length(badge.chars().count() as u16),
+                ])
+                .split(areas.status);
+            f.render_widget(Paragraph::new(help).style(help_style), cols[0]);
+            f.render_widget(
+                Paragraph::new(badge).style(theme_base().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                cols[1],
+            );
+        }
+        None => f.render_widget(Paragraph::new(help).style(help_style), areas.status),
+    }
 
     if app.show_help {
         draw_help(f);
+    }
+    if app.update_modal.is_some() {
+        draw_update_modal(f, app);
+    }
+}
+
+fn draw_update_modal(f: &mut ratatui::Frame, app: &mut App) {
+    let Some(u) = app.update.clone() else { return };
+    let Some(m) = &mut app.update_modal else {
+        return;
+    };
+    let area = popup_rect(f.area(), 72, 20);
+    f.render_widget(Clear, area);
+    let mut lines = vec![
+        Line::from(format!(
+            "Current: {}    Latest: {} ({})",
+            crate::update::CURRENT_VERSION,
+            u.version,
+            u.tag_name
+        )),
+        Line::from(u.html_url.clone()),
+        Line::default(),
+    ];
+    if u.notes.trim().is_empty() {
+        lines.push(Line::from("(no release notes)"));
+    } else {
+        lines.extend(u.notes.lines().map(|l| Line::from(l.to_string())));
+    }
+    let actions = match m.state {
+        InstallState::Idle => "Enter/i install   d dismiss this version   j/k scroll   Esc/q close",
+        InstallState::Working => "installing, please wait…",
+        InstallState::Installed => "Esc/q close",
+        InstallState::Failed => "Enter/i retry   Esc/q close",
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(format!(" Update available: {} ", u.version))
+        .title_bottom(Line::from(format!(" {actions} ")))
+        .style(theme_base())
+        .border_style(theme_focus_border());
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(1), Constraint::Length(2)])
+        .split(inner);
+    let para = Paragraph::new(lines)
+        .style(theme_base())
+        .wrap(Wrap { trim: false });
+    let total = para.line_count(parts[0].width);
+    let max = total
+        .saturating_sub(parts[0].height as usize)
+        .min(u16::MAX as usize) as u16;
+    m.scroll = m.scroll.min(max);
+    f.render_widget(para.scroll((m.scroll, 0)), parts[0]);
+    if !m.message.is_empty() {
+        f.render_widget(
+            Paragraph::new(m.message.clone())
+                .style(theme_base())
+                .wrap(Wrap { trim: false }),
+            parts[1],
+        );
+    }
+}
+
+fn handle_update_key(
+    app: &mut App,
+    code: KeyCode,
+    update_tx: &tokio::sync::mpsc::UnboundedSender<UpdateMsg>,
+) {
+    let Some(state) = app.update_modal.as_ref().map(|m| m.state) else {
+        return;
+    };
+    match code {
+        KeyCode::Esc | KeyCode::Char('q') if state != InstallState::Working => {
+            app.update_modal = None;
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if let Some(m) = &mut app.update_modal {
+                m.scroll = m.scroll.saturating_add(1);
+            }
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            if let Some(m) = &mut app.update_modal {
+                m.scroll = m.scroll.saturating_sub(1);
+            }
+        }
+        KeyCode::Char('d') if state == InstallState::Idle || state == InstallState::Failed => {
+            if let Some(u) = &app.update {
+                let _ = crate::update::dismiss(&app.update_cache, &u.version);
+            }
+            app.update = None;
+            app.update_modal = None;
+            app.status = "update dismissed".into();
+        }
+        KeyCode::Enter | KeyCode::Char('i')
+            if state == InstallState::Idle || state == InstallState::Failed =>
+        {
+            let Some(tag) = app.update.as_ref().map(|u| u.tag_name.clone()) else {
+                return;
+            };
+            if let Some(m) = &mut app.update_modal {
+                m.state = InstallState::Working;
+                m.message = "Starting…".into();
+            }
+            let tx = update_tx.clone();
+            tokio::spawn(async move {
+                let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                let fwd = tx.clone();
+                let relay = tokio::spawn(async move {
+                    while let Some(p) = prx.recv().await {
+                        let _ = fwd.send(UpdateMsg::Progress(p));
+                    }
+                });
+                let res = crate::update::tui_install(tag, ptx).await;
+                let _ = relay.await;
+                let _ = tx.send(match res {
+                    Ok(exe) => UpdateMsg::Installed(exe),
+                    Err(e) => UpdateMsg::Failed(format!("{e:#}")),
+                });
+            });
+        }
+        _ => {}
     }
 }
 
@@ -2017,6 +2305,11 @@ mod tests {
             layout: LayoutMode::Split,
             width: 80,
             show_help: false,
+            update: None,
+            update_modal: None,
+            update_cache: PathBuf::new(),
+            restart: false,
+            restart_exe: None,
         }
     }
 
@@ -2358,6 +2651,7 @@ mod tests {
             &mut app,
             &client,
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
             #[cfg(feature = "graphics")]
             None,
         )
@@ -2540,6 +2834,7 @@ mod tests {
             app,
             client,
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
             #[cfg(feature = "graphics")]
             None,
         )

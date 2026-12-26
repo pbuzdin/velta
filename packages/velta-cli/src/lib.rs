@@ -9,3 +9,4 @@ pub mod receive;
 pub mod relay;
 pub mod security;
 pub mod tui;
+pub mod update;

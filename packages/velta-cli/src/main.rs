@@ -5,7 +5,20 @@ use velta_cli::core_client::{self, Client, UnlockOptions};
 
 fn main() {
     let cli = Cli::parse();
-    if let Err(e) = real_main(&cli) {
+    let result = real_main(&cli);
+    // After the command, so the notice never mixes into its output, and also
+    // when it failed. Never for `velta update` itself or the TUI.
+    if !matches!(
+        cli.command,
+        cli::Command::Tui { .. } | cli::Command::Update { .. }
+    ) && velta_cli::update::cli_notice_allowed(
+        velta_cli::update::checks_disabled(cli.no_update_check),
+        cli.json,
+        std::io::IsTerminal::is_terminal(&std::io::stderr()),
+    ) {
+        velta_cli::update::cli_notice(cli.data_dir.as_deref());
+    }
+    if let Err(e) = result {
         eprintln!(
             "velta: {}",
             velta_cli::security::sanitize_terminal_text(&format!("{e:#}"), true)
@@ -15,6 +28,18 @@ fn main() {
 }
 
 fn real_main(cli: &Cli) -> Result<()> {
+    velta_cli::update::cleanup_old_exe();
+    // `velta update` never opens the profile, so it never asks for its key.
+    if let Some(args) = cli.update_args() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        return rt.block_on(velta_cli::update::run_update(
+            &args,
+            cli.data_dir.as_deref(),
+            cli.json,
+        ));
+    }
     let data_dir = cli.data_dir();
     // Key custody happens before the runtime exists, so installing the key
     // into this process's environment cannot race other threads.
