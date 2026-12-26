@@ -69,10 +69,14 @@ pub enum Command {
         #[arg(long, short, default_value_t = 30)]
         limit: usize,
     },
-    /// Send a text message to a chat and wait until the relay accepted it.
+    /// Send a text message, or a file with --file, to a chat and wait until the relay accepted it.
     Send {
         chat_id: u32,
+        /// Message text, or the caption when --file is given.
         text: Vec<String>,
+        /// Attach this file; images (png, jpg, jpeg, gif, webp, bmp) are sent as images.
+        #[arg(long, short = 'f', value_name = "PATH")]
+        file: Option<PathBuf>,
         /// Seconds to wait for delivery. After that the message stays queued and the exit code is 1.
         #[arg(long, value_name = "SECONDS", default_value_t = 60)]
         timeout: u64,
@@ -286,15 +290,22 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         Command::Send {
             chat_id,
             text,
+            file,
             timeout,
         } => {
             let text = text.join(" ");
-            if text.trim().is_empty() {
-                bail!("message text is empty");
+            if file.is_none() && text.trim().is_empty() {
+                bail!("message text is empty (or pass --file <path>)");
             }
             let ctx = client.context(cli.account)?;
             let events = ctx.get_event_emitter();
-            let id = core_client::send_text(&ctx, *chat_id, text).await?;
+            let id = match file {
+                Some(path) => {
+                    let caption = (!text.trim().is_empty()).then_some(text);
+                    core_client::send_file(&ctx, *chat_id, path, caption, None).await?
+                }
+                None => core_client::send_text(&ctx, *chat_id, text).await?,
+            };
             ctx.start_io().await;
             let timeout = std::time::Duration::from_secs(*timeout);
             let waited = core_client::wait_sent(&ctx, &events, id, timeout).await;
@@ -627,6 +638,40 @@ mod tests {
                 .unwrap()
                 .no_mouse
         );
+    }
+
+    #[test]
+    fn send_file_flag_parses_with_optional_caption() {
+        let send = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Command::Send {
+                chat_id,
+                text,
+                file,
+                ..
+            } => (chat_id, text, file),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            send(&["velta", "send", "7", "--file", "photo.png"]),
+            (7, vec![], Some(PathBuf::from("photo.png")))
+        );
+        assert_eq!(
+            send(&["velta", "send", "7", "-f", "photo.png", "look", "here"]),
+            (
+                7,
+                vec!["look".into(), "here".into()],
+                Some(PathBuf::from("photo.png"))
+            )
+        );
+        assert_eq!(
+            send(&["velta", "send", "7", "hello", "--file=doc.pdf"]),
+            (7, vec!["hello".into()], Some(PathBuf::from("doc.pdf")))
+        );
+        assert_eq!(
+            send(&["velta", "send", "7", "hi"]),
+            (7, vec!["hi".into()], None)
+        );
+        assert!(Cli::try_parse_from(["velta", "send", "7", "--file"]).is_err());
     }
 
     #[test]

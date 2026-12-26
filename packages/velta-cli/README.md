@@ -122,7 +122,8 @@ velta [--data-dir PATH | --desktop-profile] [--account ID] [--db-key-stdin] [--j
   accounts                 list accounts
   chats                    list chats
   messages <chat-id> [--limit N]
-  send <chat-id> <text...> [--timeout SECONDS]
+  send <chat-id> <text...> [--file PATH] [--timeout SECONDS]
+                           send text, or a file/image with --file (text becomes the caption)
   watch                    stream core events as NDJSON until Ctrl+C
   qr [chat-id]             invite / verify QR as Unicode half-blocks
   create --auto | --relay HOST_OR_LINK [--name NAME]
@@ -342,11 +343,12 @@ executes a recognized local command:
 - `/receive` — receive a profile from a phone (`P` outside composer too).
 - `/help` (`?`) — help overlay; `/welcome` (`/about`) — version and features card.
 - `/say <text>` — send literal text starting with `/` if a bot command collides with a local one.
+- `/attach <path> [caption]` — send a file or image from the open chat (quote paths with spaces; `~/` expands to your home directory).
 
 If the chat `/new` or `/join` opens is archived, it is moved back to the chat list
 (the TUI has no archive view; the change syncs to your other devices).
 `/new`, `/group` and `/join` work even when no chat is selected (a fresh profile's
-first chats); only `/say` and `/add` need an open chat. A command that fails keeps
+first chats); only `/say`, `/attach` and `/add` need an open chat. A command that fails keeps
 the typed command in the composer so you can fix it instead of re-pasting.
 
 Unknown `/...` tokens (`/start`, `/giphy cats`, etc.) are sent as ordinary message
