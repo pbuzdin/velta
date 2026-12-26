@@ -43,10 +43,10 @@ with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zf:
 PY
 
 build_deb() {
-  local arch="$1" bin="$2" out="$3"
+  local arch="$1" bin="$2" prefix="$3" out="$4"
   local root="$STAGE/deb-$arch"
-  mkdir -p "$root/DEBIAN" "$root/usr/bin"
-  install -m 0755 "$bin" "$root/usr/bin/velta"
+  mkdir -p "$root/DEBIAN" "$root$prefix/bin"
+  install -m 0755 "$bin" "$root$prefix/bin/velta"
   {
     echo "Package: velta-cli"
     echo "Version: $VER"
@@ -62,12 +62,13 @@ build_deb() {
     echo " Minimal, secure command-line and terminal UI for Velta."
   } > "$root/DEBIAN/control"
   chmod 0644 "$root/DEBIAN/control"
-  chmod 0755 "$root" "$root/DEBIAN" "$root/usr" "$root/usr/bin"
+  find "$root" -type d -exec chmod 0755 {} +
   dpkg-deb -Zxz --root-owner-group --build "$root" "$out"
 }
 
-build_deb amd64 "$LINUX_BIN" "$OUT_DIR/velta-cli_${VER}_amd64.deb"
-build_deb aarch64 "$ANDROID_BIN" "$OUT_DIR/velta-cli_${VER}_aarch64.deb"
+# Android has no writable /usr: Termux packages install under the app prefix.
+build_deb amd64 "$LINUX_BIN" /usr "$OUT_DIR/velta-cli_${VER}_amd64.deb"
+build_deb aarch64 "$ANDROID_BIN" /data/data/com.termux/files/usr "$OUT_DIR/velta-cli_${VER}_aarch64.deb"
 
 (
   cd "$OUT_DIR"

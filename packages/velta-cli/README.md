@@ -241,8 +241,9 @@ The tag version should match the `version` in `packages/velta-cli/Cargo.toml`.
   `--prerelease` also considers pre-releases, and `--version cli-vX.Y.Z`
   installs that exact release, older ones included.
 - A binary under Homebrew (`/opt/homebrew/`, `Cellar/`) or in a system
-  directory (`/usr/bin/`, `/usr/lib/`, ...) is not replaced; `velta update`
-  says to use the package manager instead. `--force` overrides that.
+  directory (`/usr/bin/`, `/usr/lib/`, Termux's `$PREFIX/bin/`, ...) is not
+  replaced; `velta update` says to use the package manager instead. `--force`
+  overrides that.
 - `velta update` does not open the profile and never asks for the database key.
 
 The download is checked against the `SHA256SUMS.txt` of the same release, which

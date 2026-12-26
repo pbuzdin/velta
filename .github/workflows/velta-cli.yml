@@ -116,6 +116,11 @@ jobs:
           [ "$(dpkg-deb -f "$tmp/out/velta-cli_${ver}_amd64.deb" Version)" = "$ver" ]
           [ "$(dpkg-deb -f "$tmp/out/velta-cli_${ver}_amd64.deb" Depends)" = libdbus-1-3 ]
           [ "$(dpkg-deb -f "$tmp/out/velta-cli_${ver}_aarch64.deb" Architecture)" = aarch64 ]
+          # Each .deb holds one file. Termux has no writable /usr: its packages
+          # install under the app prefix /data/data/com.termux/files/usr.
+          deb_files() { dpkg-deb --fsys-tarfile "$1" | tar -tf - | grep -v '/$'; }
+          [ "$(deb_files "$tmp/out/velta-cli_${ver}_amd64.deb")" = ./usr/bin/velta ]
+          [ "$(deb_files "$tmp/out/velta-cli_${ver}_aarch64.deb")" = ./data/data/com.termux/files/usr/bin/velta ]
           tar -tzf "$tmp/out/velta-$ver-linux-x86_64.tar.gz" | grep -qx 'velta'
           tar -tzf "$tmp/out/velta-$ver-macos-arm64.tar.gz" | grep -qx 'velta'
           python3 -m zipfile -l "$tmp/out/velta-$ver-windows-x86_64.zip" | grep -q 'velta.exe'
