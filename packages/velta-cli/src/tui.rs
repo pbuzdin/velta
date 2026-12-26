@@ -379,12 +379,12 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
 /// Termux, `current_exe` afterwards is `<path> (deleted)` and cannot be run.
 fn restart_into_new_binary(installed: Option<&Path>) -> Result<()> {
     let exe = crate::update::restart_path(installed.map(Path::to_path_buf))?;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(std::env::args_os().skip(1));
+    let cmd = restart_command(&exe);
     #[cfg(unix)]
     {
         use anyhow::Context;
         use std::os::unix::process::CommandExt;
+        let mut cmd = cmd;
         let err = cmd.exec();
         Err(err).context("updated, but could not restart; start velta again")
     }
@@ -394,6 +394,15 @@ fn restart_into_new_binary(installed: Option<&Path>) -> Result<()> {
         println!("velta was updated. Start velta again to use the new version.");
         Ok(())
     }
+}
+
+fn restart_command(exe: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(std::env::args_os().skip(1));
+    // Key this process handed to the core. The new process gets its own from
+    // the keyring, stdin or the prompt and ignores an inherited one.
+    cmd.env_remove("VELTA_DB_KEY");
+    cmd
 }
 
 // ---------------------------------------------------------------------------
@@ -3400,6 +3409,13 @@ mod tests {
             Some(Quit)
         );
         assert_eq!(receive_key(None, false).unwrap(), Some(Quit));
+    }
+
+    #[test]
+    fn restart_after_update_does_not_pass_on_the_database_key() {
+        let cmd = restart_command(Path::new("velta"));
+        assert!(cmd.get_envs().any(|e| e == ("VELTA_DB_KEY".as_ref(), None)));
+        assert_eq!(cmd.get_args().len(), std::env::args_os().len() - 1);
     }
 
     #[test]
