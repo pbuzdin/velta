@@ -5108,7 +5108,7 @@ mod tests {
         // #964: `/add a@b\n<long note>` must not perform the membership add
         // from the paste's first token nor drop the note — it is a message.
         let d = tempfile::tempdir().unwrap();
-        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
         let mut app = sample_app();
         app.focus = Focus::Compose;
         app.composer_chat = Some(10);
