@@ -192,4 +192,58 @@ class SecondDeviceLanScanTest {
             scope.cancel()
         }
     }
+
+    /** Issue #963 review follow-up: while the phone sits on "Waiting for
+     *  confirmation…", the CLI holds a live 6-digit prompt. Back gesture and
+     *  the sheet's Cancel both go through cancelSecondDevice — the close
+     *  path must reach the native bridge exactly like cancelLanTransferConfirm,
+     *  or the CLI can approve into a session nobody is completing. */
+    @Test
+    fun closingTheSheetDuringConfirmCancelsTheNativeSession() = runBlocking {
+        val transport = ScriptedRpcTransport(lanScript())
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val cancelCalls = AtomicInteger()
+        val scanStops = AtomicInteger()
+        val platform = object : CorePlatform {
+            override fun accountsDir(): String = "/tmp/velta-kmp-second-device-test"
+            override fun spawnRpcServer(accountsDir: String): RpcTransport = transport
+            override fun lanTransferAvailable(): Boolean = true
+            override fun transferLanScanStart(): String = "[]"
+            override fun transferLanScanPoll(): String = "[]"
+            override fun transferLanScanStop() {
+                scanStops.incrementAndGet()
+            }
+            override fun transferLanConnect(receiverJson: String, senderName: String): String =
+                """{"sas":"111 222","receiverName":"CLI"}"""
+            override fun transferLanConfirm(): String {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                return """{"error":"transfer cancelled"}"""
+            }
+            override fun transferLanCancel() {
+                cancelCalls.incrementAndGet()
+                release.countDown()
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = readyModel(transport, platform, scope)
+        try {
+            model.tapLanTransferDevice(AppModel.LanTransferDevice("node1", "CLI", "{}"))
+            withTimeout(10_000) { while (model.lanTransferPin == null) yield() }
+            model.confirmLanTransfer()
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "confirm entered native bridge")
+            assertTrue(model.lanTransferConfirming)
+
+            model.cancelSecondDevice()
+            assertFalse(model.secondDeviceOpen, "sheet closed")
+            withTimeout(10_000) { while (cancelCalls.get() < 1) yield() }
+            assertTrue(cancelCalls.get() >= 1, "sheet close cancelled the native session")
+            assertTrue(scanStops.get() >= 1, "sheet close stopped the scanner")
+        } finally {
+            release.countDown()
+            model.cancelSecondDevice()
+            scope.cancel()
+        }
+    }
 }

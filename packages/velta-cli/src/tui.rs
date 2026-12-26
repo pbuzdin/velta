@@ -271,10 +271,12 @@ fn install_panic_hook() {
     }));
 }
 
-/// With the key piped to stdin, crossterm reads keys from `/dev/tty`, which
-/// macOS cannot poll with kqueue, and it panics. The terminal device behind
-/// stdout can be polled, so make it stdin; the key has been read by now.
-#[cfg(target_os = "macos")]
+/// With the key piped to stdin (`--db-key-stdin`), stdin is the pipe, so the
+/// graphics query cannot read the terminal's replies and falls back to
+/// half-blocks. On macOS crossterm also reads keys from `/dev/tty`, which
+/// kqueue cannot poll, and it panics. The terminal device behind stdout can
+/// be polled, so make it stdin; the key has been read by now.
+#[cfg(unix)]
 fn stdin_from_terminal() {
     use std::io::IsTerminal;
     if !io::stdin().is_terminal() && stdout().is_terminal() {
@@ -284,6 +286,9 @@ fn stdin_from_terminal() {
 
 pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
     let graphics_on = cli.graphics_enabled();
+    // Before graphics detection, which queries the terminal through stdin.
+    #[cfg(unix)]
+    stdin_from_terminal();
     #[cfg(feature = "graphics")]
     let gfx = if graphics_on {
         Some(crate::graphics::Graphics::detect())
@@ -291,8 +296,6 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         None
     };
 
-    #[cfg(target_os = "macos")]
-    stdin_from_terminal();
     install_panic_hook();
     let mouse_on = !cli.no_mouse;
     let (guard, mut term) = TerminalGuard::enter(mouse_on)?;
@@ -1449,7 +1452,53 @@ async fn run_local_command(app: &mut App, client: &Client, cmd: crate::slash::Lo
                 return;
             };
             app.pending_send = None;
-            match core_client::send_reply(&ctx, chat_id, text, None).await {
+            // /say honours an attached reply banner exactly like Enter does:
+            // sending with reply_to = None silently dropped the quote the
+            // user armed with `r`, and clear_composer_draft then ate the
+            // banner without notice (#965).
+            let reply_id = app.reply_to.as_ref().map(|r| r.msg_id);
+            match core_client::send_reply(&ctx, chat_id, text, reply_id).await {
+                Ok(id) => {
+                    clear_composer_draft(app);
+                    match core_client::send_outcome(&ctx, id).await {
+                        Ok(SendOutcome::Delivered) => app.status = format!("sent message {id}"),
+                        Ok(SendOutcome::Failed(e)) => {
+                            app.status = format!(
+                                "message {id} was not sent: {}",
+                                crate::security::sanitize_line(&e)
+                            );
+                        }
+                        _ => {
+                            app.status = format!("message {id} queued, not sent yet");
+                            app.pending_send = Some(id);
+                        }
+                    }
+                    let _ = reload_msgs(app, client).await;
+                    app.msg_selected = None;
+                    app.scroll_up = 0;
+                    app.focus = Focus::Timeline;
+                }
+                Err(e) => app.status = format!("send failed: {}", sanitize_line(&format!("{e:#}"))),
+            }
+        }
+        LocalCmd::Attach { path, caption } => {
+            let Some(chat_id) = selected_chat(app).map(|c| c.id) else {
+                app.status = "select a chat first for /attach".into();
+                return;
+            };
+            if !can_compose_selected(app) {
+                app.status = "read-only chat — message not sent".into();
+                return;
+            }
+            let Ok(ctx) = client.context(app.account) else {
+                app.status = "no account context available".into();
+                return;
+            };
+            app.pending_send = None;
+            // Like /say, an armed reply banner rides along with the attachment.
+            let reply_id = app.reply_to.as_ref().map(|r| r.msg_id);
+            let caption = (!caption.is_empty()).then_some(caption);
+            match core_client::send_file(&ctx, chat_id, Path::new(&path), caption, reply_id).await {
                 Ok(id) => {
                     clear_composer_draft(app);
                     match core_client::send_outcome(&ctx, id).await {
@@ -1667,12 +1716,19 @@ async fn handle_key(
                 }
             }
             KeyCode::Enter => {
-                if let Some(parsed) = crate::slash::parse_local_command(&app.composer) {
-                    match parsed {
-                        Ok(cmd) => run_local_command(app, client, cmd).await,
-                        Err(msg) => app.status = msg,
+                // A multi-line paste is message text even when its first line
+                // parses as a command: `/add a@b\n<long note>` must not
+                // perform the membership add from the paste's first token nor
+                // discard the rest of the paste (#964). Typed input never
+                // contains newlines — Enter sends instead of inserting one.
+                if !app.composer.contains('\n') {
+                    if let Some(parsed) = crate::slash::parse_local_command(&app.composer) {
+                        match parsed {
+                            Ok(cmd) => run_local_command(app, client, cmd).await,
+                            Err(msg) => app.status = msg,
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
                 if !can_compose_selected(app) {
                     app.status = "read-only chat — message not sent".into();
@@ -2867,7 +2923,7 @@ const HELP_LINES: &[&str] = &[
     "\u{2191}\u{2193}/j/k  select chat or message row",
     "Tab, h/l  switch pane    /  command menu",
     "/new /group /add /invite /join /receive",
-    "/say /help /welcome (Tab insert, Esc close)",
+    "/attach /say /help /welcome (Tab insert, Esc close)",
     "n  new chat     I  invite QR     U  update",
     "i  compose (Enter sends)  Enter  open chat",
     "r/R/Ctrl+R  reply to selected message",
@@ -3462,6 +3518,66 @@ mod tests {
             Some(Quit)
         );
         assert_eq!(receive_key(None, false).unwrap(), Some(Quit));
+    }
+
+    /// Child half of `piped_stdin_becomes_the_terminal_before_detection`.
+    #[cfg(unix)]
+    #[test]
+    fn stdin_from_terminal_child() {
+        use std::io::IsTerminal;
+        let Some(case) = std::env::var_os("VELTA_TEST_STDIN_FROM_TERMINAL") else {
+            return;
+        };
+        assert!(!io::stdin().is_terminal(), "child stdin should be the pipe");
+        stdin_from_terminal();
+        // With a terminal on stdout stdin becomes it; without one it stays the pipe.
+        println!("stdin_tty={}", io::stdin().is_terminal());
+        assert_eq!(io::stdin().is_terminal(), case == "tty");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn piped_stdin_becomes_the_terminal_before_detection() {
+        // Runs the child test with stdin piped and stdout either on a pty or
+        // on a pipe, like `--db-key-stdin tui` in a terminal or redirected.
+        let exe = std::env::current_exe().unwrap();
+        let script = r#"
+import os, pty, subprocess, sys
+exe, case = sys.argv[1], sys.argv[2]
+env = dict(os.environ, VELTA_TEST_STDIN_FROM_TERMINAL=case)
+cmd = [exe, "tui::tests::stdin_from_terminal_child", "--exact", "--nocapture"]
+if case == "tty":
+    master, slave = pty.openpty()
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=slave, stderr=slave, env=env)
+    os.close(slave)
+else:
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    master = p.stdout.fileno()
+p.stdin.write(b"not-a-key\n")
+p.stdin.close()
+out = b""
+while True:
+    try:
+        chunk = os.read(master, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+sys.stdout.buffer.write(out)
+sys.exit(p.wait())
+"#;
+        for (case, want) in [("tty", "stdin_tty=true"), ("pipe", "stdin_tty=false")] {
+            let out = std::process::Command::new("python3")
+                .args(["-c", script])
+                .arg(&exe)
+                .arg(case)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{case}: {text}");
+            assert!(text.contains(want), "{case}: {text}");
+        }
     }
 
     #[cfg(unix)]
@@ -4983,6 +5099,97 @@ mod tests {
         assert_eq!(app.composer, "/say hello");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attach_reports_missing_file_and_keeps_draft_and_reply() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let account = client.accounts.add_account().await.unwrap();
+        let ctx = client.context(Some(account)).unwrap();
+        deltachat::transport::add_pseudo_transport(&ctx, "me@example.org")
+            .await
+            .unwrap();
+        let chat = core_client::new_group(&ctx, "Attach").await.unwrap();
+        let mut app = sample_app();
+        app.account = Some(account);
+        reload_chats(&mut app, &client).await.unwrap();
+        select_loaded_chat_by_id(&mut app, chat);
+
+        let missing = d.path().join("nope.png");
+        app.composer = format!(r#"/attach "{}" caption"#, missing.display());
+        app.reply_to = Some(ReplyTarget {
+            msg_id: 42,
+            from: "me".into(),
+            preview: "orig".into(),
+        });
+        let draft = app.composer.clone();
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(
+            app.status.contains("cannot read attachment"),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.composer, draft, "failed /attach keeps the draft");
+        assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(42));
+
+        // A real file is queued as an image attachment with its caption.
+        let png = d.path().join("pic.png");
+        std::fs::write(&png, b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\xda\x63\xfc\xcf\xc0\x50\x0f\x00\x04\x85\x01\x80\x84\xa9\x8c\x21\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82").unwrap();
+        app.reply_to = None;
+        app.composer = format!("/attach {} hello", png.display());
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.composer.is_empty(), "{}", app.status);
+        let rows = core_client::messages(&ctx, chat, 10, None).await.unwrap();
+        let last = rows.last().unwrap();
+        let sent = deltachat::message::Message::load_from_db(
+            &ctx,
+            deltachat::message::MsgId::new(last.id),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent.get_viewtype(), deltachat::message::Viewtype::Image);
+        assert_eq!(sent.get_text(), "hello");
+
+        // An armed reply banner rides along: a cross-chat quote is rejected by core.
+        app.chats.iter_mut().for_each(|c| c.can_send = true);
+        let other = core_client::new_group(&ctx, "Other").await.unwrap();
+        let cross = deltachat::chat::get_chat_msgs(&ctx, deltachat::chat::ChatId::new(other))
+            .await
+            .unwrap()
+            .into_iter()
+            .find_map(|it| match it {
+                deltachat::chat::ChatItem::Message { msg_id } => Some(msg_id.to_u32()),
+                _ => None,
+            })
+            .unwrap();
+        app.reply_to = Some(ReplyTarget {
+            msg_id: cross,
+            from: "me".into(),
+            preview: "over there".into(),
+        });
+        app.composer = format!("/attach {}", png.display());
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.status.contains("another chat"), "{}", app.status);
+        assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(cross));
+
+        // Read-only chats refuse /attach like text sends.
+        app.chats.iter_mut().for_each(|c| c.can_send = false);
+        app.composer = format!("/attach {}", png.display());
+        let cmd = crate::slash::parse_local_command(&app.composer)
+            .unwrap()
+            .unwrap();
+        run_local_command(&mut app, &client, cmd).await;
+        assert!(app.status.contains("read-only"), "{}", app.status);
+    }
+
     #[test]
     fn popup_click_matches_geometry_and_scroll_window() {
         let area = Rect::new(0, 0, 100, 30);
@@ -5096,6 +5303,134 @@ mod tests {
         assert_eq!(app.focus, Focus::Compose);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn say_sends_the_attached_reply_and_consumes_the_banner() {
+        // #965: `r` on a message, then `/say …` — the armed reply id must
+        // ride the /say send like it would a normal Enter send. The account
+        // here cannot deliver (no transport), so the pass-through is pinned
+        // through core's own reply validation instead of delivery.
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        let account = client.accounts.add_account().await.unwrap();
+        let ctx = client.context(Some(account)).unwrap();
+        let chat_a = core_client::new_group(&ctx, "Say reply").await.unwrap();
+        let chat_b = core_client::new_group(&ctx, "Other").await.unwrap();
+        // A fresh group carries a locally created group-info message — use
+        // it as the cross-chat reply target (real sends are impossible on
+        // an account without a transport).
+        let cross_msg = deltachat::chat::get_chat_msgs(&ctx, deltachat::chat::ChatId::new(chat_b))
+            .await
+            .unwrap()
+            .into_iter()
+            .find_map(|it| match it {
+                deltachat::chat::ChatItem::Message { msg_id } => Some(msg_id.to_u32()),
+                _ => None,
+            })
+            .expect("group info message");
+        let mut app = sample_app();
+        app.account = Some(account);
+        app.chats.clear();
+        app.msgs.clear();
+        app.chat_state.select(None);
+        reload_chats(&mut app, &client).await.unwrap();
+        select_loaded_chat_by_id(&mut app, chat_a);
+        app.reply_to = Some(ReplyTarget {
+            msg_id: cross_msg,
+            from: "me".into(),
+            preview: "over there".into(),
+        });
+        app.composer = "/say hello there".into();
+        app.focus = Focus::Compose;
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        // Passing the id made core reject the cross-chat quote. The old code
+        // sent reply_to = None and would only fail later with "create send
+        // jobs" — never with this error.
+        assert!(
+            app.status.contains("another chat"),
+            "reply id must reach core: {}",
+            app.status
+        );
+        assert_eq!(
+            app.reply_to.as_ref().map(|r| r.msg_id),
+            Some(cross_msg),
+            "failed send keeps the banner"
+        );
+        assert_eq!(
+            app.composer, "/say hello there",
+            "failed send keeps the draft"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn multiline_paste_starting_with_a_command_sends_as_text() {
+        // #964: `/add a@b\n<long note>` must not perform the membership add
+        // from the paste's first token nor drop the note — it is a message.
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer_chat = Some(10);
+        app.composer = "/add bob@example.org\nthe rest of my long note".into();
+        app.reply_to = Some(ReplyTarget {
+            msg_id: 42,
+            from: "Alice".into(),
+            preview: "orig".into(),
+        });
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        // The command path would answer "select a chat first for /add"; the
+        // paste went down the message path instead (no account → send not
+        // attempted) and both the draft and the reply target survive.
+        assert!(
+            !app.status.contains("/add"),
+            "paste must be sent as text: {}",
+            app.status
+        );
+        assert_eq!(
+            app.composer,
+            "/add bob@example.org\nthe rest of my long note"
+        );
+        assert_eq!(app.reply_to.as_ref().map(|r| r.msg_id), Some(42));
+
+        // Same for a multi-line /say paste: text, not the command.
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer_chat = Some(10);
+        app.composer = "/say line one\nline two".into();
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !app.status.contains("/say"),
+            "paste must be sent as text: {}",
+            app.status
+        );
+        assert_eq!(app.composer, "/say line one\nline two");
+    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn slash_error_statuses_strip_escape_codes() {
         let d = tempfile::tempdir().unwrap();
