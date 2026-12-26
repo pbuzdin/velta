@@ -921,6 +921,10 @@ fn spawn_refresh(data_dir: Option<&Path>) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    let _ = refresh_command(&exe, data_dir).spawn();
+}
+
+fn refresh_command(exe: &Path, data_dir: Option<&Path>) -> std::process::Command {
     let mut cmd = std::process::Command::new(exe);
     if let Some(d) = data_dir {
         cmd.arg("--data-dir").arg(d);
@@ -928,7 +932,9 @@ fn spawn_refresh(data_dir: Option<&Path>) {
     cmd.args(["update", "--refresh-cache"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::null())
+        // The key this process handed to the core; the refresh needs no profile.
+        .env_remove("VELTA_DB_KEY");
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -936,7 +942,7 @@ fn spawn_refresh(data_dir: Option<&Path>) {
         // kill the refresh before it writes the cache.
         cmd.process_group(0);
     }
-    let _ = cmd.spawn();
+    cmd
 }
 
 // ---------------------------------------------------------------- TUI
@@ -1248,6 +1254,14 @@ mod tests {
         // Replacing again works, including over a Windows .old leftover.
         replace_executable(&exe, b"newer").unwrap();
         assert_eq!(fs::read(&exe).unwrap(), b"newer");
+    }
+
+    #[test]
+    fn background_refresh_does_not_inherit_the_database_key() {
+        let cmd = refresh_command(Path::new("velta"), Some(Path::new("/data")));
+        assert!(cmd.get_envs().any(|e| e == ("VELTA_DB_KEY".as_ref(), None)));
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["--data-dir", "/data", "update", "--refresh-cache"]);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use deltachat::accounts::Accounts;
 use deltachat::blob::open_blob;
 use deltachat::chat::{
     add_contact_to_chat, create_group, get_chat_contacts, get_chat_msgs, send_msg, Chat, ChatId,
+    ChatVisibility,
 };
 use deltachat::chatlist::Chatlist;
 use deltachat::config::Config;
@@ -712,6 +713,16 @@ pub async fn start_chat_by_addr(ctx: &Context, addr: &str, name: &str) -> Result
     let contact_id = Contact::create(ctx, name.trim(), addr.trim()).await?;
     let chat_id = ChatId::create_for_contact(ctx, contact_id).await?;
     Ok(chat_id.to_u32())
+}
+
+/// Move an archived chat back to the chat list. Pinned and normal chats keep
+/// their place.
+pub async fn unarchive_chat(ctx: &Context, chat: u32) -> Result<()> {
+    let cid = ChatId::new(chat);
+    if Chat::load_from_db(ctx, cid).await?.get_visibility() == ChatVisibility::Archived {
+        cid.set_visibility(ctx, ChatVisibility::Normal).await?;
+    }
+    Ok(())
 }
 
 /// Create a group chat (`/group`).

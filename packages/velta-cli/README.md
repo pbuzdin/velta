@@ -343,6 +343,8 @@ executes a recognized local command:
 - `/help` (`?`) — help overlay; `/welcome` (`/about`) — version and features card.
 - `/say <text>` — send literal text starting with `/` if a bot command collides with a local one.
 
+If the chat `/new` or `/join` opens is archived, it is moved back to the chat list
+(the TUI has no archive view; the change syncs to your other devices).
 `/new`, `/group` and `/join` work even when no chat is selected (a fresh profile's
 first chats); only `/say` and `/add` need an open chat. A command that fails keeps
 the typed command in the composer so you can fix it instead of re-pasting.
@@ -381,6 +383,9 @@ reloads happen at most every 250 ms. Keyboard input is handled before queued cor
 events, and taking events off the queue is capped at 20 ms per pass, so typing
 stays responsive during a large sync. A message sent from the composer shows
 `queued, not sent yet` until the relay accepts it.
+If the chat you are writing to disappears from the list (deleted or archived on
+another device), the composer closes and typed keys are ignored until `Esc` or a
+click. The draft is kept with that chat and is shown again if the chat returns.
 A panic hook restores the terminal.
 
 ## Security
@@ -396,7 +401,9 @@ A panic hook restores the terminal.
   it has the key, because that is the only way the core takes it (#178), and
   before the async runtime starts. Profiles locked with an app-lock PIN keep
   the key in a PIN wrap rather than the keyring; pass the key with
-  `--db-key-stdin` for those.
+  `--db-key-stdin` for those. When the TUI restarts after an update, a key that
+  came from `--db-key-stdin` is handed over through a pipe on the new process's
+  stdin, never through its environment, its arguments or a file.
 - **Terminal sanitizing.** Every chat title, sender name, preview, message body
   and file name is passed through `sanitize_terminal_text`, which removes ANSI
   CSI / OSC / DCS / APC / PM / SOS sequences (including OSC 52 clipboard writes),
