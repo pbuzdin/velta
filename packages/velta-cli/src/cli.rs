@@ -130,6 +130,12 @@ pub enum Command {
         /// Replace the binary even if it looks managed by a package manager.
         #[arg(long)]
         force: bool,
+        /// Restore the binary saved by the last update (offline).
+        #[arg(
+            long,
+            conflicts_with_all = ["check", "prerelease", "version", "refresh_cache"]
+        )]
+        rollback: bool,
         #[arg(long, hide = true)]
         refresh_cache: bool,
     },
@@ -175,6 +181,7 @@ impl Cli {
                 prerelease,
                 version,
                 force,
+                rollback,
                 refresh_cache,
             } => Some(crate::update::UpdateArgs {
                 check: *check,
@@ -182,6 +189,7 @@ impl Cli {
                 prerelease: *prerelease,
                 version: version.clone(),
                 force: *force,
+                rollback: *rollback,
                 refresh_cache: *refresh_cache,
             }),
             _ => None,
@@ -457,6 +465,23 @@ pub fn print_msg(r: &core_client::MsgRow) {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn parses_update_rollback() {
+        let cli = Cli::try_parse_from(["velta", "update", "--rollback"]).unwrap();
+        let args = cli.update_args().unwrap();
+        assert!(args.rollback);
+        assert!(!args.check);
+        let cli = Cli::try_parse_from(["velta", "update"]).unwrap();
+        assert!(!cli.update_args().unwrap().rollback);
+        for other in ["--check", "--prerelease", "--version"] {
+            let mut argv = vec!["velta", "update", "--rollback", other];
+            if other == "--version" {
+                argv.push("cli-v0.1.0");
+            }
+            assert!(Cli::try_parse_from(argv).is_err(), "{other}");
+        }
+    }
 
     #[test]
     fn parses_global_flags() {

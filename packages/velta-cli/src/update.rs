@@ -764,6 +764,41 @@ fn old_path(exe: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// `<exe>.prev`: the binary from before the last update or rollback.
+/// Separate from the Windows `<exe>.old` swap file, which is cleaned up.
+pub fn prev_path(exe: &Path) -> PathBuf {
+    let mut s = exe.as_os_str().to_owned();
+    s.push(".prev");
+    PathBuf::from(s)
+}
+
+/// Copy `exe` to `<exe>.prev` through a temp file, so a failed copy never
+/// damages an existing `.prev`. Keeps only this one previous copy.
+fn save_previous(exe: &Path) -> Result<()> {
+    if !exe.exists() {
+        return Ok(());
+    }
+    let dir = exe
+        .parent()
+        .ok_or_else(|| anyhow!("cannot find the directory of {}", exe.display()))?;
+    let tmp = dir.join(format!(".velta-prev-{}-{}", std::process::id(), now_unix()));
+    let copy = (|| -> Result<()> {
+        fs::copy(exe, &tmp).with_context(|| format!("cannot back up {}", exe.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+        }
+        fs::rename(&tmp, prev_path(exe))
+            .with_context(|| format!("cannot save {}", prev_path(exe).display()))?;
+        Ok(())
+    })();
+    if copy.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    copy
+}
+
 /// Clean up after a previous Windows update.
 ///
 /// A crash between the two swap renames removes the install binary, so
@@ -877,6 +912,7 @@ fn cleanup_parked(exe: &Path) {
 
 /// Put `new_bytes` in place of the executable `exe`.
 ///
+/// If `exe` exists, its current bytes are first saved to `<exe>.prev`.
 /// The new file is written next to `exe` first. On Unix it is renamed
 /// over `exe` (a running binary keeps its old inode). On Windows a
 /// running `.exe` cannot be overwritten, so the current one is renamed to
@@ -909,6 +945,12 @@ pub fn replace_executable(exe: &Path, new_bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
+    // Keep the current binary for `velta update --rollback`. A rollback goes
+    // through here too, so it swaps `<exe>` and `<exe>.prev` and is reversible.
+    if let Err(e) = save_previous(exe) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
 
     #[cfg(windows)]
     let result = (|| -> Result<()> {
@@ -934,6 +976,39 @@ pub fn replace_executable(exe: &Path, new_bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// Restore `<exe>.prev` over `exe`, offline. The replaced binary becomes the
+/// new `<exe>.prev`, so running the rollback again returns to it.
+pub fn rollback_executable(exe: &Path) -> Result<()> {
+    let prev = prev_path(exe);
+    if !prev.is_file() {
+        bail!("no previous version saved at {}", prev.display());
+    }
+    let bytes = fs::read(&prev).with_context(|| format!("cannot read {}", prev.display()))?;
+    replace_executable(exe, &bytes)
+}
+
+/// `velta update --rollback`.
+fn run_rollback(force: bool, json: bool) -> Result<()> {
+    let exe = running_exe_path()?;
+    if !force {
+        if let Some(m) = managed_install(&exe) {
+            bail!("{}", managed_message(&m, &exe));
+        }
+    }
+    rollback_executable(&exe)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"rolledBack": true, "previous": prev_path(&exe)})
+        );
+    } else {
+        println!(
+            "Rolled back to the previous velta binary. Run 'velta update --rollback' again to undo."
+        );
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- update flow
@@ -1035,6 +1110,8 @@ pub struct UpdateArgs {
     pub prerelease: bool,
     pub version: Option<String>,
     pub force: bool,
+    /// Restore the binary saved by the last update or rollback.
+    pub rollback: bool,
     /// Hidden: refresh the cache for a background check, print nothing.
     pub refresh_cache: bool,
 }
@@ -1049,6 +1126,9 @@ async fn refresh_cache(path: &Path, include_pre: bool) -> Result<Cache> {
 
 /// `velta update`.
 pub async fn run_update(args: &UpdateArgs, data_dir: Option<&Path>, json: bool) -> Result<()> {
+    if args.rollback {
+        return run_rollback(args.force, json);
+    }
     let path = cache_path(data_dir);
     if args.refresh_cache {
         let _ = refresh_cache(&path, false).await;
@@ -1619,6 +1699,96 @@ mod tests {
         // Replacing again works, including over a Windows .old leftover.
         replace_executable(&exe, b"newer").unwrap();
         assert_eq!(fs::read(&exe).unwrap(), b"newer");
+    }
+
+    fn temp_exe(dir: &Path) -> PathBuf {
+        dir.join(if cfg!(windows) { "velta.exe" } else { "velta" })
+    }
+
+    #[test]
+    fn update_saves_one_previous_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = temp_exe(dir.path());
+        let prev = prev_path(&exe);
+        fs::write(&exe, b"v1").unwrap();
+        replace_executable(&exe, b"v2").unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"v2");
+        assert_eq!(fs::read(&prev).unwrap(), b"v1");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&prev).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+        replace_executable(&exe, b"v3").unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"v3");
+        assert_eq!(fs::read(&prev).unwrap(), b"v2");
+        let prevs = fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".prev")
+            })
+            .count();
+        assert_eq!(prevs, 1);
+        let tmps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".velta-prev-"))
+            .collect();
+        assert!(tmps.is_empty(), "{tmps:?}");
+    }
+
+    #[test]
+    fn rollback_swaps_with_previous_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = temp_exe(dir.path());
+        let prev = prev_path(&exe);
+        fs::write(&exe, b"v1").unwrap();
+        replace_executable(&exe, b"v2").unwrap();
+
+        rollback_executable(&exe).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"v1");
+        assert_eq!(fs::read(&prev).unwrap(), b"v2");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&exe).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+        // A second rollback undoes the first.
+        rollback_executable(&exe).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"v2");
+        assert_eq!(fs::read(&prev).unwrap(), b"v1");
+    }
+
+    #[test]
+    fn rollback_without_previous_binary_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = temp_exe(dir.path());
+        fs::write(&exe, b"v1").unwrap();
+        let err = rollback_executable(&exe).unwrap_err().to_string();
+        assert!(err.contains("no previous version saved at"), "{err}");
+        assert!(err.contains(".prev"), "{err}");
+        assert_eq!(fs::read(&exe).unwrap(), b"v1");
+    }
+
+    #[test]
+    fn cleanup_keeps_previous_binary() {
+        let exe = std::env::current_exe().unwrap();
+        let prev = prev_path(&exe);
+        // Do not clobber a real backup if one happens to sit next to the test binary.
+        if prev.exists() {
+            return;
+        }
+        fs::write(&prev, b"previous").unwrap();
+        cleanup_old_exe();
+        let kept = fs::read(&prev).ok();
+        let _ = fs::remove_file(&prev);
+        assert_eq!(kept.as_deref(), Some(&b"previous"[..]));
     }
 
     #[test]
