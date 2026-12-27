@@ -954,10 +954,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
                 ),
             )
         } catch (e: RpcException) {
-            val missing = e.code == -32601 ||
-                e.message?.contains("method not found", ignoreCase = true) == true ||
-                e.message?.contains("unknown method", ignoreCase = true) == true
-            if (!missing) throw e
+            if (!isMissingMethod(e)) throw e
             chatlistPageMissing = true
             return null
         }
@@ -1070,10 +1067,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
                 ),
             )
         } catch (e: RpcException) {
-            val missing = e.code == -32601 ||
-                e.message?.contains("method not found", ignoreCase = true) == true ||
-                e.message?.contains("unknown method", ignoreCase = true) == true
-            if (!missing) throw e
+            if (!isMissingMethod(e)) throw e
             historyPageMissing = true
             return null
         }

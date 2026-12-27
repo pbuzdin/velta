@@ -8025,20 +8025,11 @@ class AppModel(
         }
     }
 
-    /** #1011: refresh only the named chat-list row (web scheduleChatListUpdate). */
-    private fun scheduleChatListItem(chatId: Long) {
+    /** #1011: refresh named chat-list rows, or re-read the order (ChatlistChanged). */
+    private fun scheduleChatListRowsRefresh(chatId: Long? = null, order: Boolean = false) {
         synchronized(reloadLock) {
-            dirtyListIds += chatId
-            if (reloadJob == null) {
-                reloadJob = scope.launch { flushReloads() }
-            }
-        }
-    }
-
-    /** #1011: re-read the chat-list order only (web ChatlistChanged). */
-    private fun scheduleChatListOrder() {
-        synchronized(reloadLock) {
-            dirtyListOrder = true
+            if (chatId != null) dirtyListIds += chatId
+            if (order) dirtyListOrder = true
             if (reloadJob == null) {
                 reloadJob = scope.launch { flushReloads() }
             }
@@ -8149,6 +8140,7 @@ class AppModel(
                     .thenByDescending { it.lastUpdated ?: 0L },
             )
             applyBotNames()
+            ensureContactBots()
             scope.launch { loadIdentities(id, chats) }
             if (order) loadArchivedChats()
         } catch (t: kotlinx.coroutines.CancellationException) {
@@ -8307,10 +8299,10 @@ class AppModel(
                 // List refresh only (web app.js does the same): the message
                 // window rides IncomingMsg / msg events, not the summary line.
                 // #1011: a named chat refreshes only its row on the list screen.
-                if (chatId == null) scheduleChatReload(null, listOnly = true) else scheduleChatListItem(chatId)
+                if (chatId == null) scheduleChatReload(null, listOnly = true) else scheduleChatListRowsRefresh(chatId)
             }
             // #1011: order only, like the web's chatlist-changed handler.
-            "ChatlistChanged" -> if (forCurrent) scheduleChatListOrder()
+            "ChatlistChanged" -> if (forCurrent) scheduleChatListRowsRefresh(order = true)
             "ContactsChanged", "IncomingMsgBunch" -> if (forCurrent) {
                 // Names/avatars may change in any chat (sender names are
                 // re-resolved on every group load; the head re-reads).

@@ -1143,25 +1143,25 @@ export class JsonRpcCore extends EventTarget {
   }
 
   // #1011: a batch with several IncomingMsg events fetches their messages
-  // with one get_messages per account instead of one get_message per event.
+  // with one get_messages for the active account instead of one per event.
   // Entries are promises of the raw get_messages map; each is used once.
   _prefetchIncomingBatch(list) {
-    const byAccount = new Map();
+    const ids = new Set();
     for (const item of list) {
       const ev = item?.event;
       if (ev?.kind !== "IncomingMsg") continue;
       const msgId = ev.msgId ?? ev.msg_id;
       const accountId = item.contextId ?? item.context_id;
-      if (!msgId || accountId == null || accountId !== this.accountId) continue;
-      if (!byAccount.has(accountId)) byAccount.set(accountId, new Set());
-      byAccount.get(accountId).add(msgId);
+      if (msgId && accountId != null && accountId === this.accountId) ids.add(msgId);
     }
-    for (const [accountId, ids] of byAccount) {
-      if (ids.size < 2) continue;
-      const promise = this._call("get_messages", accountId, [...ids]).catch(() => null);
-      if (!this._incomingBatch) this._incomingBatch = new Map();
-      for (const id of ids) this._incomingBatch.set(`${accountId}:${id}`, promise);
-    }
+    // Only one batch's entries are live at a time: anything an account switch
+    // or dropped event skipped falls back to get_message, not held forever.
+    if (this._incomingBatch) this._incomingBatch.clear();
+    if (ids.size < 2) return;
+    const accountId = this.accountId;
+    const promise = this._call("get_messages", accountId, [...ids]).catch(() => null);
+    if (!this._incomingBatch) this._incomingBatch = new Map();
+    for (const id of ids) this._incomingBatch.set(`${accountId}:${id}`, promise);
   }
 
   async _prefetchedMessage(msgId, accountId) {
