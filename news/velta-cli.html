@@ -82,12 +82,11 @@ scoop install velta-cli</pre>
   | sudo tee /etc/apt/sources.list.d/velta-cli.list
 sudo apt update
 sudo apt install velta-cli</pre>
-<p><strong>Android in Termux (arm64 APT repository):</strong></p>
-<pre>echo "deb [trusted=yes] https://pbuzdin.github.io/velta-packages/termux ./" \
-  &gt; "$PREFIX/etc/apt/sources.list.d/velta-cli.list"
-pkg update
-pkg install velta-cli</pre>
-<p>Requires arm64 apt-based Termux in its own shell (not Termux’s <code>pacman</code> build or <code>proot-distro</code>). If <code>pkg update</code> fails on Termux’s main mirror check, pick another mirror with <code>termux-change-repo</code> or run <code>apt update &amp;&amp; apt install -y velta-cli</code> directly. The APT index refreshes every 15 minutes after a stable CLI release, plus a short Pages delay.</p>
+<p><strong>Android in Termux (arm64 APT repository):</strong> run all three lines in Termux’s own shell:</p>
+<pre>dpkg --print-architecture
+echo "deb [trusted=yes] https://pbuzdin.github.io/velta-packages/termux ./" &gt; /data/data/com.termux/files/usr/etc/apt/sources.list.d/velta-cli.list
+apt update &amp;&amp; apt install -y velta-cli</pre>
+<p><code>velta-cli</code> is not in Termux’s official repositories — the <code>echo</code> line above adds Velta’s APT source first, and <code>dpkg --print-architecture</code> must print <code>aarch64</code>. Run in Termux’s own shell (apt-based F-Droid/GitHub Termux, not the <code>pacman</code> build, <code>adb shell</code>, <code>su</code> or <code>proot-distro</code>). Check the full <code>apt update</code> output for <code>Failed to fetch</code> / <code>Err:</code> on <code>pbuzdin.github.io</code> (a failed fetch still lets Termux’s main packages update, then <code>apt install</code> says “Unable to locate package”). If <code>pbuzdin.github.io</code> is unreachable on your network, or as an alternative to APT, download <code>velta-cli_1.0.3_aarch64.deb</code> from the GitHub release and run <code>apt install ./velta-cli_1.0.3_aarch64.deb</code>. The APT index refreshes every 15 minutes after a stable CLI release, plus a short Pages delay.</p>
 <p>Prefer archives or single files? The release carries <code>.deb</code> packages and <code>.tar.gz</code> / <code>.zip</code> archives, plus raw <code>velta</code> binaries for Linux x86_64, macOS Apple Silicon, Windows x86_64 and Android arm64, with <code>velta-graphics-*</code> variants that add inline image previews (Kitty, Sixel or iTerm2, half-block fallback). Checksums are in <code>SHA256SUMS.txt</code>.</p>
 <h2>First run and moving your profile</h2>
 <pre>velta create --auto   # create an account, autopick relay
