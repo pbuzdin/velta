@@ -59,6 +59,16 @@ pkg update
 pkg install velta-cli
 ```
 
+Requirements: 64-bit (`aarch64`) apt-based Termux in its own shell — not Termux's
+`pacman` build (there `pkg` calls `pacman` and ignores apt repos) and not inside
+`proot-distro` (`pkg` and `$PREFIX` belong to Termux itself). `pkg update` checks
+and picks a main Termux mirror first and exits on mirror-check failure before
+reaching extra repositories; if that fails, pick another mirror with
+`termux-change-repo` or run `apt update && apt install -y velta-cli` directly
+(bypassing the `pkg` wrapper). After a stable `cli-v*` release is published, the
+APT index refreshes every 15 minutes (`pbuzdin/velta-packages`) plus GitHub Pages
+propagation time — retry `pkg update` shortly after a fresh release.
+
 Or download `velta-cli_<version>_aarch64.deb` from the GitHub Release and run
 `pkg install ./velta-cli_<version>_aarch64.deb`.
 
@@ -466,4 +476,8 @@ velta --data-dir ~/velta-profile receive
 
 Two ways to transfer on the same Wi-Fi network:
 - **Scan QR code**: open Velta on your phone, go to the QR screen → **Scan**, scan the terminal QR (`DCACCEPT1:…`), and confirm. In `velta tui` a QR never wraps mid-code: if it does not fit the pane, the overlay shows the required size and the LAN device name instead, and redraws as soon as the terminal is enlarged.
-- **LAN tap + 6-digit confirmation PIN**: open Velta on your phone → **Profile → Second device**, tap your CLI device under **Nearby devices on this Wi-Fi**, verify the 6-digit code matches on both devices, and confirm on both.
+- **LAN tap + 6-digit confirmation PIN** (same Wi-Fi; Tauri needs **1.5.17+** — not in 1.5.16): keep `velta receive` running on the computer first. Only while LAN beacons are active does it print `2. Open Profile -> Second device...` at startup (if it prints `LAN discovery is disabled.`, LAN tap cannot work — fix network/firewall first; `--name NAME` sets the device name the phone sees). Then on the sender:
+  - Tauri (1.5.17+ phone or desktop): drawer → **Profile management…** (also under **Profiles ▾**) → **Second device** tab.
+  - Kotlin (KMP) phone: drawer → **Add as a second device…**.
+
+  In both apps the **Nearby devices on this Wi-Fi** list is hidden while empty — it appears only once the computer's beacon is seen (give discovery a few seconds, or switch tabs and back to restart a failed scan). Tap the computer's name (**Tap to send**), verify the 6-digit code that now appears on both screens and confirm on both. The phone stays signed in. The LAN handshake is the shared `velta-transfer` crate (SAS nonce commit-reveal; backup accept code released only after codes match), and the profile lands in Velta-encrypted storage on the CLI. Use `velta receive --no-lan` to accept QR only.
