@@ -9,6 +9,7 @@ import kotlinx.serialization.json.Json
 import org.velta.kmp.core.MessageObject
 import org.velta.kmp.ui.DeleteChoice
 import org.velta.kmp.ui.ReactionChip
+import org.velta.kmp.ui.ReactionNote
 import org.velta.kmp.ui.SHEET_REACTIONS
 import org.velta.kmp.ui.SheetAction
 import org.velta.kmp.ui.SheetAction.*
@@ -34,6 +35,7 @@ import org.velta.kmp.ui.reactionNoteBudget
 import org.velta.kmp.ui.sanitizeReactionNote
 import org.velta.kmp.ui.splitReactionChip
 import org.velta.kmp.ui.reactionChips
+import org.velta.kmp.ui.reactionChipLabel
 import org.velta.kmp.ui.reactionToggle
 import org.velta.kmp.ui.sheetLinks
 import org.velta.kmp.ui.sheetOrder
@@ -365,5 +367,17 @@ class MessageSheetRulesTest {
         val legacyChips = reactionChips(legacy)
         assertEquals(1, legacyChips.size)
         assertTrue(legacyChips[0].notes.isEmpty())
+    }
+
+    @Test
+    fun reactionChipLabelCountsOnlyUnnotedGroupsAboveOne() {
+        assertEquals("👍", reactionChipLabel(ReactionChip("👍", 1, false)))
+        assertEquals("👍 3", reactionChipLabel(ReactionChip("👍", 3, true)))
+
+        assertEquals("🔥 Nice note", reactionChipLabel(ReactionChip("🔥\u00A0Nice\u00A0note", 1, false)))
+        assertEquals("🔥 Nice note", reactionChipLabel(ReactionChip("🔥\u00A0Nice\u00A0note", 4, true)))
+
+        val legacyNotes = listOf(ReactionNote(1L, "Ship it", true), ReactionNote(2L, "Now", false))
+        assertEquals("🚀 · Ship it +1", reactionChipLabel(ReactionChip("🚀", 2, true, legacyNotes)))
     }
 }

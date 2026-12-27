@@ -187,7 +187,7 @@ import { initXferUi, maybeSend as xferMaybeSend, noteCard as xferNoteCard, planS
 import { THRESHOLD as XFER_THRESHOLD, fileKind, xferVisibleText } from "./iroh-xfer.js";
 import { planVideoCompression, webCodecsSupported, compressVideo } from "./video-compress.js";
 import { probeVideo, playLabel } from "./composer-video.js";
-import { reactionToggle, myReaction, myReactionNote } from "./reactions.js";
+import { reactionToggle, myReaction, myReactionNote, splitReactionChip } from "./reactions.js";
 import { senderColorVars } from "./name-color.js";
 
 // Why the strip offers no video compression (planVideoCompression reasons →
@@ -248,15 +248,23 @@ import { t, setLang } from "./i18n.js";
 import { langCardCode, langCardHtml, stripLangLink, markLangCardDone } from "./lang-cards.js";
 import { adminCaps, isAdminGroup, adminChipHtml } from "./admin-group.js";
 
-function reactionChipsHtml(reactions) {
+// Noted chips hide the count number (the RFC 9078 note is already inside
+// r.emoji and counts one exact note string, usually 1). Plain emoji chips
+// show a count only above 1, matching KMP and Delta Chat.
+export function reactionChipsHtml(reactions) {
   return (reactions || []).map(r => {
+    const inlineNote = splitReactionChip(r.emoji).note;
     const notes = Array.isArray(r.notes) ? r.notes.filter(n => n && n.note) : [];
+    const hasNote = Boolean(inlineNote || notes.length);
     const firstNote = notes[0]?.note || "";
     const extra = notes.length > 1 ? ` +${notes.length - 1}` : "";
-    const noteHtml = firstNote ? `<span class="reaction-chip-note">${escapeHtml(firstNote)}${extra}</span>` : "";
+    const noteHtml = !inlineNote && firstNote ? `<span class="reaction-chip-note">${escapeHtml(firstNote)}${extra}</span>` : "";
     const titleAttr = notes.length ? ` title="${escapeAttr(notes.map(n => n.note).join(" · "))}"` : "";
-    const noteAria = firstNote ? `, ${escapeAttr(firstNote)}` : "";
-    return `<button type="button" class="reaction-chip${r.mine ? " mine" : ""}${firstNote ? " has-note" : ""}"${titleAttr} aria-pressed="${r.mine ? "true" : "false"}" aria-label="${escapeAttr(r.emoji)} ${Number(r.count) || 0}${noteAria}${r.mine ? escapeAttr(t(", your reaction, tap to remove")) : ""}" data-react="${escapeAttr(r.emoji)}"><span class="reaction-chip-text">${escapeHtml(r.emoji)}</span> ${Number(r.count) || 0}${noteHtml}</button>`;
+    const count = Number(r.count) || 0;
+    const showCount = !hasNote && count > 1;
+    const plainLabel = [r.emoji, showCount ? String(count) : "", !inlineNote && firstNote ? `${firstNote}${extra}` : ""].filter(Boolean).join(" ");
+    const body = [`<span class="reaction-chip-text">${escapeHtml(r.emoji)}</span>`, showCount ? String(count) : "", noteHtml].filter(Boolean).join(" ");
+    return `<button type="button" class="reaction-chip${r.mine ? " mine" : ""}${hasNote ? " has-note" : ""}"${titleAttr} aria-pressed="${r.mine ? "true" : "false"}" aria-label="${escapeAttr(plainLabel)}${r.mine ? escapeAttr(t(", your reaction, tap to remove")) : ""}" data-react="${escapeAttr(r.emoji)}">${body}</button>`;
   }).join("");
 }
 
