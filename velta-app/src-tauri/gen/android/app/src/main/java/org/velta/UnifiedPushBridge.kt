@@ -88,7 +88,8 @@ object UnifiedPushBridge {
     fun beginWake(context: Context) {
         synchronized(wakeGuard) {
             if (wakeLock == null) {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                // Application context: the lock object must never pin a Service.
+                val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
                 wakeLock = pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "velta:push-wake")
                     ?.apply { setReferenceCounted(false) }
             }

@@ -232,15 +232,15 @@ pub extern "system" fn Java_org_velta_UnifiedPushService_pushEndpointReceived(
     }
 }
 
-// Push wake-up blocks the calling worker thread (Kotlin holds a partial
-// wake lock for the whole call). UnifiedPush ignores use_bg_connection
-// (background_fetch_once(true)); 1.5 s grace lets the poller post before
-// the caller releases the lock and re-syncs CoreService.
+// Push wake-up blocks PushFetchJob's worker thread (the job slot plus a
+// partial wake lock cover the whole call). UnifiedPush ignores
+// use_bg_connection (background_fetch_once(true)); 1.5 s grace lets the
+// poller post before the job releases the lock and re-syncs CoreService.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_org_velta_UnifiedPushService_pushFetchBlocking(
+pub extern "system" fn Java_org_velta_PushFetchJob_pushFetchBlocking(
     _env: jni::JNIEnv,
-    _class: jni::objects::JClass,
+    _this: jni::objects::JObject,
     max_secs: jni::sys::jint,
 ) -> jni::sys::jboolean {
     let max = std::time::Duration::from_secs(max_secs.clamp(1, 55) as u64);
@@ -253,6 +253,23 @@ pub extern "system" fn Java_org_velta_UnifiedPushService_pushFetchBlocking(
             _ => false,
         }
     }) as jni::sys::jboolean
+}
+
+// PushFetchJob.onStopJob: the system took the slot back early — interrupt
+// the fetch so the core does not keep working in a process about to freeze.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_PushFetchJob_stopFetch(
+    _env: jni::JNIEnv,
+    _this: jni::objects::JObject,
+) {
+    let accounts = crate::ANDROID_ACCOUNTS.lock().unwrap().clone();
+    if let Some(accounts) = accounts {
+        tauri::async_runtime::spawn(async move {
+            accounts.read().await.stop_background_fetch();
+            crate::log("push fetch: stopped early by the system");
+        });
+    }
 }
 
 #[cfg(target_os = "android")]

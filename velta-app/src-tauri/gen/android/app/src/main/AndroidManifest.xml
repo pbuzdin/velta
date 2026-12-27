@@ -224,6 +224,15 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- UnifiedPush wake fetch (#999): one-shot JobScheduler job
+             (expedited on API 31+) scheduled by UnifiedPushService.onMessage,
+             so the fetch outlives the connector's ~5 s service unbind and
+             the process is not frozen mid-fetch (PushFetchJob.kt). -->
+        <service
+            android:name=".PushFetchJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Scheduled messages: the send alarm and every re-arm trigger. -->
         <receiver
             android:name=".ScheduledAlarmReceiver"

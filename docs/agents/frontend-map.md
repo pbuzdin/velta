@@ -642,7 +642,8 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   BackgroundFetchJob/Notifications channel layer read):
   `bg_notify_incoming` gates on enabled/mentions_only (drawer label "Replies only"; heuristic:
   text contains @ or the displayname)/show_content/system_new_msgs;
-  push wake (`pushFetchBlocking` → `background_fetch_once(true)`) ignores
+  push wake (`onMessage` → `PushFetchJob` one-shot job → `pushFetchBlocking`
+  → `background_fetch_once(true)`) ignores
   `use_bg_connection` off and keys push freshness (`LAST_PUSH_SECS`) off the
   last completed push fetch;
   `force_bg_connection` ON requests battery exemption. Desktop gates

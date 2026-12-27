@@ -92,13 +92,28 @@ talks to Google.
   automatically (IMAP METADATA `/private/devicetoken`, core `push.rs` +
   `imap.rs register_token`; token is OpenPGP-encrypted to the relay's
   "notifiers" key and space-padded to hide the platform).
-- **Push wake-up:** `onMessage` → worker thread `velta-push-wake` under a
-  partial wake lock (`UnifiedPushBridge.beginWake`) → JNI `pushFetchBlocking`
-  (blocking `background_fetch_once(true)`, independent of "Use background
-  connection") → `background_fetch` RPC through the `bg-` round-trip → events
-  surface through the background poller's parked `get_next_event_batch` →
-  existing `bg_notify_incoming` notifications. `last_push_ms` is committed
-  only after a successful fetch (`endWake`), before the lock is released.
+- **Push wake-up:** `onMessage` → `PushFetchJob.schedule` → one-shot
+  JobScheduler job `PushFetchJob` (job id `0x564E`; expedited on API 31+,
+  falling back to `setOverrideDeadline(0)`) → worker thread `velta-push-wake`
+  under a partial wake lock (`UnifiedPushBridge.beginWake`) → JNI
+  `pushFetchBlocking` (blocking `background_fetch_once(true)`, independent of
+  "Use background connection") → `background_fetch` RPC through the `bg-`
+  round-trip → events surface through the background poller's parked
+  `get_next_event_batch` → existing `bg_notify_incoming` notifications.
+  The job matters because the UnifiedPush connector releases its wake lock
+  when `onMessage` returns and unbinds the service after ~5 s: a bare thread
+  plus wake lock keeps the CPU awake but not the process unfrozen, so once
+  `CoreService` is not running the Android 12+ Cached App Freezer and OEM
+  killers (OriginOS) can freeze it mid-fetch, while JobScheduler keeps the
+  process out of the cached state until `jobFinished`. Pushes arriving during
+  a run coalesce into one follow-up pass (at most 3 passes); a rerun
+  requested after the last pass is rescheduled from the worker's `finally`.
+  `beginWake`/`endWake` wrap the whole worker body in try/finally, so the
+  wake count and lock never leak if starting the core or JNI throws.
+  `last_push_ms` is committed only after a successful fetch (`endWake`),
+  before the lock is released. If the system stops the job early,
+  `onStopJob` calls JNI `stopFetch` (`Accounts::stop_background_fetch`),
+  interrupts the worker and asks for a reschedule.
 - **Core surface** — the vendored core already exposed everything needed
   (`set_push_device_token`, `background_fetch`/`stop_background_fetch` in
   core + JSON-RPC); the shell calls the accounts Arc directly via the
