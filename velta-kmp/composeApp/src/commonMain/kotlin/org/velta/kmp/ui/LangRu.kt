@@ -765,6 +765,7 @@ internal object LangRu {
         "iroh relay: helps Beam and peer-to-peer transfers" to "Релей iroh: помогает Beam и прямым передачам",
         "just now" to "только что",
         "last seen {when}" to "был(а) {when}",
+        "local" to "локальный",
         "local device messages" to "сообщения на этом устройстве",
         "member" to "участник",
         "not set up — sign in to configure" to "не настроен — войдите, чтобы настроить",

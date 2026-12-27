@@ -118,6 +118,9 @@ const get = (name) => directives.find(([k]) => k === name)
 get('script-src').push("'wasm-unsafe-eval'")
 // User-chosen relays (WebSocket relays setting) are not known at build time.
 get('connect-src').push("https:", "wss:")
+// #795: a local WebSocket proxy on this device (loopback only). Plain ws://
+// to any other host stays blocked.
+get('connect-src').push("ws://127.0.0.1:*", "ws://localhost:*", "ws://[::1]:*")
 if (wsProxy) get('connect-src').push(wsProxy)
 const csp = directives.map(([k, ...v]) => [k, ...v].join(' ')).join('; ')
 html = html.replace(cspMatch[0], cspMatch[1] + csp + cspMatch[3])

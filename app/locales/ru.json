@@ -1915,5 +1915,18 @@
   "Looking for nearby receivers… Start velta receive on the other device and keep both on this Wi-Fi.": "Поиск устройств рядом… Запустите velta receive на другом устройстве и держите оба в одной сети Wi-Fi.",
   "Send to a nearby device with a 6-digit code": "Отправить устройству рядом с 6-значным кодом",
   "Rescan": "Повторить поиск",
-  "6-digit code on both devices:": "6-значный код на обоих устройствах:"
+  "6-digit code on both devices:": "6-значный код на обоих устройствах:",
+  "Works: the relay answered.": "Работает: релей ответил.",
+  "The proxy refused the invite. It is missing, invalid, expired or revoked: add the proxy again from its invite link.": "Прокси отклонил приглашение. Оно отсутствует, недействительно, истекло или отозвано: добавьте прокси заново по ссылке-приглашению.",
+  "The browser blocked access to this device's local network. Allow it for this site in the browser's site settings, then test again.": "Браузер запретил доступ к локальной сети этого устройства. Разрешите его для этого сайта в настройках сайта в браузере и проверьте снова.",
+  "Timed out: the relay did not answer in time.": "Время ожидания истекло: релей не ответил вовремя.",
+  "Connected, but this is not a Velta WebSocket proxy.": "Соединение установлено, но это не WebSocket-прокси Velta.",
+  "Unreachable: nothing answered at this address. For a local proxy, check that it is running on this device.": "Недоступен: по этому адресу никто не ответил. Если это локальный прокси, проверьте, что он запущен на этом устройстве.",
+  "Local proxies on this device use ws://127.0.0.1:PORT, ws://localhost:PORT or ws://[::1]:PORT.": "Локальные прокси на этом устройстве указываются как ws://127.0.0.1:PORT, ws://localhost:PORT или ws://[::1]:PORT.",
+  "The browser may ask to allow access to this device's local network before it connects to a local proxy.": "Браузер может попросить разрешить доступ к локальной сети этого устройства, прежде чем подключиться к локальному прокси.",
+  "Relay domain or local proxy address": "Домен релея или адрес локального прокси",
+  "local": "локальный",
+  "Testing…": "Проверка…",
+  "Enter a different domain, or a local proxy such as ws://127.0.0.1:8641": "Введите другой домен или локальный прокси, например ws://127.0.0.1:8641",
+  "Enter a domain, or a local proxy such as ws://127.0.0.1:8641": "Введите домен или локальный прокси, например ws://127.0.0.1:8641"
 }

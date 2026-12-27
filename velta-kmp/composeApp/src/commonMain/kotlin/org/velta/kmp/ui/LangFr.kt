@@ -765,6 +765,7 @@ internal object LangFr {
         "iroh relay: helps Beam and peer-to-peer transfers" to "Relais iroh : aide Beam et les transferts pair à pair",
         "just now" to "à l'instant",
         "last seen {when}" to "vu {when}",
+        "local" to "local",
         "local device messages" to "messages locaux de l'appareil",
         "member" to "membre",
         "not set up — sign in to configure" to "non configuré — connectez-vous pour le configurer",

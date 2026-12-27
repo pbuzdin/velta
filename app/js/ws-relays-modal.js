@@ -1,22 +1,46 @@
 // PWA websocket relays settings modal. Loaded on first open (app.js).
 import { escapeHtml } from "./format.js";
 import { t } from "./i18n.js";
-import { activeWsRelay, addWsRelay, editWsRelay, listWsRelays, removeWsRelay, useWsRelay, wsProxyUrl } from "./ws-relays.js";
+import {
+  activeWsRelay, addWsRelay, editWsRelay, isLocalRelay, listWsRelays, loopbackPermissionState,
+  removeWsRelay, testWsRelay, useWsRelay, wsProxyUrl,
+} from "./ws-relays.js";
+
+/** User-facing text for a testWsRelay() result state. */
+export function relayTestMessage(state) {
+  switch (state) {
+    case "ok": return t("Works: the relay answered.");
+    case "invite-refused": return t("The proxy refused the invite. It is missing, invalid, expired or revoked: add the proxy again from its invite link.");
+    case "device-limit": return t("This invite has reached its device limit. Ask the proxy owner for a new link, or to free a device.");
+    case "permission-denied": return t("The browser blocked access to this device's local network. Allow it for this site in the browser's site settings, then test again.");
+    case "timeout": return t("Timed out: the relay did not answer in time.");
+    case "bad-answer": return t("Connected, but this is not a Velta WebSocket proxy.");
+    default: return t("Unreachable: nothing answered at this address. For a local proxy, check that it is running on this device.");
+  }
+}
+
+const LOCAL_NOTE = "Local proxies on this device use ws://127.0.0.1:PORT, ws://localhost:PORT or ws://[::1]:PORT.";
+const LOCAL_PERMISSION_NOTE = "The browser may ask to allow access to this device's local network before it connects to a local proxy.";
 
 export async function showWsRelaysModal() {
   const { showModal, toast } = await import("./ui.js");
   const body = document.createElement("div");
+  body.className = "ws-relays";
   body.innerHTML = `
-    <p style="font-size:14.5px;line-height:1.5;margin-bottom:8px">${escapeHtml(t("Mail in this browser tunnels through the relay marked in use. Switching reloads the page."))}</p>
-    <div class="modal-list" data-relay-list style="max-height:220px;overflow:auto"></div>
-    <form data-relay-form style="display:flex;gap:8px;margin:10px 0 0">
-      <input class="text-field" data-relay-input required placeholder="relay.example.org" autocomplete="off" inputmode="url" autocapitalize="none" spellcheck="false" style="flex:1">
+    <p class="ws-relays-intro">${escapeHtml(t("Mail in this browser tunnels through the relay marked in use. Switching reloads the page."))}</p>
+    <div class="modal-list" data-relay-list></div>
+    <form data-relay-form class="ws-relays-form">
+      <input class="text-field" data-relay-input required placeholder="relay.example.org" autocomplete="off" inputmode="url" autocapitalize="none" spellcheck="false" aria-label="${escapeHtml(t("Relay domain or local proxy address"))}">
       <button type="submit" class="btn-text" data-relay-save>${escapeHtml(t("Add"))}</button>
-    </form>`;
+    </form>
+    <p class="ws-relays-hint">${escapeHtml(t(LOCAL_NOTE))}</p>
+    <p class="ws-relays-hint" data-relay-permission hidden>${escapeHtml(t(LOCAL_PERMISSION_NOTE))}</p>`;
   const listEl = body.querySelector("[data-relay-list]");
   const input = body.querySelector("[data-relay-input]");
   const saveBtn = body.querySelector("[data-relay-save]");
+  const permNote = body.querySelector("[data-relay-permission]");
   let editing = null;
+  const results = new Map();
 
   const changed = (before, fn) => {
     const result = fn();
@@ -27,41 +51,93 @@ export async function showWsRelaysModal() {
     return result;
   };
 
+  // Ask for local network access from this click, before the page reloads
+  // and the worker opens its sockets to the local proxy. The test connection
+  // is what makes the browser show its prompt; unsupported browsers skip it.
+  const prepareLocal = async (id) => {
+    if (!isLocalRelay(id)) return;
+    const state = await loopbackPermissionState();
+    if (state === "unsupported" || state === "granted") return;
+    if (state === "denied") { toast(relayTestMessage("permission-denied"), 6000); return; }
+    permNote.hidden = false;
+    await testWsRelay(id, { timeoutMs: 15000 });
+  };
+
   const render = () => {
     listEl.replaceChildren();
     const active = activeWsRelay();
-    for (const host of listWsRelays()) {
+    const relays = listWsRelays();
+    permNote.hidden = !relays.some(isLocalRelay) || permNote.dataset.asked !== "1";
+    for (const host of relays) {
       const item = document.createElement("div");
-      item.className = "info-row";
-      item.innerHTML = `<span class="v">${escapeHtml(host)}${host === active ? ` <span style="opacity:.55">(${escapeHtml(t("in use"))})</span>` : ""}</span>`;
+      item.className = "info-row ws-relay-row";
+      const local = isLocalRelay(host);
+      item.innerHTML = `<span class="v ws-relay-name">${escapeHtml(host)}${local ? ` <span class="ws-relay-tag">${escapeHtml(t("local"))}</span>` : ""}${host === active ? ` <span class="ws-relay-active">(${escapeHtml(t("in use"))})</span>` : ""}</span>`;
+      if (host === active) item.setAttribute("aria-current", "true");
+      const actions = document.createElement("span");
+      actions.className = "ws-relay-actions";
       const btn = (label, click) => {
         const b = document.createElement("button");
         b.type = "button";
         b.className = "btn-text";
         b.textContent = label;
         b.addEventListener("click", click);
-        item.appendChild(b);
+        actions.appendChild(b);
+        return b;
       };
-      if (host !== active) btn(t("Use"), () => changed(wsProxyUrl(), () => useWsRelay(host)));
+      const status = document.createElement("div");
+      status.className = "ws-relay-status";
+      status.setAttribute("role", "status");
+      const showResult = (state) => {
+        status.textContent = relayTestMessage(state);
+        status.classList.toggle("is-ok", state === "ok");
+        status.classList.toggle("is-bad", state !== "ok");
+      };
+      const testBtn = btn(t("Test"), async () => {
+        testBtn.disabled = true;
+        status.classList.remove("is-ok", "is-bad");
+        if (local && (await loopbackPermissionState()) === "prompt") {
+          permNote.dataset.asked = "1";
+          permNote.hidden = false;
+        }
+        status.textContent = t("Testing…");
+        let state;
+        try { state = await testWsRelay(host); } catch { state = "unreachable"; }
+        results.set(host, state);
+        testBtn.disabled = false;
+        if (status.isConnected) showResult(state);
+      });
+      if (host !== active) {
+        btn(t("Use"), async () => {
+          const before = wsProxyUrl();
+          await prepareLocal(host);
+          changed(before, () => useWsRelay(host));
+          render();
+        });
+      }
       btn(t("Edit"), () => {
         editing = host;
         input.value = host;
         saveBtn.textContent = t("Save");
         input.focus();
       });
-      if (listWsRelays().length > 1) {
+      if (relays.length > 1) {
         btn(t("Remove"), () => {
           changed(wsProxyUrl(), () => removeWsRelay(host));
+          results.delete(host);
           if (editing === host) { editing = null; saveBtn.textContent = t("Add"); input.value = ""; }
           render();
         });
       }
+      item.appendChild(actions);
+      if (results.has(host)) showResult(results.get(host));
+      item.appendChild(status);
       listEl.appendChild(item);
     }
   };
   render();
   showModal({ title: "WebSocket relays", body });
-  body.querySelector("[data-relay-form]").addEventListener("submit", (e) => {
+  body.querySelector("[data-relay-form]").addEventListener("submit", async (e) => {
     e.preventDefault();
     const before = wsProxyUrl();
     if (editing) {
@@ -69,7 +145,7 @@ export async function showWsRelaysModal() {
       const next = editWsRelay(from, input.value);
       editing = null;
       saveBtn.textContent = t("Add");
-      if (!next) { toast(t("Enter a different domain, e.g. relay.example.org")); return; }
+      if (!next) { toast(t("Enter a different domain, or a local proxy such as ws://127.0.0.1:8641")); return; }
       input.value = "";
       if (wsProxyUrl() !== before) {
         toast(t("Relay changed, reloading"));
@@ -80,8 +156,10 @@ export async function showWsRelaysModal() {
       return;
     }
     const host = addWsRelay(input.value);
-    if (!host) { toast(t("Enter a domain, e.g. relay.example.org")); return; }
+    if (!host) { toast(t("Enter a domain, or a local proxy such as ws://127.0.0.1:8641")); return; }
     input.value = "";
+    // A newly added local proxy that becomes active: ask from this submit click.
+    if (isLocalRelay(host) && activeWsRelay() === host) await prepareLocal(host);
     if (wsProxyUrl() !== before) {
       toast(t("Relay changed, reloading"));
       setTimeout(() => location.reload(), 400);
