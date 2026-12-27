@@ -1911,14 +1911,17 @@ class AppModel(
         val client = RpcClient(
             spawned,
             log = { line -> println("velta-kmp: $line") },
-            onDead = { onCoreDead() },
+            // A dead core reports twice (the RPC reader and, a few failed
+            // polls later, its event loop). Once a reconnect has attached a new
+            // core, the old one's late report must not kill the new session.
+            onDead = { if (core != null && transport === spawned) onCoreDead() },
         )
         val veltaCore = VeltaCore(client)
         core = veltaCore
         veltaCore.startEventLoop(
             scope,
             onEvent = { event -> handleEvent(event) },
-            onStopped = { onCoreDead() },
+            onStopped = { if (core === veltaCore) onCoreDead() },
         )
         return veltaCore
     }
@@ -7745,9 +7748,32 @@ class AppModel(
                 loadedFromIdx = from
                 hasMoreMessages = from > 0
                 loadingOlder = false
-                pendingPrependCount = older.size
-                // Page-before-window prepend: sort the page only (#507).
-                chatMessages = older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages
+                // The guard drops before pendingPrependCount shows, so a scroll
+                // can start the next page while this one is not prepended yet.
+                // Merge under the prepend lock and skip rows already there, so
+                // whichever page lands second keeps the other's rows (#511).
+                val sortedOlder = older.sortedBy { it.sortTimestamp ?: it.timestamp }
+                synchronized(prependLock) {
+                    val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
+                    val fresh = sortedOlder.filter { it.id !in loadedIds }
+                    pendingPrependCount = older.size
+                    // Page-before-window prepend: sort the page only (#507).
+                    if (fresh.isNotEmpty()) {
+                        // A later (even older) page may already sit in front:
+                        // insert before the first row newer than this page.
+                        val current = chatMessages
+                        val newest = fresh.last()
+                        fun key(m: MessageObject) = m.sortTimestamp ?: m.timestamp
+                        var at = current.indexOfFirst {
+                            key(it) > key(newest) || (key(it) == key(newest) && it.id > newest.id)
+                        }
+                        if (at < 0) {
+                            val last = current.lastOrNull()
+                            at = if (last != null && (key(newest) > key(last) || (key(newest) == key(last) && newest.id > last.id))) current.size else 0
+                        }
+                        chatMessages = current.subList(0, at) + fresh + current.subList(at, current.size)
+                    }
+                }
                 watchDash(older, current.chatId, current.isGroup)
                 if (current.isGroup) loadSenderNames(veltaCore, id, older)
             } catch (t: Throwable) {
