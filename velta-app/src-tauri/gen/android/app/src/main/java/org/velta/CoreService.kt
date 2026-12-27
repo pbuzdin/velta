@@ -176,7 +176,10 @@ class CoreService : Service() {
         @JvmStatic
         fun sync(context: Context) {
             BackgroundFetchJob.sync(context)
-            if (!UnifiedPushBridge.fallbackEnabled(context)) {
+            // A push wake fetches under this service when it runs: the stop
+            // waits until all wakes finish (UnifiedPushBridge.endWake calls
+            // sync again once wakesInFlight drops to 0).
+            if (!UnifiedPushBridge.fallbackEnabled(context) && !UnifiedPushBridge.wakeInFlight()) {
                 context.stopService(Intent(context, CoreService::class.java))
                 return
             }

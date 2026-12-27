@@ -19,12 +19,12 @@ import org.unifiedpush.android.connector.data.ResolvedDistributor
 // org.unifiedpush.android.connector.PUSH_EVENT intent filter.
 class UnifiedPushService : PushService() {
     // JNI exports implemented in lib.rs
-    // (Java_org_velta_UnifiedPushService_*). VeltaApp loads velta_app.so in
-    // every process and VeltaCore.ensureStarted brings the core up on a
-    // cold start (process killed, push arrives); callers still catch
-    // UnsatisfiedLinkError.
+    // (Java_org_velta_UnifiedPushService_*, in push.rs). The push fetch itself
+    // runs in PushFetchJob (Java_org_velta_PushFetchJob_*).
+    // VeltaApp loads velta_app.so in every process and VeltaCore.ensureStarted
+    // brings the core up on a cold start (process killed, push arrives);
+    // callers still catch UnsatisfiedLinkError.
     private external fun pushEndpointReceived(token: String)
-    private external fun pushWakeup()
     private external fun pushRegistrationFailed()
     private external fun pushUnregistered()
 
@@ -60,19 +60,14 @@ class UnifiedPushService : PushService() {
             Log.w(TAG, "push received without a configured distributor - ignoring")
             return
         }
-        // #140: last push time for Settings → Push notifications.
-        UnifiedPushBridge.prefs(this).edit()
-            .putLong(UnifiedPushBridge.KEY_LAST_PUSH, System.currentTimeMillis()).apply()
-        VeltaCore.syncPushState(this)
-        // Cold process: start the core first, the wake-up waits for it.
-        CoreService.sync(this)
-        if (!VeltaCore.ensureStarted(this, UnifiedPushBridge.pushWakeEnabled(this))) {
-            Log.w(TAG, "push received but the core is not running")
-        }
-        try {
-            pushWakeup()
-        } catch (e: UnsatisfiedLinkError) {
-            Log.e(TAG, "native lib not loaded - core not running", e)
+        // Hand the fetch to a one-shot JobScheduler job (expedited on API
+        // 31+): the connector unbinds this service ~5 s after onMessage
+        // returns, and a job keeps the process out of the cached/frozen
+        // state until the fetch finishes, unlike a bare worker thread plus
+        // wake lock. The job holds the wake lock, coalesces bursts and
+        // stamps last_push_ms only after a fetch that actually ran.
+        if (!PushFetchJob.schedule(applicationContext)) {
+            Log.w(TAG, "push received but the push fetch job could not be scheduled")
         }
     }
 
@@ -102,7 +97,6 @@ class UnifiedPushService : PushService() {
 
     companion object {
         private const val TAG = "UnifiedPushService"
-
         // VAPID public key identifying the application server (the chatmail
         // push relay) to the UnifiedPush push server. 🐴 a self-hosted relay
         // whose notifier uses a different VAPID keypair must pass

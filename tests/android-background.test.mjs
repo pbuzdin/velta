@@ -65,7 +65,7 @@ test("explicit UnifiedPush wakes do not depend on periodic fallback preference",
   assert.match(fetch, /!notify_prefs_snapshot\(\)\.use_bg_connection && !allow_without_background_connection/);
   const headless = lib.slice(lib.indexOf("fn Java_org_velta_VeltaCore_startHeadless"), lib.indexOf("fn Java_org_velta_VeltaCore_isRunning"));
   assert.match(headless, /allow_without_background_connection == 0/);
-  assert.match(rs("push.rs"), /background_fetch_once\(true\)/);
+  assert.match(rs("push.rs"), /pushFetchBlocking[\s\S]*background_fetch_once\(true\)/);
   assert.match(lib, /background_fetch_once\(false\)/);
   assert.match(lib, /fn bg_kick_due_now\(\)[\s\S]*!notify_prefs_snapshot\(\)\.use_bg_connection/);
   assert.match(read("BackgroundFetchJob.kt"), /BgPrefs\.backgroundConnectionEnabled\(context\)/);
@@ -85,6 +85,75 @@ test("push endpoint and health survive process restarts from Android prefs", () 
   assert.match(rust, /PUSH_ENDPOINT_SET\.store/);
   assert.match(rust, /LAST_PUSH_SECS\.store/);
   assert.match(rs("lib.rs"), /restore_persisted_state\(\)/);
+});
+
+test("push wake stamps after fetch, drops protection before service sync, and keys health off lastPush", () => {
+  const policy = read("BackgroundPolicy.kt");
+  assert.match(policy, /now - lastPush/);
+  assert.doesNotMatch(policy, /maxOf\(lastEndpoint, lastPush\)/);
+
+  const bridge = read("UnifiedPushBridge.kt");
+  const fresh = bridge.slice(bridge.indexOf("fun pushFreshSince("), bridge.indexOf("fun healthyUntil("));
+  assert.match(fresh, /getLong\(KEY_LAST_PUSH, 0L\)/);
+  assert.doesNotMatch(fresh, /KEY_LAST_ENDPOINT/);
+
+  const end = bridge.slice(bridge.indexOf("fun endWake("), bridge.indexOf("fun restoreState("));
+  const stamp = end.indexOf("putLong(KEY_LAST_PUSH");
+  const commit = end.indexOf(".commit()");
+  const decrement = end.indexOf("wakesInFlight - 1");
+  const release = end.indexOf("wakeLock?.release()");
+  const sync = end.indexOf("CoreService.sync(context)");
+  assert.ok(end.indexOf("if (fetched)") > -1 && end.indexOf("if (fetched)") < stamp, "stamp gated on fetched");
+  assert.ok(stamp > -1 && commit > stamp, "synchronous commit after stamp");
+  assert.ok(decrement > commit && release > decrement && sync > release, "decrement and release before service sync");
+  assert.doesNotMatch(bridge, /AtomicInteger/);
+
+  const service = read("UnifiedPushService.kt");
+  const onMessage = service.slice(service.indexOf("override fun onMessage"), service.indexOf("override fun onRegistrationFailed"));
+  assert.doesNotMatch(onMessage, /KEY_LAST_PUSH/, "no pre-fetch stamp on receipt");
+  // onMessage only hands the push to the job: no thread, no wake of its own.
+  assert.match(onMessage, /PushFetchJob\.schedule\(applicationContext\)/);
+  assert.doesNotMatch(onMessage, /Thread\(|beginWake|pushFetchBlocking/);
+  assert.doesNotMatch(service, /external fun pushFetchBlocking/);
+
+  const job = read("PushFetchJob.kt");
+  const begin = job.indexOf("UnifiedPushBridge.beginWake(appCtx)");
+  const tryIdx = job.indexOf("try {", job.indexOf("var began = false"));
+  assert.ok(begin > -1 && tryIdx > -1 && tryIdx < begin, "beginWake inside the worker try");
+  assert.ok(begin < job.indexOf("CoreService.sync(appCtx)"), "wake in flight before CoreService.sync");
+  const fin = job.indexOf("} finally {");
+  const endWake = job.indexOf("UnifiedPushBridge.endWake(appCtx, anyDone)");
+  assert.ok(fin > -1 && endWake > fin, "endWake in finally so the wake never leaks");
+  assert.match(job, /anyDone = anyDone \|\| done/);
+  assert.match(job, /"velta-push-wake"/);
+  assert.match(job, /const val JOB_ID = 0x564E/);
+  assert.doesNotMatch(read("BackgroundFetchJob.kt"), /0x564E/);
+  // Bursts coalesce into a follow-up pass, bounded by MAX_PASSES.
+  assert.match(job, /if \(active\) \{\s*rerunRequested = true\s*return true/);
+  assert.match(job, /MAX_PASSES = 3/);
+  // Expedited on API 31+, plain fallback.
+  assert.match(job, /SDK_INT >= 31[\s\S]*setExpedited\(true\)[\s\S]*catch \(t: RuntimeException\)[\s\S]*setOverrideDeadline\(0\)/);
+  // The finish-window race: a rerun requested after the loop's last check
+  // is picked up in finally and passed to jobFinished.
+  const tail = job.slice(fin, job.indexOf("override fun onStopJob"));
+  assert.match(tail, /synchronized\(lock\) \{[\s\S]*rerunRequested && passes < MAX_PASSES/);
+  assert.match(tail, /jobFinished\(params, needsReschedule\)/);
+  const stop = job.slice(job.indexOf("override fun onStopJob"));
+  assert.match(stop, /stopFetch\(\)/);
+  assert.match(stop, /interrupt\(\)/);
+  assert.match(stop, /return true/);
+
+  const manifest = readFileSync(new URL("../../../AndroidManifest.xml", kt), "utf8");
+  assert.match(manifest, /android:name="\.PushFetchJob"\s*android:exported="false"\s*android:permission="android\.permission\.BIND_JOB_SERVICE"/);
+  assert.match(bridge, /context\.applicationContext\.getSystemService\(Context\.POWER_SERVICE\)/);
+
+  const rust = rs("push.rs");
+  const fetchFn = rust.slice(rust.indexOf("fn Java_org_velta_PushFetchJob_pushFetchBlocking"), rust.indexOf("Java_org_velta_PushFetchJob_stopFetch"));
+  assert.ok(fetchFn.length > 0, "push fetch JNI lives on PushFetchJob");
+  assert.match(fetchFn, /tokio::time::timeout\(max, crate::background_fetch_once\(true\)\)/);
+  assert.match(rust, /fn Java_org_velta_PushFetchJob_stopFetch[\s\S]*stop_background_fetch\(\)/);
+  assert.doesNotMatch(rust, /Java_org_velta_UnifiedPushService_pushFetchBlocking/);
+  assert.doesNotMatch(rust, /push_wakeup_impl|Java_org_velta_UnifiedPushService_pushWakeup/);
 });
 
 test("push off and unregister clear the core token and relay metadata", () => {
@@ -128,7 +197,11 @@ test("cold start: VeltaApp loads the library; every entry point starts the core"
   assert.match(read("CoreService.kt"), /VeltaCore\.ensureStarted\(this\)/);
   const push = read("UnifiedPushService.kt");
   const onMessage = push.slice(push.indexOf("override fun onMessage"), push.indexOf("override fun onRegistrationFailed"));
-  assert.ok(onMessage.indexOf("VeltaCore.ensureStarted") < onMessage.indexOf("pushWakeup()"), "core before wake-up");
+  assert.match(onMessage, /PushFetchJob\.schedule\(applicationContext\)/, "push fetch runs in the job");
+  const job = read("PushFetchJob.kt");
+  const wakeIdx = job.indexOf("pushFetchBlocking(PUSH_FETCH_MAX_SECS)");
+  assert.ok(wakeIdx > 0, "push fetch runs");
+  assert.ok(job.indexOf("VeltaCore.ensureStarted") > 0 && job.indexOf("VeltaCore.ensureStarted") < wakeIdx, "core before wake-up");
   assert.match(read("BackgroundFetchJob.kt"), /VeltaCore\.ensureStarted\(this\)/);
   const alarm = read("ScheduledAlarm.kt");
   const recv = alarm.slice(alarm.indexOf("class ScheduledAlarmReceiver"));

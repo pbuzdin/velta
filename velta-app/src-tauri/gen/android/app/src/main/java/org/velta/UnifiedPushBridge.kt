@@ -64,16 +64,74 @@ object UnifiedPushBridge {
             p.getString(KEY_REG_FAILED, "").isNullOrEmpty()
     }
 
-    fun pushFreshSince(context: Context): Long {
-        val p = prefs(context)
-        return maxOf(
-            p.getLong(KEY_LAST_ENDPOINT, 0L),
-            p.getLong(KEY_LAST_PUSH, 0L),
-        )
-    }
+    /** Last completed push fetch (not last endpoint receipt): Rust's
+     *  LAST_PUSH_SECS and the health check both key off real delivery. */
+    fun pushFreshSince(context: Context): Long =
+        prefs(context).getLong(KEY_LAST_PUSH, 0L)
 
     fun healthyUntil(context: Context): Long =
         pushFreshSince(context) + BackgroundPolicy.PUSH_FRESH_MS
+
+    // One non-refcounted wake lock shared by all in-flight wakes under
+    // wakeGuard: a fresh acquire() refreshes the timeout without stacking
+    // references, and the last endWake releases it before re-syncing
+    // CoreService (so CoreService.sync sees wakeInFlight() == false).
+    private const val PUSH_WAKE_TIMEOUT_MS = 70_000L
+    private val wakeGuard = Any()
+    private var wakesInFlight = 0
+
+    @Volatile
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+
+    fun wakeInFlight(): Boolean = synchronized(wakeGuard) { wakesInFlight > 0 }
+
+    fun beginWake(context: Context) {
+        synchronized(wakeGuard) {
+            if (wakeLock == null) {
+                // Application context: the lock object must never pin a Service.
+                val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                wakeLock = pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "velta:push-wake")
+                    ?.apply { setReferenceCounted(false) }
+            }
+            try {
+                wakeLock?.acquire(PUSH_WAKE_TIMEOUT_MS)
+            } catch (_: Throwable) {
+            }
+            wakesInFlight++
+        }
+    }
+
+    fun endWake(context: Context, fetched: Boolean) {
+        try {
+            if (fetched) {
+                // Synchronous commit under the wake lock, after the fetch:
+                // a failed/frozen fetch never stamps freshness.
+                prefs(context).edit()
+                    .putLong(KEY_LAST_PUSH, System.currentTimeMillis())
+                    .commit()
+                VeltaCore.syncPushState(context)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "push stamp failed: $t")
+        }
+        val lastWake = synchronized(wakeGuard) {
+            wakesInFlight = (wakesInFlight - 1).coerceAtLeast(0)
+            if (wakesInFlight == 0) {
+                try {
+                    wakeLock?.release()
+                } catch (_: Throwable) {
+                }
+            }
+            wakesInFlight == 0
+        }
+        if (lastWake) {
+            try {
+                CoreService.sync(context)
+            } catch (t: Throwable) {
+                Log.w(TAG, "post-wake service sync failed: $t")
+            }
+        }
+    }
 
     /** Native process state restored without exposing the endpoint in the UI status. */
     @JvmStatic

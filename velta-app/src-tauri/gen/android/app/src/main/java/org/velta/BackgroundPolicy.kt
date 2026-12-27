@@ -33,10 +33,12 @@ object BackgroundPolicy {
         registrationFailed: Boolean,
         now: Long,
     ): Boolean {
-        if (optedOut || selectedDistributor.isNullOrEmpty() || registrationFailed || lastEndpoint <= 0) {
+        if (optedOut || selectedDistributor.isNullOrEmpty() || registrationFailed || lastEndpoint <= 0 || lastPush <= 0) {
             return false
         }
-        val age = now - maxOf(lastEndpoint, lastPush)
+        // Freshness is last completed push fetch: an endpoint receipt alone
+        // never disarms the fallback when no push has actually fetched.
+        val age = now - lastPush
         return age in 0 until PUSH_FRESH_MS
     }
 }

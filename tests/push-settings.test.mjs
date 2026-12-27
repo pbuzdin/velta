@@ -90,15 +90,15 @@ test("drawer section is a native <details>, Android-only, wired in app.js; shell
   const lib = readFileSync(new URL("../velta-app/src-tauri/src/lib.rs", import.meta.url), "utf8");
   for (const c of ["push_status", "push_select", "push_off"]) assert.match(lib, new RegExp(`\\b${c}\\b.*share_text`));
   const svc = readFileSync(new URL("../velta-app/src-tauri/gen/android/app/src/main/java/org/velta/UnifiedPushService.kt", import.meta.url), "utf8");
+  const bridge = readFileSync(new URL("../velta-app/src-tauri/gen/android/app/src/main/java/org/velta/UnifiedPushBridge.kt", import.meta.url), "utf8");
   assert.match(svc, /UnifiedPushBridge\.optedOut\(context\)/);
-  assert.match(svc, /KEY_LAST_PUSH/);
+  assert.match(bridge, /KEY_LAST_PUSH/);
   assert.match(svc, /KEY_REG_FAILED/);
   const newEndpoint = svc.slice(svc.indexOf("override fun onNewEndpoint"), svc.indexOf("override fun onMessage"));
   assert.match(newEndpoint, /KEY_REG_FAILED/);
   const failed = svc.slice(svc.indexOf("override fun onRegistrationFailed"), svc.indexOf("override fun onUnregistered"));
   assert.match(failed, /reason\.name/);
   assert.match(failed, /KEY_REG_FAILED/);
-  const bridge = readFileSync(new URL("../velta-app/src-tauri/gen/android/app/src/main/java/org/velta/UnifiedPushBridge.kt", import.meta.url), "utf8");
   assert.match(bridge, /KEY_REG_FAILED/);
   assert.match(bridge, /"registration"/);
   assert.match(bridge, /"registrationError"/);
