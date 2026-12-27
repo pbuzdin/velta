@@ -1124,7 +1124,9 @@ Outgoing messages show where they are in the pipeline:
   Delta Chat client renders the note right inside the reaction chip with no
   chat-history clutter. Broadcast channels allow standard emojis only.
   Legacy notes from older Velta builds with the `Chat-Reaction-Note` header
-  still render on their reaction chips in Velta.
+  still render on their reaction chips in Velta. Chips with a note show no
+  count number; plain reaction chips show a count only when more than one
+  person reacted.
 
 Long-press/right-click one of your own messages and pick **Resend** to push
 the same message through the pipeline again — useful when the recipient says

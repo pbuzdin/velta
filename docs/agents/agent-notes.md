@@ -624,3 +624,24 @@ do-not-regress rules; dates mark when the lesson was learned.
   GitHub Pages at `https://pbuzdin.github.io/velta-packages/{linux,termux}/`
   (every 15 min; `amd64` for Debian/Ubuntu with `Depends: libdbus-1-3`,
   `aarch64` for Termux; verifies Docker `apt install` and `/system/bin/linker64`).
+
+- **Releases / KMP all-platform preview (`kmp-*`):** `release.yml` is the Tauri
+  release path (`v*` tag push builds Android APK + Windows + macOS + Linux and
+  creates the release with `.github/release-notes/<tag>.md` prepended to the
+  conventional-commit list; manual dispatch refuses an existing tag). Tags
+  are lightweight on the merged master commit (`v1.5.16` and
+  `kmp-1.1.1-preview` share `ab3c159`). `build-kmp.yml` has no tag trigger and
+  no GitHub Release job: KMP desktop jobs (`velta-kmp-linux-x64`,
+  `velta-kmp-windows-x64`, `velta-kmp-macos-arm64` folder zips, no macOS x64)
+  build only on `workflow_dispatch`. To ship a KMP preview for all platforms at
+  the same commit as a Tauri release: merge the release-notes PR first, push
+  lightweight `vX.Y.Z` and `kmp-<versionName>` tags on that merged master
+  commit, let `release.yml` run from `v*` and run
+  `gh workflow run build-kmp.yml --ref <kmp-tag>` in parallel, then
+  `gh release create kmp-... --prerelease --latest=false` with the minified
+  release APK `velta-kmp-arm64-release-apk` (fallback-signed by the committed
+  `debug.keystore`, so it installs over older KMP previews) plus the three
+  desktop zips and `SHA256SUMS.txt`. Never omit `--latest=false` on `kmp-*` or
+  `cli-*` releases: GitHub has one `/releases/latest` slot per repo, and desktop
+  `releases/latest/download/latest.json` + `version.txt` update checks break
+  if a CLI or KMP release takes it (this is what happened to `cli-v1.0.1`).
