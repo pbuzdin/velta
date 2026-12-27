@@ -56,16 +56,6 @@ def bridge_source(deploy=DEPLOY):
     return body[:end + 1]
 
 
-def is_loopback_bind(addr):
-    import ipaddress
-    if addr == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(addr).is_loopback
-    except ValueError:
-        return False
-
-
 def prepare_state(state_dir):
     state_dir = Path(state_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -181,7 +171,6 @@ def main(argv=None):
     ap.add_argument("command", nargs="?", default="serve", choices=["serve", "invite"])
     ap.add_argument("name", nargs="?", default="")
     ap.add_argument("--port", type=int, default=None)
-    ap.add_argument("--bind", default="127.0.0.1", help="must be a loopback address (default 127.0.0.1)")
     ap.add_argument("--allow", default="", help="comma-separated mail hosts the proxy may reach (required to serve)")
     ap.add_argument("--state-dir", default=None)
     ap.add_argument("--expires", default="")
@@ -191,9 +180,6 @@ def main(argv=None):
     ap.add_argument("--new-invite", action="store_true", help="mint a fresh invite on start")
     a = ap.parse_args(argv)
 
-    if not is_loopback_bind(a.bind) or a.bind not in ("127.0.0.1", "localhost"):
-        print(f"refusing to bind {a.bind}: the local proxy listens on 127.0.0.1 only", file=sys.stderr)
-        return 2
     state_dir = prepare_state(a.state_dir or default_state_dir())
     port = a.port or saved_port(state_dir)
     if not 1 <= port <= 65535:

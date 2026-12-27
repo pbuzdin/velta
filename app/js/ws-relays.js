@@ -29,31 +29,20 @@ export function isLoopbackHost(h) {
 /** Canonical ws:// loopback URL, or null. Accepts ws://loopback[:port][/path]
  *  and a bare loopback host with an explicit port (127.0.0.1:8641). */
 export function canonicalLocalRelay(raw) {
-  let s = String(raw || "").trim();
-  if (!s || s.length > 512 || /[\s\u0000-\u001f\u007f]/.test(s)) return null;
-  let scheme = false;
-  if (/^ws:\/\//i.test(s)) { scheme = true; s = s.slice(5); }
-  else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return null;
-  if (/[?#@\\]/.test(s)) return null;
-  const slash = s.indexOf("/");
-  const authority = (slash < 0 ? s : s.slice(0, slash)).toLowerCase();
-  const path = slash < 0 ? "" : s.slice(slash).replace(/\/+$/, "");
-  if (path && (!/^\/[A-Za-z0-9/._~-]+$/.test(path) || path.includes("//") || /\/\.\.(\/|$)/.test(path))) return null;
-  let host, port = "";
-  const m6 = authority.match(/^\[([0-9a-f:.]+)\](?::(\d*))?$/);
-  if (m6) { host = m6[1]; port = m6[2] ?? ""; if (authority.endsWith(":")) return null; }
-  else {
-    const i = authority.lastIndexOf(":");
-    if (i >= 0) { host = authority.slice(0, i); port = authority.slice(i + 1); if (!port) return null; }
-    else host = authority;
-  }
-  host = host.replace(/\.$/, "");
-  if (!isLoopbackHost(host)) return null;
+  const s = String(raw || "").trim();
+  if (!s || s.length > 512 || /[\s\u0000-\u001f\u007f?#@\\]/.test(s)) return null;
+  const scheme = /^ws:\/\//i.test(s);
+  if (!scheme && /^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return null;
+  let u;
+  try { u = new URL(scheme ? s : `ws://${s}`); } catch { return null; }
+  const host = u.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (u.protocol !== "ws:" || u.username || u.password || !isLoopbackHost(host)) return null;
   // Without ws:// only an explicit port marks a local proxy.
-  if (!scheme && !port) return null;
-  if (port && !/^\d{1,5}$/.test(port)) return null;
-  const p = port ? +port : 80;
-  if (!(p > 0 && p < 65536)) return null;
+  if (!scheme && !u.port) return null;
+  const p = u.port ? +u.port : 80;
+  if (p < 1 || p > 65535) return null;
+  const path = u.pathname.replace(/\/+$/, "");
+  if (path && (!/^\/[A-Za-z0-9/._~-]+$/.test(path) || path.includes("//"))) return null;
   const hostOut = host === "::1" ? "[::1]" : host;
   return `ws://${hostOut}${p === 80 ? "" : `:${p}`}${path}`;
 }
@@ -443,12 +432,12 @@ export async function loopbackPermissionState(nav = globalThis.navigator) {
 }
 
 /** Map what a relay test observed to one result state:
- *  ok | invite-refused | device-limit | permission-denied | timeout | unreachable | bad-answer */
+ *  ok | permission-denied | timeout | unreachable | bad-answer.
+ *  A refused WS handshake (401/403) is hidden by the WebSocket API and reads
+ *  as unreachable (plain HTTP status probing is blocked by CSP/CORS). */
 export function mapRelayTestResult(obs = {}) {
   if (obs.answered) return "ok";
   if (obs.opened) return "bad-answer";
-  if (obs.deviceLimit) return "device-limit";
-  if (obs.inviteRefused) return "invite-refused";
   if (obs.permission === "denied") return "permission-denied";
   if (obs.timedOut) return "timeout";
   return "unreachable";
@@ -469,24 +458,6 @@ export function relayTestName(id, fallback = "") {
     if (r && !isLocalRelay(r) && normalizeHost(r)) return normalizeHost(r);
   }
   return normalizeHost(fallback) || "example.com";
-}
-
-// A refused handshake (401/403) looks like an unreachable proxy to the
-// WebSocket API, which hides the HTTP status. A plain HTTP GET to the same
-// loopback port gets the bridge's refusal status back; it is readable only
-// when the response is not opaque, so failures here just mean "unknown".
-async function refusalStatus(base, timeoutMs) {
-  if (typeof fetch !== "function") return 0;
-  const ctl = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
-  try {
-    const res = await fetch(base.replace(/^ws/, "http") + "/", { signal: ctl?.signal, cache: "no-store" });
-    return res?.status || 0;
-  } catch {
-    return 0;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /** Test one relay from the page (a user click, so the browser may ask for
@@ -524,11 +495,6 @@ export async function testWsRelay(id, { timeoutMs = 6000, name = "" } = {}) {
     ws.onerror = () => finish({ opened });
     ws.onclose = () => finish({ opened });
   });
-  if (local && !obs.answered && !obs.opened) {
-    const st = await refusalStatus(base, 3000);
-    if (st === 401) obs.inviteRefused = true;
-    if (st === 403) obs.deviceLimit = true;
-  }
   obs.permission = permission;
   return mapRelayTestResult(obs);
 }

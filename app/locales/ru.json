@@ -1917,7 +1917,6 @@
   "Rescan": "Повторить поиск",
   "6-digit code on both devices:": "6-значный код на обоих устройствах:",
   "Works: the relay answered.": "Работает: релей ответил.",
-  "The proxy refused the invite. It is missing, invalid, expired or revoked: add the proxy again from its invite link.": "Прокси отклонил приглашение. Оно отсутствует, недействительно, истекло или отозвано: добавьте прокси заново по ссылке-приглашению.",
   "The browser blocked access to this device's local network. Allow it for this site in the browser's site settings, then test again.": "Браузер запретил доступ к локальной сети этого устройства. Разрешите его для этого сайта в настройках сайта в браузере и проверьте снова.",
   "Timed out: the relay did not answer in time.": "Время ожидания истекло: релей не ответил вовремя.",
   "Connected, but this is not a Velta WebSocket proxy.": "Соединение установлено, но это не WebSocket-прокси Velta.",

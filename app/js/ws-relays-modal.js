@@ -10,8 +10,6 @@ import {
 export function relayTestMessage(state) {
   switch (state) {
     case "ok": return t("Works: the relay answered.");
-    case "invite-refused": return t("The proxy refused the invite. It is missing, invalid, expired or revoked: add the proxy again from its invite link.");
-    case "device-limit": return t("This invite has reached its device limit. Ask the proxy owner for a new link, or to free a device.");
     case "permission-denied": return t("The browser blocked access to this device's local network. Allow it for this site in the browser's site settings, then test again.");
     case "timeout": return t("Timed out: the relay did not answer in time.");
     case "bad-answer": return t("Connected, but this is not a Velta WebSocket proxy.");
@@ -40,6 +38,7 @@ export async function showWsRelaysModal() {
   const saveBtn = body.querySelector("[data-relay-save]");
   const permNote = body.querySelector("[data-relay-permission]");
   let editing = null;
+  let permAsked = false;
   const results = new Map();
 
   const changed = (before, fn) => {
@@ -55,19 +54,21 @@ export async function showWsRelaysModal() {
   // and the worker opens its sockets to the local proxy. The test connection
   // is what makes the browser show its prompt; unsupported browsers skip it.
   const prepareLocal = async (id) => {
-    if (!isLocalRelay(id)) return;
+    if (!isLocalRelay(id)) return true;
     const state = await loopbackPermissionState();
-    if (state === "unsupported" || state === "granted") return;
-    if (state === "denied") { toast(relayTestMessage("permission-denied"), 6000); return; }
+    if (state === "unsupported" || state === "granted") return true;
+    if (state === "denied") { toast(relayTestMessage("permission-denied"), 6000); return false; }
+    permAsked = true;
     permNote.hidden = false;
     await testWsRelay(id, { timeoutMs: 15000 });
+    return true;
   };
 
   const render = () => {
     listEl.replaceChildren();
     const active = activeWsRelay();
     const relays = listWsRelays();
-    permNote.hidden = !relays.some(isLocalRelay) || permNote.dataset.asked !== "1";
+    permNote.hidden = !relays.some(isLocalRelay) || !permAsked;
     for (const host of relays) {
       const item = document.createElement("div");
       item.className = "info-row ws-relay-row";
@@ -97,7 +98,7 @@ export async function showWsRelaysModal() {
         testBtn.disabled = true;
         status.classList.remove("is-ok", "is-bad");
         if (local && (await loopbackPermissionState()) === "prompt") {
-          permNote.dataset.asked = "1";
+          permAsked = true;
           permNote.hidden = false;
         }
         status.textContent = t("Testing…");
@@ -108,11 +109,16 @@ export async function showWsRelaysModal() {
         if (status.isConnected) showResult(state);
       });
       if (host !== active) {
-        btn(t("Use"), async () => {
-          const before = wsProxyUrl();
-          await prepareLocal(host);
-          changed(before, () => useWsRelay(host));
-          render();
+        const useBtn = btn(t("Use"), async () => {
+          useBtn.disabled = true;
+          try {
+            if (!(await prepareLocal(host))) return;
+            const before = wsProxyUrl();
+            changed(before, () => useWsRelay(host));
+          } finally {
+            useBtn.disabled = false;
+            render();
+          }
         });
       }
       btn(t("Edit"), () => {

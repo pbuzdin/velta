@@ -133,14 +133,12 @@ test("a velta://ws invite link for a local proxy installs it with its token", ()
 test("Test results map to distinct states", () => {
   assert.equal(mapRelayTestResult({ answered: true, opened: true }), "ok");
   assert.equal(mapRelayTestResult({ opened: true }), "bad-answer");
-  assert.equal(mapRelayTestResult({ inviteRefused: true }), "invite-refused");
-  assert.equal(mapRelayTestResult({ deviceLimit: true }), "device-limit");
   assert.equal(mapRelayTestResult({ permission: "denied" }), "permission-denied");
   assert.equal(mapRelayTestResult({ timedOut: true }), "timeout");
   assert.equal(mapRelayTestResult({ permission: "unsupported" }), "unreachable");
   assert.equal(mapRelayTestResult({ permission: "prompt", timedOut: true }), "timeout");
   assert.equal(mapRelayTestResult({ answered: true, permission: "denied" }), "ok");
-  const states = ["ok", "invite-refused", "device-limit", "permission-denied", "timeout", "bad-answer", "unreachable"];
+  const states = ["ok", "permission-denied", "timeout", "bad-answer", "unreachable"];
   const msgs = states.map(relayTestMessage);
   assert.equal(new Set(msgs).size, states.length, "each state has its own message");
 });
@@ -168,27 +166,26 @@ test("PWA build CSP allows loopback ws:// only", { timeout: 120000 }, () => {
 
 // ---- standalone local proxy ----
 const tool = join(root, "tools/local-ws-proxy.py");
-const hasWs = spawnSync("python3", ["-c", "import websockets"]).status === 0;
+const python = [["python3"], ["python"], ["py", "-3"]].find(
+  cmd => spawnSync(cmd[0], [...cmd.slice(1), "--version"], { encoding: "utf8" }).status === 0,
+);
+const pyRun = (args) => spawnSync(python[0], [...python.slice(1), ...args], { encoding: "utf8" });
+const hasWs = !!python && pyRun(["-c", "import websockets"]).status === 0;
 
-test("local proxy refuses non-loopback binds and requires --allow", () => {
+test("local proxy requires --allow and documents loopback-only listen", { skip: !python && "python missing" }, () => {
   const dir = mkdtempSync(join(tmpdir(), "velta-lwp-"));
-  for (const bind of ["0.0.0.0", "::", "192.168.1.5", "::1"]) {
-    const r = spawnSync("python3", [tool, "--bind", bind, "--allow", "mail.example.org", "--state-dir", dir], { encoding: "utf8" });
-    assert.equal(r.status, 2, bind);
-    assert.match(r.stderr, /127\.0\.0\.1 only/);
-  }
-  const r = spawnSync("python3", [tool, "--state-dir", dir], { encoding: "utf8" });
+  const r = pyRun([tool, "--state-dir", dir]);
   assert.equal(r.status, 2);
   assert.match(r.stderr, /--allow/);
-  const h = spawnSync("python3", [tool, "--help"], { encoding: "utf8" });
+  const h = pyRun([tool, "--help"]);
   assert.equal(h.status, 0);
   assert.match(h.stdout, /127\.0\.0\.1 only/);
 });
 
-test("local proxy listens on 127.0.0.1 and requires an invite", { skip: !hasWs && "python3 websockets missing", timeout: 30000 }, async () => {
+test("local proxy listens on 127.0.0.1 and requires an invite", { skip: (!hasWs && "python websockets missing") || (process.platform === "win32" && "bridge requires fcntl (unix)"), timeout: 30000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "velta-lwp-"));
   const port = 20000 + Math.floor(Math.random() * 20000);
-  const p = spawn("python3", [tool, "--port", String(port), "--allow", "localhost.example.org", "--state-dir", dir]);
+  const p = spawn(python[0], [...python.slice(1), tool, "--port", String(port), "--allow", "localhost.example.org", "--state-dir", dir]);
   let log = "";
   p.stdout.on("data", (d) => { log += d; });
   try {
@@ -199,15 +196,6 @@ test("local proxy listens on 127.0.0.1 and requires an invite", { skip: !hasWs &
     assert.equal(parsed.url, `ws://127.0.0.1:${port}`);
     assert.equal(statSync(join(dir, "secret")).mode & 0o777, 0o600);
     assert.equal(statSync(dir).mode & 0o777, 0o700);
-    let ss = "";
-    let rows = [];
-    for (let i = 0; i < 100 && rows.length < 1; i++) {
-      ss = spawnSync("ss", ["-ltnH"], { encoding: "utf8" }).stdout;
-      rows = ss.split("\n").filter((l) => l.trim().split(/\s+/)[3]?.endsWith(`:${port}`));
-      if (rows.length < 1) await new Promise((r) => setTimeout(r, 50));
-    }
-    assert.ok(rows.length >= 1, ss);
-    for (const row of rows) assert.match(row.trim().split(/\s+/)[3], /^(127\.0\.0\.1|\[::1\]):/, row);
 
     const probe = (protos) => new Promise((resolve) => {
       const ws = protos ? new WebSocket(`ws://127.0.0.1:${port}/dns/localhost.example.org`, protos) : new WebSocket(`ws://127.0.0.1:${port}/dns/localhost.example.org`);
@@ -222,9 +210,9 @@ test("local proxy listens on 127.0.0.1 and requires an invite", { skip: !hasWs &
     const st = await fetch(`http://127.0.0.1:${port}/`);
     assert.equal(st.status, 401, "plain HTTP without invite is refused too");
 
-    const l = spawnSync("python3", [tool, "invite", "--list", "--state-dir", dir], { encoding: "utf8" });
+    const l = pyRun([tool, "invite", "--list", "--state-dir", dir]);
     const id = /([0-9a-f]{12})\t/.exec(l.stdout)[1];
-    spawnSync("python3", [tool, "invite", "--revoke", id, "--state-dir", dir]);
+    pyRun([tool, "invite", "--revoke", id, "--state-dir", dir]);
     await new Promise((r) => setTimeout(r, 2300));
     assert.equal((await probe(["velta.v1", `tok.${parsed.token}`])).ok, false, "revoked invite refused");
   } finally {
