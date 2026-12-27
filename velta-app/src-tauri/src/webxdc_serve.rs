@@ -326,36 +326,11 @@ fn read_archive(app: &tauri::AppHandle, file: &str) -> Option<std::sync::Arc<Vec
 /// not parse counts as no min_api).
 fn manifest_min_api(bytes: &[u8]) -> Option<u64> {
     let s = std::str::from_utf8(bytes).ok()?;
-    for line in s.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix("min_api") else {
-            continue;
-        };
-        let Some(rest) = rest.trim_start().strip_prefix('=') else {
-            continue;
-        };
-        let val = rest.split('#').next().unwrap_or("").trim();
-        return val.parse::<u64>().ok();
-    }
-    None
-}
-
-/// Same icon checks as core Message::get_webxdc_blob: PNG/JPEG only, at most
-/// 4096x4096, otherwise the default icon.
-fn checked_icon(blob: Vec<u8>) -> Vec<u8> {
-    let default = || DEFAULT_ICON.to_vec();
-    let reader = match image::ImageReader::new(std::io::Cursor::new(&blob)).with_guessed_format() {
-        Ok(r) => r,
-        Err(_) => return default(),
-    };
-    match reader.format() {
-        Some(image::ImageFormat::Png) | Some(image::ImageFormat::Jpeg) => {}
-        _ => return default(),
-    }
-    match reader.into_dimensions() {
-        Ok((w, h)) if w <= 4096 && h <= 4096 => blob,
-        _ => default(),
-    }
+    let line = s.lines().map(str::trim).find(|l| {
+        l.strip_prefix("min_api")
+            .is_some_and(|r| r.trim_start().starts_with('='))
+    })?;
+    line.split('=').nth(1)?.split('#').next()?.trim().parse().ok()
 }
 
 /// Resolves one webxdc file locally. Mirrors core Message::get_webxdc_blob;
@@ -371,6 +346,10 @@ async fn local_webxdc_blob(
         return LocalBlob::Bytes(DEFAULT_ICON.to_vec());
     }
     let name = path.strip_prefix('/').unwrap_or(path).to_string();
+    // Icon format/size checks stay in the core (like KMP); avoid local work.
+    if name == "icon.png" || name == "icon.jpg" {
+        return LocalBlob::Fallback;
+    }
     let info = match webxdc_rpc(app, "get_message", serde_json::json!([account, msg])).await {
         Ok(v) => v,
         Err(_) => return LocalBlob::Fallback,
@@ -401,13 +380,7 @@ async fn local_webxdc_blob(
         }
     }
     match read_zip_entry(&archive, &name) {
-        Entry::Found(blob) if name == "icon.png" || name == "icon.jpg" => {
-            LocalBlob::Bytes(checked_icon(blob))
-        }
         Entry::Found(blob) => LocalBlob::Bytes(blob),
-        // A missing icon.png/icon.jpg is an error in the core too, but the
-        // core logs and words it; let it answer.
-        Entry::Missing if name == "icon.png" || name == "icon.jpg" => LocalBlob::Fallback,
         Entry::Missing => LocalBlob::Missing,
         Entry::Unsupported => LocalBlob::Fallback,
     }

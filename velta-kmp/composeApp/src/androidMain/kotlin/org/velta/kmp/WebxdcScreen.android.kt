@@ -161,10 +161,12 @@ private fun configureWebxdc(web: WebView, model: AppModel, msgId: Long, host: St
             // RpcShim.readBlob (unseals encrypted blobs). get_webxdc_blob
             // (base64 JSON) stays as the fallback for the core's special
             // answers and archives the local reader cannot handle.
-            val bytes = when (val local = runBlocking { runCatching { localWebxdcBlob(model, msgId, path) }.getOrDefault(LocalBlob.Fallback) }) {
-                is LocalBlob.Bytes -> local.bytes
-                LocalBlob.Missing -> return notFound()
-                LocalBlob.Fallback -> {
+            // Entry.Unsupported from localWebxdcBlob means "let the core answer".
+            val local = runBlocking { runCatching { localWebxdcBlob(model, msgId, path) }.getOrDefault(WebxdcArchive.Entry.Unsupported) }
+            val bytes = when (local) {
+                is WebxdcArchive.Entry.Found -> local.bytes
+                WebxdcArchive.Entry.Missing -> return notFound()
+                WebxdcArchive.Entry.Unsupported -> {
                     val b64 = runBlocking {
                         runCatching { model.callWebxdcBlob(msgId, path) }.getOrNull()
                     } ?: return notFound()
@@ -283,12 +285,6 @@ private class WebxdcBridge(private val model: AppModel, private val msgId: Long)
     }
 }
 
-private sealed class LocalBlob {
-    class Bytes(val bytes: ByteArray) : LocalBlob()
-    object Missing : LocalBlob()
-    object Fallback : LocalBlob()
-}
-
 /** Decrypted archive of the open instance. */
 private class CachedArchive(val account: Long, val msgId: Long, val path: String, val mtime: Long, val size: Long, val bytes: ByteArray)
 
@@ -311,47 +307,39 @@ private fun coreBlobBytes(path: String): ByteArray? {
     return runCatching { f.readBytes() }.getOrNull()
 }
 
-/** Mirrors core Message::get_webxdc_blob where it can; otherwise Fallback. */
-private suspend fun localWebxdcBlob(model: AppModel, msgId: Long, path: String): LocalBlob {
-    if (path == "__webxdc__/default-icon.png") return LocalBlob.Fallback
-    val core = model.callCore() ?: return LocalBlob.Fallback
-    val acc = model.callAccountId() ?: return LocalBlob.Fallback
+/** Mirrors core Message::get_webxdc_blob where it can; Unsupported = let the core answer. */
+private suspend fun localWebxdcBlob(model: AppModel, msgId: Long, path: String): WebxdcArchive.Entry {
+    val name = WebxdcArchive.normalize(path)
+    // Icons keep the core's format/size checks; skip local read entirely for them.
+    if (name == "__webxdc__/default-icon.png" || name == "icon.png" || name == "icon.jpg") {
+        return WebxdcArchive.Entry.Unsupported
+    }
+    val core = model.callCore() ?: return WebxdcArchive.Entry.Unsupported
+    val acc = model.callAccountId() ?: return WebxdcArchive.Entry.Unsupported
     var archive = cachedArchive?.takeIf { it.account == acc && it.msgId == msgId }
-    val msg = runCatching { core.messages(acc, listOf(msgId)).firstOrNull() }.getOrNull() ?: return LocalBlob.Fallback
-    if (msg.viewType != "Webxdc") return LocalBlob.Fallback
-    var file = msg.file ?: return LocalBlob.Fallback
+    val msg = runCatching { core.messages(acc, listOf(msgId)).firstOrNull() }.getOrNull() ?: return WebxdcArchive.Entry.Unsupported
+    if (msg.viewType != "Webxdc") return WebxdcArchive.Entry.Unsupported
+    var file = msg.file ?: return WebxdcArchive.Entry.Unsupported
     if (!file.startsWith("/")) file = model.callAccountsDir().trimEnd('/') + "/" + file
     val f = java.io.File(file)
     if (archive == null || archive.path != file || archive.mtime != f.lastModified() || archive.size != f.length()) {
         val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { coreBlobBytes(file) }
-            ?: return LocalBlob.Fallback
+            ?: return WebxdcArchive.Entry.Unsupported
         archive = CachedArchive(acc, msgId, file, f.lastModified(), f.length(), bytes)
         cachedArchive = archive
     }
-    val name = WebxdcArchive.normalize(path)
     if (name == "index.html") {
         val manifest = WebxdcArchive.readEntry(archive.bytes, "manifest.toml")
         if (manifest is WebxdcArchive.Entry.Found && manifestMinApi(manifest.bytes) > 1) {
-            return LocalBlob.Bytes("<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.".toByteArray())
+            return WebxdcArchive.Entry.Found("<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.".toByteArray())
         }
     }
-    val isIcon = name == "icon.png" || name == "icon.jpg"
-    return when (val e = WebxdcArchive.readEntry(archive.bytes, name)) {
-        is WebxdcArchive.Entry.Found ->
-            // Icon format/size checks live in the core; let it answer those.
-            if (isIcon) LocalBlob.Fallback else LocalBlob.Bytes(e.bytes)
-        WebxdcArchive.Entry.Missing -> if (isIcon) LocalBlob.Fallback else LocalBlob.Missing
-        WebxdcArchive.Entry.Unsupported -> LocalBlob.Fallback
-    }
+    return WebxdcArchive.readEntry(archive.bytes, name)
 }
 
 private fun manifestMinApi(bytes: ByteArray): Long {
-    for (raw in String(bytes, Charsets.UTF_8).lines()) {
-        val line = raw.trim()
-        if (!line.startsWith("min_api")) continue
-        val rest = line.removePrefix("min_api").trimStart()
-        if (!rest.startsWith("=")) continue
-        return rest.removePrefix("=").substringBefore('#').trim().toLongOrNull() ?: 0L
-    }
-    return 0L
+    val line = String(bytes, Charsets.UTF_8).lineSequence().map(String::trim).firstOrNull {
+        it.startsWith("min_api") && it.removePrefix("min_api").trimStart().startsWith("=")
+    } ?: return 0L
+    return line.substringAfter('=').substringBefore('#').trim().toLongOrNull() ?: 0L
 }
