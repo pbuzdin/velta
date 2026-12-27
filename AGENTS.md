@@ -25,9 +25,16 @@ shipped here:
   scaffold (Grok app-builder output, 2026-10-18); the framework around it
   (React/Vite/Vercel/pglite) was discarded. The full original scaffold is
   kept untracked in `design/` (excluded via `.git/info/exclude`) — do not
-  commit or deploy it. One exception: `design/index.html` is the published
-  design-system page (self-contained snapshot from the main repo's
-  `design/velta-design-system.html`), served at https://velta.cc/design/.
+  commit or deploy it. Tracked exceptions: `design/index.html` (token reference,
+  https://velta.cc/design/), `design/components/index.html` (component preview),
+  `design/astryx/index.html`, and `design/icons/index.html` (icon size/look review
+  sheet with browser-local feedback export, https://velta.cc/design/icons/),
+  plus `design/maintenance.html` and `design/velta-design-system.svg`. Because
+  `design/` is in `.git/info/exclude`, stage new pages there with `git add -f`.
+  Regenerate `/design/icons/` from a master checkout with
+  `node tools/gen-icon-sheet.mjs /path/to/master` (`--check` fails when stale);
+  it reads `app/js/icons.js` and `app/css/main.css` and measures real DOM probes
+  in Chromium (Playwright from master's `scripts/node_modules`, or Edge/Chrome).
 - **Privacy sweep before every commit.** The private relay identifiers must
   never enter this (public) branch — run the identifier sweep described in
   the main repo's AGENTS (private relay host/IP/pattern list) and require
