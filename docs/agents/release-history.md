@@ -2,6 +2,43 @@
 
 Extracted from AGENTS.md (top-of-file "Shipped in" block). Engineering summaries per release; user-facing notes live in `.github/release-notes/` and the website news posts.
 
+## Shipped in v1.5.17
+
+`v1.5.17` was tagged on 2026-12-27 from master at merge commit `1ad54215`
+(core 2.73.0, quilt 398 ops across 55 files), after PR #993 added
+`.github/release-notes/v1.5.17.md`. It follows `v1.5.16` (2026-12-18). The
+lightweight tags `v1.5.17` and `kmp-1.1.2-preview` point to that same commit,
+matching the `v1.5.16` / `kmp-1.1.1-preview` pairing.
+
+- Tauri release: `v1.5.17` tag push runs `.github/workflows/release.yml`
+  (Android APK, Windows NSIS, macOS universal, Linux .deb/AppImage/arch;
+  `latest.json`, `version.txt` and stable-named copies uploaded last). The
+  workflow also updates the website's `version.txt` (`release.yml` website job).
+- KMP preview: `kmp-1.1.2-preview` is a GitHub prerelease (`--prerelease
+  --latest=false`) built by `build-kmp.yml` on `workflow_dispatch` (the only
+  trigger that builds the three desktop app zips). Assets: minified debug-key
+  release APK renamed `Velta-KMP-1.1.2-preview-arm64.apk` (fallback-signed by
+  committed `debug.keystore`, installs over older previews beside `org.velta`),
+  `velta-kmp-windows-x64.zip`, `velta-kmp-linux-x64.zip`,
+  `velta-kmp-macos-arm64.zip` (no macOS x64 target in the matrix) and
+  `SHA256SUMS.txt`. Desktop package version is `1.1.2`; Android `versionName`
+  is `1.1.2-preview`.
+- `AGENTS.md` keeps the root Shipped line evergreen and moves details here,
+  per the docs split rule.
+
+| Area | Issue / change | Landed solution and regression constraint |
+|---|---|---|
+| Single VeltaEncrypted storage | #889, #916, #917, #936, #621, #922 | Leftover plaintext / `standard` profiles auto-upgrade in place before core opens them. Never restore an old `plain.bak` over a used encrypted DB. `proxies.json`, `ws_transport.json`, `scheduled.json` sealed with HKDF-SHA256 subkeys; Tauri sidecar DEK passed over stdin (not env), sidecar worker joined on stdin EOF. KMP convert-back to standard keeps `velta-encrypted-legacy` until user deletes it; opt-in to encrypted storage is gated OFF (`showStorageOptIn`) until reverse convert exists. |
+| Reaction notes | #852, #956, #992 | RFC 9078 single hidden token `<emoji>\u00A0<note>` <= 29 UTF-8 bytes (NBSP separator survives `split_ascii_whitespace`; `Reaction::new` `< 30` byte limit). Live EN/Cyrillic byte counter, input clamped without splitting code points. Broadcast channels strip notes. Inline notes ride inside `emoji`, so `notes` array is legacy-only: noted chips show no count number; plain chips show count only when `> 1` (web `reactionChipsHtml`, KMP `reactionChipLabel`); `aria-label` matches visible label. Legacy `Chat-Reaction-Note` still parsed. |
+| Message links and self-mentions | #924, #926, #991 (#427) | Token canonical `#V<8hex>` = 8 lowercase hex of SHA-256(rfc724_mid); `#v` and legacy `#m` still accepted by parsers and `normalize_message_ref` (quilt #924 updated via applicator). Chips resolved before hashtags, never in URLs/code; chat-scoped `find_message_by_ref` (never other chats). `.msg-ref` is an outlined pill (transparent fill, link-ink ring — tints failed AA on custom dark accents). Self-mention `.mention-me` is solid `accent` fill + `on-accent` ink, bold, no underline (KMP `selfMentionStyle` param on `markdownAnnotated`). |
+| History and chat-list paging | #799, #899, #897, #902, #933 | `get_chat_history_page` / `get_chatlist_page` in one RPC with fallback when method missing. Never prepend an id window already holds; missing quote does not trigger endless paging; KMP reload chains middle windows and jumps deleted anchors. |
+| Relay karma and SMTP queue | #896, #898, #931, #938 | Relay EWMA karma separate from per-message 45-min budget; offline relays not dialed; failed local row spends reject budget and does not block queue; IMAP outage wake interrupts SMTP; one dial per pass while unbound SMTP unreachable; `smtp2` retry columns added one-by-one in one transaction (repairs half-migrated DBs). |
+| Desktop unlock and transports | #934 | After PIN / Windows Hello unlock, re-apply saved proxy and WebSocket transport with the app handle (not `Host::current()` which lacks `AppHandle` on desktop). |
+| Loop v4 and rollback | #891, #935 | Protocol v4 raw binary group-media chunks (needs peers on v4). v1 -> v2 wrapped state files (`VLTA` around `VLTS`) unwrapped on open so rollback to 1.5.16 and return to 1.5.17 recovers Loop. |
+| Diagnostics and DevTools | #893 | Velta Diagnostics excluded from chat list, categories and search; opens via About Velta (`Open diagnostics log`) or `velta://diagnostics` (KMP: Settings row). Bar keeps Pause, Errors/Warnings/Info, Restart Core/UI only; DevTools archived under `archive/devtools/`. |
+| KMP phone UX and notifications | #978, #957, #963, #907, #905, #906, #909, #937, #932 | PinDialog and LAN confirm dialog rendered outside LazyColumn item weight trap so fields and 6-digit code draw on <600dp screens. Scanner stops on sheet auto-close. Back collapses settings group / follows chevron / returns from webxdc; insets avoid keyboard and gesture bar. Notifications per account+chat id 40000–47999 under silent per-account summary (30000+id), sync card group `velta-sync` (id 1) separate, foreground/open chat cancels cards without in-flight re-post. Tauri Android empty sealed Send-later queue arms no 15-min alarm (#932). |
+| Core 2.73.0 and CLI | #900, #925, #928..#990 | Core bumped 2.72.0 -> 2.73.0; QR methods use core 2.73 text methods (note: node `rpc-methods-exist.test.mjs` invite-QR text assertion and `RpcMethodsExistTest` read core `api.rs` directly). Velta CLI/TUI lives in `packages/velta-cli` on separate `cli-v*` tags and releases (`release.yml` does not build it). |
+
 ## Shipped in v1.5.16
 
 `v1.5.16` was released on 2026-12-18 from master on core 2.72.0. It follows
