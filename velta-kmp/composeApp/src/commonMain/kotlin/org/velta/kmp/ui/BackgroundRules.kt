@@ -42,8 +42,8 @@ enum class CatchUp {
     /** Run start_io + one bounded background_fetch. */
     Fetch,
 
-    /** "Use background connection" is off: no wake-up runs (stable
-     *  background_fetch_once / startHeadless). */
+    /** "Use background connection" is off: periodic wake-ups do not run
+     *  (UnifiedPush push wake-ups still run, like stable's pushWakeEnabled). */
     SkipOff,
 
     /** The UI is on screen and runs io itself; a fetch would only restart
@@ -61,8 +61,9 @@ fun catchUpDecision(
     connected: Boolean,
     backgroundConnection: Boolean = true,
     uiVisible: Boolean = false,
+    push: Boolean = false,
 ): CatchUp = when {
-    !backgroundConnection -> CatchUp.SkipOff
+    !backgroundConnection && !push -> CatchUp.SkipOff
     uiVisible -> CatchUp.SkipForeground
     appLocked && !connected -> CatchUp.SkipLocked
     else -> CatchUp.Fetch

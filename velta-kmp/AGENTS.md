@@ -612,11 +612,19 @@ never run Gradle on the Windows side.
   service itself stops when app lock is on and no core runs.
   "Use background connection" (stable `velta-notify-bg`, Settings ›
   Notifications, Android only): off = no sync service on background, no
-  boot start, and the job / push wake-ups skip (`CatchUp.SkipOff`); a
-  wake-up also skips while the activity is started (`uiVisible`, stable
-  "never compete with the UI"). The ongoing notification opens the app
-  (MAIN/LAUNCHER PendingIntent). The job lingers 1.5 s after a fetch so
-  the notifications post.
+  boot start, and periodic job wake-ups skip (`CatchUp.SkipOff`);
+  UnifiedPush push wake-ups still run (`push = true`, stable pushWakeEnabled /
+  `background_fetch_once(true)`). A wake-up still skips while the activity
+  is started (`uiVisible`, stable "never compete with the UI") and on
+  `SkipLocked` when locked with no live core. `VeltaPushService.onMessage`
+  hands the fetch to a one-shot `core/PushFetchJob` (id 0x564E, expedited on
+  Android 12+ with immediate-deadline fallback, any network) instead of
+  launching on the model scope from the service: the UnifiedPush connector
+  releases its wake lock on `onMessage` return and unbinds after 5 s, while
+  JobScheduler holds the wake lock and keeps the process unfrozen for the
+  whole job without a background FGS start. The job lingers 1.5 s after a
+  successful fetch so the notifications post; the ongoing notification
+  opens the app (MAIN/LAUNCHER PendingIntent).
   Settings › Push notifications (stable push-settings.js +
   UnifiedPushBridge): `push/AndroidPushBridge` reports distributors,
   saved, explicit Off, last push, registration ok/failed/none (prefs

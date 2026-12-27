@@ -189,6 +189,13 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- One-shot UnifiedPush fetch: JobScheduler holds the wake lock past
+             the connector's 5 s service unbind. -->
+        <service
+            android:name=".core.PushFetchJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Swiping the last message card drops that account's group summary (#905). -->
         <receiver
             android:name=".core.MessageGroupDismissReceiver"
