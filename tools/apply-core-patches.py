@@ -17907,6 +17907,137 @@ async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
 """,
     ),
 
+
+    # ---- #1011: remaining round trips (KMP jump index, chat storage sum) ----
+    dict(
+        id='#1011 chat message index and storage bytes (chat.rs)',
+        file='core/src/chat.rs',
+        applied='pub async fn get_chat_message_index(',
+        anchor="""/// One visible-message window in `(timestamp, id)` order (#799).
+""",
+        where='before',
+        text="""/// Position of a visible message in its chat's `(timestamp, id)` order,
+/// plus the chat's visible message count (#1011).
+///
+/// `index` is `None` when the message is not a visible row of this chat.
+/// The order is the one `get_chat_msgs` returns, so the index equals
+/// `get_message_ids(..).position(id)` without building that list.
+pub async fn get_chat_message_index(
+    context: &Context,
+    chat_id: ChatId,
+    msg_id: MsgId,
+) -> Result<(Option<usize>, usize)> {
+    let count = context
+        .sql
+        .count(
+            "SELECT COUNT(*) FROM msgs WHERE chat_id=?1 AND hidden=0",
+            (chat_id,),
+        )
+        .await?;
+    let Some((ts, id)) = context
+        .sql
+        .query_row_optional(
+            "SELECT timestamp, id FROM msgs WHERE id=?1 AND chat_id=?2 AND hidden=0",
+            (msg_id, chat_id),
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .await?
+    else {
+        return Ok((None, count));
+    };
+    let index = context
+        .sql
+        .count(
+            "SELECT COUNT(*) FROM msgs
+              WHERE chat_id=?1 AND hidden=0
+                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))",
+            (chat_id, ts, id),
+        )
+        .await?;
+    Ok((Some(index), count))
+}
+
+/// Stored attachment bytes of a chat's visible messages (#1011).
+///
+/// Sums the same `fileBytes` that `get_messages` reports for each message
+/// (`Message::get_filebytes`): the file size on disk, or the announced size
+/// of a message that is not fully downloaded. A message whose size cannot
+/// be read is skipped, as `get_messages` reports it as a loading error and
+/// callers drop it.
+pub async fn get_chat_storage_bytes(context: &Context, chat_id: ChatId) -> Result<u64> {
+    let ids: Vec<MsgId> = context
+        .sql
+        .query_map_vec(
+            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0",
+            (chat_id,),
+            |row| Ok(row.get(0)?),
+        )
+        .await?;
+    let mut total: u64 = 0;
+    for msg_id in ids {
+        let Ok(message) = Message::load_from_db(context, msg_id).await else {
+            continue;
+        };
+        if let Ok(Some(bytes)) = message.get_filebytes(context).await {
+            total = total.saturating_add(bytes);
+        }
+    }
+    Ok(total)
+}
+
+""",
+    ),
+    dict(
+        id='#1011 chat message index type (jsonrpc api.rs)',
+        file='core/deltachat-jsonrpc/src/api.rs',
+        applied='pub struct ChatMessageIndex',
+        anchor="""#[rpc(all_positional)]
+""",
+        where='before',
+        text="""#[derive(serde::Serialize, typescript_type_def::TypeDef, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessageIndex {
+    pub index: Option<u32>,
+    pub count: u32,
+}
+
+""",
+    ),
+    dict(
+        id='#1011 chat message index and storage endpoints (jsonrpc api.rs)',
+        file='core/deltachat-jsonrpc/src/api.rs',
+        applied='    async fn get_chat_message_index(',
+        anchor="""    /// One history window: ids plus the `get_messages` objects (#799).
+""",
+        where='before',
+        text="""    /// Index of a message in its chat's `(timestamp, id)` order, plus the
+    /// chat's visible message count (#1011). `index` is null when the
+    /// message is not a visible row of the chat.
+    async fn get_chat_message_index(
+        &self,
+        account_id: u32,
+        chat_id: u32,
+        msg_id: u32,
+    ) -> Result<ChatMessageIndex> {
+        let ctx = self.get_context(account_id).await?;
+        let (index, count) =
+            chat::get_chat_message_index(&ctx, ChatId::new(chat_id), MsgId::new(msg_id)).await?;
+        Ok(ChatMessageIndex {
+            index: index.map(|i| u32::try_from(i).unwrap_or(u32::MAX)),
+            count: u32::try_from(count).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Stored attachment bytes of a chat, the sum of the `fileBytes` that
+    /// `get_messages` reports for its visible messages (#1011).
+    async fn get_chat_storage_bytes(&self, account_id: u32, chat_id: u32) -> Result<u64> {
+        let ctx = self.get_context(account_id).await?;
+        chat::get_chat_storage_bytes(&ctx, ChatId::new(chat_id)).await
+    }
+
+""",
+    ),
+
 ]
 
 

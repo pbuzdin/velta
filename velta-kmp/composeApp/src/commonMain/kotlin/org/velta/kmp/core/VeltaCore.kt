@@ -15,6 +15,12 @@ import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 
+/** #1011. Position of a message in its chat, and the chat's visible count. */
+data class ChatMessageIndex(
+    val index: Int?,
+    val count: Int,
+)
+
 /** One `get_chat_history_page` window (#799). Messages are in chat order. */
 data class ChatHistoryPage(
     val messages: List<MessageObject>,
@@ -1085,6 +1091,62 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         return ChatHistoryPage(messages, hasOlder = flag("hasOlder"), hasNewer = flag("hasNewer"))
     }
 
+    /** True when an RPC error says the core does not have the method. */
+    private fun isMissingMethod(e: RpcException): Boolean =
+        e.code == -32601 ||
+            e.message?.contains("method not found", ignoreCase = true) == true ||
+            e.message?.contains("unknown method", ignoreCase = true) == true
+
+    private var messageIndexMissing = false
+    private var storageBytesMissing = false
+
+    /**
+     * #1011. Index of [messageId] in the chat's `(timestamp, id)` order, plus
+     * the chat's visible message count. Null when this core has no
+     * `get_chat_message_index` (callers load [messageIds]). A real RPC error
+     * still throws. `index` inside is null when the message is not a visible
+     * row of the chat.
+     */
+    suspend fun chatMessageIndex(accountId: Long, chatId: Long, messageId: Long): ChatMessageIndex? {
+        if (messageIndexMissing) return null
+        val result = try {
+            client.call(
+                "get_chat_message_index",
+                RpcClient.params(RpcClient.param(accountId), RpcClient.param(chatId), RpcClient.param(messageId)),
+            )
+        } catch (e: RpcException) {
+            if (!isMissingMethod(e)) throw e
+            messageIndexMissing = true
+            return null
+        }
+        // A real answer is an object with `count`; anything else is not this op.
+        val obj = result as? JsonObject
+        if (obj == null || "count" !in obj) return null
+        val index = (obj["index"] as? JsonPrimitive)?.content?.toIntOrNull()
+        val count = (obj["count"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
+        return ChatMessageIndex(index, count)
+    }
+
+    /**
+     * #1011. Stored attachment bytes of a chat in one call: the sum of the
+     * `fileBytes` that `get_messages` reports for its visible messages.
+     * Null when this core has no `get_chat_storage_bytes`.
+     */
+    suspend fun chatStorageBytes(accountId: Long, chatId: Long): Long? {
+        if (storageBytesMissing) return null
+        val result = try {
+            client.call(
+                "get_chat_storage_bytes",
+                RpcClient.params(RpcClient.param(accountId), RpcClient.param(chatId)),
+            )
+        } catch (e: RpcException) {
+            if (!isMissingMethod(e)) throw e
+            storageBytesMissing = true
+            return null
+        }
+        return (result as? JsonPrimitive)?.content?.toLongOrNull()
+    }
+
     /** Core patch #167. Map of parent message id → reply count for the whole chat.
      *  Throws when the core has no such method (old sidecar). */
     suspend fun replyCounts(accountId: Long, chatId: Long): Map<Long, Int> {
@@ -1147,6 +1209,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         scope: CoroutineScope,
         onEvent: suspend (CoreEvent) -> Unit,
         onStopped: () -> Unit = {},
+        onBatch: suspend (List<CoreEvent>) -> Unit = {},
     ): Job =
         scope.launch {
             var failures = 0
@@ -1168,6 +1231,14 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
                 if (events.isEmpty()) {
                     delay(250)
                     continue
+                }
+                // #1011: let the app prefetch a burst's messages in one call.
+                try {
+                    onBatch(events)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    println("velta-kmp: event batch prefetch failed: $t")
                 }
                 for (event in events) onEvent(event)
             }
