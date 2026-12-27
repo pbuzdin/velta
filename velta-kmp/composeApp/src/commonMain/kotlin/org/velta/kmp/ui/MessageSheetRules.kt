@@ -393,6 +393,19 @@ fun reactionChips(reactions: kotlinx.serialization.json.JsonElement?): List<Reac
     }
 }
 
+/** Bubble chip label: noted chips never show a count number (the RFC 9078 note
+ * already rides inside the token); plain chips show it only above 1. */
+fun reactionChipLabel(chip: ReactionChip): String {
+    val inline = splitReactionChip(chip.emoji).note
+    if (inline.isNotEmpty()) return chip.emoji.replace('\u00A0', ' ')
+    val firstNote = chip.notes.firstOrNull()?.note
+    if (firstNote != null) {
+        val extra = if (chip.notes.size > 1) " +${chip.notes.size - 1}" else ""
+        return "${chip.emoji} · $firstNote$extra"
+    }
+    return if (chip.count > 1) "${chip.emoji} ${chip.count}" else chip.emoji
+}
+
 /** reactions.js myReaction: base emoji (strips any inline \u00A0 note). */
 fun myReaction(chips: List<ReactionChip>): String? =
     chips.firstOrNull { it.mine }?.emoji?.let { splitReactionChip(it).emoji }

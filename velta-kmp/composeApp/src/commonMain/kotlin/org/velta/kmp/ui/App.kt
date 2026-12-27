@@ -6399,10 +6399,7 @@ private fun MessageBubble(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             reactions.forEach { chip ->
-                                val base = if (chip.count > 1) "${chip.emoji} ${chip.count}" else chip.emoji
-                                val firstNote = chip.notes.firstOrNull()?.note
-                                val extra = if (chip.notes.size > 1) " +${chip.notes.size - 1}" else ""
-                                val label = if (firstNote != null) "$base · $firstNote$extra" else base
+                                val label = reactionChipLabel(chip)
                                 Text(
                                     label,
                                     fontSize = 13.sp,
