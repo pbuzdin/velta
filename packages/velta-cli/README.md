@@ -449,7 +449,9 @@ A panic hook restores the terminal.
   verified against every encrypted database before use; with
   `--desktop-profile` only the desktop entries are checked), the per-user key
   file (not with `--desktop-profile`), then a masked prompt (disable with
-  `--no-prompt`).
+  `--no-prompt`). A key entered at that prompt is offered for saving to the
+  per-user key file too, unless one already exists or `--desktop-profile`
+  is used, so an existing headless profile only has to be unlocked once.
 - **Per-user key file.** When no OS keyring is available (SSH, a VPS, Docker,
   Termux, a minimal Linux without Secret Service), the key can live in
   `$XDG_CONFIG_HOME/velta/db.key` or `~/.config/velta/db.key`
@@ -461,7 +463,9 @@ A panic hook restores the terminal.
   uses this file only if it is a regular file, not a symlink, and not
   accessible by group or others; otherwise it warns on stderr (with the
   `chmod 600` to run) and asks for the key instead. If the file holds the key
-  of a different profile, the CLI falls through to the prompt. The file is
+  of a different profile, the CLI falls through to the prompt (and does not
+  offer to overwrite it). On Windows the `0600`/`0700` modes do not apply; the
+  file is protected by the user ACL on `%APPDATA%`. The file is
   not encrypted: it protects the databases about as well as an unencrypted
   SSH private key, which is fine on a single-user machine or one with full-disk
   encryption, and weak against theft of the raw disk or a backup. Key buffers are zeroized. An inherited

@@ -425,33 +425,17 @@ pub enum KeyFileCheck {
     Explicit,
 }
 
-// Open flags, so no `libc` dependency is needed.
-#[cfg(unix)]
-fn open_flags(check: KeyFileCheck) -> i32 {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let (nofollow, nonblock) = (0o400000, 0o4000);
-    #[cfg(any(target_os = "solaris", target_os = "illumos"))]
-    let (nofollow, nonblock) = (0x20000, 0x0080);
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "solaris",
-        target_os = "illumos"
-    )))]
-    let (nofollow, nonblock) = (0x0100, 0x0004);
-    // O_NONBLOCK: never hang opening a FIFO named like a key file.
-    match check {
-        // O_NOFOLLOW refuses a symlink in place of the key file.
-        KeyFileCheck::Private => nofollow | nonblock,
-        KeyFileCheck::Explicit => nonblock,
-    }
-}
+// O_NOFOLLOW / O_NONBLOCK values, so no `libc` dependency is needed.
+#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
+const O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const O_NONBLOCK: i32 = 0x0004;
 
 #[cfg(unix)]
-fn nofollow_flag() -> i32 {
-    open_flags(KeyFileCheck::Private) & !open_flags(KeyFileCheck::Explicit)
-}
-
 fn shell_quote(s: &str) -> String {
     if !s.is_empty()
         && s.chars()
@@ -465,13 +449,22 @@ fn shell_quote(s: &str) -> String {
 
 /// Read a database key from a file.
 pub fn key_from_file(path: &Path, check: KeyFileCheck) -> Result<DbKey> {
+    #[cfg(not(unix))]
+    let _ = check;
     let shown = sanitize_line(&path.display().to_string());
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(open_flags(check));
+        // O_NONBLOCK: never hang opening a FIFO named like a key file.
+        // O_NOFOLLOW: a private key file must not be a symlink.
+        let nofollow = if check == KeyFileCheck::Private {
+            O_NOFOLLOW
+        } else {
+            0
+        };
+        opts.custom_flags(nofollow | O_NONBLOCK);
     }
     let mut file = opts.open(path).map_err(|e| {
         #[cfg(unix)]
@@ -545,7 +538,7 @@ pub fn save_key_to_file(path: &Path, key: &DbKey) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(nofollow_flag());
+        opts.mode(0o600).custom_flags(O_NOFOLLOW);
     }
     let mut file = match opts.open(path) {
         Ok(f) => f,

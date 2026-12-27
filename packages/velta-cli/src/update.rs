@@ -1876,6 +1876,7 @@ mod tests {
         #[cfg(not(unix))]
         {
             let mut perms = fs::metadata(dir.path()).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
             perms.set_readonly(false);
             fs::set_permissions(dir.path(), perms).unwrap();
         }
