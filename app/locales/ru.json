@@ -1904,5 +1904,16 @@
   "A copy of this profile, including messages, contacts and keys, will be sent. Only confirm if both devices show the same code.": "Будет отправлена копия этого профиля, включая сообщения, контакты и ключи. Подтверждайте только если на обоих устройствах показан один и тот же код.",
   "Confirm & send": "Подтвердить и отправить",
   "Waiting for confirmation on {name}…": "Ожидание подтверждения на {name}…",
-  "Couldn't connect: ": "Не удалось подключиться: "
+  "Couldn't connect: ": "Не удалось подключиться: ",
+  "Connecting to {name}… Keep both screens open on this Wi-Fi.": "Подключение к {name}… Держите оба экрана открытыми в одной сети Wi-Fi.",
+  "Compare this code on both devices. Tap Confirm & send here, then confirm on the other device (type y + Enter in a terminal).": "Сравните этот код на обоих устройствах. Нажмите «Подтвердить и отправить» здесь, затем подтвердите на другом устройстве (введите y + Enter в терминале).",
+  "Confirmed here — waiting for {name} to confirm. Keep both screens open and compare the code below.": "Подтверждено здесь — ждём подтверждения на {name}. Держите оба экрана открытыми и сверяйте код ниже.",
+  "Transferring profile — please wait. Keep both screens open and unlocked until you see Done.": "Передача профиля — подождите. Держите оба экрана открытыми и разблокированными до появления «Готово».",
+  "Profile copied — transfer complete. You can close this window now.": "Профиль скопирован — передача завершена. Теперь можно закрыть это окно.",
+  "Transfer failed: {message}": "Передача не удалась: {message}",
+  "Nearby receivers are listed below — tap one to send this profile.": "Рядом найдены устройства — нажмите на одно, чтобы отправить этот профиль.",
+  "Looking for nearby receivers… Start velta receive on the other device and keep both on this Wi-Fi.": "Поиск устройств рядом… Запустите velta receive на другом устройстве и держите оба в одной сети Wi-Fi.",
+  "Send to a nearby device with a 6-digit code": "Отправить устройству рядом с 6-значным кодом",
+  "Rescan": "Повторить поиск",
+  "6-digit code on both devices:": "6-значный код на обоих устройствах:"
 }

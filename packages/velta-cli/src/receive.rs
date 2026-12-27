@@ -193,17 +193,17 @@ async fn run_cli_with_stdin(
         );
     } else {
         print!("{}", qr::with_fixed_colors(&session.qr_blocks));
-        println!("Waiting for Velta on your phone (same Wi-Fi):");
-        println!("  1. Scan this QR code in Velta on your phone (QR -> Scan), OR");
+        println!("Waiting for another Velta device on the same Wi-Fi:");
+        println!("  1. Scan this QR with the device that has the profile, OR");
         if session.lan_active {
             println!(
-                "  2. Open Profile -> Second device on your phone and tap \"{}\" (6-digit PIN).",
+                "  2. On that device open Nearby devices and tap \"{}\" (6-digit PIN).",
                 sanitize_line(&session.device_name)
             );
         } else {
             println!("  2. LAN discovery is disabled.");
         }
-        println!("Press Ctrl-C to cancel.");
+        println!("Keep this terminal open until you see Profile transferred. Ctrl-C cancels.");
     }
 
     #[cfg(test)]
@@ -224,6 +224,7 @@ async fn run_cli_with_stdin(
         .ok_or_else(|| anyhow!("backup acceptor missing"))?;
     let mut last_pct: Option<u16> = None;
     let mut pending_tap: Option<IncomingTap> = None;
+    let mut pending_sender = String::new();
     // Once stdin reaches EOF nobody can answer a LAN confirmation any more.
     let mut stdin_closed = false;
     let outcome: Result<()> = loop {
@@ -292,9 +293,8 @@ async fn run_cli_with_stdin(
                 if cli.json {
                     println!("{}", json!({"status": "confirm", "sender": sender, "pin": sas}));
                 } else {
-                    println!("\nIncoming transfer from {sender}");
-                    println!("Confirm this 6-digit code matches on your phone: {sas}");
-                    print!("Approve transfer? [y/N]: ");
+                    pending_sender = sender.clone();
+                    print!("{}", sas_prompt_text(&sender, &sas));
                     let _ = io::stdout().flush();
                 }
                 while stdin_rx.try_recv().is_ok() {}
@@ -317,7 +317,7 @@ async fn run_cli_with_stdin(
                             tap.respond(approved);
                             if !cli.json {
                                 if approved {
-                                    println!("Confirmed. Waiting for phone to send profile...");
+                                    println!("Confirmed on this device — waiting for {pending_sender} to confirm and send. Keep this terminal open.");
                                 } else {
                                     println!("Rejected. Still waiting...");
                                 }
@@ -373,6 +373,7 @@ async fn run_cli_with_stdin(
                         imported.name, imported.addr, imported.id
                     );
                 }
+                println!("Done — you can close this terminal now, or run velta tui.");
             }
             Ok(())
         }
@@ -381,6 +382,12 @@ async fn run_cli_with_stdin(
             Err(e)
         }
     }
+}
+
+fn sas_prompt_text(sender: &str, sas: &str) -> String {
+    format!(
+        "\n────────────────────────────────────────────\n  Incoming transfer from {sender}\n  6-digit code: {sas}\n  Compare this code on BOTH screens.\n  Type y + Enter HERE to approve, then confirm on {sender}.\n────────────────────────────────────────────\nApprove transfer? [y/N]: "
+    )
 }
 
 #[cfg(test)]
@@ -499,5 +506,23 @@ mod tests {
         .await
         .expect("later tap must be rejected while stdin is closed");
         assert!(rejected.is_err());
+    }
+}
+
+#[cfg(test)]
+mod sas_banner_tests {
+    use super::sas_prompt_text;
+
+    #[test]
+    fn prompt_names_sender_and_both_confirmations_not_phone() {
+        let s = sas_prompt_text("ThinkPad", "482 910");
+        assert!(s.contains("ThinkPad"));
+        assert!(s.contains("482 910"));
+        assert!(s.contains("BOTH screens"));
+        assert!(s.contains("y + Enter HERE"));
+        assert!(
+            !s.to_lowercase().contains("phone"),
+            "PC-to-PC / PC-to-tablet must not say phone: {s}"
+        );
     }
 }

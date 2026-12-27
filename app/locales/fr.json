@@ -1904,5 +1904,16 @@
   "A copy of this profile, including messages, contacts and keys, will be sent. Only confirm if both devices show the same code.": "Une copie de ce profil, y compris les messages, contacts et clés, sera envoyée. Ne confirmez que si les deux appareils affichent le même code.",
   "Confirm & send": "Confirmer et envoyer",
   "Waiting for confirmation on {name}…": "En attente de confirmation sur {name}…",
-  "Couldn't connect: ": "Impossible de se connecter : "
+  "Couldn't connect: ": "Impossible de se connecter : ",
+  "Connecting to {name}… Keep both screens open on this Wi-Fi.": "Connexion à {name}… Gardez les deux écrans ouverts sur le même Wi-Fi.",
+  "Compare this code on both devices. Tap Confirm & send here, then confirm on the other device (type y + Enter in a terminal).": "Comparez ce code sur les deux appareils. Touchez « Confirmer et envoyer » ici, puis confirmez sur l'autre appareil (tapez y + Entrée dans un terminal).",
+  "Confirmed here — waiting for {name} to confirm. Keep both screens open and compare the code below.": "Confirmé ici — en attente de confirmation sur {name}. Gardez les deux écrans ouverts et vérifiez le code ci-dessous.",
+  "Transferring profile — please wait. Keep both screens open and unlocked until you see Done.": "Transfert du profil — veuillez patienter. Gardez les deux écrans ouverts et déverrouillés jusqu'à « Terminé ».",
+  "Profile copied — transfer complete. You can close this window now.": "Profil copié — transfert terminé. Vous pouvez fermer cette fenêtre.",
+  "Transfer failed: {message}": "Échec du transfert : {message}",
+  "Nearby receivers are listed below — tap one to send this profile.": "Appareils à proximité trouvés — touchez l'un d'eux pour envoyer ce profil.",
+  "Looking for nearby receivers… Start velta receive on the other device and keep both on this Wi-Fi.": "Recherche d'appareils proches… Lancez velta receive sur l'autre appareil et gardez les deux sur ce Wi-Fi.",
+  "Send to a nearby device with a 6-digit code": "Envoyer à un appareil proche avec un code à 6 chiffres",
+  "Rescan": "Rechercher à nouveau",
+  "6-digit code on both devices:": "Code à 6 chiffres sur les deux appareils :"
 }
