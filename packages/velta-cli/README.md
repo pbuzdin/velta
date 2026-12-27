@@ -59,6 +59,16 @@ pkg update
 pkg install velta-cli
 ```
 
+Requirements: 64-bit (`aarch64`) apt-based Termux in its own shell — not Termux's
+`pacman` build (there `pkg` calls `pacman` and ignores apt repos) and not inside
+`proot-distro` (`pkg` and `$PREFIX` belong to Termux itself). `pkg update` checks
+and picks a main Termux mirror first and exits on mirror-check failure before
+reaching extra repositories; if that fails, pick another mirror with
+`termux-change-repo` or run `apt update && apt install -y velta-cli` directly
+(bypassing the `pkg` wrapper). After a stable `cli-v*` release is published, the
+APT index refreshes every 15 minutes (`pbuzdin/velta-packages`) plus GitHub Pages
+propagation time — retry `pkg update` shortly after a fresh release.
+
 Or download `velta-cli_<version>_aarch64.deb` from the GitHub Release and run
 `pkg install ./velta-cli_<version>_aarch64.deb`.
 

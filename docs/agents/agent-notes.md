@@ -624,6 +624,11 @@ do-not-regress rules; dates mark when the lesson was learned.
   GitHub Pages at `https://pbuzdin.github.io/velta-packages/{linux,termux}/`
   (every 15 min; `amd64` for Debian/Ubuntu with `Depends: libdbus-1-3`,
   `aarch64` for Termux; verifies Docker `apt install` and `/system/bin/linker64`).
+  Termux APT install command is for arm64 (`aarch64`) apt-based Termux on its own
+  shell only: pacman Termux `pkg` calls `pacman` and ignores `sources.list.d`, in
+  `proot-distro` `$PREFIX`/`pkg` point nowhere, and `pkg update` runs `select_mirror`
+  (`set -e`) before `apt update`, so a main-mirror outage aborts `pkg update` before
+  third-party repos — `apt update && apt install velta-cli` skips that precheck.
 
 - **Releases / KMP all-platform preview (`kmp-*`):** `release.yml` is the Tauri
   release path (`v*` tag push builds Android APK + Windows + macOS + Linux and
