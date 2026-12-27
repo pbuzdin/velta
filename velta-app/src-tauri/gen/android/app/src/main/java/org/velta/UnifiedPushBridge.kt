@@ -75,6 +75,60 @@ object UnifiedPushBridge {
     fun healthyUntil(context: Context): Long =
         pushFreshSince(context) + BackgroundPolicy.PUSH_FRESH_MS
 
+    // Push wake protection: the fetch runs on a worker thread under a
+    // partial wake lock, CoreService.sync defers its stop while a wake is
+    // in flight (the FGS must not be dropped under the very fetch that
+    // just arrived), and last_push_ms is stamped only by endWake for a
+    // fetch that actually ran — the 6 h freshness gate keys off it, so
+    // stamping first would self-certify the wake and keep the fallback
+    // disarmed after a frozen fetch. Concurrent wakes count themselves so
+    // the first endWake does not lift the protection under the second.
+    private const val PUSH_WAKE_TIMEOUT_MS = 70_000L
+
+    private val wakesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+
+    @Volatile
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+
+    fun wakeInFlight(): Boolean = wakesInFlight.get() > 0
+
+    fun beginWake(context: Context) {
+        wakesInFlight.incrementAndGet()
+        val lock = (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)
+            ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "velta:push-wake")
+        lock?.setReferenceCounted(false)
+        try {
+            lock?.acquire(PUSH_WAKE_TIMEOUT_MS)
+        } catch (_: Throwable) {
+        }
+        wakeLock = lock
+    }
+
+    fun endWake(context: Context, fetched: Boolean) {
+        try {
+            if (fetched) {
+                // #140: last push time for Settings → Push notifications —
+                // stamped after the fetch, not on receipt.
+                prefs(context).edit()
+                    .putLong(KEY_LAST_PUSH, System.currentTimeMillis())
+                    .apply()
+                VeltaCore.syncPushState(context)
+            }
+            // Re-evaluate the service with the wake over: a fetched wake
+            // stamps health and stops the FGS, a failed one leaves pushes
+            // stale so sync re-arms the fallback.
+            CoreService.sync(context)
+        } finally {
+            if (wakesInFlight.decrementAndGet() <= 0) {
+                try {
+                    wakeLock?.release()
+                } catch (_: Throwable) {
+                }
+                wakeLock = null
+            }
+        }
+    }
+
     /** Native process state restored without exposing the endpoint in the UI status. */
     @JvmStatic
     fun restoreState(context: Context): String {

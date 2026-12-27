@@ -22,9 +22,10 @@ class UnifiedPushService : PushService() {
     // (Java_org_velta_UnifiedPushService_*). VeltaApp loads velta_app.so in
     // every process and VeltaCore.ensureStarted brings the core up on a
     // cold start (process killed, push arrives); callers still catch
-    // UnsatisfiedLinkError.
+    // UnsatisfiedLinkError. The wake itself goes through the blocking
+    // BackgroundFetchJob.fetchBlocking (worker thread + wake lock) instead
+    // of the old fire-and-forget pushWakeup.
     private external fun pushEndpointReceived(token: String)
-    private external fun pushWakeup()
     private external fun pushRegistrationFailed()
     private external fun pushUnregistered()
 
@@ -60,20 +61,29 @@ class UnifiedPushService : PushService() {
             Log.w(TAG, "push received without a configured distributor - ignoring")
             return
         }
-        // #140: last push time for Settings → Push notifications.
-        UnifiedPushBridge.prefs(this).edit()
-            .putLong(UnifiedPushBridge.KEY_LAST_PUSH, System.currentTimeMillis()).apply()
+        // The wake fetches on a worker thread under a wake lock, and
+        // last_push_ms is stamped only after the fetch (endWake): stamping
+        // up front made pushHealthy true immediately, so CoreService.sync
+        // below stopped the foreground service before its own fetch ran,
+        // and a fetch the OEM froze still counted as fresh for the next
+        // 6 h — no notification and no fallback re-arm. beginWake marks
+        // the wake in flight, so sync defers its stop until it is over.
+        UnifiedPushBridge.beginWake(this)
         VeltaCore.syncPushState(this)
         // Cold process: start the core first, the wake-up waits for it.
         CoreService.sync(this)
         if (!VeltaCore.ensureStarted(this, UnifiedPushBridge.pushWakeEnabled(this))) {
             Log.w(TAG, "push received but the core is not running")
         }
-        try {
-            pushWakeup()
-        } catch (e: UnsatisfiedLinkError) {
-            Log.e(TAG, "native lib not loaded - core not running", e)
-        }
+        Thread({
+            val done = try {
+                BackgroundFetchJob.fetchBlocking(BackgroundFetchJob.FETCH_MAX_SECS)
+            } catch (e: UnsatisfiedLinkError) {
+                Log.e(TAG, "native lib not loaded - core not running", e)
+                false
+            }
+            UnifiedPushBridge.endWake(this, done)
+        }, "velta-push-wake").start()
     }
 
     override fun onRegistrationFailed(reason: FailedReason, instance: String) {
