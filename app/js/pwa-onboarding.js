@@ -1,5 +1,8 @@
 // One-tap PWA onboarding. V2 invites carry an Ed25519-signed proxy and relay
 // configuration; legacy v1 proxy tokens use the same-origin registry instead.
+// V3 (#796) is a v2 envelope plus a signed group invite `g` (and an optional
+// display-only use limit `x`): the browser creates an account once, or skips
+// signup when it already has one, and then joins that group.
 import { normalizeHost, probeDnsVia, wsProxyUrl } from "./ws-relays.js";
 import { installWsLinkPwa, normalizeWsProxyUrl, validWsToken } from "./ws-transport.js";
 import { t } from "./i18n.js";
@@ -18,11 +21,11 @@ function readEnvelope(raw) {
     const [payload, signature, extra] = raw.split(".");
     if (extra !== undefined || !payload || !signature) return null;
     const data = JSON.parse(new TextDecoder().decode(decodeBase64Url(payload)));
-    return data?.v === 2 ? { data, payload, signature } : null;
+    return data?.v === 2 || data?.v === 3 ? { data, payload, signature } : null;
   } catch { return null; }
 }
 
-/** Null for SecureJoin; v1 proxy token or an unverified v2 envelope otherwise. */
+/** Null for SecureJoin; v1 proxy token or an unverified v2/v3 envelope otherwise. */
 export function parsePwaOnboardingUrl(rawUrl) {
   const url = new URL(rawUrl);
   const fragment = new URLSearchParams(url.hash.startsWith("#") ? url.hash.slice(1) : "");
@@ -71,6 +74,74 @@ export async function loadOnboardingRegistry({ fetchImpl = globalThis.fetch?.bin
   return normalizeOnboardingRegistry(await res.json());
 }
 
+
+const FINGERPRINT = /^[0-9A-Fa-f]{40}$/;
+const MAX_GROUP_INVITE = 2048;
+
+function inviteParams(payload) {
+  const params = {};
+  for (const part of String(payload || "").replace(/^[#&]/, "").split(/[&#]/)) {
+    if (!part) continue;
+    const eq = part.indexOf("=");
+    const key = (eq === -1 ? part : part.slice(0, eq)).toLowerCase();
+    const value = eq === -1 ? "" : part.slice(eq + 1);
+    try { params[key] = decodeURIComponent(value.replace(/\+/g, "%20")); }
+    catch { params[key] = value; }
+  }
+  return params;
+}
+
+/**
+ * Normalize the signed `g` of a v3 invite (#796): a group SecureJoin invite,
+ * either the bare fragment (`FINGERPRINT&v=3&x=…&i=…&s=…&a=…&g=…`) or a full
+ * https://i.delta.chat/#… style link. Returns the canonical i.delta.chat link
+ * the core's secure_join accepts, plus the group name for display.
+ * Throws when it is not a group invite (1:1 invites have no `x=`/`g=`).
+ */
+export function normalizeGroupInvite(raw) {
+  if (typeof raw !== "string") throw new Error("This PWA invite has a bad group invite");
+  let s = raw.trim();
+  if (!s || s.length > MAX_GROUP_INVITE || /[\s<>"']/.test(s)) throw new Error("This PWA invite has a bad group invite");
+  let form = s;
+  if (/^openpgp4fpr:/i.test(s)) {
+    const [fp, ...rest] = s.slice("openpgp4fpr:".length).split("#");
+    form = fp + (rest.length ? "&" + rest.join("&") : "");
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(s)) {
+    let url;
+    try { url = new URL(s); } catch { throw new Error("This PWA invite has a bad group invite"); }
+    if (url.protocol !== "https:") throw new Error("This PWA invite has a bad group invite");
+    form = url.hash.replace(/^#\/?/, "");
+    if (!FINGERPRINT.test(form.slice(0, 40))) {
+      form = url.search.replace(/^\?/, "");
+      if (/^invite=/i.test(form)) {
+        try { form = decodeURIComponent(form.slice(7)); } catch { /* keep raw */ }
+        form = form.replace(/^https?:\/\/[^#\s]*?[#?]/i, "");
+      }
+    }
+  } else {
+    form = s.replace(/^#\/?/, "");
+  }
+  const m = /^([0-9A-Fa-f]{40})(?:[&#]([\s\S]*))?$/.exec(form);
+  if (!m) throw new Error("This PWA invite has a bad group invite");
+  const fingerprint = m[1].toUpperCase();
+  const payload = m[2] || "";
+  const params = inviteParams(payload);
+  // A group invite carries the group id (x) and group name (g), and the
+  // SecureJoin auth code (s). Without them it is a 1:1 contact invite.
+  if (!params.x || !params.g || !params.s) throw new Error("This PWA invite does not carry a group invite");
+  return {
+    link: `https://i.delta.chat/#${fingerprint}${payload ? "&" + payload.replace(/^#/, "&") : ""}`,
+    name: params.g,
+    grpid: params.x,
+  };
+}
+
+function normalizeUses(value) {
+  if (value === undefined || value === null) return 0;
+  if (!Number.isInteger(value) || value < 1 || value > 1_000_000) throw new Error("This PWA invite has a bad use limit");
+  return value;
+}
+
 /** Verify before trusting any hostname or installing the nested proxy token. */
 export async function verifyOnboardingEnvelope(raw, keys = globalThis.window?.VELTA_PWA?.onboardingKeys || {}) {
   const envelope = readEnvelope(raw);
@@ -91,7 +162,17 @@ export async function verifyOnboardingEnvelope(raw, keys = globalThis.window?.VE
   if (!Number.isInteger(data.e) || data.e < 0 || data.e !== expiry) throw new Error("PWA invite expiry does not match its proxy token");
   if (data.e && data.e <= Math.floor(Date.now() / 1000)) throw new Error("This PWA invite has expired");
   const registry = normalizeOnboardingRegistry({ v: 1, proxy: data.p, relays: data.r });
-  return { token: data.t, relay: "", registry };
+  const result = { token: data.t, relay: "", registry };
+  if (data.v === 3) {
+    // Only trusted after the signature check above.
+    if (typeof data.g !== "string") throw new Error("This PWA invite does not carry a group invite");
+    const group = normalizeGroupInvite(data.g);
+    result.group = group.link;
+    result.groupName = group.name;
+    const uses = normalizeUses(data.x);
+    if (uses) result.uses = uses;
+  }
+  return result;
 }
 
 export function readPendingOnboarding(storage = sessionStorage) {
@@ -102,6 +183,14 @@ export function readPendingOnboarding(storage = sessionStorage) {
     const pending = { token: value.token || "", relay: value.relay || "" };
     if (value.envelope) pending.envelope = value.envelope;
     if (value.registry) pending.registry = normalizeOnboardingRegistry({ v: 1, ...value.registry });
+    if (value.group !== undefined) {
+      const group = normalizeGroupInvite(value.group);
+      pending.group = group.link;
+      pending.groupName = group.name;
+      const uses = normalizeUses(value.uses);
+      if (uses) pending.uses = uses;
+    }
+    if (value.joined === true) pending.joined = true;
     return pending;
   } catch {
     storage.removeItem(PWA_ONBOARDING_KEY);
@@ -150,6 +239,12 @@ export async function preparePwaOnboarding({ rawUrl = location.href, storage = s
         return { error: "The PWA proxy invite could not be installed" };
       }
       pending = { token: "", relay: verified.relay, registry: verified.registry };
+      // The group invite must survive the reload that boots the worker on the proxy.
+      if (verified.group) {
+        pending.group = verified.group;
+        pending.groupName = verified.groupName;
+        if (verified.uses) pending.uses = verified.uses;
+      }
       storage.setItem(PWA_ONBOARDING_KEY, JSON.stringify(pending));
       reload();
       return { reload: true };
@@ -183,4 +278,31 @@ export async function selectOnboardingRelay(registry, requested = "", probe = ho
   results.sort((a, b) => Number(b.ok) - Number(a.ok) || a.ms - b.ms || a.id.localeCompare(b.id));
   if (!results[0]?.ok) throw new Error(t("No onboarding relay is reachable through this proxy"));
   return results[0].host;
+}
+
+/**
+ * What finishPwaOnboarding should do (#796). Pure, so it is unit-testable.
+ * - "create": no account yet, plain v2 link → create the profile (as before).
+ * - "create-and-join": no account yet, v3 group link → offer create / restore.
+ * - "join": an account exists and the link carries a group → skip signup, join.
+ * - "already-configured": an account exists and the link is a plain v2 →
+ *   never create an extra profile automatically.
+ */
+export function planPwaOnboarding({ configured, group, joined = false } = {}) {
+  if (configured) {
+    if (group && !joined) return "join";
+    return group ? "done" : "already-configured";
+  }
+  return group ? "create-and-join" : "create";
+}
+
+/** Remember that the group join was started, so a later reload does not re-run it. */
+export function markPendingGroupJoined(storage = sessionStorage) {
+  const pending = readPendingOnboarding(storage);
+  if (!pending) return;
+  storage.setItem(PWA_ONBOARDING_KEY, JSON.stringify({ ...pending, joined: true }));
+}
+
+export function clearPendingOnboarding(storage = sessionStorage) {
+  try { storage.removeItem(PWA_ONBOARDING_KEY); } catch { /* storage unavailable */ }
 }

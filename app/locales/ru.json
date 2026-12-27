@@ -1915,5 +1915,19 @@
   "Looking for nearby receivers… Start velta receive on the other device and keep both on this Wi-Fi.": "Поиск устройств рядом… Запустите velta receive на другом устройстве и держите оба в одной сети Wi-Fi.",
   "Send to a nearby device with a 6-digit code": "Отправить устройству рядом с 6-значным кодом",
   "Rescan": "Повторить поиск",
-  "6-digit code on both devices:": "6-значный код на обоих устройствах:"
+  "6-digit code on both devices:": "6-значный код на обоих устройствах:",
+  "Could not join the group: {error}": "Не удалось вступить в группу: {error}",
+  "You are in the group \"{group}\"": "Вы в группе «{group}»",
+  "You are in the group": "Вы в группе",
+  "Waiting for the group owner to confirm the join…": "Ждём, пока владелец группы подтвердит вступление…",
+  "Group: \"{group}\".": "Группа: «{group}».",
+  "This invite can be used up to {n} times.": "Этим приглашением можно воспользоваться до {n} раз.",
+  "Join a group": "Вступить в группу",
+  "Velta will create a profile for you and join this group.": "Velta создаст для вас профиль и вступит в эту группу.",
+  "Create a profile and join": "Создать профиль и вступить",
+  "I already have Velta": "У меня уже есть Velta",
+  "Bring your existing profile to this browser, then Velta joins the group. No new profile is created.": "Перенесите свой профиль в этот браузер, затем Velta вступит в группу. Новый профиль не создаётся.",
+  "You already have a profile": "У вас уже есть профиль",
+  "This browser already has a Velta profile, so this invite did not create another one.": "В этом браузере уже есть профиль Velta, поэтому это приглашение не создало новый.",
+  "Create a new profile anyway": "Всё равно создать новый профиль"
 }

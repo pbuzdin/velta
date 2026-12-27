@@ -1915,5 +1915,19 @@
   "Looking for nearby receivers… Start velta receive on the other device and keep both on this Wi-Fi.": "Recherche d'appareils proches… Lancez velta receive sur l'autre appareil et gardez les deux sur ce Wi-Fi.",
   "Send to a nearby device with a 6-digit code": "Envoyer à un appareil proche avec un code à 6 chiffres",
   "Rescan": "Rechercher à nouveau",
-  "6-digit code on both devices:": "Code à 6 chiffres sur les deux appareils :"
+  "6-digit code on both devices:": "Code à 6 chiffres sur les deux appareils :",
+  "Could not join the group: {error}": "Impossible de rejoindre le groupe : {error}",
+  "You are in the group \"{group}\"": "Vous êtes dans le groupe « {group} »",
+  "You are in the group": "Vous êtes dans le groupe",
+  "Waiting for the group owner to confirm the join…": "En attente de la confirmation du propriétaire du groupe…",
+  "Group: \"{group}\".": "Groupe : « {group} ».",
+  "This invite can be used up to {n} times.": "Cette invitation peut être utilisée jusqu'à {n} fois.",
+  "Join a group": "Rejoindre un groupe",
+  "Velta will create a profile for you and join this group.": "Velta va créer un profil pour vous et rejoindre ce groupe.",
+  "Create a profile and join": "Créer un profil et rejoindre",
+  "I already have Velta": "J'ai déjà Velta",
+  "Bring your existing profile to this browser, then Velta joins the group. No new profile is created.": "Transférez votre profil existant dans ce navigateur, puis Velta rejoindra le groupe. Aucun nouveau profil n'est créé.",
+  "You already have a profile": "Vous avez déjà un profil",
+  "This browser already has a Velta profile, so this invite did not create another one.": "Ce navigateur a déjà un profil Velta, cette invitation n'en a donc pas créé d'autre.",
+  "Create a new profile anyway": "Créer quand même un nouveau profil"
 }
