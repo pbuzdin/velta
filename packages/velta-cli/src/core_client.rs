@@ -84,11 +84,23 @@ pub struct Client {
 /// Where the database key came from / how to get it.
 pub struct UnlockOptions {
     pub db_key_stdin: bool,
+    /// `--db-key-file <PATH>`: read the key from this file.
+    pub db_key_file: Option<PathBuf>,
     /// Allow the masked prompt when no key is found elsewhere.
     pub interactive: bool,
     /// Target is the desktop app's profile (`--desktop-profile`): use only the
-    /// desktop keyring entries, never write the CLI's keyring entry.
+    /// desktop keyring entries, never write the CLI's keyring entry or the
+    /// CLI's per-user key file.
     pub desktop_profile: bool,
+}
+
+/// The per-user key file, only for CLI profiles.
+fn default_keyfile(opts: &UnlockOptions) -> Option<PathBuf> {
+    if opts.desktop_profile {
+        None
+    } else {
+        security::default_keyfile_path()
+    }
 }
 
 fn keyring_read_services(desktop_profile: bool) -> Vec<&'static str> {
@@ -133,12 +145,40 @@ fn keyring_key_that_opens(
         .find_map(|&service| lookup(service).filter(|key| security::key_opens_all(root, key)))
 }
 
+/// The key in the per-user key file `path`, if the file exists, passes the
+/// private-file checks and opens every encrypted database under `root`.
+/// A key file that belongs to another profile is simply not used; an
+/// unusable one (loose permissions, symlink, not a key) is reported on stderr.
+fn default_keyfile_key_that_opens(root: &Path, path: &Path) -> Option<DbKey> {
+    if !security::keyfile_exists(path) {
+        return None;
+    }
+    match security::key_from_file(path, security::KeyFileCheck::Private) {
+        Ok(key) => security::key_opens_all(root, &key).then_some(key),
+        Err(e) => {
+            eprintln!("velta: {e:#}");
+            None
+        }
+    }
+}
+
 /// Obtain the DEK without ever taking it from argv or the environment.
 fn obtain_key(root: &Path, opts: &UnlockOptions) -> Result<Option<DbKey>> {
     if opts.db_key_stdin {
         let key = security::key_from_stdin()?;
         if !security::key_opens_all(root, &key) {
             bail!("the database key from stdin does not open this profile");
+        }
+        return Ok(Some(key));
+    }
+    // An explicit key file must open the profile; never fall back silently.
+    if let Some(path) = &opts.db_key_file {
+        let key = security::key_from_file(path, security::KeyFileCheck::Explicit)?;
+        if !security::key_opens_all(root, &key) {
+            bail!(
+                "the database key from {} does not open this profile",
+                sanitize_line(&path.display().to_string())
+            );
         }
         return Ok(Some(key));
     }
@@ -152,6 +192,13 @@ fn obtain_key(root: &Path, opts: &UnlockOptions) -> Result<Option<DbKey>> {
     ) {
         return Ok(Some(key));
     }
+    // The per-user key file is shared by the user's CLI profiles: if it does
+    // not open this one (another profile with another key), keep looking.
+    if let Some(path) = default_keyfile(opts) {
+        if let Some(key) = default_keyfile_key_that_opens(root, &path) {
+            return Ok(Some(key));
+        }
+    }
     if opts.interactive {
         if let Some(key) = security::key_from_prompt("Velta database key (64 hex chars): ")? {
             if !security::key_opens_all(root, &key) {
@@ -161,8 +208,10 @@ fn obtain_key(root: &Path, opts: &UnlockOptions) -> Result<Option<DbKey>> {
         }
     }
     bail!(
-        "This profile's databases are encrypted and no key was found in the OS keyring.\n\
-         Pipe the key with --db-key-stdin, or run interactively to be prompted."
+        "This profile's databases are encrypted and no key was found in the OS keyring\n\
+         or the per-user key file.\n\
+         Pass a key file with --db-key-file <path>, pipe the key with --db-key-stdin,\n\
+         or run interactively to be prompted."
     )
 }
 
@@ -186,10 +235,14 @@ fn install_core_key(key: Option<&DbKey>) {
 pub enum NewKeyPlan {
     /// `--db-key-stdin`.
     Stdin,
+    /// `--db-key-file <PATH>`.
+    KeyFile,
     /// The OS keyring already holds Velta's key: reuse it, never replace it.
     KeyringExisting,
     /// The OS keyring works but is empty: generate a key and store it there.
     KeyringCreate,
+    /// No OS keyring, but the per-user key file exists: reuse its key.
+    DefaultKeyFile,
     /// No keyring: ask on the terminal (a typed key, or Enter to generate one
     /// that is shown once).
     Prompt,
@@ -197,17 +250,24 @@ pub enum NewKeyPlan {
     Impossible,
 }
 
+/// `default_keyfile`: the per-user key file exists and may be used (never for
+/// `--desktop-profile`).
 pub fn plan_new_key(
     db_key_stdin: bool,
+    db_key_file: bool,
     keyring_has_key: Option<bool>,
+    default_keyfile: bool,
     can_prompt: bool,
 ) -> NewKeyPlan {
     if db_key_stdin {
         NewKeyPlan::Stdin
+    } else if db_key_file {
+        NewKeyPlan::KeyFile
     } else {
         match keyring_has_key {
             Some(true) => NewKeyPlan::KeyringExisting,
             Some(false) => NewKeyPlan::KeyringCreate,
+            None if default_keyfile => NewKeyPlan::DefaultKeyFile,
             None if can_prompt => NewKeyPlan::Prompt,
             None => NewKeyPlan::Impossible,
         }
@@ -217,7 +277,8 @@ pub fn plan_new_key(
 fn no_keyring_error() -> anyhow::Error {
     anyhow!(
         "Creating an encrypted profile needs a database key, and no OS keyring is available.\n\
-         Run interactively to enter or generate a key, or pipe one with --db-key-stdin \
+         Run interactively to enter or generate a key, pass a key file with --db-key-file <path>,\n\
+         or pipe one with --db-key-stdin \
          (64 hex characters, for example from `head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'`).\n\
          Keep that key: it is needed every time this profile is opened."
     )
@@ -230,6 +291,9 @@ fn new_profile_key(opts: &UnlockOptions) -> Result<DbKey> {
     if opts.db_key_stdin {
         return security::key_from_stdin();
     }
+    if let Some(path) = &opts.db_key_file {
+        return security::key_from_file(path, security::KeyFileCheck::Explicit);
+    }
     let lookup = security::keyring_lookup(&keyring_create_services(opts.desktop_profile));
     let has = match &lookup {
         security::KeyringLookup::Found(_) => Some(true),
@@ -239,8 +303,32 @@ fn new_profile_key(opts: &UnlockOptions) -> Result<DbKey> {
     let can_prompt = opts.interactive
         && (std::io::IsTerminal::is_terminal(&std::io::stdin())
             || std::fs::File::open("/dev/tty").is_ok());
-    match plan_new_key(false, has, can_prompt) {
-        NewKeyPlan::Stdin => unreachable!(),
+    let keyfile = default_keyfile(opts);
+    let keyfile_exists = keyfile.as_deref().is_some_and(security::keyfile_exists);
+    match plan_new_key(false, false, has, keyfile_exists, can_prompt) {
+        NewKeyPlan::Stdin | NewKeyPlan::KeyFile => unreachable!(),
+        NewKeyPlan::DefaultKeyFile => {
+            let path = keyfile.as_deref().expect("checked above");
+            match security::key_from_file(path, security::KeyFileCheck::Private) {
+                Ok(key) => {
+                    eprintln!(
+                        "velta: using database key from {}.",
+                        sanitize_line(&path.display().to_string())
+                    );
+                    Ok(key)
+                }
+                // Unusable (permissions, symlink, not a key): say why, then
+                // fall back to the terminal if we can.
+                Err(e) => {
+                    eprintln!("velta: {e:#}");
+                    if can_prompt {
+                        prompt_new_key(keyfile.as_deref())
+                    } else {
+                        Err(e.context(format!("{:#}", no_keyring_error())))
+                    }
+                }
+            }
+        }
         NewKeyPlan::KeyringExisting => match lookup {
             security::KeyringLookup::Found(k) => Ok(k),
             _ => unreachable!(),
@@ -253,17 +341,62 @@ fn new_profile_key(opts: &UnlockOptions) -> Result<DbKey> {
             }
             // Keyring refused the write: fall back to the terminal if we can.
             if can_prompt {
-                prompt_new_key()
+                prompt_new_key(keyfile.as_deref())
             } else {
                 Err(no_keyring_error())
             }
         }
-        NewKeyPlan::Prompt => prompt_new_key(),
+        NewKeyPlan::Prompt => prompt_new_key(keyfile.as_deref()),
         NewKeyPlan::Impossible => Err(no_keyring_error()),
     }
 }
 
-fn prompt_new_key() -> Result<DbKey> {
+/// Show a generated key once and wait, so it can be saved before the TUI's
+/// alternate screen hides it.
+fn show_generated_key(key: &DbKey) -> Result<()> {
+    // Shown once, on stderr, never written to logs.
+    eprintln!(
+        "\nGenerated database key (shown only now, save it somewhere safe):\n{}\n\
+         Velta asks for this key whenever it opens this profile and no OS keyring has it.\n",
+        key.hex()
+    );
+    // The answer is discarded.
+    let _ = security::read_masked_line("Press Enter once you have saved the key: ")?;
+    Ok(())
+}
+
+/// Offer to keep `key` in the per-user key file. Returns true when saved.
+/// `keyfile` is `None` when the file must not be used (`--desktop-profile`).
+fn offer_save_to_keyfile(keyfile: Option<&Path>, key: &DbKey) -> Result<bool> {
+    let Some(path) = keyfile else {
+        return Ok(false);
+    };
+    let shown = sanitize_line(&path.display().to_string());
+    let Some(answer) = security::read_plain_line(&format!(
+        "Save this key to {shown} (mode 0600, unencrypted on disk)? [Y/n]: "
+    ))?
+    else {
+        return Ok(false);
+    };
+    if !matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "" | "y" | "yes"
+    ) {
+        return Ok(false);
+    }
+    match security::save_key_to_file(path, key) {
+        Ok(()) => {
+            eprintln!("Saved to {shown} (mode 0600).");
+            Ok(true)
+        }
+        Err(e) => {
+            eprintln!("velta: could not save the database key: {e:#}");
+            Ok(false)
+        }
+    }
+}
+
+fn prompt_new_key(keyfile: Option<&Path>) -> Result<DbKey> {
     let Some(answer) = security::read_masked_line(
         "New profile database key (64 hex chars, input hidden; press Enter to generate one): ",
     )?
@@ -272,19 +405,15 @@ fn prompt_new_key() -> Result<DbKey> {
     };
     if answer.trim().is_empty() {
         let key = security::generate_key()?;
-        // Shown once, on stderr, never written to disk or logs.
-        eprintln!(
-            "\nGenerated database key (shown only now, save it somewhere safe):\n{}\n\
-             Velta asks for this key whenever it opens this profile and no OS keyring has it.\n",
-            key.hex()
-        );
-        // Wait, so the key can be saved before the TUI's alternate screen
-        // hides it. The answer is discarded.
-        let _ = security::read_masked_line("Press Enter once you have saved the key: ")?;
+        if !offer_save_to_keyfile(keyfile, &key)? {
+            show_generated_key(&key)?;
+        }
         return Ok(key);
     }
-    security::DbKey::parse(&answer)
-        .ok_or_else(|| anyhow!("that is not a 256-bit hex database key; nothing was created"))
+    let key = security::DbKey::parse(&answer)
+        .ok_or_else(|| anyhow!("that is not a 256-bit hex database key; nothing was created"))?;
+    offer_save_to_keyfile(keyfile, &key)?;
+    Ok(key)
 }
 
 /// A missing profile can be created only by `create` and `tui`, and only
@@ -334,13 +463,8 @@ pub fn prepare_key(
     security::ensure_upgrade_finished(&root)?;
     // An existing profile without any account database gets its first
     // account encrypted too, when this command may create accounts.
-    if allow_create && !security::has_account_db(&root) && !opts.db_key_stdin {
+    if allow_create && !security::has_account_db(&root) {
         let key = new_profile_key(opts)?;
-        install_core_key(Some(&key));
-        return Ok(Some(key));
-    }
-    if allow_create && !security::has_account_db(&root) && opts.db_key_stdin {
-        let key = security::key_from_stdin()?;
         install_core_key(Some(&key));
         return Ok(Some(key));
     }
@@ -1331,6 +1455,7 @@ mod tests {
             &d.path().join("absent"),
             &UnlockOptions {
                 db_key_stdin: false,
+                db_key_file: None,
                 interactive: false,
                 desktop_profile: false,
             },
@@ -1346,12 +1471,141 @@ mod tests {
     #[test]
     fn new_profile_key_plan() {
         use NewKeyPlan::*;
-        assert_eq!(plan_new_key(true, None, false), Stdin);
-        assert_eq!(plan_new_key(true, Some(true), true), Stdin);
-        assert_eq!(plan_new_key(false, Some(true), false), KeyringExisting);
-        assert_eq!(plan_new_key(false, Some(false), false), KeyringCreate);
-        assert_eq!(plan_new_key(false, None, true), Prompt);
-        assert_eq!(plan_new_key(false, None, false), Impossible);
+        assert_eq!(plan_new_key(true, false, None, false, false), Stdin);
+        assert_eq!(plan_new_key(true, false, Some(true), true, true), Stdin);
+        assert_eq!(
+            plan_new_key(false, false, Some(true), false, false),
+            KeyringExisting
+        );
+        assert_eq!(
+            plan_new_key(false, false, Some(false), false, false),
+            KeyringCreate
+        );
+        assert_eq!(plan_new_key(false, false, None, false, true), Prompt);
+        assert_eq!(plan_new_key(false, false, None, false, false), Impossible);
+    }
+
+    #[test]
+    fn new_profile_key_plan_with_key_files() {
+        use NewKeyPlan::*;
+        // An explicit key file wins over the keyring and the default key file.
+        assert_eq!(plan_new_key(false, true, Some(true), true, true), KeyFile);
+        assert_eq!(plan_new_key(false, true, None, false, false), KeyFile);
+        // stdin still wins if both were somehow set.
+        assert_eq!(plan_new_key(true, true, None, false, false), Stdin);
+        // No keyring, existing per-user key file: reuse it, prompting or not.
+        assert_eq!(plan_new_key(false, false, None, true, true), DefaultKeyFile);
+        assert_eq!(
+            plan_new_key(false, false, None, true, false),
+            DefaultKeyFile
+        );
+        // A working keyring comes before the per-user key file.
+        assert_eq!(
+            plan_new_key(false, false, Some(true), true, false),
+            KeyringExisting
+        );
+        assert_eq!(
+            plan_new_key(false, false, Some(false), true, false),
+            KeyringCreate
+        );
+    }
+
+    fn encrypted_profile(root: &Path, key: &security::DbKey) {
+        std::fs::write(
+            root.join("accounts.toml"),
+            "[[accounts]]\nid = 1\ndir = \"acc1\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("acc1")).unwrap();
+        let db = root.join("acc1/dc.db");
+        let plain = rusqlite::Connection::open(&db).unwrap();
+        for table in ["msgs", "chats", "contacts", "config", "keypairs"] {
+            plain
+                .execute(
+                    &format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY)"),
+                    [],
+                )
+                .unwrap();
+        }
+        drop(plain);
+        velta_dbkey::convert(&db, None, key.hex(), "plain.bak", "migrating", &|_| {}).unwrap();
+    }
+
+    #[test]
+    fn default_keyfile_for_another_profile_falls_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("profile");
+        std::fs::create_dir(&root).unwrap();
+        let right = security::DbKey::parse(&"cd".repeat(32)).unwrap();
+        let other = security::DbKey::parse(&"ab".repeat(32)).unwrap();
+        encrypted_profile(&root, &right);
+
+        let keyfile = dir.path().join("config/velta/db.key");
+        security::save_key_to_file(&keyfile, &other).unwrap();
+        // Belongs to another profile: not used, and not an error by itself.
+        assert!(default_keyfile_key_that_opens(&root, &keyfile).is_none());
+
+        security::save_key_to_file(&dir.path().join("right.key"), &right).unwrap();
+        std::fs::rename(dir.path().join("right.key"), &keyfile).unwrap();
+        let got = default_keyfile_key_that_opens(&root, &keyfile).unwrap();
+        assert_eq!(got.hex(), right.hex());
+
+        // Missing file: nothing.
+        std::fs::remove_file(&keyfile).unwrap();
+        assert!(default_keyfile_key_that_opens(&root, &keyfile).is_none());
+    }
+
+    #[test]
+    fn desktop_profile_never_uses_the_cli_key_file() {
+        let opts = |desktop_profile| UnlockOptions {
+            db_key_stdin: false,
+            db_key_file: None,
+            interactive: false,
+            desktop_profile,
+        };
+        assert!(default_keyfile(&opts(true)).is_none());
+        assert_eq!(
+            default_keyfile(&opts(false)),
+            security::default_keyfile_path()
+        );
+    }
+
+    #[test]
+    fn unlocks_with_an_explicit_db_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let key = security::DbKey::parse(&"cd".repeat(32)).unwrap();
+        encrypted_profile(root, &key);
+        let keyfile = root.join("secret.key");
+        // Group-readable and no trailing newline: fine for an explicit file.
+        std::fs::write(&keyfile, key.hex()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&keyfile, std::fs::Permissions::from_mode(0o440)).unwrap();
+        }
+        let mut opts = UnlockOptions {
+            db_key_stdin: false,
+            db_key_file: Some(keyfile.clone()),
+            interactive: false,
+            desktop_profile: false,
+        };
+        let got = obtain_key(root, &opts).unwrap().unwrap();
+        assert_eq!(got.hex(), key.hex());
+
+        // A wrong key in the explicit file is an error, not a fallback.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&keyfile, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        std::fs::write(&keyfile, "ab".repeat(32)).unwrap();
+        let err = obtain_key(root, &opts).unwrap_err().to_string();
+        assert!(err.contains("does not open this profile"), "{err}");
+
+        opts.db_key_file = Some(root.join("missing.key"));
+        let err = format!("{:#}", obtain_key(root, &opts).unwrap_err());
+        assert!(err.contains("missing.key"), "{err}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -32,6 +32,15 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub db_key_stdin: bool,
 
+    /// Read the database key from this file (a path, never the key itself).
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        conflicts_with = "db_key_stdin"
+    )]
+    pub db_key_file: Option<PathBuf>,
+
     /// Machine-readable JSON output.
     #[arg(long, global = true)]
     pub json: bool,
@@ -209,6 +218,9 @@ impl Cli {
     pub fn validate(&self) -> Result<()> {
         if self.desktop_profile && self.data_dir.is_some() {
             bail!("--desktop-profile cannot be combined with --data-dir");
+        }
+        if self.db_key_file.is_some() && self.db_key_stdin {
+            bail!("--db-key-file cannot be combined with --db-key-stdin");
         }
         Ok(())
     }
@@ -586,7 +598,50 @@ mod tests {
         let help = Cli::command().render_long_help().to_string();
         assert!(!help.contains("--db-key "), "{help}");
         assert!(Cli::try_parse_from(["velta", "--db-key", "00", "accounts"]).is_err());
-        assert!(Cli::try_parse_from(["velta", "--db-key-file", "k", "accounts"]).is_err());
+        // `--db-key-file` names a file that holds the key; it never takes the key.
+        let cli = Cli::try_parse_from(["velta", "--db-key-file", "k", "accounts"]).unwrap();
+        assert_eq!(cli.db_key_file, Some(PathBuf::from("k")));
+        assert!(Cli::try_parse_from(["velta", "--db-key-file", "accounts"]).is_err());
+    }
+
+    #[test]
+    fn db_key_file_parses_and_conflicts_with_db_key_stdin() {
+        let cli = Cli::try_parse_from(["velta", "--db-key-file", "/run/secrets/velta", "accounts"])
+            .unwrap();
+        assert_eq!(cli.db_key_file, Some(PathBuf::from("/run/secrets/velta")));
+        assert!(!cli.db_key_stdin);
+        let cli = Cli::try_parse_from(["velta", "tui", "--db-key-file=/keys/db.key"]).unwrap();
+        assert_eq!(cli.db_key_file, Some(PathBuf::from("/keys/db.key")));
+        assert!(Cli::try_parse_from(["velta", "tui"])
+            .unwrap()
+            .db_key_file
+            .is_none());
+
+        let rejected = |args: &[&str]| match Cli::try_parse_from(args) {
+            Ok(cli) => cli.validate().is_err(),
+            Err(_) => true,
+        };
+        assert!(rejected(&[
+            "velta",
+            "--db-key-file",
+            "k",
+            "--db-key-stdin",
+            "tui"
+        ]));
+        assert!(rejected(&[
+            "velta",
+            "--db-key-stdin",
+            "tui",
+            "--db-key-file",
+            "k"
+        ]));
+        assert!(rejected(&[
+            "velta",
+            "tui",
+            "--db-key-file",
+            "k",
+            "--db-key-stdin"
+        ]));
     }
 
     #[test]

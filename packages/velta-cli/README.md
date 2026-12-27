@@ -120,9 +120,11 @@ chmod +x velta
 ./velta --data-dir ~/velta-profile tui
 ```
 
-There is no OS keyring on Android, so an encrypted profile asks for its
-database key with the masked prompt, or reads it from stdin with
-`--db-key-stdin`. Without `--data-dir` the CLI uses its own default data dir
+There is no OS keyring on Android, so an encrypted profile reads its
+database key from the per-user key file (`~/.config/velta/db.key`, mode
+`0600`) when that exists, or asks for it with the masked prompt, or reads it
+from a file with `--db-key-file <path>` or from stdin with `--db-key-stdin`.
+Without `--data-dir` the CLI uses its own default data dir
 (`$XDG_DATA_HOME/org.velta.cli` or `~/.local/share/org.velta.cli`).
 
 ## Graphics: compile time and runtime
@@ -138,7 +140,7 @@ database key with the masked prompt, or reads it from stdin with
 ## Usage
 
 ```
-velta [--data-dir PATH | --desktop-profile] [--account ID] [--db-key-stdin] [--json] [--no-graphics] [--no-prompt] [--no-update-check] <command>
+velta [--data-dir PATH | --desktop-profile] [--account ID] [--db-key-stdin | --db-key-file PATH] [--json] [--no-graphics] [--no-prompt] [--no-update-check] <command>
 
   accounts                 list accounts
   chats                    list chats
@@ -209,13 +211,21 @@ and `tui` may open such a directory; its database key is chosen before anything
 is created:
 
 - `--db-key-stdin`: the key from stdin.
+- `--db-key-file <path>`: the key from that file (for example a systemd
+  credential or a Docker secret).
 - Otherwise, if the OS keyring works: a key already stored under the profile's
   keyring service is reused, or a new key is generated and saved there
   (`chat.velta.dbkey.org.velta.cli` for CLI profiles; the desktop app's service
   `chat.velta.dbkey.org.velta` under `--desktop-profile`).
+- Otherwise, if the per-user key file already exists (and this is not
+  `--desktop-profile`): its key is reused, never replaced, and a note says so.
 - Otherwise, on a terminal: a masked prompt asks for a 64-hex key. Pressing
-  Enter generates one and shows it once; save it, because it is not stored
-  anywhere and is needed every time the profile is opened.
+  Enter generates one. Unless this is `--desktop-profile`, the CLI then offers
+  to save the key to the per-user key file
+  (`Save this key to ~/.config/velta/db.key (mode 0600, unencrypted on disk)? [Y/n]:`,
+  default yes). If it is saved, the CLI confirms it; if not (answered `n`, or
+  saving failed), a generated key is shown once and the CLI waits for Enter
+  before the TUI starts, so it can be saved elsewhere.
 - Otherwise (`--no-prompt` or no terminal): the command stops with an error
   that explains how to pass a key.
 
@@ -432,11 +442,29 @@ A panic hook restores the terminal.
 
 - **Database key.** The key is never read from a command-line argument or from
   the environment. Sources, in order: `--db-key-stdin` (first line of stdin),
+  `--db-key-file <path>` (the key in that file; an unreadable file or a key
+  that does not open the profile is an error, never a silent fallback),
   the OS keyring (CLI service `chat.velta.dbkey.org.velta.cli` first, then the
   desktop entries `chat.velta.dbkey.org.velta` and `chat.velta.dbkey`, each
   verified against every encrypted database before use; with
-  `--desktop-profile` only the desktop entries are checked), then a masked
-  prompt (disable with `--no-prompt`). Key buffers are zeroized. An inherited
+  `--desktop-profile` only the desktop entries are checked), the per-user key
+  file (not with `--desktop-profile`), then a masked prompt (disable with
+  `--no-prompt`).
+- **Per-user key file.** When no OS keyring is available (SSH, a VPS, Docker,
+  Termux, a minimal Linux without Secret Service), the key can live in
+  `$XDG_CONFIG_HOME/velta/db.key` or `~/.config/velta/db.key`
+  (`~/Library/Application Support/velta/db.key` on macOS,
+  `%APPDATA%\velta\db.key` on Windows). It is kept outside the data dir, so
+  copying or backing up a profile does not bundle the key with its databases.
+  The directory is created with mode `0700` and the file with mode `0600`; an
+  existing key file is never overwritten. When opening a profile, the CLI
+  uses this file only if it is a regular file, not a symlink, and not
+  accessible by group or others; otherwise it warns on stderr (with the
+  `chmod 600` to run) and asks for the key instead. If the file holds the key
+  of a different profile, the CLI falls through to the prompt. The file is
+  not encrypted: it protects the databases about as well as an unencrypted
+  SSH private key, which is fine on a single-user machine or one with full-disk
+  encryption, and weak against theft of the raw disk or a backup. Key buffers are zeroized. An inherited
   `VELTA_DB_KEY` is dropped; the CLI sets it inside its own process only after
   it has the key, because that is the only way the core takes it (#178), and
   before the async runtime starts. Profiles locked with an app-lock PIN keep
