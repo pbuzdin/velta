@@ -50,13 +50,20 @@ Or download `velta-cli_<version>_amd64.deb` from the GitHub Release and run
 
 Android arm64 Termux packages are served from the `termux` APT directory of
 the same Pages repository — `velta-cli` is not in Termux's official repos.
-Run all three lines in Termux's own shell (`velta` lands on PATH):
+Run these lines in Termux's own shell (`velta` lands on PATH):
 
 ```sh
 dpkg --print-architecture
+mkdir -p /data/data/com.termux/files/usr/etc/apt/sources.list.d
 echo "deb [trusted=yes] https://pbuzdin.github.io/velta-packages/termux ./" > /data/data/com.termux/files/usr/etc/apt/sources.list.d/velta-cli.list
 apt update && apt install -y velta-cli
 ```
+
+The `mkdir -p` is required on fresh Termux installs: `etc/apt/sources.list.d/`
+may not exist yet, so `echo > .../sources.list.d/velta-cli.list` fails with
+`No such file or directory` before writing anything. Keep the source in
+`sources.list.d/` rather than appending `sources.list` — `pkg`'s mirror picker
+rewrites `sources.list` on every run.
 
 Requirements: `dpkg --print-architecture` must print `aarch64`, and it must be
 apt-based Termux in its own shell — not Termux's `pacman` build and not inside
