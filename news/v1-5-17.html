@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta 1.5.17: reaction notes, message links, and a multi-platform Kotlin preview — Velta</title>
+  <meta name="description" content="React with an emoji plus a short note, link straight to an earlier message in a group, and try the Kotlin app on Android or desktop. Core moves to 2.73.0 and profile storage upgrades in place.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+<p><a href="/news">News</a></p>
+<p class="kicker">Release</p>
+<h1>Velta 1.5.17: reaction notes, message links, and a multi-platform Kotlin preview</h1>
+<p><time datetime="2026-12-27">27 December 2026</time> · 3 min read</p>
+<p>React with an emoji plus a short note, link straight to an earlier message in a group, and try the Kotlin app on Android or desktop. Core moves to 2.73.0 and profile storage upgrades in place.</p>
+<div class="body">
+<p>1.5.17 follows 1.5.16 across the Tauri desktop and Android apps, the browser build and Linux packages. Chatmail core moves from 2.72.0 to <strong>2.73.0</strong>. At the same commit we also publish <strong>Velta for Android (Kotlin) 1.1.2-preview</strong>, now with desktop preview builds for Windows, Linux and macOS Apple Silicon.</p>
+<h2>React with an emoji and a short note</h2>
+<p><strong>A reaction can carry a few words.</strong> Open the reaction picker on a message, pick an emoji and type an optional note into the same chip. There is a live counter for English and Cyrillic characters so the note never exceeds what fits on the wire.</p>
+<p>Under the hood the emoji and note travel as one standard RFC 9078 reaction token, so other Delta Chat clients also show the note inside the reaction chip. Your chat history gets no extra messages and the reply count does not change, and other Delta Chat builds without note chips still apply the emoji. Broadcast channels take plain emoji only. Chips with a note do not show a count number, and plain emoji chips show a count only when more than one person reacted (<a href="https://github.com/pbuzdin/velta/pull/894">#894</a>, <a href="https://github.com/pbuzdin/velta/pull/956">#956</a>, <a href="https://github.com/pbuzdin/velta/pull/992">#992</a>).</p>
+<h2>Link to a message, and spot yourself in mentions</h2>
+<p><strong>Copy message link.</strong> The message menu copies a short <code>#V</code> token for that message. Sent in the same chat it appears in Velta as a small pill; tapping it scrolls to the original message, or says it is not available on this device. People on other clients see plain text. Mentions of yourself now draw as a solid accent chip in bold instead of underlined text (<a href="https://github.com/pbuzdin/velta/pull/926">#926</a>, <a href="https://github.com/pbuzdin/velta/pull/991">#991</a>).</p>
+<h2>Storage, relays and paging</h2>
+<ul>
+<li><strong>Profiles upgrade in place.</strong> Older plaintext profiles move to VeltaEncrypted storage at startup and never roll back newer messages to an old backup. Scheduled messages and proxy and WebSocket lists are encrypted on disk too (<a href="https://github.com/pbuzdin/velta/issues/889">#889</a>, <a href="https://github.com/pbuzdin/velta/issues/916">#916</a>, <a href="https://github.com/pbuzdin/velta/issues/621">#621</a>).</li>
+<li><strong>Less queue stalling.</strong> Relay health scores no longer eat a message's retry budget, a message that fails locally does not block the rest of the queue, and the send queue wakes after a mail-server outage (<a href="https://github.com/pbuzdin/velta/issues/896">#896</a>, <a href="https://github.com/pbuzdin/velta/pull/938">#938</a>).</li>
+<li><strong>Faster history pages.</strong> Opening a chat and loading older pages uses one core call instead of fetching every id first, with no duplicated rows when older pages are prepended (<a href="https://github.com/pbuzdin/velta/pull/899">#899</a>).</li>
+<li><strong>Desktop unlock and small fixes.</strong> Unlocking with a PIN or Windows Hello applies your saved proxy and WebSocket transport again (<a href="https://github.com/pbuzdin/velta/pull/934">#934</a>). Loop state recovers after a downgrade to 1.5.16 and back. An empty Send later queue no longer wakes Android every 15 minutes.</li>
+<li><strong>Quieter chat list.</strong> Velta Diagnostics no longer sits in your chat list or search results. Open it from <strong>About Velta → Open diagnostics log</strong>; the DevTools switch is gone (<a href="https://github.com/pbuzdin/velta/pull/893">#893</a>).</li>
+</ul>
+<h2>The Kotlin preview, on Android and desktop</h2>
+<p><strong>1.1.2-preview</strong> installs beside the main Velta app (<code>org.velta.kmp</code>), not over it. The Android package is a minified release build signed with the shared preview key, so it installs over earlier Kotlin previews. The desktop archives hold the app folder for Windows x64, Linux x64 and macOS Apple Silicon — they are unsigned, and the macOS app is not notarized, so allow it on first launch. macOS Intel is not built yet.</p>
+<p>On phones this preview fixes invisible PIN dialog fields (<a href="https://github.com/pbuzdin/velta/pull/978">#978</a>), the missing 6-digit code when sending your profile over the local network (<a href="https://github.com/pbuzdin/velta/pull/957">#957</a>), Back navigation and keyboard spacing (<a href="https://github.com/pbuzdin/velta/pull/907">#907</a>), and message notification grouping and clearing (<a href="https://github.com/pbuzdin/velta/pull/906">#906</a>, <a href="https://github.com/pbuzdin/velta/pull/909">#909</a>). Large unread chats open down to the first unread message, reaction notes and message links work like the main app, and Settings gains <strong>Open diagnostics log</strong> (<a href="https://github.com/pbuzdin/velta/pull/893">#893</a>). The desktop package version is 1.1.2; preview desktop builds are experimental.</p>
+<ul>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/v1.5.17">Velta 1.5.17 release notes and downloads</a></li>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/kmp-1.1.2-preview">Velta Kotlin preview 1.1.2-preview (all platforms)</a></li>
+<li><a href="https://github.com/pbuzdin/velta/compare/v1.5.16...v1.5.17">Compare 1.5.16 with 1.5.17</a> · <a href="/core/">The core patch map</a></li>
+</ul>
+    </div>
+<aside>
+  <h2>Get the builds</h2>
+  <p>The current desktop and Android builds, plus the Kotlin preview packages for four targets.</p>
+  <p><strong><a href="https://github.com/pbuzdin/velta/releases/tag/v1.5.17">Velta 1.5.17 release</a></strong></p>
+  <p><a href="https://github.com/pbuzdin/velta/releases/tag/kmp-1.1.2-preview">Kotlin preview 1.1.2-preview</a></p>
+</aside>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Comparison</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
