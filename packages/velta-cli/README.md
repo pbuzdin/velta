@@ -49,28 +49,32 @@ Or download `velta-cli_<version>_amd64.deb` from the GitHub Release and run
 ### Android: Termux (APT repository on GitHub Pages)
 
 Android arm64 Termux packages are served from the `termux` APT directory of
-the same Pages repository. Installing through `pkg` puts `velta` on PATH in
-Termux's executable prefix:
+the same Pages repository — `velta-cli` is not in Termux's official repos.
+Run all three lines in Termux's own shell (`velta` lands on PATH):
 
 ```sh
-echo "deb [trusted=yes] https://pbuzdin.github.io/velta-packages/termux ./" \
-  > "$PREFIX/etc/apt/sources.list.d/velta-cli.list"
-pkg update
-pkg install velta-cli
+dpkg --print-architecture
+echo "deb [trusted=yes] https://pbuzdin.github.io/velta-packages/termux ./" > /data/data/com.termux/files/usr/etc/apt/sources.list.d/velta-cli.list
+apt update && apt install -y velta-cli
 ```
 
-Requirements: 64-bit (`aarch64`) apt-based Termux in its own shell — not Termux's
-`pacman` build (there `pkg` calls `pacman` and ignores apt repos) and not inside
-`proot-distro` (`pkg` and `$PREFIX` belong to Termux itself). `pkg update` checks
-and picks a main Termux mirror first and exits on mirror-check failure before
-reaching extra repositories; if that fails, pick another mirror with
-`termux-change-repo` or run `apt update && apt install -y velta-cli` directly
-(bypassing the `pkg` wrapper). After a stable `cli-v*` release is published, the
-APT index refreshes every 15 minutes (`pbuzdin/velta-packages`) plus GitHub Pages
-propagation time — retry `pkg update` shortly after a fresh release.
+Requirements: `dpkg --print-architecture` must print `aarch64`, and it must be
+apt-based Termux in its own shell — not Termux's `pacman` build and not inside
+`adb shell`, `su` or `proot-distro` (there `$PREFIX` or `sources.list.d` may not
+be Termux's). Single-line `echo` and direct `apt` avoid multi-line `\` paste
+breaks and the `pkg` wrapper's mirror check and `sources.list`-mtime cache skip
+(adding a file to `sources.list.d/` does not touch `sources.list`, so `pkg
+install` can skip `apt update`).
+
+If `apt install` still says `Unable to locate package velta-cli`, check the full
+`apt update` output for `Failed to fetch` / `Err:` on `pbuzdin.github.io` and
+inspect `apt-cache policy velta-cli`: a failed fetch of the Velta repo still
+lets Termux's main mirror succeed, so the package simply is not in the cached
+lists. After a fresh `cli-v*` release, the APT index refreshes every 15 minutes
+plus GitHub Pages propagation time.
 
 Or download `velta-cli_<version>_aarch64.deb` from the GitHub Release and run
-`pkg install ./velta-cli_<version>_aarch64.deb`.
+`apt install ./velta-cli_<version>_aarch64.deb`.
 
 ### Direct binary download
 
