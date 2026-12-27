@@ -4552,17 +4552,18 @@ class AppModel(
 
     /** A push message arrived: fetch. Results surface through the event loop. */
     fun onPushWakeup() {
-        scope.launch { catchUpFetch("push") }
+        scope.launch { catchUpFetch("push", push = true) }
     }
 
     /**
      * One bounded catch-up (push wake-up or the periodic BackgroundFetchJob,
      * stable's pushWakeup): bring the core up headless if needed, start io,
      * run one `background_fetch`. New messages surface through the event
-     * loop as notifications. false = skipped or failed.
+     * loop as notifications. [push] bypasses "Use background connection" off
+     * (stable pushWakeEnabled / background_fetch_once(true)). false = skipped or failed.
      */
-    suspend fun catchUpFetch(reason: String): Boolean {
-        val decision = catchUpDecision(platform.isAppLocked(), connected, backgroundConnection, uiVisible)
+    suspend fun catchUpFetch(reason: String, push: Boolean = false): Boolean {
+        val decision = catchUpDecision(platform.isAppLocked(), connected, backgroundConnection, uiVisible, push)
         if (decision != CatchUp.Fetch) {
             println("velta-kmp: $reason fetch skipped ($decision)")
             return false

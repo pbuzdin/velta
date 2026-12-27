@@ -11,6 +11,7 @@ import org.unifiedpush.android.connector.data.PushMessage
 import org.unifiedpush.android.connector.data.ResolvedDistributor
 import org.velta.kmp.AppHolder
 import org.velta.kmp.BuildConfig
+import org.velta.kmp.core.PushFetchJob
 
 /**
  * UnifiedPush connector (P4): receives push events from the user-chosen
@@ -43,7 +44,9 @@ class VeltaPushService : PushService() {
         Log.d(TAG, "push received - waking the core")
         // Settings › Push notifications "Last push".
         AndroidPushBridge.prefs(this).edit().putLong(AndroidPushBridge.KEY_LAST_PUSH, System.currentTimeMillis()).apply()
-        AppHolder.obtain(applicationContext).onPushWakeup()
+        if (!PushFetchJob.schedule(applicationContext)) {
+            Log.w(TAG, "push fetch job not scheduled")
+        }
     }
 
     override fun onRegistrationFailed(reason: FailedReason, instance: String) {
