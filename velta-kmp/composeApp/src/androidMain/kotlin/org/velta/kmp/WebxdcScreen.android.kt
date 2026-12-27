@@ -19,7 +19,8 @@ import org.velta.kmp.ui.AppModel
 
 /**
  * P3a webxdc runtime: the archive is served per-file from the core
- * (`get_webxdc_blob`, base64) over a per-instance virtual host `https://a<account>m<msgId>.xdc.local/`
+ * (read from the .xdc blob in the shell, #1012; `get_webxdc_blob` base64 as
+ * fallback) over a per-instance virtual host `https://a<account>m<msgId>.xdc.local/`
  * (own origin, own storage; only that host is served, see WebxdcRules.kt),
  * and the app's `window.webxdc` is injected at document start backed by a
  * blocking JS bridge (`WebxdcBridge.request`) — apps that ship the official
@@ -156,13 +157,23 @@ private fun configureWebxdc(web: WebView, model: AppModel, msgId: Long, host: St
             if (!webxdcRequestAllowed(url.scheme, url.host, host)) return blocked()
             if (!url.scheme.equals("https", ignoreCase = true)) return null
             val path = webxdcArchivePath(url.pathSegments)
-            val b64 = runBlocking {
-                runCatching { model.callWebxdcBlob(msgId, path) }.getOrNull()
-            } ?: return notFound()
-            val bytes = try {
-                android.util.Base64.decode(b64, android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
-            } catch (_: IllegalArgumentException) {
-                return notFound()
+            // #1012: read the entry from the instance's .xdc blob through
+            // RpcShim.readBlob (unseals encrypted blobs). get_webxdc_blob
+            // (base64 JSON) stays as the fallback for the core's special
+            // answers and archives the local reader cannot handle.
+            val bytes = when (val local = runBlocking { runCatching { localWebxdcBlob(model, msgId, path) }.getOrDefault(LocalBlob.Fallback) }) {
+                is LocalBlob.Bytes -> local.bytes
+                LocalBlob.Missing -> return notFound()
+                LocalBlob.Fallback -> {
+                    val b64 = runBlocking {
+                        runCatching { model.callWebxdcBlob(msgId, path) }.getOrNull()
+                    } ?: return notFound()
+                    try {
+                        android.util.Base64.decode(b64, android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
+                    } catch (_: IllegalArgumentException) {
+                        return notFound()
+                    }
+                }
             }
             if (path.endsWith(".html")) {
                 val html = String(bytes, Charsets.UTF_8)
@@ -270,4 +281,77 @@ private class WebxdcBridge(private val model: AppModel, private val msgId: Long)
             }
         }
     }
+}
+
+private sealed class LocalBlob {
+    class Bytes(val bytes: ByteArray) : LocalBlob()
+    object Missing : LocalBlob()
+    object Fallback : LocalBlob()
+}
+
+/** Decrypted archive of the open instance. */
+private class CachedArchive(val account: Long, val msgId: Long, val path: String, val mtime: Long, val size: Long, val bytes: ByteArray)
+
+@Volatile
+private var cachedArchive: CachedArchive? = null
+
+private fun coreBlobBytes(path: String): ByteArray? {
+    val f = java.io.File(path)
+    val head = ByteArray(4)
+    val n = runCatching { f.inputStream().use { it.read(head) } }.getOrDefault(0)
+    if (n == 4 && head.contentEquals("VLTA".toByteArray())) {
+        if (!org.velta.kmp.core.RpcShim.available) return null
+        return try {
+            org.velta.kmp.core.RpcShim.readBlob(path)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+    if (!f.isFile || f.length() > WebxdcArchive.MAX_ENTRY_BYTES) return null
+    return runCatching { f.readBytes() }.getOrNull()
+}
+
+/** Mirrors core Message::get_webxdc_blob where it can; otherwise Fallback. */
+private suspend fun localWebxdcBlob(model: AppModel, msgId: Long, path: String): LocalBlob {
+    if (path == "__webxdc__/default-icon.png") return LocalBlob.Fallback
+    val core = model.callCore() ?: return LocalBlob.Fallback
+    val acc = model.callAccountId() ?: return LocalBlob.Fallback
+    var archive = cachedArchive?.takeIf { it.account == acc && it.msgId == msgId }
+    val msg = runCatching { core.messages(acc, listOf(msgId)).firstOrNull() }.getOrNull() ?: return LocalBlob.Fallback
+    if (msg.viewType != "Webxdc") return LocalBlob.Fallback
+    var file = msg.file ?: return LocalBlob.Fallback
+    if (!file.startsWith("/")) file = model.callAccountsDir().trimEnd('/') + "/" + file
+    val f = java.io.File(file)
+    if (archive == null || archive.path != file || archive.mtime != f.lastModified() || archive.size != f.length()) {
+        val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { coreBlobBytes(file) }
+            ?: return LocalBlob.Fallback
+        archive = CachedArchive(acc, msgId, file, f.lastModified(), f.length(), bytes)
+        cachedArchive = archive
+    }
+    val name = WebxdcArchive.normalize(path)
+    if (name == "index.html") {
+        val manifest = WebxdcArchive.readEntry(archive.bytes, "manifest.toml")
+        if (manifest is WebxdcArchive.Entry.Found && manifestMinApi(manifest.bytes) > 1) {
+            return LocalBlob.Bytes("<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.".toByteArray())
+        }
+    }
+    val isIcon = name == "icon.png" || name == "icon.jpg"
+    return when (val e = WebxdcArchive.readEntry(archive.bytes, name)) {
+        is WebxdcArchive.Entry.Found ->
+            // Icon format/size checks live in the core; let it answer those.
+            if (isIcon) LocalBlob.Fallback else LocalBlob.Bytes(e.bytes)
+        WebxdcArchive.Entry.Missing -> if (isIcon) LocalBlob.Fallback else LocalBlob.Missing
+        WebxdcArchive.Entry.Unsupported -> LocalBlob.Fallback
+    }
+}
+
+private fun manifestMinApi(bytes: ByteArray): Long {
+    for (raw in String(bytes, Charsets.UTF_8).lines()) {
+        val line = raw.trim()
+        if (!line.startsWith("min_api")) continue
+        val rest = line.removePrefix("min_api").trimStart()
+        if (!rest.startsWith("=")) continue
+        return rest.removePrefix("=").substringBefore('#').trim().toLongOrNull() ?: 0L
+    }
+    return 0L
 }

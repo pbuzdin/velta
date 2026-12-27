@@ -215,13 +215,28 @@ pub async fn webxdc_serve(
     // (OPEN_APP is set by the webxdc_begin command from the manager, NOT by
     // an index request — a mismatched-prefix index fetch must not re-point
     // the gate at the attacker's chosen instance, V-05/#63.)
-    let base64_blob = match webxdc_rpc(&app, "get_webxdc_blob", serde_json::json!([account, msg, path])).await {
-        Ok(serde_json::Value::String(b64)) => b64,
-        _ => return not_found(),
-    };
-    let mut bytes = match data_encoding::BASE64_NOPAD.decode(base64_blob.trim_end_matches('=').as_bytes()) {
-        Ok(b) => b,
-        Err(_) => return not_found(),
+    // #1012: read the entry from the account's .xdc blob in the shell. The
+    // get_webxdc_blob fallback (base64 JSON) stays for archives the local
+    // reader cannot handle and for the core's special answers.
+    let mut bytes = match local_webxdc_blob(&app, account, msg, &path).await {
+        LocalBlob::Bytes(b) => b,
+        LocalBlob::Missing => return not_found(),
+        LocalBlob::Fallback => {
+            let base64_blob = match webxdc_rpc(
+                &app,
+                "get_webxdc_blob",
+                serde_json::json!([account, msg, path]),
+            )
+            .await
+            {
+                Ok(serde_json::Value::String(b64)) => b64,
+                _ => return not_found(),
+            };
+            match data_encoding::BASE64_NOPAD.decode(base64_blob.trim_end_matches('=').as_bytes()) {
+                Ok(b) => b,
+                Err(_) => return not_found(),
+            }
+        }
     };
 
     if is_index {
@@ -254,6 +269,230 @@ pub async fn webxdc_serve(
         .unwrap()
 }
 
+// ---------- #1012: archive reads from the blob file ----------
+
+enum LocalBlob {
+    Bytes(Vec<u8>),
+    Missing,
+    Fallback,
+}
+
+/// The core's built-in webxdc icon (core/src/webxdc.rs webxdc_default_icon_vec).
+const DEFAULT_ICON: &[u8] = include_bytes!("../../../core/assets/icon-webxdc.png");
+const WEBXDC_DEFAULT_ICON: &str = "__webxdc__/default-icon.png";
+const WEBXDC_API_VERSION: u64 = 1;
+
+/// Decrypted archive of the most recently served instance, keyed by blob
+/// path + mtime + size, so each asset request does not decrypt and re-read
+/// the whole .xdc again. One entry: Velta shows one app at a time, and chat
+/// list icons of other instances simply replace it.
+struct CachedArchive {
+    path: String,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    bytes: std::sync::Arc<Vec<u8>>,
+}
+
+static ARCHIVE_CACHE: std::sync::Mutex<Option<CachedArchive>> = std::sync::Mutex::new(None);
+
+fn read_archive(app: &tauri::AppHandle, file: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+    let canon = crate::scoped_accounts_path(app, file).ok()?;
+    let meta = std::fs::metadata(&canon).ok()?;
+    let key = canon.to_string_lossy().into_owned();
+    let mtime = meta.modified().ok();
+    {
+        let cache = ARCHIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cache.as_ref() {
+            if c.path == key && c.modified == mtime && c.len == meta.len() {
+                return Some(c.bytes.clone());
+            }
+        }
+    }
+    let reader = crate::open_attachment(&canon).ok()?;
+    if reader.len() > crate::webxdc_archive::MAX_ENTRY_BYTES {
+        return None;
+    }
+    let bytes = std::sync::Arc::new(reader.read_all().ok()?);
+    *ARCHIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedArchive {
+        path: key,
+        modified: mtime,
+        len: meta.len(),
+        bytes: bytes.clone(),
+    });
+    Some(bytes)
+}
+
+/// `min_api` from manifest.toml, parsed like the core (a manifest that does
+/// not parse counts as no min_api).
+fn manifest_min_api(bytes: &[u8]) -> Option<u64> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    for line in s.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("min_api") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let val = rest.split('#').next().unwrap_or("").trim();
+        return val.parse::<u64>().ok();
+    }
+    None
+}
+
+/// Same icon checks as core Message::get_webxdc_blob: PNG/JPEG only, at most
+/// 4096x4096, otherwise the default icon.
+fn checked_icon(blob: Vec<u8>) -> Vec<u8> {
+    let default = || DEFAULT_ICON.to_vec();
+    let reader = match image::ImageReader::new(std::io::Cursor::new(&blob)).with_guessed_format() {
+        Ok(r) => r,
+        Err(_) => return default(),
+    };
+    match reader.format() {
+        Some(image::ImageFormat::Png) | Some(image::ImageFormat::Jpeg) => {}
+        _ => return default(),
+    }
+    match reader.into_dimensions() {
+        Ok((w, h)) if w <= 4096 && h <= 4096 => blob,
+        _ => default(),
+    }
+}
+
+/// Resolves one webxdc file locally. Mirrors core Message::get_webxdc_blob;
+/// anything it cannot reproduce returns Fallback.
+async fn local_webxdc_blob(
+    app: &tauri::AppHandle,
+    account: u32,
+    msg: u32,
+    path: &str,
+) -> LocalBlob {
+    use crate::webxdc_archive::{read_zip_entry, Entry};
+    if path == WEBXDC_DEFAULT_ICON {
+        return LocalBlob::Bytes(DEFAULT_ICON.to_vec());
+    }
+    let name = path.strip_prefix('/').unwrap_or(path).to_string();
+    let info = match webxdc_rpc(app, "get_message", serde_json::json!([account, msg])).await {
+        Ok(v) => v,
+        Err(_) => return LocalBlob::Fallback,
+    };
+    if info.get("viewType").and_then(|v| v.as_str()) != Some("Webxdc") {
+        return LocalBlob::Fallback;
+    }
+    let Some(file) = info
+        .get("file")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    else {
+        return LocalBlob::Fallback;
+    };
+    let app2 = app.clone();
+    let read = tauri::async_runtime::spawn_blocking(move || read_archive(&app2, &file)).await;
+    let Ok(Some(archive)) = read else {
+        return LocalBlob::Fallback;
+    };
+
+    if name == "index.html" {
+        if let Entry::Found(manifest) = read_zip_entry(&archive, "manifest.toml") {
+            if manifest_min_api(&manifest).is_some_and(|v| v > WEBXDC_API_VERSION) {
+                return LocalBlob::Bytes(
+                    b"<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.".to_vec(),
+                );
+            }
+        }
+    }
+    match read_zip_entry(&archive, &name) {
+        Entry::Found(blob) if name == "icon.png" || name == "icon.jpg" => {
+            LocalBlob::Bytes(checked_icon(blob))
+        }
+        Entry::Found(blob) => LocalBlob::Bytes(blob),
+        // A missing icon.png/icon.jpg is an error in the core too, but the
+        // core logs and words it; let it answer.
+        Entry::Missing if name == "icon.png" || name == "icon.jpg" => LocalBlob::Fallback,
+        Entry::Missing => LocalBlob::Missing,
+        Entry::Unsupported => LocalBlob::Fallback,
+    }
+}
+
+// ---------- #1012: app browser .xdc downloads ----------
+
+/// MAX_APP_BYTES in app/js/app-browser.js.
+const MAX_APP_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Accepts an http(s) URL without credentials, like normalizeMirror /
+/// absoluteUrl in app-browser.js (user mirrors may be plain http).
+pub fn valid_download_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")) {
+        return false;
+    }
+    if url.len() > 4096 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty() && !authority.contains('@')
+}
+
+fn download_agent(proxy: Option<&str>, timeout_ms: u64) -> Result<ureq::Agent, String> {
+    let timeout = std::time::Duration::from_millis(timeout_ms.clamp(1_000, 120_000));
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout(timeout)
+        .user_agent("Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36 Velta/1");
+    if let Some(p) = crate::link_preview_proxy(proxy)? {
+        let p = ureq::Proxy::new(&p).map_err(|_| "unsupported proxy".to_string())?;
+        builder = builder.proxy(p);
+    } else {
+        builder = builder.resolver(crate::PublicOnlyResolver);
+    }
+    Ok(builder.build())
+}
+
+fn download_capped(agent: &ureq::Agent, url: &str, max: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("download failed: {e}"))?;
+    if let Some(len) = resp
+        .header("Content-Length")
+        .and_then(|l| l.parse::<u64>().ok())
+    {
+        if len > max {
+            return Err("download too large".into());
+        }
+    }
+    let mut body = Vec::new();
+    resp.into_reader()
+        .take(max + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("download failed: {e}"))?;
+    if body.len() as u64 > max {
+        return Err("download too large".into());
+    }
+    Ok(body)
+}
+
+/// #1012: catalog index / .xdc download in the shell, returned as raw bytes
+/// (tauri::ipc::Response) instead of get_http_response's base64 JSON. Goes
+/// through the account proxy when one is set, never direct then.
+#[tauri::command]
+pub async fn download_xdc_bytes(
+    url: String,
+    timeout_ms: Option<u64>,
+    proxy: Option<String>,
+) -> Result<tauri::ipc::Response, String> {
+    if !valid_download_url(&url) {
+        return Err("only http(s) URLs without credentials are supported".into());
+    }
+    let agent = download_agent(proxy.as_deref(), timeout_ms.unwrap_or(60_000))?;
+    let bytes =
+        tauri::async_runtime::spawn_blocking(move || download_capped(&agent, &url, MAX_APP_BYTES))
+            .await
+            .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +519,60 @@ mod tests {
         assert_eq!(*OPEN_APP.lock().unwrap(), Some((1, 10)));
         clear_open_app(1, 10);
         assert_eq!(*OPEN_APP.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn download_urls_are_http_without_credentials() {
+        assert!(valid_download_url(
+            "https://apps.testrun.org/xdcget-lock.json"
+        ));
+        assert!(valid_download_url("http://mirror.example/apps/a.xdc"));
+        assert!(!valid_download_url("file:///etc/passwd"));
+        assert!(!valid_download_url("ftp://example.org/a.xdc"));
+        assert!(!valid_download_url("https://user:pw@example.org/a.xdc"));
+        assert!(!valid_download_url("https:///a.xdc"));
+        assert!(!valid_download_url("https://example.org/a b.xdc"));
+    }
+
+    #[test]
+    fn download_stops_at_the_size_cap() {
+        // Content-Length and streamed bodies above the cap are refused.
+        let body = vec![7u8; 1000];
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = body.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for stream in listener.incoming().take(3) {
+                let mut s = stream.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        served.len()
+                    )
+                    .as_bytes(),
+                );
+                let _ = s.write_all(&served);
+            }
+        });
+        let agent = ureq::AgentBuilder::new().build();
+        let url = format!("http://127.0.0.1:{port}/a.xdc");
+        assert_eq!(download_capped(&agent, &url, 1000).unwrap(), body);
+        assert_eq!(
+            download_capped(&agent, &url, 999).unwrap_err(),
+            "download too large"
+        );
+    }
+
+    #[test]
+    fn manifest_min_api_is_read() {
+        assert_eq!(
+            manifest_min_api(b"name = x\nmin_api = 2 # later\n"),
+            Some(2)
+        );
+        assert_eq!(manifest_min_api(b"min_api_extra = 3\n"), None);
+        assert_eq!(manifest_min_api(b"name = x\n"), None);
     }
 }

@@ -5284,6 +5284,8 @@ class AppModel(
 
     /** Webxdc runtime bridge (androidMain) — internal accessors. */
     fun callCore(): VeltaCore? = core
+    /** #1012: accounts root, to resolve a relative webxdc archive path. */
+    fun callAccountsDir(): String = platform.accountsDir()
     fun callAccountId(): Long? = accountId
     suspend fun callWebxdcBlob(msgId: Long, path: String): String? {
         val c = core ?: return null
