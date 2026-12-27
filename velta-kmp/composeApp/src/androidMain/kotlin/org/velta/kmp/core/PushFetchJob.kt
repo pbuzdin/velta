@@ -7,6 +7,7 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +20,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.velta.kmp.AppHolder
+import org.velta.kmp.push.AndroidPushBridge
 import org.velta.kmp.ui.BackgroundPolicy
 import org.velta.kmp.ui.FETCH_NOTIFY_GRACE_MS
 import java.util.concurrent.ConcurrentHashMap
@@ -30,6 +32,11 @@ import java.util.concurrent.ConcurrentHashMap
  * wake lock and keeps the process unfrozen for the whole job, and needs no
  * background foreground-service start. Pushes arriving during a run coalesce
  * into one follow-up pass instead of replacing (stopping) the active job.
+ *
+ * The job also holds its own bounded PARTIAL_WAKE_LOCK: aggressive OEM power
+ * savers (OriginOS and similar) can throttle or drop JobScheduler's internal
+ * wake lock, and the CPU must stay awake until the fetch and its
+ * notifications are done.
  */
 class PushFetchJob : JobService() {
 
@@ -41,11 +48,15 @@ class PushFetchJob : JobService() {
         val key = params.jobId
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val self = currentCoroutineContext().job
+            val wakeLock = acquireWakeLock()
+            var passes = 0
+            var fetched = false
             try {
                 val model = AppHolder.obtain(applicationContext)
-                var passes = 0
                 var done = false
                 do {
+                    // Fresh bound for every pass.
+                    holdWakeLock(wakeLock)
                     synchronized(lock) { rerunRequested = false }
                     done = try {
                         withTimeoutOrNull(BackgroundPolicy.JOB_MAX_MS) {
@@ -55,15 +66,38 @@ class PushFetchJob : JobService() {
                         Log.w(TAG, "push fetch failed: $t")
                         false
                     }
-                    if (done) delay(FETCH_NOTIFY_GRACE_MS)
+                    if (done) {
+                        fetched = true
+                        delay(FETCH_NOTIFY_GRACE_MS)
+                    }
                     passes++
                 } while (passes < MAX_PASSES && synchronized(lock) { rerunRequested })
                 Log.d(TAG, "push fetch: finished (done=$done, passes=$passes)")
             } finally {
-                synchronized(lock) {
-                    if (activeJob === self) activeJob = null
+                // Settings › Push notifications "Last push": stamped only once
+                // a fetch really completed, synchronously while still awake.
+                if (fetched) {
+                    try {
+                        AndroidPushBridge.prefs(applicationContext).edit()
+                            .putLong(AndroidPushBridge.KEY_LAST_PUSH, System.currentTimeMillis())
+                            .commit()
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "last push stamp failed: $t")
+                    }
                 }
-                if (running.remove(key, self)) jobFinished(params, false)
+                // A push that arrived after the loop's last rerun check (or
+                // while finishing) asked for another pass: let the system
+                // rerun the job instead of dropping it.
+                var needsReschedule = false
+                synchronized(lock) {
+                    if (activeJob === self) {
+                        needsReschedule = rerunRequested && passes < MAX_PASSES
+                        rerunRequested = false
+                        activeJob = null
+                    }
+                }
+                releaseWakeLock(wakeLock)
+                if (running.remove(key, self)) jobFinished(params, needsReschedule)
             }
         }
         running[key] = job
@@ -83,9 +117,38 @@ class PushFetchJob : JobService() {
         return true
     }
 
+    private fun acquireWakeLock(): PowerManager.WakeLock? = try {
+        applicationContext.getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)
+            ?.apply { setReferenceCounted(false) }
+    } catch (t: Throwable) {
+        Log.w(TAG, "push fetch wake lock unavailable: $t")
+        null
+    }
+
+    /** (Re)acquires with a timeout covering one pass plus slack, so a leaked lock still expires. */
+    private fun holdWakeLock(wakeLock: PowerManager.WakeLock?) {
+        try {
+            wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+        } catch (t: Throwable) {
+            Log.w(TAG, "push fetch wake lock failed: $t")
+        }
+    }
+
+    private fun releaseWakeLock(wakeLock: PowerManager.WakeLock?) {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock.release()
+        } catch (t: Throwable) {
+            Log.w(TAG, "push fetch wake lock release failed: $t")
+        }
+    }
+
     companion object {
         private const val TAG = "PushFetchJob"
         private const val MAX_PASSES = 3
+        private const val WAKE_LOCK_TAG = "velta:push-fetch"
+        private const val WAKE_LOCK_TIMEOUT_MS =
+            BackgroundPolicy.JOB_MAX_MS + FETCH_NOTIFY_GRACE_MS + 10_000L
         private val lock = Any()
 
         @Volatile

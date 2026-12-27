@@ -7,6 +7,9 @@
     <!-- Network callback (VeltaApplication): maybe_network when a network
          comes back. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- PushFetchJob holds its own bounded partial wake lock so OEM power
+         savers cannot let the CPU sleep mid-fetch. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Keep the core syncing while the screen is off (P4 slice 6). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
