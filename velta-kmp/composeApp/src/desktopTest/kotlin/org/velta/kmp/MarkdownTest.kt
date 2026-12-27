@@ -1,6 +1,7 @@
 package org.velta.kmp
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -121,7 +122,10 @@ class MarkdownTest {
             org.velta.kmp.ui.MentionMember(1, "Pavel", "A1B2"),
             org.velta.kmp.ui.MentionMember(7, "Ada", "C0FE"),
         )
-        val s = markdownAnnotated("hi @Ada (C0FE) and @Pavel (A1B2)", accent, bg, ink, members)
+        val meBg = Color(0xFF5AA2E6)
+        val meInk = Color(0xFF10131A)
+        val meStyle = SpanStyle(color = meInk, background = meBg, fontWeight = FontWeight.Bold)
+        val s = markdownAnnotated("hi @Ada (C0FE) and @Pavel (A1B2)", accent, bg, ink, members, selfMentionStyle = meStyle)
         assertEquals("hi @Ada C0FE and @Pavel A1B2", s.text)
         val code = s.spanStyles.filter { s.text.substring(it.start, it.end).trim() == "C0FE" }
         assertTrue(code.isNotEmpty(), "code span exists")
@@ -131,8 +135,11 @@ class MarkdownTest {
         )
         val self = s.spanStyles.filter { s.text.substring(it.start, it.end) == "@Pavel" }
         assertTrue(
-            self.any { it.item.fontWeight == FontWeight.Bold && it.item.textDecoration == TextDecoration.Underline },
-            "self-mention is bold + underlined (mention-me)",
+            self.any {
+                it.item.fontWeight == FontWeight.Bold && it.item.textDecoration != TextDecoration.Underline &&
+                    it.item.color == meInk && it.item.background == meBg
+            },
+            "self-mention uses the flipped accent fill and on-accent ink without underline (mention-me)",
         )
         val other = s.spanStyles.filter { s.text.substring(it.start, it.end) == "@Ada" }
         assertTrue(

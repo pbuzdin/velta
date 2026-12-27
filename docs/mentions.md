@@ -57,7 +57,8 @@ At each `@` that starts a word (not after a letter/digit or `. @ + - % & / :
 Chips show the member's *current* name plus the code small and regular
 weight (same colour, no opacity, so AA holds); the parentheses are visually
 hidden, so copy/paste and screen readers get `@Name (C0FE)`. `title` has
-the full name + code. Mentions of me get a tinted, underlined, bolder chip.
+the full name + code. Mentions of me get a solid accent-fill chip in bold
+with on-accent ink and no underline.
 Colours come from the link tokens (`--accent-text-in`, `--out-link`, brutal
 ink). Links, e-mail addresses, emphasis and quotes are untouched (mentions
 are scanned only in plain text between links/e-mails, like hashtags).
@@ -91,16 +92,18 @@ the drawer switch **Notify me when mentioned in muted chats** is on
   of other chats use the own-mention check only.
 - Delta Chat shows the raw text, code included, and does not notify.
 
-## Message mentions: `#m<8hex>` (#924)
+## Message mentions: `#V<8hex>` (#924)
 
 Separate from @mentions. **Copy message link** in the message menu copies
-`#m` plus the first 8 lowercase hex chars of SHA-256 over the message's
+`#V` plus the first 8 lowercase hex chars of SHA-256 over the message's
 RFC 5322 Message-ID, which every member of a chat stores identically
-(unlike the device-local msg id). Core computes and resolves it
+(unlike the device-local msg id). Legacy `#m` tokens and lowercase `#v`
+still parse and resolve. Core computes and resolves it
 (`get_message_ref`, chat-scoped `find_message_by_ref`). Tauri and KMP
-render the token outside URLs and code spans as a chip in the bubble's
-link ink; a tap jumps to the message in the same chat, or toasts that it
-is not available on this device. Code: `app/js/msg-refs.js`, KMP
+render the token outside URLs and code spans (and before hashtags) as a
+mention-style pill chip in the bubble's link ink on an opaque surface fill,
+without underline; a tap jumps to the message in the same chat, or toasts
+that it is not available on this device. Code: `app/js/msg-refs.js`, KMP
 `ui/MsgRefs.kt`; tests `tests/msg-refs.test.mjs`, `MsgRefsTest`.
 
 ## Future: exact fingerprint mentions

@@ -180,6 +180,27 @@ const inviteCards = async page => {
     }
   })
 }
+// Real chip markup from markdown.js (.mention, .mention-me, .msg-ref) in
+// incoming and outgoing bubbles, so custom accents are audited on them.
+const chipGallery = async page => {
+  await openChat(page, 'Ada Byron')
+  await page.evaluate(() => {
+    const chips = '<span class="mention" title="Ada">@Ada</span> ' +
+      '<span class="mention mention-me" title="Pavel">@Pavel</span> ' +
+      '<button type="button" class="msg-ref" data-msg-ref="3f9a1c02">#V3f9a1c02</button>'
+    const html = `Hi ${chips} ping again ${chips}`
+    const history = document.createElement('div')
+    history.className = 'history'
+    document.getElementById('history-scroll').replaceChildren(history)
+    document.getElementById('main-composer').hidden = true
+    for (const out of [false, true]) {
+      const row = document.createElement('div')
+      row.className = `msg-row${out ? ' out' : ''}`
+      row.innerHTML = `<div class="bubble"><div class="msg-text">${html}</div></div>`
+      history.appendChild(row)
+    }
+  })
+}
 // The 1:1 call screen exactly as calls.js builds it (ensureOverlay + render),
 // without a peer connection: incoming and active states.
 const callScreen = state => async page => {
@@ -206,6 +227,7 @@ const screens = [
   ['new-chat', async p => { await p.locator('.bar-btn.bar-accent').click(); await p.waitForTimeout(450) }],
   ['chat-ada', async p => { await openChat(p, 'Ada Byron'); await toBottom(p) }],
   ['invite-cards', inviteCards],
+  ['chip-gallery', chipGallery],
   ['chat-ada-top', async p => { await openChat(p, 'Ada Byron'); await p.evaluate(() => { for (const e of document.querySelectorAll('*')) if (e.scrollHeight > e.clientHeight + 50 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = 0 }); await p.waitForTimeout(400) }],
   ['chat-group-card', async p => { await openChat(p, 'Weekend Crew'); await toBottom(p); await p.locator('.msg-groupcall').first().evaluate(e => e.scrollIntoView({ block: 'center' })).catch(() => {}); await p.waitForTimeout(300) }],
   ['chat-devs', async p => { await openChat(p, 'Velta Devs'); await toBottom(p) }],

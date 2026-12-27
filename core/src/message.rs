@@ -2389,7 +2389,7 @@ impl Viewtype {
     }
 }
 
-/// Velta #924: short cross-device reference of a message for "#m<8hex>"
+/// Velta #924: short cross-device reference of a message for "#V<8hex>"
 /// message mentions. The first 8 lowercase hex chars (first 4 bytes) of
 /// SHA-256 over the RFC 5322 Message-ID, which every member of a chat
 /// stores identically (unlike the device-local `msgs.id`). `None` when the
@@ -2403,12 +2403,14 @@ pub fn message_ref_hex(rfc724_mid: &str) -> Option<String> {
     Some(hex::encode(&digest[..4]))
 }
 
-/// Velta #924: accepts "3f9a1c02", "#m3F9A1C02" or "m3f9a1c02" and returns
-/// the lowercase 8 hex chars; `None` for anything else.
+/// Velta #924: accepts "3f9a1c02", "#V3F9A1C02" (and legacy "#m3F9A1C02" or
+/// "m3f9a1c02") and returns the lowercase 8 hex chars; `None` otherwise.
 pub fn normalize_message_ref(ref_hex: &str) -> Option<String> {
     let s = ref_hex.trim();
     let s = s
-        .strip_prefix("#m")
+        .strip_prefix("#V")
+        .or_else(|| s.strip_prefix("#v"))
+        .or_else(|| s.strip_prefix("#m"))
         .or_else(|| s.strip_prefix("#M"))
         .or_else(|| s.strip_prefix('m'))
         .or_else(|| s.strip_prefix('M'))

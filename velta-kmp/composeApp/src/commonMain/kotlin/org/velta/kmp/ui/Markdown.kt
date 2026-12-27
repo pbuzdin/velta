@@ -25,7 +25,7 @@ internal const val ANN_MENTION = "MENTION"
 internal const val ANN_INVITE = "INVITE"
 /** #134: a #hashtag; a tap opens "Search in chat" prefilled with it. */
 internal const val ANN_HASHTAG = "HASHTAG"
-/** #924: a "#m<8hex>" message mention; a tap jumps to that message in this chat. */
+/** #924: a "#V<8hex>" message mention; a tap jumps to that message in this chat. */
 internal const val ANN_MSG_REF = "MSG_REF"
 
 private val QUOTE_LINE = Regex("^>{1,3} ?(.*)$")
@@ -64,9 +64,10 @@ internal fun markdownAnnotated(
     members: List<MentionMember> = emptyList(),
     quoteBar: Color = Color.Unspecified,
     quoteInk: Color = Color.Unspecified,
-    // #924: ink of "#m<8hex>" chips — the per-surface AA link colour
+    // #924: ink of "#V<8hex>" chips — the per-surface AA link colour
     // (accentTextIn incoming; outLink / brutal textOut outgoing).
     msgRefColor: Color = accent,
+    selfMentionStyle: SpanStyle? = null,
 ): AnnotatedString {
     // textColor is the bubble ink; emphasis uses the default span color.
     if (text.isBlank()) return AnnotatedString(text)
@@ -92,7 +93,7 @@ internal fun markdownAnnotated(
             builder.append("▎")
             builder.pop()
             builder.pushStyle(SpanStyle(color = quoteInk.takeOrElse { textColor }))
-            appendInline(builder, quoted.groupValues[1], accent, codeBackground, members, msgRefColor)
+            appendInline(builder, quoted.groupValues[1], accent, codeBackground, members, msgRefColor, selfMentionStyle)
             builder.pop()
             return@forEachIndexed
         }
@@ -102,13 +103,13 @@ internal fun markdownAnnotated(
             trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ") -> {
                 builder.append(indent)
                 builder.append("•  ")
-                appendInline(builder, trimmed.drop(2), accent, codeBackground, members, msgRefColor)
+                appendInline(builder, trimmed.drop(2), accent, codeBackground, members, msgRefColor, selfMentionStyle)
             }
             NUMBERED_LINE.containsMatchIn(trimmed) -> {
                 builder.append(indent)
-                appendInline(builder, trimmed, accent, codeBackground, members, msgRefColor)
+                appendInline(builder, trimmed, accent, codeBackground, members, msgRefColor, selfMentionStyle)
             }
-            else -> appendInline(builder, rawLine, accent, codeBackground, members, msgRefColor)
+            else -> appendInline(builder, rawLine, accent, codeBackground, members, msgRefColor, selfMentionStyle)
         }
     }
     return builder.toAnnotatedString()
@@ -145,10 +146,11 @@ private fun appendInline(
     codeBackground: Color,
     members: List<MentionMember>,
     msgRefColor: Color,
+    selfMentionStyle: SpanStyle?,
 ) {
     val content = content0.replace("\u0000", "")
     if (content.isEmpty()) return
-    val pieces = collectPieces(content, accent, codeBackground, members, msgRefColor)
+    val pieces = collectPieces(content, accent, codeBackground, members, msgRefColor, selfMentionStyle)
     val holds = mutableListOf<Hold>()
     val work = StringBuilder()
     var at = 0
@@ -168,6 +170,7 @@ private fun collectPieces(
     codeBackground: Color,
     members: List<MentionMember>,
     msgRefColor: Color,
+    selfMentionStyle: SpanStyle?,
 ): List<Piece> {
     val pieces = mutableListOf<Piece>()
     var i = 0
@@ -205,18 +208,22 @@ private fun collectPieces(
         val seg = content.substring(gap.first, gap.last + 1)
         for (m in findMentions(seg, members)) {
             // Web chip (markdown.js mentionsOf): the canonical member name,
-            // the parens visually hidden, the code as a small mono span; a
-            // self-mention is bold + underlined. Compose has no
-            // visually-hidden span, so the parens are dropped and the code
-            // rides a leading space (bubble copy uses the raw message text).
+            // the parens visually hidden, the code as a small mono span.
+            // Compose has no visually-hidden span, so the parens are dropped
+            // and the code rides a leading space (bubble copy uses the raw
+            // message text).
             val name = m.member.name.trim()
             val code = m.code // Web shows the code span only when the text typed one (x.code); member.code feeds the title tooltip alone.
-            val chip = SpanStyle(
-                color = accent,
-                background = codeBackground,
-                fontWeight = if (m.me) FontWeight.Bold else FontWeight.Medium,
-                textDecoration = if (m.me) TextDecoration.Underline else null,
-            )
+            val chip = if (m.me && selfMentionStyle != null) {
+                selfMentionStyle
+            } else {
+                SpanStyle(
+                    color = accent,
+                    background = codeBackground,
+                    fontWeight = FontWeight.Medium,
+                    textDecoration = null,
+                )
+            }
             val id = m.member.id.toString()
             pieces += Piece(
                 gap.first + m.start,
@@ -241,8 +248,9 @@ private fun collectPieces(
             }
         }
     }
-    // #924: "#m<8hex>" message mentions before hashtags, which would
-    // otherwise claim "#m3f9a1c02" as a tag. Styled like the @mention chip.
+    // #924: "#V<8hex>" message mentions before hashtags, which would
+    // otherwise claim "#V3f9a1c02" as a tag. Mention-style chip on the
+    // shared surface fill, without underline.
     for (gap in gaps(content.length, pieces)) {
         val seg = content.substring(gap.first, gap.last + 1)
         for (r in findMessageRefs(seg)) {
@@ -255,8 +263,8 @@ private fun collectPieces(
                     r.ref,
                     SpanStyle(
                         color = msgRefColor,
+                        background = codeBackground,
                         fontWeight = FontWeight.Medium,
-                        textDecoration = TextDecoration.Underline,
                     ),
                 ),
             )

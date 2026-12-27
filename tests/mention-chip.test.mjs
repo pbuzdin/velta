@@ -22,10 +22,19 @@ test("chip grows with glyph extents", () => {
 
 test("tinted background, outline only in brutal", () => {
   assert.match(rule(".msg-text .mention"), /background: color-mix\(in srgb, currentColor \d+%, transparent\)/);
-  assert.doesNotMatch(rule(".msg-text .mention-me"), /box-shadow|outline|border:/);
   const b = rule('html[data-theme="brutal"] .msg-text .mention');
   assert.match(b, /background: transparent/);
   assert.match(b, /box-shadow: inset 0 0 0 1px currentColor/);
+});
+
+test("self-mention is a flipped accent fill with no underline, incoming and outgoing", () => {
+  for (const sel of [".msg-text .mention.mention-me", ".msg-row.out .msg-text .mention.mention-me"]) {
+    const r = rule(sel);
+    assert.match(r, /background: var\(--accent\)/);
+    assert.match(r, /color: var\(--on-accent\)/);
+  }
+  assert.match(rule(".msg-text .mention.mention-me"), /text-decoration: none/);
+  assert.doesNotMatch(rule('html[data-theme="brutal"] .msg-text .mention.mention-me'), /text-decoration:\s*underline/);
 });
 
 test("wrapped names get a chip per line", () => {

@@ -6921,7 +6921,7 @@ class AppModel(
         }
     }
 
-    /** #924: resolve a "#m<8hex>" message mention in the current chat
+    /** #924: resolve a "#V<8hex>" message mention in the current chat
      *  through core (chat-scoped, also finds history outside the loaded
      *  window), then jump to it. */
     fun jumpToMessageRef(ref: String) {
@@ -6947,7 +6947,7 @@ class AppModel(
         }
     }
 
-    /** #924: "#m<8hex>" for [m], computed by core from its RFC 5322
+    /** #924: "#V<8hex>" for [m], computed by core from its RFC 5322
      *  Message-ID so every member's device produces the same token; "" when
      *  the message has none. */
     suspend fun messageMentionToken(m: org.velta.kmp.core.MessageObject): String {

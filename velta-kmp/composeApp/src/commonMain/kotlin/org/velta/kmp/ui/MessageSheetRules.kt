@@ -146,7 +146,7 @@ fun messageSheetActions(m: MessageObject, ctx: SheetContext): List<SheetAction> 
     }
     if (!ctx.chat.readOnly && canPin(ctx.chat)) items += if (m.isPinned) SheetAction.Unpin else SheetAction.Pin
     if (vt == "text" && m.text.isNotEmpty()) items += SheetAction.CopyText
-    // #924: "#m<8hex>" message mention (core answers null without a Message-ID).
+    // #924: "#V<8hex>" message mention (core answers null without a Message-ID).
     if (!ctx.chat.isP2p) items += SheetAction.CopyMention
     if (m.text.isNotEmpty() && ctx.touch) items += SheetAction.SelectText
     items += SheetAction.Forward

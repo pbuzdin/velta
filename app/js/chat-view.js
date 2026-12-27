@@ -3677,7 +3677,7 @@ export class ChatView {
         window.dispatchEvent(new CustomEvent("velta-hashtag", { detail: { tag: tagBtn.dataset.hashtag } }));
         return;
       }
-      // #924: tap a "#m<8hex>" message mention to jump to that message in
+      // #924: tap a "#V<8hex>" message mention to jump to that message in
       // this chat.
       const refBtn = e.target.closest("button[data-msg-ref]");
       if (refBtn) {
@@ -4217,7 +4217,7 @@ export class ChatView {
     // text stays whole-message and plain-text only. Touch only — desktop
     // uses the mouse and the floating Reply chip.
     if (m.viewtype === "text" && m.text) items.push({ label: "Copy text", short: t("Copy"), pair: "text", icon: ICO.copy, onClick: () => { navigator.clipboard?.writeText(xferVisibleText(m.text)); toast(t("Copied")); } });
-    // #924: "#m<8hex>" message mention. Core answers null when the message
+    // #924: "#V<8hex>" message mention. Core answers null when the message
     // has no Message-ID; the copy then reports it. Local P2P chats keep
     // their own store without Message-IDs.
     if (!this.chat?.isP2p && typeof this.core.getMessageRef === "function" && !m.isInfo) {
@@ -7443,7 +7443,7 @@ export class ChatView {
     this._jumpToMessage(orig.id);
   }
 
-  // #924: resolve a "#m<8hex>" mention in the current chat through core
+  // #924: resolve a "#V<8hex>" mention in the current chat through core
   // (chat-scoped, works for history outside the loaded window), then jump.
   async _jumpToMessageRef(ref) {
     const session = this._session;
@@ -7466,7 +7466,7 @@ export class ChatView {
     return this._jumpToMessage(Number(id));
   }
 
-  // #924: copy "#m<8hex>" for this message, computed by core from its
+  // #924: copy "#V<8hex>" for this message, computed by core from its
   // RFC 5322 Message-ID so every member's device produces the same token.
   async _copyMessageMention(m) {
     const session = this._session;

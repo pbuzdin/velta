@@ -1779,7 +1779,7 @@ impl CommandApi {
     }
 
     /// Velta #924: short cross-device reference of a message, the 8 hex
-    /// chars of a "#m<8hex>" message mention. `null` when the message has
+    /// chars of a "#V<8hex>" message mention. `null` when the message has
     /// no RFC 5322 Message-ID or does not exist.
     async fn get_message_ref(&self, account_id: u32, msg_id: u32) -> Result<Option<String>> {
         let ctx = self.get_context(account_id).await?;
@@ -1787,8 +1787,8 @@ impl CommandApi {
     }
 
     /// Velta #924: local id of the message in `chat_id` whose reference
-    /// (`#m<8hex>`, case-insensitive) matches, or `null`. Only messages of
-    /// that chat are considered.
+    /// (`#V<8hex>`, case-insensitive; legacy `#m` also accepted) matches,
+    /// or `null`. Only messages of that chat are considered.
     async fn find_message_by_ref(
         &self,
         account_id: u32,
