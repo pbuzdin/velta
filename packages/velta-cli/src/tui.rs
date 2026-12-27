@@ -174,6 +174,7 @@ struct ReceiveUi {
     device_name: String,
     lan_active: bool,
     pending_tap: Option<(String, String)>,
+    confirmed_tap: Option<(String, String)>,
     progress_permille: Option<u16>,
     note: String,
 }
@@ -2181,6 +2182,7 @@ async fn receive_overlay(
         device_name: sess.device_name.clone(),
         lan_active: sess.lan_active,
         pending_tap: None,
+        confirmed_tap: None,
         progress_permille: None,
         note: String::new(),
     };
@@ -2241,10 +2243,12 @@ async fn receive_overlay(
                 // Dropping a tap answers "no".
                 drop(tap);
                 ui.pending_tap = None;
+                ui.confirmed_tap = None;
                 ui.note = "Sender cancelled. Still waiting...".into();
             }
         }
         if let Some(tap) = new_tap.take() {
+            ui.confirmed_tap = None;
             ui.pending_tap = Some((sanitize_line(&tap.sender_name), sanitize_line(&tap.sas)));
             ui.note.clear();
             active_tap = Some(tap);
@@ -2258,13 +2262,14 @@ async fn receive_overlay(
             Some(ReceiveKey::Confirm) => {
                 if let Some(tap) = active_tap.take() {
                     tap.respond(true);
-                    ui.pending_tap = None;
-                    ui.note = "Confirmed. Waiting for the phone to send the profile...".into();
+                    ui.confirmed_tap = ui.pending_tap.take();
+                    ui.note.clear();
                 }
             }
             Some(ReceiveKey::Reject) => {
                 if let Some(tap) = active_tap.take() {
                     tap.respond(false);
+                    ui.confirmed_tap = None;
                     ui.pending_tap = None;
                     ui.note = "Rejected. Still waiting...".into();
                 }
@@ -2318,7 +2323,7 @@ fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
     let title = if area.width < 48 {
         " Receive profile (Esc) "
     } else {
-        " Transfer Profile from Phone (Esc to cancel) "
+        " Transfer profile from another device (Esc) "
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -2328,36 +2333,55 @@ fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    if ui.pending_tap.is_none() && ui.progress_permille.is_none() {
+    if ui.pending_tap.is_none() && ui.confirmed_tap.is_none() && ui.progress_permille.is_none() {
         draw_receive_qr(f, ui, inner);
         return;
     }
 
     let mut lines: Vec<Line> = Vec::new();
     if let Some((sender, pin)) = &ui.pending_tap {
-        lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
-            format!("Incoming transfer from {sender}"),
-            theme_base().add_modifier(Modifier::BOLD),
+            "────────────────────────────────────────",
+            theme_focus_border(),
         )));
-        lines.push(Line::from(""));
         lines.push(Line::from(vec![
-            Span::raw("Confirm this 6-digit code matches on your phone:  "),
+            Span::styled("6-digit code:  ", theme_base().add_modifier(Modifier::BOLD)),
             Span::styled(format!(" {pin} "), theme_selected()),
         ]));
-        lines.push(Line::from(""));
+        lines.push(Line::from(format!(
+            "From {sender} — compare this code on BOTH screens."
+        )));
         lines.push(Line::from(
-            "Press [Y] or [Enter] to confirm, [N] or [Esc] to reject.",
+            "Press [Y] / [Enter] HERE to approve, then confirm on the sender. ([N]/[Esc] rejects)",
         ));
+        lines.push(Line::from(Span::styled(
+            "Keep this terminal open until it finishes.",
+            theme_base().add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(Span::styled(
+            "────────────────────────────────────────",
+            theme_focus_border(),
+        )));
     } else if let Some(p) = ui.progress_permille {
         let pct = p / 10;
-        lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
-            format!("Receiving profile... {pct}%"),
+            format!("Receiving profile — please wait: {pct}%"),
             theme_base().add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(
-            "Keep Velta open on your phone until the transfer finishes.",
+            "Keep this terminal and the sending device open until the transfer finishes.",
+        ));
+    } else if let Some((sender, pin)) = &ui.confirmed_tap {
+        lines.push(Line::from(vec![
+            Span::styled("6-digit code:  ", theme_base().add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" {pin} "), theme_selected()),
+        ]));
+        lines.push(Line::from(Span::styled(
+            format!("Confirmed here — waiting for {sender} to finish sending."),
+            theme_base().add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(
+            "Keep this terminal open until the profile arrives.",
         ));
     }
     if !ui.note.is_empty() {
@@ -2387,8 +2411,11 @@ fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layou
     }
     let (qr_w, qr_h) = qr_block_size(&ui.qr_blocks);
     let mut text = vec![
-        Line::from("Scan in Velta (QR -> Scan), or tap this device on the same Wi-Fi:"),
-        Line::from(format!("Device name on your phone: {}", ui.device_name)),
+        Line::from("On the sending device: scan this QR or tap this device on Wi-Fi:"),
+        Line::from(format!(
+            "Tap this name on the sending device: {}",
+            ui.device_name
+        )),
     ];
     if !ui.note.is_empty() {
         text.push(Line::from(Span::styled(ui.note.clone(), theme_dim())));
@@ -2428,7 +2455,7 @@ fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layou
     if ui.lan_active {
         fallback.push(Line::default());
         fallback.push(Line::from(format!(
-            "Or on your phone open Profile -> Second device and tap \"{}\" (6-digit PIN) — no QR needed.",
+            "Or in the sending app open Nearby devices and tap \"{}\" (6-digit PIN) — no QR needed.",
             ui.device_name
         )));
     }
@@ -3416,11 +3443,12 @@ mod tests {
             device_name: "MyTermux".into(),
             lan_active: true,
             pending_tap: None,
+            confirmed_tap: None,
             progress_permille: None,
             note: String::new(),
         };
         let s = render_receive(&ui);
-        assert!(s.contains("Transfer Profile from Phone"));
+        assert!(s.contains("Transfer profile from another device"));
         assert!(s.contains("MyTermux"));
 
         ui.pending_tap = Some(("Pixel Phone".into(), "482 910".into()));
@@ -3444,6 +3472,7 @@ mod tests {
             device_name: "MyTermux".into(),
             lan_active: true,
             pending_tap: None,
+            confirmed_tap: None,
             progress_permille: None,
             note: String::new(),
         };
@@ -3467,7 +3496,7 @@ mod tests {
         }
         assert!(big
             .join("\n")
-            .contains("Device name on your phone: MyTermux"));
+            .contains("Tap this name on the sending device: MyTermux"));
     }
 
     #[test]
@@ -4486,6 +4515,7 @@ sys.exit(p.wait())
                 device_name: "MyTermux".into(),
                 lan_active: true,
                 pending_tap: Some(("Phone".into(), "123456".into())),
+                confirmed_tap: None,
                 progress_permille: None,
                 note: String::new(),
             };
@@ -4703,6 +4733,7 @@ sys.exit(p.wait())
             device_name: "MyTermux".into(),
             lan_active: true,
             pending_tap: Some(("Phone".into(), "123456".into())),
+            confirmed_tap: None,
             progress_permille: None,
             note: String::new(),
         };
@@ -4712,7 +4743,7 @@ sys.exit(p.wait())
         assert!(joined.contains("123456"), "{joined}");
         let wide = render_receive_rows(&ui, 80, 24);
         assert!(
-            wide[0].contains("Transfer Profile from Phone"),
+            wide[0].contains("Transfer profile from another device"),
             "{}",
             wide[0]
         );
@@ -5522,5 +5553,34 @@ sys.exit(p.wait())
             .unwrap();
         }
         assert_eq!(app.scroll_up, 0);
+    }
+}
+
+#[cfg(test)]
+mod receive_banner_tests {
+    #[test]
+    fn confirmed_state_renders_keeps_pin_and_sender_not_phone() {
+        let ui = super::ReceiveUi {
+            qr_blocks: crate::qr::render_half_blocks("DCACCEPT1:demo").unwrap(),
+            device_name: "Tablet".into(),
+            lan_active: true,
+            pending_tap: None,
+            confirmed_tap: Some(("Office PC".into(), "123 456".into())),
+            progress_permille: None,
+            note: String::new(),
+        };
+        let term = ratatui::backend::TestBackend::new(80, 24);
+        let mut term = ratatui::Terminal::new(term).unwrap();
+        term.draw(|f| super::draw_receive_overlay(f, &ui)).unwrap();
+        let text = ratatui::backend::TestBackend::buffer(term.backend())
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(text.contains("123 456"), "{text}");
+        assert!(text.contains("Office PC"), "{text}");
+        assert!(text.contains("Keep this terminal open"), "{text}");
+        assert!(!text.to_lowercase().contains("your phone"), "{text}");
     }
 }

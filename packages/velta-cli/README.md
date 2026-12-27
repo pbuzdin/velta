@@ -476,7 +476,7 @@ velta --data-dir ~/velta-profile receive
 
 Two ways to transfer on the same Wi-Fi network:
 - **Scan QR code**: open Velta on your phone, go to the QR screen → **Scan**, scan the terminal QR (`DCACCEPT1:…`), and confirm. In `velta tui` a QR never wraps mid-code: if it does not fit the pane, the overlay shows the required size and the LAN device name instead, and redraws as soon as the terminal is enlarged.
-- **LAN tap + 6-digit confirmation PIN** (same Wi-Fi; Tauri needs **1.5.17+** — not in 1.5.16): keep `velta receive` running on the computer first. Only while LAN beacons are active does it print `2. Open Profile -> Second device...` at startup (if it prints `LAN discovery is disabled.`, LAN tap cannot work — fix network/firewall first; `--name NAME` sets the device name the phone sees). Then on the sender:
+- **LAN tap + 6-digit confirmation PIN** (same Wi-Fi; Tauri needs **1.5.17+** — not in 1.5.16): keep `velta receive` running on the computer first. Only while LAN beacons are active does line 2 show the Nearby devices menu hint at startup (if it prints `LAN discovery is disabled.`, LAN tap cannot work — fix network/firewall first; `--name NAME` sets the device name the other device sees). Then on the sender:
   - Tauri (1.5.17+ phone or desktop): drawer → **Profile management…** (also under **Profiles ▾**) → **Second device** tab.
   - Kotlin (KMP) phone: drawer → **Add as a second device…**.
 
