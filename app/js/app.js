@@ -124,7 +124,7 @@ function mountScanner(opts) {
   };
 }
 import { saveWsLink, joinWithWsLink } from "./ws-transport.js";
-import { preparePwaOnboarding, readPendingOnboarding, selectOnboardingRelay, planPwaOnboarding, markPendingGroupJoined, clearPendingOnboarding, PWA_ONBOARDING_KEY } from "./pwa-onboarding.js";
+import { preparePwaOnboarding, readPendingOnboarding, selectOnboardingRelay, planPwaOnboarding, clearPendingOnboarding, PWA_ONBOARDING_KEY } from "./pwa-onboarding.js";
 import { bindInviteCards, parseRelayInviteInput, relayClaimResult } from "./invite-cards.js";
 import { extractWsLink, acceptWsLink, openWsTransportSettings, refreshWsTransportStatus, wsTransportStatus, wsDrawerLabel, testHostFor } from "./ws-transport.js";
 import { scanTabAvailable, canShareLink, copyLink, shareLink, classifyScannedCode } from "./qr-actions.js";
@@ -6158,7 +6158,7 @@ async function createPwaProfile(pending) {
 async function joinPwaGroup(pending) {
   if (!core.secureJoin) {
     toast(t("Joining chats needs the background core — not available in demo mode"), 4500);
-    return;
+    return false;
   }
   const name = pending.groupName || "";
   let chatId;
@@ -6166,9 +6166,10 @@ async function joinPwaGroup(pending) {
     chatId = await core.secureJoin(pending.group);
   } catch (err) {
     errToast(t("Could not join the group: {error}", { error: err?.message || String(err) }), 6000);
-    return;
+    return false;
   }
-  markPendingGroupJoined();
+  // Keep the pending invite until secure_join accepts it so a failure can retry.
+  clearPendingOnboarding();
   let member = false;
   try {
     member = !!core.getChatContactIds && (await core.getChatContactIds(chatId)).includes(1);
@@ -6177,17 +6178,18 @@ async function joinPwaGroup(pending) {
   openChat(chatId);
   if (member) toast(name ? t("You are in the group \"{group}\"", { group: name }) : t("You are in the group"), 3500);
   else toast(t("Waiting for the group owner to confirm the join…"), 6000);
+  return true;
 }
 
 function pwaChoiceModal(title, text, choices) {
   return new Promise(resolve => {
     const body = document.createElement("div");
     const p = document.createElement("p");
-    p.style.cssText = "font-size:14.5px;line-height:1.5;margin-bottom:4px";
+    p.className = "pwa-invite-text";
     p.textContent = text;
     body.appendChild(p);
     const list = document.createElement("div");
-    list.style.cssText = "display:flex;flex-direction:column;gap:6px;margin-top:12px";
+    list.className = "pwa-invite-choices";
     body.appendChild(list);
     let picked = null;
     const { close } = showModal({ title, body, compact: true, onClose: () => resolve(picked) });
@@ -6223,8 +6225,8 @@ async function firstUseGroupInvite(pending) {
   );
   if (choice === "create") {
     await createPwaProfile(pending);
-    clearPendingOnboarding();
     if (pending.group) await joinPwaGroup(pending);
+    else clearPendingOnboarding();
     return true;
   }
   if (choice === "have") {
@@ -6237,7 +6239,7 @@ async function firstUseGroupInvite(pending) {
         { id: "back", label: t("Cancel") },
       ],
     );
-    if (how === "backup") await restoreBackupForPwaGroup(pending);
+    if (how === "backup") await restoreBackupForPwaGroup();
     else if (how === "second") await secondDeviceForPwaGroup(pending);
     return false;
   }
@@ -6249,7 +6251,7 @@ async function firstUseGroupInvite(pending) {
 
 // The pending group invite stays in sessionStorage, so after the restore
 // reloads the page, finishPwaOnboarding joins the group with that profile.
-async function restoreBackupForPwaGroup(pending) {
+async function restoreBackupForPwaGroup() {
   if (!core.importBackup) { toast(t("Restore is not available on this backend")); return; }
   const invoke = tauriInvoke();
   const pwaImport = core.backend?.kind === "worker-wasm" && !!core.transport?.writeCoreFile;
@@ -6259,18 +6261,26 @@ async function restoreBackupForPwaGroup(pending) {
   catch (err) { errToast(t("Couldn't read the backup file: ") + (err?.message || err)); return; }
   if (!picked) return;
   toast(t("Restoring profile…"));
+  let seenProgress = false;
   const onProg = (e) => {
     const p = e.detail?.progress || 0;
     if (p >= 1000) {
       core.removeEventListener("imex-progress", onProg);
       localStorage.setItem("velta-ask-notifications", "1");
       reloadAfterPersist();
-    } else if (p === 0) {
+    } else if (p > 0) {
+      seenProgress = true;
+    } else if (seenProgress) {
       core.removeEventListener("imex-progress", onProg);
+      errToast(t("Restore failed"), 6000);
     }
   };
   core.addEventListener("imex-progress", onProg);
-  core.importBackup(picked).catch(() => {});
+  core.importBackup(picked).catch(() => {
+    if (seenProgress) return;
+    core.removeEventListener("imex-progress", onProg);
+    errToast(t("Restore failed: couldn't import the backup"), 6000);
+  });
 }
 
 async function secondDeviceForPwaGroup(pending) {
@@ -6280,7 +6290,6 @@ async function secondDeviceForPwaGroup(pending) {
     core.removeEventListener("imex-progress", onProg);
     state.account = await core.getAccount();
     if (state.account?.configured && readPendingOnboarding()?.group) {
-      clearPendingOnboarding();
       await joinPwaGroup(pending);
     }
   };
@@ -6294,14 +6303,10 @@ async function finishPwaOnboarding() {
   if (!pending) return false;
   if (!pwaOnboardingBoot.registry) throw new Error(pwaOnboardingBoot.error || t("PWA onboarding is unavailable"));
   const configured = await pwaBrowserAccount();
-  const plan = planPwaOnboarding({ configured, group: pending.group, joined: pending.joined });
-  if (plan === "done") {
-    clearPendingOnboarding();
-    return false;
-  }
+  const plan = planPwaOnboarding({ configured, group: pending.group });
   if (plan === "join") {
     // Never create another profile for a browser that already has one.
-    clearPendingOnboarding();
+    // joinPwaGroup clears the pending invite once secure_join accepts it.
     splashSession?.hide();
     await joinPwaGroup(pending);
     return true;

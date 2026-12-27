@@ -80,14 +80,7 @@ const MAX_GROUP_INVITE = 2048;
 
 function inviteParams(payload) {
   const params = {};
-  for (const part of String(payload || "").replace(/^[#&]/, "").split(/[&#]/)) {
-    if (!part) continue;
-    const eq = part.indexOf("=");
-    const key = (eq === -1 ? part : part.slice(0, eq)).toLowerCase();
-    const value = eq === -1 ? "" : part.slice(eq + 1);
-    try { params[key] = decodeURIComponent(value.replace(/\+/g, "%20")); }
-    catch { params[key] = value; }
-  }
+  for (const [k, v] of new URLSearchParams(String(payload || "").replace(/#/g, "&"))) params[k.toLowerCase()] = v;
   return params;
 }
 
@@ -130,7 +123,7 @@ export function normalizeGroupInvite(raw) {
   // SecureJoin auth code (s). Without them it is a 1:1 contact invite.
   if (!params.x || !params.g || !params.s) throw new Error("This PWA invite does not carry a group invite");
   return {
-    link: `https://i.delta.chat/#${fingerprint}${payload ? "&" + payload.replace(/^#/, "&") : ""}`,
+    link: `https://i.delta.chat/#${fingerprint}${payload ? "&" + payload : ""}`,
     name: params.g,
     grpid: params.x,
   };
@@ -184,13 +177,13 @@ export function readPendingOnboarding(storage = sessionStorage) {
     if (value.envelope) pending.envelope = value.envelope;
     if (value.registry) pending.registry = normalizeOnboardingRegistry({ v: 1, ...value.registry });
     if (value.group !== undefined) {
-      const group = normalizeGroupInvite(value.group);
-      pending.group = group.link;
-      pending.groupName = group.name;
+      // Stored group is already the canonical link written by preparePwaOnboarding.
+      if (typeof value.group !== "string" || !value.group.startsWith("https://i.delta.chat/#")) throw new Error("bad pending group");
+      pending.group = value.group;
+      pending.groupName = typeof value.groupName === "string" ? value.groupName : "";
       const uses = normalizeUses(value.uses);
       if (uses) pending.uses = uses;
     }
-    if (value.joined === true) pending.joined = true;
     return pending;
   } catch {
     storage.removeItem(PWA_ONBOARDING_KEY);
@@ -288,19 +281,9 @@ export async function selectOnboardingRelay(registry, requested = "", probe = ho
  * - "already-configured": an account exists and the link is a plain v2 →
  *   never create an extra profile automatically.
  */
-export function planPwaOnboarding({ configured, group, joined = false } = {}) {
-  if (configured) {
-    if (group && !joined) return "join";
-    return group ? "done" : "already-configured";
-  }
+export function planPwaOnboarding({ configured, group } = {}) {
+  if (configured) return group ? "join" : "already-configured";
   return group ? "create-and-join" : "create";
-}
-
-/** Remember that the group join was started, so a later reload does not re-run it. */
-export function markPendingGroupJoined(storage = sessionStorage) {
-  const pending = readPendingOnboarding(storage);
-  if (!pending) return;
-  storage.setItem(PWA_ONBOARDING_KEY, JSON.stringify({ ...pending, joined: true }));
 }
 
 export function clearPendingOnboarding(storage = sessionStorage) {

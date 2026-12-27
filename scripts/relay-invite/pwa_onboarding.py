@@ -108,8 +108,6 @@ def normalize_group_invite(value):
         params[key.lower()] = val
     if not params.get("x") or not params.get("g") or not params.get("s"):
         raise ValueError("group invite must be a group SecureJoin invite (x=, g=, s=)")
-    if payload.startswith("#"):
-        payload = "&" + payload[1:]
     return "https://i.delta.chat/#" + fingerprint + ("&" + payload if payload else "")
 
 

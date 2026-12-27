@@ -97,8 +97,6 @@ test("the pending group invite survives the proxy reload and is dropped when dam
   });
   assert.equal(second.pending, true);
   assert.deepEqual(m.readPendingOnboarding(s), { token: "", relay: "", registry, group: CANON, groupName: "Group A", uses: 3 });
-  m.markPendingGroupJoined(s);
-  assert.equal(m.readPendingOnboarding(s).joined, true);
   s.setItem(m.PWA_ONBOARDING_KEY, JSON.stringify({ token: "", relay: "", registry, group: "garbage" }));
   assert.equal(m.readPendingOnboarding(s), null);
   m.clearPendingOnboarding(s);
@@ -118,7 +116,6 @@ test("existing-account branch: skip signup, join the group, never add a profile"
   assert.equal(m.planPwaOnboarding({ configured: false }), "create");
   assert.equal(m.planPwaOnboarding({ configured: false, group: CANON }), "create-and-join");
   assert.equal(m.planPwaOnboarding({ configured: true, group: CANON }), "join");
-  assert.equal(m.planPwaOnboarding({ configured: true, group: CANON, joined: true }), "done");
   assert.equal(m.planPwaOnboarding({ configured: true }), "already-configured");
 
   const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
@@ -131,11 +128,11 @@ test("existing-account branch: skip signup, join the group, never add a profile"
   assert.doesNotMatch(joinBranch, /createPwaProfile/);
 });
 
-test("Veltar's Python helper signs v3 group invites the PWA accepts, and keeps v2", async () => {
-  const python = [["python3"], ["python"], ["py", "-3"]].find(
-    cmd => spawnSync(cmd[0], [...cmd.slice(1), "--version"], { encoding: "utf8" }).status === 0,
-  );
-  assert.ok(python, "no working Python interpreter on PATH");
+const python = [["python3"], ["python"], ["py", "-3"]].find(
+  cmd => spawnSync(cmd[0], [...cmd.slice(1), "--version"], { encoding: "utf8" }).status === 0,
+);
+
+test("Veltar's Python helper signs v3 group invites the PWA accepts, and keeps v2", { skip: !python && "python missing" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "velta-pwa-signer-v3-"));
   const pem = join(dir, "signing-key.pem");
   writeFileSync(pem, privateKey.export({ format: "pem", type: "pkcs8" }));
