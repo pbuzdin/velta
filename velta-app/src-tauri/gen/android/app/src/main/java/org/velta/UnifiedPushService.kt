@@ -19,13 +19,14 @@ import org.unifiedpush.android.connector.data.ResolvedDistributor
 // org.unifiedpush.android.connector.PUSH_EVENT intent filter.
 class UnifiedPushService : PushService() {
     // JNI exports implemented in lib.rs
-    // (Java_org_velta_UnifiedPushService_*). VeltaApp loads velta_app.so in
-    // every process and VeltaCore.ensureStarted brings the core up on a
-    // cold start (process killed, push arrives); callers still catch
-    // UnsatisfiedLinkError. The wake itself goes through the blocking
-    // BackgroundFetchJob.fetchBlocking (worker thread + wake lock) instead
-    // of the old fire-and-forget pushWakeup.
+    // (Java_org_velta_UnifiedPushService_*, pushFetchBlocking in push.rs).
+    // VeltaApp loads velta_app.so in every process and VeltaCore.ensureStarted
+    // brings the core up on a cold start (process killed, push arrives);
+    // callers still catch UnsatisfiedLinkError. pushFetchBlocking blocks the
+    // calling worker thread until background_fetch_once(true) finishes (or
+    // maxSecs), ignoring "Use background connection" off like push always did.
     private external fun pushEndpointReceived(token: String)
+    private external fun pushFetchBlocking(maxSecs: Int): Boolean
     private external fun pushRegistrationFailed()
     private external fun pushUnregistered()
 
@@ -61,13 +62,9 @@ class UnifiedPushService : PushService() {
             Log.w(TAG, "push received without a configured distributor - ignoring")
             return
         }
-        // The wake fetches on a worker thread under a wake lock, and
-        // last_push_ms is stamped only after the fetch (endWake): stamping
-        // up front made pushHealthy true immediately, so CoreService.sync
-        // below stopped the foreground service before its own fetch ran,
-        // and a fetch the OEM froze still counted as fresh for the next
-        // 6 h — no notification and no fallback re-arm. beginWake marks
-        // the wake in flight, so sync defers its stop until it is over.
+        // Fetch on a worker thread under a partial wake lock; CoreService
+        // defers its FGS stop while the wake is in flight, and last_push_ms
+        // is stamped only after a fetch that actually ran (endWake).
         UnifiedPushBridge.beginWake(this)
         VeltaCore.syncPushState(this)
         // Cold process: start the core first, the wake-up waits for it.
@@ -77,9 +74,9 @@ class UnifiedPushService : PushService() {
         }
         Thread({
             val done = try {
-                BackgroundFetchJob.fetchBlocking(BackgroundFetchJob.FETCH_MAX_SECS)
-            } catch (e: UnsatisfiedLinkError) {
-                Log.e(TAG, "native lib not loaded - core not running", e)
+                pushFetchBlocking(PUSH_FETCH_MAX_SECS)
+            } catch (t: Throwable) {
+                Log.e(TAG, "push fetch failed", t)
                 false
             }
             UnifiedPushBridge.endWake(this, done)
@@ -112,6 +109,9 @@ class UnifiedPushService : PushService() {
 
     companion object {
         private const val TAG = "UnifiedPushService"
+        // 15 s core background_fetch + 20 s cold core RPC wait, bounded overall
+        // below the 70 s push wake-lock timeout (1.5 s notify grace included).
+        private const val PUSH_FETCH_MAX_SECS = 55
 
         // VAPID public key identifying the application server (the chatmail
         // push relay) to the UnifiedPush push server. 🐴 a self-hosted relay

@@ -177,8 +177,8 @@ class CoreService : Service() {
         fun sync(context: Context) {
             BackgroundFetchJob.sync(context)
             // A push wake fetches under this service when it runs: the stop
-            // waits until the wake is over (UnifiedPushBridge.endWake
-            // re-syncs and stops it once the fetch stamped health).
+            // waits until all wakes finish (UnifiedPushBridge.endWake calls
+            // sync again once wakesInFlight drops to 0).
             if (!UnifiedPushBridge.fallbackEnabled(context) && !UnifiedPushBridge.wakeInFlight()) {
                 context.stopService(Intent(context, CoreService::class.java))
                 return

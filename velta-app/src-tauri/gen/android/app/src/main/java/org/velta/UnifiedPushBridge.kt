@@ -64,67 +64,70 @@ object UnifiedPushBridge {
             p.getString(KEY_REG_FAILED, "").isNullOrEmpty()
     }
 
-    fun pushFreshSince(context: Context): Long {
-        val p = prefs(context)
-        return maxOf(
-            p.getLong(KEY_LAST_ENDPOINT, 0L),
-            p.getLong(KEY_LAST_PUSH, 0L),
-        )
-    }
+    /** Last completed push fetch (not last endpoint receipt): Rust's
+     *  LAST_PUSH_SECS and the health check both key off real delivery. */
+    fun pushFreshSince(context: Context): Long =
+        prefs(context).getLong(KEY_LAST_PUSH, 0L)
 
     fun healthyUntil(context: Context): Long =
         pushFreshSince(context) + BackgroundPolicy.PUSH_FRESH_MS
 
-    // Push wake protection: the fetch runs on a worker thread under a
-    // partial wake lock, CoreService.sync defers its stop while a wake is
-    // in flight (the FGS must not be dropped under the very fetch that
-    // just arrived), and last_push_ms is stamped only by endWake for a
-    // fetch that actually ran — the 6 h freshness gate keys off it, so
-    // stamping first would self-certify the wake and keep the fallback
-    // disarmed after a frozen fetch. Concurrent wakes count themselves so
-    // the first endWake does not lift the protection under the second.
+    // One non-refcounted wake lock shared by all in-flight wakes under
+    // wakeGuard: a fresh acquire() refreshes the timeout without stacking
+    // references, and the last endWake releases it before re-syncing
+    // CoreService (so CoreService.sync sees wakeInFlight() == false).
     private const val PUSH_WAKE_TIMEOUT_MS = 70_000L
-
-    private val wakesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+    private val wakeGuard = Any()
+    private var wakesInFlight = 0
 
     @Volatile
     private var wakeLock: android.os.PowerManager.WakeLock? = null
 
-    fun wakeInFlight(): Boolean = wakesInFlight.get() > 0
+    fun wakeInFlight(): Boolean = synchronized(wakeGuard) { wakesInFlight > 0 }
 
     fun beginWake(context: Context) {
-        wakesInFlight.incrementAndGet()
-        val lock = (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)
-            ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "velta:push-wake")
-        lock?.setReferenceCounted(false)
-        try {
-            lock?.acquire(PUSH_WAKE_TIMEOUT_MS)
-        } catch (_: Throwable) {
+        synchronized(wakeGuard) {
+            if (wakeLock == null) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                wakeLock = pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "velta:push-wake")
+                    ?.apply { setReferenceCounted(false) }
+            }
+            try {
+                wakeLock?.acquire(PUSH_WAKE_TIMEOUT_MS)
+            } catch (_: Throwable) {
+            }
+            wakesInFlight++
         }
-        wakeLock = lock
     }
 
     fun endWake(context: Context, fetched: Boolean) {
         try {
             if (fetched) {
-                // #140: last push time for Settings → Push notifications —
-                // stamped after the fetch, not on receipt.
+                // Synchronous commit under the wake lock, after the fetch:
+                // a failed/frozen fetch never stamps freshness.
                 prefs(context).edit()
                     .putLong(KEY_LAST_PUSH, System.currentTimeMillis())
-                    .apply()
+                    .commit()
                 VeltaCore.syncPushState(context)
             }
-            // Re-evaluate the service with the wake over: a fetched wake
-            // stamps health and stops the FGS, a failed one leaves pushes
-            // stale so sync re-arms the fallback.
-            CoreService.sync(context)
-        } finally {
-            if (wakesInFlight.decrementAndGet() <= 0) {
+        } catch (t: Throwable) {
+            Log.w(TAG, "push stamp failed: $t")
+        }
+        val lastWake = synchronized(wakeGuard) {
+            wakesInFlight = (wakesInFlight - 1).coerceAtLeast(0)
+            if (wakesInFlight == 0) {
                 try {
                     wakeLock?.release()
                 } catch (_: Throwable) {
                 }
-                wakeLock = null
+            }
+            wakesInFlight == 0
+        }
+        if (lastWake) {
+            try {
+                CoreService.sync(context)
+            } catch (t: Throwable) {
+                Log.w(TAG, "post-wake service sync failed: $t")
             }
         }
     }

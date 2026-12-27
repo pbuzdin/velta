@@ -92,10 +92,13 @@ talks to Google.
   automatically (IMAP METADATA `/private/devicetoken`, core `push.rs` +
   `imap.rs register_token`; token is OpenPGP-encrypted to the relay's
   "notifiers" key and space-padded to hide the platform).
-- **Push wake-up:** `onMessage` → JNI `pushWakeup` → one bounded
-  `background_fetch` RPC through the `bg-` round-trip → events surface
-  through the background poller's parked `get_next_event_batch` → existing
-  `bg_notify_incoming` notifications. No new notification plumbing.
+- **Push wake-up:** `onMessage` → worker thread `velta-push-wake` under a
+  partial wake lock (`UnifiedPushBridge.beginWake`) → JNI `pushFetchBlocking`
+  (blocking `background_fetch_once(true)`, independent of "Use background
+  connection") → `background_fetch` RPC through the `bg-` round-trip → events
+  surface through the background poller's parked `get_next_event_batch` →
+  existing `bg_notify_incoming` notifications. `last_push_ms` is committed
+  only after a successful fetch (`endWake`), before the lock is released.
 - **Core surface** — the vendored core already exposed everything needed
   (`set_push_device_token`, `background_fetch`/`stop_background_fetch` in
   core + JSON-RPC); the shell calls the accounts Arc directly via the
@@ -118,14 +121,14 @@ talks to Google.
   METADATA says supports_push. No probe, no guessing: desktop/PWA (no device
   token) and never-registered relays show no mark; a later rejection clears it.
   Does not prove the relay's notifier delivers, only that it took the token.
-  Since 1.4.51 `push_wakeup_impl` also mirrors its start/done lines to
+  Since 1.4.51 `background_fetch_once` mirrors its start/done lines to
   logcat (`println!` → RustStdoutStderr): a wake can run while the process
   is half-frozen by an OEM where the buffered velta.log may never flush —
   `adb logcat -s RustStdoutStderr:*` is the reliable trace (verified: two
   natural `BackgroundFetchJob` fires, fetch done in ~0.5 s each).
 - **Scheduled-fetch fallback (#52 L3, `BackgroundFetchJob.kt`)** — a
   periodic (15 min, persisted) JobScheduler job that calls the same wake
-  path as a push (`Java_org_velta_BackgroundFetchJob_pushWakeup` →
+  path (`BackgroundFetchJob` JNI `fetchBlocking` →
   `background_fetch_once(false)`), covering devices without a UnifiedPush distributor
   and OEM freezers that cut a backgrounded process's sockets — a job
   unfreezes the process for its duration (the official client delivers
@@ -136,10 +139,12 @@ talks to Google.
   `onStopJob` calls JNI `stopFetch` (`Accounts::stop_background_fetch`),
   skips the late jobFinished and returns true (reschedule). Scheduled
   idempotently from `CoreService.sync`. A healthy selected + registered
-  UnifiedPush endpoint cancels the periodic job and the persistent
-  `CoreService`; one persisted one-shot job waits at the six-hour freshness
-  boundary so failed/stale push restores both fallbacks. Missing push or
-  registration failure keeps the periodic path from the start.
+  UnifiedPush (endpoint present and `last_push_ms` within six hours — an
+  endpoint receipt alone never disarms the fallback) cancels the periodic job
+  and stops the persistent `CoreService` once no push wake is in flight; one
+  persisted one-shot job waits at the six-hour freshness boundary so stale
+  push restores both fallbacks. Missing push or registration failure keeps
+  the periodic path from the start.
 - **Wake vs dead IDLE (#42/#25 P8, core quilt op #12)** — `Context::
   background_fetch` now bounds its `wait_for_work_done` at 10 s: if the
   post-interrupt fetch has not finished (a half-open IDLE socket read can

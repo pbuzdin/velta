@@ -18,9 +18,10 @@ import android.util.Log
 // the system stops the job early, onStopJob interrupts the fetch and asks
 // for a reschedule.
 class BackgroundFetchJob : JobService() {
-    // fetchBlocking()/stopFetch() are declared in the companion below so the
-    // push wake (UnifiedPushService.onMessage) can run the same blocking
-    // fetch on a worker thread.
+    // lib.rs: blocks the calling thread until the core's background_fetch
+    // finished (or maxSecs); stopFetch interrupts it.
+    private external fun fetchBlocking(maxSecs: Int): Boolean
+    private external fun stopFetch()
 
     // Jobs whose slot the system took back (onStopJob): their worker must
     // not call jobFinished any more.
@@ -82,17 +83,7 @@ class BackgroundFetchJob : JobService() {
         private const val TAG = "BackgroundFetchJob"
         // background_fetch is bounded to 30 s core-side; the extra covers a
         // cold core that is still initializing (up to 20 s).
-        internal const val FETCH_MAX_SECS = 55
-
-        // lib.rs: blocks the calling thread until the core's background_fetch
-        // finished (or maxSecs); stopFetch interrupts it. The @JvmStatic
-        // external declarations keep the JNI symbols on this class
-        // (Java_org_velta_BackgroundFetchJob_*), shared with the push wake.
-        @JvmStatic
-        internal external fun fetchBlocking(maxSecs: Int): Boolean
-
-        @JvmStatic
-        private external fun stopFetch()
+        private const val FETCH_MAX_SECS = 55
 
         // JobScheduler's minimum periodic interval is 15 minutes. Persistent
         // so the schedule survives reboots.
