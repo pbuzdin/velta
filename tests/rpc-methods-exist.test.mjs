@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
 
 const root = new URL("../", import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), "utf8");
@@ -39,10 +38,13 @@ function calledInKotlin(src) {
   return names;
 }
 
+// Repo-relative, "/"-separated paths (what `read` and the callers'
+// `endsWith("/Name.kt")` expect). path.join would switch to "\" on Windows
+// and match nothing there.
 function kotlinSources(dir) {
   const out = [];
   for (const ent of readdirSync(new URL(dir, root), { withFileTypes: true })) {
-    const p = join(dir, ent.name);
+    const p = dir + ent.name;
     if (ent.isDirectory()) out.push(...kotlinSources(p + "/"));
     else if (ent.name.endsWith(".kt")) out.push(p);
   }
