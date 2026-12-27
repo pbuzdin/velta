@@ -25,9 +25,15 @@ shipped here:
   scaffold (Grok app-builder output, 2026-10-18); the framework around it
   (React/Vite/Vercel/pglite) was discarded. The full original scaffold is
   kept untracked in `design/` (excluded via `.git/info/exclude`) — do not
-  commit or deploy it. One exception: `design/index.html` is the published
-  design-system page (self-contained snapshot from the main repo's
-  `design/velta-design-system.html`), served at https://velta.cc/design/.
+  commit or deploy it. Tracked exceptions: `design/index.html` (published
+  token reference, served at https://velta.cc/design/) and
+  `design/components/index.html` (component preview,
+  https://velta.cc/design/components/), plus `design/maintenance.html` and
+  `design/velta-design-system.svg`. Token cards, pair table, and preview
+  blocks are embedded from the main repo's generated
+  `docs/design-tokens.html` and `docs/design-components.html`: refresh with
+  `node tools/sync-design.mjs /path/to/master-checkout` after regenerating
+  those on `master`.
 - **Privacy sweep before every commit.** The private relay identifiers must
   never enter this (public) branch — run the identifier sweep described in
   the main repo's AGENTS (private relay host/IP/pattern list) and require
@@ -54,7 +60,8 @@ js/site.js                       news mirror — fills any empty .news-list (hom
 v-logo.svg beam-logo.svg favicon.svg
 admin/                           elena.js (vendored), backend-github.js (host adapter), admin.js (the CMS), admin.test.mjs
 cms/                             the CMS self-description: what it is + the four-operation backend contract
-design/                          untracked Grok scaffold + tracked index.html (published design system)
+design/                          untracked Grok scaffold + tracked /design reference & component preview pages
+tools/sync-design.mjs            embeds master docs/design-tokens.html + design-components.html into /design pages
 version.txt                      latest released version (bare "1.4.78"), copied here by master release.yml
 CNAME .nojekyll
 ```

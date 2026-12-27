@@ -41,7 +41,7 @@
 <body>
 <p class="crumbs"><a href="/design/">← Design system</a></p>
 <h1>Component preview</h1>
-<p class="sub">The controls Velta actually ships — styles extracted verbatim from <span class="mono">app/css/main.css</span> @ <span class="mono">bc1f3e8f</span> and scoped to this stage, with the states forced side by side. Usage rules live in the <a href="/design/#components">component contracts</a>; the tokens behind them are on the <a href="/design/">reference page</a>.</p>
+<p class="sub">The controls Velta actually ships — styles extracted verbatim from <span class="mono">app/css/main.css</span> @ <span class="mono">06d6baf0</span> (v1.5.17, 2026-12-27) and scoped to this stage, with the states forced side by side. Usage rules live in the <a href="/design/#components">component contracts</a>; the tokens behind them are on the <a href="/design/">reference page</a>.</p>
 <div class="topbar">
   <span class="vt-tabs" role="group" aria-label="Theme">
     <button type="button" class="vt-btn active" data-vt="dark" aria-pressed="true">Dark</button>
@@ -50,6 +50,7 @@
   </span>
   <span class="note">hover / pressed / focus are forced classes with the exact declarations of the real pseudo-class rules; disabled is the real attribute</span>
 </div>
+<!-- GENERATED:COMPONENTS:START -->
 <style>
 .vc { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 .vc {
@@ -83,8 +84,23 @@
   --text-dim: #8b8b96;
   --text-meta-in: #8f8f9c;
   --text-meta-out: #a8c6e2;
+  /* Link-preview card on the outgoing bubble (composited --bg-hover over
+     --bg-bubble-out): the generic tokens miss AA there (AGENTS.md 6.4). */
+  --lp-out-host: #b9d1e8; /* 4.51 */
+  --lp-out-title: var(--text); /* 6.35 */
+  --lp-out-desc: #d1d1d5; /* 4.66 */
+  --lp-img-bg: #1c1c26; /* letterbox behind a preview image */
+  /* Same card on the incoming bubble (--bg-hover over --bg-bubble-in). */
+  --lp-in-host: var(--text-meta-in); /* 4.57 */
+  --lp-in-desc: #90909a; /* 4.62 (text-dim is 4.33 there) */
   --green: #4fae4f;
   --danger: #e05a5a;
+  /* Relay status (#523): text 4.5:1 + non-text 3:1 on --bg-sidebar. Dark values are the original hexes. */
+  --status-ok: #2ecc71;
+  --status-warn: #e6a23c;
+  --status-down: #e05252;
+  --status-off: #9aa0a6;
+  --status-local: #4c8dff;
   --border: rgba(244,244,244,.07);
   --shadow: 0 4px 18px rgba(16,16,16,.45);
   --radius-bubble: 14px;
@@ -116,6 +132,11 @@
   --call-fg-dim: var(--text-dim);
   --call-video-fg: #f2f2f5; /* over the remote video scrim, every theme */
   --call-scrim: color-mix(in srgb, #0b0b10 55%, transparent);
+  /* Badges and the play disc drawn over a video frame (the composer's video
+     preview): fixed dark scrim + light ink in every theme, because the frame
+     under them can be any color. AA is checked against a white frame. */
+  --media-scrim: rgba(11, 11, 16, .86);
+  --media-on-scrim: #f2f2f5;
   --call-btn: color-mix(in srgb, var(--text) 22%, var(--bg-chat));
   --call-btn-on: var(--text);
   --call-btn-on-fg: var(--bg-chat);
@@ -141,8 +162,23 @@
   /* icon ladder: --ico-1 inline/meta · --ico-2 small ui · --ico-3 rows/buttons · --ico-4 bars · --ico-5 composer.
      The global svg fallback stays 24px; display graphics (30/56/168/280) are deliberately not tokens. */
   --ico-1: 14px; --ico-2: 16px; --ico-3: 20px; --ico-4: 22px; --ico-5: 26px;
+  /* Motion (View Transitions + the phone chat slide). Durations: short for
+     crossfades, medium for slides and the media morph (the .22s chat slide).
+     --ease-out/--ease-in equal the CSS keywords; --ease-standard is the
+     Material 3 standard curve for shared-element moves. */
+  --motion-short: 160ms; --motion-medium: 220ms;
+  --ease-standard: cubic-bezier(.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0, 0, .58, 1);
+  --ease-in: cubic-bezier(.42, 0, 1, 1);
   --head-h: 56px; /* shared height of the sidebar and chat header bars */
   --list-bar-h: calc(64px + env(safe-area-inset-bottom)); /* 46px buttons + 18px padding + safe area */
+  --sheet-max-w: 480px; /* touch message sheet on tablets / wide screens */
+  --msg-react-size: 52px; /* quick-reaction circle in the wide sheet */
+  --msg-pop-w: 280px; /* tablet message popover width */
+  --msg-pop-react-size: 36px; /* quick-reaction circle in the tablet popover */
+  --menu-row-h: 40px; /* compact menu row (icon + label) */
+  --pop-gap: 6px; /* anchored menu to its anchor (bubble, button) */
+  --pop-edge: 8px; /* anchored menu to the edge of its clamp area */
   color-scheme: dark;}
 .vc[data-vt="light"] {
   --bg: #f4f4f4;
@@ -161,6 +197,10 @@
   --text-dim: #5d626d; /* 5.0:1 on #e9e9e9 chips (was #656a76) */
   --text-meta-in: #676d7a; /* 4.72:1 on #f4f4f4 (was #9aa0ab, 2.39) */
   --text-meta-out: #2a6ea6;
+  --lp-out-host: #28699e; /* 4.53 */
+  --lp-out-desc: #5e636d; /* 4.69 */
+  --lp-in-host: #616773; /* 4.64 (text-meta-in is 4.24 there) */
+  --lp-in-desc: var(--text-dim); /* 4.99 */
   --out-link: #14507e;
   --ticks-read: #1d8bf1;
   --call-btn: color-mix(in srgb, var(--text) 12%, var(--bg-chat));
@@ -175,10 +215,20 @@
   --bg-elev: #e7ebf0;
   --green: #2a7032; /* text on #f4f4f4 / the green note tint (was #3d9146, 3.6:1) */
   --danger: #bf2a2a; /* was inherited #e05a5a, 3.5:1 on #f4f4f4 */
+  --status-ok: #2a7032; /* 5.5:1 on #f4f4f4 (was #2ecc71, 1.9) */
+  --status-warn: #8a5300; /* 5.7:1 (was #e6a23c, 2.0) */
+  --status-down: #bf2a2a; /* 5.3:1 (was #e05252, 3.5) */
+  --status-off: #5d626d; /* 5.6:1 (was #9aa0a6, 2.4) */
+  --status-local: #1a68b8; /* 5.1:1 (was #4c8dff, 2.9) */
   --border: rgba(16,16,16,.08);
   --shadow: 0 4px 18px rgba(16,16,16,.18);
   color-scheme: light;}
 .vc[data-vt="brutal"] {
+  --lp-out-host: var(--text-meta-out); /* 4.84 */
+  --lp-out-title: #3d3405; /* 6.63 */
+  --lp-out-desc: #3d3405; /* 6.63 */
+  --lp-in-host: #a8a6b2; /* 4.62 */
+  --lp-in-desc: #a8a6b2; /* 4.62 */
   --bg: #22222b;
   --bg-sidebar: #2a2a35;
   --bg-chat: #1b1b22;
@@ -198,6 +248,8 @@
   --text-meta-out: #55480a;
   --green: #3ecf5a;
   --danger: #f47c79; /* 4.9:1 on #313139 (was #ef6461, 4.1) */
+  --status-down: #f47c79; /* 5.4:1 on #2a2a35 (#e05252 was 3.7) */
+  --status-local: #6a9fff; /* 5.4:1 (#4c8dff was 4.4) */
   --border: #45434f;
   --shadow: 4px 4px 0 #121017;
   --radius-bubble: 6px;
@@ -234,6 +286,7 @@
 .vc .chat-cats button.active { background: var(--accent); color: var(--on-accent-chip); }
 .vc .chat-cats button:hover:not(.active) { color: var(--text); }
 .vc .chat-cats button.is-hover:not(.active) { color: var(--text); }
+.vc .modal-cats button { flex: 0 0 auto; padding: 5px 10px; }
 .vc .day-chip { width: 100%; display: flex; justify-content: center;
   /* Solid fill, no backdrop blur. A blur on a sticky element inside
      the scroller is recomputed every scroll frame (costly on Android GPUs).
@@ -251,6 +304,14 @@
      selection / long-press are untouched (user-select is not changed). */
   -webkit-user-drag: none;
   -webkit-touch-callout: none; }
+.vc .relay-retry-list button { min-height: 44px; text-align: start; padding: 10px 12px;
+  border-radius: 12px; border: 1px solid var(--border, rgba(244,244,244,.16));
+  background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.vc .relay-retry-list button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.vc .relay-retry-list button.is-focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.vc .relay-retry-list button:hover { background: var(--bg-hover); }
+.vc .relay-retry-list button.is-hover { background: var(--bg-hover); }
+.vc .chat-head.prism-bar .cht-name, .vc .chat-head.prism-bar .cht-name-text, .vc .chat-head.prism-bar .icon-btn, .vc .chat-head.prism-bar .dash-badge { color: rgba(244, 244, 244, .88); }
 .vc .ctx-item { display: flex; align-items: center; gap: 12px;
   width: 100%; padding: 10px 12px; border-radius: 8px;
   font-size: 14.5px; text-align: left; }
@@ -263,6 +324,26 @@
 .vc .ctx-item input[type="checkbox"] { margin-left: auto; flex: none;
   width: 16px; height: 16px;
   accent-color: var(--accent); }
+.vc .ctx-item .ctx-state + input[type="checkbox"], .vc .ctx-item .loop-state + input[type="checkbox"] { margin-left: 0; }
+.vc .loop-sets .ctx-item { width: 100%; }
+.vc .loop-off .ctx-item { margin-top: auto; }
+.vc .loop-bottom .ctx-item, .vc .loop-off .ctx-item { background: color-mix(in srgb, var(--accent-tint) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  font-weight: 500;
+  cursor: pointer; }
+.vc .loop-bottom .ctx-item:hover, .vc .loop-off .ctx-item:hover { background: color-mix(in srgb, var(--accent-tint) 24%, transparent); }
+.vc .loop-bottom .ctx-item.is-hover, .vc .loop-off .ctx-item.is-hover { background: color-mix(in srgb, var(--accent-tint) 24%, transparent); }
+.vc .loop-bottom .ctx-item .loop-state, .vc .loop-off .ctx-item .loop-state { color: var(--text); }
+.vc .msg-pop .msg-actions { gap: 0; }
+.vc .ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item { flex-direction: row; justify-content: flex-start; text-align: left;
+  min-height: var(--menu-row-h); padding: 0 12px; gap: 12px;
+  background: none; box-shadow: none; border-radius: 8px; font-size: 14.5px; }
+.vc .ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item:active { background: var(--bg-hover); }
+.vc .ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item.is-pressed { background: var(--bg-hover); }
+.vc .ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc .ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item svg { width: var(--ico-3); height: var(--ico-3); flex: none; }
+.vc .ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item:hover { background: var(--bg-hover); }
+.vc .ctx-menu.msg-sheet.msg-pop .msg-actions .ctx-item.is-hover { background: var(--bg-hover); }
 .vc .msg-react:active, .vc .msg-emoji:active, .vc .msg-actions .ctx-item:active { background: var(--bg-hover); }
 .vc .msg-react.is-pressed, .vc .msg-emoji.is-pressed, .vc .msg-actions .ctx-item.is-pressed { background: var(--bg-hover); }
 .vc .msg-actions { display: flex; flex-direction: column; gap: 8px; }
@@ -331,6 +412,7 @@
 .vc .relay-flag.on::before { content: ""; position: absolute; top: -2px; left: -2px;
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--green); }
+.vc .msg-textonly .btn-text { flex: none; }
 </style>
 <div class="vc">
 <section class="vdemo" id="button-primary">
@@ -384,6 +466,7 @@
 <div class="vd-row"><figure class="vd-fig"><div class="vd-cell"><div class="msg-text">See the <a href="#">spec</a> — it covers the wire format.</div></div><figcaption>in message body</figcaption></figure></div>
 </section>
 </div>
+<!-- GENERATED:COMPONENTS:END -->
 <script>
   const vc = document.querySelector(".vc");
   document.querySelectorAll(".vt-btn").forEach(b => b.addEventListener("click", () => {
