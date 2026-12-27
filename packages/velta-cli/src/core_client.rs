@@ -513,7 +513,7 @@ pub struct MsgRow {
     pub attachment: Option<String>,
     pub image_path: Option<PathBuf>,
     pub is_image: bool,
-    /// `#m<8hex>` message mention (#924), when the message has an RFC 724 Message-ID.
+    /// `#V<8hex>` message mention (#924), when the message has an RFC 724 Message-ID.
     pub mention: Option<String>,
     /// Quoted/replied-to text (`Param::Quote`), when this is a reply.
     pub quote: Option<String>,
@@ -546,7 +546,7 @@ pub async fn msg_row(ctx: &Context, msg: &Message) -> MsgRow {
             .await
             .ok()
             .flatten()
-            .map(|r| format!("#m{r}")),
+            .map(|r| format!("#V{r}")),
         quote: msg.quoted_text().map(|t| sanitize_terminal_text(&t, true)),
     }
 }

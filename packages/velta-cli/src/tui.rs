@@ -3353,7 +3353,7 @@ mod tests {
                 attachment: Some("[image: a.png, 2 KB]".into()),
                 image_path: None,
                 is_image: true,
-                mention: Some("#m3f9a1c02".into()),
+                mention: Some("#V3f9a1c02".into()),
                 quote: None,
             }],
             scroll_up: 0,

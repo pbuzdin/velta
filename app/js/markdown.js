@@ -24,7 +24,7 @@ const PLACEHOLDER_RE = /\x00(\d+)\x00/g;
 const EMAIL_RE = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 
 // opts.mentions: chat members [{ id, name, code }] → @mention chips
-// (mentions.js; SELF id 1 gets the stronger "mention-me" style).
+// (mentions.js; SELF id 1 gets the filled "mention-me" chip style).
 export function renderMarkdown(rawText, opts = {}) {
   // VXFER1 file cards (#470) render as their own bubble content, before any
   // markdown pass — the ticket line must never show as raw text.
@@ -154,8 +154,8 @@ function inlineWith(raw, members) {
     }
     return out + hashtagsOf(seg.slice(at));
   };
-  // #924: "#m<8hex>" message mentions are picked out before hashtags,
-  // which would otherwise claim "#m3f9a1c02" as a tag. A native <button>
+  // #924: "#V<8hex>" message mentions are picked out before hashtags,
+  // which would otherwise claim "#V3f9a1c02" as a tag. A native <button>
   // is keyboard focusable; chat-view resolves the ref in this chat.
   const msgRefsOf = seg => {
     let out = "";

@@ -4503,22 +4503,32 @@ html[data-theme="brutal"] .msg-row.out .msg-groupcall { color: var(--nb-main-ink
 .msg-row.out .msg-text .mention { color: var(--out-link); background: color-mix(in srgb, currentColor 14%, transparent); }
 html[data-theme="brutal"] .msg-text .mention { background: transparent; box-shadow: inset 0 0 0 1px currentColor; border-radius: 4px; }
 html[data-theme="brutal"] .msg-row.out .msg-text .mention { color: var(--nb-main-ink); }
-/* #924: "#m<8hex>" message mentions are native <button>s in the mention
-   ink, underlined so they read as tappable. No tinted fill: a tint of the
-   text colour under it drops custom dark accents below 4.5:1 (4.09
-   measured). The bare ink is >= 4.5:1 on incoming and outgoing bubbles in
-   dark, light, brutal and AMOLED and with custom accents. */
+/* #924: "#V<8hex>" message mentions are native <button>s styled as mention
+   pills. Outline ring, no fill: text sits on the bare bubble where link ink
+   clears 4.5:1 (tinted fills dropped custom dark accents to 4.09:1, and
+   --bg-hover dropped custom purple to 3.91:1). */
 .msg-text .msg-ref {
   color: var(--accent-text-in); font: inherit; font-weight: 600; border: 0; margin: 0;
-  background: none; padding: 0;
+  padding: .08em .35em; border-radius: .45em; line-height: normal;
+  background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 45%, transparent);
   -webkit-hyphens: manual; hyphens: manual; cursor: pointer;
-  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px;
+  text-decoration: none;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
   -webkit-touch-callout: none; display: inline; white-space: inherit;
 }
 .msg-row.out .msg-text .msg-ref { color: var(--out-link); }
-html[data-theme="brutal"] .msg-row.out .msg-text .msg-ref { color: var(--nb-main-ink); text-decoration-thickness: 2px; }
+html[data-theme="brutal"] .msg-text .msg-ref { box-shadow: inset 0 0 0 1.5px currentColor; border-radius: 4px; }
+html[data-theme="brutal"] .msg-row.out .msg-text .msg-ref { color: var(--nb-main-ink); }
 .msg-text .msg-ref:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; border-radius: 2px; }
-.msg-text .mention-me { font-weight: 700; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: .18em; }
+/* Self-mention: flipped accent fill + on-accent ink (no underline), solid
+   pair derived together by deriveAccent / tokens so it stays AA on both
+   incoming and outgoing bubbles. */
+.msg-text .mention.mention-me {
+  color: var(--on-accent); background: var(--accent);
+  font-weight: 700; text-decoration: none;
+}
+.msg-row.out .msg-text .mention.mention-me { color: var(--on-accent); background: var(--accent); }
+html[data-theme="brutal"] .msg-text .mention.mention-me { background: var(--accent); color: var(--on-accent); border-radius: 4px; }
 .msg-text .mention .mention-code { line-height: 0; font-weight: 400; }
 .mention-code { font-family: var(--font-mono); font-size: .72em; font-weight: 400; margin-left: .3em; letter-spacing: .02em; }
 .mention-pop [role=option] {

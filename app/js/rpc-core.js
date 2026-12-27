@@ -2078,7 +2078,7 @@ export class JsonRpcCore extends EventTarget {
     return msg;
   }
 
-  // #924: 8 hex chars of SHA-256(rfc724_mid) for "#m<8hex>" message
+  // #924: 8 hex chars of SHA-256(rfc724_mid) for "#V<8hex>" message
   // mentions, or "" when the message has no Message-ID.
   async getMessageRef(msgId) {
     const { accountId } = this;

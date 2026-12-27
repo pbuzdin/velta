@@ -167,10 +167,11 @@ Full steps: [docs/pwa-self-host.md](docs/pwa-self-host.md).
   bigger groups start listing after the first letter.
   Details: [docs/mentions.md](docs/mentions.md).
 - **Message links** — **Copy message link** in the message menu copies a
-  `#m<8hex>` token for that message. Written in a message of the same chat,
-  the token shows as a chip; tapping it jumps to that message, or says it is
-  not available on this device. The token comes from the message's
-  Message-ID, so every member's device resolves it to the same message.
+  `#V<8hex>` token (`#V` + 8 hex chars) for that message. Written in a message
+  of the same chat, the token shows as a mention-style pill chip; tapping it
+  jumps to that message, or says it is not available on this device. The
+  token comes from the message's Message-ID, so every member's device
+  resolves it to the same message.
 - **Send later** — long-press or right-click Send, press Ctrl+Shift+Enter, or pick it in the attach menu to schedule a
   message: presets or a date and time. Scheduled messages show as a chip in
   the chat and in a per-chat and global list, where you can edit, send now,

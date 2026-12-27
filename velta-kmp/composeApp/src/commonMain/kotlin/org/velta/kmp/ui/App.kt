@@ -5751,6 +5751,11 @@ private fun MessageBubble(
                 themeMode == VeltaThemeMode.Brutal -> tokens.textOut
                 else -> tokens.outLink
             },
+            selfMentionStyle = SpanStyle(
+                color = tokens.onAccent,
+                background = tokens.accent,
+                fontWeight = FontWeight.Bold,
+            ),
         )
     }
     // The session's no-exit region: the bar and the selectable text (web
@@ -6176,7 +6181,7 @@ private fun MessageBubble(
                                     return@detectTapGestures
                                 }
                                 for (a in annotated.getStringAnnotations(ANN_MSG_REF, pos, pos)) {
-                                    // #924: "#m<8hex>" message mention -> jump in this chat.
+                                    // #924: "#V<8hex>" message mention -> jump in this chat.
                                     model.jumpToMessageRef(a.item)
                                     return@detectTapGestures
                                 }

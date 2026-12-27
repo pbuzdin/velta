@@ -500,8 +500,8 @@ never run Gradle on the Windows side.
   the composer picker cycles with ↑/↓, inserts on Enter/Tab, hides on
   Esc, shows avatars + a muted "Loading members…" row, and respects
   BARE_AT_MAX; chips render the canonical name, drop the (CODE) parens
-  (Compose has no visually-hidden span), and a self-mention is bold +
-  underlined (#427). The history LazyColumn is `bgChat`: the shell Surface
+  (Compose has no visually-hidden span), and a self-mention is a solid
+  accent-fill chip with on-accent ink, bold, no underline (#427). The history LazyColumn is `bgChat`: the shell Surface
   is `bgSidebar`, and a light incoming bubble is that same `#f4f4f4`.
 - **Link previews** (`ui/LinkPreviewRules.kt`, `ui/LinkPreviewCard.kt`): Settings radios Off / Send a picture / Load on this device (`velta-link-preview`; off removes the key; legacy `"1"` and `"on"` read as fetch). Per-chat overrides live in `velta-link-preview-chats` under `accountId:chatId`. The chat menu cycles the override and, with none, shows the drawer mode — not a separate "Follow drawer" label. Fetch loads the page on this device (the site sees this IP; the settings hint says so). The composer shows a draft card. Invites are not previews. The rules test does not fetch a live site.
 - **Send later** (`ui/ScheduledRules.kt`, `ui/ScheduledUi.kt`): text only, this device, pref `velta-scheduled`. On Android the queue is sealed (`StoreSeal`: AES-256-GCM; v2 uses an HKDF-SHA256 subkey of the database key with the store id in the AAD, and v1 documents sealed under the older HMAC subkey still open and are re-sealed as v2, #621) and only the next wake time is plain in `velta-scheduled-next`, so `SchedAlarm` can arm while the app is locked; a plaintext queue is sealed once on the first start with a key (`SchedVault.load`), and while locked it is neither read nor written (#809). Desktop has no database key and keeps plain JSON. The switch `velta-send-later` is on unless `"0"`. Desktop sends only while the window is open, and the sheet says so. Android arms one alarm for the next due item (`core/SchedAlarm.kt`, `SCHEDULE_EXACT_ALARM` when the user has allowed Alarms & reminders, otherwise inexact). The receiver hands the send to a one-shot `SchedSendJob` (expedited on Android 12+), because a receiver must finish within ~10 s even with `goAsync`. It runs even when background connection is off and does not leave the sync service up in that case. App lock does not start the core; a due item waits, and a wake that could not try (locked, core not up, job refused) backs off 1, 5, 15, 60 min through a streak in the plain pref `velta-scheduled-retries` (#824). Boot, package replace, clock, timezone, and the exact-alarm permission broadcast re-arm from the pref. No attachments, voice, Loop, or selected-text `>` prefix.
@@ -560,7 +560,7 @@ never run Gradle on the Windows side.
   longer has with the newest page, so a deleted anchor moves to the oldest
   row left and a loaded id is never prepended twice. A reload chains the
   middle windows so no hole is left, a jump to a quote, search hit, pin or
-  `#m` link older than the window loads down to the target, and an unread
+  `#V` link older than the window loads down to the target, and an unread
   chat pages back to the first unread row instead of loading 2000 messages.
   Seen is stable's watermark (`rowCountsAsSeen` +
   `seenThrough`). Go-down shows when >220dp from the newest row; badge =

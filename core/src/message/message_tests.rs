@@ -785,7 +785,7 @@ fn test_can_fail() {
     assert!(OutFailed.can_fail());
 }
 
-/// Velta #924: "#m<8hex>" message mentions resolve through the Message-ID
+/// Velta #924: "#V<8hex>" message mentions resolve through the Message-ID
 /// hash, only inside the chat that is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_velta_find_message_by_ref() -> Result<()> {
@@ -821,6 +821,14 @@ async fn test_velta_find_message_by_ref() -> Result<()> {
     // Found in its own chat, with plain, prefixed and uppercase spellings.
     assert_eq!(
         find_message_by_ref(&alice, group, &reference).await?,
+        Some(sent)
+    );
+    assert_eq!(
+        find_message_by_ref(&alice, group, &format!("#V{}", reference.to_uppercase())).await?,
+        Some(sent)
+    );
+    assert_eq!(
+        find_message_by_ref(&alice, group, &format!("#v{reference}")).await?,
         Some(sent)
     );
     assert_eq!(

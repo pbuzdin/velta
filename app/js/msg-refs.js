@@ -1,17 +1,18 @@
-// msg-refs.js — "#m<8hex>" message mentions (#924). Pure string logic.
+// msg-refs.js — "#V<8hex>" message mentions (#924). Pure string logic.
 //
-// A token is "#m" followed by exactly 8 hex chars: the first 8 lowercase
+// A token is "#V" followed by exactly 8 hex chars: the first 8 lowercase
 // hex chars of SHA-256 over the message's RFC 5322 Message-ID, which every
 // member of a chat stores identically (unlike the device-local msg id).
 // Core computes and resolves it (get_message_ref / find_message_by_ref), so
-// every client agrees. Parsing accepts upper or lower case hex.
+// every client agrees. Parsing accepts upper or lower case hex and legacy
+// "#m<8hex>" tokens from master test builds.
 //
 // Boundaries: the "#" must not be glued to a preceding letter, digit, "_"
-// or one of & # / : . @ - = ? % + (so "a#m…", "/#m…" stay literal), and
+// or one of & # / : . @ - = ? % + (so "a#V…", "/#V…" stay literal), and
 // the 8 hex chars must not be followed by a letter, digit or "_". URLs and
 // `code` spans never reach this scanner: markdown.js holds them first and
 // only scans the text between.
-const REF = /#[mM]([0-9a-fA-F]{8})/g;
+const REF = /#[vVmM]([0-9a-fA-F]{8})/g;
 const BAD_BEFORE = /[\p{L}\p{M}\p{N}_&#/:.@\-=?%+]/u;
 const WORD_AFTER = /[\p{L}\p{M}\p{N}_]/u;
 
@@ -30,9 +31,9 @@ export function findMessageRefs(seg) {
   return out;
 }
 
-// Canonical token for a core reference ("3F9A1C02" -> "#m3f9a1c02"), or ""
+// Canonical token for a core reference ("3F9A1C02" -> "#V3f9a1c02"), or ""
 // when the value is not 8 hex chars.
 export function messageRefToken(ref) {
   const s = String(ref ?? "").trim().toLowerCase();
-  return /^[0-9a-f]{8}$/.test(s) ? "#m" + s : "";
+  return /^[0-9a-f]{8}$/.test(s) ? "#V" + s : "";
 }

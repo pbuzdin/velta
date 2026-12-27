@@ -16922,7 +16922,7 @@ impl From<Reactions> for JsonrpcReactions {
 """,
     ),
 
-    # ---- #924: "#m<8hex>" message mentions — chat-scoped Message-ID reference lookup.
+    # ---- #924: "#V<8hex>" message mentions — chat-scoped Message-ID reference lookup.
     dict(
         id="#924 message reference helpers (message.rs)",
         file="core/src/message.rs",
@@ -16933,7 +16933,7 @@ mod message_tests;
 """,
         where="before",
         text="""
-/// Velta #924: short cross-device reference of a message for "#m<8hex>"
+/// Velta #924: short cross-device reference of a message for "#V<8hex>"
 /// message mentions. The first 8 lowercase hex chars (first 4 bytes) of
 /// SHA-256 over the RFC 5322 Message-ID, which every member of a chat
 /// stores identically (unlike the device-local `msgs.id`). `None` when the
@@ -16947,12 +16947,14 @@ pub fn message_ref_hex(rfc724_mid: &str) -> Option<String> {
     Some(hex::encode(&digest[..4]))
 }
 
-/// Velta #924: accepts "3f9a1c02", "#m3F9A1C02" or "m3f9a1c02" and returns
-/// the lowercase 8 hex chars; `None` for anything else.
+/// Velta #924: accepts "3f9a1c02", "#V3F9A1C02" (and legacy "#m3F9A1C02" or
+/// "m3f9a1c02") and returns the lowercase 8 hex chars; `None` otherwise.
 pub fn normalize_message_ref(ref_hex: &str) -> Option<String> {
     let s = ref_hex.trim();
     let s = s
-        .strip_prefix("#m")
+        .strip_prefix("#V")
+        .or_else(|| s.strip_prefix("#v"))
+        .or_else(|| s.strip_prefix("#m"))
         .or_else(|| s.strip_prefix("#M"))
         .or_else(|| s.strip_prefix('m'))
         .or_else(|| s.strip_prefix('M'))
@@ -17019,7 +17021,7 @@ pub async fn find_message_by_ref(
     async fn get_message_info_object(""",
         where="before",
         text="""    /// Velta #924: short cross-device reference of a message, the 8 hex
-    /// chars of a "#m<8hex>" message mention. `null` when the message has
+    /// chars of a "#V<8hex>" message mention. `null` when the message has
     /// no RFC 5322 Message-ID or does not exist.
     async fn get_message_ref(&self, account_id: u32, msg_id: u32) -> Result<Option<String>> {
         let ctx = self.get_context(account_id).await?;
@@ -17027,8 +17029,8 @@ pub async fn find_message_by_ref(
     }
 
     /// Velta #924: local id of the message in `chat_id` whose reference
-    /// (`#m<8hex>`, case-insensitive) matches, or `null`. Only messages of
-    /// that chat are considered.
+    /// (`#V<8hex>`, case-insensitive; legacy `#m` also accepted) matches,
+    /// or `null`. Only messages of that chat are considered.
     async fn find_message_by_ref(
         &self,
         account_id: u32,
@@ -17056,7 +17058,7 @@ pub async fn find_message_by_ref(
 """,
         where="after",
         text="""
-/// Velta #924: "#m<8hex>" message mentions resolve through the Message-ID
+/// Velta #924: "#V<8hex>" message mentions resolve through the Message-ID
 /// hash, only inside the chat that is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_velta_find_message_by_ref() -> Result<()> {
@@ -17092,6 +17094,14 @@ async fn test_velta_find_message_by_ref() -> Result<()> {
     // Found in its own chat, with plain, prefixed and uppercase spellings.
     assert_eq!(
         find_message_by_ref(&alice, group, &reference).await?,
+        Some(sent)
+    );
+    assert_eq!(
+        find_message_by_ref(&alice, group, &format!("#V{}", reference.to_uppercase())).await?,
+        Some(sent)
+    );
+    assert_eq!(
+        find_message_by_ref(&alice, group, &format!("#v{reference}")).await?,
         Some(sent)
     );
     assert_eq!(
