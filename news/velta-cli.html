@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta CLI 1.0.3: Velta chat and a terminal UI in one binary — Velta</title>
+  <meta name="description" content="Velta CLI links the messaging core straight into one program, with an encrypted profile, a keyboard-driven terminal UI and packages for desktop and Termux. Version 1.0.3 adds file attachments and update rollback.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+<p><a href="/news">News</a></p>
+<p class="kicker">Release</p>
+<h1>Velta CLI 1.0.3: Velta chat and a terminal UI in one binary</h1>
+<p><time datetime="2026-12-27">27 December 2026</time> · 3 min read</p>
+<p>Velta CLI links the messaging core straight into one program, with an encrypted profile, a keyboard-driven terminal UI and packages for desktop and Termux. Version 1.0.3 adds file attachments and update rollback.</p>
+<div class="body">
+<p>Velta CLI is the <code>velta</code> program: a headless command-line client and a full-screen terminal UI (TUI) in one Rust binary. It links the Delta Chat core directly into the process, with no sidecar and no JSON-RPC hop, and writes its messages and keys into its own encrypted profile. By default it does not touch the desktop app's profile — pass <code>--desktop-profile</code> when you explicitly want that.</p>
+<h2>What is new in 1.0.3</h2>
+<ul>
+<li><strong>Send files and images.</strong> Pass <code>--file</code> to <code>velta send</code> or use <code>/attach</code> in the TUI. A text message becomes the caption.</li>
+<li><strong>Faster update checks and rollback.</strong> <code>velta update</code> reads a small channel file first instead of paging through release lists, and keeps the previous binary as <code>&lt;exe&gt;.prev</code> so <code>velta update --rollback</code> swaps it back. Windows binary swaps recover from locked old files on the next run.</li>
+<li><strong>A steadier TUI.</strong> A slash-command menu (<code>/new</code>, <code>/join</code> reopen archived chats), <code>@</code> mention autocomplete, replies that stay attached with <code>/say</code>, drafts kept per chat, and failed sends restored into the composer. Pasting multiple lines sends text — a line starting with <code>/</code> is never run as a local command. Narrow terminals get a single-pane layout, mouse clicks work, and image previews stay visible in Kitty terminals with <code>NO_COLOR</code> set.</li>
+<li><strong>Keys and Termux.</strong> Keyring unlock tries stored candidates until one opens the profile, database keys stay out of child processes and piped <code>--db-key-stdin</code> keys work in the TUI. On Android, the <code>.deb</code> installs into Termux's own prefix (<a href="https://github.com/pbuzdin/velta/pull/970">#970</a>, <a href="https://github.com/pbuzdin/velta/pull/958">#958</a>).</li>
+</ul>
+<h2>Install prebuilt 1.0.3</h2>
+<p><strong>macOS Apple Silicon or Linux x86_64 (Homebrew):</strong></p>
+<pre>brew install pbuzdin/velta/velta-cli</pre>
+<p><strong>Windows (Scoop):</strong></p>
+<pre>scoop bucket add pbuzdin https://github.com/pbuzdin/scoop-bucket
+scoop install velta-cli</pre>
+<p><strong>Debian / Ubuntu (APT repository):</strong></p>
+<pre>echo "deb [trusted=yes] https://pbuzdin.github.io/velta-packages/linux ./" \
+  | sudo tee /etc/apt/sources.list.d/velta-cli.list
+sudo apt update
+sudo apt install velta-cli</pre>
+<p><strong>Android in Termux (arm64 APT repository):</strong></p>
+<pre>echo "deb [trusted=yes] https://pbuzdin.github.io/velta-packages/termux ./" \
+  &gt; "$PREFIX/etc/apt/sources.list.d/velta-cli.list"
+pkg update
+pkg install velta-cli</pre>
+<p>Prefer archives or single files? The release carries <code>.deb</code> packages and <code>.tar.gz</code> / <code>.zip</code> archives, plus raw <code>velta</code> binaries for Linux x86_64, macOS Apple Silicon, Windows x86_64 and Android arm64, with <code>velta-graphics-*</code> variants that add inline image previews (Kitty, Sixel or iTerm2, half-block fallback). Checksums are in <code>SHA256SUMS.txt</code>.</p>
+<h2>First run and moving your profile</h2>
+<pre>velta create --auto   # create an account, autopick relay
+velta receive         # receive a profile from your phone
+velta tui             # terminal UI (2 panes from 80 columns)</pre>
+<p><strong>From your phone to the terminal.</strong> Run <code>velta receive</code> on the same Wi-Fi as your phone. Either open Velta on your phone to the QR screen, scan the QR printed in the terminal and confirm, or on the phone go to <strong>Profile → Second device</strong>, tap the computer under nearby devices, check that the 6-digit code matches on both screens and confirm. Press <code>Esc</code> in the TUI to cancel cleanly.</p>
+<p>Inside the TUI, <code>j</code>/<code>k</code> or the arrow keys move, <code>Tab</code> switches pane, <code>i</code> or <code>Enter</code> focuses the composer, <code>/</code> opens commands and <code>r</code> replies to the selected message. Slash commands include <code>/attach &lt;path&gt; [caption]</code>, <code>/say</code>, <code>/new</code> and <code>/join</code>.</p>
+<h2>Updating and release channels</h2>
+<p>Stable CLI releases are tagged <code>cli-vX.Y.Z</code>; the current stable channel is <strong>1.0.3</strong> (<code>cli-v1.0.3</code>). A preview build (<code>cli-v1.0.2-preview</code>) is on the separate preview channel. The update command checks a small <code>versions.txt</code> file served by the rolling <code>cli-latest</code> release and falls back to listing <code>cli-v*</code> releases if that file is unavailable. CLI releases are pinned explicitly to their channel's prerelease flag and never marked as GitHub's "latest" release, so they never displace desktop downloads — and the publish job checks those flags after release creation.</p>
+<pre>velta update --check       # check without installing
+velta update -y            # install newest stable CLI
+velta update --rollback    # restore previous binary
+velta update --prerelease  # follow preview channel</pre>
+<ul>
+<li><a href="https://github.com/pbuzdin/velta/releases/tag/cli-v1.0.3">Velta CLI 1.0.3 release and assets</a></li>
+<li><a href="https://github.com/pbuzdin/velta/blob/master/packages/velta-cli/README.md">Velta CLI README — all commands, flags and keybindings</a></li>
+</ul>
+    </div>
+<aside>
+  <h2>Get Velta CLI</h2>
+  <p>Prebuilt binaries, package archives and checksums for version 1.0.3.</p>
+  <p><strong><a href="https://github.com/pbuzdin/velta/releases/tag/cli-v1.0.3">Velta CLI 1.0.3 release</a></strong></p>
+  <p><a href="https://github.com/pbuzdin/velta/blob/master/packages/velta-cli/README.md">Full manual on GitHub</a></p>
+</aside>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Comparison</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
