@@ -423,7 +423,7 @@ Full original rules/examples verbatim in [docs/agents/design-rules.md](docs/agen
 
 - Token snapshot `design/velta-design-system.html` + `.svg` header matches
   `APP_VERSION`; 2px grid with documented odd exceptions (`7 10 6`, `13`, ±5 bleed,
-  `9`); tokens only in reworked areas, **no `var(--x, #hex)` fallbacks**
+  pin-tray `9px` radius); tokens only in reworked areas, **no `var(--x, #hex)` fallbacks**
   (`design-token-guard.test.mjs`). **No pure black/white** except AMOLED `data-amoled`
   setting (`--bg`/`--bg-chat` only).
 - **WCAG AA hard rule:** normal text ≥ **4.5:1**, large (≥24px / ≥18.66px bold) and

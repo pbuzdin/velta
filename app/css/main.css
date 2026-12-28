@@ -2515,7 +2515,7 @@ html[data-theme="brutal"] .drawer-cat-body { border-left-color: var(--nb-ink); }
 .ca-actions { display: flex; justify-content: flex-end; padding-top: 2px; }
 .scale-opt {
   display: flex; align-items: center; gap: 10px;
-  padding: 7px 10px; border-radius: 8px; cursor: pointer;
+  padding: 10px; border-radius: 8px; cursor: pointer;
   font-size: 14px; color: var(--text);
 }
 @media (hover: hover) and (pointer: fine) {
@@ -3054,7 +3054,7 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
   background: rgba(244, 244, 244, .14);
   border: 1px solid rgba(244, 244, 244, .28);
   color: #f4f4f4; font-size: 13px;
-  padding: 5px 11px; border-radius: 999px; cursor: pointer;
+  padding: 6px 12px; border-radius: 999px; cursor: pointer;
   transition: background .15s;
 }
 .drawer-links button:active,
@@ -3513,7 +3513,7 @@ li.failed .step-ico::after { transform: rotate(-45deg); }
 .acct-pop .ctx-item {
   background: rgba(244, 244, 244, .14);
   border: 1px solid rgba(244, 244, 244, .28);
-  border-radius: 999px; padding: 7px 12px;
+  border-radius: 999px; padding: 8px 12px;
   font-size: 13.5px;
   color: var(--text);
 }
