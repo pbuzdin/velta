@@ -46,6 +46,7 @@ const SIZES = [
 ];
 
 function iconMarkup(key, cls = "", extra = "", fillFirstPath = false) {
+  if (!(key in P)) throw new Error(`iconMarkup: unknown P icon key "${key}"`);
   let inner = P[key];
   if (fillFirstPath) inner = inner.replace("<path ", '<path fill="currentColor" ');
   return svg(inner, cls, extra).replace("<svg", `<svg data-k="${esc(key)}"`);
@@ -93,7 +94,7 @@ const CONTEXTS = [
     html: `<footer id="main-composer" class="composer" style="width:100%">
       <button type="button" id="btn-attach" class="icon-btn" aria-label="Attach">${iconMarkup("attach")}</button>
       <div class="composer-input-wrap"><textarea id="composer-input" rows="1" placeholder="Message" aria-label="Message"></textarea></div>
-      <button type="button" id="btn-other-relay" class="icon-btn" style="display:grid" aria-label="Other relay">${iconMarkup("otherRelay")}</button>
+      <button type="button" id="btn-other-relay" class="icon-btn" style="display:grid" aria-label="Other relay">${iconMarkup("wsTransport")}</button>
       <button type="button" id="btn-send" class="icon-btn send-btn" aria-label="Send">${iconMarkup("send")}</button>
     </footer>`,
   },
@@ -146,14 +147,14 @@ const CONTEXTS = [
   },
   {
     id: "ctxmenu", short: "Context menu", width: 290, title: "Chat context menu (`.ctx-menu .ctx-item`)",
-    desc: "Chat long-press / right-click menu icons from app.js chatContextMenu — Mute uses ICON.bell (no slash, no clapper, sits high in its box), read uses markRead. Also: .ctx-item svg has NO flex:none, so long labels shrink 20px icons below --ico-3 (down to ~18.8px here).",
+    desc: "Chat long-press / right-click menu icons — now using shared notifications bell, tick2 for Mark as read, and wsTransport for retry. Note: .ctx-item svg has NO flex:none, so long labels shrink 20px icons below --ico-3 (down to ~18.8px here).",
     html: `<div class="ctx-menu" style="position:static;width:100%;transform:none">
       <button type="button" class="ctx-item">${iconMarkup("pin")}<span>Pin to top</span></button>
-      <button type="button" class="ctx-item">${iconMarkup("bell")}<span>Mute notifications</span></button>
+      <button type="button" class="ctx-item">${iconMarkup("notifications")}<span>Mute notifications</span></button>
       <button type="button" class="ctx-item">${iconMarkup("archive")}<span>Archive</span></button>
-      <button type="button" class="ctx-item">${iconMarkup("markRead")}<span>Mark as read</span></button>
+      <button type="button" class="ctx-item">${iconMarkup("tick2")}<span>Mark as read</span></button>
       <button type="button" class="ctx-item">${iconMarkup("link")}<span>Link previews: Off</span></button>
-      <button type="button" class="ctx-item">${iconMarkup("otherRelay")}<span>Retry with another relay</span></button>
+      <button type="button" class="ctx-item">${iconMarkup("wsTransport")}<span>Retry with another relay</span></button>
       <button type="button" class="ctx-item danger">${iconMarkup("trash")}<span>Delete chat</span></button>
     </div>`,
   },
@@ -163,7 +164,7 @@ const CONTEXTS = [
     html: `<div style="background:var(--bg-chat);padding:8px;border-radius:8px;display:grid;gap:8px">
       <div class="xfer-card" style="position:relative;width:100%"><span class="xfer-glyph">${iconMarkup("fileLarge")}</span><span class="xfer-name">archive-backup.zip</span><span class="xfer-sub"><span class="xfer-route">${iconMarkup("mail")}<span>Email fallback</span></span><span class="xfer-actions"><button type="button" class="btn-text xfer-save">${iconMarkup("download")}<span>Save</span></button><button type="button" class="btn-text xfer-share">${iconMarkup("folder")}<span>Folder</span></button></span></span></div>
       <div class="info-row"><span class="k">Encryption</span><span class="v">${iconMarkup("lock", "ci-lock")} Verified</span></div>
-      <div class="info-row"><span class="k">Members</span><span class="v">Delivered ${iconMarkup("check")} / not yet ${iconMarkup("close")}</span></div>
+      <div class="info-row"><span class="k">Members</span><span class="v">Delivered ${iconMarkup("tick1")} / not yet ${iconMarkup("close")}</span></div>
       <div class="ivc" style="border:1px solid var(--border);border-radius:10px;padding:10px"><div class="ivc-head">${iconMarkup("wsTransport")}<strong>Proxy invite</strong></div><div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap"><span class="ivc-chip">${iconMarkup("shield")} trusted</span><span class="ivc-chip">${iconMarkup("clock")} expires in 2d</span></div></div>
     </div>`,
   },
@@ -407,14 +408,9 @@ const surfacesHtml = CONTEXTS.map((c, pi) => {
 
 const PAIRS = [
   { title: "Brand marks: LOOP_SVG, DASH_SVG and VELTA_MARK_SVG", note: "Loop placeholders everywhere (bottom bar, header badge, drawer, chat list) hydrate to LOOP_SVG and Dash to DASH_SVG; former outline P.loop and P.dash glyphs were removed.", items: ["mark-loop", "mark-dash", "mark-v"], sizes: [14, 16, 20, 24] },
-  { title: "Bell family: bell vs notifications vs mute", note: "bell (chat context menu Mute) has no clapper and sits ~3px above center at 24px box; mute is a different dome with a slash; notifications is a full bell with clapper.", items: ["bell", "notifications", "mute"], sizes: [14, 16, 20, 24] },
-  { title: "Ticks: tick1 (single shared check) vs tick2 and markRead", note: "Duplicate check was merged into tick1. Remaining size difference: tick2 ink spans 20 path units vs tick1 14 (22 vs 16 including stroke). markRead is the chat context-menu action icon.", items: ["tick1", "tick2", "markRead"], sizes: [14, 16, 20, 24] },
-  { title: "Play glyphs: playFilled (shared filled play) vs previewPlay (outline) and video frame", note: "Former playDiag and videoPlay filled triangles merged into playFilled (also fixes videoPlay's left-leaning centroid). previewPlay remains the single outline play variant; video is the file-type frame icon.", items: ["playFilled", "previewPlay", "video"], sizes: [14, 16, 20, 24] },
-  { title: "External link: openLink vs openExternal", note: "Same 16×16 geometry; openExternal has square inner corners and zero call sites.", items: ["openLink", "openExternal"], sizes: [14, 16, 20, 24] },
-  { title: "Overflow dots: dotsVertical vs dotsVerticalLg", note: "Header chat menu uses dotsVerticalLg (index.html); bubble menu uses dotsVertical (chat-view.js). Differ only by r1.7 vs r1.8 and 0.5px spacing.", items: ["dotsVertical", "dotsVerticalLg"], sizes: [14, 16, 20, 24] },
-  { title: "Arrows: otherRelay vs wsTransport", note: "otherRelay (retry on another relay, composer retry) and wsTransport (WebSocket transport, proxy invite) share the same opposing horizontal arrows.", items: ["otherRelay", "wsTransport"], sizes: [14, 16, 20, 24] },
+  { title: "Ticks: tick1 (single check) vs tick2 (double check)", note: "markRead was merged into tick2. Remaining width difference: tick2 ink spans 20 path units vs tick1 14 (22 vs 16 including stroke).", items: ["tick1", "tick2"], sizes: [14, 16, 20, 24] },
+  { title: "Play glyphs: playFilled (shared filled play) vs previewPlay (outline) and video frame", note: "Former playDiag and videoPlay filled triangles merged into playFilled. previewPlay remains the single outline play variant; video is the file-type frame icon.", items: ["playFilled", "previewPlay", "video"], sizes: [14, 16, 20, 24] },
   { title: "Link vs key vs cleanLink", note: "cleanLink ('Strip tracking from links') reads like key ('Identity backup' is also in the drawer). Compare silhouettes.", items: ["link", "cleanLink", "key"], sizes: [14, 16, 20, 24] },
-  { title: "Photo family: photo vs imageQuality", note: "Same frame & mountains; imageQuality replaces the filled 3.2-unit dot with a 2px stroked dot so it stays pure outline for the drawer.", items: ["photo", "imageQuality"], sizes: [14, 16, 20, 24] },
 ];
 const itemById = Object.fromEntries(ladderItems.map(it => [it.id, it]));
 
@@ -428,7 +424,6 @@ const pairsHtml = PAIRS.map((p, i) => `<section class="pair-card" data-pair-text
 </section>`).join("\n");
 
 const UNUSED_NOTES = {
-  openExternal: "Unused in web and KMP.",
   tunnel: "Unused in web and KMP.",
   cmdSlash: "Unused in web and KMP.",
 };
