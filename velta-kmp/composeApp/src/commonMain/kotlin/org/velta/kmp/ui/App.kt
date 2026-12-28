@@ -4255,7 +4255,7 @@ private fun ChatScreen(
                     modifier = Modifier.onGloballyPositioned { menuBtn = it.boundsInWindow() },
                 ) {
                     Icon(
-                        if (headOpen) VeltaIcons.close else VeltaIcons.dotsVertical,
+                        if (headOpen) VeltaIcons.close else VeltaIcons.dotsVerticalLg,
                         contentDescription = if (headOpen) L.t("Close menu") else L.t("Chat menu"),
                         modifier = Modifier.size(22.dp),
                         tint = Velta.tokens.text,
@@ -4468,7 +4468,7 @@ private fun ChannelBottomBar(model: AppModel) {
                 BarAction(VeltaIcons.contacts, L.t("Contact the channel author"), Modifier.weight(1f)) { model.openChannelAuthorChat() }
             }
             BarAction(
-                if (bar.muted) VeltaIcons.bell else VeltaIcons.mute,
+                if (bar.muted) VeltaIcons.notifications else VeltaIcons.mute,
                 if (bar.muted) L.t("Unmute channel") else L.t("Mute channel"),
                 Modifier.weight(1f),
             ) { model.toggleChannelMute() }

@@ -18,7 +18,6 @@ export function labelled(icon, label) {
   return icon.replace(DECOR, `role="img" aria-label="${String(label).replace(/"/g, "&quot;")}" focusable="false"`);
 }
 
-const DOT = (cx, cy, r = 1.2) => `<circle cx="${cx}" cy="${cy}" r="${r}" fill="currentColor" stroke="none"/>`;
 
 const PROFILE = '<circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0116 0"/>';
 const CHECK_INNER = '<path d="M8.5 12.5l2.5 2.5 5-5.5"/>';
@@ -38,7 +37,8 @@ export const P = {
   // video file (attach menu, video messages): frame + play triangle
   video: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.2v5.6l4.6-2.8z"/>',
   camera: '<path d="M4 8h3l1.8-2.5h6.4L17 8h3a1 1 0 011 1v9a1 1 0 01-1 1H4a1 1 0 01-1-1V9a1 1 0 01-1-1z"/><circle cx="12" cy="13" r="3.5"/>',
-  photo: '<rect x="3" y="5" width="18" height="14" rx="2"/>' + DOT(9, 10, 1.6) + '<path d="M4 17l5-5 3.5 3.5L16 12l4 4"/>',
+  // Photo frame + stroked sun dot (pure outline, so drawer rows can share it).
+  photo: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 10h.01M4 17l5-5 3.5 3.5L16 12l4 4"/>',
   download: '<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14"/>',
   // #279: "Show in folder" — outline folder on the 24 grid.
   folder: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
@@ -46,7 +46,6 @@ export const P = {
   lock: '<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/>',
   star: '<path d="M12 3l2.7 5.8 6.3.7-4.7 4.3 1.3 6.2-5.6-3.2-5.6 3.2 1.3-6.2L3 9.5l6.3-.7z"/>',
   mute: '<path d="M12 3a5 5 0 00-5 5v3l-2 4h14l-2-4V8a5 5 0 00-5-5z"/><path d="M4 4l16 16"/>',
-  bell: '<path d="M12 3a5 5 0 00-5 5v3l-2 4h14l-2-4V8a5 5 0 00-5-5z"/>',
   trash: '<path d="M4 7h16M9 7V5h6v2m-8 0l1 13h8l1-13"/>',
   link: '<path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
@@ -65,7 +64,6 @@ export const P = {
   sidebar: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
   relaySend: '<rect x="2.5" y="9.5" width="19" height="11" rx="2"/><path d="M4 11.5l8 5.5 8-5.5"/><path d="M12 12V2.6"/><path d="M8.7 5.6L12 2.2l3.3 3.4"/>',
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/>',
-  markRead: '<path d="M3 13l4 4L19 7M10 15l2 2 8-8"/>',
   playFilled: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>',
   pauseFilled: '<path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor" stroke="none"/>',
   gotoMessage: '<path d="M4 5h16v11H8l-4 4z"/><path d="M9 10.5h6m-2.5-2.5 2.5 2.5-2.5 2.5"/>',
@@ -77,9 +75,7 @@ export const P = {
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',
   edit: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/>',
   resend: '<polyline points="2.5 5.5 2.5 11 8 11"/><path d="M4.2 14.5a8 8 0 1 0 1.5-8L2.5 10"/>',
-  otherRelay: '<path d="M7 7h11M15 4l3 3-3 3M17 17H6M9 20l-3-3 3-3"/>',
   share: '<path d="M12 14V4m0 0L8.5 7.5M12 4l3.5 3.5"/><path d="M5 11v8a1 1 0 001 1h12a1 1 0 001-1v-8"/>',
-  dotsVertical: '<circle cx="12" cy="5.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.7" fill="currentColor" stroke="none"/>',
   openLink: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M19 14v4a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h4"/>',
   avatarStar: '<path d="M12 4l2.2 4.7 5 .6-3.7 3.4 1 4.9-4.5-2.6-4.5 2.6 1-4.9L4.8 9.3l5-.6z" fill="currentColor" stroke="none"/>',
   device: '<rect x="5" y="3" width="14" height="18" rx="2.5"/><circle cx="12" cy="17.5" r="1.2" fill="currentColor" stroke="none"/>',
@@ -87,7 +83,6 @@ export const P = {
   lockOpen: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 017.6-1.7"/>',
   wifi: '<path d="M2.5 9.5a14 14 0 0119 0M5.5 13a9.5 9.5 0 0113 0M8.5 16.5a5 5 0 017 0"/><circle cx="12" cy="19.5" r="1.4" fill="currentColor" stroke="none"/>',
   failedMark: '<path d="M12 4v9"/><circle cx="12" cy="18.8" r="2" fill="currentColor" stroke="none"/>',
-  openExternal: '<path d="M14 4h6v6M20 4l-9 9M18 13v6a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h6"/>',
   smiley: '<circle cx="12" cy="12" r="9"/><path d="M8 14.2c1.2 1.1 2.5 1.6 4 1.6s2.8-.5 4-1.6"/><circle cx="9" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1" fill="currentColor" stroke="none"/>',
   // #851 drawer glyph: same face, outline dots (drawer icons are pure
   // outline — filled shapes are banned there).
@@ -118,8 +113,6 @@ export const P = {
   cleanLink: '<path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7"/><path d="M4 20l5-5"/>',
   enterKey: '<path d="M20 5v6a2 2 0 01-2 2H5m0 0l4-4m-4 4l4 4"/>',
   devices: '<rect x="3" y="4" width="7" height="14" rx="1.5"/><rect x="14" y="6" width="7" height="14" rx="1.5"/>',
-  // image quality (drawer): outline photo frame, no filled dot
-  imageQuality: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 10h.01M4 17l5-5 3.5 3.5L16 12l4 4"/>',
   battery: '<rect x="2.5" y="8" width="16.5" height="8" rx="1.5"/><path d="M21.5 10.5v3M6 11v2"/>',
   // Demo mode: lab flask (was square-in-square, read as a QR finder)
   demo: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 001.7 3h10.6a2 2 0 001.7-3l-5-9V3M7.5 14.5h9"/>',

@@ -100,6 +100,7 @@ test("pruned glyphs absent from P and loop/dash placeholders hydrate brand marks
   assert.equal(P.videoPlay, undefined);
   assert.equal(P.downloadTray, undefined);
   assert.equal(P.downloadBar, undefined);
+  for (const k of ["bell", "markRead", "otherRelay", "dotsVertical", "openExternal", "imageQuality"]) assert.equal(P[k], undefined, k);
   for (const [name, mark] of [["loop", LOOP_SVG], ["dash", DASH_SVG]]) {
     const el = { dataset: { icon: name }, outerHTML: "<svg></svg>" };
     hydrateIcons({ querySelectorAll: () => [el] });
@@ -111,7 +112,7 @@ test("drawer icons are pure outline (no filled shapes); QR/invite share one outl
   const ui = src("app/js/ui.js");
   const start = ui.indexOf('<div class="drawer-items">'), end = ui.indexOf('<div class="drawer-foot"');
   const used = new Set([...ui.slice(start, end).matchAll(/ICON\.(\w+)/g)].map(m => m[1]));
-  assert.ok(used.has("invite") && used.has("imageQuality"));
+  assert.ok(used.has("invite") && used.has("photo"));
   for (const k of used) assert.doesNotMatch(P[k], /fill="currentColor"/, k);
   assert.equal(P.invite, P.qr);
   // only Invite friends shows a QR: no other drawer glyph reuses the finder squares

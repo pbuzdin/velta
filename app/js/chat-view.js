@@ -581,10 +581,10 @@ const ICO = {
   check: ICON.tick1,
   edit: ICON.edit,
   resend: ICON.resend,
-  otherRelay: ICON.otherRelay,
+  otherRelay: ICON.wsTransport,
   pin: ICON.pin,
   share: ICON.share,
-  dots: ICON.dotsVertical,
+  dots: ICON.dotsVerticalLg,
   openLink: ICON.openLink,
 };
 

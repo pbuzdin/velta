@@ -139,7 +139,7 @@ internal fun sheetIcon(a: SheetAction): ImageVector = when (a) {
     SheetAction.SelectText -> VeltaIcons.selectText
     SheetAction.Forward -> VeltaIcons.forward
     SheetAction.Resend -> VeltaIcons.resend
-    SheetAction.RetryOtherRelay -> VeltaIcons.otherRelay
+    SheetAction.RetryOtherRelay -> VeltaIcons.wsTransport
     SheetAction.SaveToSaved -> VeltaIcons.star
     SheetAction.Select -> VeltaIcons.selectCircle
     SheetAction.Info -> VeltaIcons.info
