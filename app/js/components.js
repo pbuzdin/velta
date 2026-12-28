@@ -235,7 +235,7 @@ export function buildCategoryChips({ active = "all", onChange, doc = document } 
 // know can fail. Rows render a static placeholder instead; the real
 // <video> element is created on tap and dropped again when the virtual
 // scroller unmounts the row.
-const PLAY_SVG = svg(P.videoPlay, "", 'style="width:100%;height:100%;display:block"');
+const PLAY_SVG = svg(P.playFilled, "", 'style="width:100%;height:100%;display:block"');
 const VIDEO_FAIL_SVG = svg(P.trash, "", 'style="width:100%;height:100%;display:block"');
 
 class VeltaVideo extends VeltaElement {
