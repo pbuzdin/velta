@@ -3109,9 +3109,9 @@ function chatContextMenu(chat, x, y) {
   if (chat.id === DIAGNOSTICS_CHAT_ID) return;
   const icons = {
     pin: ICON.pin,
-    mute: ICON.bell,
+    mute: ICON.notifications,
     archive: ICON.archive,
-    read: ICON.markRead,
+    read: ICON.tick2,
     link: ICON.link,
     trash: ICON.trash,
   };

@@ -108,8 +108,8 @@ internal fun chatMenuLabel(label: String): String = when (label) {
 
 private fun chatMenuIcon(name: String?): ImageVector? = when (name) {
     "pin" -> VeltaIcons.pin
-    "bell" -> VeltaIcons.bell
-    "markRead" -> VeltaIcons.markRead
+    "bell" -> VeltaIcons.notifications
+    "markRead" -> VeltaIcons.tick2
     "trash" -> VeltaIcons.trash
     "archive" -> VeltaIcons.archive
     "link" -> VeltaIcons.link

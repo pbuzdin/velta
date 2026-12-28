@@ -189,7 +189,7 @@ fun LoopChatScreen(model: AppModel, chat: AppModel.Screen.LoopChat) {
                     var menu by remember { mutableStateOf(false) }
                     Box {
                         IconButton(onClick = { menu = true }) {
-                            Icon(VeltaIcons.dotsVertical, contentDescription = L.t("Menu"))
+                            Icon(VeltaIcons.dotsVerticalLg, contentDescription = L.t("Menu"))
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             model.loopMenu().forEach { item ->
