@@ -77,13 +77,13 @@ const CONTEXTS = [
   },
   {
     id: "listbar", short: "Bottom bar", width: 360, title: "Bottom bar (`.list-bar .bar-btn`)",
-    desc: "Chats / Contacts / Calls / QR / Loop / Menu at --ico-4 (22px). Loop here is P.loop (outline stroke glyph), unlike every other Loop surface — CSS comment at main.css:395 still describes the brand mark.",
+    desc: "Chats / Contacts / Calls / QR / Loop / Menu at --ico-4 (22px). Loop now hydrates to the filled brand LOOP_SVG, matching the header badge, chat-list badge and drawer (former P.loop outline glyph removed).",
     html: `<footer class="list-bar" style="width:100%;padding:0">
       <button type="button" class="bar-btn active" aria-label="Chats">${iconMarkup("chats")}</button>
       <button type="button" class="bar-btn" aria-label="Contacts">${iconMarkup("contacts")}</button>
       <button type="button" class="bar-btn" aria-label="Calls">${iconMarkup("phone")}</button>
       <button type="button" class="bar-btn" aria-label="QR">${iconMarkup("qr")}</button>
-      <button type="button" class="bar-btn loop-on" aria-label="Loop">${iconMarkup("loop")}</button>
+      <button type="button" class="bar-btn loop-on" aria-label="Loop">${markMarkup("loop")}</button>
       <button type="button" class="bar-btn" aria-label="Menu">${iconMarkup("menu")}</button>
     </footer>`,
   },
@@ -121,7 +121,7 @@ const CONTEXTS = [
   },
   {
     id: "drawer", short: "Drawer rows", width: 360, title: "Drawer rows (`.drawer-details summary` and `.ctx-item`)",
-    desc: "Real ui.js icon choices — notice palette used for BOTH Theme and Chat header, downloadTray for Push notifications, downloadBar for Auto-download AND reaction previews, and download for sync-first and scroll memory. Loop/Dash brand marks shown for comparison.",
+    desc: "Drawer icons from ui.js. Remaining shared metaphors to judge: palette for both Theme and Chat header, and download for Auto-download, Sync latest first and Remember scroll position. Push notifications uses the bell and reaction previews use smileyOutline.",
     html: `<div class="drawer" style="position:static;transform:none;width:100%;visibility:visible;background:var(--bg-sidebar);padding:8px 0;border-radius:12px;border:1px solid var(--border)">
       <div class="drawer-items">
         <label class="ctx-item">${markMarkup("loop")}<span class="ctx-stack"><span>Velta Loop</span><span class="ctx-sub">Local chat on the same network</span></span></label>
@@ -131,10 +131,10 @@ const CONTEXTS = [
         <details class="drawer-details" open><summary>${iconMarkup("language")}<span>Language: English</span></summary></details>
         <details class="drawer-details" open><summary>${iconMarkup("textSize")}<span>Interface scale: 100%</span></summary></details>
         <details class="drawer-details" open><summary>${iconMarkup("notifications")}<span>Notifications</span></summary></details>
-        <details class="drawer-details" open><summary>${iconMarkup("downloadTray")}<span>Push notifications</span></summary></details>
-        <details class="drawer-details" open><summary>${iconMarkup("downloadBar")}<span>Auto-download limit</span></summary></details>
+        <details class="drawer-details" open><summary>${iconMarkup("notifications")}<span>Push notifications</span></summary></details>
+        <details class="drawer-details" open><summary>${iconMarkup("download")}<span>Auto-download limit</span></summary></details>
         <details class="drawer-details" open><summary>${iconMarkup("smileyOutline")}<span>Reactions</span></summary></details>
-        <label class="ctx-item">${iconMarkup("downloadBar")}<span>Show reactions in chat list previews</span></label>
+        <label class="ctx-item">${iconMarkup("smileyOutline")}<span>Show reactions in chat list previews</span></label>
         <label class="ctx-item">${iconMarkup("key")}<span>Identity backup…</span></label>
         <label class="ctx-item">${iconMarkup("cleanLink")}<span>Strip tracking from links</span></label>
         <label class="ctx-item">${iconMarkup("tick2")}<span>Show and send read receipts</span></label>
@@ -171,8 +171,12 @@ const CONTEXTS = [
 
 // --- Measure real rendered geometry, colors and contrast in Chromium --------
 async function loadChromium() {
-  const localPw = resolve(master, "scripts/node_modules/playwright/index.mjs");
-  const { chromium } = await import(pathToFileURL(localPw).href);
+  const pwCandidates = [
+    resolve(master, "scripts/node_modules/playwright/index.mjs"),
+    resolve(ROOT, "../velta/scripts/node_modules/playwright/index.mjs"),
+  ];
+  const localPw = pwCandidates.find((p) => existsSync(p));
+  const { chromium } = localPw ? await import(pathToFileURL(localPw).href) : await import("playwright");
   try { return await chromium.launch(); } catch {}
   const candidates = [
     process.env.EDGE_PATH,
@@ -402,17 +406,15 @@ const surfacesHtml = CONTEXTS.map((c, pi) => {
 }).join("\n");
 
 const PAIRS = [
-  { title: "Loop: P.loop (bottom bar) vs LOOP_SVG (brand everywhere else)", note: "P.loop is a stroke glyph used only in #bar-loop; header, drawer and chat-list Loop badge use LOOP_SVG.", items: ["loop", "mark-loop"], sizes: [14, 16, 22, 24] },
-  { title: "Dash: P.dash (never rendered in UI) vs DASH_SVG (brand)", note: "hydrateIcons always replaces data-icon=dash with DASH_SVG; KMP never references VeltaIcons.dash. P.dash remains only in icons.js + KMP bundle + a stale test pin.", items: ["dash", "mark-dash"], sizes: [14, 16, 20, 22] },
+  { title: "Brand marks: LOOP_SVG, DASH_SVG and VELTA_MARK_SVG", note: "Loop placeholders everywhere (bottom bar, header badge, drawer, chat list) hydrate to LOOP_SVG and Dash to DASH_SVG; former outline P.loop and P.dash glyphs were removed.", items: ["mark-loop", "mark-dash", "mark-v"], sizes: [14, 16, 20, 24] },
   { title: "Bell family: bell vs notifications vs mute", note: "bell (chat context menu Mute) has no clapper and sits ~3px above center at 24px box; mute is a different dome with a slash; notifications is a full bell with clapper.", items: ["bell", "notifications", "mute"], sizes: [14, 16, 20, 24] },
-  { title: "Ticks: check = tick1 (byte-identical), tick2 (+37.5% ink width), markRead", note: "check and tick1 are the exact same string. tick2 ink spans 22 units vs tick1 16 units. markRead overlaps its two strokes (used in chat context menu).", items: ["check", "tick1", "tick2", "markRead"], sizes: [14, 16, 20, 24] },
-  { title: "Play triangles: playFilled / playDiag / videoPlay / previewPlay", note: "playDiag and playFilled are near-identical filled triangles; videoPlay bbox is centered but optical centroid leans left; previewPlay is outline. Plus video (frame + tiny hollow triangle).", items: ["playFilled", "playDiag", "videoPlay", "previewPlay", "video"], sizes: [14, 16, 20, 24] },
+  { title: "Ticks: tick1 (single shared check) vs tick2 and markRead", note: "Duplicate check was merged into tick1. Remaining size difference: tick2 ink spans 20 path units vs tick1 14 (22 vs 16 including stroke). markRead is the chat context-menu action icon.", items: ["tick1", "tick2", "markRead"], sizes: [14, 16, 20, 24] },
+  { title: "Play glyphs: playFilled (shared filled play) vs previewPlay (outline) and video frame", note: "Former playDiag and videoPlay filled triangles merged into playFilled (also fixes videoPlay's left-leaning centroid). previewPlay remains the single outline play variant; video is the file-type frame icon.", items: ["playFilled", "previewPlay", "video"], sizes: [14, 16, 20, 24] },
   { title: "External link: openLink vs openExternal", note: "Same 16×16 geometry; openExternal has square inner corners and zero call sites.", items: ["openLink", "openExternal"], sizes: [14, 16, 20, 24] },
   { title: "Overflow dots: dotsVertical vs dotsVerticalLg", note: "Header chat menu uses dotsVerticalLg (index.html); bubble menu uses dotsVertical (chat-view.js). Differ only by r1.7 vs r1.8 and 0.5px spacing.", items: ["dotsVertical", "dotsVerticalLg"], sizes: [14, 16, 20, 24] },
   { title: "Arrows: otherRelay vs wsTransport", note: "otherRelay (retry on another relay, composer retry) and wsTransport (WebSocket transport, proxy invite) share the same opposing horizontal arrows.", items: ["otherRelay", "wsTransport"], sizes: [14, 16, 20, 24] },
   { title: "Link vs key vs cleanLink", note: "cleanLink ('Strip tracking from links') reads like key ('Identity backup' is also in the drawer). Compare silhouettes.", items: ["link", "cleanLink", "key"], sizes: [14, 16, 20, 24] },
   { title: "Photo family: photo vs imageQuality", note: "Same frame & mountains; imageQuality replaces the filled 3.2-unit dot with a 2px stroked dot so it stays pure outline for the drawer.", items: ["photo", "imageQuality"], sizes: [14, 16, 20, 24] },
-  { title: "Download family: download vs downloadTray vs downloadBar", note: "downloadTray and downloadBar are currently reused for non-download drawer rows (Push notifications, reaction previews).", items: ["download", "downloadTray", "downloadBar"], sizes: [14, 16, 20, 24] },
 ];
 const itemById = Object.fromEntries(ladderItems.map(it => [it.id, it]));
 
@@ -426,12 +428,9 @@ const pairsHtml = PAIRS.map((p, i) => `<section class="pair-card" data-pair-text
 </section>`).join("\n");
 
 const UNUSED_NOTES = {
-  check: "Byte-identical to tick1.",
   openExternal: "Unused in web and KMP.",
   tunnel: "Unused in web and KMP.",
   cmdSlash: "Unused in web and KMP.",
-  dash: "Never rendered on web (hydrateIcons uses DASH_SVG) and unused in KMP.",
-  loop: "Web #bar-loop only. Brand LOOP_SVG is used everywhere else.",
 };
 
 const catalogCards = ladderItems.map(it => {
