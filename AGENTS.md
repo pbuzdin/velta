@@ -397,7 +397,10 @@ Full original §6.2 bullets verbatim in [docs/agents/frontend-map.md](docs/agent
   `VeltaIcons.kt` generated via `gen-kmp-icons.mjs`). Pruned aliases test-banned —
   full replacement map in `frontend-map.md` `icons.js` entry. `LOOP_SVG`/`DASH_SVG`
   filled brand marks outside `P` via `hydrateIcons`; drawer icons pure outline;
-  `qr`/`invite` share Biticon MIT glyph. CSS one file `app/css/main.css`.
+  `qr` keeps Biticon MIT `QR_GLYPH`; `invite` has its own 20px-legible outline QR
+  glyph. Drawer/bar/menu house strokes snap to integer device px via `--icon-sw-*`
+  (`icon-stroke.js` → `applyIconStrokeVars` on boot, resize and UI scale).
+  CSS one file `app/css/main.css`.
 - No SW in `app/` (§4.2); `app/vendor/` carries local patches (`VENDORISSUES` #1/#18
   etc.) — read/re-apply from `VENDORISSUES.MD` when re-vendoring.
 - **Modal async flows settle BEFORE close:** `close()` synchronously fires

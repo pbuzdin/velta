@@ -210,6 +210,24 @@ button:focus-visible, a:focus-visible {
 input, textarea { font: inherit; color: inherit; }
 svg { width: 24px; height: 24px; display: block; }
 
+/* Integer-device-pixel stroke widths (--icon-sw-* set on <html> by icon-stroke.js;
+   fallback 2 = house default). Scoped to viewBox 24 so LOOP_SVG/DASH_SVG marks
+   and non-24 grids keep their own stroke geometry. */
+.ctx-item svg[viewBox="0 0 24 24"],
+.ctx-item svg[viewBox="0 0 24 24"] *,
+.drawer-cat > summary svg[viewBox="0 0 24 24"],
+.drawer-cat > summary svg[viewBox="0 0 24 24"] *,
+.drawer-details summary svg[viewBox="0 0 24 24"],
+.drawer-details summary svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-20, 2); }
+.bar-btn svg[viewBox="0 0 24 24"],
+.bar-btn svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-22, 2); }
+.drawer-links button svg[viewBox="0 0 24 24"],
+.drawer-links button svg[viewBox="0 0 24 24"] *,
+.acct-switch > summary svg[viewBox="0 0 24 24"],
+.acct-switch > summary svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-14, 2); }
+.acct-pop .ctx-item svg[viewBox="0 0 24 24"],
+.acct-pop .ctx-item svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-16, 2); }
+
 .app { display: flex; height: 100%; }
 
 /* ---------- Sidebar ---------- */

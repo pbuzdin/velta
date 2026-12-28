@@ -21,6 +21,7 @@ import { t, currentLang, setLang, LANGS, translateTree } from "./i18n.js";
 import { glassComposerAvailable } from "./glass-composer.js";
 import { markLangCardDone } from "./lang-cards.js";
 import { DASH_SVG, ICON, LOOP_SVG, P, VELTA_MARK_SVG, svg } from "./icons.js";
+import { applyIconStrokeVars } from "./icon-stroke.js";
 import { mountInviteDomains } from "./invite-domains.js";
 import { anchorPositioningSupported, setMenuAnchor } from "./anchor-pos.js";
 import { CALL_POLICIES, callPolicy, setCallPolicy } from "./call-policy.js";
@@ -1335,6 +1336,7 @@ export function applyUiScale() {
   // scroller's ResizeObserver never fires and it keeps heights measured in the
   // old scale — re-layouts then mix coordinate spaces and blank the list.
   // A resize event runs its "viewport changed" path: drop measured heights, re-measure.
+  applyIconStrokeVars();
   window.dispatchEvent(new Event("resize"));
 }
 export function setUiScale(v) {
@@ -1571,6 +1573,7 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
       <button type="button" class="ctx-item" data-act="saved">${ICON.bookmark}<span>${t("Saved Messages")}</span></button>
       ${onScheduled ? `<button type="button" class="ctx-item" data-act="scheduled">${ICON.clock}<span>${t("Scheduled messages")}</span></button>` : ""}
       <button type="button" class="ctx-item" data-act="invite">${ICON.invite}<span>${t("Invite friends (QR)")}</span></button>
+      <button type="button" class="ctx-item" data-act="relays">${ICON.globe}<span>${t("Relays of this profile…")}</span></button>
       ${p2pAvailable || p2pOn ? `<div class="ctx-item" data-act="loop" role="button" tabindex="0">${LOOP_SVG}<span class="ctx-stack"><span>Velta Loop</span><span class="ctx-sub">${t("Local chat on the same network")}</span></span><span class="ctx-state">${t(p2pOn ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="p2p" aria-label="${escapeAttr(t("Velta Loop"))}"${p2pOn ? " checked" : ""}></div>` : ""}
       ${tauriInvoke() ? `<label class="ctx-item" data-setting="dash">${DASH_SVG}<span class="ctx-stack"><span>${t("Velta Dash")}</span><span class="ctx-sub">${escapeHtml(t("Fast transfer for files over 6 MB, directly between devices. It starts with a Velta contact after you both exchange a message; email is the fallback."))}</span></span><span class="ctx-state">${t(localStorage.getItem("velta-iroh-xfer") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="iroh-xfer"${localStorage.getItem("velta-iroh-xfer") !== "0" ? " checked" : ""}></label>` : ""}
       <div class="drawer-sec">${t("Settings")}</div>
@@ -1725,7 +1728,6 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
       <details class="drawer-cat" name="drawer-cat" data-drawer-cat="network-relays">
         <summary>${ICON.globe}<span>${t("Network & Relays")}</span></summary>
         <div class="drawer-cat-body">
-        <button type="button" class="ctx-item" data-act="relays">${ICON.globe}<span>${t("Relays of this profile…")}</span></button>
         ${onProxy ? `<button type="button" class="ctx-item" data-act="proxy">${ICON.proxy}<span>${escapeHtml(t("SOCKS5 proxy:"))} ${escapeHtml(proxyLabel)}</span></button>` : ""}
         ${onWsTransport ? `<button type="button" class="ctx-item" data-act="ws-transport">${ICON.wsTransport}<span>${t("{label}: {state}", { label: t("WebSocket transport"), state: escapeHtml(wsTransportLabel) })}</span></button>` : ""}
         ${onWsRelays ? `<button type="button" class="ctx-item" data-act="ws-relays">${ICON.globe}<span>${t("WebSocket relays")}</span></button>` : ""}

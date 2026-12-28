@@ -35,7 +35,7 @@ function category(id) {
 }
 
 test("top-level actions stay ungrouped, Scheduled messages moved up, About at the bottom", () => {
-  const order = ['data-act="saved"', 'data-act="scheduled"', 'data-act="invite"', 'data-act="loop"', 'data-setting="dash"', '<div class="drawer-sec">${t("Settings")}</div>'];
+  const order = ['data-act="saved"', 'data-act="scheduled"', 'data-act="invite"', 'data-act="relays"', 'data-act="loop"', 'data-setting="dash"', '<div class="drawer-sec">${t("Settings")}</div>'];
   let last = -1;
   for (const marker of order) {
     const i = items.indexOf(marker);
@@ -47,9 +47,11 @@ test("top-level actions stay ungrouped, Scheduled messages moved up, About at th
   const about = items.indexOf('data-act="about"');
   assert.ok(about > items.lastIndexOf("</details>"), "About Velta follows the last category");
   assert.equal((items.match(/data-act="scheduled"/g) || []).length, 1);
+  assert.equal((items.match(/data-act="relays"/g) || []).length, 1);
   assert.equal((items.match(/data-act="about"/g) || []).length, 1);
   // The app-lock entry moved into the Privacy & Security category.
   const top = items.slice(0, firstCat);
+  assert.ok(top.includes('data-act="relays"'), "relays is an ungrouped top action, not inside Network & Relays");
   assert.ok(!top.includes('data-act="privacy-security"'), "privacy-security is no longer a top action");
 });
 
@@ -71,7 +73,7 @@ test("every setting sits in its approved category", () => {
     appearance: ['data-theme-opts', 'data-toggle-amoled', 'data-header-opts', 'data-lang-opts', '${chatAppearanceHtml()}', 'data-scale-opts', 'data-bar-opts', 'data-cat-opts'],
     "chats-media": ['data-notify-opts', 'data-push-section', 'data-webpush-section', 'data-call-policy-opts', 'data-mq-opts', 'data-dl-opts', 'data-toggle="send-enter"', 'data-toggle="remember-scroll"', 'data-toggle="reaction-preview"'],
     "privacy-safety": ['data-act="privacy-security"', 'data-lp-opts', 'data-textonly-opts', 'data-toggle="strip-trackers"', 'data-toggle="read-receipts"', 'data-toggle="client-marker"'],
-    "network-relays": ['data-act="relays"', 'data-act="proxy"', 'data-act="ws-transport"', 'data-act="ws-relays"', 'data-act="invite-domains"'],
+    "network-relays": ['data-act="proxy"', 'data-act="ws-transport"', 'data-act="ws-relays"', 'data-act="invite-domains"'],
     "account-sync": ['data-act="profile-management"', 'data-act="identity-backup"', 'data-toggle="multidevice"', 'data-md-note', 'data-toggle="newest-first"', 'data-act="export-settings"', 'data-toggle="low-battery"', 'data-toggle="demo"'],
   };
   for (const [id, markers] of Object.entries(placement)) {

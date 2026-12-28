@@ -96,8 +96,8 @@ export const P = {
   // small check that sits inside a ring (select) or over the profile glyph (current account)
   checkInner: CHECK_INNER,
   bookmark: '<path d="M6 3h12v18l-6-4.5L6 21z"/>',
-  // Invite friends (QR): same outline QR glyph as the bottom bar
-  invite: QR_GLYPH,
+  // Invite friends (QR): pure-outline QR at 20px-legible grid sizes (qr keeps Biticon QR_GLYPH)
+  invite: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="15" y="15" width="5" height="5" rx="1"/>',
   typing: '<rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M8 12h.01M12 12h.01M16 12h.01"/>',
   // Theme: contrast disc, right half hatched (light/dark)
   palette: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 9h8.5M12 15h8.5"/>',
