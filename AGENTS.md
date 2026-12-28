@@ -370,6 +370,18 @@ node --test tests/**/*.test.mjs  # complete JS suite; required by tests.yml
 node scripts/e2e-smoke.mjs     # real Chromium: demo boot/open/send/no JS errors
 ```
 
+**PR auto-update bot (`.github/workflows/auto-update-prs.yml`, `tools/pr-auto-update.mjs`).**
+When master changes `main.css`, `icons.js`, `app/locales/**` or `gen-*` tools, it merges
+`origin/master` into open non-draft PRs authored by `app/veltarus` or labelled
+`auto-update` (label is repo-managed; human PRs can also be updated via Actions →
+auto-update-prs → Run workflow with a PR number). It pushes only when conflicts are
+limited to the six generated outputs (`docs/design-*.html`, `VeltaTokens.kt`,
+`VeltaIcons.kt`, `LangRu.kt`, `LangFr.kt`) and `app/locales/*.json`: locales are
+3-way merged per key (conflicting edits on the same key abort), all five generators
+re-run, and a merge commit is pushed with the Veltarus app token (so CI runs).
+Never force-pushes, never resolves source conflicts or modify/delete conflicts,
+never touches clean merges or fork branches. Tests: `tests/pr-auto-update.test.mjs`.
+
 For the browser smoke, run `npm ci` in `scripts/` and
 `npx --prefix scripts playwright install chromium` once. CI also runs both
 commands on every PR and on master. Keep source-text guards for native/quilt
@@ -1006,6 +1018,14 @@ notes. Docs and tests use `relay.example.org` / `<relay-domain>` /
 ```bash
 git grep -nE "aeza|95\.181\.162\.170|\ba7\b" -- '*.md' '*.mjs' '*.js' '*.rs' '*.toml' '*.json'
 ```
+
+CI runs an unfiltered-PR job `privacy-sweep` (`.github/workflows/privacy-sweep.yml`,
+`tools/privacy-sweep.mjs`) on **added lines only** — the full-tree command above
+already matches `AGENTS.md`'s own pattern line and two pre-existing negative-assertion
+tests on master, so the CI check scopes to `+` lines (and `buro\.dev`) with no
+path-ignore escape. Keep checking pre-push diffs too; merge commits can still carry
+tainted blobs from older branch commits, so rewrite a branch before merging if its
+commits ever contained a host.
 
 On 2026-10-09 the identifiers leaked into 6 commits across 2 sessions and
 the whole history was rewritten with `git filter-repo`

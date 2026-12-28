@@ -1,0 +1,33 @@
+# §6.6 guard on added lines. Standalone (no paths-ignore) so CLI-only or
+# docs-only PRs cannot skip it via tests.yml path filters. Sweeps added lines
+# only: master itself already has benign hits in AGENTS.md and older tests.
+name: privacy-sweep
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: privacy-sweep-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sweep:
+    name: Privacy sweep (added lines)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Sweep PR added lines for private relay identifiers
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -z "$BASE_REF" ]; then BASE_REF=master; fi
+          git fetch --quiet origin "$BASE_REF"
+          BASE_REF="$BASE_REF" node tools/privacy-sweep.mjs
