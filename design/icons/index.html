@@ -364,7 +364,7 @@ svg { width: 24px; height: 24px; display: block; }
     -webkit-backdrop-filter: blur(7px) saturate(1.6);
   }
 }
-/* The relay selected for sending: static envelope, always visible, colored
+/* The relay selected for sending: static plane mark, always visible, colored
    by SMTP-loop health (app.js sets data-smtp). */
 .relay-detail-chip .relay-detail-send {
   display: inline-grid; place-items: center; flex: none;
@@ -5571,7 +5571,7 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
 <body data-theme-focus="all" data-cat-theme="dark" data-cat-bg="panel" data-cat-ink="text">
 <p class="crumbs"><a href="/design/">← Design system</a> · <a href="/design/components/">Component preview</a> · <a href="/design/maintenance.html">Maintenance</a></p>
 <h1>Icon sheet — real sizes, themes and feedback</h1>
-<p class="sub">Generated from <span class="mono">app/js/icons.js</span> @ <span class="mono">b3ea0548</span> and <span class="mono">app/css/main.css</span> @ <span class="mono">06d6baf0</span> (app v1.5.17, 2026-12-28). KMP icons are generated from the same <span class="mono">P</span> map (<span class="mono">VeltaIcons.kt</span>), so glyph geometry here applies to both web and KMP. Real mockups below use app classes and full main.css rules, measured in headless Chromium at DPR 1. Regenerate on the website branch: <span class="mono">node tools/gen-icon-sheet.mjs /path/to/master</span>.</p>
+<p class="sub">Generated from <span class="mono">app/js/icons.js</span> @ <span class="mono">6ef2cd5f</span> and <span class="mono">app/css/main.css</span> @ <span class="mono">6ef2cd5f</span> (app v1.5.17, 2026-12-28). KMP icons are generated from the same <span class="mono">P</span> map (<span class="mono">VeltaIcons.kt</span>), so glyph geometry here applies to both web and KMP. Real mockups below use app classes and full main.css rules, measured in headless Chromium at DPR 1. Regenerate on the website branch: <span class="mono">node tools/gen-icon-sheet.mjs /path/to/master</span>.</p>
 <div class="jump-banner">Feedback: click any <b>size cell</b>, <b>measured usage chip</b>, or <b>mockup icon → + note</b> to tag and annotate. Entries save in this browser (localStorage) until you click <b>Copy Markdown</b> in the bottom bar — paste that report back in chat (it includes your DPR and viewport). Compare at 100% browser zoom for true 1× stroke weight. Brand marks are prefixed ★ in measured chips.</div>
 
 <div class="topbar">
@@ -5595,7 +5595,7 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
   </span>
   <label class="check-lbl"><input type="checkbox" id="cross-toggle"> center crosshair</label>
 </div>
-<p class="toc-links" style="margin-top:10px"><a href="#qr-candidates"><b>qr alternatives</b></a> · <a href="#ladder">Size ladder</a> · <a href="#surfaces">In-context surfaces (8)</a> · <a href="#pairs">Duplicates &amp; brand comparisons (4)</a> · <a href="#catalog">All glyphs (94)</a></p>
+<p class="toc-links" style="margin-top:10px"><a href="#qr-candidates"><b>qr alternatives</b></a> · <a href="#ladder">Size ladder</a> · <a href="#surfaces">In-context surfaces (8)</a> · <a href="#pairs">Duplicates &amp; brand comparisons (4)</a> · <a href="#catalog">All glyphs (93)</a></p>
 
 <h2 id="ladder">Icon size ladder — <code>--ico-1</code>…<code>--ico-5</code></h2>
 <p class="muted note-p">House style: 24×24 viewBox, fill none, stroke currentColor, stroke-width 2, round caps + joins (<code>icons.js:7</code>). Because stroke scales with the viewBox, most ladder steps land on fractional CSS pixels at 1× DPR (1.17px at 14px, 1.83px at 22px). main.css has 75 icon <code>svg</code> width rules: 29 use <code>--ico</code> tokens and 46 use raw values (including 9px admin shield, 15px, 18px, 28px, non-square 20×19 dash badge and 17×12 tick box).</p>
@@ -7230,44 +7230,6 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
       <span class="st-lbl">s 2.17</span>
     </button></div>
     <details class="metrics"><summary>Geometry bbox W×H (paths, excl. stroke) & center offset vs box center</summary><table><thead><tr><th>box</th><th>bbox W×H</th><th>stroke</th><th>center offset x,y</th></tr></thead><tbody><tr><td>14px</td><td>10.5×10.5px</td><td>1.17px</td><td>0.00, 0.00px</td></tr><tr><td>16px</td><td>12.0×12.0px</td><td>1.33px</td><td>0.00, 0.00px</td></tr><tr><td>18px</td><td>13.5×13.5px</td><td>1.50px</td><td>0.00, 0.00px</td></tr><tr><td>20px</td><td>15.0×15.0px</td><td>1.67px</td><td>0.00, 0.00px</td></tr><tr><td>22px</td><td>16.5×16.5px</td><td>1.83px</td><td>0.00, 0.00px</td></tr><tr><td>24px</td><td>18.0×18.0px</td><td>2.00px</td><td>0.00, 0.00px</td></tr><tr><td>26px</td><td>19.5×19.5px</td><td>2.17px</td><td>0.00, 0.00px</td></tr></tbody></table></details>
-    <div class="used-block"><div class="used-title">Measured in real contexts <span class="muted">(min contrast across themes; click to review)</span></div><div class="usage-list"><span class="muted small">No matched in-context probe above — compare sizes in the strip below.</span></div></div>
-  </article>
-<article class="cat-card" id="icon-relaySend" data-cat-text="relaysend p.relaysend p " data-icon-id="relaySend">
-    <div class="cat-head">
-      <div><a class="hash" href="#icon-relaySend" title="Direct link to P.relaySend">#</a><strong class="cat-name">P.relaySend</strong><span class="cat-sub">viewBox 24×24</span></div>
-      <button type="button" class="mini-btn fb-open" data-fb-icon="relaySend" data-fb-size="all sizes" data-fb-context="General / whole glyph">+ note</button>
-    </div>
-    
-    <div class="size-strip"><button type="button" class="size-cell fb-cell" data-fb-icon="relaySend" data-fb-size="14px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on relaySend at 14px (--ico-1)">
-      <span class="icon-box" style="--sz:14px"><svg data-fbicon="relaySend" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px;" data-size="14" aria-hidden="true" focusable="false"><rect x="2.5" y="9.5" width="19" height="11" rx="2"/><path d="M4 11.5l8 5.5 8-5.5"/><path d="M12 12V2.6"/><path d="M8.7 5.6L12 2.2l3.3 3.4"/></svg></span>
-      <span class="px-lbl">14px</span>
-      <span class="st-lbl">s 1.17</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="relaySend" data-fb-size="16px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on relaySend at 16px (--ico-2)">
-      <span class="icon-box" style="--sz:16px"><svg data-fbicon="relaySend" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px;" data-size="16" aria-hidden="true" focusable="false"><rect x="2.5" y="9.5" width="19" height="11" rx="2"/><path d="M4 11.5l8 5.5 8-5.5"/><path d="M12 12V2.6"/><path d="M8.7 5.6L12 2.2l3.3 3.4"/></svg></span>
-      <span class="px-lbl">16px</span>
-      <span class="st-lbl">s 1.33</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="relaySend" data-fb-size="18px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on relaySend at 18px">
-      <span class="icon-box" style="--sz:18px"><svg data-fbicon="relaySend" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;" data-size="18" aria-hidden="true" focusable="false"><rect x="2.5" y="9.5" width="19" height="11" rx="2"/><path d="M4 11.5l8 5.5 8-5.5"/><path d="M12 12V2.6"/><path d="M8.7 5.6L12 2.2l3.3 3.4"/></svg></span>
-      <span class="px-lbl">18px</span>
-      <span class="st-lbl">s 1.50</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="relaySend" data-fb-size="20px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on relaySend at 20px (--ico-3)">
-      <span class="icon-box" style="--sz:20px"><svg data-fbicon="relaySend" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;" data-size="20" aria-hidden="true" focusable="false"><rect x="2.5" y="9.5" width="19" height="11" rx="2"/><path d="M4 11.5l8 5.5 8-5.5"/><path d="M12 12V2.6"/><path d="M8.7 5.6L12 2.2l3.3 3.4"/></svg></span>
-      <span class="px-lbl">20px</span>
-      <span class="st-lbl">s 1.67</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="relaySend" data-fb-size="22px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on relaySend at 22px (--ico-4)">
-      <span class="icon-box" style="--sz:22px"><svg data-fbicon="relaySend" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:22px;height:22px;" data-size="22" aria-hidden="true" focusable="false"><rect x="2.5" y="9.5" width="19" height="11" rx="2"/><path d="M4 11.5l8 5.5 8-5.5"/><path d="M12 12V2.6"/><path d="M8.7 5.6L12 2.2l3.3 3.4"/></svg></span>
-      <span class="px-lbl">22px</span>
-      <span class="st-lbl">s 1.83</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="relaySend" data-fb-size="24px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on relaySend at 24px">
-      <span class="icon-box" style="--sz:24px"><svg data-fbicon="relaySend" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:24px;height:24px;" data-size="24" aria-hidden="true" focusable="false"><rect x="2.5" y="9.5" width="19" height="11" rx="2"/><path d="M4 11.5l8 5.5 8-5.5"/><path d="M12 12V2.6"/><path d="M8.7 5.6L12 2.2l3.3 3.4"/></svg></span>
-      <span class="px-lbl">24px</span>
-      <span class="st-lbl">s 2.00</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="relaySend" data-fb-size="26px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on relaySend at 26px (--ico-5)">
-      <span class="icon-box" style="--sz:26px"><svg data-fbicon="relaySend" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:26px;height:26px;" data-size="26" aria-hidden="true" focusable="false"><rect x="2.5" y="9.5" width="19" height="11" rx="2"/><path d="M4 11.5l8 5.5 8-5.5"/><path d="M12 12V2.6"/><path d="M8.7 5.6L12 2.2l3.3 3.4"/></svg></span>
-      <span class="px-lbl">26px</span>
-      <span class="st-lbl">s 2.17</span>
-    </button></div>
-    <details class="metrics"><summary>Geometry bbox W×H (paths, excl. stroke) & center offset vs box center</summary><table><thead><tr><th>box</th><th>bbox W×H</th><th>stroke</th><th>center offset x,y</th></tr></thead><tbody><tr><td>14px</td><td>11.1×10.7px</td><td>1.17px</td><td>0.00, -0.38px</td></tr><tr><td>16px</td><td>12.7×12.2px</td><td>1.33px</td><td>0.00, -0.43px</td></tr><tr><td>18px</td><td>14.3×13.7px</td><td>1.50px</td><td>0.00, -0.49px</td></tr><tr><td>20px</td><td>15.8×15.3px</td><td>1.67px</td><td>0.00, -0.54px</td></tr><tr><td>22px</td><td>17.4×16.8px</td><td>1.83px</td><td>0.00, -0.60px</td></tr><tr><td>24px</td><td>19.0×18.3px</td><td>2.00px</td><td>0.00, -0.65px</td></tr><tr><td>26px</td><td>20.6×19.8px</td><td>2.17px</td><td>0.00, -0.70px</td></tr></tbody></table></details>
     <div class="used-block"><div class="used-title">Measured in real contexts <span class="muted">(min contrast across themes; click to review)</span></div><div class="usage-list"><span class="muted small">No matched in-context probe above — compare sizes in the strip below.</span></div></div>
   </article>
 <article class="cat-card" id="icon-archive" data-cat-text="archive p.archive p " data-icon-id="archive">
@@ -9909,7 +9871,7 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
     var lines = [];
     lines.push('## Icon review feedback');
     lines.push('');
-    lines.push('- Source: app/js/icons.js @ b3ea0548, app/css/main.css @ 06d6baf0, app v1.5.17');
+    lines.push('- Source: app/js/icons.js @ 6ef2cd5f, app/css/main.css @ 6ef2cd5f, app v1.5.17');
     lines.push('- Page: ' + PAGE_URL + ' · devicePixelRatio: ' + window.devicePixelRatio + ' · viewport: ' + window.innerWidth + 'x' + window.innerHeight);
     lines.push('- Items: ' + entries.length);
     lines.push('');
@@ -9958,7 +9920,7 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
     download('velta-icon-feedback.md', buildMarkdown(), 'text/markdown;charset=utf-8');
   });
   document.getElementById('fb-dl-json').addEventListener('click', function () {
-    download('velta-icon-feedback.json', JSON.stringify({ source: { icons: 'b3ea0548', css: '06d6baf0', version: '1.5.17' }, url: PAGE_URL, dpr: window.devicePixelRatio, items: entries }, null, 2), 'application/json');
+    download('velta-icon-feedback.json', JSON.stringify({ source: { icons: '6ef2cd5f', css: '6ef2cd5f', version: '1.5.17' }, url: PAGE_URL, dpr: window.devicePixelRatio, items: entries }, null, 2), 'application/json');
   });
   document.getElementById('fb-clear').addEventListener('click', function () {
     if (!entries.length) return;
