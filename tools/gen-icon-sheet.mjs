@@ -428,40 +428,6 @@ const UNUSED_NOTES = {
   cmdSlash: "Unused in web and KMP.",
 };
 
-const RELAY_CANDS = [
-  { id: "current", label: "Current", note: "Envelope with an arrow shaft crossing the top border and flap corners crowding the sides.", inner: P.relaySend },
-  { id: "A", label: "Candidate A — Arrow out through an open top", note: "Top rim opens around the arrow shaft; zero crossing lines and shallow flap with clear air below.", inner: '<path d="M9.5 11H4.5a2 2 0 00-2 2v6a2 2 0 002 2h15a2 2 0 002-2v-6a2 2 0 00-2-2h-5"/><path d="M3 11l9 6 9-6"/><path d="M12 8V2.8M8.5 6.3L12 2.8l3.5 3.5"/>' },
-  { id: "B", label: "Candidate B — Floating arrow over closed envelope", note: "Unbroken envelope outline with a complete arrow hovering above a clean gap. Reads as classic send-mail.", inner: '<rect x="3" y="11.5" width="18" height="9.5" rx="2"/><path d="M3 11.5l9 5.5 9-5.5"/><path d="M12 8.5V3M8.5 6L12 3l3.5 3.5"/>' },
-  { id: "C", label: "Candidate C — Minimal chevron over envelope", note: "Fewest strokes: rounded envelope + up chevron instead of an arrow. Cleanest at tiny sizes, slightly more abstract.", inner: '<rect x="3" y="10.5" width="18" height="10.5" rx="2"/><path d="M3 10.5l9 6 9-6"/><path d="M8 6l4-3 4 3"/>' },
-  { id: "D", label: "Candidate D — Solid arrow + outline envelope", note: "Filled arrowhead/shaft block stays bold at 14px in status colors while the envelope stays light outline.", inner: '<rect x="3" y="11.5" width="18" height="9.5" rx="2"/><path d="M3 11.5l9 5.5 9-5.5"/><path d="M12 3l4.5 4.5H14V9h-4V7.5H7.5z" fill="currentColor" stroke="none"/>' },
-  { id: "E", label: "Candidate E — Reuse paper plane (P.send)", note: "Drops the envelope and uses the existing composer Send plane. Crisp silhouette, but shares its glyph with message Send.", inner: P.send },
-];
-const cSvg = (inner, px) => `<svg viewBox="0 0 24 24" width="${px}" height="${px}" style="width:${px}px;height:${px}px;display:block" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
-const relayPill = (inner, statusColor) => `<span class="relay-pill" style="color:${statusColor}">${cSvg(inner, 14)}<span class="relay-pill-txt">relay.example</span></span>`;
-
-const relayCandidatesHtml = `<section class="pair-card" id="relay-candidates" data-pair-text="relsend relay relaySend send envelope paper plane alternatives candidates">
-  <h3>relaySend alternatives — "selected sending relay" badge</h3>
-  <p class="muted note-p">Where this icon actually lives: a <b>14px</b> static badge on <code>.relay-detail-chip</code> pills next to <b>11px</b> domain text (KMP also renders it at <b>14dp</b>). Ink color follows SMTP health (<code>--status-ok</code> green, <code>--status-warn</code> amber, or <code>--accent</code> fallback) — a persistent marker, not an activity spinner. Click <b>Choose</b> to save your pick straight into the feedback list, then <b>Copy Markdown</b> in the bottom bar when done; <b>+ note</b> opens the tag/comment editor for caveats.</p>
-  <div class="cand-list">${RELAY_CANDS.map(c => `<div class="cand-row" data-cand-id="${c.id}">
-    <div class="cand-info">
-      <div class="cand-title"><b>${esc(c.label)}</b></div>
-      <div class="muted small" style="margin:4px 0 8px;line-height:1.4">${esc(c.note)}</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn active fb-pick" data-pick="${c.id}">Choose ${c.id === "current" ? "current" : c.id}</button><button type="button" class="mini-btn fb-open" data-fb-icon="relaySend" data-fb-size="candidate ${c.id}" data-fb-context="relaySend redesign candidates" data-fb-detail="Candidate ${esc(c.id)} inner markup: ${esc(c.inner)}">+ note</button></div>
-    </div>
-    <div class="cand-stage">
-      <div class="cand-themes">
-        <div class="theme-dark cand-theme-box"><div class="small muted" style="margin-bottom:4px">dark</div><div class="pills-col">${relayPill(c.inner, "var(--status-ok)")}${relayPill(c.inner, "var(--status-warn)")}<span class="relay-pill" style="color:var(--accent)">${cSvg(c.inner, 14)}<span class="relay-pill-txt">accent</span></span></div></div>
-        <div class="theme-light cand-theme-box"><div class="small muted" style="margin-bottom:4px">light</div><div class="pills-col">${relayPill(c.inner, "var(--status-ok)")}${relayPill(c.inner, "var(--status-warn)")}</div></div>
-        <div class="theme-brutal cand-theme-box"><div class="small muted" style="margin-bottom:4px">brutal</div><div class="pills-col">${relayPill(c.inner, "var(--status-ok)")}${relayPill(c.inner, "var(--status-warn)")}</div></div>
-      </div>
-      <div class="theme-dark cand-sizes-box">
-        <div class="cand-sizes">${[14, 16, 20, 24].map(px => `<div class="pair-size" style="color:var(--accent)"><span class="icon-box">${cSvg(c.inner, px)}</span><span class="px-lbl">${px}${px === 14 ? "*" : ""}</span></div>`).join("")}<span class="muted small" style="margin-left:6px">(*in use)</span></div>
-        <div class="cand-zoom" title="14px geometry rendered 4x wide">${cSvg(c.inner, 56)}</div>
-      </div>
-    </div>
-  </div>`).join("")}</div>
-</section>`;
-
 const catalogCards = ladderItems.map(it => {
   const id = it.id;
   const label = it.kind === "P" ? `P.${id}` : it.name;
@@ -621,19 +587,6 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
 .fb-toast { position:fixed; top:70px; left:50%; transform:translateX(-50%); background:var(--accent); color:#10131a; font-weight:600; font-size:13px; padding:7px 14px; border-radius:999px; z-index:90; }
 .fb-toast[hidden] { display:none; }
 [hidden] { display:none !important; }
-.cand-list { display:flex; flex-direction:column; gap:10px; margin-top:10px; }
-.cand-row { display:grid; grid-template-columns:250px 1fr; gap:14px; border:1px solid var(--line); border-radius:10px; padding:11px 12px; background:rgba(127,127,150,.04); }
-.cand-row.chosen { border-color:var(--accent); box-shadow:0 0 0 2px rgba(90,162,230,.28); }
-.cand-title { font-size:13.5px; color:var(--ink); }
-.cand-stage { display:flex; flex-wrap:wrap; gap:12px; align-items:stretch; }
-.cand-themes { display:flex; flex-wrap:wrap; gap:8px; }
-.cand-theme-box { padding:6px 8px !important; border-radius:8px; }
-.pills-col { display:flex; flex-direction:column; gap:4px; }
-.relay-pill { display:inline-flex; align-items:center; gap:4px; padding:4px 8px; font-size:11px; line-height:1.25; background:var(--bg-sidebar); border:1px solid var(--border); border-radius:999px; width:fit-content; }
-.relay-pill-txt { color:var(--text); white-space:nowrap; }
-.cand-sizes-box { display:flex; align-items:center; gap:18px; padding:8px 12px !important; border-radius:8px; }
-.cand-sizes { display:flex; align-items:center; gap:14px; }
-.cand-zoom { color:var(--accent); opacity:.9; padding-left:12px; border-left:1px solid var(--line); }
 @media (max-width:600px) { .cat-grid { grid-template-columns:1fr; } body { padding:20px 3vw 120px !important; } }
 `;
 
@@ -812,7 +765,6 @@ const CLIENT_JS = String.raw`
   var listWrap = document.getElementById('fb-list-wrap');
   var listInner = document.getElementById('fb-list');
   function renderTray() {
-    syncPicks();
     document.getElementById('fb-count').textContent = String(entries.length);
     document.querySelectorAll('.size-cell.has-fb').forEach(function (c) { c.classList.remove('has-fb'); });
     entries.forEach(function (e) {
@@ -858,23 +810,6 @@ const CLIENT_JS = String.raw`
       listInner.appendChild(row);
     });
   }
-
-  function syncPicks() {
-    document.querySelectorAll('.cand-row').forEach(function (row) {
-      var id = row.dataset.candId;
-      var on = entries.some(function (e) { return e.fbContext === 'relaySend redesign candidates' && e.tags && e.tags.indexOf('Chosen candidate') !== -1 && e.fbSize === 'candidate ' + id; });
-      row.classList.toggle('chosen', on);
-    });
-  }
-  document.addEventListener('click', function (ev) {
-    var btn = ev.target.closest && ev.target.closest('.fb-pick');
-    if (!btn) return;
-    var id = btn.dataset.pick;
-    entries = entries.filter(function (e) { return !(e.fbContext === 'relaySend redesign candidates' && e.tags && e.tags.indexOf('Chosen candidate') !== -1); });
-    entries.push({ id: Math.random().toString(36).slice(2, 10), fbIcon: 'relaySend', fbSize: 'candidate ' + id, fbTheme: 'all', fbContext: 'relaySend redesign candidates', fbDetail: 'User clicked Choose on candidate ' + id, tags: ['Chosen candidate'], note: 'Choose relaySend candidate ' + id, ts: new Date().toISOString() });
-    persist(); renderTray();
-    toast('Selected relaySend candidate ' + id + ' — click Copy Markdown in bottom bar');
-  });
 
   document.getElementById('fb-toggle-list').addEventListener('click', function () { listWrap.hidden = !listWrap.hidden; renderTray(); });
   document.getElementById('fb-close-list').addEventListener('click', function () { listWrap.hidden = true; });
@@ -942,7 +877,6 @@ const CLIENT_JS = String.raw`
   });
 
   renderTray();
-  syncPicks();
 })();
 `;
 
@@ -1001,13 +935,11 @@ ${PAGE_CSS}
   </span>
   <label class="check-lbl"><input type="checkbox" id="cross-toggle"> center crosshair</label>
 </div>
-<p class="toc-links" style="margin-top:10px"><a href="#relay-candidates"><b>relaySend alternatives</b></a> · <a href="#ladder">Size ladder</a> · <a href="#surfaces">In-context surfaces (${CONTEXTS.length})</a> · <a href="#pairs">Duplicates &amp; brand comparisons (${PAIRS.length})</a> · <a href="#catalog">All glyphs (${ladderItems.length})</a></p>
+<p class="toc-links" style="margin-top:10px"><a href="#ladder">Size ladder</a> · <a href="#surfaces">In-context surfaces (${CONTEXTS.length})</a> · <a href="#pairs">Duplicates &amp; brand comparisons (${PAIRS.length})</a> · <a href="#catalog">All glyphs (${ladderItems.length})</a></p>
 
 <h2 id="ladder">Icon size ladder — <code>--ico-1</code>…<code>--ico-5</code></h2>
 <p class="muted note-p">House style: 24×24 viewBox, fill none, stroke currentColor, stroke-width 2, round caps + joins (<code>icons.js:7</code>). Because stroke scales with the viewBox, most ladder steps land on fractional CSS pixels at 1× DPR (1.17px at 14px, 1.83px at 22px). main.css has ${iconCssRules.length} icon <code>svg</code> width rules: ${tokRules} use <code>--ico</code> tokens and ${rawRules} use raw values (including 9px admin shield, 15px, 18px, 28px, non-square 20×19 dash badge and 17×12 tick box).</p>
 <div class="ladder-grid">${ladderCards}</div>
-
-${relayCandidatesHtml}
 
 <h2 id="surfaces">In context — real app markup and main.css sizes</h2>
 <p class="muted note-p">Each surface renders dark, light and brutal side by side with the same CSS selectors as the app. Stat chips under each mockup show measured <code>svg</code> box (W×H) and effective stroke (<code>s</code>, CSS px = viewBox scale × 2). Click any icon in a mockup to jump to its review card.</p>
