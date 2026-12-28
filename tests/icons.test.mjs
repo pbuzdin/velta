@@ -91,11 +91,13 @@ test("no inline 24-grid icons outside icons.js (except deliberate exceptions)", 
   for (const [, k] of html.matchAll(/<svg data-icon="(\w+)"/g)) assert.ok(P[k] || k === "dash" || k === "loop", `index.html icon ${k}`);
 });
 
-test("brand-only loop/dash placeholders and single shared check glyph (tick1)", async () => {
+test("pruned glyphs absent from P and loop/dash placeholders hydrate brand marks", async () => {
   const { P, hydrateIcons, LOOP_SVG, DASH_SVG } = await import("../app/js/icons.js");
   assert.equal(P.loop, undefined);
   assert.equal(P.dash, undefined);
   assert.equal(P.check, undefined);
+  assert.equal(P.playDiag, undefined);
+  assert.equal(P.videoPlay, undefined);
   for (const [name, mark] of [["loop", LOOP_SVG], ["dash", DASH_SVG]]) {
     const el = { dataset: { icon: name }, outerHTML: "<svg></svg>" };
     hydrateIcons({ querySelectorAll: () => [el] });

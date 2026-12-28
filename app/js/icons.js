@@ -63,7 +63,6 @@ export const P = {
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
   // Chat-list toggle: a window with the left pane marked.
   sidebar: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
-  playDiag: '<path d="M8 5.2l11 6.8-11 6.8z" fill="currentColor" stroke="none"/>',
   relaySend: '<rect x="2.5" y="9.5" width="19" height="11" rx="2"/><path d="M4 11.5l8 5.5 8-5.5"/><path d="M12 12V2.6"/><path d="M8.7 5.6L12 2.2l3.3 3.4"/>',
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/>',
   markRead: '<path d="M3 13l4 4L19 7M10 15l2 2 8-8"/>',
@@ -84,7 +83,6 @@ export const P = {
   openLink: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M19 14v4a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h4"/>',
   avatarStar: '<path d="M12 4l2.2 4.7 5 .6-3.7 3.4 1 4.9-4.5-2.6-4.5 2.6 1-4.9L4.8 9.3l5-.6z" fill="currentColor" stroke="none"/>',
   device: '<rect x="5" y="3" width="14" height="18" rx="2.5"/><circle cx="12" cy="17.5" r="1.2" fill="currentColor" stroke="none"/>',
-  videoPlay: '<path d="M6.5 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
   previewPlay: '<path d="M8 5.5v13l10-6.5z"/>', // outline play (composer video preview)
   lockOpen: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 017.6-1.7"/>',
   wifi: '<path d="M2.5 9.5a14 14 0 0119 0M5.5 13a9.5 9.5 0 0113 0M8.5 16.5a5 5 0 017 0"/><circle cx="12" cy="19.5" r="1.4" fill="currentColor" stroke="none"/>',

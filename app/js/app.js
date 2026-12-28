@@ -189,7 +189,7 @@ let diagnosticsPaused = false;
 // replaces this; the checkboxes follow it. Default is everything.
 let diagnosticsFilter = new Set(["error", "warning", "info"]);
 const DIAG_ICON_PAUSE = ICON.pause;
-const DIAG_ICON_PLAY = ICON.playDiag;
+const DIAG_ICON_PLAY = ICON.playFilled;
 let chatView = null;
 let calls = null;
 let coreStartupPromise = null;

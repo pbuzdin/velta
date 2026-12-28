@@ -1072,27 +1072,6 @@ object VeltaIcons {
         }.build()
     }
 
-    /** app/js/icons.js P.playDiag — house style: 24 grid, stroke 2, round caps. */
-    val playDiag: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "VeltaIcons.PlayDiag",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            addPath(
-                pathData = PathData {
-        moveTo(8.0f, 5.2f)
-        lineToRelative(11.0f, 6.8f)
-        lineToRelative(-11.0f, 6.8f)
-        close()
-                },
-                fill = SolidColor(Color(0xFF000000)),
-            )
-        }.build()
-    }
-
     /** app/js/icons.js P.relaySend — house style: 24 grid, stroke 2, round caps. */
     val relaySend: ImageVector by lazy {
         ImageVector.Builder(
@@ -1856,27 +1835,6 @@ object VeltaIcons {
         moveTo(13.2f, 17.5f)
         arcTo(1.2f, 1.2f, 0.0f, true, true, 10.8f, 17.5f)
         arcTo(1.2f, 1.2f, 0.0f, true, true, 13.2f, 17.5f)
-        close()
-                },
-                fill = SolidColor(Color(0xFF000000)),
-            )
-        }.build()
-    }
-
-    /** app/js/icons.js P.videoPlay — house style: 24 grid, stroke 2, round caps. */
-    val videoPlay: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "VeltaIcons.VideoPlay",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            addPath(
-                pathData = PathData {
-        moveTo(6.5f, 5.5f)
-        verticalLineToRelative(13.0f)
-        lineToRelative(11.0f, -6.5f)
         close()
                 },
                 fill = SolidColor(Color(0xFF000000)),
