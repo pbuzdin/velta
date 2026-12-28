@@ -761,36 +761,36 @@ Grep listed topic file for symbol; Read a slice. Do not paste these into root AG
 | Dated lessons, disk cleanup, profiling | `docs/agents/agent-notes.md`; old release pitfalls `docs/agents/pitfalls.md` |
 | RPC contract & tracer (#799) | `docs/json-rpc-contract.md` + `tools/rpc-screen-trace.mjs` |
 | Velta CLI/TUI | `packages/velta-cli/README.md` + `docs/agents/release-ci.md` |
+| ASTRYX design concept WIP (outside repo) | Workspace `astryx-concept/AGENTS.md` (+ `DESIGN.md`/`PORTING.md`) + root §Design system (ASTRYX) — build-less HTML/CSS neutral tokens only, NO JS/TS/TSX/React |
 
 ## Design system (ASTRYX)
 
-Astryx v0.7.15 · 174 components
-CLI: run every command as `npx astryx <cmd>` (shown below as `astryx ...`).
+**Scope: the ASTRYX-based design concept WIP lives in workspace sibling folder
+`astryx-concept/` (OUTSIDE this `velta/` git repo) — a design experiment, not
+product code.** Production `app/` does NOT use ASTRYX components or React: it uses
+vanilla JS on `VeltaElement` + `app/css/main.css` tokens (§6.2, §6.4). Generic ASTRYX
+React-component rules (`no-<div>`, component props, `xstyle`, `main.tsx` setup) apply
+**nowhere** — not to `app/` and not to `astryx-concept/` (which uses `<div>`,
+`<button>`, `<label>` HTML elements directly).
 
-SETUP (once, in app entry e.g. main.tsx) — without these, components render unstyled:
-  import "@astryxdesign/core/reset.css";
-  import "@astryxdesign/core/astryx.css";
-
-WORKFLOW — start every page from a template, never from scratch:
-1. `astryx build "<idea>"` — names the template to scaffold from and the parts it lacks.
-2. `astryx template <name> <path>` — scaffold it; keep its frame, gap and padding; replace the content.
-3. `astryx template <Block>` for parts it lacks; `astryx component <Name>` to read props before using one.
-Changing an existing page? Keep it: skip step 2 and add blocks/components inside its sections.
-Before you deliver a build, run `astryx doctor --built <dir>`; don't deliver it if it fails.
-
-RULES:
-- No <div> — components handle all layout and spacing.
-- Read `astryx docs layout` before changing a template's frame.
-- Dense data = rows (Table, List/Item), not Card-wrapped lists. Badge = counts only.
-- Style with component props first, then tokens (var(--color-*|--spacing-*|--radius-*)). No raw hex/px. No StyleX/Tailwind compiler here — don't use xstyle/utility classes directly. Some templates use StyleX and need a compiler plugin; see `astryx docs styling-overview`.
-- Palettes and custom colors go through the theme, never :root overrides. Run `astryx theme add <slug>` to import; `theme eject <slug>` only forks source. See `astryx docs theme`.
-- SELF-CHECK: re-read the file; replace any raw <div>/<span>, imported .css/@apply, or hardcoded #hex/px with the component or a token.
-
-`astryx help` lists every command. Key ones beyond the workflow:
-  search "<query>"   find any component / hook / doc / template
-  discover <words>   integrations you could add
-  docs <topic>       getting-started, principles, tokens, theme … (`astryx docs` lists all)
-  docs cli           commands and API reference
-  docs authoring     build an integration package, and every field it holds
-  upgrade --from <old version> --apply   run after a dependency bump
-<!-- ASTRYX:END -->
+Concept stack and rules (authoritative: workspace `astryx-concept/AGENTS.md`, plus
+`DESIGN.md` for token mapping/rationale and `PORTING.md` for porting decisions):
+- **Build-less, script-free HTML + one `<style>` block**; pure-CSS state via hidden
+  `<input>`/`<label for>` and `:has()` selectors. **NO JavaScript, NO React, NO
+  TypeScript/TSX, NO ASTRYX React components, no runtime deps or bundler.** Never
+  scaffold `astryx template` / `astryx build` TSX output or import React/StyleX here.
+- Only **ASTRYX neutral token values** (`@astryxdesign/theme-neutral@0.7.15` and
+  `@astryxdesign/core@0.7.15` — mapping in concept `DESIGN.md`) are borrowed, lifted
+  into the concept `:root` CSS custom properties. Colors/spacing/radii reference
+  that `:root` block — no raw hex outside it.
+- Core concept rules: no opaque `#000`/`#fff` surfaces/ink (off-black/off-white
+  families); 4px spacing base with **Golos Text** whole-pixel line-height ladder
+  (unitless line-heights banned); one accent hue on DATA only (unread/ticks/mentions;
+  chrome monochrome, controls inverted); visible `:focus-visible`, `aria-label` on
+  icon-only controls, 44px touch targets and 16px focused inputs at ≤700px (hit-area
+  `::after` expansion that never overlaps neighbours).
+- Verification gate (run from workspace root, commands in `astryx-concept/AGENTS.md`):
+  `taste-skill` `lint.mjs` and `inspect.mjs` on `astryx-concept/index.html` — expected
+  **0 FAIL, 1 defended WARN (`many-h1`)**. Read defended items before changing them;
+  never commit temporary screenshot-state `checked` flips. Port only decisions/tokens
+  into real apps via `astryx-concept/PORTING.md`, never markup wholesale.

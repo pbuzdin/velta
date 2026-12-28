@@ -41,6 +41,15 @@ test("root AGENTS does not carry the moved bulk tables/logs back inline", () => 
   assert.deepEqual(s6Nums, ["6.1", "6.2", "6.3", "6.4", "6.5", "6.6"], "§6.1..§6.6 headings in order at line start");
 });
 
+test("root ASTRYX section stays build-less token-only (no React/TSX boilerplate)", () => {
+  const root = readFileSync(resolve(ROOT, "AGENTS.md"), "utf8");
+  const section = root.slice(root.indexOf("## Design system (ASTRYX)"));
+  for (const banned of ["@astryxdesign/core/astryx.css", "<!-- ASTRYX:END -->", "astryx template <", "No <div> —", "main.tsx setup —"]) {
+    assert.ok(!section.includes(banned), `ASTRYX section must not contain React/TSX boilerplate: ${banned}`);
+  }
+  assert.ok(section.includes("NO React") && section.includes("TypeScript/TSX"), "explicit no-React/TS rule present");
+});
+
 test("relative markdown links in AGENTS files resolve to real files/dirs", () => {
   const bad = [];
   for (const rel of BUDGETS.keys()) {
