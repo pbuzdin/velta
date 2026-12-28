@@ -214,7 +214,7 @@ internal fun ImageEditorDialog(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (saving) CircularProgressIndicator(Modifier.size(20.dp), color = onAccent, strokeWidth = 2.dp)
-                    else Icon(VeltaIcons.check, contentDescription = null, tint = onAccent, modifier = Modifier.size(22.dp))
+                    else Icon(VeltaIcons.tick1, contentDescription = null, tint = onAccent, modifier = Modifier.size(22.dp))
                 }
             }
             // Stage: kept clear of the system gesture edges so frame handles
