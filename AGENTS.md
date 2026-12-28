@@ -25,12 +25,19 @@ shipped here:
   scaffold (Grok app-builder output, 2026-10-18); the framework around it
   (React/Vite/Vercel/pglite) was discarded. The full original scaffold is
   kept untracked in `design/` (excluded via `.git/info/exclude`) — do not
-  commit or deploy it. Tracked exceptions: `design/index.html` (published
-  token reference, served at https://velta.cc/design/) and
-  `design/components/index.html` (component preview,
-  https://velta.cc/design/components/), plus `design/maintenance.html` and
-  `design/velta-design-system.svg`. Token cards, pair table, and preview
-  blocks are embedded from the main repo's generated
+  commit or deploy it. Tracked exceptions: `design/index.html` (token reference,
+  https://velta.cc/design/), `design/components/index.html` (component preview,
+  https://velta.cc/design/components/), `design/astryx/index.html`, and
+  `design/icons/index.html` (icon size/look review sheet with browser-local
+  feedback export, https://velta.cc/design/icons/), plus
+  `design/maintenance.html` and `design/velta-design-system.svg`. Because
+  `design/` is in `.git/info/exclude`, stage new pages there with `git add -f`.
+  Regenerate `/design/icons/` from a master checkout with
+  `node tools/gen-icon-sheet.mjs /path/to/master` (`--check` fails when stale);
+  it reads `app/js/icons.js` and `app/css/main.css` and measures real DOM probes
+  in Chromium (Playwright from master's `scripts/node_modules`, or Edge/Chrome).
+  Token cards, pair table, and preview blocks on `/design/` and
+  `/design/components/` are embedded from the main repo's generated
   `docs/design-tokens.html` and `docs/design-components.html`: refresh with
   `node tools/sync-design.mjs /path/to/master-checkout` after regenerating
   those on `master`.
