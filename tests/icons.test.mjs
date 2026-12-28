@@ -88,7 +88,19 @@ test("no inline 24-grid icons outside icons.js (except deliberate exceptions)", 
   }
   const html = src("app/index.html");
   assert.doesNotMatch(html, /<svg(?! data-icon=)/);
-  for (const [, k] of html.matchAll(/<svg data-icon="(\w+)"/g)) assert.ok(P[k], `index.html icon ${k}`);
+  for (const [, k] of html.matchAll(/<svg data-icon="(\w+)"/g)) assert.ok(P[k] || k === "dash" || k === "loop", `index.html icon ${k}`);
+});
+
+test("brand-only loop/dash placeholders and single shared check glyph (tick1)", async () => {
+  const { P, hydrateIcons, LOOP_SVG, DASH_SVG } = await import("../app/js/icons.js");
+  assert.equal(P.loop, undefined);
+  assert.equal(P.dash, undefined);
+  assert.equal(P.check, undefined);
+  for (const [name, mark] of [["loop", LOOP_SVG], ["dash", DASH_SVG]]) {
+    const el = { dataset: { icon: name }, outerHTML: "<svg></svg>" };
+    hydrateIcons({ querySelectorAll: () => [el] });
+    assert.equal(el.outerHTML, mark, name);
+  }
 });
 
 test("drawer icons are pure outline (no filled shapes); QR/invite share one outline glyph", () => {

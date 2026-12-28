@@ -906,7 +906,7 @@ internal fun SelectCheck(selected: Boolean) {
             .semantics { contentDescription = label; this.selected = selected },
         contentAlignment = Alignment.Center,
     ) {
-        if (selected) Icon(VeltaIcons.check, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color(0xFFF4F4F4))
+        if (selected) Icon(VeltaIcons.tick1, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color(0xFFF4F4F4))
     }
 }
 

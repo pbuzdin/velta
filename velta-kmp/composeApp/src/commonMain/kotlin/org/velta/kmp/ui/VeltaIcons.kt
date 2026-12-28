@@ -798,29 +798,6 @@ object VeltaIcons {
         }.build()
     }
 
-    /** app/js/icons.js P.check — house style: 24 grid, stroke 2, round caps. */
-    val check: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "VeltaIcons.Check",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            addPath(
-                pathData = PathData {
-        moveTo(5.0f, 13.0f)
-        lineToRelative(4.0f, 4.0f)
-        lineTo(19.0f, 7.0f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-        }.build()
-    }
-
     /** app/js/icons.js P.tick1 — house style: 24 grid, stroke 2, round caps. */
     val tick1: ImageVector by lazy {
         ImageVector.Builder(
@@ -3397,46 +3374,6 @@ object VeltaIcons {
         }.build()
     }
 
-    /** app/js/icons.js P.loop — house style: 24 grid, stroke 2, round caps. */
-    val loop: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "VeltaIcons.Loop",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            addPath(
-                pathData = PathData {
-        moveTo(4.0f, 5.0f)
-        lineToRelative(5.0f, 0.0f)
-        lineToRelative(6.0f, 14.0f)
-        moveTo(20.0f, 5.0f)
-        lineToRelative(-5.0f, 0.0f)
-        lineToRelative(-2.5f, 6.0f)
-        moveTo(7.5f, 19.0f)
-        horizontalLineToRelative(5.0f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(17.5f, 13.5f)
-        arcToRelative(5.5f, 5.5f, 0.0f, false, true, -9.8f, 2.6f)
-        moveTo(6.5f, 10.5f)
-        arcToRelative(5.5f, 5.5f, 0.0f, false, true, 9.8f, -2.6f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-        }.build()
-    }
-
     /** app/js/icons.js P.chatLines — house style: 24 grid, stroke 2, round caps. */
     val chatLines: ImageVector by lazy {
         ImageVector.Builder(
@@ -3701,58 +3638,6 @@ object VeltaIcons {
         moveTo(12.0f, 7.0f)
         verticalLineToRelative(5.0f)
         lineToRelative(3.0f, 2.0f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-        }.build()
-    }
-
-    /** app/js/icons.js P.dash — house style: 24 grid, stroke 2, round caps. */
-    val dash: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "VeltaIcons.Dash",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            addPath(
-                pathData = PathData {
-        moveTo(5.0f, 4.0f)
-        lineToRelative(7.0f, 16.0f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(20.4f, 4.0f)
-        lineToRelative(-0.6f, 1.7f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(18.5f, 8.4f)
-        lineToRelative(-0.6f, 1.7f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(16.7f, 12.8f)
-        lineToRelative(-0.9f, 2.9f)
                 },
                 stroke = SolidColor(Color(0xFF000000)),
             strokeLineWidth = 2f,

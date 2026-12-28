@@ -50,7 +50,7 @@ export const P = {
   trash: '<path d="M4 7h16M9 7V5h6v2m-8 0l1 13h8l1-13"/>',
   link: '<path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
-  check: '<path d="M5 13l4 4L19 7"/>',
+  // single check: delivery tick and generic checkmark (deduped from former check)
   tick1: '<path d="M5 13l4 4L19 7"/>',
   // double tick on the 24 grid, same stroke as tick1
   tick2: '<path d="M2 13l4 4L16 7M11.5 16.5l.5.5L22 7"/>',
@@ -132,8 +132,6 @@ export const P = {
   contacts: '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0114 0M16 3.5a4 4 0 010 9M15.5 14a7 7 0 016.5 7"/>',
   qr: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3M21 14v3M14 18v3M18 21h3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
-  // Velta Loop mark, redrawn as a 24x24 stroke glyph for the bottom bar (#456).
-  loop: '<path d="M4 5l5 0 6 14M20 5l-5 0-2.5 6M7.5 19h5"/><path d="M17.5 13.5a5.5 5.5 0 0 1-9.8 2.6M6.5 10.5a5.5 5.5 0 0 1 9.8-2.6" fill="none" stroke-linecap="round"/>',
   chatLines: '<path d="M4 5h16v11H8l-4 4z"/><path d="M8 9.5h8M8 12.5h5"/>',
   // composer "Commands" quick tool: slash in a keycap — "/ to insert a command
   cmdSlash: '<rect x="3" y="3" width="18" height="18" rx="5"/><path d="M15.5 8l-7 8"/>',
@@ -142,15 +140,8 @@ export const P = {
   sticker: '<path d="M11.5 20H6a2 2 0 01-2-2V6a2 2 0 012-2h12a2 2 0 012 2v6.5L11.5 20Z"/><path d="M13 20a7 7 0 017-7"/><circle cx="8.7" cy="9.7" r="1.15" fill="currentColor" stroke="none"/><circle cx="15.3" cy="9.7" r="1.15" fill="currentColor" stroke="none"/><path d="M8.5 13.4a4.2 4.2 0 007 0"/>',
   send: '<path d="M3 11.5L21 3l-6.5 18-2.7-7.3z"/>',
   // scheduled messages ("Send later"): clock face, hands at 12 → 4
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',  // Admin group / admin badge (#177): outline shield with a check
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   // Admin chip on the admin's messages (#177): plain outline shield
-  // Velta Dash (#470, automatic large-file transfer): the dash-logo.svg
-  // mark as an outline glyph (house style) — the user-fixed geometry: the
-  // left arm carries the point, the right arm is two thin dashes up top
-  // plus a solid lower arm that ends SHORT of the tip (the V stays open).
-  // Gaps are wider than the mark's own: at 24px a stroke gap under ~2.3
-  // units bridges through the round caps.
-  dash: '<path d="M5 4l7 16"/><path d="M20.4 4l-.6 1.7"/><path d="M18.5 8.4l-.6 1.7"/><path d="M16.7 12.8l-.9 2.9"/>',
   // email (Dash's email-fallback badge on file cards): envelope
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 6.5L12 13l8.5-6.5"/>',
   shield: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6z"/>',
@@ -160,13 +151,13 @@ export const P = {
 export const ICON = Object.fromEntries(Object.entries(P).map(([k, v]) => [k, svg(v)]));
 export const CLOSE_SVG = ICON.close;
 // Velta Loop mark (two arm wedges + two side arcs, the site's loop-logo.svg
-// geometry). The original card icon — shared by the hub card and the drawer.
+// geometry). Shared by the bottom-bar and header badges, chat-list badge and drawer.
 export const LOOP_SVG = `<svg viewBox="0 0 624 590" width="21" height="20" aria-hidden="true"><g fill="currentColor"><polygon points="0,0 191,0 402,420 314,590"/><polygon points="434,0 624,0 420,385 341,225"/></g><path d="M510,267.1 A200,200 0 0 1 386.9,480.4" fill="none" stroke="currentColor" stroke-width="40"/><path d="M114,267.1 A200,200 0 0 0 237.1,480.4" fill="none" stroke="currentColor" stroke-width="40"/></svg>`;
 
 /** The Velta Dash brand mark, byte-exact from velta.cc/dash-logo.svg (the
  *  user-fixed geometry): left arm carries the point, right arm is cut into
  *  slanted bands — two thin dashes up top, the lower arm solid into a short
- *  tip. Filled, like LOOP_SVG; P.dash stays the outline glyph for KMP. */
+ *  tip. Filled, like LOOP_SVG. */
 export const DASH_SVG = `<svg viewBox="0 0 277 260" width="22" height="21" aria-hidden="true"><g fill="currentColor"><path d="M0 0H79.5L177 187L139.5 260L0 0Z"/><path d="M207.971 131H165.276L148.5 97H225.757L207.971 131Z"/><path d="M186 173L165.276 131H207.971L186 173Z"/><path d="M265.515 21H186.5L197 0H276.5L265.515 21Z"/><path d="M245.636 59H167.5L177 40H255.575L245.636 59Z"/><path d="M225.757 97H148.5L158 78H235.696L225.757 97Z"/></g></svg>`;
 
 /** The Velta V mark as a monochrome silhouette of icons/v-logo.svg (the site
@@ -178,12 +169,12 @@ export const DASH_SVG = `<svg viewBox="0 0 277 260" width="22" height="21" aria-
 export const VELTA_MARK_SVG = `<svg viewBox="0 0 624 590" aria-hidden="true"><g fill="currentColor"><path d="M0 0H191L152 98L0 0Z"/><path d="M0 0L152 98L314 424V590L0 0Z"/><path d="M152 98L191 0L402 420L314 424L152 98Z"/><path d="M314 424L402 420L314 590V424Z"/><path d="M434 0H624L483 91L434 0Z"/><path d="M434 0L483 91L407 258L341 225L434 0Z"/><path d="M483 91L624 0L420 385L407 258L483 91Z"/><path d="M341 225L407 258L420 385L341 225Z"/></g></svg>`;
 
 /** index.html is static: its icons are `<svg data-icon="name"></svg>`
- *  placeholders, filled from P here (keeps any class). */
+ *  placeholders, filled from P here (keeps any class); loop/dash placeholders
+ *  always render the brand marks (LOOP_SVG / DASH_SVG). */
 export function hydrateIcons(root = document) {
   for (const el of root.querySelectorAll("svg[data-icon]")) {
-    if (el.dataset.icon === "dash") { el.outerHTML = DASH_SVG; continue; } // brand mark, not a glyph
-    // Header badge uses the filled mark. The bar button keeps the stroke glyph.
-    if (el.dataset.icon === "loop" && el.closest("#btn-loop")) { el.outerHTML = LOOP_SVG; continue; }
+    if (el.dataset.icon === "dash") { el.outerHTML = DASH_SVG; continue; }
+    if (el.dataset.icon === "loop") { el.outerHTML = LOOP_SVG; continue; }
     const inner = P[el.dataset.icon];
     if (inner) el.outerHTML = svg(inner, el.getAttribute("class") || "");
   }
