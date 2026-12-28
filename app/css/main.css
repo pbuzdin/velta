@@ -3923,6 +3923,23 @@ html[data-theme="brutal"] .call-local-video { border: 2px solid var(--nb-ink); b
 @media (hover: hover) and (pointer: fine) {
   .webxdc-start:hover { filter: brightness(1.15); }
 }
+/* #1020: native widget under the app name. Untrusted app text, so no HTML.
+   Counts use opacity, the same treatment as .file-sub, on the card surface. */
+.webxdc-widget { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 4px; }
+.webxdc-widget-title { font-size: 13px; font-weight: 600; }
+.webxdc-widget-opt {
+  display: flex; align-items: center; gap: 8px;
+  min-height: 44px; width: 100%; padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: transparent; color: inherit; font: inherit; text-align: start;
+  cursor: pointer;
+}
+.webxdc-widget-opt.is-mine { border-color: var(--accent); }
+.webxdc-widget-count, .webxdc-widget-meta { margin-left: auto; font-size: 12px; opacity: 0.75; }
+.webxdc-widget-row { display: flex; align-items: baseline; gap: 8px; min-height: 24px; }
+.webxdc-widget-bar { height: 4px; border-radius: 2px; background: var(--bg); overflow: hidden; }
+.webxdc-widget-bar > span { display: block; height: 100%; background: var(--accent); }
+.webxdc-widget-total { font-size: 22px; font-weight: 700; line-height: 1.2; }
 
 /* Isolated HTML attachment viewer */
 #html-view-overlay {

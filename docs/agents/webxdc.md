@@ -188,6 +188,20 @@ unit: tests/webxdc-pwa.test.mjs.
   on forwarded copies). Also KEEP: `iconImg.style.display = "block"` beats
   the CSS `display: none` default — `style.display = ""` cannot.
 
+## Inline widget (#1020)
+
+- An app may set `payload.veltaWidget` on a status update. The newest valid
+  one is drawn on the app card (`webxdc-widget.js`). Kinds: `poll`,
+  `checklist`, `score`, `total`. Anything else leaves the card as it was.
+- A poll vote or a checklist tick sends the whole next widget back with
+  `send_webxdc_status_update` (no `info` line). The host waits
+  `sendUpdateInterval` and refuses a body over `sendUpdateMaxSize`. `mine`
+  is local and is not sent. Score and total are display only.
+- Text from the payload is a text node. Caps: 6 options, 8 checks, 6 score
+  rows, 80-character title, 40-character labels. The first load reads every
+  stored update once per account and message (#1021 is the replay fix).
+  No inline WebView in this slice.
+
 ## Info line sender (#265, 11-04)
 
 - A webxdc info line (`systemMessageType === "WebxdcInfoMessage"`) shows its

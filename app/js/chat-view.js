@@ -13,6 +13,7 @@ import { anchorPositioningSupported } from "./anchor-pos.js";
 import { recentApps, recordApp, appendAttachLists, openAppBrowser } from "./app-browser.js";
 import { audioPlayerHtml, mountAudioPlayer, decodeAudioDuration } from "./audio-player.js";
 import { openWebxdc, appIconUrl, loadInfoWithRetry, builtinAppCard, isWebxdcInfoMsg, infoFor, GROUP_CALL_FILE_RE, isGroupCallApp, joinGroupCallFor, announceGroupCall } from "./webxdc-manager.js";
+import { mountWebxdcWidget } from "./webxdc-widget.js";
 import { cardHtml, wireCard } from "./group-call-card.js";
 import { currentGroupCall, onGroupCallChange, leaveGroupCall } from "./group-call-host.js";
 import { askGroupCallName } from "./group-call-ui.js";
@@ -3352,6 +3353,18 @@ export class ChatView {
       // a forwarded app card stayed "app" + placeholder glyph.
       loadInfoWithRetry(m.id, { alive: () => alive() })
         .then(hydrateWebxdcCard).catch(() => {});
+      // #1020: native widget from the newest payload.veltaWidget. A group-call
+      // file is replaced by the call card below, so it never grows a widget.
+      if (!GROUP_CALL_FILE_RE.test(m.fileName || "")) {
+        mountWebxdcWidget(webxdcCard, this.core.accountId, m.id, this.core, {
+          alive: () => alive(),
+          onHeight: notifyHeight,
+          limits: () => {
+            const info = infoFor(m.id) || {};
+            return { interval: info.sendUpdateInterval ?? 1000, maxSize: info.sendUpdateMaxSize || 0 };
+          },
+        });
+      }
       // Group calls: the TRUSTED built-in app becomes a call card (creator,
       // name, who's in, Join / You're in + Leave / ended). The file name only
       // picks the candidates; trust is the bundle hash (isGroupCallApp).
