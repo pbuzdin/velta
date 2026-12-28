@@ -210,3 +210,47 @@ unit: tests/webxdc-pwa.test.mjs.
   with the app icon; tapping one opens the parent instance at `href`
   (query/fragment only). `sendStatusUpdate` forwards the whole update.
 - Card hydration retries when the virtual scroller detaches the row.
+
+---
+
+## Velta Beam app & fan-out AGENTS §5.4.2 text (moved from root AGENTS)
+
+### 5.4.2 "Velta Beam (both online)" (was "Send directly") — built-in webxdc (#138 part 2)
+
+Renamed "Velta Beam" (manifest name, menu label, docs); internal id
+`send-direct`, folder `app/webxdc/send-direct/`, `send-direct.xdc` and the
+`prepare_builtin_xdc` name stay so existing messages/tests keep working.
+Icon: `icon.svg` (faceted V, beam spanning the arm tips) → `icon.png` (512px, cairosvg); the build script now
+packs the committed PNG. It opens as a **panel below the chat header** (in the chat-view flex flow; history shrinks, composer stays visible) (`webxdc-panel.js`
+`wantsPanel`: name "Velta Beam" or `send-direct*.xdc`), height
+`--webxdc-panel-h` (max(220px, 30dvh), capped at 45% of the chat view), no focus trap, no history entry; the ⤢
+button expands (pushes an entry; BACK collapses), ✕ closes. Expand/collapse
+only toggles classes, and reopening the open app is a no-op — the frame is
+never reloaded, so a transfer survives.
+Receiver progress: receivers broadcast `T_PROG {id, peer, name, have, n,
+done, ok}` every 1 s (and on completion); `ReceiverTracker` (transfer.js)
+gives the sender — and other receivers — a per-receiver list (percent bar,
+"done" after SHA-256) and the "N receivers" status. Silent >10 s: dropped
+if it had nothing, kept as "stale" if partway, done stays done.
+Group fan-out (docs/agents/large-file.md "Group fan-out"): `Seeder`
+(transfer.js) answers REQs from any verified piece; the source answers at
+once, other seeders after 0–250 ms jitter and drop a piece seen on the
+channel meanwhile (`noteChunk`), one send per piece per 1 s round, token
+bucket 40 pieces/s. OFFER may carry `ph` (per-piece SHA-256/128, ≤2048
+pieces) → partial seeding; without `ph` only a full verified copy seeds.
+Receivers back off exponentially (1.5 s → 12 s cap, + jitter). PROG adds
+`seed`/`src`; the sender broadcasts PROG `src` so it shows as a seeder.
+Seeders re-announce OFFER, so late joiners see "Available now" after the
+sender left. Beam is NOT on `trusted-xdc.js` (it needs no host powers).
+Tests: tests/beam-fanout.test.mjs (dedupe, jitter, rate, backoff, 1 sender
++ 3 receivers with 10% loss incl. a late joiner after the sender left).
+
+Attach menu item next to Large file: sends `app/builtin/send-direct.xdc`
+into the chat and opens it. Sources in `app/webxdc/send-direct/`
+(`transfer.js` = node-tested protocol: OFFER/REQ/CHUNK frames over the
+webxdc realtime channel, 48 KiB chunks, windowed re-requests for lossy
+gossip, pure-JS SHA-256 check; `ui.js`; `index.html`; `manifest.toml`).
+KEEP: after editing them run `node tools/build-builtin-xdc.mjs` — the .xdc
+is a reproducible STORE zip and `tests/send-direct-xdc.test.mjs` fails on a
+stale one. Receiver saves via `webxdc.sendToChat` (normal attachment) or
+Download. Host realtime wiring: docs/agents/webxdc.md.

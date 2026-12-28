@@ -794,3 +794,36 @@ contact.
     chat list for PWA peers;
   - the Tauri side (`webrtc-rs`) for PWA ↔ desktop/Android;
   - optional user-configured TURN.
+
+---
+
+## Local chat AGENTS §5.4 text (moved from root AGENTS)
+
+### 5.4 Local chat, serverless P2P (`packages/velta-p2p` + `velta-app/src-tauri/src/p2p.rs` glue + `app/js/p2p.js` + `app/js/local-chat.js`)
+
+A core-independent 1:1 end-to-end-encrypted transport between paired
+devices on the same network (iroh QUIC, relay-less, optional mDNS
+discovery). Pairing tickets, offline queues, media chunking, the
+`local-chat.js` Proxy adapter and its test pins are documented in
+docs/agents/p2p.md. KEEP: local chat is disabled by default — a fresh
+install must not open QUIC sockets or broadcast LAN beacons unasked.
+The drawer entry (navigation into the Loop view since the switches moved
+there) is also shown in the browser while the preference is on, so "Enter
+local chat…" can be turned off from the view's off-state. The on/off,
+typing and seal switches live in the Loop view (.loop-sets), KMP parity.
+Local groups (≤ 5 members, creator-signed roster, per-sender seq replay),
+the typing indicator and group media (32 MiB, streamed per online member)
+are protocol-2 features, documented in docs/agents/p2p.md. KEEP: every new
+frame goes out only through `v2_tx`/`v2_link` (a 1.4.x peer drops the session
+on a frame it does not know); group transfer ids and file names get the same
+`is_safe_transfer_id`/`sanitize_name` treatment as 1:1; a `p2pg:<gid>` chat is
+answered by the adapter and never reaches the real core.
+KEEP also: the Proxy's relay-chat fall-throughs forward the FULL argument
+list (`(t, id, ...rest)`) — an early version dropped `ids`/`{forAll}`, so
+with local chat on every message deletion in normal chats failed with
+serde `invalid type: null, expected a sequence` (fixed post-1.4.35).
+Planned (not built): an email-backed **iroh second layer** (iroh chats
+folder, "iroh" chip, live text/typing/presence with Message-ID dedup, call
+signalling) that extends this engine with a relay mode and core-contact
+links instead of patching core — read docs/iroh-layer-plan.md and
+docs/research/iroh-layer-research.md before touching p2p.rs for it.
