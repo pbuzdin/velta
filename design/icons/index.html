@@ -5560,7 +5560,7 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
 <body data-theme-focus="all" data-cat-theme="dark" data-cat-bg="panel" data-cat-ink="text">
 <p class="crumbs"><a href="/design/">← Design system</a> · <a href="/design/components/">Component preview</a> · <a href="/design/maintenance.html">Maintenance</a></p>
 <h1>Icon sheet — real sizes, themes and feedback</h1>
-<p class="sub">Generated from <span class="mono">app/js/icons.js</span> @ <span class="mono">2d0eea17</span> and <span class="mono">app/css/main.css</span> @ <span class="mono">06d6baf0</span> (app v1.5.17, 2026-12-28). KMP icons are generated from the same <span class="mono">P</span> map (<span class="mono">VeltaIcons.kt</span>), so glyph geometry here applies to both web and KMP. Real mockups below use app classes and full main.css rules, measured in headless Chromium at DPR 1. Regenerate on the website branch: <span class="mono">node tools/gen-icon-sheet.mjs /path/to/master</span>.</p>
+<p class="sub">Generated from <span class="mono">app/js/icons.js</span> @ <span class="mono">c51846d2</span> and <span class="mono">app/css/main.css</span> @ <span class="mono">06d6baf0</span> (app v1.5.17, 2026-12-28). KMP icons are generated from the same <span class="mono">P</span> map (<span class="mono">VeltaIcons.kt</span>), so glyph geometry here applies to both web and KMP. Real mockups below use app classes and full main.css rules, measured in headless Chromium at DPR 1. Regenerate on the website branch: <span class="mono">node tools/gen-icon-sheet.mjs /path/to/master</span>.</p>
 <div class="jump-banner">Feedback: click any <b>size cell</b>, <b>measured usage chip</b>, or <b>mockup icon → + note</b> to tag and annotate. Entries save in this browser (localStorage) until you click <b>Copy Markdown</b> in the bottom bar — paste that report back in chat (it includes your DPR and viewport). Compare at 100% browser zoom for true 1× stroke weight. Brand marks are prefixed ★ in measured chips.</div>
 
 <div class="topbar">
@@ -5584,7 +5584,7 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
   </span>
   <label class="check-lbl"><input type="checkbox" id="cross-toggle"> center crosshair</label>
 </div>
-<p class="toc-links" style="margin-top:10px"><a href="#ladder">Size ladder</a> · <a href="#surfaces">In-context surfaces (8)</a> · <a href="#pairs">Duplicates &amp; brand comparisons (9)</a> · <a href="#catalog">All glyphs (102)</a></p>
+<p class="toc-links" style="margin-top:10px"><a href="#ladder">Size ladder</a> · <a href="#surfaces">In-context surfaces (8)</a> · <a href="#pairs">Duplicates &amp; brand comparisons (9)</a> · <a href="#catalog">All glyphs (100)</a></p>
 
 <h2 id="ladder">Icon size ladder — <code>--ico-1</code>…<code>--ico-5</code></h2>
 <p class="muted note-p">House style: 24×24 viewBox, fill none, stroke currentColor, stroke-width 2, round caps + joins (<code>icons.js:7</code>). Because stroke scales with the viewBox, most ladder steps land on fractional CSS pixels at 1× DPR (1.17px at 14px, 1.83px at 22px). main.css has 75 icon <code>svg</code> width rules: 29 use <code>--ico</code> tokens and 46 use raw values (including 9px admin shield, 15px, 18px, 28px, non-square 20×19 dash badge and 17×12 tick box).</p>
@@ -8727,82 +8727,6 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
     <details class="metrics"><summary>Geometry bbox W×H (paths, excl. stroke) & center offset vs box center</summary><table><thead><tr><th>box</th><th>bbox W×H</th><th>stroke</th><th>center offset x,y</th></tr></thead><tbody><tr><td>14px</td><td>10.5×11.6px</td><td>1.17px</td><td>0.00, -0.02px</td></tr><tr><td>16px</td><td>12.0×13.3px</td><td>1.33px</td><td>0.00, -0.02px</td></tr><tr><td>18px</td><td>13.5×15.0px</td><td>1.50px</td><td>0.00, -0.02px</td></tr><tr><td>20px</td><td>15.0×16.6px</td><td>1.67px</td><td>0.00, -0.02px</td></tr><tr><td>22px</td><td>16.5×18.3px</td><td>1.83px</td><td>0.00, -0.02px</td></tr><tr><td>24px</td><td>18.0×19.9px</td><td>2.00px</td><td>0.00, -0.03px</td></tr><tr><td>26px</td><td>19.5×21.6px</td><td>2.17px</td><td>0.00, -0.03px</td></tr></tbody></table></details>
     <div class="used-block"><div class="used-title">Measured in real contexts <span class="muted">(min contrast across themes; click to review)</span></div><div class="usage-list"><button type="button" class="usage-chip fb-usage" data-fb-icon="notifications" data-fb-size="20×20px box" data-fb-context="Drawer rows (`.drawer-details summary` and `.ctx-item`)" data-fb-detail="dark: 20×20px box, stroke 1.667px, center offset (0, -0.02) / 20×20px box, stroke 1.667px, center offset (0, -0.02) (contrast 5.23:1); light: 20×20px box, stroke 1.667px, center offset (0, -0.02) / 20×20px box, stroke 1.667px, center offset (0, -0.02) (contrast 5.56:1); brutal: 20×20px box, stroke 1.667px, center offset (0, -0.02) / 20×20px box, stroke 1.667px, center offset (0, -0.02) (contrast 5.53:1)" title="Click to review this usage: Drawer rows (`.drawer-details summary` and `.ctx-item`) — 20×20px box, 1.667px stroke">Drawer rows · <b>20×20</b> · s 1.667 · 5.2:1 min</button></div></div>
   </article>
-<article class="cat-card" id="icon-downloadTray" data-cat-text="downloadtray p.downloadtray p " data-icon-id="downloadTray">
-    <div class="cat-head">
-      <div><a class="hash" href="#icon-downloadTray" title="Direct link to P.downloadTray">#</a><strong class="cat-name">P.downloadTray</strong><span class="cat-sub">viewBox 24×24</span></div>
-      <button type="button" class="mini-btn fb-open" data-fb-icon="downloadTray" data-fb-size="all sizes" data-fb-context="General / whole glyph">+ note</button>
-    </div>
-    
-    <div class="size-strip"><button type="button" class="size-cell fb-cell" data-fb-icon="downloadTray" data-fb-size="14px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadTray at 14px (--ico-1)">
-      <span class="icon-box" style="--sz:14px"><svg data-fbicon="downloadTray" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px;" data-size="14" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 15v4h14v-4"/></svg></span>
-      <span class="px-lbl">14px</span>
-      <span class="st-lbl">s 1.17</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadTray" data-fb-size="16px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadTray at 16px (--ico-2)">
-      <span class="icon-box" style="--sz:16px"><svg data-fbicon="downloadTray" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px;" data-size="16" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 15v4h14v-4"/></svg></span>
-      <span class="px-lbl">16px</span>
-      <span class="st-lbl">s 1.33</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadTray" data-fb-size="18px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadTray at 18px">
-      <span class="icon-box" style="--sz:18px"><svg data-fbicon="downloadTray" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;" data-size="18" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 15v4h14v-4"/></svg></span>
-      <span class="px-lbl">18px</span>
-      <span class="st-lbl">s 1.50</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadTray" data-fb-size="20px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadTray at 20px (--ico-3)">
-      <span class="icon-box" style="--sz:20px"><svg data-fbicon="downloadTray" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;" data-size="20" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 15v4h14v-4"/></svg></span>
-      <span class="px-lbl">20px</span>
-      <span class="st-lbl">s 1.67</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadTray" data-fb-size="22px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadTray at 22px (--ico-4)">
-      <span class="icon-box" style="--sz:22px"><svg data-fbicon="downloadTray" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:22px;height:22px;" data-size="22" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 15v4h14v-4"/></svg></span>
-      <span class="px-lbl">22px</span>
-      <span class="st-lbl">s 1.83</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadTray" data-fb-size="24px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadTray at 24px">
-      <span class="icon-box" style="--sz:24px"><svg data-fbicon="downloadTray" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:24px;height:24px;" data-size="24" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 15v4h14v-4"/></svg></span>
-      <span class="px-lbl">24px</span>
-      <span class="st-lbl">s 2.00</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadTray" data-fb-size="26px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadTray at 26px (--ico-5)">
-      <span class="icon-box" style="--sz:26px"><svg data-fbicon="downloadTray" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:26px;height:26px;" data-size="26" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 15v4h14v-4"/></svg></span>
-      <span class="px-lbl">26px</span>
-      <span class="st-lbl">s 2.17</span>
-    </button></div>
-    <details class="metrics"><summary>Geometry bbox W×H (paths, excl. stroke) & center offset vs box center</summary><table><thead><tr><th>box</th><th>bbox W×H</th><th>stroke</th><th>center offset x,y</th></tr></thead><tbody><tr><td>14px</td><td>8.2×8.8px</td><td>1.17px</td><td>0.00, -0.29px</td></tr><tr><td>16px</td><td>9.3×10.0px</td><td>1.33px</td><td>0.00, -0.33px</td></tr><tr><td>18px</td><td>10.5×11.3px</td><td>1.50px</td><td>0.00, -0.38px</td></tr><tr><td>20px</td><td>11.7×12.5px</td><td>1.67px</td><td>0.00, -0.42px</td></tr><tr><td>22px</td><td>12.8×13.8px</td><td>1.83px</td><td>0.00, -0.46px</td></tr><tr><td>24px</td><td>14.0×15.0px</td><td>2.00px</td><td>0.00, -0.50px</td></tr><tr><td>26px</td><td>15.2×16.3px</td><td>2.17px</td><td>0.00, -0.54px</td></tr></tbody></table></details>
-    <div class="used-block"><div class="used-title">Measured in real contexts <span class="muted">(min contrast across themes; click to review)</span></div><div class="usage-list"><span class="muted small">No matched in-context probe above — compare sizes in the strip below.</span></div></div>
-  </article>
-<article class="cat-card" id="icon-downloadBar" data-cat-text="downloadbar p.downloadbar p " data-icon-id="downloadBar">
-    <div class="cat-head">
-      <div><a class="hash" href="#icon-downloadBar" title="Direct link to P.downloadBar">#</a><strong class="cat-name">P.downloadBar</strong><span class="cat-sub">viewBox 24×24</span></div>
-      <button type="button" class="mini-btn fb-open" data-fb-icon="downloadBar" data-fb-size="all sizes" data-fb-context="General / whole glyph">+ note</button>
-    </div>
-    
-    <div class="size-strip"><button type="button" class="size-cell fb-cell" data-fb-icon="downloadBar" data-fb-size="14px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadBar at 14px (--ico-1)">
-      <span class="icon-box" style="--sz:14px"><svg data-fbicon="downloadBar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px;" data-size="14" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><rect x="4" y="17" width="16" height="4" rx="1"/></svg></span>
-      <span class="px-lbl">14px</span>
-      <span class="st-lbl">s 1.17</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadBar" data-fb-size="16px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadBar at 16px (--ico-2)">
-      <span class="icon-box" style="--sz:16px"><svg data-fbicon="downloadBar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px;" data-size="16" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><rect x="4" y="17" width="16" height="4" rx="1"/></svg></span>
-      <span class="px-lbl">16px</span>
-      <span class="st-lbl">s 1.33</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadBar" data-fb-size="18px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadBar at 18px">
-      <span class="icon-box" style="--sz:18px"><svg data-fbicon="downloadBar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;" data-size="18" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><rect x="4" y="17" width="16" height="4" rx="1"/></svg></span>
-      <span class="px-lbl">18px</span>
-      <span class="st-lbl">s 1.50</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadBar" data-fb-size="20px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadBar at 20px (--ico-3)">
-      <span class="icon-box" style="--sz:20px"><svg data-fbicon="downloadBar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px;" data-size="20" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><rect x="4" y="17" width="16" height="4" rx="1"/></svg></span>
-      <span class="px-lbl">20px</span>
-      <span class="st-lbl">s 1.67</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadBar" data-fb-size="22px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadBar at 22px (--ico-4)">
-      <span class="icon-box" style="--sz:22px"><svg data-fbicon="downloadBar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:22px;height:22px;" data-size="22" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><rect x="4" y="17" width="16" height="4" rx="1"/></svg></span>
-      <span class="px-lbl">22px</span>
-      <span class="st-lbl">s 1.83</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadBar" data-fb-size="24px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadBar at 24px">
-      <span class="icon-box" style="--sz:24px"><svg data-fbicon="downloadBar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:24px;height:24px;" data-size="24" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><rect x="4" y="17" width="16" height="4" rx="1"/></svg></span>
-      <span class="px-lbl">24px</span>
-      <span class="st-lbl">s 2.00</span>
-    </button><button type="button" class="size-cell fb-cell" data-fb-icon="downloadBar" data-fb-size="26px (ladder)" data-fb-context="Size ladder (standalone)" title="Click to leave feedback on downloadBar at 26px (--ico-5)">
-      <span class="icon-box" style="--sz:26px"><svg data-fbicon="downloadBar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:26px;height:26px;" data-size="26" aria-hidden="true" focusable="false"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><rect x="4" y="17" width="16" height="4" rx="1"/></svg></span>
-      <span class="px-lbl">26px</span>
-      <span class="st-lbl">s 2.17</span>
-    </button></div>
-    <details class="metrics"><summary>Geometry bbox W×H (paths, excl. stroke) & center offset vs box center</summary><table><thead><tr><th>box</th><th>bbox W×H</th><th>stroke</th><th>center offset x,y</th></tr></thead><tbody><tr><td>14px</td><td>9.3×9.9px</td><td>1.17px</td><td>0.00, 0.29px</td></tr><tr><td>16px</td><td>10.7×11.3px</td><td>1.33px</td><td>0.00, 0.33px</td></tr><tr><td>18px</td><td>12.0×12.8px</td><td>1.50px</td><td>0.00, 0.38px</td></tr><tr><td>20px</td><td>13.3×14.2px</td><td>1.67px</td><td>0.00, 0.42px</td></tr><tr><td>22px</td><td>14.7×15.6px</td><td>1.83px</td><td>0.00, 0.46px</td></tr><tr><td>24px</td><td>16.0×17.0px</td><td>2.00px</td><td>0.00, 0.50px</td></tr><tr><td>26px</td><td>17.3×18.4px</td><td>2.17px</td><td>0.00, 0.54px</td></tr></tbody></table></details>
-    <div class="used-block"><div class="used-title">Measured in real contexts <span class="muted">(min contrast across themes; click to review)</span></div><div class="usage-list"><span class="muted small">No matched in-context probe above — compare sizes in the strip below.</span></div></div>
-  </article>
 <article class="cat-card" id="icon-wsTransport" data-cat-text="wstransport p.wstransport p " data-icon-id="wsTransport">
     <div class="cat-head">
       <div><a class="hash" href="#icon-wsTransport" title="Direct link to P.wsTransport">#</a><strong class="cat-name">P.wsTransport</strong><span class="cat-sub">viewBox 24×24</span></div>
@@ -10132,7 +10056,7 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
     var lines = [];
     lines.push('## Icon review feedback');
     lines.push('');
-    lines.push('- Source: app/js/icons.js @ 2d0eea17, app/css/main.css @ 06d6baf0, app v1.5.17');
+    lines.push('- Source: app/js/icons.js @ c51846d2, app/css/main.css @ 06d6baf0, app v1.5.17');
     lines.push('- Page: ' + PAGE_URL + ' · devicePixelRatio: ' + window.devicePixelRatio + ' · viewport: ' + window.innerWidth + 'x' + window.innerHeight);
     lines.push('- Items: ' + entries.length);
     lines.push('');
@@ -10181,7 +10105,7 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
     download('velta-icon-feedback.md', buildMarkdown(), 'text/markdown;charset=utf-8');
   });
   document.getElementById('fb-dl-json').addEventListener('click', function () {
-    download('velta-icon-feedback.json', JSON.stringify({ source: { icons: '2d0eea17', css: '06d6baf0', version: '1.5.17' }, url: PAGE_URL, dpr: window.devicePixelRatio, items: entries }, null, 2), 'application/json');
+    download('velta-icon-feedback.json', JSON.stringify({ source: { icons: 'c51846d2', css: '06d6baf0', version: '1.5.17' }, url: PAGE_URL, dpr: window.devicePixelRatio, items: entries }, null, 2), 'application/json');
   });
   document.getElementById('fb-clear').addEventListener('click', function () {
     if (!entries.length) return;
