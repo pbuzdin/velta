@@ -17,9 +17,20 @@ Velta shares one web frontend (`app/`) between:
 - **Linux desktop** — the same Tauri 2 app with `deltachat-rpc-server` bundled as a sidecar; x86_64 packages (Debian, AppImage, Arch) need glibc 2.36 or newer and do not self-update yet — see [Install](#install).
 - **Android mobile** — the same Tauri 2 app, but the Delta Chat core runs in-process inside the APK. A foreground service keeps sync (and notifications) running after the app is backgrounded.
 - **Browser/PWA** — the same frontend as a static site with a WebAssembly build of the Delta Chat core in the tab. Mail rides a WebSocket proxy on a chatmail relay (the PWA origin and the proxy host can differ). A public build lives at [velta.cc/web](https://velta.cc/web); host your own: [docs/pwa-self-host.md](docs/pwa-self-host.md), one-command proxy: [docs/deploy-pwa-websocket-proxy.md](docs/deploy-pwa-websocket-proxy.md). Serving `app/` without the wasm dist falls back to a mock core (UI smoke test).
-- **Command line and terminal UI** (`packages/velta-cli`, #928) — the `velta` binary links the Delta Chat core in-process, with no sidecar and no JSON-RPC hop. It lists accounts, chats and messages, sends (files and images included), streams core events, draws invite QR codes, and opens a two-pane terminal UI (`velta tui`). A profile can come from the desktop app's directory (`--data-dir`), from `--desktop-profile`, or be transferred from the phone app by scanning the CLI's QR or by a LAN tap with a 6-digit code, and the CLI keeps its own profile and keyring by default. Inline image previews are an opt-in build feature (`--features graphics`). Prebuilt releases use independent `cli-v*` tags (the newest one; `velta update` self-updates from them and `velta update --rollback` puts the previous binary back) on GitHub Releases for Windows x86_64, Linux x86_64, macOS Apple Silicon and Android arm64 (Termux). Install: Homebrew formula `brew install pbuzdin/velta/velta-cli` (macOS Apple Silicon and Linux x86_64, from the `pbuzdin/homebrew-velta` tap), Windows Scoop (`scoop bucket add pbuzdin https://github.com/pbuzdin/scoop-bucket` then `scoop install velta-cli`, bucket `pbuzdin/scoop-bucket`), or the GitHub Pages APT repositories in [pbuzdin/velta-packages](https://github.com/pbuzdin/velta-packages) for Linux x86_64 (`.../linux ./`) and Termux arm64 (`.../termux ./`); `.deb` packages are also attached to each release. Details and all commands: [packages/velta-cli/README.md](packages/velta-cli/README.md).
+- **Command line and terminal UI** (`packages/velta-cli`, #928) — the `velta` binary links the Delta Chat core in-process, with no sidecar and no JSON-RPC hop. It lists accounts, chats and messages, sends (files and images included), streams core events, draws invite QR codes, and opens a two-pane terminal UI (`velta tui`). A profile can come from the desktop app's directory (`--data-dir`), from `--desktop-profile`, or be transferred from another Velta device (phone or desktop) by scanning the CLI's QR or by a LAN tap with a 6-digit code, and the CLI keeps its own profile and keyring by default. Inline image previews are an opt-in build feature (`--features graphics`). Prebuilt releases use independent `cli-v*` tags (the newest one; `velta update` self-updates from them and `velta update --rollback` puts the previous binary back) on GitHub Releases for Windows x86_64, Linux x86_64, macOS Apple Silicon and Android arm64 (Termux). Install: Homebrew formula `brew install pbuzdin/velta/velta-cli` (macOS Apple Silicon and Linux x86_64, from the `pbuzdin/homebrew-velta` tap), Windows Scoop (`scoop bucket add pbuzdin https://github.com/pbuzdin/scoop-bucket` then `scoop install velta-cli`, bucket `pbuzdin/scoop-bucket`), or the GitHub Pages APT repositories in [pbuzdin/velta-packages](https://github.com/pbuzdin/velta-packages) for Linux x86_64 (`.../linux ./`) and Termux arm64 (`.../termux ./`); `.deb` packages are also attached to each release. Details and all commands: [packages/velta-cli/README.md](packages/velta-cli/README.md).
 
 The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat core](https://github.com/chatmail/core) at version `2.73.0`, vendored in `core/` and carried with Velta's patch series: 398 quilt operations across 55 files, in patches #10 onwards (relay controls, encryption at rest, reply-thread and stall fixes, transfer and sync additions), applied and verified by `tools/apply-core-patches.py` — what each patch does lives in [VENDORISSUES.MD](VENDORISSUES.MD). The wasm build carries its own small forward-port series (`tools/apply-wasm-core-patches.py`). JSON-RPC is the only core contract across shells ([docs/json-rpc-contract.md](docs/json-rpc-contract.md)).
+
+## Unreleased on master
+
+Master is still at the released version numbers — Tauri `1.5.17`, KMP `1.1.2-preview` (desktop package `1.1.2`), CLI `1.0.3`, core `2.73.0` (398 quilt ops across 55 files) — and **no release has shipped since `v1.5.17` / `kmp-1.1.2-preview` (2026-12-27) and `cli-v1.0.3`**. The items below are on `master` only; they are not in the GitHub release downloads yet. Engineering detail lives in [docs/agents/release-history.md](docs/agents/release-history.md).
+
+- **Android UnifiedPush wake reliability (Tauri #999, KMP #998)** — a push now runs its fetch inside a one-shot `JobScheduler` `PushFetchJob` (job id `0x564E`, expedited on Android 12+ with immediate-deadline fallback, network required) instead of a fire-and-forget thread/coroutine on the push service: UnifiedPush's connector releases its wake lock and unbinds ~5 s after `onMessage` returns, which used to leave a cold 20–30 s fetch running unfrozen/unprotected in a cached process. Tauri runs one blocking `background_fetch_once(true)` under a partial wake lock and **runs push fetches even with Use background connection off**; push freshness (`last_push_ms`, the 6 h health window that disarms the 15-min `BackgroundFetchJob` fallback and stops `CoreService`) is now stamped **only after a completed fetch**, never on push receipt, so a frozen or failed wake no longer marks push "healthy" for 6 h. KMP push wake-ups likewise run with `push = true` past the `SkipOff` background-off gate (periodic background wakes still skip). Fallback resumes when push goes stale or fails.
+- **LAN 6-digit profile copy UX (Tauri sender + CLI/TUI receiver, #1005)** — works between any two devices on the same Wi-Fi (PC → phone/tablet, phone → PC, PC → PC), not just phone → PC. On master, Tauri's **Profile management → Second device** sender view keeps an always-visible nearby section (**Send to a nearby device with a 6-digit code**, live device-count hint and **Rescan** button; scanner polling recovers from an initial scan failure instead of dying until tab re-entry). Tapping a device builds one persistent flow card whose `role="status"` banner updates through connecting/confirm/waiting/sending/done/error while the **6-digit code stays mounted and visible**; Done stays open with a completion banner and **Done** button instead of auto-closing on a toast, and errors show a reason banner with **Try again**. CLI and TUI receiver prompts now name the actual sender (`tap.sender_name`) instead of "your phone", print a framed code block, and the TUI keeps the PIN visible after local approval (`Confirmed here — waiting for …`). These CLI receiver changes are also unreleased (still ahead of `cli-v1.0.3`).
+- **Icon set consolidation and Biticon QR (#1027, #1028, #1032, #1035, #1039)** — `P` in `app/js/icons.js` and generated KMP `VeltaIcons.kt` went from 104 to **90 canonical glyphs** via icon-sheet review: `loop`/`dash` placeholders now hydrate to the brand marks `LOOP_SVG`/`DASH_SVG` (both outside `P`), `check` → `tick1`, `playDiag`/`videoPlay` → `playFilled`, `downloadTray`/`downloadBar` removed (drawer rows use `notifications`/`download`/`smileyOutline`), `otherRelay` → `wsTransport`, `dotsVertical` → `dotsVerticalLg`, `imageQuality` → outline `photo`, `openExternal` → `openLink`, `markRead` → `tick2`, `bell` → `notifications`, `relaySend` → `send`. `qr` and `invite` share one new **Biticon Outlined Icons** QR glyph (MIT, by bitcoindesign, 16 `<rect>`s with a 2-unit margin; attribution in `velta-kmp/THIRD_PARTY.md`).
+- **RPC round-trip tracer and #799 wrap-up (#1013)** — `node tools/rpc-screen-trace.mjs` drives the real `JsonRpcCore` against a scripted core in `new` (paging ops present) and `old` (`-32601` fallback, failed probe counted) modes, reporting round trips, UTF-8 request/response bytes and median `JSON.parse` ms (`tests/rpc-screen-trace.test.mjs` pins the method sequences). `docs/json-rpc-contract.md` ("Round trips, payload size and binary data (#799)") records the measurements, the remaining full-list fetches, a binary-data audit and the decision **not** to adopt a binary RPC encoding. PR #1014 fixed `rpc-methods-exist` reading Kotlin source paths with Windows backslashes.
+
+Already live or on master docs (outside app binary releases): the Termux APT README changes (#1001, #1007, #1009) and the velta.cc CLI news-post updates (#1002, #1003, #1004, #1006, #1008 on `website`) are already published — the arm64-only `apt`-based Termux command creates `…/etc/apt/sources.list.d` first and runs `apt update && apt install -y velta-cli` directly, avoiding missing-directory errors, `pacman`/`proot` wrong prefixes and `pkg`'s `select_mirror` precheck abort. The public icon review sheet at https://velta.cc/design/icons/ is also already live on `website` (#1026, refreshed by #1029/#1031/#1034/#1037/#1040, with candidate pickers #1033/#1036/#1038 that drove the icon merges above); the `/design/` token/component pages themselves are still on their older v1.5.1 content pending open PR #1024 (conflict resolved, not yet merged).
 
 ## Screenshots
 
@@ -660,7 +671,12 @@ management…** row in the settings list.
   fastest-answering one automatically and keeps adding relays in the
   background.
 - **Second device** — moves a profile between devices over the LAN using the
-  core's backup transfer.
+  core's backup transfer, and on Tauri also offers the 6-digit-code LAN copy
+  card (**Send to a nearby device with a 6-digit code**, works with another
+  Tauri phone/desktop or `velta receive` in the CLI/TUI on the same Wi-Fi).
+  On master after 1.5.17 (#1005) that sender section stays visible when no
+  device is found yet (with **Rescan**) and keeps the 6-digit code on screen
+  through confirmation/sending with an explicit Done/Try again card.
 - **Old device** shows a QR (its `provide_backup` offer, rendered as the
   design card with the Velta logo) and waits.
 - **New device** taps **Receive a profile on this device…**, scans or pastes
@@ -1162,8 +1178,10 @@ ships a few emoji placeholders.
 A drawer section carries the full set of notification switches:
 **Notifications** (master), **Replies only** (skip the rest), **Show message content**, **System notification for new
 messages**, **Calls**, and — on Android — **Vibration**, **In-chat sounds**,
-**Use background connection** (the periodic background fetch; off means
-messages arrive when you open Velta) and **Force background connection**
+**Use background connection** (continuous foreground-service and periodic
+background sync; off means messages otherwise arrive when you open Velta —
+registered UnifiedPush push wake-ups still fetch on Android even with it off)
+and **Force background connection**
 (asks Android for battery exemption so background fetching survives Doze).
 Per-chat muting lives in each chat's info sheet. Incoming-message
 notifications mirror the official client's conversation
@@ -1215,9 +1233,20 @@ state, lets you pick among several installed push apps or turn push off
 push support and when the last push arrived, and links to ntfy when no
 push app is installed. The relay-side
 notifier must support `webpush:` push tokens (stock chatmail deployments
-with the notifier enabled do). In the shipped implementation the foreground
-service stays on, so UnifiedPush is an instant-fetch booster rather than a
-battery saver. A push-only mode that can stop that service is not implemented.
+with the notifier enabled do). When push is healthy — selected distributor,
+not opted out, registration not failed, endpoint present and the **last
+completed push fetch** within 6 hours — Velta cancels the 15-minute
+`BackgroundFetchJob` fallback and stops the persistent `CoreService` once no
+push wake is in flight (a one-shot job at the 6-hour freshness boundary
+restores the fallbacks if push goes stale). Push-only fetch is real here:
+a push wake runs its own one-shot `JobScheduler` job (`PushFetchJob`, job id
+`0x564E`) under a partial wake lock and calls `background_fetch_once(true)`,
+which runs even with **Use background connection** off. On **master after
+1.5.17** (#999, not in the v1.5.17 APK) `last_push_ms` is stamped only after
+that fetch completes instead of on push receipt (1.5.17 stamped before
+fetching, which could stop `CoreService` mid-morning-fetch and mark a frozen
+fetch "healthy" for 6 h), and the wake job plus wake lock keeps the process
+unfrozen after UnifiedPush's connector unbinds ~5 s after delivery.
 
 **Web Push (browser PWA):** in the browser app, **Push notifications** in
 the drawer has a switch "Notify me when Velta is closed". Turning it on asks
@@ -1829,7 +1858,7 @@ by value with their integration notes — lives in
 │       └── src/
 │           ├── lib.rs          # Tauri commands + Android in-process core (plaintext storage conversion retired #916)
 │           ├── sidecar.rs      # Windows/macOS rpc-server spawn + JSON-RPC routing
-│           ├── push.rs         # UnifiedPush JNI (endpoint, wakeup, status)
+│           ├── push.rs         # UnifiedPush JNI (endpoint, PushFetchJob pushFetchBlocking/stopFetch, status)
 │           ├── db_key.rs       # DEK custody, startup prepare and legacy standard upgrade (#916)
 │           ├── standard_migration.rs # legacy cutover sweep and recovery (#889; conversion to plaintext retired #916)
 │           ├── log.rs          # bounded logger; default off; boot: always writes
@@ -1842,6 +1871,7 @@ by value with their integration notes — lives in
 │   └── android-arm64/
 ├── docs/pwa-self-host.md       # host your own wasm PWA; clone branch pwa-dist
 ├── tools/                      # icon generation, WSL APK build/sign helpers,
+│                               # rpc-screen-trace.mjs (RPC round-trip tracer, #1013),
 │                               # serve-dev.py (no-cache static server for app/)
 ├── signing/                    # local signing keystore (untracked)
 └── core/                       # Vendored Delta Chat core Rust workspace
@@ -1862,7 +1892,7 @@ is hand-rolled for Velta.
 | [Tauri 2](https://github.com/tauri-apps/tauri) | Desktop/Android shell, deep links, sidecar process | [tauri-apps/tauri](https://github.com/tauri-apps/tauri) |
 | [Delta Chat core 2.73.0](https://github.com/chatmail/core) | The messaging engine (Rust): contacts, chats, e2e crypto, IMAP/SMTP | [chatmail/core](https://github.com/chatmail/core) |
 The JS library is vendored under `app/vendor/` (no bundler, no `node_modules`
-at runtime). UI icons are individual SVGs from [SVG Repo](https://www.svgrepo.com/).
+at runtime). UI icons are individual SVGs mostly from [SVG Repo](https://www.svgrepo.com/), except the `qr`/`invite` glyph which is [Biticon Outlined Icons](https://github.com/bitcoindesign/bitcoin-icons) by bitcoindesign (MIT; full license in `velta-kmp/THIRD_PARTY.md`); the `loop`/`dash` marks are the `LOOP_SVG`/`DASH_SVG` brand marks in `app/js/icons.js`.
 
 </details>
 

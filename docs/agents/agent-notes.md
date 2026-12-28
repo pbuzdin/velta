@@ -650,3 +650,46 @@ do-not-regress rules; dates mark when the lesson was learned.
   `cli-*` releases: GitHub has one `/releases/latest` slot per repo, and desktop
   `releases/latest/download/latest.json` + `version.txt` update checks break
   if a CLI or KMP release takes it (this is what happened to `cli-v1.0.1`).
+
+- **Canonical icon set after icon-sheet review (2026-12-28, #1027–#1039)** —
+  `P` (`app/js/icons.js`) and `VeltaIcons.kt` hold 90 glyphs; pruned aliases
+  must NOT be re-added (`tests/icons.test.mjs` pins them undefined):
+  `dash`/`loop`/`check`/`playDiag`/`videoPlay`/`downloadTray`/`downloadBar`/
+  `bell`/`markRead`/`otherRelay`/`dotsVertical`/`openExternal`/`imageQuality`/
+  `relaySend`. Brand marks `LOOP_SVG` and `DASH_SVG` live outside `P` and are
+  filled — `data-icon="loop"`/`"dash"` placeholders must go through
+  `hydrateIcons` (replaced to `LOOP_SVG`/`DASH_SVG`), never `P.loop`/`P.dash`.
+  `qr`/`invite` share one Biticon MIT `QR_GLYPH` (`P.invite === P.qr`, 16
+  `<rect>`s, no `<g transform>`); keep Biticon license in
+  `velta-kmp/THIRD_PARTY.md` when touching it. KMP `ChatMenu.kt` maps legacy
+  model keys `"bell"`/`"markRead"` to `VeltaIcons.notifications`/`tick2` —
+  keep model keys stable even when icon fields rename. Always regenerate
+  `VeltaIcons.kt` with `node tools/gen-kmp-icons.mjs` (never hand-edit).
+
+- **Android push wake must run in a JobScheduler job, never on the push
+  service scope (2026-12-28, Tauri #999, KMP #998)** — UnifiedPush's connector
+  drops its wake lock when `onMessage` returns and unbinds ~5 s later, so a
+  20–30 s cold fetch launched and forgotten on a service/model scope gets
+  frozen or killed. Both shells hand wake-ups to a one-shot `PushFetchJob`
+  (job id `0x564E` in both — two DIFFERENT classes: `org.velta.PushFetchJob`
+  in Tauri `gen/android`, `org.velta.kmp.core.PushFetchJob` in KMP). Push
+  fetches call `background_fetch_once(true)` / `catchUpFetch(..., push = true)`
+  so "Use background connection" off never blocks push delivery (only
+  periodic wakes skip `SkipOff` / fallback). Tauri rule: never stamp
+  `last_push_ms` before fetching — commit it in `endWake` only after a
+  successful fetch, otherwise a frozen fetch self-certifies push "healthy"
+  for 6 h and disarms the `BackgroundFetchJob`/FGS fallback. Keep `beginWake`
+  /`endWake` paired in `try/finally` so wake count and partial wake lock never
+  leak on exceptions. Do not document or cherry-pick open follow-ups (#1000)
+  as landed until merged.
+
+- **LAN 6-digit sender flow card must keep PIN visible and never auto-close
+  on done (2026-12-28, #1005)** — on Tauri `lan-transfer-send.js` / `app.js`,
+  update banner text via `lanBannerModel` (`role="status" aria-live="polite"`);
+  do NOT rebuild the card per phase or remove the 6-digit code node during
+  `confirm`/`waiting-peer` (users still read it on the peer screen). `done`
+  stays open with explicit **Done**; `error` offers **Try again** back to the
+  nearby list. Nearby section stays visible with **Rescan** and its poll
+  timer starts even when initial scan start throws. CLI/TUI receiver prompts
+  must interpolate `tap.sender_name` (senders can be PC, tablet or phone) —
+  never re-hardcode "your phone".

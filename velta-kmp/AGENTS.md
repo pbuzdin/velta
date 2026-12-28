@@ -61,6 +61,7 @@ composeApp/src/
   androidMain/   MainActivity (FragmentActivity: BiometricPrompt; NO registered-launcher
                  startActivityForResult — 16-bit crash, use startActivity + AppHolder),
                  AppHolder (process-wide model), VeltaForegroundService, push/VeltaPushService,
+                 core/PushFetchJob (one-shot UnifiedPush fetch job, #998),
                  scan/ScanActivity (CameraX + ZXing), VeltaKeystore + VeltaLock (app lock,
                  dbkey.wrap + dbkey.bio + dbkey.pin.wrap), RpcShim (JNI), CorePlatform impl, MediaAndroid,
                  AndroidIncomingNotifier (conversation notifications)
@@ -535,7 +536,8 @@ never run Gradle on the Windows side.
   avatar, identity fingerprint, bot flag), then memberCount (fullChat
   contactIds) and lastSeen (contact fetch) land async. The whole info
   zone opens the Profile screen; the right-edge button is the web's
-  chat-menu dots (dotsVertical) for ALL chats — groups had no header
+  chat-menu dots (`VeltaIcons.dotsVerticalLg` since #1032 — `dotsVertical`
+  removed from `VeltaIcons.kt`) for ALL chats — groups had no header
   entry point before. 1:1 voice and video calls are chat-menu actions
   (`startCall`); the header stays the menu dots.
   Search in chat is the header search button (and a tapped #hashtag):
