@@ -4,10 +4,12 @@
 // generated outputs and/or app/locales/*.json, resolve those mechanically
 // (3-way JSON merge for locales, re-running the real generators) and push a
 // merge commit. Never force-pushes, never resolves source-code conflicts,
-// never touches fork branches or draft PRs. Human PRs opt in with the
+// never touches fork branches or draft PRs. PRs that change tools/ or
+// .github/ are skipped, and generators run the trusted master copies with
+// tokens and git credentials stripped from their environment. Human PRs opt in with the
 // `auto-update` label or via workflow_dispatch with a PR number.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -86,23 +88,87 @@ export function selectCandidates(prs, { owner, onlyPr = "" } = {}) {
   });
 }
 
-const git = (cwd, args, { check = true } = {}) => {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+// actions/checkout runs with persist-credentials: false, so network git
+// commands (fetch, push) authenticate per invocation with GH_TOKEN via a
+// one-shot credential helper. The token is read from the environment by the
+// helper, never placed on the command line, and generators never see it.
+const GIT_AUTH_ARGS = [
+  "-c", "credential.helper=",
+  "-c", "credential.helper=!f() { echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f",
+];
+
+const git = (cwd, args, { check = true, auth = false, env } = {}) => {
+  const r = spawnSync("git", [...(auth ? GIT_AUTH_ARGS : []), ...args], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    ...(env ? { env } : {}),
+  });
   if (check && r.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed (${r.status}): ${(r.stderr || r.stdout || "").trim()}`);
   }
   return r;
 };
 
+// Paths a PR may not change if the bot is to regenerate and push for it:
+// the generators/bot themselves and the workflows.
+export const isProtectedPath = (p) =>
+  p === "tools" || p.startsWith("tools/") || p === ".github" || p.startsWith(".github/");
+
+// Files the PR branch changed since it diverged from master (three-dot), so
+// master-side changes to tools/ (which trigger this workflow) do not count.
+export function prProtectedChanges(repoRoot, headRef, baseRef = "origin/master") {
+  const r = git(repoRoot, ["diff", "--name-only", "--no-renames", "-z", `${baseRef}...${headRef}`]);
+  return (r.stdout || "").split("\0").filter(Boolean).filter(isProtectedPath);
+}
+
+const CREDENTIAL_ENV_RE = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|ASKPASS|^GIT_CONFIG|^ACTIONS_ID_TOKEN|^ACTIONS_RUNTIME/i;
+
+// Environment for generator child processes: no GitHub tokens, no other
+// credential-looking variables, and no stored git credentials.
+export function generatorEnv(env = process.env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (CREDENTIAL_ENV_RE.test(k)) continue;
+    out[k] = v;
+  }
+  out.GIT_CONFIG_GLOBAL = "/dev/null";
+  out.GIT_CONFIG_NOSYSTEM = "1";
+  out.GIT_TERMINAL_PROMPT = "0";
+  return out;
+}
+
+const isSymlink = (p) => {
+  try { return lstatSync(p).isSymbolicLink(); } catch { return false; }
+};
+
+// Four of the five generators locate the repo root via import.meta.url (the
+// script's own directory), gen-kmp-strings via cwd. So the trusted master
+// copies are copied over the worktree's tools/ and run with cwd = worktree:
+// trusted code, operating on the merged PR tree. The copies are never staged
+// (only generated outputs and merged locales are added) and the worktree is
+// discarded afterwards.
+export function installTrustedGenerators(trustedRoot, worktree) {
+  mkdirSync(join(worktree, "tools"), { recursive: true });
+  for (const script of GENERATORS) {
+    const dest = join(worktree, script);
+    if (existsSync(dest) || isSymlink(dest)) rmSync(dest, { force: true });
+    copyFileSync(join(trustedRoot, script), dest);
+  }
+}
+
 const stageText = (cwd, n, p) => {
   const r = git(cwd, ["show", `:${n}:${p}`], { check: false });
   return r.status === 0 ? r.stdout : null;
 };
 
-function runDefaultGenerators(worktree) {
+export function runDefaultGenerators(worktree, trustedRoot = process.cwd(), env = process.env) {
+  installTrustedGenerators(trustedRoot, worktree);
+  const childEnv = generatorEnv(env);
   for (const script of GENERATORS) {
     execFileSync(process.execPath, [join(worktree, script)], {
       cwd: worktree,
+      env: childEnv,
       stdio: "pipe",
       maxBuffer: 16 * 1024 * 1024,
     });
@@ -184,7 +250,7 @@ export function main(env = process.env) {
   const maxPrs = Number(env.MAX_PRS || 10);
   const repoRoot = process.cwd();
 
-  git(repoRoot, ["fetch", "--quiet", "origin", "master:refs/remotes/origin/master"]);
+  git(repoRoot, ["fetch", "--quiet", "origin", "master:refs/remotes/origin/master"], { auth: true, env });
   const raw = execFileSync("gh", [
     "pr", "list", "--repo", repoFull, "--state", "open", "--base", "master", "--limit", "100",
     "--json", "number,headRefName,headRefOid,headRepositoryOwner,author,labels,isDraft",
@@ -205,15 +271,24 @@ export function main(env = process.env) {
     const tmpBase = mkdtempSync(join(tmpdir(), "velta-auto-update-"));
     const wt = join(tmpBase, "wt");
     try {
-      git(repoRoot, ["fetch", "--quiet", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+      git(repoRoot, ["fetch", "--quiet", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { auth: true, env });
       const fetchedSha = git(repoRoot, ["rev-parse", `refs/remotes/origin/${branch}`]).stdout.trim();
       if (fetchedSha !== pr.headRefOid) {
         console.log(`#${pr.number} (${branch}): head moved since listing — skip`);
         skipped++;
         continue;
       }
+      const touched = prProtectedChanges(repoRoot, fetchedSha);
+      if (touched.length) {
+        console.log(`#${pr.number} (${branch}): skip — PR changes ${touched.slice(0, 5).join(", ")}; PRs touching tools/ or .github/ are never auto-updated`);
+        skipped++;
+        continue;
+      }
       git(repoRoot, ["worktree", "add", "--quiet", "--detach", wt, fetchedSha]);
-      const res = attemptAutoMerge(wt, "origin/master", { log: (m) => console.log(`#${pr.number}: ${m}`) });
+      const res = attemptAutoMerge(wt, "origin/master", {
+        runGenerators: (w) => runDefaultGenerators(w, repoRoot, env),
+        log: (m) => console.log(`#${pr.number}: ${m}`),
+      });
       if (res.status === "clean") {
         clean++;
         continue;
@@ -223,7 +298,7 @@ export function main(env = process.env) {
         continue;
       }
       // Non-force push: rejects atomically if the branch moved meanwhile.
-      const push = git(wt, ["push", "origin", `HEAD:refs/heads/${branch}`], { check: false });
+      const push = git(wt, ["push", "origin", `HEAD:refs/heads/${branch}`], { check: false, auth: true, env });
       if (push.status !== 0) {
         console.warn(`#${pr.number} push rejected (${(push.stderr || "").trim().split("\n")[0]}) — leaving branch untouched`);
         skipped++;
