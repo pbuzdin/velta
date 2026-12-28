@@ -2714,6 +2714,7 @@ export class ChatView {
       // BEFORE the scroller measures the mount — the stale "Receiving…"
       // state never shows (#519).
       paintXferIn(cached);
+      cached.querySelector?.(".webxdc-widget")?._wxPaint?.();
       this._healCachedImage(cached);
       if (cached.querySelector?.("video")) {
         debugLog(`render: CACHED video row ${item.key} t=${Date.now() % 100000}`);
