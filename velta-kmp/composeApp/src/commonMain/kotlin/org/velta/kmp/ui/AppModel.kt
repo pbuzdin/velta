@@ -1914,21 +1914,25 @@ class AppModel(
             // A dead core reports twice (the RPC reader and, a few failed
             // polls later, its event loop). Once a reconnect has attached a new
             // core, the old one's late report must not kill the new session.
-            onDead = { if (core != null && transport === spawned) onCoreDead() },
+            onDead = { onCoreDead(expectedTransport = spawned) },
         )
         val veltaCore = VeltaCore(client)
         core = veltaCore
         veltaCore.startEventLoop(
             scope,
             onEvent = { event -> handleEvent(event) },
-            onStopped = { if (core === veltaCore) onCoreDead() },
+            onStopped = { onCoreDead(expectedCore = veltaCore) },
         )
         return veltaCore
     }
 
     /** The RPC connection died on its own (core gone, socket closed): release
      * the UI so the app degrades visibly, then try one self-heal reconnect. */
-    private fun onCoreDead() {
+    private fun onCoreDead(expectedTransport: RpcTransport? = null, expectedCore: VeltaCore? = null) {
+        // Identity check lives inside onCoreDead right before clearing the
+        // slots, so there is no check-then-act gap back in the callback.
+        if (expectedTransport != null && (core == null || transport !== expectedTransport)) return
+        if (expectedCore != null && core !== expectedCore) return
         if (storageSwap || !connected || locked) return // locked = deliberate stop
         connected = false
         core = null
