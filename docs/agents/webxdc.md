@@ -221,8 +221,9 @@ unit: tests/webxdc-pwa.test.mjs.
   Repaints preserve keyboard focus on an option button.
 - Widget text uses tokens verified on the `--bg-hover` card surface
   (`--text` / `--lp-out-title` and `--lp-in-desc` / `--lp-out-desc` for meta,
-  never opacity on inherited bubble text); `.is-mine` also gets an 18%
-  accent-tint fill. Options are 44px tall. `widget-gallery` in
+  never opacity on inherited bubble text); `.is-mine` gets a 2px inset
+  accent ring (transparent fill, so yellow custom accents cannot tint the
+  text background below 4.5:1). Options are 44px tall. `widget-gallery` in
   `scripts/e2e-contrast.mjs` audits all four kinds on incoming and outgoing
   bubbles in every theme and accent. No inline WebView in this slice.
 
