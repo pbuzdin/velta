@@ -7049,7 +7049,16 @@ function rebuildDrawer() {
     },
     p2pAvailable: p2pAvailable(),
     p2pOn: p2pEnabled(),
-    onLoop: () => setListView("loop"),
+    // Drawer row (click or Enter/Space): turn Velta Loop on when it is off,
+    // then open the Loop screen. The row's switch (data-toggle="p2p") keeps
+    // toggling in place through onP2pToggle.
+    onLoop: () => {
+      if (!p2pEnabled()) applyP2pEnabled(true); // pref flips before its first await
+      // setListView toggles back to chats when the view is already showing;
+      // the row should land on Loop, so re-render instead in that case.
+      if (listView === "loop") renderLoopView();
+      else setListView("loop");
+    },
     onP2pToggle: (enable) => applyP2pEnabled(enable),
     accounts: state.accounts,
     currentAccountId: core.accountId,
