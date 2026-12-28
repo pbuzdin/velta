@@ -192,5 +192,41 @@ test("a touch whose release was never seen does not delay a later mouse right-cl
   assert.deepEqual(menus, [], "a touch contextmenu still waits for the finger");
   fire("pointerdown", pointer("mouse", 1));
   open({ pointerType: "mouse" }, () => menus.push("mouse"));
-  assert.deepEqual(menus, ["mouse"], "a mouse press clears the stale touch: the menu opens at once");
+  assert.deepEqual(menus, ["mouse"], "a mouse right-click never waits on a stale touch");
+});
+
+test("with two fingers down, the contextmenu waits for its own pointerId, not the first held one", async () => {
+  const menus = [];
+  const l = wire(() => {}, { chats: [{ id: 5 }] }, (c, x, y) => menus.push([c.id, x, y]));
+  l.pointerdown(pointer("touch", 7));
+  l.pointerdown(pointer("touch", 9));
+  l.contextmenu(rowEvent({ getAttribute: () => "5" }, { pointerType: "touch", pointerId: 9, clientX: 4, clientY: 5 }));
+  // The first finger lifts while the long-pressing finger is still down:
+  // opening here would let finger 9's own release close the menu again.
+  l.pointerup(pointer("touch", 7));
+  await tick();
+  assert.deepEqual(menus, []);
+  l.pointerup(pointer("touch", 9));
+  await tick();
+  assert.deepEqual(menus, [[5, 4, 5]]);
+});
+
+test("a second finger touching and lifting during the hold does not cancel the menu", async () => {
+  const menus = [];
+  const l = wire(() => {}, { chats: [{ id: 5 }] }, (c, x, y) => menus.push([c.id, x, y]));
+  l.pointerdown(pointer("touch", 7));
+  l.contextmenu(rowEvent({ getAttribute: () => "5" }, { pointerType: "touch", pointerId: 7, clientX: 1, clientY: 2 }));
+  l.pointerdown(pointer("touch", 9));
+  l.pointerup(pointer("touch", 9));
+  l.pointerup(pointer("touch", 7));
+  await tick();
+  assert.deepEqual(menus, [[5, 1, 2]]);
+});
+
+test("a keyboard contextmenu (pointerId -1) still opens at once while a finger rests on the list", () => {
+  const menus = [];
+  const l = wire(() => {}, { chats: [{ id: 5 }] }, c => menus.push(c.id));
+  l.pointerdown(pointer("touch", 7));
+  l.contextmenu(rowEvent({ getAttribute: () => "5" }, { pointerType: "", pointerId: -1 }));
+  assert.deepEqual(menus, [5]);
 });

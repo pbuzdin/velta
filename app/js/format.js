@@ -41,19 +41,21 @@ export function pageBounds(ids, { beforeId = null, afterId = null, aroundId = nu
 // Linux, and opens on press on macOS by design.
 export function afterTouchHold(el) {
   const held = new Set(); // pointerIds of the non-mouse pointers down in el
-  let presses = 0; // every pointerdown seen; a reused pointerId is a new gesture
+  const seqs = new Map(); // pointerId -> number of presses of that pointerId
   el.addEventListener("pointerdown", e => {
-    presses++;
-    if (e.pointerType === "mouse") held.clear(); // a stale touch never delays a mouse
-    else held.add(e.pointerId);
+    if (e.pointerType === "mouse") return;
+    held.add(e.pointerId);
+    seqs.set(e.pointerId, (seqs.get(e.pointerId) || 0) + 1);
   });
   const lift = e => held.delete(e.pointerId);
   el.addEventListener("pointerup", lift);
   el.addEventListener("pointercancel", lift);
   return (e, open) => {
-    const [id] = held;
-    if (id === undefined || e.pointerType === "mouse") { open(); return; }
-    const awaited = presses;
+    if (e.pointerType === "mouse" || e.pointerId === -1 || held.size === 0) { open(); return; }
+    // contextmenu is a PointerEvent: match its own finger. Without a
+    // pointerId (synthetic event) fall back to a held finger.
+    const id = held.has(e.pointerId) ? e.pointerId : held.values().next().value;
+    const seq = seqs.get(id);
     const off = () => {
       el.removeEventListener("pointerup", onEnd);
       el.removeEventListener("pointercancel", onEnd);
@@ -61,9 +63,10 @@ export function afterTouchHold(el) {
     const onEnd = ev => {
       if (ev.pointerId !== id) return;
       off();
-      // Another press happened since: that release was never delivered and
-      // this pointerId now belongs to a different gesture. No menu.
-      if (presses !== awaited) return;
+      // That release never arrived and this pointerId was pressed again (or
+      // a duplicate contextmenu already opened): not this gesture's lift.
+      if (seqs.get(id) !== seq) return;
+      seqs.delete(id);
       // After the rest of this gesture's dispatch.
       setTimeout(open, 0);
     };
