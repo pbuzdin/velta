@@ -1915,5 +1915,10 @@
   "Looking for nearby receivers… Start velta receive on the other device and keep both on this Wi-Fi.": "Recherche d'appareils proches… Lancez velta receive sur l'autre appareil et gardez les deux sur ce Wi-Fi.",
   "Send to a nearby device with a 6-digit code": "Envoyer à un appareil proche avec un code à 6 chiffres",
   "Rescan": "Rechercher à nouveau",
-  "6-digit code on both devices:": "Code à 6 chiffres sur les deux appareils :"
+  "6-digit code on both devices:": "Code à 6 chiffres sur les deux appareils :",
+  "Appearance": "Apparence",
+  "Chats & Media": "Discussions et médias",
+  "Privacy & Safety": "Confidentialité et sécurité",
+  "Network & Relays": "Réseau et relais",
+  "Account & Sync": "Compte et synchronisation"
 }

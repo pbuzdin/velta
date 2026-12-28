@@ -2439,6 +2439,41 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   .drawer-details summary:hover { background: var(--bg-hover); }
 }
 .drawer-details summary svg { width: var(--ico-3); height: var(--ico-3); color: var(--text-dim); flex: none; }
+/* Top-level drawer categories (ui.js buildDrawer): collapsible
+   <details name="drawer-cat"> groups under Settings. They read as section
+   headers, not as one more setting: semibold label, full-ink icon and
+   chevron (the nested .drawer-details chevrons stay --text-dim), and the
+   open group frames its items in an indented panel with a hairline rail so
+   nested spoilers (Theme, Language, Image quality) clearly sit one level
+   down. Ink is --text on --bg-sidebar / the hover tint: AA in every theme. */
+.drawer-cat { margin: 0; }
+.drawer-cat > summary {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; padding: 9px 12px; border-radius: 8px;
+  font-size: 14.5px; font-weight: 600; text-align: left;
+  cursor: pointer; user-select: none; list-style: none; color: var(--text);
+}
+.drawer-cat > summary::-webkit-details-marker { display: none; }
+.drawer-cat > summary svg { width: var(--ico-3); height: var(--ico-3); color: var(--text); flex: none; }
+.drawer-cat > summary::after {
+  content: ""; width: 8px; height: 8px; margin-left: auto; margin-right: 2px; flex: none;
+  border-right: 2px solid var(--text); border-bottom: 2px solid var(--text);
+  transform: rotate(-45deg); transition: transform .15s;
+}
+.drawer-cat[open] > summary::after { transform: rotate(45deg); }
+.drawer-cat > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) {
+  .drawer-cat > summary:hover { background: var(--bg-hover); }
+}
+.drawer-cat-body {
+  margin: 2px 4px 6px 22px; padding: 2px 0;
+  border-left: 2px solid var(--border);
+  border-radius: 0 8px 8px 0;
+  background: var(--bg-hover);
+}
+.drawer-cat-body > .ctx-item, .drawer-cat-body > .drawer-details { width: 100%; }
+html[data-theme="brutal"] .drawer-cat > summary { border-radius: 6px; }
+html[data-theme="brutal"] .drawer-cat-body { border-left-color: var(--nb-ink); border-radius: 0; }
 .scale-opts { display: flex; flex-direction: column; gap: 2px; padding: 2px 12px 8px 14px; }
 /* Drawer → Chat appearance (ui.js chatAppearanceHtml). The preview reuses
    the real .msg-row/.bubble rules, so it shows exactly what the chat will. */

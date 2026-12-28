@@ -6944,6 +6944,8 @@ function rebuildDrawer() {
   // silently dropping them, and unhook the old drawer's document listeners.
   const wasOpen = !!drawer?.el?.classList.contains("open");
   const switcherWasOpen = !!drawer?.acctSwitch?.open;
+  // Same for the open settings category (<details name="drawer-cat">).
+  const openDrawerCat = drawer?.el?.querySelector("details[data-drawer-cat][open]")?.dataset.drawerCat || null;
   drawer?.destroy?.();
   drawer?.el.remove();
   drawer?.overlayEl?.remove();
@@ -7114,6 +7116,11 @@ function rebuildDrawer() {
     if (switcherWasOpen && drawer.acctSwitch) drawer.acctSwitch.open = true;
     void drawer.el.offsetWidth;
     drawer.el.style.transition = "";
+  }
+  // Restore even when the drawer is closed: reopening it shows the same category.
+  if (openDrawerCat) {
+    const cat = drawer.el.querySelector(`details[data-drawer-cat="${CSS.escape(openDrawerCat)}"]`);
+    if (cat) cat.open = true;
   }
   ensureMultiDevice();
 }
