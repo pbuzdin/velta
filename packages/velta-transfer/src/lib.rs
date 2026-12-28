@@ -1814,9 +1814,22 @@ mod tests {
         host.stop().await;
     }
 
+    /// Send a Hello on an open stream and time how long the challenge takes.
+    async fn time_to_challenge(
+        send: &mut iroh035::endpoint::SendStream,
+        recv: &mut iroh035::endpoint::RecvStream,
+    ) -> Duration {
+        let started = Instant::now();
+        write_frame(send, &hello(&random_nonce().unwrap()))
+            .await
+            .unwrap();
+        assert!(matches!(next_frame(recv).await, WireMsg::Challenge { .. }));
+        started.elapsed()
+    }
+
     #[tokio::test]
     async fn challenge_rate_limit_spaces_attempts_but_not_the_first() {
-        let (host, mut taps) = ReceiverHost::start_with_beacon_port(
+        let (host, _taps) = ReceiverHost::start_with_beacon_port(
             "Test CLI".to_string(),
             "DCACCEPT1:secret".to_string(),
             None,
@@ -1825,30 +1838,33 @@ mod tests {
         .unwrap();
         let addr = host.node_addr().clone();
 
-        // A normal single attempt is not delayed by the rate limit.
-        let started = Instant::now();
-        let connect = tokio::spawn({
-            let addr = addr.clone();
-            async move { SenderSession::connect_addr(addr, "Phone").await.unwrap() }
-        });
-        let tap = taps.recv().await.unwrap();
-        assert!(
-            started.elapsed() < CHALLENGE_MIN_INTERVAL,
-            "first handshake took {:?}",
-            started.elapsed()
-        );
-        tap.respond(false);
-        let session = connect.await.unwrap();
-        drop(session);
+        // Connections are opened before timing, so QUIC setup time (slow on
+        // loaded CI runners) is not counted: only Hello -> Challenge is.
+        let (_e1, mut send1, mut recv1) = raw_sender(&addr).await;
+        let (_e2, mut send2, mut recv2) = raw_sender(&addr).await;
+        let (_e3, mut send3, mut recv3) = raw_sender(&addr).await;
 
-        // Two abandoned attempts in a row are spaced by the minimum interval.
-        let started = Instant::now();
-        abandon_after_challenge(&addr).await;
-        abandon_after_challenge(&addr).await;
+        // A normal single attempt is not delayed by the rate limit.
+        let first = time_to_challenge(&mut send1, &mut recv1).await;
         assert!(
-            started.elapsed() >= CHALLENGE_MIN_INTERVAL,
-            "two challenges were issued {:?} apart in total",
-            started.elapsed()
+            first < CHALLENGE_MIN_INTERVAL,
+            "first challenge took {first:?}"
+        );
+
+        // The next challenge, asked for straight away, waits out the minimum
+        // spacing since the first one.
+        let second = time_to_challenge(&mut send2, &mut recv2).await;
+        assert!(
+            first + second >= CHALLENGE_MIN_INTERVAL,
+            "second challenge came {second:?} after a first that took {first:?}"
+        );
+
+        // Once the spacing has passed, a later challenge is not delayed.
+        tokio::time::sleep(CHALLENGE_MIN_INTERVAL).await;
+        let third = time_to_challenge(&mut send3, &mut recv3).await;
+        assert!(
+            third < CHALLENGE_MIN_INTERVAL,
+            "challenge after the spacing passed took {third:?}"
         );
         assert!(!host.lan_stopped());
         host.stop().await;
