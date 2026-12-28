@@ -29,6 +29,49 @@ export function pageBounds(ids, { beforeId = null, afterId = null, aroundId = nu
   return { start: Math.max(0, end - limit), end };
 }
 
+// Runs `open()` now — unless a finger is still down. A touch long-press
+// fires contextmenu while the pointer is down, and whatever the gesture's
+// release still dispatches (the popover light dismiss on the pointerup, a
+// synthetic click) can close a menu shown mid-gesture: on Android the
+// chat-list menu vanished the instant the finger lifted. So for touch and
+// pen the menu opens once the gesture is over — on the lift, or on the
+// pointercancel with which the browser takes the gesture over (the long
+// press started a native word selection) — at the long-press position. A
+// mouse right-click is never delayed: it is released already on Windows and
+// Linux, and opens on press on macOS by design.
+export function afterTouchHold(el) {
+  const held = new Set(); // pointerIds of the non-mouse pointers down in el
+  let presses = 0; // every pointerdown seen; a reused pointerId is a new gesture
+  el.addEventListener("pointerdown", e => {
+    presses++;
+    if (e.pointerType === "mouse") held.clear(); // a stale touch never delays a mouse
+    else held.add(e.pointerId);
+  });
+  const lift = e => held.delete(e.pointerId);
+  el.addEventListener("pointerup", lift);
+  el.addEventListener("pointercancel", lift);
+  return (e, open) => {
+    const [id] = held;
+    if (id === undefined || e.pointerType === "mouse") { open(); return; }
+    const awaited = presses;
+    const off = () => {
+      el.removeEventListener("pointerup", onEnd);
+      el.removeEventListener("pointercancel", onEnd);
+    };
+    const onEnd = ev => {
+      if (ev.pointerId !== id) return;
+      off();
+      // Another press happened since: that release was never delivered and
+      // this pointerId now belongs to a different gesture. No menu.
+      if (presses !== awaited) return;
+      // After the rest of this gesture's dispatch.
+      setTimeout(open, 0);
+    };
+    el.addEventListener("pointerup", onEnd);
+    el.addEventListener("pointercancel", onEnd);
+  };
+}
+
 // HTML text / attribute escaping for template strings. Null-safe (null and
 // undefined render as ""). Single source; components.js re-exports both.
 // AVIF: the core sends .avif as Viewtype::File, image/avif (its image crate

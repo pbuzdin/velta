@@ -7,7 +7,7 @@
 // variable-height items and assumes it owns a page-level scroller; here rows
 // have one fixed height inside a small modal scroll box, where the window is
 // two lines of arithmetic.
-import { escapeHtml, escapeAttr } from "./format.js";
+import { escapeHtml, escapeAttr, afterTouchHold } from "./format.js";
 import { t } from "./i18n.js";
 
 export const MEMBER_ROW_H = 56;
@@ -163,12 +163,16 @@ export function mountMemberList(host, members, { rowOptions = () => ({}), onOpen
     const row = rowOf(e);
     if (row) activate(row);
   });
+  // On touch the menu opens when the long-pressing finger lifts: shown
+  // mid-gesture, the popover was closed by the lift (afterTouchHold).
+  const whenReleased = afterTouchHold(scroller);
   scroller.addEventListener("contextmenu", e => {
     if (!onContextMenu) return;
     const row = rowOf(e);
     if (!row) return;
     e.preventDefault?.();
-    onContextMenu(state.shown[Number(row.dataset.index)], e.clientX, e.clientY);
+    const m = state.shown[Number(row.dataset.index)];
+    whenReleased(e, () => onContextMenu(m, e.clientX, e.clientY));
   });
   const focusIndex = (i) => {
     const n = state.shown.length;

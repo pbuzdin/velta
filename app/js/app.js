@@ -35,7 +35,7 @@ import { installGlassComposer } from "./glass-composer.js";
 import { createNotifyQueue } from "./notify-queue.js";
 import { p2pAvailable, p2pEnabled, setP2pEnabled, applyP2pSeal, p2pSealOn, pairNearbyFlow, showInviteModal, addContact, showCreateGroupModal, showAddMembersModal } from "./p2p.js";
 import { withLocalChat, hubModel, renameDevice, removePeer, dismissLocalGroup, groupRename, groupRemoveMember, peerGroupImpact, groupActionsModel, groupMemberHint, removePeerImpactText, lcQueueItems, retryQueuedItem, cancelQueuedItem } from "./local-chat.js";
-import { timeAgo, formatBytes, timeTag } from "./format.js";
+import { timeAgo, formatBytes, timeTag, afterTouchHold } from "./format.js";
 import { openInAppBrowser } from "./inapp-browser.js";
 import { dontKillMyAppUrl, makerLabel, shouldAskBattery, rememberBatteryAnswer } from "./battery-prompt.js";
 // Fix 5 (startup): rarely used features load on first use via import().
@@ -3005,6 +3005,9 @@ function hydrateChatItems(ids) {
 function wireChatListDelegation(list) {
   if (!list?.addEventListener) return;
   const rowOf = e => e.target?.closest?.("velta-chat-item");
+  // On touch the menu opens when the long-pressing finger lifts (see
+  // afterTouchHold): shown mid-gesture, the popover was closed by the lift.
+  const whenReleased = afterTouchHold(list);
   list.addEventListener("click", e => {
     const item = rowOf(e);
     if (item) openChat(Number(item.getAttribute("chat-id")));
@@ -3017,7 +3020,8 @@ function wireChatListDelegation(list) {
     const current = state.chats.find(c => c.id === Number(item.getAttribute("chat-id")));
     // #682: a stub in state.chats carries no flags — the mounted row's own
     // data is the fresh one then.
-    chatContextMenu(current && !current.ghost ? current : item.chat, e.clientX, e.clientY);
+    const chat = current && !current.ghost ? current : item.chat;
+    whenReleased(e, () => chatContextMenu(chat, e.clientX, e.clientY));
   });
 }
 wireChatListDelegation($("chat-list"));
