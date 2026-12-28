@@ -188,6 +188,20 @@ unit: tests/webxdc-pwa.test.mjs.
   on forwarded copies). Also KEEP: `iconImg.style.display = "block"` beats
   the CSS `display: none` default — `style.display = ""` cannot.
 
+## Pinned app (#1022)
+
+- One user pin per account and chat (`webxdc-dock.js`, session memory only).
+  Pin on the app card or the open app's bar docks that app under the chat
+  header (the #138 panel slot). The history and the composer stay usable.
+  Collapse hides the frame and leaves the bar. Expand is still full screen.
+- Opening a different app drops the pin. Closing the pinned app drops it.
+  Leaving the chat only tears the frame down (`suspendWebxdc` from
+  `ChatView._endSession`); the next open of that chat calls `restoreDock`.
+  Velta Beam still opens as a panel without being remembered until pinned.
+- The iframe is mounted once under `#chat-view > .chat-head`. Pinning toggles
+  `.webxdc-panel`. Do not move the iframe (a move reloads the app). Desktop
+  split-pane is not this slice. One live frame, same sandbox as full screen.
+
 ## Info line sender (#265, 11-04)
 
 - A webxdc info line (`systemMessageType === "WebxdcInfoMessage"`) shows its

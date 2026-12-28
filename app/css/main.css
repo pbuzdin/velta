@@ -3910,8 +3910,17 @@ html[data-theme="brutal"] .call-local-video { border: 2px solid var(--nb-ink); b
   background: var(--bg-hover); /* visible card surface on the bubble */
   cursor: pointer;
 }
-.webxdc-start {
+.webxdc-actions {
   grid-column: 1 / -1; justify-self: end;
+  display: flex; align-items: center; gap: 6px;
+}
+.webxdc-pin-card {
+  padding: 3px 12px; min-height: 28px;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: transparent; color: inherit;
+  font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.webxdc-start {
   padding: 3px 12px;
   border: none; border-radius: 999px;
   background: var(--accent);
@@ -4354,7 +4363,12 @@ html[data-theme="brutal"] .bar-btn.bar-accent {
   box-shadow: 0 4px 12px rgba(0,0,0,.25);
 }
 #webxdc-overlay.webxdc-panel:not(.webxdc-expanded) .webxdc-bar { padding-top: 6px; padding-bottom: 6px; }
-.webxdc-bar .webxdc-title { flex: 1; }
+#webxdc-overlay.webxdc-panel.webxdc-collapsed {
+  height: auto; flex-basis: auto;
+}
+#webxdc-overlay.webxdc-panel.webxdc-collapsed .webxdc-frame { display: none; }
+.webxdc-bar .webxdc-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.webxdc-bar .webxdc-pin[aria-pressed="true"] { color: var(--accent); }
 .webxdc-expand span { font-size: 18px; line-height: 1; }
 
 /* #136: menu buttons show an X while their menu is open. */
