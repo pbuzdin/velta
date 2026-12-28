@@ -428,35 +428,6 @@ const UNUSED_NOTES = {
   cmdSlash: "Unused in web and KMP.",
 };
 
-const QR_CANDS = [
-  { id: "current", label: "Current qr", note: "Our existing 7×7 finder outlines and 4 small strokes.", inner: P.qr, sw: 2 },
-  { id: "T2", label: "Try 1 — Biticon, 2-unit margin (recommended)", note: "House stroke 2, content ink spans 2–22. Matches neighbor optical size in bottom bar; crisp finder holes + solid pixel modules.", inner: "<rect x=\"3\" y=\"16.154\" width=\"4.846\" height=\"4.846\"/><rect x=\"16.154\" y=\"3\" width=\"4.846\" height=\"4.846\"/><rect x=\"3\" y=\"3\" width=\"4.846\" height=\"4.846\"/><rect x=\"11.654\" y=\"3\" width=\"0.692\" height=\"0.692\"/><rect x=\"11.654\" y=\"7.327\" width=\"0.692\" height=\"0.692\"/><rect x=\"7.327\" y=\"11.654\" width=\"0.692\" height=\"0.692\"/><rect x=\"11.654\" y=\"15.981\" width=\"0.692\" height=\"0.692\"/><rect x=\"11.654\" y=\"20.308\" width=\"0.692\" height=\"0.692\"/><rect x=\"3\" y=\"11.654\" width=\"0.692\" height=\"0.692\"/><rect x=\"11.654\" y=\"11.654\" width=\"0.692\" height=\"0.692\"/><rect x=\"15.981\" y=\"11.654\" width=\"0.692\" height=\"0.692\"/><rect x=\"20.308\" y=\"11.654\" width=\"0.692\" height=\"0.692\"/><rect x=\"15.981\" y=\"15.981\" width=\"0.692\" height=\"0.692\"/><rect x=\"20.308\" y=\"15.981\" width=\"0.692\" height=\"0.692\"/><rect x=\"15.981\" y=\"20.308\" width=\"0.692\" height=\"0.692\"/><rect x=\"20.308\" y=\"20.308\" width=\"0.692\" height=\"0.692\"/>", sw: 2 },
-  { id: "T1", label: "Try 2 — Biticon, 1-unit margin (tighter)", note: "House stroke 2, content ink spans 1–23. ~10% larger than Try 1, heavier ink footprint than neighbors.", inner: "<rect x=\"2\" y=\"16.615\" width=\"5.385\" height=\"5.385\"/><rect x=\"16.615\" y=\"2\" width=\"5.385\" height=\"5.385\"/><rect x=\"2\" y=\"2\" width=\"5.385\" height=\"5.385\"/><rect x=\"11.615\" y=\"2\" width=\"0.769\" height=\"0.769\"/><rect x=\"11.615\" y=\"6.808\" width=\"0.769\" height=\"0.769\"/><rect x=\"6.808\" y=\"11.615\" width=\"0.769\" height=\"0.769\"/><rect x=\"11.615\" y=\"16.423\" width=\"0.769\" height=\"0.769\"/><rect x=\"11.615\" y=\"21.231\" width=\"0.769\" height=\"0.769\"/><rect x=\"2\" y=\"11.615\" width=\"0.769\" height=\"0.769\"/><rect x=\"11.615\" y=\"11.615\" width=\"0.769\" height=\"0.769\"/><rect x=\"16.423\" y=\"11.615\" width=\"0.769\" height=\"0.769\"/><rect x=\"21.231\" y=\"11.615\" width=\"0.769\" height=\"0.769\"/><rect x=\"16.423\" y=\"16.423\" width=\"0.769\" height=\"0.769\"/><rect x=\"21.231\" y=\"16.423\" width=\"0.769\" height=\"0.769\"/><rect x=\"16.423\" y=\"21.231\" width=\"0.769\" height=\"0.769\"/><rect x=\"21.231\" y=\"21.231\" width=\"0.769\" height=\"0.769\"/>", sw: 2 },
-  { id: "T0.5", label: "Try 3 — Biticon, 0.5-unit margin (near edge-to-edge)", note: "House stroke 2, content ink spans 0.5–23.5. Largest pixel modules, least breathing room to viewBox edge.", inner: "<rect x=\"1.5\" y=\"16.846\" width=\"5.654\" height=\"5.654\"/><rect x=\"16.846\" y=\"1.5\" width=\"5.654\" height=\"5.654\"/><rect x=\"1.5\" y=\"1.5\" width=\"5.654\" height=\"5.654\"/><rect x=\"11.596\" y=\"1.5\" width=\"0.808\" height=\"0.808\"/><rect x=\"11.596\" y=\"6.548\" width=\"0.808\" height=\"0.808\"/><rect x=\"6.548\" y=\"11.596\" width=\"0.808\" height=\"0.808\"/><rect x=\"11.596\" y=\"16.644\" width=\"0.808\" height=\"0.808\"/><rect x=\"11.596\" y=\"21.692\" width=\"0.808\" height=\"0.808\"/><rect x=\"1.5\" y=\"11.596\" width=\"0.808\" height=\"0.808\"/><rect x=\"11.596\" y=\"11.596\" width=\"0.808\" height=\"0.808\"/><rect x=\"16.644\" y=\"11.596\" width=\"0.808\" height=\"0.808\"/><rect x=\"21.692\" y=\"11.596\" width=\"0.808\" height=\"0.808\"/><rect x=\"16.644\" y=\"16.644\" width=\"0.808\" height=\"0.808\"/><rect x=\"21.692\" y=\"16.644\" width=\"0.808\" height=\"0.808\"/><rect x=\"16.644\" y=\"21.692\" width=\"0.808\" height=\"0.808\"/><rect x=\"21.692\" y=\"21.692\" width=\"0.808\" height=\"0.808\"/>", sw: 2 },
-  { id: "T0", label: "Try 4 — Biticon, original coords + house stroke 2 (no scaling)", note: "Unscaled 3.5px finders become nearly solid at stroke 2 — shows why scaling up helps inner holes.", inner: "<rect x=\"5.5\" y=\"15\" width=\"3.5\" height=\"3.5\"/><rect x=\"15\" y=\"5.5\" width=\"3.5\" height=\"3.5\"/><rect x=\"5.5\" y=\"5.5\" width=\"3.5\" height=\"3.5\"/><rect x=\"11.75\" y=\"5.5\" width=\"0.5\" height=\"0.5\"/><rect x=\"11.75\" y=\"8.625\" width=\"0.5\" height=\"0.5\"/><rect x=\"8.625\" y=\"11.75\" width=\"0.5\" height=\"0.5\"/><rect x=\"11.75\" y=\"14.875\" width=\"0.5\" height=\"0.5\"/><rect x=\"11.75\" y=\"18\" width=\"0.5\" height=\"0.5\"/><rect x=\"5.5\" y=\"11.75\" width=\"0.5\" height=\"0.5\"/><rect x=\"11.75\" y=\"11.75\" width=\"0.5\" height=\"0.5\"/><rect x=\"14.875\" y=\"11.75\" width=\"0.5\" height=\"0.5\"/><rect x=\"18\" y=\"11.75\" width=\"0.5\" height=\"0.5\"/><rect x=\"14.875\" y=\"14.875\" width=\"0.5\" height=\"0.5\"/><rect x=\"18\" y=\"14.875\" width=\"0.5\" height=\"0.5\"/><rect x=\"14.875\" y=\"18\" width=\"0.5\" height=\"0.5\"/><rect x=\"18\" y=\"18\" width=\"0.5\" height=\"0.5\"/>", sw: 2 },
-  { id: "src1", label: "Reference — Biticon source at native stroke 1 (NOT house style)", note: "How svgrepo renders it at default 1px stroke and 5-unit padding. Included for comparison only; house stroke is 2.", inner: "<rect x=\"5.5\" y=\"15\" width=\"3.5\" height=\"3.5\"/><rect x=\"15\" y=\"5.5\" width=\"3.5\" height=\"3.5\"/><rect x=\"5.5\" y=\"5.5\" width=\"3.5\" height=\"3.5\"/><rect x=\"11.75\" y=\"5.5\" width=\"0.5\" height=\"0.5\"/><rect x=\"11.75\" y=\"8.625\" width=\"0.5\" height=\"0.5\"/><rect x=\"8.625\" y=\"11.75\" width=\"0.5\" height=\"0.5\"/><rect x=\"11.75\" y=\"14.875\" width=\"0.5\" height=\"0.5\"/><rect x=\"11.75\" y=\"18\" width=\"0.5\" height=\"0.5\"/><rect x=\"5.5\" y=\"11.75\" width=\"0.5\" height=\"0.5\"/><rect x=\"11.75\" y=\"11.75\" width=\"0.5\" height=\"0.5\"/><rect x=\"14.875\" y=\"11.75\" width=\"0.5\" height=\"0.5\"/><rect x=\"18\" y=\"11.75\" width=\"0.5\" height=\"0.5\"/><rect x=\"14.875\" y=\"14.875\" width=\"0.5\" height=\"0.5\"/><rect x=\"18\" y=\"14.875\" width=\"0.5\" height=\"0.5\"/><rect x=\"14.875\" y=\"18\" width=\"0.5\" height=\"0.5\"/><rect x=\"18\" y=\"18\" width=\"0.5\" height=\"0.5\"/>", sw: 1 },
-];
-const qSvg = (inner, px, sw = 2) => `<svg viewBox="0 0 24 24" width="${px}" height="${px}" style="width:${px}px;height:${px}px;display:block" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
-const qBar = (inner, sw) => `<div class="q-bar">${["chats", "contacts", "phone"].map(k => `<span class="q-bb">${qSvg(P[k], 22)}</span>`).join("")}<span class="q-bb active">${qSvg(inner, 22, sw)}</span><span class="q-bb">${qSvg(P.menu, 22)}</span></div>`;
-const qRow = (inner, label, sw) => `<div class="q-ctx">${qSvg(inner, 20, sw)}<span>${label}</span></div>`;
-
-const qrCandidatesHtml = `<section class="pair-card" id="qr-candidates" data-pair-text="qr biticon svgrepo try candidates alternatives finder">
-  <h3>qr trials — Biticon QR from svgrepo (470531), fitted without padding</h3>
-  <p class="muted note-p">Source: <b>Biticon Outlined Icons</b> by <b>bitcoindesign</b>, MIT license (<code>github.com/bitcoindesign/bitcoin-icons</code>, svgrepo #470531). Source uses 3.5-unit finder rects and 0.5-unit pixel rects at 1px stroke. Under our house stroke of 2, scaled-up finders keep clear white centers while tiny pixel rects render as solid modules. All Try options use house stroke 2, pure rect markup (no fills), and are coordinates pre-scaled — no <code>&lt;g transform&gt;</code> — so KMP path conversion stays exact. If chosen, <code>invite</code> can share it (<code>P.invite === P.qr</code>) and MIT notice goes into code comments + KMP THIRD_PARTY. <b>Choose</b> then <b>Copy Markdown</b> to submit.</p>
-  <div class="cand-list">${QR_CANDS.map(c => `<div class="cand-row" data-qcand-id="${c.id}">
-    <div class="cand-info">
-      <div class="cand-title"><b>${esc(c.label)}</b></div>
-      <div class="muted small" style="margin:4px 0 8px;line-height:1.4">${esc(c.note)}</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn active q-pick" data-qpick="${c.id}">Choose ${c.id === "current" ? "current" : c.id}</button><button type="button" class="mini-btn fb-open" data-fb-icon="qr" data-fb-size="candidate ${c.id}" data-fb-context="qr icon candidates" data-fb-detail="Biticon trial ${esc(c.id)}: ${esc(c.inner)}">+ note</button></div>
-    </div>
-    <div class="cand-stage">
-      <div class="theme-dark cand-theme-box"><div class="small muted" style="margin-bottom:4px">bottom bar @ 22px (active QR)</div>${qBar(c.inner, c.sw)}</div>
-      <div class="theme-dark cand-theme-box"><div class="small muted" style="margin-bottom:4px">standalone 14 / 16 / 20 / 22 / 24px</div><div class="q-sizes">${[14, 16, 20, 22, 24].map(px => `<div class="pair-size" style="color:var(--accent)">${qSvg(c.inner, px, c.sw)}<span class="px-lbl">${px}</span></div>`).join("")}</div></div>
-      <div class="theme-dark cand-theme-box"><div class="small muted" style="margin-bottom:4px">drawer row @ 20px (invite)</div>${qRow(c.inner, "Invite friends (QR)", c.sw)}<div class="q-ctx" style="margin-top:6px">${iconMarkup("webxdc", "", 'style="width:20px;height:20px;vertical-align:middle"')}<span class="small muted">webxdc glyph</span></div></div>
-    </div>
-  </div>`).join("")}</div>
-</section>`;
-
 const catalogCards = ladderItems.map(it => {
   const id = it.id;
   const label = it.kind === "P" ? `P.${id}` : it.name;
@@ -616,17 +587,6 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
 .fb-toast { position:fixed; top:70px; left:50%; transform:translateX(-50%); background:var(--accent); color:#10131a; font-weight:600; font-size:13px; padding:7px 14px; border-radius:999px; z-index:90; }
 .fb-toast[hidden] { display:none; }
 [hidden] { display:none !important; }
-.cand-list { display:flex; flex-direction:column; gap:10px; margin-top:10px; }
-.cand-row { display:grid; grid-template-columns:250px 1fr; gap:14px; border:1px solid var(--line); border-radius:10px; padding:11px 12px; background:rgba(127,127,150,.04); }
-.cand-row.chosen { border-color:var(--accent); box-shadow:0 0 0 2px rgba(90,162,230,.28); }
-.cand-title { font-size:13.5px; color:var(--ink); }
-.cand-stage { display:flex; flex-wrap:wrap; gap:10px; align-items:stretch; }
-.cand-theme-box { padding:7px 10px !important; border-radius:8px; }
-.q-bar { display:flex; background:var(--bg-sidebar); border:1px solid var(--border); border-radius:8px; }
-.q-bb { width:44px; height:40px; display:grid; place-items:center; color:var(--text); }
-.q-bb.active { color:var(--accent-text); }
-.q-sizes { display:flex; align-items:center; gap:13px; }
-.q-ctx { display:flex; align-items:center; gap:10px; color:var(--text); font-size:13.5px; }
 @media (max-width:600px) { .cat-grid { grid-template-columns:1fr; } body { padding:20px 3vw 120px !important; } }
 `;
 
@@ -805,7 +765,6 @@ const CLIENT_JS = String.raw`
   var listWrap = document.getElementById('fb-list-wrap');
   var listInner = document.getElementById('fb-list');
   function renderTray() {
-    syncQpicks();
     document.getElementById('fb-count').textContent = String(entries.length);
     document.querySelectorAll('.size-cell.has-fb').forEach(function (c) { c.classList.remove('has-fb'); });
     entries.forEach(function (e) {
@@ -851,23 +810,6 @@ const CLIENT_JS = String.raw`
       listInner.appendChild(row);
     });
   }
-
-  function syncQpicks() {
-    document.querySelectorAll('.cand-row[data-qcand-id]').forEach(function (row) {
-      var id = row.dataset.qcandId;
-      var on = entries.some(function (e) { return e.fbContext === 'qr icon candidates' && e.tags && e.tags.indexOf('Chosen candidate') !== -1 && e.fbSize === 'candidate ' + id; });
-      row.classList.toggle('chosen', on);
-    });
-  }
-  document.addEventListener('click', function (ev) {
-    var btn = ev.target.closest && ev.target.closest('.q-pick');
-    if (!btn) return;
-    var id = btn.dataset.qpick;
-    entries = entries.filter(function (e) { return !(e.fbContext === 'qr icon candidates' && e.tags && e.tags.indexOf('Chosen candidate') !== -1); });
-    entries.push({ id: Math.random().toString(36).slice(2, 10), fbIcon: 'qr', fbSize: 'candidate ' + id, fbTheme: 'all', fbContext: 'qr icon candidates', fbDetail: 'User clicked Choose on qr candidate ' + id, tags: ['Chosen candidate'], note: 'Choose qr candidate ' + id, ts: new Date().toISOString() });
-    persist(); renderTray();
-    toast('Selected qr candidate ' + id + ' — click Copy Markdown in bottom bar');
-  });
 
   document.getElementById('fb-toggle-list').addEventListener('click', function () { listWrap.hidden = !listWrap.hidden; renderTray(); });
   document.getElementById('fb-close-list').addEventListener('click', function () { listWrap.hidden = true; });
@@ -935,7 +877,6 @@ const CLIENT_JS = String.raw`
   });
 
   renderTray();
-  syncQpicks();
 })();
 `;
 
@@ -994,13 +935,11 @@ ${PAGE_CSS}
   </span>
   <label class="check-lbl"><input type="checkbox" id="cross-toggle"> center crosshair</label>
 </div>
-<p class="toc-links" style="margin-top:10px"><a href="#qr-candidates"><b>qr alternatives</b></a> · <a href="#ladder">Size ladder</a> · <a href="#surfaces">In-context surfaces (${CONTEXTS.length})</a> · <a href="#pairs">Duplicates &amp; brand comparisons (${PAIRS.length})</a> · <a href="#catalog">All glyphs (${ladderItems.length})</a></p>
+<p class="toc-links" style="margin-top:10px"><a href="#ladder">Size ladder</a> · <a href="#surfaces">In-context surfaces (${CONTEXTS.length})</a> · <a href="#pairs">Duplicates &amp; brand comparisons (${PAIRS.length})</a> · <a href="#catalog">All glyphs (${ladderItems.length})</a></p>
 
 <h2 id="ladder">Icon size ladder — <code>--ico-1</code>…<code>--ico-5</code></h2>
 <p class="muted note-p">House style: 24×24 viewBox, fill none, stroke currentColor, stroke-width 2, round caps + joins (<code>icons.js:7</code>). Because stroke scales with the viewBox, most ladder steps land on fractional CSS pixels at 1× DPR (1.17px at 14px, 1.83px at 22px). main.css has ${iconCssRules.length} icon <code>svg</code> width rules: ${tokRules} use <code>--ico</code> tokens and ${rawRules} use raw values (including 9px admin shield, 15px, 18px, 28px, non-square 20×19 dash badge and 17×12 tick box).</p>
 <div class="ladder-grid">${ladderCards}</div>
-
-${qrCandidatesHtml}
 
 <h2 id="surfaces">In context — real app markup and main.css sizes</h2>
 <p class="muted note-p">Each surface renders dark, light and brutal side by side with the same CSS selectors as the app. Stat chips under each mockup show measured <code>svg</code> box (W×H) and effective stroke (<code>s</code>, CSS px = viewBox scale × 2). Click any icon in a mockup to jump to its review card.</p>
