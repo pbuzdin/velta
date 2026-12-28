@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JsonRpcCore } from "../app/js/rpc-core.js";
+import { MockCore } from "../app/js/mock-core.js";
 
 const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 
@@ -42,6 +43,25 @@ test("web channel header and info sheet show subscriber count for owned channels
   assert.ok(info.includes('const showRoster = chat.kind === "group" || (chat.kind === "channel" && chat.chatType !== "InBroadcast" && !chat.readOnly && chat.canSend !== false);'));
   assert.ok(info.includes('const rosterLabel = chat.kind === "channel" ? t("Subscribers") : t("Members");'));
   assert.ok(info.includes("if (showRoster && core.getChatMembers)"));
+  assert.ok(info.includes("chatNavigation === navAtOpen"), "header update must check chat navigation generation");
+});
+
+test("mock owned channel keeps its selected subscribers without self in roster or header count", async () => {
+  const core = new MockCore();
+  core._simTimer?.unref();
+  try {
+    const id = await core.createChat("Three Subs", [2, 3, 4], "channel");
+    assert.equal(core.chats.find(c => c.id === id).memberCount, 3);
+    assert.deepEqual((await core.getChatMembers(id)).map(m => m.id), [2, 3, 4]);
+
+    const gid = await core.createChat("Group", [2, 3], "group");
+    assert.equal(core.chats.find(c => c.id === gid).memberCount, 3);
+    assert.deepEqual((await core.getChatMembers(gid)).map(m => m.id).sort(), [1, 2, 3]);
+
+    assert.deepEqual(await core.getChatMembers(17), [], "incoming channel has no subscriber roster in mock");
+  } finally {
+    clearInterval(core._simTimer);
+  }
 });
 
 test("locales include Subscribers and singular/plural subscriber counts", () => {

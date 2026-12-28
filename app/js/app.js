@@ -3450,7 +3450,7 @@ async function openChat(chatId) {
     refreshChatHeadPresence(chatId);
     // Real member count for groups (the chatlist item doesn't carry it)
     // (local P2P groups carry memberCount/onlineCount on the chat itself)
-    if ((chat.kind === "group" || chat.kind === "channel") && !chat.isP2pGroup && core.getChatMembers) {
+    if ((chat.kind === "group" || (chat.kind === "channel" && chat.chatType !== "InBroadcast")) && !chat.isP2pGroup && core.getChatMembers) {
       core.getChatMembers(chatId).then(members => {
         if (!current() || state.activeChatId !== chatId) return;
         chat.memberCount = members.length;
@@ -3824,6 +3824,7 @@ async function removeGroupMemberFlow(chat, m, epoch) {
 async function showChatInfo(chat) {
   if (state.accountChanging) return;
   const epoch = core.accountEpoch;
+  const navAtOpen = chatNavigation;
   // #177: admin groups — who administers it decides which controls show.
   if (chat.kind === "group" && !chat.isP2p && core.getGroupAdminId) {
     try { chat.groupAdminId = await core.getGroupAdminId(chat.id); } catch { /* keep */ }
@@ -4409,9 +4410,11 @@ async function showChatInfo(chat) {
       const count = body.querySelector("[data-member-count]");
       const list = body.querySelector("[data-member-list]");
       if (count) count.textContent = members.length.toLocaleString();
-      if (accountIsCurrent(epoch) && state.activeChatId === chat.id && chat.memberCount !== members.length) {
+      const headChat = state.activeChatHead?.chat;
+      if (accountIsCurrent(epoch) && chatNavigation === navAtOpen && state.activeChatId === chat.id && headChat?.id === chat.id && headChat.memberCount !== members.length) {
         chat.memberCount = members.length;
-        replaceChatHead(chat);
+        headChat.memberCount = members.length;
+        replaceChatHead(headChat);
       }
       const adminText = body.querySelector("[data-admin-info-text]");
       if (adminText) {

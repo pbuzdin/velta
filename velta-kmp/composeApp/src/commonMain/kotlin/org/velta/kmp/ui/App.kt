@@ -4923,11 +4923,13 @@ private fun GroupManageBlock(model: AppModel, p: AppModel.ProfileData) {
                     color = Velta.tokens.textDim,
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    members.size.toString(),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Velta.tokens.textDim,
-                )
+                if (kind == "channel" && model.chatMembers[p.chatId] != null && !model.chatMembersLoading) {
+                    Text(
+                        members.size.toString(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Velta.tokens.textDim,
+                    )
+                }
             }
             members.forEach { m ->
                 Row(
