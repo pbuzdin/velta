@@ -21,6 +21,9 @@ export function labelled(icon, label) {
 
 const PROFILE = '<circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0116 0"/>';
 const CHECK_INNER = '<path d="M8.5 12.5l2.5 2.5 5-5.5"/>';
+// Biticon Outlined Icons by bitcoindesign (MIT; https://github.com/bitcoindesign/bitcoin-icons,
+// svgrepo #470531), coordinates pre-scaled to 24 grid with 2-unit margin; license text in velta-kmp/THIRD_PARTY.md.
+const QR_GLYPH = '<rect x="3" y="16.154" width="4.846" height="4.846"/><rect x="16.154" y="3" width="4.846" height="4.846"/><rect x="3" y="3" width="4.846" height="4.846"/><rect x="11.654" y="3" width="0.692" height="0.692"/><rect x="11.654" y="7.327" width="0.692" height="0.692"/><rect x="7.327" y="11.654" width="0.692" height="0.692"/><rect x="11.654" y="15.981" width="0.692" height="0.692"/><rect x="11.654" y="20.308" width="0.692" height="0.692"/><rect x="3" y="11.654" width="0.692" height="0.692"/><rect x="11.654" y="11.654" width="0.692" height="0.692"/><rect x="15.981" y="11.654" width="0.692" height="0.692"/><rect x="20.308" y="11.654" width="0.692" height="0.692"/><rect x="15.981" y="15.981" width="0.692" height="0.692"/><rect x="20.308" y="15.981" width="0.692" height="0.692"/><rect x="15.981" y="20.308" width="0.692" height="0.692"/><rect x="20.308" y="20.308" width="0.692" height="0.692"/>';
 
 export const P = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
@@ -94,7 +97,7 @@ export const P = {
   checkInner: CHECK_INNER,
   bookmark: '<path d="M6 3h12v18l-6-4.5L6 21z"/>',
   // Invite friends (QR): same outline QR glyph as the bottom bar
-  invite: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3M21 14v3M14 18v3M18 21h3"/>',
+  invite: QR_GLYPH,
   typing: '<rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M8 12h.01M12 12h.01M16 12h.01"/>',
   // Theme: contrast disc, right half hatched (light/dark)
   palette: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 9h8.5M12 15h8.5"/>',
@@ -118,7 +121,7 @@ export const P = {
   bookmarkExport: '<path d="M6 3h12v18l-6-4.5L6 21z"/><path d="M12 7v6m0-6l-2.5 2.5M12 7l2.5 2.5"/>',
   chats: '<path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/>',
   contacts: '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0114 0M16 3.5a4 4 0 010 9M15.5 14a7 7 0 016.5 7"/>',
-  qr: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3M21 14v3M14 18v3M18 21h3"/>',
+  qr: QR_GLYPH,
   plus: '<path d="M12 5v14M5 12h14"/>',
   chatLines: '<path d="M4 5h16v11H8l-4 4z"/><path d="M8 9.5h8M8 12.5h5"/>',
   // composer "Commands" quick tool: slash in a keycap — "/ to insert a command
