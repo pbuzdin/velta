@@ -1036,68 +1036,6 @@ object VeltaIcons {
         }.build()
     }
 
-    /** app/js/icons.js P.relaySend — house style: 24 grid, stroke 2, round caps. */
-    val relaySend: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "VeltaIcons.RelaySend",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            addPath(
-                pathData = PathData {
-        moveTo(4.5f, 9.5f)
-        horizontalLineTo(19.5f)
-        arcTo(2.0f, 2.0f, 0.0f, false, true, 21.5f, 11.5f)
-        verticalLineTo(18.5f)
-        arcTo(2.0f, 2.0f, 0.0f, false, true, 19.5f, 20.5f)
-        horizontalLineTo(4.5f)
-        arcTo(2.0f, 2.0f, 0.0f, false, true, 2.5f, 18.5f)
-        verticalLineTo(11.5f)
-        arcTo(2.0f, 2.0f, 0.0f, false, true, 4.5f, 9.5f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(4.0f, 11.5f)
-        lineToRelative(8.0f, 5.5f)
-        lineToRelative(8.0f, -5.5f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(12.0f, 12.0f)
-        verticalLineTo(2.6f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(8.7f, 5.6f)
-        lineTo(12.0f, 2.2f)
-        lineToRelative(3.3f, 3.4f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-        }.build()
-    }
-
     /** app/js/icons.js P.archive — house style: 24 grid, stroke 2, round caps. */
     val archive: ImageVector by lazy {
         ImageVector.Builder(

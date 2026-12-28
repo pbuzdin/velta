@@ -2175,10 +2175,10 @@ private fun RelayDetailChip(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (isSend) {
-                // The sending relay: static envelope (web .relay-detail-send),
+                // The sending relay: static plane mark (web .relay-detail-send),
                 // colored by the segment's own state.
                 Icon(
-                    VeltaIcons.relaySend,
+                    VeltaIcons.send,
                     contentDescription = null,
                     modifier = Modifier.size(14.dp),
                     tint = relayColorFor(state),

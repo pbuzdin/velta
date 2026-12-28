@@ -1287,11 +1287,11 @@ async function refreshRelayStatusInner() {
   } catch { /* per-relay view unavailable */ }
 }
 
-// Envelope marking which relay is SELECTED for sending (the account's
-// configured transport, = state.account.addr's domain) — persistent, not an
-// activity marker: the relay line's animated dashes stay the "messages in
-// flight" signal. Static glyph on purpose; a pulse would read as activity.
-const RELAY_SEND_SVG = ICON.relaySend;
+// Paper-plane mark (shared with composer Send) for the relay SELECTED for
+// sending (the account's configured transport, = state.account.addr's domain)
+// — persistent, not an activity marker: the relay line's animated dashes stay
+// the "messages in flight" signal. Static on purpose; a pulse would read as activity.
+const RELAY_SEND_SVG = ICON.send;
 
 // "cha*.uk" from "chat.example.uk": first 3 chars, one asterisk for the
 // rest, TLD visible — enough to recognize the relay without printing it.

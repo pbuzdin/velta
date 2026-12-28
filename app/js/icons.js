@@ -62,7 +62,6 @@ export const P = {
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
   // Chat-list toggle: a window with the left pane marked.
   sidebar: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
-  relaySend: '<rect x="2.5" y="9.5" width="19" height="11" rx="2"/><path d="M4 11.5l8 5.5 8-5.5"/><path d="M12 12V2.6"/><path d="M8.7 5.6L12 2.2l3.3 3.4"/>',
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/>',
   playFilled: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>',
   pauseFilled: '<path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor" stroke="none"/>',
@@ -127,6 +126,7 @@ export const P = {
   dotsVerticalLg: '<circle cx="12" cy="5" r="1.8" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.8" fill="currentColor" stroke="none"/>',
   attach: '<path d="M21 12.5l-8.5 8.5a5.5 5.5 0 01-7.8-7.8l9.2-9.2a3.7 3.7 0 015.2 5.2l-9 9a1.85 1.85 0 01-2.6-2.6l8.3-8.3"/>',
   sticker: '<path d="M11.5 20H6a2 2 0 01-2-2V6a2 2 0 012-2h12a2 2 0 012 2v6.5L11.5 20Z"/><path d="M13 20a7 7 0 017-7"/><circle cx="8.7" cy="9.7" r="1.15" fill="currentColor" stroke="none"/><circle cx="15.3" cy="9.7" r="1.15" fill="currentColor" stroke="none"/><path d="M8.5 13.4a4.2 4.2 0 007 0"/>',
+  // paper plane: composer Send and the sending-relay pill badge
   send: '<path d="M3 11.5L21 3l-6.5 18-2.7-7.3z"/>',
   // scheduled messages ("Send later"): clock face, hands at 12 → 4
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',

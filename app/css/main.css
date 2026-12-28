@@ -356,7 +356,7 @@ svg { width: 24px; height: 24px; display: block; }
     -webkit-backdrop-filter: blur(7px) saturate(1.6);
   }
 }
-/* The relay selected for sending: static envelope, always visible, colored
+/* The relay selected for sending: static plane mark, always visible, colored
    by SMTP-loop health (app.js sets data-smtp). */
 .relay-detail-chip .relay-detail-send {
   display: inline-grid; place-items: center; flex: none;
