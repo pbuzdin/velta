@@ -3915,13 +3915,15 @@ html[data-theme="brutal"] .call-local-video { border: 2px solid var(--nb-ink); b
   display: flex; align-items: center; gap: 6px;
 }
 .webxdc-pin-card {
-  padding: 3px 12px; min-height: 28px;
+  padding: 3px 12px; min-height: 44px;
+  display: inline-flex; align-items: center;
   border: 1px solid var(--border); border-radius: 999px;
   background: transparent; color: inherit;
   font-size: 12.5px; font-weight: 600; cursor: pointer;
 }
 .webxdc-start {
-  padding: 3px 12px;
+  padding: 3px 12px; min-height: 44px;
+  display: inline-flex; align-items: center;
   border: none; border-radius: 999px;
   background: var(--accent);
   /* Ink on accent (--on-accent is near-black for the theme blues; a custom
@@ -4368,7 +4370,8 @@ html[data-theme="brutal"] .bar-btn.bar-accent {
 }
 #webxdc-overlay.webxdc-panel.webxdc-collapsed .webxdc-frame { display: none; }
 .webxdc-bar .webxdc-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.webxdc-bar .webxdc-pin[aria-pressed="true"] { color: var(--accent); }
+.webxdc-bar .icon-btn { color: inherit; }
+.webxdc-bar .webxdc-pin[aria-pressed="true"] { color: var(--accent-2); }
 .webxdc-expand span { font-size: 18px; line-height: 1; }
 
 /* #136: menu buttons show an X while their menu is open. */

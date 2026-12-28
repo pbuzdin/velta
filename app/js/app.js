@@ -4476,7 +4476,7 @@ async function openChatMediaItem(kind, m) {
         filename: m.fileName || "app.xdc",
       });
     }
-    openWebxdc(m.id, (m.fileName || "Webxdc app").replace(/\.xdc$/i, ""));
+    openWebxdc(m.id, (m.fileName || "Webxdc app").replace(/\.xdc$/i, ""), { chatId: m.chatId ?? state.activeChatId });
   }
   else if (kind === "photos") openImageLightbox(fileUrl(m.filePath), m.fileName || "photo");
   else if (kind === "videos") openVideoLightbox(fileUrl(m.filePath), m.fileName || "video");
@@ -8813,7 +8813,7 @@ async function boot() {
     });
     initWebxdc(core);
     // Group calls: in-call bar + "open the call" from it (group-call-ui.js).
-    initGroupCallUi({ open: (msgId) => openWebxdc(msgId, "Velta Circle") });
+    initGroupCallUi({ open: (msgId) => openWebxdc(msgId, "Velta Circle", { groupCall: true }) });
     window.addEventListener("velta-open-chat", (e) => { if (e.detail?.chatId) openChat(e.detail.chatId); });
     reportUiVisible(); // visibilitychange won't fire for the initial load
 

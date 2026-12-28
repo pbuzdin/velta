@@ -2839,7 +2839,7 @@ export class ChatView {
       const name = infoFor(parentId)?.name || "Webxdc app";
       const parent = this.msgIndex?.get(parentId)?.msg;
       this._rememberApp(name, parent?.filePath, parent?.fileName);
-      openWebxdc(parentId, name, { href: m.webxdcHref || "" });
+      openWebxdc(parentId, name, { href: m.webxdcHref || "", chatId: this.chat?.id });
     };
     bubble.addEventListener("click", open);
     bubble.addEventListener("keydown", e => {
@@ -6211,7 +6211,7 @@ export class ChatView {
     const fc = m.fromContact || {};
     const open = () => {
       this._rememberApp("Velta Circle", m.filePath, m.fileName || "group-call.xdc");
-      openWebxdc(m.id, "Velta Circle");
+      openWebxdc(m.id, "Velta Circle", { chatId: this.chat?.id, groupCall: true });
     };
     // One wiring per card node for its lifetime; drawing only while it is in
     // the document (cached rows re-attach, see _gcRefresh above).
@@ -6250,7 +6250,7 @@ export class ChatView {
       await announceGroupCall(msg.id, title).catch(() => {});
       // The starter joins right away (consent prompt), then sees the call screen.
       try { await joinGroupCallFor(msg.id); } catch {}
-      openWebxdc(msg.id, "Velta Circle");
+      openWebxdc(msg.id, "Velta Circle", { chatId: session.chatId, groupCall: true });
     } catch (err) {
       if (this._isCurrent(session)) errToast(t("Could not start a group call: ") + (err?.message || err), 4000);
     }

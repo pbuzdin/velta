@@ -18,6 +18,14 @@ export function forgetDock(accountId, chatId) {
   docks.delete(dockKey(accountId, chatId));
 }
 
+export function forgetDockMsg(accountId, msgId) {
+  if (accountId == null || msgId == null) return;
+  const prefix = `${accountId}:`;
+  for (const [key, value] of docks) {
+    if (value.msgId === Number(msgId) && key.startsWith(prefix)) docks.delete(key);
+  }
+}
+
 export function dockFor(accountId, chatId) {
   return docks.get(dockKey(accountId, chatId)) || null;
 }
