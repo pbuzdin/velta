@@ -10,7 +10,10 @@ const ui = read("app/js/ui.js");
 const app = read("app/js/app.js");
 
 const itemsStart = ui.indexOf('<div class="drawer-items">');
-const itemsEnd = ui.indexOf('<div class="drawer-foot"', itemsStart);
+// End of the .drawer-items template block (4-space closing tag), independent
+// of whether a .drawer-foot footer follows (removed by #1061).
+const itemsEnd = ui.indexOf('\n    </div>', itemsStart);
+assert.ok(itemsEnd > itemsStart, '.drawer-items closing tag found');
 const items = ui.slice(itemsStart, itemsEnd);
 
 const CATS = [
@@ -119,4 +122,6 @@ test("category styling is distinct from nested drawer spoilers and token-based",
   const start = css.indexOf(".drawer-cat {");
   const block = css.slice(start, css.indexOf("}", css.indexOf('html[data-theme="brutal"] .drawer-cat-body')) + 1);
   assert.doesNotMatch(block.replace(/\/\*[\s\S]*?\*\//g, ""), /#[0-9a-f]{3,8}\b|rgba?\(/i, "category styles use design tokens only");
+  const bodyRule = css.match(/\.drawer-cat-body \{([^}]*)\}/)[1];
+  assert.doesNotMatch(bodyRule, /background/, "cat body keeps plain drawer surface so inner item tokens keep their AA background");
 });
