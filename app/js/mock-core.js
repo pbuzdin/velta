@@ -1201,7 +1201,7 @@ export class MockCore extends EventTarget {
       groupAdminId: adminGroup && MOCK_ADMIN_GROUPS ? 1 : null,
       chatType: kind === "channel" ? "OutBroadcast" : null,
       canPost: kind === "channel",
-      memberCount: (contactIds?.length || 0) + 1, pinned: false, muted: false,
+      memberCount: kind === "channel" ? (contactIds?.length || 0) : (contactIds?.length || 0) + 1, pinned: false, muted: false,
       archived: false, verified: false, unread: 0, draft: null, encrypted: true,
       messages: [this._mkMsg({ id }, { kind: "service", text: kind === "group" ? `Group "${name}" created` : kind === "channel" ? `Channel "${name}" created` : "Messages are end-to-end encrypted.", ts: Date.now() })],
     };

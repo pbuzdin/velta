@@ -3440,9 +3440,11 @@ async function openChat(chatId) {
     if (chat.kind === "channel" && core.canSend) {
       core.canSend(chatId).then(can => {
         if (!current() || state.activeChatId !== chatId) return;
+        chat.canSend = !!can;
         $("main-composer").hidden = !can;
         syncChatViewState();
         chatView.readOnly = !can;
+        replaceChatHead(chat);
       }).catch(() => {});
     }
     refreshChatHeadPresence(chatId);
@@ -3848,6 +3850,10 @@ async function showChatInfo(chat) {
     ${chat.contactId ? `<div class="info-row"><span class="k">${escapeHtml(t("Profile key"))}</span><span class="v"><span class="avatar-profile-fpr" data-profile-key>…</span></span></div>` : ""}
     ${chat.contact && (chat.contact.online || chat.contact.lastSeen) ? `<div class="info-row"><span class="k">${escapeHtml(t("Last seen"))}</span><span class="v">${chat.contact.online ? escapeHtml(t("online")) : timeTag(chat.contact.lastSeen, timeAgo(chat.contact.lastSeen))}</span></div>` : ""}` : "";
   const isGroup = chat.kind === "group" || chat.kind === "channel";
+  // Owned channels (OutBroadcast) expose subscribers; subscribed channels
+  // (InBroadcast) only know the author contact, not a subscriber roster.
+  const showRoster = chat.kind === "group" || (chat.kind === "channel" && chat.chatType !== "InBroadcast" && !chat.readOnly && chat.canSend !== false);
+  const rosterLabel = chat.kind === "channel" ? t("Subscribers") : t("Members");
   const isSelf = chat.contactId === 1;
   const isContactProfile = !isGroup && chat.contactId && !isSelf;
   // "Remove from group" — the profile was opened from a relay group's member
@@ -3903,8 +3909,8 @@ async function showChatInfo(chat) {
       ${memberOfGroup ? `<button type="button" class="btn-text" data-pa="remove-group" style="color:var(--danger)">${escapeHtml(t("Remove from group"))}</button>` : ""}
       <button type="button" class="btn-text" data-pa="block" style="color:var(--danger)">${escapeHtml(t("Block"))}</button>
     </div>` : ""}
-    ${isGroup ? `<details class="info-details" data-members-details${chat.isP2pGroup ? " open" : ""}>
-      <summary class="info-row"><span class="k">${escapeHtml(t("Members"))}</span><span class="v" data-member-count>…</span></summary>
+    ${showRoster ? `<details class="info-details" data-members-details${chat.isP2pGroup ? " open" : ""}>
+      <summary class="info-row"><span class="k">${escapeHtml(rosterLabel)}</span><span class="v" data-member-count>…</span></summary>
       <div class="modal-list member-list" data-member-list></div>
     </details>` : ""}
     ${!chat.isP2p && (chat.kind === "group" || chat.kind === "channel" || chat.kind === "single") ? mediaSectionsHtml() : ""}
@@ -4398,11 +4404,15 @@ async function showChatInfo(chat) {
   // #177: the admin removes a member from the profile sheet or the member-row
   // context menu (removeGroupMemberFlow) — no inline row button anymore.
 
-  if (isGroup && core.getChatMembers) {
+  if (showRoster && core.getChatMembers) {
     core.getChatMembers(chat.id).then(members => {
       const count = body.querySelector("[data-member-count]");
       const list = body.querySelector("[data-member-list]");
       if (count) count.textContent = members.length.toLocaleString();
+      if (accountIsCurrent(epoch) && state.activeChatId === chat.id && chat.memberCount !== members.length) {
+        chat.memberCount = members.length;
+        replaceChatHead(chat);
+      }
       const adminText = body.querySelector("[data-admin-info-text]");
       if (adminText) {
         const admin = members.find(m => m.id === chat.groupAdminId);
