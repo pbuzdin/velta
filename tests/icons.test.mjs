@@ -110,7 +110,7 @@ test("pruned glyphs absent from P and loop/dash placeholders hydrate brand marks
 
 test("drawer icons are pure outline (no filled shapes); QR/invite share one outline glyph", () => {
   const ui = src("app/js/ui.js");
-  const start = ui.indexOf('<div class="drawer-items">'), end = ui.indexOf('<div class="drawer-foot"');
+  const start = ui.indexOf('<div class="drawer-items">'), end = ui.indexOf('data-act="about"', start);
   const used = new Set([...ui.slice(start, end).matchAll(/ICON\.(\w+)/g)].map(m => m[1]));
   assert.ok(used.has("invite") && used.has("photo"));
   for (const k of used) assert.doesNotMatch(P[k], /fill="currentColor"/, k);

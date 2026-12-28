@@ -8831,7 +8831,7 @@ async function boot() {
       }
     })();
 
-    // Live core version for the drawer footer / about modal — the running
+    // Live core version for the About Velta modal — the running
     // core (sidecar or in-process) is the source of truth, not the constant.
     // #682: footer chrome only — off the first-paint critical path.
     deferIdle(() => core.getSystemInfo?.().then((info) => {
