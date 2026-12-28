@@ -7316,7 +7316,7 @@ class AppModel(
         if (storageBusy) return
         if (blockAccountOp()) return
         if (!platform.storageConvertSupported()) {
-            storageError = "Plaintext storage mode is retired — Velta keeps profiles encrypted."
+            storageError = L.t("Plaintext storage mode is retired — Velta keeps profiles encrypted.")
             return
         }
         val veltaCore = core ?: return
@@ -7337,27 +7337,27 @@ class AppModel(
                     val info = veltaCore.accountInfo(id)
                     if (info.configured) id to (info.addr ?: "") else null
                 }
-                if (configured.isEmpty()) error("No configured profile to convert.")
+                if (configured.isEmpty()) error(L.t("No configured profile to convert."))
                 platform.clearStorageStaging()
-                val staging = platform.storageStagingDir() ?: error("This install cannot convert in place.")
+                val staging = platform.storageStagingDir() ?: error(L.t("This install cannot convert in place."))
                 storageCancelable = true
                 val tars = mutableListOf<Pair<String, String>>()
                 for ((index, pair) in configured.withIndex()) {
                     if (storageCancel) error("cancelled")
                     val (id, addr) = pair
                     storageExportId = id
-                    storageProgress = "Exporting profile ${index + 1} of ${configured.size}"
+                    storageProgress = L.t("Exporting profile {n} of {total}").replace("{n}", (index + 1).toString()).replace("{total}", configured.size.toString())
                     runCatching { veltaCore.stopIo(id) }
                     stoppedIo += id
                     veltaCore.exportBackup(id, staging)
                     val tar = platform.takeNewestBackup(staging, index)
-                        ?: error("Export produced no backup.")
+                        ?: error(L.t("Export produced no backup."))
                     tars += addr to tar
                 }
                 storageExportId = null
                 storageCancelable = false
                 if (storageCancel) error("cancelled")
-                storageProgress = "Switching to standard storage…"
+                storageProgress = L.t("Switching to standard storage…")
                 storageSwap = true
                 connected = false
                 platform.holdStorageRecovery(true)
@@ -7378,10 +7378,10 @@ class AppModel(
                         delay(100)
                     }
                 }
-                if (!parkedOk) error("Could not move the encrypted profiles aside.")
+                if (!parkedOk) error(L.t("Could not move the encrypted profiles aside."))
                 parked = true
                 val spawned = platform.spawnRpcServerWithKey(platform.accountsDir(), "")
-                    ?: error("Could not start standard storage.")
+                    ?: error(L.t("Could not start standard storage."))
                 val fresh = attachCore(spawned)
                 connected = true
                 for ((addr, path) in tars) {
@@ -7389,15 +7389,15 @@ class AppModel(
                     fresh.importBackup(newId, path)
                     val info = fresh.accountInfo(newId)
                     if (!info.configured || !importedAddrMatches(addr, info.addr)) {
-                        error("Imported profile does not match the backup.")
+                        error(L.t("Imported profile does not match the backup."))
                     }
                 }
                 if (!platform.writeStorageMode(STORAGE_MODE_STANDARD)) {
-                    error("Could not record standard storage.")
+                    error(L.t("Could not record standard storage."))
                 }
                 committed = true
                 if (!platform.archiveParkedAccounts()) {
-                    storageError = "Converted. Restart Velta to finish saving the old encrypted profiles."
+                    storageError = L.t("Converted. Restart Velta to finish saving the old encrypted profiles.")
                 }
                 platform.clearStorageStaging()
                 platform.holdStorageRecovery(false)
@@ -7428,11 +7428,11 @@ class AppModel(
                     storageError = null
                     showToast(L.t("Cancelling… original profiles will remain untouched."))
                 } else if (storageError == null) {
-                    val detail = t.message ?: "Conversion failed."
-                    storageError = if (committed) detail else "$detail The encrypted profiles were kept."
+                    val detail = t.message ?: L.t("Conversion failed.")
+                    storageError = if (committed) detail else L.t("{detail} The encrypted profiles were kept.").replace("{detail}", detail)
                     showToast(storageError ?: detail, 8000)
                 } else {
-                    showToast(storageError ?: "Conversion failed.", 8000)
+                    showToast(storageError ?: L.t("Conversion failed."), 8000)
                 }
                 if (committed) {
                     // Marker is already standard. A failed resume must not roll the new tree back.
@@ -7473,7 +7473,7 @@ class AppModel(
         if (blockAccountOp()) return
         if (!platform.storageOptInSupported()) return
         if (!platform.writeStorageMode(STORAGE_MODE_ENCRYPTED)) {
-            storageError = "Could not switch storage mode."
+            storageError = L.t("Could not switch storage mode.")
             return
         }
         storageError = null
@@ -7497,7 +7497,7 @@ class AppModel(
             val deleted = withContext(Dispatchers.IO) { platform.deleteLegacyEncrypted() }
             storageBusy = false
             if (!deleted) {
-                storageError = "Could not delete the old encrypted profiles."
+                storageError = L.t("Could not delete the old encrypted profiles.")
                 return@launch
             }
             storageError = null
