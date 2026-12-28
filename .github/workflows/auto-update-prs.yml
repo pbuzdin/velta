@@ -1,0 +1,74 @@
+name: auto-update-prs
+
+# When master moves generator inputs, open PRs that were clean can start
+# conflicting on generated headers or appended locale keys. This job merges
+# master into open Veltarus PRs (and human PRs carrying the `auto-update` label)
+# and resolves ONLY generated files and flat locale JSON. It pushes a merge
+# commit (never a force-push); source-code conflicts are left for the author.
+# Use workflow_dispatch with a `pr` number for one-off human PR updates.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'app/css/main.css'
+      - 'app/js/icons.js'
+      - 'app/locales/**'
+      - 'tools/gen-design-*.mjs'
+      - 'tools/gen-kmp-*.mjs'
+      - '.github/workflows/auto-update-prs.yml'
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'Optional PR number to update without the label/bot filter'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-update-prs
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: read
+    env:
+      HAS_APP_KEY: ${{ secrets.VELTARUS_PRIVATE_KEY != '' }}
+    steps:
+      # Veltarus installation token so pushes run CI on the updated PR branch
+      # (pushes made with GITHUB_TOKEN do not trigger pull_request workflows).
+      - name: Veltarus app token
+        id: app
+        if: ${{ env.HAS_APP_KEY == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23li3Yf0BKtGFwBd5R # veltarus
+          private-key: ${{ secrets.VELTARUS_PRIVATE_KEY }}
+          owner: pbuzdin
+          repositories: velta
+          permission-contents: write
+          permission-pull-requests: read
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          ref: master
+          token: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
+
+      - name: Auto-update conflicting PRs
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
+          ONLY_PR: ${{ inputs.pr }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::No token available for auto-update"
+            exit 1
+          fi
+          node tools/pr-auto-update.mjs
