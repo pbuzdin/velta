@@ -610,7 +610,7 @@
   "No chats found": "Aucune discussion trouvée",
   "No chats in this category": "Aucune discussion dans cette catégorie",
   "No chats yet — start a new one": "Aucune discussion — lancez-en une",
-  "Unpin": "Désépingler",
+  "Unpin": "Détacher",
   "Pin to top": "Épingler en haut",
   "Mute notifications": "Couper les notifications",
   "Link previews: {mode}": "Aperçus de liens : {mode}",
@@ -1915,5 +1915,17 @@
   "Looking for nearby receivers… Start velta receive on the other device and keep both on this Wi-Fi.": "Recherche d'appareils proches… Lancez velta receive sur l'autre appareil et gardez les deux sur ce Wi-Fi.",
   "Send to a nearby device with a 6-digit code": "Envoyer à un appareil proche avec un code à 6 chiffres",
   "Rescan": "Rechercher à nouveau",
-  "6-digit code on both devices:": "Code à 6 chiffres sur les deux appareils :"
+  "6-digit code on both devices:": "Code à 6 chiffres sur les deux appareils :",
+  "+{count} standby": "+{count} en veille",
+  "Smart relay pool (2 active)": "Pool intelligent de relais (2 actifs)",
+  "Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device.": "Garde au plus 2 relais actifs et maintient les autres en veille avec bascule automatique et maintien périodique. S'applique à cet appareil.",
+  "Active relays": "Relais actifs",
+  "Standby relays": "Relais en veille",
+  "active": "actif",
+  "active · pinned": "actif · épinglé",
+  "standby": "veille",
+  "draining": "vidange",
+  "keepalive": "maintien",
+  "Promote": "Activer",
+  "Relay promoted to active": "Relais promu en actif"
 }

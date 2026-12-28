@@ -1915,5 +1915,17 @@
   "Looking for nearby receivers… Start velta receive on the other device and keep both on this Wi-Fi.": "Поиск устройств рядом… Запустите velta receive на другом устройстве и держите оба в одной сети Wi-Fi.",
   "Send to a nearby device with a 6-digit code": "Отправить устройству рядом с 6-значным кодом",
   "Rescan": "Повторить поиск",
-  "6-digit code on both devices:": "6-значный код на обоих устройствах:"
+  "6-digit code on both devices:": "6-значный код на обоих устройствах:",
+  "+{count} standby": "+{count} в резерве",
+  "Smart relay pool (2 active)": "Умный пул релеев (2 активных)",
+  "Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device.": "Держит активными не более 2 релеев, а остальные — в резерве с автоматическим переключением и периодической проверкой активности. Действует на этом устройстве.",
+  "Active relays": "Активные релеи",
+  "Standby relays": "Резервные релеи",
+  "active": "активен",
+  "active · pinned": "активен · закреплён",
+  "standby": "резерв",
+  "draining": "завершение",
+  "keepalive": "проверка",
+  "Promote": "Сделать активным",
+  "Relay promoted to active": "Релей переведён в активные"
 }
