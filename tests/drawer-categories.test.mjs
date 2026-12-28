@@ -20,7 +20,7 @@ const CATS = [
   ["appearance", "Appearance"],
   ["chats-media", "Chats & Media"],
   ["privacy-safety", "Privacy & Security"],
-  ["network-relays", "Network & Relays"],
+  ["network", "Network"],
   ["account-sync", "Account & Sync"],
 ];
 
@@ -51,7 +51,7 @@ test("top-level actions stay ungrouped, Scheduled messages moved up, About at th
   assert.equal((items.match(/data-act="about"/g) || []).length, 1);
   // The app-lock entry moved into the Privacy & Security category.
   const top = items.slice(0, firstCat);
-  assert.ok(top.includes('data-act="relays"'), "relays is an ungrouped top action, not inside Network & Relays");
+  assert.ok(top.includes('data-act="relays"'), "relays is an ungrouped top action, not inside the Network category");
   assert.ok(!top.includes('data-act="privacy-security"'), "privacy-security is no longer a top action");
 });
 
@@ -73,7 +73,7 @@ test("every setting sits in its approved category", () => {
     appearance: ['data-theme-opts', 'data-toggle-amoled', 'data-header-opts', 'data-lang-opts', '${chatAppearanceHtml()}', 'data-scale-opts', 'data-bar-opts', 'data-cat-opts'],
     "chats-media": ['data-notify-opts', 'data-push-section', 'data-webpush-section', 'data-call-policy-opts', 'data-mq-opts', 'data-dl-opts', 'data-toggle="send-enter"', 'data-toggle="remember-scroll"', 'data-toggle="reaction-preview"'],
     "privacy-safety": ['data-act="privacy-security"', 'data-lp-opts', 'data-textonly-opts', 'data-toggle="strip-trackers"', 'data-toggle="read-receipts"', 'data-toggle="client-marker"'],
-    "network-relays": ['data-act="proxy"', 'data-act="ws-transport"', 'data-act="ws-relays"', 'data-act="invite-domains"'],
+    network: ['data-act="proxy"', 'data-act="ws-transport"', 'data-act="ws-relays"', 'data-act="invite-domains"'],
     "account-sync": ['data-act="profile-management"', 'data-act="identity-backup"', 'data-toggle="multidevice"', 'data-md-note', 'data-toggle="newest-first"', 'data-act="export-settings"', 'data-toggle="low-battery"', 'data-toggle="demo"'],
   };
   for (const [id, markers] of Object.entries(placement)) {

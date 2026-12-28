@@ -1725,13 +1725,13 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
         <div class="bar-opts-hint ctx-hint">${escapeHtml(t(CLIENT_MARKER_HINT))}</div>
         </div>
       </details>
-      <details class="drawer-cat" name="drawer-cat" data-drawer-cat="network-relays">
-        <summary>${ICON.globe}<span>${t("Network & Relays")}</span></summary>
+      <details class="drawer-cat" name="drawer-cat" data-drawer-cat="network">
+        <summary>${ICON.proxy}<span>${t("Network")}</span></summary>
         <div class="drawer-cat-body">
         ${onProxy ? `<button type="button" class="ctx-item" data-act="proxy">${ICON.proxy}<span>${escapeHtml(t("SOCKS5 proxy:"))} ${escapeHtml(proxyLabel)}</span></button>` : ""}
         ${onWsTransport ? `<button type="button" class="ctx-item" data-act="ws-transport">${ICON.wsTransport}<span>${t("{label}: {state}", { label: t("WebSocket transport"), state: escapeHtml(wsTransportLabel) })}</span></button>` : ""}
         ${onWsRelays ? `<button type="button" class="ctx-item" data-act="ws-relays">${ICON.globe}<span>${t("WebSocket relays")}</span></button>` : ""}
-        <button type="button" class="ctx-item" data-act="invite-domains">${ICON.globe}<span>${t("Invite link domains")}</span></button>
+        <button type="button" class="ctx-item" data-act="invite-domains">${ICON.link}<span>${t("Invite link domains")}</span></button>
         </div>
       </details>
       <details class="drawer-cat" name="drawer-cat" data-drawer-cat="account-sync">
