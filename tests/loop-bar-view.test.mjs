@@ -16,9 +16,10 @@ test("bar markup: Loop in, + out", () => {
   assert.match(html, /id="btn-new-chat" class="bar-accent list-new"[^>]*hidden/);
 });
 
-test("loop icon exists for the bar", () => {
+test("loop icon in the bar uses the brand LOOP_SVG", () => {
   const icons = read("app/js/icons.js");
-  assert.match(icons, /loop: '<path/);
+  assert.doesNotMatch(icons, /loop: '<path/);
+  assert.match(icons, /dataset\.icon === "loop"\) \{ el\.outerHTML = LOOP_SVG; continue; \}/);
 });
 
 test("setListView renders the loop view; chip syncs on every view", () => {

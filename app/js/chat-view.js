@@ -578,13 +578,13 @@ const ICO = {
   webxdc: ICON.webxdc,
   mic: ICON.mic,
   lock: ICON.lock,
-  check: ICON.check,
+  check: ICON.tick1,
   edit: ICON.edit,
   resend: ICON.resend,
-  otherRelay: ICON.otherRelay,
+  otherRelay: ICON.wsTransport,
   pin: ICON.pin,
   share: ICON.share,
-  dots: ICON.dotsVertical,
+  dots: ICON.dotsVerticalLg,
   openLink: ICON.openLink,
 };
 
@@ -4404,7 +4404,7 @@ export class ChatView {
     // Local groups: who has it, per member ("Bob ✓  Cal ✗").
     const deliveryRows = Array.isArray(m.delivery) && m.delivery.length
       ? `<div class="info-row"><span class="k">${escapeHtml(t("Delivered"))}</span><span class="v">${escapeHtml(t("{n} of {total}", { n: m.delivery.filter(d => d.delivered).length, total: m.delivery.length }))}</span></div>`
-        + m.delivery.map(d => `<div class="info-row"><span class="k" style="padding-left:12px">${escapeHtml(d.name)}</span><span class="v">${d.delivered ? `${ICON.check} ${escapeHtml(t("received"))}` : d.sending ? `… ${escapeHtml(t("sending"))}` : `${ICON.close} ${escapeHtml(t("not yet"))}`}${d.retryable ? ` <button type="button" class="btn-text" data-retry-member="${escapeAttr(d.id)}">${escapeHtml(t("Retry"))}</button>` : ""}</span></div>`).join("")
+        + m.delivery.map(d => `<div class="info-row"><span class="k" style="padding-left:12px">${escapeHtml(d.name)}</span><span class="v">${d.delivered ? `${ICON.tick1} ${escapeHtml(t("received"))}` : d.sending ? `… ${escapeHtml(t("sending"))}` : `${ICON.close} ${escapeHtml(t("not yet"))}`}${d.retryable ? ` <button type="button" class="btn-text" data-retry-member="${escapeAttr(d.id)}">${escapeHtml(t("Retry"))}</button>` : ""}</span></div>`).join("")
         + (m.delivery.some(d => d.retryable) ? `<div class="info-row"><span class="k">${escapeHtml(t("Files"))}</span><span class="v">${escapeHtml(t("go only to members who are online when you send. Retry sends it again to that member."))}</span></div>` : "")
       : "";
     const info = showModal({

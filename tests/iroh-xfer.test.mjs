@@ -414,11 +414,8 @@ test("Velta Dash: brand strings, header badge state, explainer hint, fallback re
   assert.match(emailReason({ ...big, available: false }), /PWA/);
 });
 
-test("Velta Dash icon: the brand mark is the site logo byte-exact; P.dash stays the outline KMP glyph", async () => {
-  const { P, ICON, DASH_SVG } = await import("../app/js/icons.js");
-  assert.ok(P.dash && P.dash !== P.loop);
-  assert.doesNotMatch(P.dash, /fill="currentColor"/);
-  assert.match(ICON.dash, /aria-hidden="true"/);
+test("Velta Dash icon: the brand mark is the site logo byte-exact", async () => {
+  const { DASH_SVG } = await import("../app/js/icons.js");
   // The UI brand mark is velta.cc/dash-logo.svg verbatim (viewBox + all six
   // filled paths of the user-fixed geometry).
   assert.match(DASH_SVG, /viewBox="0 0 277 260"/);

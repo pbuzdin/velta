@@ -98,7 +98,7 @@ export function cardHtml({ msgId, avatarHtml, esc }) {
   <div class="gc-people" hidden></div>
   <div class="gc-actions">
     <button type="button" class="gc-join btn-text gc-primary">${escapeHtml(t("Join"))}</button>
-    <span class="gc-in" hidden>${ICON.check} ${escapeHtml(t("You're in"))}</span>
+    <span class="gc-in" hidden>${ICON.tick1} ${escapeHtml(t("You're in"))}</span>
     <button type="button" class="gc-open btn-text" title="${escapeHtml(t("Open the call screen"))}">${escapeHtml(t("Open"))}</button>
     <button type="button" class="gc-leave btn-text" hidden>${escapeHtml(t("Leave"))}</button>
   </div>
