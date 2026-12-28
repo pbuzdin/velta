@@ -49,7 +49,8 @@ expect fun formatDue(epochMs: Long): String
 expect suspend fun probeRelayReachable(domain: String): Boolean
 
 /** Structured relay probe (#1055): fetches /.well-known/velta-relay-health
- * first, falling back to https://domain/ on 404 or non-JSON. */
+ * first, falling back to https://domain/ on 404, non-JSON or transport error.
+ * Direct-only path: scheduleRelayProbes skips it when a proxy is configured. */
 expect suspend fun probeRelayHealth(domain: String): RelayProbeResult
 
 /** Checks that open their own connection (relay probe) run only when no proxy

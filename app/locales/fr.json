@@ -1916,6 +1916,5 @@
   "Send to a nearby device with a 6-digit code": "Envoyer à un appareil proche avec un code à 6 chiffres",
   "Rescan": "Rechercher à nouveau",
   "6-digit code on both devices:": "Code à 6 chiffres sur les deux appareils :",
-  "{relay}: relay reports degraded delivery health": "{relay} : le relais signale un état de livraison dégradé",
-  "{relay}: delivery check failed (self-canary timed out)": "{relay} : échec du contrôle de livraison (délai d'auto-sonde dépassé)"
+  "{relay}: relay reports degraded health": "{relay} : le relais signale un état dégradé"
 }

@@ -857,6 +857,42 @@ fn parse_relay_health_json(body: &str, now_secs: u64) -> Option<(String, u64)> {
     Some((effective.to_string(), updated_at))
 }
 
+/// IMF-fixdate ("Sun, 28 Dec 2025 14:00:00 GMT") to epoch seconds, stdlib only.
+fn http_date_secs(s: &str) -> Option<u64> {
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    let day: i64 = parts[1].parse().ok()?;
+    let month: i64 = match parts[2].to_ascii_lowercase().as_str() {
+        "jan" => 1, "feb" => 2, "mar" => 3, "apr" => 4, "may" => 5, "jun" => 6,
+        "jul" => 7, "aug" => 8, "sep" => 9, "oct" => 10, "nov" => 11, "dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[3].parse().ok()?;
+    let hms: Vec<&str> = parts[4].split(':').collect();
+    if hms.len() != 3 {
+        return None;
+    }
+    let h: i64 = hms[0].parse().ok()?;
+    let m: i64 = hms[1].parse().ok()?;
+    let sec: i64 = hms[2].parse().ok()?;
+    if !(1..=31).contains(&day) || !(0..=23).contains(&h) || !(0..=59).contains(&m) || !(0..=60).contains(&sec) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    if days < 0 {
+        return None;
+    }
+    Some((days * 86400 + h * 3600 + m * 60 + sec) as u64)
+}
+
 fn probe_root_reachable(agent: &ureq::Agent, base_url: &str) -> bool {
     match agent.get(base_url).call() {
         Ok(_) | Err(ureq::Error::Status(_, _)) => true,
@@ -897,10 +933,13 @@ fn probe_relay_blocking_at(base_url: &str, proxy: Option<&str>, now_secs: u64) -
     let health_url = format!("{base}{RELAY_HEALTH_PATH}");
     match agent.get(&health_url).call() {
         Ok(resp) => {
+            // Reference updated_at against the server's clock (HTTP Date header),
+            // not the client's — a phone clock skewed >5 min must not flag a fresh file.
+            let server_now = resp.header("date").and_then(http_date_secs).unwrap_or(now_secs);
             let mut body = Vec::new();
             let _ = resp.into_reader().take(16 * 1024).read_to_end(&mut body);
             let text = String::from_utf8_lossy(&body);
-            if let Some((health, updated_at)) = parse_relay_health_json(&text, now_secs) {
+            if let Some((health, updated_at)) = parse_relay_health_json(&text, server_now) {
                 return Ok(RelayProbeResult {
                     reachable: true,
                     health: Some(health),
@@ -910,12 +949,12 @@ fn probe_relay_blocking_at(base_url: &str, proxy: Option<&str>, now_secs: u64) -
             let reachable = probe_root_reachable(&agent, &base);
             Ok(RelayProbeResult { reachable, health: None, updated_at: None })
         }
-        Err(ureq::Error::Status(_, _)) => {
+        // HTTP error status (404 on third-party relays) OR transport failure on
+        // /.well-known/* (WAF/RST/timeout): still try https://<host>/ before calling
+        // the relay unreachable.
+        Err(_) => {
             let reachable = probe_root_reachable(&agent, &base);
             Ok(RelayProbeResult { reachable, health: None, updated_at: None })
-        }
-        Err(ureq::Error::Transport(_)) => {
-            Ok(RelayProbeResult { reachable: false, health: None, updated_at: None })
         }
     }
 }
@@ -8586,6 +8625,96 @@ mod check_proxy_tests {
         assert_eq!(
             probe_relay_blocking_at(&format!("http://127.0.0.1:{p_html}/"), None, now),
             Ok(RelayProbeResult { reachable: true, health: None, updated_at: None })
+        );
+    }
+
+    #[test]
+    fn relay_http_date_parser_matches_known_epoch() {
+        assert_eq!(http_date_secs("Sun, 28 Dec 2025 14:00:00 GMT"), Some(1_766_930_400));
+        assert_eq!(http_date_secs("Sun, 28 Dec 2025 14:01:00 GMT"), Some(1_766_930_460));
+        assert_eq!(http_date_secs("Sun, 28 Dec 2025 15:00:00 GMT"), Some(1_766_934_000));
+        assert_eq!(http_date_secs("not a date"), None);
+        assert_eq!(http_date_secs("Sun, 28 Dec 2025 99:00:00 GMT"), None);
+    }
+
+    #[test]
+    fn relay_probe_staleness_uses_server_date_header() {
+        use std::io::{Read, Write};
+        // Server Date is 14:00:00 GMT (1766930400); updated_at 60s older (fresh).
+        // Client clock passed below is ~1h fast: client clock must not mark it stale.
+        let body = r#"{"v":1,"status":"ok","updated_at":1766930340}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nDate: Sun, 28 Dec 2025 14:00:00 GMT\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{port}/"), None, 1_766_934_000),
+            Ok(RelayProbeResult { reachable: true, health: Some("ok".into()), updated_at: Some(1_766_930_340) })
+        );
+    }
+
+    #[test]
+    fn relay_probe_health_transport_drop_falls_back_to_root() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let health_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let root_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hh = health_hits.clone();
+        let rh = root_hits.clone();
+        std::thread::spawn(move || {
+            for _ in 0..8 {
+                if let Ok((mut s, _)) = l.accept() {
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    if req.contains("/.well-known/velta-relay-health") {
+                        hh.fetch_add(1, Ordering::SeqCst);
+                        drop(s); // close without HTTP response -> ureq Transport error
+                    } else {
+                        rh.fetch_add(1, Ordering::SeqCst);
+                        let body = "root ok";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{port}/"), None, 1_766_930_400),
+            Ok(RelayProbeResult { reachable: true, health: None, updated_at: None })
+        );
+        assert!(health_hits.load(Ordering::SeqCst) >= 1);
+        assert!(root_hits.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn relay_probe_health_and_root_drop_is_unreachable() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..6 {
+                if let Ok((s, _)) = l.accept() {
+                    drop(s);
+                }
+            }
+        });
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{port}/"), None, 1_766_930_400),
+            Ok(RelayProbeResult { reachable: false, health: None, updated_at: None })
         );
     }
 }

@@ -1,7 +1,7 @@
 // app.js — Velta bootstrap: chat list, navigation, modals, PWA
 import { initListCollapse, WIDE_QUERY } from "./list-collapse.js";
 import { sendFailover, createFailoverLog, isStrictOn, SEND_STRICT_KEY } from "./relay-failover.js";
-import { normalizeRelayProbe, createRelayCanaryState } from "./relay-canary.js";
+import { normalizeRelayProbe } from "./relay-probe.js";
 import { createCore } from "./transport.js";
 import { createNetWatch, NET_DEFAULTS } from "./net-watch.js";
 import "./components.js";
@@ -1101,7 +1101,6 @@ let relaySmtpVia = null;       // #79: addr the SMTP loop is bound to (core patc
 // NEW connection can't be established, which is what the core's dot can't
 // tell us. #76
 const relayProbeCache = new Map(); // domain(lowercase) -> { ts, ok, health?, updatedAt?, failedSince?, pending? }
-const relayCanary = createRelayCanaryState();
 const RELAY_PROBE_MIN_GAP_MS = 60000;
 
 async function probeRelayReachable(domain) {
@@ -1122,35 +1121,6 @@ async function probeRelayReachable(domain) {
     }
     return { ok: false, health: null, updatedAt: null };
   }
-}
-
-async function maybeTriggerRelayCanary(segs) {
-  if (core.backend?.kind === "mock" || !segs || segs.length < 2) return;
-  const online = segs.some(s => s.state === "ok");
-  if (!online) return;
-  try {
-    const [bccSelf, syncMsgs] = await Promise.all([
-      core.getConfig?.("bcc_self").catch(() => null),
-      core.getConfig?.("sync_msgs").catch(() => null),
-    ]);
-    const syncEnabled = bccSelf === "1" && syncMsgs !== "0";
-    const sendDomain = (relaySmtpVia || state.account?.addr || "").split("@")[1]?.toLowerCase() || "";
-    const plan = relayCanary.pickCanaryTarget({
-      activeRelays: segs,
-      sendDomain,
-      now: Date.now(),
-      online,
-      syncEnabled,
-    });
-    if (!plan) return;
-    const mdns = await core.getConfig?.("mdns_enabled").catch(() => null);
-    if (mdns == null) return;
-    relayCanary.markProbeStarted(plan.sourceDomain, plan.targetDomain, Date.now());
-    // Re-writing mdns_enabled with its existing value queues a hidden E2EE
-    // MultiDeviceSync message (blocked self-chat, hidden=true) — zero Saved
-    // Messages entries and zero notifications.
-    await core.setConfig?.("mdns_enabled", String(mdns));
-  } catch { /* best-effort background canary */ }
 }
 
 function scheduleRelayProbes(segs) {
@@ -1178,8 +1148,6 @@ function scheduleRelayProbes(segs) {
       if (core.backend?.kind !== "mock") renderRelayLine();
     });
   }
-  if (relayCanary.evaluateTimeouts(Date.now()).length > 0) renderRelayLine();
-  maybeTriggerRelayCanary(segs);
 }
 const RELAY_DOWN_AFTER_MS = 45000;
 
@@ -1188,13 +1156,13 @@ const RELAY_DOWN_AFTER_MS = 45000;
 // core's dot can stay green off a zombie session for hours, #76); the grace
 // period keeps short blips amber and only then drops to the calmer grey.
 const RELAY_OFFLINE_AFTER_MS = 10 * 60 * 1000;
-function relaySegmentDisplayState(state, probe, now = Date.now(), canaryDegraded = false) {
+function relaySegmentDisplayState(state, probe, now = Date.now()) {
   if (probe?.ok === false) {
     const since = probe.failedSince || probe.ts;
     if (since && now - since >= RELAY_OFFLINE_AFTER_MS) return "offline";
     return state === "ok" ? "unreachable" : state;
   }
-  if (probe?.health === "degraded" || canaryDegraded) {
+  if (probe?.health === "degraded") {
     return state === "ok" ? "degraded" : state;
   }
   return state;
@@ -1397,8 +1365,7 @@ function renderRelayLine() {
   const segs = rawSegs.map(s => {
     const domKey = s.domain ? String(s.domain).toLowerCase() : "";
     const probe = domKey ? relayProbeCache.get(domKey) : null;
-    const canaryDeg = domKey ? relayCanary.isDegraded(domKey) : false;
-    let segState = relaySegmentDisplayState(s.state, probe, Date.now(), canaryDeg);
+    let segState = relaySegmentDisplayState(s.state, probe);
     if (isSendRelay(s) && relaySmtpState && (SEVERITY[relaySmtpState] ?? 0) > (SEVERITY[segState] ?? 0)) {
       segState = relaySmtpState;
     }
@@ -1421,11 +1388,7 @@ function renderRelayLine() {
   const segTitle = s => {
     const base = s.domain ? `${s.domain}: ${s.text}` : (s.text || title);
     if (s.state === "degraded") {
-      const domKey = s.domain ? String(s.domain).toLowerCase() : "";
-      if (domKey && relayCanary.isDegraded(domKey)) {
-        return t("{relay}: delivery check failed (self-canary timed out)", { relay: base });
-      }
-      return t("{relay}: relay reports degraded delivery health", { relay: base });
+      return t("{relay}: relay reports degraded health", { relay: base });
     }
     if (s.state === "unreachable") return t("{relay}: not accepting new connections (web check failed)", { relay: base });
     if (s.state === "offline") return t("{relay}: offline (not accepting connections for a while)", { relay: base });
@@ -1563,15 +1526,7 @@ core.addEventListener?.("send-activity", e => {
 });
 core.addEventListener?.("smtp-message-sent", () => {
   // #102: a send got through — the delayed state did its job.
-  const sendDom = (relaySmtpVia || state.account?.addr || "").split("@")[1]?.toLowerCase() || "";
-  relayCanary.onSmtpSent(sendDom, Date.now());
   if (relaySendErrorState.clear()) renderRelayLine();
-});
-core.addEventListener?.("incoming-msg", () => {
-  if (relayCanary.onDeliveryObserved("", Date.now())) renderRelayLine();
-});
-core.addEventListener?.("msgs-changed", () => {
-  if (relayCanary.onDeliveryObserved("", Date.now())) renderRelayLine();
 });
 renderRelayLine();
 // #682: the boot relay refresh (get_connectivity + get_connectivity_html)

@@ -79,14 +79,13 @@ fun relaySegmentDisplayState(
     failedSinceMs: Long?,
     nowMs: Long,
     probeHealth: String? = null,
-    canaryDegraded: Boolean = false,
 ): String {
     if (probeOk == false) {
         val since = failedSinceMs ?: nowMs
         if (nowMs - since >= RELAY_OFFLINE_AFTER_MS) return "offline"
         return if (state == "ok") "unreachable" else state
     }
-    if (probeHealth == "degraded" || canaryDegraded) {
+    if (probeHealth == "degraded") {
         return if (state == "ok") "degraded" else state
     }
     return state
