@@ -5716,8 +5716,9 @@ export class ChatView {
   _takeQuote() {
     const quoteId = this.replyFragment ? null : (this.replyTo?.id ?? null);
     const quoteText = quoteId != null ? (this.replyTo?.text || "") : null;
-    const prefix = this.replyFragment
-      ? this.replyFragment.split("\n").map(l => "> " + l).join("\n") + "\n\n"
+    const fragment = this.replyFragment?.trim();
+    const prefix = fragment
+      ? fragment.split("\n").map(l => "> " + l.trimEnd()).join("\n") + "\n\n"
       : "";
     this.replyTo = null;
     this.replyFragment = null;
@@ -5824,7 +5825,8 @@ export class ChatView {
     const text = input.value.trim();
     if (!text) return;
     const quoteId = this.replyFragment ? null : (this.replyTo?.id ?? null);
-    const prefix = this.replyFragment ? this.replyFragment.split("\n").map(l => "> " + l).join("\n") + "\n\n" : "";
+    const fragment = this.replyFragment?.trim();
+    const prefix = fragment ? fragment.split("\n").map(l => "> " + l.trimEnd()).join("\n") + "\n\n" : "";
     const ok = await this.scheduled.add({ chatId: session.chatId, text: prefix + text, quoteId, dueAt: at });
     if (!ok || !this._isCurrent(session)) return;
     this._takeQuote();
