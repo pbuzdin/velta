@@ -121,7 +121,7 @@ const CONTEXTS = [
   },
   {
     id: "drawer", short: "Drawer rows", width: 360, title: "Drawer rows (`.drawer-details summary` and `.ctx-item`)",
-    desc: "Real ui.js icon choices — notice palette used for BOTH Theme and Chat header, downloadTray for Push notifications, downloadBar for Auto-download AND reaction previews, and download for sync-first and scroll memory. Loop/Dash brand marks shown for comparison.",
+    desc: "Drawer icons from ui.js. Remaining shared metaphors to judge: palette for both Theme and Chat header, and download for Auto-download, Sync latest first and Remember scroll position. Push notifications uses the bell and reaction previews use smileyOutline.",
     html: `<div class="drawer" style="position:static;transform:none;width:100%;visibility:visible;background:var(--bg-sidebar);padding:8px 0;border-radius:12px;border:1px solid var(--border)">
       <div class="drawer-items">
         <label class="ctx-item">${markMarkup("loop")}<span class="ctx-stack"><span>Velta Loop</span><span class="ctx-sub">Local chat on the same network</span></span></label>
@@ -131,10 +131,10 @@ const CONTEXTS = [
         <details class="drawer-details" open><summary>${iconMarkup("language")}<span>Language: English</span></summary></details>
         <details class="drawer-details" open><summary>${iconMarkup("textSize")}<span>Interface scale: 100%</span></summary></details>
         <details class="drawer-details" open><summary>${iconMarkup("notifications")}<span>Notifications</span></summary></details>
-        <details class="drawer-details" open><summary>${iconMarkup("downloadTray")}<span>Push notifications</span></summary></details>
-        <details class="drawer-details" open><summary>${iconMarkup("downloadBar")}<span>Auto-download limit</span></summary></details>
+        <details class="drawer-details" open><summary>${iconMarkup("notifications")}<span>Push notifications</span></summary></details>
+        <details class="drawer-details" open><summary>${iconMarkup("download")}<span>Auto-download limit</span></summary></details>
         <details class="drawer-details" open><summary>${iconMarkup("smileyOutline")}<span>Reactions</span></summary></details>
-        <label class="ctx-item">${iconMarkup("downloadBar")}<span>Show reactions in chat list previews</span></label>
+        <label class="ctx-item">${iconMarkup("smileyOutline")}<span>Show reactions in chat list previews</span></label>
         <label class="ctx-item">${iconMarkup("key")}<span>Identity backup…</span></label>
         <label class="ctx-item">${iconMarkup("cleanLink")}<span>Strip tracking from links</span></label>
         <label class="ctx-item">${iconMarkup("tick2")}<span>Show and send read receipts</span></label>
@@ -415,7 +415,6 @@ const PAIRS = [
   { title: "Arrows: otherRelay vs wsTransport", note: "otherRelay (retry on another relay, composer retry) and wsTransport (WebSocket transport, proxy invite) share the same opposing horizontal arrows.", items: ["otherRelay", "wsTransport"], sizes: [14, 16, 20, 24] },
   { title: "Link vs key vs cleanLink", note: "cleanLink ('Strip tracking from links') reads like key ('Identity backup' is also in the drawer). Compare silhouettes.", items: ["link", "cleanLink", "key"], sizes: [14, 16, 20, 24] },
   { title: "Photo family: photo vs imageQuality", note: "Same frame & mountains; imageQuality replaces the filled 3.2-unit dot with a 2px stroked dot so it stays pure outline for the drawer.", items: ["photo", "imageQuality"], sizes: [14, 16, 20, 24] },
-  { title: "Download family: download vs downloadTray vs downloadBar", note: "downloadTray and downloadBar are currently reused for non-download drawer rows (Push notifications, reaction previews).", items: ["download", "downloadTray", "downloadBar"], sizes: [14, 16, 20, 24] },
 ];
 const itemById = Object.fromEntries(ladderItems.map(it => [it.id, it]));
 
