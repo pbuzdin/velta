@@ -325,3 +325,49 @@ User-facing notes are `.github/release-notes/v1.5.12.md`.
 
 ---
 
+---
+
+## Historical test-suite version tally (from root AGENTS §7.2)
+
+Moved on 2026-12-28 during AGENTS restructure. Historical tally of what test suites
+grew with each 1.4.x release — history, not current test counts. Root AGENTS no
+longer hardcodes exact file/test counts.
+
+Includes SOCKS5 proxy, relay pause/autorelay, native attachment encryption,
+Android lock-screen contracts, and logging opt-in from the 2026-11-02
+PR stack. 1.4.86: diagnostics bar
+leaves with the chat, history stays on screen after a send, row height is
+read after replace.
+1.4.82: languages #129,
+app catalog #137, chats in common #171, invite-card swipes #87; New channel #155,
+click-to-copy `` `code` `` spans #156, pin-tray permissions #157; 1.4.80: +link actions
+(#161: menu Copy/Open, touch-only Share, mobile Show-links list), bubble
+action bar with reaction row + tray, known-contacts filter; post-1.4.76: +reply threads / thread panel + live counts, Unread chip, Velta device messages, @mentions, msg-id cache race; 1.4.76: +group calls, call permissions,
+network resume, contrast/token guards, webxdc tokens; 1.4.75: narrow-viewport CSS guards, device info,
+chat appearance, hyphenation, settings export/apply, reactions scale):
+
+```bash
+node --test tests/**/*.test.mjs
+```
+
+Verified count snapshot at restructure (2026-12-28): 294 test files, 1978 tests; local Windows run without `python3`+websockets and without built sidecar was 1971 pass / 0 fail / 7 skipped; full suite also passed in CI Linux.
+
+Obsolete note removed from current docs and kept only here as history:
+
+> Known-broken (pre-existing, re-checked 2026-09-26 on v1.4.38): the DOM
+> stubs now implement `addEventListener`, so the chat/app suites run, but
+> `app-account-isolation` fails cases 10–14 (late getChat completion/rejection,
+> account-listener refresh) and `chat-account-isolation` fails 17 (attachment
+> send retarget) and 23 (close cancels settling). Compare against master
+> before blaming a change; every other suite, `read-tracking` included, is
+> green.
+>
+> Re-checked 2026-12-28: obsolete — full suite had 0 failures (`app-account-isolation` and `chat-account-isolation` both pass).
+
+---
+
+## Root AGENTS header release notes (verbatim snapshot before 2026-12-28 slimming)
+
+**Shipped in v1.5.17** (2026-12-27). It is everything on master after `v1.5.16` (2026-12-18), on core 2.73.0 (quilt 398 ops across 55 files). User-facing notes are `.github/release-notes/v1.5.17.md`; the engineering summary is [docs/agents/release-history.md](release-history.md). The Kotlin preview at the same commit is prerelease `kmp-1.1.2-preview` (`versionName` 1.1.2-preview, desktop package version `1.1.2`, package `org.velta.kmp` installed beside the Tauri app): a GitHub prerelease carrying the minified arm64 APK plus Windows x64, Linux x64 and macOS Apple Silicon app zips (`--prerelease --latest=false`, so `/releases/latest` stays the Tauri release).
+
+**Unreleased on master:** master sits at the released Tauri 1.5.17, KMP 1.1.2-preview / desktop 1.1.2 and CLI 1.0.3 versions on core 2.73.0 (quilt 398 ops / 55 files — no version bump, no new release or `cli-v*` tag since 2026-12-27). Landed since v1.5.17: UnifiedPush wake jobs (`PushFetchJob`) on both Android shells with blocking fetch + post-fetch `last_push_ms` stamping on Tauri (Tauri #999, KMP #998); Tauri always-visible Nearby sender card keeping the 6-digit code visible plus sender-name-aware CLI/TUI receive prompts (#1005); `P`/`VeltaIcons.kt` icon consolidation 104 → 90 and Biticon MIT `qr`/`invite` glyph (#1027–#1039); `tools/rpc-screen-trace.mjs` + #799 measurement/audit docs (#1013) and Windows `rpc-methods-exist` path fix (#1014); Termux arm64 APT install doc hardening (#1001/#1007/#1009). Table in [docs/agents/release-history.md](release-history.md) ("Unreleased since v1.5.17"), dated rules in [docs/agents/agent-notes.md](agent-notes.md). The Velta CLI/TUI (`packages/velta-cli`) ships on its own `cli-v*` tags with self-update (`velta update`, `--rollback`) and package managers — details in `packages/velta-cli/README.md`.
