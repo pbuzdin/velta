@@ -88,16 +88,34 @@ test("no inline 24-grid icons outside icons.js (except deliberate exceptions)", 
   }
   const html = src("app/index.html");
   assert.doesNotMatch(html, /<svg(?! data-icon=)/);
-  for (const [, k] of html.matchAll(/<svg data-icon="(\w+)"/g)) assert.ok(P[k], `index.html icon ${k}`);
+  for (const [, k] of html.matchAll(/<svg data-icon="(\w+)"/g)) assert.ok(P[k] || k === "dash" || k === "loop", `index.html icon ${k}`);
+});
+
+test("pruned glyphs absent from P and loop/dash placeholders hydrate brand marks", async () => {
+  const { P, hydrateIcons, LOOP_SVG, DASH_SVG } = await import("../app/js/icons.js");
+  assert.equal(P.loop, undefined);
+  assert.equal(P.dash, undefined);
+  assert.equal(P.check, undefined);
+  assert.equal(P.playDiag, undefined);
+  assert.equal(P.videoPlay, undefined);
+  assert.equal(P.downloadTray, undefined);
+  assert.equal(P.downloadBar, undefined);
+  for (const k of ["bell", "markRead", "otherRelay", "dotsVertical", "openExternal", "imageQuality", "relaySend"]) assert.equal(P[k], undefined, k);
+  for (const [name, mark] of [["loop", LOOP_SVG], ["dash", DASH_SVG]]) {
+    const el = { dataset: { icon: name }, outerHTML: "<svg></svg>" };
+    hydrateIcons({ querySelectorAll: () => [el] });
+    assert.equal(el.outerHTML, mark, name);
+  }
 });
 
 test("drawer icons are pure outline (no filled shapes); QR/invite share one outline glyph", () => {
   const ui = src("app/js/ui.js");
   const start = ui.indexOf('<div class="drawer-items">'), end = ui.indexOf('<div class="drawer-foot"');
   const used = new Set([...ui.slice(start, end).matchAll(/ICON\.(\w+)/g)].map(m => m[1]));
-  assert.ok(used.has("invite") && used.has("imageQuality"));
+  assert.ok(used.has("invite") && used.has("photo"));
   for (const k of used) assert.doesNotMatch(P[k], /fill="currentColor"/, k);
   assert.equal(P.invite, P.qr);
+  assert.equal((P.qr.match(/<rect /g) || []).length, 16, "Biticon QR keeps 3 finders + 13 modules");
   // only Invite friends shows a QR: no other drawer glyph reuses the finder squares
   for (const k of used) if (k !== "invite") assert.ok(!P[k].includes('width="7" height="7"'), k);
 });
