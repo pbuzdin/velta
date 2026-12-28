@@ -111,8 +111,6 @@ export const P = {
   bottomBar: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 16h14M9 18.5h.01M12 18.5h.01M15 18.5h.01"/>',
   sortLines: '<path d="M4 6h16M4 12h10M4 18h7"/>',
   notifications: '<path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 01-3.4 0"/>',
-  downloadTray: '<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 15v4h14v-4"/>',
-  downloadBar: '<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><rect x="4" y="17" width="16" height="4" rx="1"/>',
   wsTransport: '<path d="M4 8h14m0 0l-3-3m3 3l-3 3"/><path d="M20 16H6m0 0l3-3m-3 3l3 3"/>',
   tunnel: '<path d="M3 20V11a9 9 0 0118 0v9"/><path d="M8 20v-7a4 4 0 018 0v7"/>',
   proxy: '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/>',
