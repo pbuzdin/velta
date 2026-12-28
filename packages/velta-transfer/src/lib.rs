@@ -952,6 +952,18 @@ async fn handle_receiver_conn(
         return reject(&mut send, "invalid nonce commitment").await;
     };
 
+    // If another confirmation is already waiting on the user, answer Busy
+    // before issuing a Challenge. This read-only check does not take the slot
+    // (so a stalled sender still cannot block an honest phone, #966), and it
+    // stops an attacker holding the slot from collecting fresh receiver nonces
+    // on extra connections.
+    if busy.load(Ordering::SeqCst) {
+        let _ = write_frame(&mut send, &WireMsg::Busy).await;
+        let _ = send.finish();
+        let _ = send.stopped().await;
+        return Ok(());
+    }
+
     // 2. Our nonce goes out while the sender's is still only a hash.
     // Admission counts this challenge against the abandoned-challenge cap and
     // spaces challenges out, so a peer cannot grind codes across connections.
@@ -985,9 +997,6 @@ async fn handle_receiver_conn(
     if nonce_commit(&sender_nonce) != commit {
         return reject(&mut send, "nonce commitment mismatch").await;
     }
-    // The sender opened the commitment it made before seeing our nonce.
-    challenge.revealed();
-
     let sas = derive_sas(
         receiver_node_id.as_bytes(),
         sender_node_id.as_bytes(),
@@ -1001,6 +1010,11 @@ async fn handle_receiver_conn(
     // nothing more than a Hello hold the slot for the step timeout each,
     // answering the real phone with Busy. SAS-verified senders are rare and
     // user-visible, so the slot is theirs for the confirmation itself.
+    //
+    // Mark the challenge revealed only after taking the slot: if two
+    // connections raced past busy.load() and both received Challenges, the
+    // loser drops its challenge unrevealed so it still counts against
+    // MAX_ABANDONED_CHALLENGES and cannot be looped to grind codes.
     if busy.swap(true, Ordering::SeqCst) {
         let _ = write_frame(&mut send, &WireMsg::Busy).await;
         let _ = send.finish();
@@ -1008,6 +1022,7 @@ async fn handle_receiver_conn(
         return Ok(());
     }
     let _busy_guard = BusyGuard(busy);
+    challenge.revealed();
 
     let (resp_tx, mut resp_rx) = oneshot::channel::<bool>();
     let remote_cancelled = CancellationToken::new();
@@ -1515,11 +1530,13 @@ mod tests {
         });
         let tap1 = taps.recv().await.unwrap();
 
-        // Second concurrent tap: the slot is taken only at SAS (#966), so
-        // the second phone still gets a session — its confirm hits Busy.
-        let session2 = SenderSession::connect_addr(addr2, "Phone 2").await.unwrap();
-        let err = session2.confirm().await.err().unwrap();
-        assert!(format!("{err:#}").contains("busy"));
+        // Second concurrent tap while a confirmation is already open: rejected
+        // with Busy before issuing a Challenge (no receiver nonce leaked).
+        let err = SenderSession::connect_addr(addr2, "Phone 2")
+            .await
+            .err()
+            .expect("second concurrent tap should hit Busy");
+        assert!(format!("{err:#}").contains("busy"), "{err:#}");
 
         tap1.respond(true);
         assert_eq!(s1.await.unwrap().unwrap(), "DCACCEPT1:secret");
@@ -1893,6 +1910,119 @@ mod tests {
             let _ = session.confirm().await;
         }
         assert!(!host.lan_stopped());
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn busy_slot_rejects_before_challenge_without_leaking_nonce() {
+        let (host, mut taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let addr = host.node_addr().clone();
+
+        let s1 = tokio::spawn({
+            let addr = addr.clone();
+            async move {
+                let session = SenderSession::connect_addr(addr, "Phone 1").await.unwrap();
+                session.confirm().await
+            }
+        });
+        let tap1 = taps.recv().await.unwrap();
+
+        // While the confirmation slot is held, another connection gets Busy
+        // straight after Hello — never a Challenge with a receiver nonce.
+        let (_ep2, mut send2, mut recv2) = raw_sender(&addr).await;
+        write_frame(&mut send2, &hello(&random_nonce().unwrap()))
+            .await
+            .unwrap();
+        assert!(
+            matches!(next_frame(&mut recv2).await, WireMsg::Busy),
+            "expected Busy without issuing a Challenge"
+        );
+        assert!(!host.lan_stopped());
+
+        tap1.respond(true);
+        assert_eq!(s1.await.unwrap().unwrap(), "DCACCEPT1:secret");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_busy_race_counts_loser_toward_abandoned_cap() {
+        let (host, mut taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let addr = host.node_addr().clone();
+
+        for round in 0..MAX_ABANDONED_CHALLENGES {
+            let nonce_a = random_nonce().unwrap();
+            let nonce_b = random_nonce().unwrap();
+
+            // Both connections pass busy.load() while the slot is free.
+            let (_ea, mut send_a, mut recv_a) = raw_sender(&addr).await;
+            let (_eb, mut send_b, mut recv_b) = raw_sender(&addr).await;
+
+            write_frame(&mut send_a, &hello(&nonce_a)).await.unwrap();
+            assert!(matches!(
+                next_frame(&mut recv_a).await,
+                WireMsg::Challenge { .. }
+            ));
+
+            write_frame(&mut send_b, &hello(&nonce_b)).await.unwrap();
+            // On the final round (abandoned == MAX - 1), B waits in admit()
+            // until A reveals and frees its outstanding slot; on earlier rounds
+            // B receives its Challenge concurrently before A reveals.
+            if round < MAX_ABANDONED_CHALLENGES - 1 {
+                assert!(matches!(
+                    next_frame(&mut recv_b).await,
+                    WireMsg::Challenge { .. }
+                ));
+            }
+
+            // A reveals first and wins the busy slot.
+            write_frame(
+                &mut send_a,
+                &WireMsg::Reveal {
+                    v: PROTOCOL_VERSION,
+                    sender_nonce: HEXLOWER.encode(&nonce_a),
+                },
+            )
+            .await
+            .unwrap();
+            let tap = taps.recv().await.unwrap();
+
+            if round == MAX_ABANDONED_CHALLENGES - 1 {
+                assert!(matches!(
+                    next_frame(&mut recv_b).await,
+                    WireMsg::Challenge { .. }
+                ));
+            }
+
+            // B reveals second, loses busy.swap(true), gets Busy, and its
+            // unrevealed challenge counts toward MAX_ABANDONED_CHALLENGES.
+            write_frame(
+                &mut send_b,
+                &WireMsg::Reveal {
+                    v: PROTOCOL_VERSION,
+                    sender_nonce: HEXLOWER.encode(&nonce_b),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(next_frame(&mut recv_b).await, WireMsg::Busy));
+
+            tap.respond(false);
+        }
+
+        wait_until_lan_stopped(&host).await;
+        assert!(host.lan_stopped());
         host.stop().await;
     }
 
