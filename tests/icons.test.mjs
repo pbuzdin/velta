@@ -98,6 +98,8 @@ test("pruned glyphs absent from P and loop/dash placeholders hydrate brand marks
   assert.equal(P.check, undefined);
   assert.equal(P.playDiag, undefined);
   assert.equal(P.videoPlay, undefined);
+  assert.equal(P.downloadTray, undefined);
+  assert.equal(P.downloadBar, undefined);
   for (const [name, mark] of [["loop", LOOP_SVG], ["dash", DASH_SVG]]) {
     const el = { dataset: { icon: name }, outerHTML: "<svg></svg>" };
     hydrateIcons({ querySelectorAll: () => [el] });

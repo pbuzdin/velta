@@ -1652,11 +1652,11 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
         <div class="bar-opts-hint">${t("Applies to outgoing and incoming audio and video calls. Group calls are unchanged.")}</div>
       </details>
       ${androidApp && onPushSection ? `<details class="drawer-details" data-push-section>
-        <summary>${ICON.downloadTray}<span data-push-summary>${t("Push notifications")}</span></summary>
+        <summary>${ICON.notifications}<span data-push-summary>${t("Push notifications")}</span></summary>
         <div data-push-body><div class="bar-opts-hint">${t("Loading…")}</div></div>
       </details>` : ""}
       ${onWebPushSection && !androidApp ? `<details class="drawer-details" data-webpush-section>
-        <summary>${ICON.downloadTray}<span data-webpush-summary>${t("Push notifications")}</span></summary>
+        <summary>${ICON.notifications}<span data-webpush-summary>${t("Push notifications")}</span></summary>
         <div data-webpush-body><div class="bar-opts-hint">${t("Loading…")}</div></div>
       </details>` : ""}
       <details class="drawer-details">
@@ -1672,7 +1672,7 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
         <div class="bar-opts-hint">${t("Big JPEG/WebP photos are re-encoded as smaller WebP before sending, when that saves at least 10%. This also removes location and camera info from those photos. Animated images, transparent images, small photos and files are never changed.")}</div>
       </details>
       <details class="drawer-details">
-        <summary>${ICON.downloadBar}<span>${t("Auto-download limit")}</span></summary>
+        <summary>${ICON.download}<span>${t("Auto-download limit")}</span></summary>
         <fieldset class="scale-opts" data-dl-opts>
           <legend class="vh">${t("Auto-download limit")}</legend>
           ${[["204800", "200 KB (default)"], ["0", "No limit"], ["1048576", "1 MB"], ["5242880", "5 MB"], ["26214400", "25 MB"]].map(([value, label]) => `<label class="scale-opt"><input type="radio" name="download-limit" data-dl-value="${value}"${value === downloadLimit ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
@@ -1711,7 +1711,7 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
       <div class="bar-opts-hint ctx-hint">${escapeHtml(t(NEWEST_FIRST_HINT))}</div>
       ${backendKind === "worker-wasm" ? "" : `<details class="drawer-details">
         <summary>${ICON.smileyOutline}<span>${t("Reactions")}</span></summary>
-        <label class="ctx-item" title="${escapeHtml(t("Off keeps reaction activity out of the chat list: the preview stays the last message."))}">${ICON.downloadBar}<span>${t("Show reactions in chat list previews")}</span><span class="ctx-state">${t(localStorage.getItem("velta-reaction-preview") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="reaction-preview"${localStorage.getItem("velta-reaction-preview") === "0" ? "" : " checked"}></label>
+        <label class="ctx-item" title="${escapeHtml(t("Off keeps reaction activity out of the chat list: the preview stays the last message."))}">${ICON.smileyOutline}<span>${t("Show reactions in chat list previews")}</span><span class="ctx-state">${t(localStorage.getItem("velta-reaction-preview") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="reaction-preview"${localStorage.getItem("velta-reaction-preview") === "0" ? "" : " checked"}></label>
         <div class="bar-opts-hint ctx-hint">${escapeHtml(t("Off keeps reaction activity out of the chat list: the preview stays the last message."))}</div>
       </details>`}
       <label class="ctx-item" title="${escapeHtml(t("Copies messages you send to your other devices and syncs state between them"))}">${ICON.devices}<span>${t("Multi-device")}</span><span class="ctx-state" data-md-state>${escapeHtml(mdLabel(multiDeviceState))}</span><input type="checkbox" role="switch" data-toggle="multidevice"${multiDeviceState === "on" ? " checked" : ""}${multiDeviceState === "on" || multiDeviceState === "off" ? "" : ' aria-checked="mixed"'}></label>
