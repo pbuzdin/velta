@@ -385,7 +385,9 @@ export function probeC3Relay(host) {
       .then((v) => v === true, () => false);
   }
   const local = canonicalLocalRelay(host);
-  if (local) return probeDns(`${local}/dns/${new URL(local).hostname.replace(/^\[|\]$/g, "")}`);
+  // The loopback address itself is never a mail host; probe a mail domain
+  // instead (same name Test uses) — /dns/127.0.0.1 is outside --allow.
+  if (local) return probeDns(`${local}/dns/${relayTestName(local)}`);
   const h = normalizeHost(host);
   return h ? probeDns(`${storedProxyUrl(h) || `wss://${h}`}/dns/${h}`) : Promise.resolve(false);
 }

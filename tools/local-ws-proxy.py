@@ -34,9 +34,7 @@ MARKER = "cat > \"$LIB/bridge.py\" <<'PY'\n"
 
 
 def default_state_dir():
-    if sys.platform == "win32":
-        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    elif sys.platform == "darwin":
+    if sys.platform == "darwin":
         base = str(Path.home() / "Library" / "Application Support")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
@@ -179,6 +177,7 @@ def main(argv=None):
     ap.add_argument("--revoke", default="")
     ap.add_argument("--new-invite", action="store_true", help="mint a fresh invite on start")
     a = ap.parse_args(argv)
+    win32_err = "local-ws-proxy.py needs Unix (the bridge uses fcntl); run it on Linux/macOS or inside WSL."
 
     state_dir = prepare_state(a.state_dir or default_state_dir())
     port = a.port or saved_port(state_dir)
@@ -198,6 +197,9 @@ def main(argv=None):
                 f.write(a.revoke + "\n")
             print(f"Revoked {a.revoke}.")
             return 0
+        if sys.platform == "win32":
+            print(win32_err, file=sys.stderr)
+            return 2
         iid, tok = mint(state_dir, port, a.name, a.expires, a.uses)
         print(invite_link(port, tok, a.name))
         print(f"invite id: {iid}", file=sys.stderr)
@@ -206,6 +208,9 @@ def main(argv=None):
     allow = [h.strip().lower().rstrip(".") for h in a.allow.split(",") if h.strip()]
     if not allow:
         print("--allow MAIL_HOST[,MAIL_HOST...] is required: the proxy only reaches listed mail hosts", file=sys.stderr)
+        return 2
+    if sys.platform == "win32":
+        print(win32_err, file=sys.stderr)
         return 2
     try:
         import websockets  # noqa: F401

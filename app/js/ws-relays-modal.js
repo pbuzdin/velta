@@ -61,6 +61,9 @@ export async function showWsRelaysModal() {
     permAsked = true;
     permNote.hidden = false;
     await testWsRelay(id, { timeoutMs: 15000 });
+    const after = await loopbackPermissionState();
+    if (after === "denied") { toast(relayTestMessage("permission-denied"), 6000); return false; }
+    if (after === "prompt") { toast(relayTestMessage("timeout"), 6000); return false; }
     return true;
   };
 
@@ -154,6 +157,7 @@ export async function showWsRelaysModal() {
       if (!next) { toast(t("Enter a different domain, or a local proxy such as ws://127.0.0.1:8641")); return; }
       input.value = "";
       if (wsProxyUrl() !== before) {
+        if (!(await prepareLocal(next))) { render(); return; }
         toast(t("Relay changed, reloading"));
         setTimeout(() => location.reload(), 400);
         return;
@@ -165,7 +169,7 @@ export async function showWsRelaysModal() {
     if (!host) { toast(t("Enter a domain, or a local proxy such as ws://127.0.0.1:8641")); return; }
     input.value = "";
     // A newly added local proxy that becomes active: ask from this submit click.
-    if (isLocalRelay(host) && activeWsRelay() === host) await prepareLocal(host);
+    if (isLocalRelay(host) && activeWsRelay() === host && !(await prepareLocal(host))) { render(); return; }
     if (wsProxyUrl() !== before) {
       toast(t("Relay changed, reloading"));
       setTimeout(() => location.reload(), 400);

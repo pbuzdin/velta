@@ -182,6 +182,24 @@ test("local proxy requires --allow and documents loopback-only listen", { skip: 
   assert.match(h.stdout, /127\.0\.0\.1 only/);
 });
 
+test("local proxy refuses Windows cleanly before touching bridge/fcntl", { skip: !python && "python missing" }, () => {
+  const base = mkdtempSync(join(tmpdir(), "velta-lwp-win-"));
+  const stateDir = join(base, "state");
+  const code = [
+    "import importlib.util, sys",
+    "sys.platform = 'win32'",
+    "spec = importlib.util.spec_from_file_location('lwp', sys.argv[1])",
+    "m = importlib.util.module_from_spec(spec)",
+    "spec.loader.exec_module(m)",
+    "raise SystemExit(m.main(['serve', '--allow', 'mail.example.org', '--state-dir', sys.argv[2]]))",
+  ].join("\n");
+  const r = pyRun(["-c", code, tool, stateDir]);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /Unix/);
+  assert.ok(!r.stderr.includes("Traceback"), r.stderr);
+  assert.ok(!existsSync(join(stateDir, "uses.json")), "bridge never started on unsupported host");
+});
+
 test("local proxy listens on 127.0.0.1 and requires an invite", { skip: (!hasWs && "python websockets missing") || (process.platform === "win32" && "bridge requires fcntl (unix)"), timeout: 30000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "velta-lwp-"));
   const port = 20000 + Math.floor(Math.random() * 20000);
