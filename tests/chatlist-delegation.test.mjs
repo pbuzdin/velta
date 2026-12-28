@@ -223,6 +223,17 @@ test("a second finger touching and lifting during the hold does not cancel the m
   assert.deepEqual(menus, [[5, 1, 2]]);
 });
 
+test("two contextmenu events for one held finger open the menu once on lift", async () => {
+  const menus = [];
+  const l = wire(() => {}, { chats: [{ id: 5 }] }, (c, x, y) => menus.push([c.id, x, y]));
+  l.pointerdown(pointer("touch", 7));
+  l.contextmenu(rowEvent({ getAttribute: () => "5" }, { pointerType: "touch", pointerId: 7, clientX: 1, clientY: 2 }));
+  l.contextmenu(rowEvent({ getAttribute: () => "5" }, { pointerType: "touch", pointerId: 7, clientX: 3, clientY: 4 }));
+  l.pointerup(pointer("touch", 7));
+  await tick();
+  assert.deepEqual(menus, [[5, 3, 4]]);
+});
+
 test("a keyboard contextmenu (pointerId -1) still opens at once while a finger rests on the list", () => {
   const menus = [];
   const l = wire(() => {}, { chats: [{ id: 5 }] }, c => menus.push(c.id));

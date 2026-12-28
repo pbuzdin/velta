@@ -41,11 +41,13 @@ export function pageBounds(ids, { beforeId = null, afterId = null, aroundId = nu
 // Linux, and opens on press on macOS by design.
 export function afterTouchHold(el) {
   const held = new Set(); // pointerIds of the non-mouse pointers down in el
-  const seqs = new Map(); // pointerId -> number of presses of that pointerId
+  const pending = new Map(); // pointerId -> token of its awaiting contextmenu
   el.addEventListener("pointerdown", e => {
     if (e.pointerType === "mouse") return;
     held.add(e.pointerId);
-    seqs.set(e.pointerId, (seqs.get(e.pointerId) || 0) + 1);
+    // A new press of this finger invalidates an older contextmenu whose
+    // release never arrived, without recording every past press per id.
+    pending.delete(e.pointerId);
   });
   const lift = e => held.delete(e.pointerId);
   el.addEventListener("pointerup", lift);
@@ -55,7 +57,8 @@ export function afterTouchHold(el) {
     // contextmenu is a PointerEvent: match its own finger. Without a
     // pointerId (synthetic event) fall back to a held finger.
     const id = held.has(e.pointerId) ? e.pointerId : held.values().next().value;
-    const seq = seqs.get(id);
+    const token = {};
+    pending.set(id, token);
     const off = () => {
       el.removeEventListener("pointerup", onEnd);
       el.removeEventListener("pointercancel", onEnd);
@@ -64,9 +67,9 @@ export function afterTouchHold(el) {
       if (ev.pointerId !== id) return;
       off();
       // That release never arrived and this pointerId was pressed again (or
-      // a duplicate contextmenu already opened): not this gesture's lift.
-      if (seqs.get(id) !== seq) return;
-      seqs.delete(id);
+      // a newer contextmenu replaced this one): not this gesture's lift.
+      if (pending.get(id) !== token) return;
+      pending.delete(id);
       // After the rest of this gesture's dispatch.
       setTimeout(open, 0);
     };
