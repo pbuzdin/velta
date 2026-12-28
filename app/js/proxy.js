@@ -474,7 +474,7 @@ export function proxyListHtml(list) {
     const btn = (act, icon, label, extra = "") =>
       `<button type="button" class="icon-btn" data-act="${act}" aria-label="${escapeHtml(t(label, { name }))}" title="${escapeHtml(t(label, { name }))}"${extra}>${icon}</button>`;
     return `<li class="tunnel-row${on ? " is-active" : ""}" data-id="${escapeHtml(p.id)}"${on ? ' aria-current="true"' : ""}>
-      <span class="tunnel-mark" aria-hidden="true">${on ? ICON.check : ""}</span>
+      <span class="tunnel-mark" aria-hidden="true">${on ? ICON.tick1 : ""}</span>
       <span class="tunnel-text"><span class="tunnel-name">${escapeHtml(name)}</span>${on ? ` <span class="tunnel-badge">${escapeHtml(t("In use"))}</span>` : ""}${sub ? `<span class="tunnel-sub">${escapeHtml(sub)}</span>` : ""}</span>
       <span class="tunnel-acts">
         ${on
