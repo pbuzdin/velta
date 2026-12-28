@@ -4,9 +4,10 @@
 // generated outputs and/or app/locales/*.json, resolve those mechanically
 // (3-way JSON merge for locales, re-running the real generators) and push a
 // merge commit. Never force-pushes, never resolves source-code conflicts,
-// never touches fork branches or draft PRs. PRs that change tools/ or
-// .github/ are skipped, and generators run the trusted master copies with
-// tokens and git credentials stripped from their environment. Human PRs opt in with the
+// never touches fork branches or draft PRs. PRs that change tools/,
+// .github/ or app/js/icons.js are skipped, and generators run the trusted
+// master copies with tokens and git credentials stripped from their environment.
+// Human PRs opt in with the
 // `auto-update` label or via workflow_dispatch with a PR number.
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -111,9 +112,12 @@ const git = (cwd, args, { check = true, auth = false, env } = {}) => {
 };
 
 // Paths a PR may not change if the bot is to regenerate and push for it:
-// the generators/bot themselves and the workflows.
+// the generators/bot themselves, the workflows, and app/js/icons.js —
+// gen-kmp-icons.mjs evaluates icons.js with `new Function`, so a PR that
+// changes it would still get arbitrary code execution from PR content.
 export const isProtectedPath = (p) =>
-  p === "tools" || p.startsWith("tools/") || p === ".github" || p.startsWith(".github/");
+  p === "tools" || p.startsWith("tools/") || p === ".github" || p.startsWith(".github/")
+  || p === "app/js/icons.js";
 
 // Files the PR branch changed since it diverged from master (three-dot), so
 // master-side changes to tools/ (which trigger this workflow) do not count.
@@ -122,7 +126,7 @@ export function prProtectedChanges(repoRoot, headRef, baseRef = "origin/master")
   return (r.stdout || "").split("\0").filter(Boolean).filter(isProtectedPath);
 }
 
-const CREDENTIAL_ENV_RE = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|ASKPASS|^GIT_CONFIG|^ACTIONS_ID_TOKEN|^ACTIONS_RUNTIME/i;
+const CREDENTIAL_ENV_RE = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|ASKPASS|^GIT_CONFIG|^ACTIONS_ID_TOKEN|^ACTIONS_RUNTIME|^NODE_OPTIONS$|^NODE_PATH$/i;
 
 // Environment for generator child processes: no GitHub tokens, no other
 // credential-looking variables, and no stored git credentials.
@@ -280,7 +284,7 @@ export function main(env = process.env) {
       }
       const touched = prProtectedChanges(repoRoot, fetchedSha);
       if (touched.length) {
-        console.log(`#${pr.number} (${branch}): skip — PR changes ${touched.slice(0, 5).join(", ")}; PRs touching tools/ or .github/ are never auto-updated`);
+        console.log(`#${pr.number} (${branch}): skip — PR changes ${touched.slice(0, 5).join(", ")}; PRs touching tools/, .github/ or app/js/icons.js are never auto-updated`);
         skipped++;
         continue;
       }

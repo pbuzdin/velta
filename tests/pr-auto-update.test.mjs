@@ -13,6 +13,7 @@ import {
   GENERATORS,
   generatorEnv,
   prProtectedChanges,
+  isProtectedPath,
   runDefaultGenerators,
 } from "../tools/pr-auto-update.mjs";
 
@@ -310,6 +311,25 @@ test("PRs changing tools/ or .github/ are detected (three-dot), master-side tool
     (r) => { editMasterMain(r); mkdirSync(join(r, "tools"), { recursive: true }); writeFileSync(join(r, "tools/gen-kmp-theme.mjs"), "// master\n"); },
   );
   assert.deepEqual(prProtectedChanges(masterTools.repo, "pr", "master"), [], "master changing generators does not skip the PR");
+});
+
+test("PRs changing app/js/icons.js (evaluated by gen-kmp-icons) are protected too", (t) => {
+  assert.ok(isProtectedPath("app/js/icons.js"));
+  assert.ok(!isProtectedPath("app/css/main.css"));
+  assert.ok(!isProtectedPath("app/js/icons-extra.js"));
+  const iconsPr = makeMergeRepo(t, {
+    prChange: (r) => {
+      mkdirSync(join(r, "app/js"), { recursive: true });
+      writeFileSync(join(r, "app/js/icons.js"), "globalThis.pwned = true;\nexport const P = {};\n");
+    },
+    masterChange: editMasterMain,
+  });
+  assert.deepEqual(prProtectedChanges(iconsPr.repo, "pr", "master"), ["app/js/icons.js"]);
+
+  const env = generatorEnv({ NODE_OPTIONS: "--require=/tmp/evil.cjs", NODE_PATH: "/tmp", PATH: "/usr/bin" });
+  assert.equal(env.NODE_OPTIONS, undefined);
+  assert.equal(env.NODE_PATH, undefined);
+  assert.equal(env.PATH, "/usr/bin");
 });
 
 test("workflow checks out master without persisting credentials", () => {
