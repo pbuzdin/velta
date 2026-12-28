@@ -7756,7 +7756,6 @@ class AppModel(
                 synchronized(prependLock) {
                     val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
                     val fresh = sortedOlder.filter { it.id !in loadedIds }
-                    pendingPrependCount = older.size
                     // Page-before-window prepend: sort the page only (#507).
                     if (fresh.isNotEmpty()) {
                         // A later (even older) page may already sit in front:
@@ -7771,6 +7770,10 @@ class AppModel(
                             val last = current.lastOrNull()
                             at = if (last != null && (key(newest) > key(last) || (key(newest) == key(last) && newest.id > last.id))) current.size else 0
                         }
+                        // Only rows inserted at index 0 shift the visible index
+                        // by their count; an empty page leaves any pending
+                        // count from an earlier prepend for the UI to consume.
+                        if (at == 0) pendingPrependCount += fresh.size
                         chatMessages = current.subList(0, at) + fresh + current.subList(at, current.size)
                     }
                 }

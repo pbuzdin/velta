@@ -3921,11 +3921,13 @@ private fun ChatScreen(
         val added = model.pendingPrependCount
         if (added > 0) {
             // The item the user was reading moved down by `added` — restore it.
+            // Consume before scrollToItem suspends so a concurrent prepend
+            // (or effect restart) cannot have its added count wiped.
+            model.pendingPrependCount = 0
             listState.scrollToItem(
                 (listState.firstVisibleItemIndex + added).coerceAtMost(rows.size - 1),
                 listState.firstVisibleItemScrollOffset,
             )
-            model.pendingPrependCount = 0
         } else {
             // Follow only the newest message when the user is already at the
             // bottom — reading history must not be yanked.
