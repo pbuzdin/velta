@@ -12,13 +12,23 @@
 //!   derive a 6-digit SAS from:
 //!   SHA-256("velta-transfer-sas-v1\0" || receiver_node_id || sender_node_id || receiver_nonce || sender_nonce)
 //!   (mod 1_000_000, formatted "NNN NNN").
-//! - Neither side can choose a nonce that produces a code of its liking, which
-//!   would take about a million hashes: the sender first commits to
-//!   SHA-256("velta-transfer-commit-v1\0" || sender_nonce), the receiver sends
-//!   its nonce, and only then does the sender reveal its own. An attacker
-//!   between two honest devices has to fix its own nonce before it learns
-//!   either honest one, so it cannot try nonces until two sessions show the
-//!   same code.
+//! - Neither side can choose a nonce that produces a code of its liking within
+//!   one connection, which would take about a million hashes: the sender first
+//!   commits to SHA-256("velta-transfer-commit-v1\0" || sender_nonce), the
+//!   receiver sends its nonce, and only then does the sender reveal its own.
+//!   An attacker between two honest devices has to fix its own nonce before it
+//!   learns either honest one, so it cannot steer the code of that session.
+//! - Commit-reveal alone does not stop grinding across connections: a LAN
+//!   attacker posing as the sender learns the receiver's nonce from the
+//!   Challenge, computes the code, and drops the connection without revealing
+//!   whenever the code is not the one it wants, then tries again. The user
+//!   never sees such an attempt. The receiver therefore counts every challenge
+//!   that is not followed by a valid reveal, spaces out the challenges it
+//!   issues, and after MAX_ABANDONED_CHALLENGES abandoned or failed challenges
+//!   stops LAN receive and tells the host, which warns the user (the QR code
+//!   still works). An attacker gets at most that many tries per receive
+//!   session, so its chance of matching a code it saw on the real phone is
+//!   about MAX_ABANDONED_CHALLENGES in a million.
 //! - The 6-digit SAS is NEVER used as an encryption key; it authenticates the
 //!   mutual-TLS channel against an active LAN MITM.
 //! - Only after BOTH devices explicitly confirm the 6-digit code does the
@@ -27,7 +37,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -88,6 +98,21 @@ const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Cap on in-flight handshake tasks spawned by the accept loop (#966).
 const MAX_CONCURRENT_HANDSHAKES: usize = 8;
+
+/// Challenges sent to a peer but not followed by a valid reveal (the peer
+/// dropped, stalled, or opened its commitment wrongly) after which the
+/// receiver stops LAN receive. Each one is a code a sender saw without the
+/// user seeing anything, which is how a LAN attacker would grind for a code.
+pub const MAX_ABANDONED_CHALLENGES: u32 = 3;
+
+/// Minimum spacing between two issued challenges. The first challenge of a
+/// receive session goes out at once; later ones wait, so a burst of
+/// connections cannot collect several codes faster than an abandoned one is
+/// counted.
+const CHALLENGE_MIN_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Why LAN receive stopped on its own, for hosts to show the user.
+pub const LAN_STOPPED_TOO_MANY_ABANDONED: &str = "LAN receive stopped: several devices disconnected after seeing the 6-digit code without finishing the handshake. This can be an attempt to match a code. Scan the QR code instead, or start receiving again.";
 
 /// Domain separation prefix for 6-digit SAS derivation.
 const SAS_DOMAIN: &[u8] = b"velta-transfer-sas-v1\0";
@@ -512,6 +537,156 @@ pub struct ReceiverHost {
     cancel: CancellationToken,
     tasks: Vec<JoinHandle<()>>,
     beacons_live: bool,
+    lan_stopped: watch::Receiver<bool>,
+}
+
+/// Receiver-side guard against grinding the 6-digit code across connections.
+///
+/// A challenge is "outstanding" from the moment it is issued until the peer
+/// opens its commitment correctly. If the handshake ends before that, the
+/// challenge counts as abandoned. Abandoned plus outstanding never exceeds
+/// MAX_ABANDONED_CHALLENGES, so parallel connections cannot collect more
+/// codes than the cap.
+#[derive(Default)]
+struct ChallengeCounts {
+    abandoned: u32,
+    outstanding: u32,
+}
+
+struct ChallengeGuard {
+    counts: Mutex<ChallengeCounts>,
+    /// Serializes admission and spaces out issued challenges.
+    admission: tokio::sync::Mutex<Option<Instant>>,
+    stopped: AtomicBool,
+    stopped_tx: watch::Sender<bool>,
+    /// Stops beacons and the accept loop. Separate from the host token so a
+    /// confirmation that already reached the user can still finish.
+    lan_cancel: CancellationToken,
+}
+
+impl ChallengeGuard {
+    fn new() -> Arc<Self> {
+        let (stopped_tx, _) = watch::channel(false);
+        Arc::new(Self {
+            counts: Mutex::new(ChallengeCounts::default()),
+            admission: tokio::sync::Mutex::new(None),
+            stopped: AtomicBool::new(false),
+            stopped_tx,
+            lan_cancel: CancellationToken::new(),
+        })
+    }
+
+    fn stop_lan(&self) {
+        if !self.stopped.swap(true, Ordering::SeqCst) {
+            let _ = self.stopped_tx.send(true);
+        }
+        self.lan_cancel.cancel();
+    }
+
+    /// Wait for admission and reserve a challenge slot. Returns None when LAN
+    /// receive has stopped (or the host is shutting down): no challenge may go
+    /// out then.
+    async fn admit(
+        self: &Arc<Self>,
+        host_cancel: &CancellationToken,
+    ) -> Option<OutstandingChallenge> {
+        loop {
+            if self.stopped.load(Ordering::SeqCst) {
+                return None;
+            }
+            let mut last = tokio::select! {
+                _ = host_cancel.cancelled() => return None,
+                _ = self.lan_cancel.cancelled() => return None,
+                last = self.admission.lock() => last,
+            };
+            if self.stopped.load(Ordering::SeqCst) {
+                return None;
+            }
+            // Space challenges out. Waiting here holds the admission lock, so
+            // later connections queue behind this one.
+            if let Some(prev) = *last {
+                let next = prev + CHALLENGE_MIN_INTERVAL;
+                let now = Instant::now();
+                if next > now {
+                    tokio::select! {
+                        _ = host_cancel.cancelled() => return None,
+                        _ = self.lan_cancel.cancelled() => return None,
+                        _ = tokio::time::sleep(next - now) => {}
+                    }
+                }
+            }
+            enum Admit {
+                Stopped,
+                Wait,
+                Granted,
+            }
+            let decision = {
+                let mut counts = self.counts.lock().unwrap();
+                if counts.abandoned >= MAX_ABANDONED_CHALLENGES {
+                    Admit::Stopped
+                } else if counts.abandoned + counts.outstanding >= MAX_ABANDONED_CHALLENGES {
+                    // Every remaining try is still in flight. Wait until one
+                    // of them reveals or is abandoned, then decide again.
+                    Admit::Wait
+                } else {
+                    counts.outstanding += 1;
+                    Admit::Granted
+                }
+            };
+            match decision {
+                Admit::Stopped => {
+                    self.stop_lan();
+                    return None;
+                }
+                Admit::Wait => {}
+                Admit::Granted => {
+                    *last = Some(Instant::now());
+                    return Some(OutstandingChallenge {
+                        guard: self.clone(),
+                        revealed: false,
+                    });
+                }
+            }
+            drop(last);
+            tokio::select! {
+                _ = host_cancel.cancelled() => return None,
+                _ = self.lan_cancel.cancelled() => return None,
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            continue;
+        }
+    }
+}
+
+/// One issued challenge. Dropping it before the reveal was verified counts it
+/// as abandoned, which also covers timeouts and dropped futures.
+struct OutstandingChallenge {
+    guard: Arc<ChallengeGuard>,
+    revealed: bool,
+}
+
+impl OutstandingChallenge {
+    fn revealed(mut self) {
+        self.revealed = true;
+        self.guard.counts.lock().unwrap().outstanding -= 1;
+    }
+}
+
+impl Drop for OutstandingChallenge {
+    fn drop(&mut self) {
+        if self.revealed {
+            return;
+        }
+        let abandoned = {
+            let mut counts = self.guard.counts.lock().unwrap();
+            counts.outstanding -= 1;
+            counts.abandoned += 1;
+            counts.abandoned
+        };
+        if abandoned >= MAX_ABANDONED_CHALLENGES {
+            self.guard.stop_lan();
+        }
+    }
 }
 
 impl ReceiverHost {
@@ -575,6 +750,8 @@ impl ReceiverHost {
         // without bound (#966). Extra connections wait here, draining is
         // bounded, and the outer HANDSHAKE_TIMEOUT still applies per task.
         let handshakes = Arc::new(Semaphore::new(MAX_CONCURRENT_HANDSHAKES));
+        let guard = ChallengeGuard::new();
+        let lan_stopped = guard.stopped_tx.subscribe();
         let mut tasks = Vec::new();
 
         let mut beacons_live = beacon_port.is_none();
@@ -586,6 +763,7 @@ impl ReceiverHost {
                         Ok(payload) => {
                             beacons_live = true;
                             let cancel_b = cancel.clone();
+                            let lan_cancel_b = guard.lan_cancel.clone();
                             tasks.push(tokio::spawn(async move {
                                 let bcast = SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), port);
                                 let mcast = SocketAddr::new(IpAddr::V4(BEACON_MULTICAST_V4), port);
@@ -606,6 +784,7 @@ impl ReceiverHost {
                                     }
                                     tokio::select! {
                                         _ = cancel_b.cancelled() => break,
+                                        _ = lan_cancel_b.cancelled() => break,
                                         _ = tokio::time::sleep(BEACON_INTERVAL) => {}
                                     }
                                 }
@@ -633,6 +812,7 @@ impl ReceiverHost {
             let qr = Arc::new(dcaccept_qr);
             let name = Arc::new(device_name);
             let busy = busy.clone();
+            let guard = guard.clone();
             tasks.push(tokio::spawn(async move {
                 loop {
                     let incoming = tokio::select! {
@@ -646,12 +826,18 @@ impl ReceiverHost {
                         Ok(c) => c,
                         Err(_) => continue,
                     };
+                    if guard.stopped.load(Ordering::SeqCst) {
+                        // LAN receive stopped after too many unfinished
+                        // challenges: do not start another handshake.
+                        continue;
+                    }
                     let tap_tx = tap_tx.clone();
                     let qr = qr.clone();
                     let name = name.clone();
                     let busy = busy.clone();
                     let cancel_c = cancel_a.clone();
                     let sem = handshakes.clone();
+                    let guard = guard.clone();
                     tokio::spawn(async move {
                         let _permit = match sem.acquire_owned().await {
                             Ok(p) => p,
@@ -668,6 +854,7 @@ impl ReceiverHost {
                                 tap_tx,
                                 cancel_c,
                                 step_timeout,
+                                guard,
                             ),
                         )
                         .await;
@@ -683,6 +870,7 @@ impl ReceiverHost {
                 cancel,
                 tasks,
                 beacons_live,
+                lan_stopped,
             },
             tap_rx,
         ))
@@ -697,6 +885,18 @@ impl ReceiverHost {
     /// receiver — hosts must not claim LAN is active (#966).
     pub fn beacons_live(&self) -> bool {
         self.beacons_live
+    }
+
+    /// Whether LAN receive stopped itself after too many challenges that no
+    /// sender finished (see LAN_STOPPED_TOO_MANY_ABANDONED).
+    pub fn lan_stopped(&self) -> bool {
+        *self.lan_stopped.borrow()
+    }
+
+    /// Watch that turns true once LAN receive stops itself. Hosts show
+    /// LAN_STOPPED_TOO_MANY_ABANDONED and keep the QR code available.
+    pub fn lan_stopped_watch(&self) -> watch::Receiver<bool> {
+        self.lan_stopped.clone()
     }
 
     pub async fn stop(self) {
@@ -733,6 +933,7 @@ async fn handle_receiver_conn(
     tap_tx: mpsc::Sender<IncomingTap>,
     host_cancel: CancellationToken,
     step_timeout: Duration,
+    guard: Arc<ChallengeGuard>,
 ) -> Result<()> {
     let conn = connecting.await?;
     let sender_node_id = conn.remote_node_id()?;
@@ -752,6 +953,11 @@ async fn handle_receiver_conn(
     };
 
     // 2. Our nonce goes out while the sender's is still only a hash.
+    // Admission counts this challenge against the abandoned-challenge cap and
+    // spaces challenges out, so a peer cannot grind codes across connections.
+    let Some(challenge) = guard.admit(&host_cancel).await else {
+        return reject(&mut send, LAN_STOPPED_TOO_MANY_ABANDONED).await;
+    };
     let receiver_nonce = random_nonce()?;
     write_frame(
         &mut send,
@@ -779,6 +985,8 @@ async fn handle_receiver_conn(
     if nonce_commit(&sender_nonce) != commit {
         return reject(&mut send, "nonce commitment mismatch").await;
     }
+    // The sender opened the commitment it made before seeing our nonce.
+    challenge.revealed();
 
     let sas = derive_sas(
         receiver_node_id.as_bytes(),
@@ -1500,6 +1708,176 @@ mod tests {
         .expect("a fresh beacon evicts an old slot instead of being dropped");
         assert_eq!(scanner.snapshot().len(), MAX_RECEIVERS);
         scanner.stop();
+    }
+
+    /// Connect, read the challenge, and drop without revealing: one grinding try.
+    async fn abandon_after_challenge(addr: &NodeAddr) {
+        let (endpoint, mut send, mut recv) = raw_sender(addr).await;
+        write_frame(&mut send, &hello(&random_nonce().unwrap()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            next_frame(&mut recv).await,
+            WireMsg::Challenge { .. }
+        ));
+        drop(send);
+        drop(recv);
+        endpoint.close().await;
+    }
+
+    async fn wait_until_lan_stopped(host: &ReceiverHost) {
+        let mut rx = host.lan_stopped_watch();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !*rx.borrow() {
+                rx.changed().await.expect("host alive");
+            }
+        })
+        .await
+        .expect("LAN receive should stop after too many abandoned challenges");
+    }
+
+    #[tokio::test]
+    async fn abandoned_challenges_stop_lan_receive() {
+        let (host, mut taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let addr = host.node_addr().clone();
+
+        // Two abandoned challenges are below the cap: LAN receive stays up and
+        // an honest phone still gets its prompt.
+        for _ in 0..MAX_ABANDONED_CHALLENGES - 1 {
+            abandon_after_challenge(&addr).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!host.lan_stopped());
+
+        // The third abandoned challenge reaches the cap.
+        abandon_after_challenge(&addr).await;
+        wait_until_lan_stopped(&host).await;
+        assert!(host.lan_stopped());
+
+        // Afterwards no challenge goes out, even to an honest sender.
+        // The connection is dropped without a handshake, so no challenge
+        // (and no receiver nonce) goes out.
+        assert!(
+            SenderSession::connect_addr(addr.clone(), "Honest phone")
+                .await
+                .is_err(),
+            "LAN receive is stopped"
+        );
+        assert!(taps.try_recv().is_err());
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn parallel_abandoned_challenges_cannot_exceed_the_cap() {
+        let (host, _taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let addr = host.node_addr().clone();
+
+        // Open more connections at once than the cap, read every challenge
+        // that is issued, and hold them all open without revealing.
+        let mut held = Vec::new();
+        let mut challenges = 0;
+        for _ in 0..MAX_ABANDONED_CHALLENGES + 3 {
+            let (endpoint, mut send, recv) = raw_sender(&addr).await;
+            write_frame(&mut send, &hello(&random_nonce().unwrap()))
+                .await
+                .unwrap();
+            held.push((endpoint, send, recv));
+        }
+        // Give the receiver time to answer whatever it is willing to answer.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        for (_, _, recv) in held.iter_mut() {
+            if let Ok(Ok(WireMsg::Challenge { .. })) =
+                tokio::time::timeout(Duration::from_millis(50), read_frame(recv)).await
+            {
+                challenges += 1;
+            }
+        }
+        assert!(
+            challenges <= MAX_ABANDONED_CHALLENGES as usize,
+            "parallel connections collected {challenges} challenges"
+        );
+        assert!(challenges >= 1);
+        drop(held);
+        wait_until_lan_stopped(&host).await;
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn challenge_rate_limit_spaces_attempts_but_not_the_first() {
+        let (host, mut taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let addr = host.node_addr().clone();
+
+        // A normal single attempt is not delayed by the rate limit.
+        let started = Instant::now();
+        let connect = tokio::spawn({
+            let addr = addr.clone();
+            async move { SenderSession::connect_addr(addr, "Phone").await.unwrap() }
+        });
+        let tap = taps.recv().await.unwrap();
+        assert!(
+            started.elapsed() < CHALLENGE_MIN_INTERVAL,
+            "first handshake took {:?}",
+            started.elapsed()
+        );
+        tap.respond(false);
+        let session = connect.await.unwrap();
+        drop(session);
+
+        // Two abandoned attempts in a row are spaced by the minimum interval.
+        let started = Instant::now();
+        abandon_after_challenge(&addr).await;
+        abandon_after_challenge(&addr).await;
+        assert!(
+            started.elapsed() >= CHALLENGE_MIN_INTERVAL,
+            "two challenges were issued {:?} apart in total",
+            started.elapsed()
+        );
+        assert!(!host.lan_stopped());
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn completed_reveals_do_not_count_as_abandoned() {
+        let (host, mut taps) = ReceiverHost::start_with_beacon_port(
+            "Test CLI".to_string(),
+            "DCACCEPT1:secret".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let addr = host.node_addr().clone();
+        // Rejected confirmations finished the handshake, so they are not
+        // abandoned challenges even when there are more of them than the cap.
+        for _ in 0..MAX_ABANDONED_CHALLENGES + 1 {
+            let connect = tokio::spawn({
+                let addr = addr.clone();
+                async move { SenderSession::connect_addr(addr, "Phone").await.unwrap() }
+            });
+            let tap = taps.recv().await.unwrap();
+            tap.respond(false);
+            let session = connect.await.unwrap();
+            let _ = session.confirm().await;
+        }
+        assert!(!host.lan_stopped());
+        host.stop().await;
     }
 
     #[tokio::test]

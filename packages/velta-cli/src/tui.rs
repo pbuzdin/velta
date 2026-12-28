@@ -2201,8 +2201,10 @@ async fn receive_overlay(
         let mut new_tap = None;
         let mut tap_gone = false;
         let mut finished: Option<anyhow::Result<()>> = None;
+        let mut lan_stopped_now = false;
         {
             let (acceptor, taps, events) = (&mut sess.acceptor, &mut sess.tap_rx, &sess.events);
+            let lan_stopped = &mut sess.lan_stopped;
             tokio::select! {
                 biased;
                 ev = input.next() => match receive_key(ev, active_tap.is_some()) {
@@ -2236,7 +2238,27 @@ async fn receive_overlay(
                         }
                     }
                 }
+                _ = async {
+                    match lan_stopped.as_mut() {
+                        Some(rx) if !*rx.borrow() => {
+                            while rx.changed().await.is_ok() {
+                                if *rx.borrow() {
+                                    return;
+                                }
+                            }
+                            std::future::pending::<()>().await;
+                        }
+                        _ => std::future::pending::<()>().await,
+                    }
+                } => lan_stopped_now = true,
             }
+        }
+        if lan_stopped_now {
+            // LAN receive stopped itself after several unfinished handshakes.
+            // Warn and keep the QR code available.
+            sess.lan_stopped = None;
+            ui.lan_active = false;
+            ui.note = velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED.into();
         }
         if tap_gone {
             if let Some(tap) = active_tap.take() {
