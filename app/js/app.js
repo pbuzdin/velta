@@ -6160,6 +6160,7 @@ async function joinPwaGroup(pending) {
     toast(t("Joining chats needs the background core — not available in demo mode"), 4500);
     return false;
   }
+  const epoch = core.accountEpoch;
   const name = pending.groupName || "";
   let chatId;
   try {
@@ -6168,13 +6169,16 @@ async function joinPwaGroup(pending) {
     errToast(t("Could not join the group: {error}", { error: err?.message || String(err) }), 6000);
     return false;
   }
+  if (!accountIsCurrent(epoch)) return false;
   // Keep the pending invite until secure_join accepts it so a failure can retry.
   clearPendingOnboarding();
   let member = false;
   try {
     member = !!core.getChatContactIds && (await core.getChatContactIds(chatId)).includes(1);
   } catch { /* membership unknown: treat as still joining */ }
+  if (!accountIsCurrent(epoch)) return true;
   await refreshChatList();
+  if (!accountIsCurrent(epoch)) return true;
   openChat(chatId);
   if (member) toast(name ? t("You are in the group \"{group}\"", { group: name }) : t("You are in the group"), 3500);
   else toast(t("Waiting for the group owner to confirm the join…"), 6000);
@@ -6285,11 +6289,16 @@ async function restoreBackupForPwaGroup() {
 
 async function secondDeviceForPwaGroup(pending) {
   const epoch = core.accountEpoch;
+  let seenProgress = false;
   const onProg = async (e) => {
-    if ((e.detail?.progress || 0) < 1000) return;
+    const p = e.detail?.progress || 0;
+    if (p > 0 && p < 1000) { seenProgress = true; return; }
+    if (p === 0 && seenProgress) { core.removeEventListener("imex-progress", onProg); return; }
+    if (p < 1000) return;
     core.removeEventListener("imex-progress", onProg);
+    if (!accountIsCurrent(epoch)) return;
     state.account = await core.getAccount();
-    if (state.account?.configured && readPendingOnboarding()?.group) {
+    if (accountIsCurrent(epoch) && state.account?.configured && readPendingOnboarding()?.group) {
       await joinPwaGroup(pending);
     }
   };

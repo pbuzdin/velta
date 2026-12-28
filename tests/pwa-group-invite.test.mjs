@@ -122,6 +122,10 @@ test("existing-account branch: skip signup, join the group, never add a profile"
   const join = app.slice(app.indexOf("async function joinPwaGroup("), app.indexOf("function pwaChoiceModal("));
   assert.match(join, /core\.secureJoin\(pending\.group\)/);
   assert.doesNotMatch(join, /addAccountWithQr|configureWithQr/);
+  assert.ok(join.indexOf("if (!accountIsCurrent(epoch)) return false;") < join.indexOf("clearPendingOnboarding()"), "a profile switch during secure_join cannot clear/open in another account");
+  const sd = app.slice(app.indexOf("async function secondDeviceForPwaGroup("), app.indexOf("async function finishPwaOnboarding(", app.indexOf("async function secondDeviceForPwaGroup(")));
+  assert.match(sd, /p === 0 && seenProgress/);
+  assert.match(sd, /if \(!accountIsCurrent\(epoch\)\) return;/);
   const finish = app.slice(app.indexOf("async function finishPwaOnboarding()"), app.indexOf("/* ---------------- deeplinks", app.indexOf("async function finishPwaOnboarding()")));
   const joinBranch = finish.slice(finish.indexOf('plan === "join"'), finish.indexOf('plan === "already-configured"'));
   assert.match(joinBranch, /joinPwaGroup\(pending\)/);
