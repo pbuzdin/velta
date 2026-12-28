@@ -1918,7 +1918,8 @@
   "6-digit code on both devices:": "6-значный код на обоих устройствах:",
   "Appearance": "Внешний вид",
   "Chats & Media": "Чаты и медиа",
-  "Privacy & Safety": "Конфиденциальность и защита",
   "Network & Relays": "Сеть и релеи",
-  "Account & Sync": "Аккаунт и синхронизация"
+  "Account & Sync": "Аккаунт и синхронизация",
+  "Privacy & Security": "Конфиденциальность и безопасность",
+  "App lock & encryption…": "Блокировка приложения и шифрование…"
 }

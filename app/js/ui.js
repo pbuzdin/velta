@@ -1571,7 +1571,6 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
       <button type="button" class="ctx-item" data-act="saved">${ICON.bookmark}<span>${t("Saved Messages")}</span></button>
       ${onScheduled ? `<button type="button" class="ctx-item" data-act="scheduled">${ICON.clock}<span>${t("Scheduled messages")}</span></button>` : ""}
       <button type="button" class="ctx-item" data-act="invite">${ICON.invite}<span>${t("Invite friends (QR)")}</span></button>
-      ${onPrivacySecurity ? `<button type="button" class="ctx-item" data-act="privacy-security">${ICON.shieldCheck}<span>${t("Privacy & security…")}</span></button>` : ""}
       ${p2pAvailable || p2pOn ? `<div class="ctx-item" data-act="loop" role="button" tabindex="0">${LOOP_SVG}<span class="ctx-stack"><span>Velta Loop</span><span class="ctx-sub">${t("Local chat on the same network")}</span></span><span class="ctx-state">${t(p2pOn ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="p2p" aria-label="${escapeAttr(t("Velta Loop"))}"${p2pOn ? " checked" : ""}></div>` : ""}
       ${tauriInvoke() ? `<label class="ctx-item" data-setting="dash">${DASH_SVG}<span class="ctx-stack"><span>${t("Velta Dash")}</span><span class="ctx-sub">${escapeHtml(t("Fast transfer for files over 6 MB, directly between devices. It starts with a Velta contact after you both exchange a message; email is the fallback."))}</span></span><span class="ctx-state">${t(localStorage.getItem("velta-iroh-xfer") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="iroh-xfer"${localStorage.getItem("velta-iroh-xfer") !== "0" ? " checked" : ""}></label>` : ""}
       <div class="drawer-sec">${t("Settings")}</div>
@@ -1698,8 +1697,9 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
         </div>
       </details>
       <details class="drawer-cat" name="drawer-cat" data-drawer-cat="privacy-safety">
-        <summary>${ICON.shield}<span>${t("Privacy & Safety")}</span></summary>
+        <summary>${ICON.shield}<span>${t("Privacy & Security")}</span></summary>
         <div class="drawer-cat-body">
+        ${onPrivacySecurity ? `<button type="button" class="ctx-item" data-act="privacy-security">${ICON.shieldCheck}<span>${t("App lock & encryption…")}</span></button>` : ""}
         ${inTauri ? `<details class="drawer-details">
           <summary>${ICON.link}<span>${t("{label}: {state}", { label: t("Link previews"), state: t(LINK_PREVIEW_LABELS[linkPreviewMode()]) })}</span></summary>
           <fieldset class="scale-opts" data-lp-opts>

@@ -1918,7 +1918,8 @@
   "6-digit code on both devices:": "Code à 6 chiffres sur les deux appareils :",
   "Appearance": "Apparence",
   "Chats & Media": "Discussions et médias",
-  "Privacy & Safety": "Confidentialité et sécurité",
   "Network & Relays": "Réseau et relais",
-  "Account & Sync": "Compte et synchronisation"
+  "Account & Sync": "Compte et synchronisation",
+  "Privacy & Security": "Confidentialité et sécurité",
+  "App lock & encryption…": "Verrouillage de l'app et chiffrement…"
 }

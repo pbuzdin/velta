@@ -16,7 +16,7 @@ const items = ui.slice(itemsStart, itemsEnd);
 const CATS = [
   ["appearance", "Appearance"],
   ["chats-media", "Chats & Media"],
-  ["privacy-safety", "Privacy & Safety"],
+  ["privacy-safety", "Privacy & Security"],
   ["network-relays", "Network & Relays"],
   ["account-sync", "Account & Sync"],
 ];
@@ -32,7 +32,7 @@ function category(id) {
 }
 
 test("top-level actions stay ungrouped, Scheduled messages moved up, About at the bottom", () => {
-  const order = ['data-act="saved"', 'data-act="scheduled"', 'data-act="invite"', 'data-act="privacy-security"', 'data-act="loop"', 'data-setting="dash"', '<div class="drawer-sec">${t("Settings")}</div>'];
+  const order = ['data-act="saved"', 'data-act="scheduled"', 'data-act="invite"', 'data-act="loop"', 'data-setting="dash"', '<div class="drawer-sec">${t("Settings")}</div>'];
   let last = -1;
   for (const marker of order) {
     const i = items.indexOf(marker);
@@ -45,6 +45,9 @@ test("top-level actions stay ungrouped, Scheduled messages moved up, About at th
   assert.ok(about > items.lastIndexOf("</details>"), "About Velta follows the last category");
   assert.equal((items.match(/data-act="scheduled"/g) || []).length, 1);
   assert.equal((items.match(/data-act="about"/g) || []).length, 1);
+  // The app-lock entry moved into the Privacy & Security category.
+  const top = items.slice(0, firstCat);
+  assert.ok(!top.includes('data-act="privacy-security"'), "privacy-security is no longer a top action");
 });
 
 test("five categories are native exclusive accordions", () => {
@@ -64,7 +67,7 @@ test("every setting sits in its approved category", () => {
   const placement = {
     appearance: ['data-theme-opts', 'data-toggle-amoled', 'data-header-opts', 'data-lang-opts', '${chatAppearanceHtml()}', 'data-scale-opts', 'data-bar-opts', 'data-cat-opts'],
     "chats-media": ['data-notify-opts', 'data-push-section', 'data-webpush-section', 'data-call-policy-opts', 'data-mq-opts', 'data-dl-opts', 'data-toggle="send-enter"', 'data-toggle="remember-scroll"', 'data-toggle="reaction-preview"'],
-    "privacy-safety": ['data-lp-opts', 'data-textonly-opts', 'data-toggle="strip-trackers"', 'data-toggle="read-receipts"', 'data-toggle="client-marker"'],
+    "privacy-safety": ['data-act="privacy-security"', 'data-lp-opts', 'data-textonly-opts', 'data-toggle="strip-trackers"', 'data-toggle="read-receipts"', 'data-toggle="client-marker"'],
     "network-relays": ['data-act="relays"', 'data-act="proxy"', 'data-act="ws-transport"', 'data-act="ws-relays"', 'data-act="invite-domains"'],
     "account-sync": ['data-act="profile-management"', 'data-act="identity-backup"', 'data-toggle="multidevice"', 'data-md-note', 'data-toggle="newest-first"', 'data-act="export-settings"', 'data-toggle="low-battery"', 'data-toggle="demo"'],
   };
@@ -90,10 +93,19 @@ test("rebuildDrawer carries the open category over to the new drawer", () => {
   assert.ok(restore > build, "open category restored on the rebuilt drawer");
 });
 
+test("the privacy category is titled Privacy & Security and its app-lock entry reads App lock & encryption…", () => {
+  const src = category("privacy-safety");
+  assert.ok(!items.includes("Privacy & Safety"), "old Privacy & Safety title is gone");
+  assert.ok(!items.includes('t("Privacy & security…")'), "old top-level Privacy & security… label is gone");
+  assert.match(src, /data-act="privacy-security">\$\{ICON\.shieldCheck\}<span>\$\{t\("App lock & encryption…"\)}<\/span>/);
+  assert.ok(src.indexOf('data-act="privacy-security"') < src.indexOf("data-lp-opts"), "app-lock entry leads the category");
+  assert.equal((items.match(/data-act="privacy-security"/g) || []).length, 1);
+});
+
 test("ru and fr translate all five category titles", () => {
   for (const lang of ["ru", "fr"]) {
     const pack = JSON.parse(read(`app/locales/${lang}.json`));
-    for (const [, label] of CATS) {
+    for (const label of [...CATS.map(c => c[1]), "App lock & encryption…"]) {
       assert.equal(typeof pack[label], "string", `${lang}: ${label}`);
       assert.ok(pack[label].trim() && pack[label] !== label, `${lang}: ${label} translated`);
     }
