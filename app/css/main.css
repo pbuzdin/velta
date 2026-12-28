@@ -2450,7 +2450,7 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
 .drawer-cat { margin: 0; }
 .drawer-cat > summary {
   display: flex; align-items: center; gap: 12px;
-  width: 100%; padding: 9px 12px; border-radius: 8px;
+  width: 100%; padding: 10px 12px; border-radius: 8px;
   font-size: 14.5px; font-weight: 600; text-align: left;
   cursor: pointer; user-select: none; list-style: none; color: var(--text);
 }
@@ -2467,7 +2467,7 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   .drawer-cat > summary:hover { background: var(--bg-hover); }
 }
 .drawer-cat-body {
-  margin: 2px 4px 6px 22px; padding: 2px 0;
+  margin: 2px 0 6px 22px; padding: 2px 2px 4px 4px;
   border-left: 2px solid var(--border);
 }
 .drawer-cat-body > .ctx-item, .drawer-cat-body > .drawer-details { width: 100%; }
