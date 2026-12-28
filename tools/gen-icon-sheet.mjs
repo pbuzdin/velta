@@ -46,6 +46,7 @@ const SIZES = [
 ];
 
 function iconMarkup(key, cls = "", extra = "", fillFirstPath = false) {
+  if (!(key in P)) throw new Error(`iconMarkup: unknown P icon key "${key}"`);
   let inner = P[key];
   if (fillFirstPath) inner = inner.replace("<path ", '<path fill="currentColor" ');
   return svg(inner, cls, extra).replace("<svg", `<svg data-k="${esc(key)}"`);
@@ -93,7 +94,7 @@ const CONTEXTS = [
     html: `<footer id="main-composer" class="composer" style="width:100%">
       <button type="button" id="btn-attach" class="icon-btn" aria-label="Attach">${iconMarkup("attach")}</button>
       <div class="composer-input-wrap"><textarea id="composer-input" rows="1" placeholder="Message" aria-label="Message"></textarea></div>
-      <button type="button" id="btn-other-relay" class="icon-btn" style="display:grid" aria-label="Other relay">${iconMarkup("otherRelay")}</button>
+      <button type="button" id="btn-other-relay" class="icon-btn" style="display:grid" aria-label="Other relay">${iconMarkup("wsTransport")}</button>
       <button type="button" id="btn-send" class="icon-btn send-btn" aria-label="Send">${iconMarkup("send")}</button>
     </footer>`,
   },
@@ -146,14 +147,14 @@ const CONTEXTS = [
   },
   {
     id: "ctxmenu", short: "Context menu", width: 290, title: "Chat context menu (`.ctx-menu .ctx-item`)",
-    desc: "Chat long-press / right-click menu icons from app.js chatContextMenu — Mute uses ICON.bell (no slash, no clapper, sits high in its box), read uses markRead. Also: .ctx-item svg has NO flex:none, so long labels shrink 20px icons below --ico-3 (down to ~18.8px here).",
+    desc: "Chat long-press / right-click menu icons — now using shared notifications bell, tick2 for Mark as read, and wsTransport for retry. Note: .ctx-item svg has NO flex:none, so long labels shrink 20px icons below --ico-3 (down to ~18.8px here).",
     html: `<div class="ctx-menu" style="position:static;width:100%;transform:none">
       <button type="button" class="ctx-item">${iconMarkup("pin")}<span>Pin to top</span></button>
-      <button type="button" class="ctx-item">${iconMarkup("bell")}<span>Mute notifications</span></button>
+      <button type="button" class="ctx-item">${iconMarkup("notifications")}<span>Mute notifications</span></button>
       <button type="button" class="ctx-item">${iconMarkup("archive")}<span>Archive</span></button>
-      <button type="button" class="ctx-item">${iconMarkup("markRead")}<span>Mark as read</span></button>
+      <button type="button" class="ctx-item">${iconMarkup("tick2")}<span>Mark as read</span></button>
       <button type="button" class="ctx-item">${iconMarkup("link")}<span>Link previews: Off</span></button>
-      <button type="button" class="ctx-item">${iconMarkup("otherRelay")}<span>Retry with another relay</span></button>
+      <button type="button" class="ctx-item">${iconMarkup("wsTransport")}<span>Retry with another relay</span></button>
       <button type="button" class="ctx-item danger">${iconMarkup("trash")}<span>Delete chat</span></button>
     </div>`,
   },
@@ -163,7 +164,7 @@ const CONTEXTS = [
     html: `<div style="background:var(--bg-chat);padding:8px;border-radius:8px;display:grid;gap:8px">
       <div class="xfer-card" style="position:relative;width:100%"><span class="xfer-glyph">${iconMarkup("fileLarge")}</span><span class="xfer-name">archive-backup.zip</span><span class="xfer-sub"><span class="xfer-route">${iconMarkup("mail")}<span>Email fallback</span></span><span class="xfer-actions"><button type="button" class="btn-text xfer-save">${iconMarkup("download")}<span>Save</span></button><button type="button" class="btn-text xfer-share">${iconMarkup("folder")}<span>Folder</span></button></span></span></div>
       <div class="info-row"><span class="k">Encryption</span><span class="v">${iconMarkup("lock", "ci-lock")} Verified</span></div>
-      <div class="info-row"><span class="k">Members</span><span class="v">Delivered ${iconMarkup("check")} / not yet ${iconMarkup("close")}</span></div>
+      <div class="info-row"><span class="k">Members</span><span class="v">Delivered ${iconMarkup("tick1")} / not yet ${iconMarkup("close")}</span></div>
       <div class="ivc" style="border:1px solid var(--border);border-radius:10px;padding:10px"><div class="ivc-head">${iconMarkup("wsTransport")}<strong>Proxy invite</strong></div><div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap"><span class="ivc-chip">${iconMarkup("shield")} trusted</span><span class="ivc-chip">${iconMarkup("clock")} expires in 2d</span></div></div>
     </div>`,
   },
@@ -407,14 +408,9 @@ const surfacesHtml = CONTEXTS.map((c, pi) => {
 
 const PAIRS = [
   { title: "Brand marks: LOOP_SVG, DASH_SVG and VELTA_MARK_SVG", note: "Loop placeholders everywhere (bottom bar, header badge, drawer, chat list) hydrate to LOOP_SVG and Dash to DASH_SVG; former outline P.loop and P.dash glyphs were removed.", items: ["mark-loop", "mark-dash", "mark-v"], sizes: [14, 16, 20, 24] },
-  { title: "Bell family: bell vs notifications vs mute", note: "bell (chat context menu Mute) has no clapper and sits ~3px above center at 24px box; mute is a different dome with a slash; notifications is a full bell with clapper.", items: ["bell", "notifications", "mute"], sizes: [14, 16, 20, 24] },
-  { title: "Ticks: tick1 (single shared check) vs tick2 and markRead", note: "Duplicate check was merged into tick1. Remaining size difference: tick2 ink spans 20 path units vs tick1 14 (22 vs 16 including stroke). markRead is the chat context-menu action icon.", items: ["tick1", "tick2", "markRead"], sizes: [14, 16, 20, 24] },
-  { title: "Play glyphs: playFilled (shared filled play) vs previewPlay (outline) and video frame", note: "Former playDiag and videoPlay filled triangles merged into playFilled (also fixes videoPlay's left-leaning centroid). previewPlay remains the single outline play variant; video is the file-type frame icon.", items: ["playFilled", "previewPlay", "video"], sizes: [14, 16, 20, 24] },
-  { title: "External link: openLink vs openExternal", note: "Same 16×16 geometry; openExternal has square inner corners and zero call sites.", items: ["openLink", "openExternal"], sizes: [14, 16, 20, 24] },
-  { title: "Overflow dots: dotsVertical vs dotsVerticalLg", note: "Header chat menu uses dotsVerticalLg (index.html); bubble menu uses dotsVertical (chat-view.js). Differ only by r1.7 vs r1.8 and 0.5px spacing.", items: ["dotsVertical", "dotsVerticalLg"], sizes: [14, 16, 20, 24] },
-  { title: "Arrows: otherRelay vs wsTransport", note: "otherRelay (retry on another relay, composer retry) and wsTransport (WebSocket transport, proxy invite) share the same opposing horizontal arrows.", items: ["otherRelay", "wsTransport"], sizes: [14, 16, 20, 24] },
+  { title: "Ticks: tick1 (single check) vs tick2 (double check)", note: "markRead was merged into tick2. Remaining width difference: tick2 ink spans 20 path units vs tick1 14 (22 vs 16 including stroke).", items: ["tick1", "tick2"], sizes: [14, 16, 20, 24] },
+  { title: "Play glyphs: playFilled (shared filled play) vs previewPlay (outline) and video frame", note: "Former playDiag and videoPlay filled triangles merged into playFilled. previewPlay remains the single outline play variant; video is the file-type frame icon.", items: ["playFilled", "previewPlay", "video"], sizes: [14, 16, 20, 24] },
   { title: "Link vs key vs cleanLink", note: "cleanLink ('Strip tracking from links') reads like key ('Identity backup' is also in the drawer). Compare silhouettes.", items: ["link", "cleanLink", "key"], sizes: [14, 16, 20, 24] },
-  { title: "Photo family: photo vs imageQuality", note: "Same frame & mountains; imageQuality replaces the filled 3.2-unit dot with a 2px stroked dot so it stays pure outline for the drawer.", items: ["photo", "imageQuality"], sizes: [14, 16, 20, 24] },
 ];
 const itemById = Object.fromEntries(ladderItems.map(it => [it.id, it]));
 
@@ -428,10 +424,43 @@ const pairsHtml = PAIRS.map((p, i) => `<section class="pair-card" data-pair-text
 </section>`).join("\n");
 
 const UNUSED_NOTES = {
-  openExternal: "Unused in web and KMP.",
   tunnel: "Unused in web and KMP.",
   cmdSlash: "Unused in web and KMP.",
 };
+
+const RELAY_CANDS = [
+  { id: "current", label: "Current", note: "Envelope with an arrow shaft crossing the top border and flap corners crowding the sides.", inner: P.relaySend },
+  { id: "A", label: "Candidate A — Arrow out through an open top", note: "Top rim opens around the arrow shaft; zero crossing lines and shallow flap with clear air below.", inner: '<path d="M9.5 11H4.5a2 2 0 00-2 2v6a2 2 0 002 2h15a2 2 0 002-2v-6a2 2 0 00-2-2h-5"/><path d="M3 11l9 6 9-6"/><path d="M12 8V2.8M8.5 6.3L12 2.8l3.5 3.5"/>' },
+  { id: "B", label: "Candidate B — Floating arrow over closed envelope", note: "Unbroken envelope outline with a complete arrow hovering above a clean gap. Reads as classic send-mail.", inner: '<rect x="3" y="11.5" width="18" height="9.5" rx="2"/><path d="M3 11.5l9 5.5 9-5.5"/><path d="M12 8.5V3M8.5 6L12 3l3.5 3.5"/>' },
+  { id: "C", label: "Candidate C — Minimal chevron over envelope", note: "Fewest strokes: rounded envelope + up chevron instead of an arrow. Cleanest at tiny sizes, slightly more abstract.", inner: '<rect x="3" y="10.5" width="18" height="10.5" rx="2"/><path d="M3 10.5l9 6 9-6"/><path d="M8 6l4-3 4 3"/>' },
+  { id: "D", label: "Candidate D — Solid arrow + outline envelope", note: "Filled arrowhead/shaft block stays bold at 14px in status colors while the envelope stays light outline.", inner: '<rect x="3" y="11.5" width="18" height="9.5" rx="2"/><path d="M3 11.5l9 5.5 9-5.5"/><path d="M12 3l4.5 4.5H14V9h-4V7.5H7.5z" fill="currentColor" stroke="none"/>' },
+  { id: "E", label: "Candidate E — Reuse paper plane (P.send)", note: "Drops the envelope and uses the existing composer Send plane. Crisp silhouette, but shares its glyph with message Send.", inner: P.send },
+];
+const cSvg = (inner, px) => `<svg viewBox="0 0 24 24" width="${px}" height="${px}" style="width:${px}px;height:${px}px;display:block" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
+const relayPill = (inner, statusColor) => `<span class="relay-pill" style="color:${statusColor}">${cSvg(inner, 14)}<span class="relay-pill-txt">relay.example</span></span>`;
+
+const relayCandidatesHtml = `<section class="pair-card" id="relay-candidates" data-pair-text="relsend relay relaySend send envelope paper plane alternatives candidates">
+  <h3>relaySend alternatives — "selected sending relay" badge</h3>
+  <p class="muted note-p">Where this icon actually lives: a <b>14px</b> static badge on <code>.relay-detail-chip</code> pills next to <b>11px</b> domain text (KMP also renders it at <b>14dp</b>). Ink color follows SMTP health (<code>--status-ok</code> green, <code>--status-warn</code> amber, or <code>--accent</code> fallback) — a persistent marker, not an activity spinner. Click <b>Choose</b> to save your pick straight into the feedback list, then <b>Copy Markdown</b> in the bottom bar when done; <b>+ note</b> opens the tag/comment editor for caveats.</p>
+  <div class="cand-list">${RELAY_CANDS.map(c => `<div class="cand-row" data-cand-id="${c.id}">
+    <div class="cand-info">
+      <div class="cand-title"><b>${esc(c.label)}</b></div>
+      <div class="muted small" style="margin:4px 0 8px;line-height:1.4">${esc(c.note)}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn active fb-pick" data-pick="${c.id}">Choose ${c.id === "current" ? "current" : c.id}</button><button type="button" class="mini-btn fb-open" data-fb-icon="relaySend" data-fb-size="candidate ${c.id}" data-fb-context="relaySend redesign candidates" data-fb-detail="Candidate ${esc(c.id)} inner markup: ${esc(c.inner)}">+ note</button></div>
+    </div>
+    <div class="cand-stage">
+      <div class="cand-themes">
+        <div class="theme-dark cand-theme-box"><div class="small muted" style="margin-bottom:4px">dark</div><div class="pills-col">${relayPill(c.inner, "var(--status-ok)")}${relayPill(c.inner, "var(--status-warn)")}<span class="relay-pill" style="color:var(--accent)">${cSvg(c.inner, 14)}<span class="relay-pill-txt">accent</span></span></div></div>
+        <div class="theme-light cand-theme-box"><div class="small muted" style="margin-bottom:4px">light</div><div class="pills-col">${relayPill(c.inner, "var(--status-ok)")}${relayPill(c.inner, "var(--status-warn)")}</div></div>
+        <div class="theme-brutal cand-theme-box"><div class="small muted" style="margin-bottom:4px">brutal</div><div class="pills-col">${relayPill(c.inner, "var(--status-ok)")}${relayPill(c.inner, "var(--status-warn)")}</div></div>
+      </div>
+      <div class="theme-dark cand-sizes-box">
+        <div class="cand-sizes">${[14, 16, 20, 24].map(px => `<div class="pair-size" style="color:var(--accent)"><span class="icon-box">${cSvg(c.inner, px)}</span><span class="px-lbl">${px}${px === 14 ? "*" : ""}</span></div>`).join("")}<span class="muted small" style="margin-left:6px">(*in use)</span></div>
+        <div class="cand-zoom" title="14px geometry rendered 4x wide">${cSvg(c.inner, 56)}</div>
+      </div>
+    </div>
+  </div>`).join("")}</div>
+</section>`;
 
 const catalogCards = ladderItems.map(it => {
   const id = it.id;
@@ -592,6 +621,19 @@ details.metrics th, details.metrics td { text-align:left; padding:3px 5px; borde
 .fb-toast { position:fixed; top:70px; left:50%; transform:translateX(-50%); background:var(--accent); color:#10131a; font-weight:600; font-size:13px; padding:7px 14px; border-radius:999px; z-index:90; }
 .fb-toast[hidden] { display:none; }
 [hidden] { display:none !important; }
+.cand-list { display:flex; flex-direction:column; gap:10px; margin-top:10px; }
+.cand-row { display:grid; grid-template-columns:250px 1fr; gap:14px; border:1px solid var(--line); border-radius:10px; padding:11px 12px; background:rgba(127,127,150,.04); }
+.cand-row.chosen { border-color:var(--accent); box-shadow:0 0 0 2px rgba(90,162,230,.28); }
+.cand-title { font-size:13.5px; color:var(--ink); }
+.cand-stage { display:flex; flex-wrap:wrap; gap:12px; align-items:stretch; }
+.cand-themes { display:flex; flex-wrap:wrap; gap:8px; }
+.cand-theme-box { padding:6px 8px !important; border-radius:8px; }
+.pills-col { display:flex; flex-direction:column; gap:4px; }
+.relay-pill { display:inline-flex; align-items:center; gap:4px; padding:4px 8px; font-size:11px; line-height:1.25; background:var(--bg-sidebar); border:1px solid var(--border); border-radius:999px; width:fit-content; }
+.relay-pill-txt { color:var(--text); white-space:nowrap; }
+.cand-sizes-box { display:flex; align-items:center; gap:18px; padding:8px 12px !important; border-radius:8px; }
+.cand-sizes { display:flex; align-items:center; gap:14px; }
+.cand-zoom { color:var(--accent); opacity:.9; padding-left:12px; border-left:1px solid var(--line); }
 @media (max-width:600px) { .cat-grid { grid-template-columns:1fr; } body { padding:20px 3vw 120px !important; } }
 `;
 
@@ -770,6 +812,7 @@ const CLIENT_JS = String.raw`
   var listWrap = document.getElementById('fb-list-wrap');
   var listInner = document.getElementById('fb-list');
   function renderTray() {
+    syncPicks();
     document.getElementById('fb-count').textContent = String(entries.length);
     document.querySelectorAll('.size-cell.has-fb').forEach(function (c) { c.classList.remove('has-fb'); });
     entries.forEach(function (e) {
@@ -815,6 +858,23 @@ const CLIENT_JS = String.raw`
       listInner.appendChild(row);
     });
   }
+
+  function syncPicks() {
+    document.querySelectorAll('.cand-row').forEach(function (row) {
+      var id = row.dataset.candId;
+      var on = entries.some(function (e) { return e.fbContext === 'relaySend redesign candidates' && e.tags && e.tags.indexOf('Chosen candidate') !== -1 && e.fbSize === 'candidate ' + id; });
+      row.classList.toggle('chosen', on);
+    });
+  }
+  document.addEventListener('click', function (ev) {
+    var btn = ev.target.closest && ev.target.closest('.fb-pick');
+    if (!btn) return;
+    var id = btn.dataset.pick;
+    entries = entries.filter(function (e) { return !(e.fbContext === 'relaySend redesign candidates' && e.tags && e.tags.indexOf('Chosen candidate') !== -1); });
+    entries.push({ id: Math.random().toString(36).slice(2, 10), fbIcon: 'relaySend', fbSize: 'candidate ' + id, fbTheme: 'all', fbContext: 'relaySend redesign candidates', fbDetail: 'User clicked Choose on candidate ' + id, tags: ['Chosen candidate'], note: 'Choose relaySend candidate ' + id, ts: new Date().toISOString() });
+    persist(); renderTray();
+    toast('Selected relaySend candidate ' + id + ' — click Copy Markdown in bottom bar');
+  });
 
   document.getElementById('fb-toggle-list').addEventListener('click', function () { listWrap.hidden = !listWrap.hidden; renderTray(); });
   document.getElementById('fb-close-list').addEventListener('click', function () { listWrap.hidden = true; });
@@ -882,6 +942,7 @@ const CLIENT_JS = String.raw`
   });
 
   renderTray();
+  syncPicks();
 })();
 `;
 
@@ -940,11 +1001,13 @@ ${PAGE_CSS}
   </span>
   <label class="check-lbl"><input type="checkbox" id="cross-toggle"> center crosshair</label>
 </div>
-<p class="toc-links" style="margin-top:10px"><a href="#ladder">Size ladder</a> · <a href="#surfaces">In-context surfaces (${CONTEXTS.length})</a> · <a href="#pairs">Duplicates &amp; brand comparisons (${PAIRS.length})</a> · <a href="#catalog">All glyphs (${ladderItems.length})</a></p>
+<p class="toc-links" style="margin-top:10px"><a href="#relay-candidates"><b>relaySend alternatives</b></a> · <a href="#ladder">Size ladder</a> · <a href="#surfaces">In-context surfaces (${CONTEXTS.length})</a> · <a href="#pairs">Duplicates &amp; brand comparisons (${PAIRS.length})</a> · <a href="#catalog">All glyphs (${ladderItems.length})</a></p>
 
 <h2 id="ladder">Icon size ladder — <code>--ico-1</code>…<code>--ico-5</code></h2>
 <p class="muted note-p">House style: 24×24 viewBox, fill none, stroke currentColor, stroke-width 2, round caps + joins (<code>icons.js:7</code>). Because stroke scales with the viewBox, most ladder steps land on fractional CSS pixels at 1× DPR (1.17px at 14px, 1.83px at 22px). main.css has ${iconCssRules.length} icon <code>svg</code> width rules: ${tokRules} use <code>--ico</code> tokens and ${rawRules} use raw values (including 9px admin shield, 15px, 18px, 28px, non-square 20×19 dash badge and 17×12 tick box).</p>
 <div class="ladder-grid">${ladderCards}</div>
+
+${relayCandidatesHtml}
 
 <h2 id="surfaces">In context — real app markup and main.css sizes</h2>
 <p class="muted note-p">Each surface renders dark, light and brutal side by side with the same CSS selectors as the app. Stat chips under each mockup show measured <code>svg</code> box (W×H) and effective stroke (<code>s</code>, CSS px = viewBox scale × 2). Click any icon in a mockup to jump to its review card.</p>
