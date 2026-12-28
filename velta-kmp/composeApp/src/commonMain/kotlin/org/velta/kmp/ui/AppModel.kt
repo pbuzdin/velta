@@ -1217,8 +1217,9 @@ class AppModel(
     private var smtpVia: String? = null
 
     /** #76 probe cache per domain (web relayProbeCache): ok/ts/failedSince. */
-    private data class ProbeEntry(val ok: Boolean?, val ts: Long, val failedSince: Long?)
+    private data class ProbeEntry(val ok: Boolean?, val ts: Long, val failedSince: Long?, val health: String? = null)
     private val relayProbes = HashMap<String, ProbeEntry>()
+    private val relayCanary = RelayCanaryState()
 
     private var relayLineBusy = false
     private var relayLineArmed = false
@@ -3956,10 +3957,16 @@ class AppModel(
         return parse.segs.mapIndexed { i, seg ->
             val domainKey = seg.domain.lowercase()
             val probe = synchronized(reloadLock) { relayProbes[domainKey] }
-            var state = relaySegmentDisplayState(seg.state, probe?.ok, probe?.failedSince, now)
+            val canaryDeg = synchronized(reloadLock) { relayCanary.isDegraded(domainKey) }
+            var state = relaySegmentDisplayState(seg.state, probe?.ok, probe?.failedSince, now, probe?.health, canaryDeg)
             var isSend = segsSendRelay(parse.segs.size, seg.domain, effectiveSend)
             val base = if (seg.domain.isNotEmpty()) "${seg.domain}: ${seg.text}" else seg.text.ifEmpty { L.t("Relay") }
             var title = when (state) {
+                "degraded" -> if (canaryDeg) {
+                    L.t("{relay}: delivery check failed (self-canary timed out)").replace("{relay}", base)
+                } else {
+                    L.t("{relay}: relay reports degraded delivery health").replace("{relay}", base)
+                }
                 "unreachable" -> L.t("{relay}: not accepting new connections (web check failed)").replace("{relay}", base)
                 "offline" -> L.t("{relay}: offline (not accepting connections for a while)").replace("{relay}", base)
                 else -> base
@@ -3998,22 +4005,49 @@ class AppModel(
                 } else if (cached != null && now - cached.ts < RELAY_PROBE_MIN_GAP_MS) {
                     launch = false
                 } else {
-                    relayProbes[d] = ProbeEntry(null, now, cached?.failedSince)
+                    relayProbes[d] = ProbeEntry(null, now, cached?.failedSince, cached?.health)
                     launch = true
                 }
             }
             if (!launch) continue
             scope.launch {
-                val ok = runCatching { probeRelayReachable(d) }.getOrDefault(false)
+                val res = runCatching { probeRelayHealth(d) }.getOrDefault(RelayProbeResult(false))
                 synchronized(reloadLock) {
                     val prev = relayProbes[d]
-                    relayProbes[d] = if (ok) {
-                        ProbeEntry(true, wallClockMillis(), null)
+                    relayProbes[d] = if (res.reachable) {
+                        ProbeEntry(true, wallClockMillis(), null, res.health)
                     } else {
-                        ProbeEntry(false, wallClockMillis(), prev?.failedSince ?: wallClockMillis())
+                        ProbeEntry(false, wallClockMillis(), prev?.failedSince ?: wallClockMillis(), null)
                     }
                 }
                 refreshRelayLine()
+            }
+        }
+        val timedOut = synchronized(reloadLock) { relayCanary.evaluateTimeouts(now) }
+        if (timedOut.isNotEmpty()) refreshRelayLine()
+        maybeTriggerRelayCanary(segs)
+    }
+
+    private fun maybeTriggerRelayCanary(segs: List<RelaySeg>) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        if (segs.size < 2 || segs.none { it.state == "ok" }) return
+        scope.launch {
+            runCatching {
+                val bccSelf = veltaCore.getConfig(id, "bcc_self")
+                val syncMsgs = veltaCore.getConfig(id, "sync_msgs")
+                val syncEnabled = bccSelf == "1" && syncMsgs != "0"
+                val sendDom = synchronized(reloadLock) { smtpVia }
+                    ?: accountAddr?.substringAfterLast("@")?.lowercase()
+                val now = wallClockMillis()
+                val plan = synchronized(reloadLock) {
+                    relayCanary.pickCanaryTarget(segs, sendDom, now, online = true, syncEnabled = syncEnabled)
+                } ?: return@launch
+                val mdns = veltaCore.getConfig(id, "mdns_enabled") ?: return@launch
+                synchronized(reloadLock) {
+                    relayCanary.markProbeStarted(plan.sourceDomain, plan.targetDomain, wallClockMillis())
+                }
+                veltaCore.setConfig(id, "mdns_enabled", mdns)
             }
         }
     }
@@ -8189,7 +8223,16 @@ class AppModel(
                 if (chatId == null) scheduleChatReload(null, listOnly = true) else scheduleChatReload(chatId, listOnly = true)
             }
             "ChatlistChanged" -> if (forCurrent) scheduleChatReload(null, listOnly = true)
+            "SmtpMessageSent" -> if (forCurrent) {
+                val sendDom = synchronized(reloadLock) { smtpVia }
+                    ?: accountAddr?.substringAfterLast("@")?.lowercase()
+                synchronized(reloadLock) { relayCanary.onSmtpSent(sendDom, wallClockMillis()) }
+            }
             "ContactsChanged", "IncomingMsgBunch" -> if (forCurrent) {
+                if (event.kind == "IncomingMsgBunch") {
+                    val cleared = synchronized(reloadLock) { relayCanary.onDeliveryObserved(null, wallClockMillis()) }
+                    if (cleared) refreshRelayLine()
+                }
                 // Names/avatars may change in any chat (sender names are
                 // re-resolved on every group load; the head re-reads).
                 if (event.kind == "ContactsChanged") {

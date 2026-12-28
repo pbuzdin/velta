@@ -829,8 +829,43 @@ async fn expand_invite_link(url: String, proxy: Option<String>) -> Result<Vec<St
 /// VPN — the local proxy accepts the handshake immediately — so this does a
 /// real TLS request. Any response, even 4xx/5xx, means the host accepts new
 /// connections; a transport error means it doesn't.
+const RELAY_HEALTH_PATH: &str = ".well-known/velta-relay-health";
+const RELAY_HEALTH_STALE_SECS: u64 = 300;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct RelayProbeResult {
+    reachable: bool,
+    health: Option<String>,
+    updated_at: Option<u64>,
+}
+
+fn parse_relay_health_json(body: &str, now_secs: u64) -> Option<(String, u64)> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    if val.get("v")?.as_u64()? != 1 {
+        return None;
+    }
+    let status = val.get("status")?.as_str()?;
+    if status != "ok" && status != "degraded" {
+        return None;
+    }
+    let updated_at = val.get("updated_at")?.as_u64()?;
+    let effective = if now_secs.saturating_sub(updated_at) > RELAY_HEALTH_STALE_SECS {
+        "degraded"
+    } else {
+        status
+    };
+    Some((effective.to_string(), updated_at))
+}
+
+fn probe_root_reachable(agent: &ureq::Agent, base_url: &str) -> bool {
+    match agent.get(base_url).call() {
+        Ok(_) | Err(ureq::Error::Status(_, _)) => true,
+        Err(ureq::Error::Transport(_)) => false,
+    }
+}
+
 #[tauri::command]
-async fn probe_relay(domain: String, proxy: Option<String>) -> Result<bool, String> {
+async fn probe_relay(domain: String, proxy: Option<String>) -> Result<RelayProbeResult, String> {
     let host = domain.trim().to_lowercase();
     let ok_char =
         |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
@@ -843,9 +878,46 @@ async fn probe_relay(domain: String, proxy: Option<String>) -> Result<bool, Stri
 }
 
 /// Err("skipped: ..."): the proxy can't be applied, nothing was sent.
-fn probe_relay_blocking(url: &str, proxy: Option<&str>) -> Result<bool, String> {
+fn probe_relay_blocking(url: &str, proxy: Option<&str>) -> Result<RelayProbeResult, String> {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    probe_relay_blocking_at(url, proxy, now_secs)
+}
+
+fn probe_relay_blocking_at(base_url: &str, proxy: Option<&str>, now_secs: u64) -> Result<RelayProbeResult, String> {
+    use std::io::Read;
     let agent = check_agent(proxy, 6).map_err(|e| format!("skipped: {e}"))?;
-    Ok(agent.get(url).call().is_ok())
+    let base = if base_url.ends_with('/') {
+        base_url.to_string()
+    } else {
+        format!("{base_url}/")
+    };
+    let health_url = format!("{base}{RELAY_HEALTH_PATH}");
+    match agent.get(&health_url).call() {
+        Ok(resp) => {
+            let mut body = Vec::new();
+            let _ = resp.into_reader().take(16 * 1024).read_to_end(&mut body);
+            let text = String::from_utf8_lossy(&body);
+            if let Some((health, updated_at)) = parse_relay_health_json(&text, now_secs) {
+                return Ok(RelayProbeResult {
+                    reachable: true,
+                    health: Some(health),
+                    updated_at: Some(updated_at),
+                });
+            }
+            let reachable = probe_root_reachable(&agent, &base);
+            Ok(RelayProbeResult { reachable, health: None, updated_at: None })
+        }
+        Err(ureq::Error::Status(_, _)) => {
+            let reachable = probe_root_reachable(&agent, &base);
+            Ok(RelayProbeResult { reachable, health: None, updated_at: None })
+        }
+        Err(ureq::Error::Transport(_)) => {
+            Ok(RelayProbeResult { reachable: false, health: None, updated_at: None })
+        }
+    }
 }
 
 /// Proxy URL for link-preview fetches, or None for a direct fetch. Takes the
@@ -8435,12 +8507,86 @@ mod check_proxy_tests {
         let (target, direct) = counter();
         let (pport, via) = counter();
         let url = format!("http://127.0.0.1:{target}/");
-        assert_eq!(probe_relay_blocking(&url, Some(&format!("http://127.0.0.1:{pport}"))), Ok(false));
+        assert_eq!(
+            probe_relay_blocking(&url, Some(&format!("http://127.0.0.1:{pport}"))),
+            Ok(RelayProbeResult { reachable: false, health: None, updated_at: None })
+        );
         let skipped = probe_relay_blocking(&url, Some("socks4://127.0.0.1:1"));
         assert!(matches!(skipped, Err(ref e) if e.starts_with("skipped")), "{skipped:?}");
         settle();
         assert!(via.load(Ordering::SeqCst) >= 1);
         assert_eq!(direct.load(Ordering::SeqCst), 0, "request went direct");
+    }
+
+    #[test]
+    fn relay_probe_health_json_and_404_fallback() {
+        use std::io::{Read, Write};
+        fn serve_once(status_line: &'static str, body: &'static str, max_reqs: usize) -> u16 {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for _ in 0..max_reqs {
+                    if let Ok((mut s, _)) = l.accept() {
+                        let mut buf = [0u8; 1024];
+                        let _ = s.read(&mut buf);
+                        let resp = format!(
+                            "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                }
+            });
+            port
+        }
+
+        let now = 1_766_930_400u64;
+        // 1) Valid 200 ok
+        let p_ok = serve_once(
+            "200 OK",
+            r#"{"v":1,"status":"ok","updated_at":1766930350,"checks":{"postfix_queue":"ok"}}"#,
+            1,
+        );
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{p_ok}/"), None, now),
+            Ok(RelayProbeResult { reachable: true, health: Some("ok".into()), updated_at: Some(1_766_930_350) })
+        );
+
+        // 2) Valid 200 degraded
+        let p_deg = serve_once(
+            "200 OK",
+            r#"{"v":1,"status":"degraded","updated_at":1766930390}"#,
+            1,
+        );
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{p_deg}/"), None, now),
+            Ok(RelayProbeResult { reachable: true, health: Some("degraded".into()), updated_at: Some(1_766_930_390) })
+        );
+
+        // 3) Stale updated_at (> 5 min) -> degraded
+        let p_stale = serve_once(
+            "200 OK",
+            r#"{"v":1,"status":"ok","updated_at":1766930000}"#,
+            1,
+        );
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{p_stale}/"), None, now),
+            Ok(RelayProbeResult { reachable: true, health: Some("degraded".into()), updated_at: Some(1_766_930_000) })
+        );
+
+        // 4) 404 fallback to / -> reachable with no health signal (third-party relay)
+        let p_404 = serve_once("404 Not Found", "not found", 2);
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{p_404}/"), None, now),
+            Ok(RelayProbeResult { reachable: true, health: None, updated_at: None })
+        );
+
+        // 5) Non-JSON 200 fallback to /
+        let p_html = serve_once("200 OK", "<html>hi</html>", 2);
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{p_html}/"), None, now),
+            Ok(RelayProbeResult { reachable: true, health: None, updated_at: None })
+        );
     }
 }
 

@@ -48,6 +48,10 @@ expect fun formatDue(epochMs: Long): String
  * behind fake-IP VPNs — web probe_relay). */
 expect suspend fun probeRelayReachable(domain: String): Boolean
 
+/** Structured relay probe (#1055): fetches /.well-known/velta-relay-health
+ * first, falling back to https://domain/ on 404 or non-JSON. */
+expect suspend fun probeRelayHealth(domain: String): RelayProbeResult
+
 /** Checks that open their own connection (relay probe) run only when no proxy
  * is configured; with one set they are skipped, never sent direct. */
 fun directChecksAllowed(proxyUrl: String?): Boolean = proxyUrl.isNullOrBlank()

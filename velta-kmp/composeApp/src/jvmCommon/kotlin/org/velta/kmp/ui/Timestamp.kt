@@ -87,6 +87,48 @@ actual fun formatDue(epochMs: Long): String =
     DUE.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(epochMs))
 
 /** actual — HTTPS probe (web probe_relay, lib.rs:714: GET https://host/, 6 s). */
+actual suspend fun probeRelayHealth(domain: String): RelayProbeResult =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val host = domain.trim().lowercase()
+        if (host.isEmpty() || !host.contains(".")) return@withContext RelayProbeResult(false)
+        fun openGet(url: String): javax.net.ssl.HttpsURLConnection {
+            val c = java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
+            c.connectTimeout = 6000
+            c.readTimeout = 6000
+            c.requestMethod = "GET"
+            c.instanceFollowRedirects = false
+            return c
+        }
+        try {
+            val conn = openGet("https://$host/.well-known/velta-relay-health")
+            try {
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val body = conn.inputStream.use { inp ->
+                        val buf = ByteArray(16 * 1024)
+                        val n = inp.read(buf)
+                        if (n > 0) String(buf, 0, n, Charsets.UTF_8) else ""
+                    }
+                    val parsed = parseRelayHealthJson(body, System.currentTimeMillis() / 1000L)
+                    if (parsed != null) {
+                        return@withContext RelayProbeResult(true, parsed.status, parsed.updatedAt)
+                    }
+                }
+            } finally {
+                conn.disconnect()
+            }
+            // 404 or non-JSON (third-party chatmail relay): fall back to https://host/
+            val root = openGet("https://$host/")
+            try {
+                RelayProbeResult(root.responseCode > 0, null, null)
+            } finally {
+                root.disconnect()
+            }
+        } catch (_: Throwable) {
+            RelayProbeResult(false, null, null)
+        }
+    }
+
 actual suspend fun probeRelayReachable(domain: String): Boolean =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         try {

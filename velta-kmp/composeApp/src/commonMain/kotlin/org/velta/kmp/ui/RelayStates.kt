@@ -67,17 +67,29 @@ fun parseConnectivityHtml(html: String): ConnectivityParse {
 fun relaySeverity(state: String?): Int = when (state) {
     "ok" -> 0
     "connecting" -> 1
-    "unreachable", "offline" -> 2
+    "degraded", "unreachable", "offline" -> 2
     "down" -> 3
     else -> 0
 }
 
 /** #76 probe downgrade (app.js:1124-1133). `probeOk` null = no probe data. */
-fun relaySegmentDisplayState(state: String, probeOk: Boolean?, failedSinceMs: Long?, nowMs: Long): String {
-    if (probeOk != false) return state
-    val since = failedSinceMs ?: nowMs
-    if (nowMs - since >= RELAY_OFFLINE_AFTER_MS) return "offline"
-    return if (state == "ok") "unreachable" else state
+fun relaySegmentDisplayState(
+    state: String,
+    probeOk: Boolean?,
+    failedSinceMs: Long?,
+    nowMs: Long,
+    probeHealth: String? = null,
+    canaryDegraded: Boolean = false,
+): String {
+    if (probeOk == false) {
+        val since = failedSinceMs ?: nowMs
+        if (nowMs - since >= RELAY_OFFLINE_AFTER_MS) return "offline"
+        return if (state == "ok") "unreachable" else state
+    }
+    if (probeHealth == "degraded" || canaryDegraded) {
+        return if (state == "ok") "degraded" else state
+    }
+    return state
 }
 
 const val RELAY_DOWN_AFTER_MS = 45_000L

@@ -1915,5 +1915,7 @@
   "Looking for nearby receivers… Start velta receive on the other device and keep both on this Wi-Fi.": "Поиск устройств рядом… Запустите velta receive на другом устройстве и держите оба в одной сети Wi-Fi.",
   "Send to a nearby device with a 6-digit code": "Отправить устройству рядом с 6-значным кодом",
   "Rescan": "Повторить поиск",
-  "6-digit code on both devices:": "6-значный код на обоих устройствах:"
+  "6-digit code on both devices:": "6-значный код на обоих устройствах:",
+  "{relay}: relay reports degraded delivery health": "{relay}: релей сообщает о проблемах с доставкой",
+  "{relay}: delivery check failed (self-canary timed out)": "{relay}: проверка доставки не прошла (таймаут самопроверки)"
 }
