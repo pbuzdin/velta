@@ -14,7 +14,7 @@ build/test commands, and conventions as they actually exist in this checkout.
 
 **Shipped in v1.5.17** (2026-12-27). It is everything on master after `v1.5.16` (2026-12-18), on core 2.73.0 (quilt 398 ops across 55 files). User-facing notes are `.github/release-notes/v1.5.17.md`; the engineering summary is [docs/agents/release-history.md](docs/agents/release-history.md). The Kotlin preview at the same commit is prerelease `kmp-1.1.2-preview` (`versionName` 1.1.2-preview, desktop package version `1.1.2`, package `org.velta.kmp` installed beside the Tauri app): a GitHub prerelease carrying the minified arm64 APK plus Windows x64, Linux x64 and macOS Apple Silicon app zips (`--prerelease --latest=false`, so `/releases/latest` stays the Tauri release).
 
-**Unreleased on master:** master sits at the released Tauri 1.5.17 and KMP 1.1.2-preview / desktop 1.1.2 versions on core 2.73.0 (no post-1.5.17 version bump yet). The Velta CLI/TUI (`packages/velta-cli`) ships on its own `cli-v*` tags with self-update (`velta update`, `--rollback`) and package managers — details in `packages/velta-cli/README.md` and [docs/agents/agent-notes.md](docs/agents/agent-notes.md).
+**Unreleased on master:** master sits at the released Tauri 1.5.17, KMP 1.1.2-preview / desktop 1.1.2 and CLI 1.0.3 versions on core 2.73.0 (quilt 398 ops / 55 files — no version bump, no new release or `cli-v*` tag since 2026-12-27). Landed since v1.5.17: UnifiedPush wake jobs (`PushFetchJob`) on both Android shells with blocking fetch + post-fetch `last_push_ms` stamping on Tauri (Tauri #999, KMP #998); Tauri always-visible Nearby sender card keeping the 6-digit code visible plus sender-name-aware CLI/TUI receive prompts (#1005); `P`/`VeltaIcons.kt` icon consolidation 104 → 90 and Biticon MIT `qr`/`invite` glyph (#1027–#1039); `tools/rpc-screen-trace.mjs` + #799 measurement/audit docs (#1013) and Windows `rpc-methods-exist` path fix (#1014); Termux arm64 APT install doc hardening (#1001/#1007/#1009). Table in [docs/agents/release-history.md](docs/agents/release-history.md) ("Unreleased since v1.5.17"), dated rules in [docs/agents/agent-notes.md](docs/agents/agent-notes.md). The Velta CLI/TUI (`packages/velta-cli`) ships on its own `cli-v*` tags with self-update (`velta update`, `--rollback`) and package managers — details in `packages/velta-cli/README.md`.
 
 ---
 
@@ -30,7 +30,8 @@ build/test commands, and conventions as they actually exist in this checkout.
   Tauri app remains Velta's shipping Android app. N1–N3 are in AND the #321 visual
   shell is complete (2026-11-13, audited): Prism + fingerprint identity
   matrix, conversation notifications, RPC timeout/recovery, AGSL glass
-  on the composer and header, theme tokens + 96 web-parity icons +
+  on the composer and header, theme tokens + 96 web-parity icons at that audit
+  (90 canonical glyphs in `P`/`VeltaIcons.kt` on master since #1027–#1035) +
   stable composer/header + bubbles/quote/markdown/list rows + appearance
   settings (themes, custom accent, en/ru/fr) + attach menu + the
   chat-list bottom bar. #329 is closed. #334 step 11 is in: search in
@@ -221,6 +222,10 @@ README's requirements section).
 ## 4. Build and test commands
 
 JSON-RPC is the only core contract across shells — see `docs/json-rpc-contract.md`.
+Round-trip/byte tracer for screen calls (#1013, #799 measurements): `node
+tools/rpc-screen-trace.mjs` (`tests/rpc-screen-trace.test.mjs` pins method
+sequences in new/old paging modes; results and binary-encoding verdict in
+`docs/json-rpc-contract.md` §"Round trips, payload size and binary data (#799)").
 
 ### 4.1 Core Rust library (`core/`)
 
@@ -856,7 +861,17 @@ and the single-reader coverage.
   before adding any key handler. New shortcuts go through the planned
   registry (`app/js/keybindings.js`, plan P0.1), not ad-hoc `keydown`
   listeners. Enter handlers must ignore IME composition (`isComposing`).
-- SVG icons are inline strings; no icon library.
+- SVG icons are inline strings; no icon library. Canonical set is `P`/`ICON`
+  in `app/js/icons.js` (**90** glyphs on master) mirrored by generated
+  `ui/VeltaIcons.kt` (`node tools/gen-kmp-icons.mjs`, never hand-edit). Pruned
+  names are test-banned (`tests/icons.test.mjs`): `dash`, `loop`, `check` →
+  `tick1`, `playDiag`/`videoPlay` → `playFilled`, `downloadTray`/`downloadBar`
+  (use `notifications`/`download`/`smileyOutline`), `bell` → `notifications`,
+  `markRead` → `tick2`, `otherRelay` → `wsTransport`, `dotsVertical` →
+  `dotsVerticalLg`, `openExternal` → `openLink`, `imageQuality` → `photo`,
+  `relaySend` → `send`. Filled brand marks `LOOP_SVG`/`DASH_SVG` live outside
+  `P`; `data-icon="loop"`/`"dash"` placeholders hydrate to them. Drawer
+  glyphs must be pure outline. `qr`/`invite` share Biticon MIT `QR_GLYPH`.
 - CSS is a single hand-written file (`app/css/main.css`).
 - The plain `app/` tree has no service worker (`app/sw.js` was removed,
   #48). The dist worker's cache name is the content hash in §4.2.1, not a
@@ -1059,15 +1074,24 @@ incoming-msg (`mutedChatAllows`) and Rust `bg_notify_incoming`
 
 ### 7.2 Frontend
 
-Regression suites (Node's built-in test runner, no dependencies). Run the
-whole set — 293 files, 1966 tests as of 2026-12-27
-without
-python3+websockets: 5 in `tests/ws-proxy-auth.test.mjs`, 1 in `tests/ws-proxy-relays.test.mjs`; 1 more when the sidecar
-binary is absent in `tests/release-version-pins.test.mjs`. A sidecar that is
-present but older than vendored core fails that pin instead of skipping.
-CI installs python3+websockets so those run on Linux; Windows path uses `fileURLToPath`.
-A Store `python3` alias fails `tests/pwa-onboarding.test.mjs`, and the WindowsApps `bash`
-stub fails `tests/pwa-web-onboarding-workflow.test.mjs`; this Windows checkout lacks both).
+Regression suites (Node's built-in test runner, no dependencies; the
+`tauri-bundle` bundler test needs `npm ci` in `velta-app/` first). Run the
+whole set — **294 files, 1978 tests as of 2026-12-28** (verified on this
+Windows checkout with `velta-app/node_modules` and Python 3.12 as `python`
+but no working `python3`+websockets: **1971 pass, 0 fail, 7 skipped**).
+The 6 `python3`+websockets skips are 5 in `tests/ws-proxy-auth.test.mjs` and
+1 in `tests/ws-proxy-relays.test.mjs` — their Python `bridge.py` imports
+Unix-only `fcntl`, so they run in CI (Linux) and skip rather than run under
+Windows Python. The 7th skip is `tests/release-version-pins.test.mjs` when
+the built sidecar binary is absent. A sidecar that is present but older than
+vendored core fails that pin instead of skipping. `python` (Python 3.12) on
+PATH is enough for `apply-core-patches.test.mjs` and `pwa-onboarding.test.mjs`
+(Python discovery there probes `python3` → `python` → `py -3` for a working
+interpreter, so a broken Microsoft Store `python3` stub is skipped in favour
+of a real `python` on PATH). The WindowsApps `bash` stub breaks
+`tests/pwa-web-onboarding-workflow.test.mjs` (use real Git Bash). New
+`tests/rpc-screen-trace.test.mjs` (11 tests from #1013) pins per-scenario RPC
+method sequences/round trips for `tools/rpc-screen-trace.mjs`.
 Includes SOCKS5 proxy, relay pause/autorelay, native attachment encryption,
 Android lock-screen contracts, and logging opt-in from the 2026-11-02
 PR stack. 1.4.86: diagnostics bar
@@ -1603,8 +1627,8 @@ taps above). The vestigial-SW caveat below applies only to plain `app/`.
   A `maybe_network` kick every 10 min (`bg_events::BG_KICK_INTERVAL_SECS`,
   was 90 s) while the activity is stopped interrupts a half-open IDLE; all
   non-forced reconnect kicks share the same health gate and are skipped
-  while UnifiedPush delivers (registered endpoint and fresh activity within
-  6 h).
+  while UnifiedPush delivers (registered endpoint and last completed push
+  fetch `last_push_ms` within 6 h — endpoint receipt alone never counts).
   The page asks for the battery-optimization exemption ONCE
   (`app/js/battery-prompt.js`, localStorage `velta-battery-opt-dismissed`
   remembers any answer), with a link to the dontkillmyapp.com page for the
@@ -1642,7 +1666,7 @@ taps above). The vestigial-SW caveat below applies only to plain `app/`.
 
 Removed from the tree. The page does not probe `ws://127.0.0.1:20808`.
 
-UnifiedPush groundwork (§9.4) moved verbatim to [docs/agents/web-push.md](agents/web-push.md) ("UnifiedPush" section).
+UnifiedPush (§9.4, Tauri and KMP) is documented in [docs/agents/web-push.md](agents/web-push.md) ("UnifiedPush" section). Push wake-ups on both Android shells run in a one-shot JobScheduler `PushFetchJob` (job id `0x564E` in both, but two separate classes: `org.velta.PushFetchJob` in Tauri and `org.velta.kmp.core.PushFetchJob` in KMP, #999/#998) under job/wake-lock protection so they survive connector unbind and run even with **Use background connection** off.
 
 ## 10. Quick reference for common tasks
 
