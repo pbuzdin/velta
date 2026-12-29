@@ -2,6 +2,7 @@
 //! into Velta CLI/TUI (`packages/velta-transfer`).
 
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use velta_transfer::{DiscoveredReceiver, LanScanner, SenderSession};
@@ -11,6 +12,18 @@ pub struct TransferState {
     scanner: Mutex<Option<LanScanner>>,
     pending: Mutex<Option<SenderSession>>,
     confirm_cancel: Mutex<Option<CancellationToken>>,
+    /// Monotonic token for connects; bumping it also cancels an in-flight connect.
+    connect_gen: AtomicU64,
+}
+
+impl TransferState {
+    fn bump_connect_gen(&self) -> u64 {
+        self.connect_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+    }
+
+    fn connect_gen_is_current(&self, gen: u64) -> bool {
+        self.connect_gen.load(Ordering::SeqCst) == gen
+    }
 }
 
 #[derive(Serialize)]
@@ -55,18 +68,32 @@ pub async fn transfer_lan_connect(
     receiver: DiscoveredReceiver,
     sender_name: String,
 ) -> Result<LanConnectInfo, String> {
-    // Cancel any previous pending handshake first.
-    if let Some(prev) = state.pending.lock().await.take() {
+    let gen = state.bump_connect_gen();
+    // Cancel any previous pending handshake first. Never hold `pending` across
+    // an await: take the old session out first.
+    let prev = state.pending.lock().await.take();
+    if let Some(prev) = prev {
         prev.cancel().await;
     }
     let session = SenderSession::connect(&receiver, &sender_name)
         .await
         .map_err(|e| format!("{e:#}"))?;
+    let mut guard = state.pending.lock().await;
+    if !state.connect_gen_is_current(gen) {
+        // A newer connect or a cancel won during the handshake: never
+        // overwrite `pending` (it belongs to the newer flow, or is empty).
+        // Cancel our own session so the receiver's prompt is dismissed and
+        // return Err — stale page JS ignores Err for its old seq, whereas a
+        // late Ok would make it call transfer_lan_cancel and kill B's session.
+        drop(guard);
+        session.cancel().await;
+        return Err("transfer connect superseded".to_string());
+    }
     let info = LanConnectInfo {
         sas: session.sas.clone(),
         receiver_name: session.receiver_name.clone(),
     };
-    *state.pending.lock().await = Some(session);
+    *guard = Some(session);
     Ok(info)
 }
 
@@ -97,11 +124,32 @@ pub async fn transfer_lan_confirm(
 
 #[tauri::command]
 pub async fn transfer_lan_cancel(state: tauri::State<'_, TransferState>) -> Result<(), String> {
+    // Invalidate an in-flight connect before releasing anything: it will
+    // discard and cancel its own session after connect() resolves.
+    state.bump_connect_gen();
     if let Some(cancel) = state.confirm_cancel.lock().await.take() {
         cancel.cancel();
     }
-    if let Some(session) = state.pending.lock().await.take() {
+    let pending = state.pending.lock().await.take();
+    if let Some(session) = pending {
         session.cancel().await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TransferState;
+
+    #[test]
+    fn connect_generation_invalidates_prior_and_cancelled_connects() {
+        let state = TransferState::default();
+        let a = state.bump_connect_gen();
+        assert!(state.connect_gen_is_current(a));
+        let b = state.bump_connect_gen();
+        assert!(state.connect_gen_is_current(b) && !state.connect_gen_is_current(a));
+        // transfer_lan_cancel bumps without a follow-up connect: A stays invalid.
+        state.bump_connect_gen();
+        assert!(!state.connect_gen_is_current(a) && !state.connect_gen_is_current(b));
+    }
 }
