@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Pavel <pbuzdin@gmail.com>
-Date: Tue, 29 Dec 2026 09:10:36 +0300
+Date: Tue, 29 Dec 2026 09:17:38 +0300
 Subject: [PATCH] wasm(iroh): compile-gate iroh, peer_channels, and
  backup-transfer on wasm32
 
@@ -8,14 +8,16 @@ Refs #1077.
 
 Move iroh and iroh-gossip under cfg(not(target_arch = wasm32)) in
 Cargo.toml (dropping iroh, iroh-gossip, quinn, netdev, and portmapper
-from PWA wasm32 builds), add lightweight wasm32 stubs for peer_channels
+from PWA wasm32 builds), enable ring/wasm32_unknown_unknown_js and
+rustls-pki-types/web explicitly for wasm32 rustls (previously pulled
+transitively via iroh), add lightweight wasm32 stubs for peer_channels
 and imex::transfer, add a JSON-compatible IrohNodeAddr stub in qr.rs,
 and fail fast in backup-transfer JSON-RPC endpoints on wasm32 instead
 of blocking 60 s.
 
 Native Tauri, KMP Android, and CLI builds are unchanged.
 ---
- Cargo.toml                   |  4 +-
+ Cargo.toml                   |  7 +++-
  deltachat-jsonrpc/src/api.rs | 78 ++++++++++++++++++++++------------
  src/imex.rs                  |  4 ++
  src/imex/transfer_wasm.rs    | 81 ++++++++++++++++++++++++++++++++++++
@@ -23,12 +25,12 @@ Native Tauri, KMP Android, and CLI builds are unchanged.
  src/mimefactory.rs           | 58 ++++++++++++++++----------
  src/peer_channels_wasm.rs    | 75 +++++++++++++++++++++++++++++++++
  src/qr.rs                    | 18 ++++++--
- 8 files changed, 269 insertions(+), 53 deletions(-)
+ 8 files changed, 272 insertions(+), 53 deletions(-)
  create mode 100644 src/imex/transfer_wasm.rs
  create mode 100644 src/peer_channels_wasm.rs
 
 diff --git a/Cargo.toml b/Cargo.toml
-index 8951ae4..2642958 100644
+index 8951ae4..9a28819 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -63,8 +63,6 @@ hex = "0.4.0"
@@ -49,6 +51,16 @@ index 8951ae4..2642958 100644
  shadowsocks = { version = "1.23.1", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
  # Velta 2.63 uses brotli on native tokio-rustls (upstream change vs 2.54 aws-lc-rs)
  tokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }
+@@ -128,6 +128,9 @@ chrono = { workspace = true, features = ["wasmbind"] }
+ # dep for the JS-clock SystemTimeTools (tools.rs re-export, see 0007).
+ deltachat-time = { path = "./deltachat-time" }
+ tokio-rustls = { version = "0.26.2", default-features = false, features = ["ring", "tls12"] }
++# Previously enabled transitively by iroh on wasm32 (#1077); rustls needs them directly.
++ring = { version = "0.17", features = ["wasm32_unknown_unknown_js"] }
++rustls-pki-types = { version = "1", features = ["web"] }
+ tokio-stream = { version = "0.1.17" }
+ getrandom = { version = "0.3", features = ["wasm_js"] }
+ getrandom-old = { package = "getrandom", version = "0.2", features = ["js"] }
 diff --git a/deltachat-jsonrpc/src/api.rs b/deltachat-jsonrpc/src/api.rs
 index 0bb6f27..8b2e3a5 100644
 --- a/deltachat-jsonrpc/src/api.rs
