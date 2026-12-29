@@ -264,10 +264,13 @@ export class CallManager extends EventTarget {
 
   async startOutgoing(chatId, chatName, { video = false } = {}) {
     if (this.state !== "idle") return false;
+    const callSequence = this.callSequence;
     if (!await Promise.resolve().then(() => this._canCall(chatId)).catch(() => true)) {
+      if (this.callSequence !== callSequence || this.state !== "idle") return false;
       this._notify(t("Calls are disabled for this contact"));
       return false;
     }
+    if (this.callSequence !== callSequence || this.state !== "idle") return false;
     this.state = "outgoing";
     this.phase = "calling";
     this.chatId = chatId;
@@ -275,42 +278,64 @@ export class CallManager extends EventTarget {
     this.peer = { ...this.peer, name: chatName || "" };
     this.hasVideo = !!video;
     this.speaker = defaultSpeakerOn(video);
+    const current = () => this.callSequence === callSequence && this.state === "outgoing";
     this.render();
-    this.loadPeer(chatId, chatName);
-    if ((await this._permission("microphone")) === "denied") {
+    this.loadPeer(chatId, chatName, current);
+    const micPerm = await this._permission("microphone");
+    if (!current()) return false;
+    if (micPerm === "denied") {
       this._notify(t(MIC_DENIED_MSG));
       this.finish(t("Mic unavailable"));
       return false;
     }
     try {
-      this.localStream = await this.openMic();
+      const stream = await this.openMic();
+      if (!current()) {
+        try { for (const track of stream?.getTracks() || []) track.stop(); } catch {}
+        return false;
+      }
+      this.localStream = stream;
     } catch (err) {
+      if (!current()) return false;
       this._log(`getUserMedia failed: ${err?.name || ""} ${err?.message || err}`);
       this._notify(t("Microphone unavailable: ") + (err?.message || err));
       this.finish(t("Mic unavailable"));
       return false;
     }
-    if (video) await this.openCamera(); // failure = audio-only, told in a toast
+    if (video) await this.openCamera(this.facing, "", false, current); // failure = audio-only, told in a toast
+    if (!current()) return false;
     wakeLockAcquire(); // the screen must not sleep mid-call
     this.startRoute();
     try {
-      const cfg = { iceServers: await this.safeIceServers(), bundlePolicy: "max-bundle" };
-      this.pc = this._rtcpFactory(cfg);
+      const iceServers = await this.safeIceServers();
+      if (!current()) return false;
+      const cfg = { iceServers, bundlePolicy: "max-bundle" };
+      const pc = this._rtcpFactory(cfg);
+      this.pc = pc;
       this.openDataChannels();
       this.attachMedia();
       this.addLocalTracks(); // before createOffer, or the offer is recvonly
       this.render();
-      const offer = await this.pc.createOffer();
-      await this.pc.setLocalDescription(offer);
-      await gatherComplete(this.pc);
-      const sdp = this.pc.localDescription.sdp;
+      const offer = await pc.createOffer();
+      if (!current()) return false;
+      await pc.setLocalDescription(offer);
+      if (!current()) return false;
+      await gatherComplete(pc);
+      if (!current()) return false;
+      const sdp = pc.localDescription.sdp;
       this._log(`offer audio=${sdpDirection(sdp, "audio")} video=${sdpDirection(sdp, "video")} hasVideo=${this.hasVideo}`);
-      this.callMsgId = Number(await this.core.placeOutgoingCall(chatId, sdp, this.hasVideo));
+      const msgId = Number(await this.core.placeOutgoingCall(chatId, sdp, this.hasVideo));
+      if (!current()) {
+        if (msgId) { try { await this.core.endCall(msgId); } catch {} }
+        return false;
+      }
+      this.callMsgId = msgId;
       this.sdpSent = true;
       this.phase = "ringing";
       this.render();
       return true;
     } catch (err) {
+      if (!current()) return false;
       this._notify(t("Call failed: ") + (err?.message || err));
       try { if (this.callMsgId) await this.core.endCall(this.callMsgId); } catch {}
       this.finish(t("Call failed"));
