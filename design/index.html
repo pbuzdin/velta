@@ -90,7 +90,7 @@
 </head>
 <body>
 <h1 id="top">Velta Design System</h1>
-<p class="sub">Generated token reference · built from <span class="mono">app/css/main.css</span> @ <span class="mono">bc1f3e8f</span> · v1.5.1. · 2026-11-03 · regenerate with <span class="mono">node tools/gen-design-tokens.mjs</span> in the app repo — the suite fails when this page goes stale</p>
+<p class="sub">Generated token reference · built from <span class="mono">app/css/main.css</span> @ <span class="mono">6ef2cd5f</span> · v1.5.17 · 2026-12-28 · regenerate with <span class="mono">node tools/gen-design-tokens.mjs</span> in the app repo, then <span class="mono">node tools/sync-design.mjs</span> here</p>
 <p class="sub toc">Sections:
   <a href="#colors">colors</a> · <a href="#colors-light">colors-light</a> · <a href="#colors-brutal">colors-brutal</a> ·
   <a href="#typography">typography</a> · <a href="#spacing">spacing</a> · <a href="#radii">radii</a> ·
@@ -107,9 +107,11 @@
   <label class="inh-toggle"><input type="checkbox" id="inh-toggle"> show inherited</label>
   <span class="search-count" id="search-count" aria-live="polite"></span>
 </div>
+<!-- GENERATED:TOKENS:START -->
 <section id="sec-colors">
   <h2 id="colors">Colors</h2>
-  <div class="cols" data-tab="dark"><div class="panel">
+  <div class="cols" data-tab="dark">
+<div class="panel">
       <h3>Dark</h3>
       <div class="card" id="--bg"><div class="swatch" style="background:#0f0f14"></div><div class="tok"><span class="name">--bg</span> <span class="val">#0f0f14 — app canvas</span></div></div>
       <div class="card" id="--bg-sidebar"><div class="swatch" style="background:#181820"></div><div class="tok"><span class="name">--bg-sidebar</span> <span class="val">#181820 — list + drawer</span></div></div>
@@ -148,6 +150,13 @@
       <div class="card" id="--radius-bubble"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--radius-bubble</span> <span class="val">14px — bubble corner — only per-theme radius token</span></div></div>
       <div class="card" id="--head-h"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--head-h</span> <span class="val">56px — sidebar + chat header (+ safe area)</span></div></div>
       <div class="card" id="--list-bar-h"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--list-bar-h</span> <span class="val">calc(64px + env(safe-area-inset-bottom)) — bottom bar (+ safe area)</span></div></div>
+      <div class="card" id="--sheet-max-w"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--sheet-max-w</span> <span class="val">480px — touch message sheet width cap (tablets)</span></div></div>
+      <div class="card" id="--msg-react-size"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--msg-react-size</span> <span class="val">52px — quick-reaction circle in the wide sheet</span></div></div>
+      <div class="card" id="--msg-pop-w"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--msg-pop-w</span> <span class="val">280px — tablet message popover width</span></div></div>
+      <div class="card" id="--msg-pop-react-size"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--msg-pop-react-size</span> <span class="val">36px — quick-reaction circle in the tablet popover</span></div></div>
+      <div class="card" id="--menu-row-h"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--menu-row-h</span> <span class="val">40px — compact menu row height (icon + label)</span></div></div>
+      <div class="card" id="--pop-gap"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--pop-gap</span> <span class="val">6px — anchored menu to its anchor</span></div></div>
+      <div class="card" id="--pop-edge"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--pop-edge</span> <span class="val">8px — anchored menu to its clamp edge</span></div></div>
       <div class="card" id="--font-mono"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--font-mono</span> <span class="val">ui-monospace, SFMono-Regular, Menlo, Consolas, monospace — monospace stack — device info, logs</span></div></div>
       <div class="card" id="--call-bg"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--call-bg</span> <span class="val">var(--bg-chat) — call screen canvas</span></div></div>
       <div class="card" id="--call-fg"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--call-fg</span> <span class="val">var(--text) — call screen ink</span></div></div>
@@ -170,12 +179,29 @@
       <div class="card" id="--vh"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--vh</span> <span class="val">calc(100vh / var(--ui-zoom))</span></div></div>
       <div class="card" id="--dvh"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--dvh</span> <span class="val">calc(100dvh / var(--ui-zoom))</span></div></div>
       <div class="card" id="--bubble-inner-max"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--bubble-inner-max</span> <span class="val">calc(var(--vw) - 120px)</span></div></div>
+      <div class="card" id="--lp-out-host"><div class="swatch" style="background:#b9d1e8"></div><div class="tok"><span class="name">--lp-out-host</span> <span class="val">#b9d1e8</span></div></div>
+      <div class="card" id="--lp-out-title"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--lp-out-title</span> <span class="val">var(--text)</span></div></div>
+      <div class="card" id="--lp-out-desc"><div class="swatch" style="background:#d1d1d5"></div><div class="tok"><span class="name">--lp-out-desc</span> <span class="val">#d1d1d5</span></div></div>
+      <div class="card" id="--lp-img-bg"><div class="swatch" style="background:#1c1c26"></div><div class="tok"><span class="name">--lp-img-bg</span> <span class="val">#1c1c26</span></div></div>
+      <div class="card" id="--lp-in-host"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--lp-in-host</span> <span class="val">var(--text-meta-in)</span></div></div>
+      <div class="card" id="--lp-in-desc"><div class="swatch" style="background:#90909a"></div><div class="tok"><span class="name">--lp-in-desc</span> <span class="val">#90909a</span></div></div>
+      <div class="card" id="--status-ok"><div class="swatch" style="background:#2ecc71"></div><div class="tok"><span class="name">--status-ok</span> <span class="val">#2ecc71</span></div></div>
+      <div class="card" id="--status-warn"><div class="swatch" style="background:#e6a23c"></div><div class="tok"><span class="name">--status-warn</span> <span class="val">#e6a23c</span></div></div>
+      <div class="card" id="--status-down"><div class="swatch" style="background:#e05252"></div><div class="tok"><span class="name">--status-down</span> <span class="val">#e05252</span></div></div>
+      <div class="card" id="--status-off"><div class="swatch" style="background:#9aa0a6"></div><div class="tok"><span class="name">--status-off</span> <span class="val">#9aa0a6</span></div></div>
+      <div class="card" id="--status-local"><div class="swatch" style="background:#4c8dff"></div><div class="tok"><span class="name">--status-local</span> <span class="val">#4c8dff</span></div></div>
       <div class="card" id="--msg-font-size"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--msg-font-size</span> <span class="val">15.5px</span></div></div>
       <div class="card" id="--radius-tail"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--radius-tail</span> <span class="val">6px</span></div></div>
       <div class="card" id="--radius-quote"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--radius-quote</span> <span class="val">6px</span></div></div>
       <div class="card" id="--radius-media"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--radius-media</span> <span class="val">10px</span></div></div>
       <div class="card" id="--on-badge-muted"><div class="swatch" style="background:#10131a"></div><div class="tok"><span class="name">--on-badge-muted</span> <span class="val">#10131a</span></div></div>
+      <div class="card" id="--media-scrim"><div class="swatch" style="background:rgba(11, 11, 16, .86)"></div><div class="tok"><span class="name">--media-scrim</span> <span class="val">rgba(11, 11, 16, .86)</span></div></div>
+      <div class="card" id="--media-on-scrim"><div class="swatch" style="background:#f2f2f5"></div><div class="tok"><span class="name">--media-on-scrim</span> <span class="val">#f2f2f5</span></div></div>
       <div class="card" id="--ico-1"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--ico-1</span> <span class="val">14px</span></div></div>
+      <div class="card" id="--motion-short"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--motion-short</span> <span class="val">160ms — crossfades — chat pane swap, list filter, viewer backdrop</span></div></div>
+      <div class="card" id="--ease-standard"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--ease-standard</span> <span class="val">cubic-bezier(.2, 0, 0, 1) — shared-element moves (Material 3 standard)</span></div></div>
+      <div class="card" id="--ease-out"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--ease-out</span> <span class="val">cubic-bezier(0, 0, .58, 1) — entering motion (= ease-out)</span></div></div>
+      <div class="card" id="--ease-in"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--ease-in</span> <span class="val">cubic-bezier(.42, 0, 1, 1) — leaving motion (= ease-in)</span></div></div>
     </div>
 
     <div class="panel">
@@ -217,6 +243,13 @@
       <div class="card" id="--radius-bubble-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--radius-bubble</span> <span class="val">14px — bubble corner — only per-theme radius token</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--head-h-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--head-h</span> <span class="val">56px — sidebar + chat header (+ safe area)</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--list-bar-h-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--list-bar-h</span> <span class="val">calc(64px + env(safe-area-inset-bottom)) — bottom bar (+ safe area)</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--sheet-max-w-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--sheet-max-w</span> <span class="val">480px — touch message sheet width cap (tablets)</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--msg-react-size-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--msg-react-size</span> <span class="val">52px — quick-reaction circle in the wide sheet</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--msg-pop-w-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--msg-pop-w</span> <span class="val">280px — tablet message popover width</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--msg-pop-react-size-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--msg-pop-react-size</span> <span class="val">36px — quick-reaction circle in the tablet popover</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--menu-row-h-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--menu-row-h</span> <span class="val">40px — compact menu row height (icon + label)</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--pop-gap-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--pop-gap</span> <span class="val">6px — anchored menu to its anchor</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--pop-edge-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--pop-edge</span> <span class="val">8px — anchored menu to its clamp edge</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--font-mono-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--font-mono</span> <span class="val">ui-monospace, SFMono-Regular, Menlo, Consolas, monospace — monospace stack — device info, logs</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--call-bg-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--call-bg</span> <span class="val">var(--bg-chat) — call screen canvas</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--call-fg-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--call-fg</span> <span class="val">var(--text) — call screen ink</span></div><div class="inh">inherited from dark</div></div>
@@ -234,7 +267,16 @@
       <div class="card" id="--call-avatar-fg-light"><div class="swatch" style="background:#f4f4f4"></div><div class="tok"><span class="name">--call-avatar-fg</span> <span class="val">#f4f4f4 — caller avatar ink</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--call-pip-bg-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--call-pip-bg</span> <span class="val">var(--bg-sidebar) — self-view tile</span></div></div>
       <div class="card" id="--call-btn-size-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--call-btn-size</span> <span class="val">56px — call control diameter</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--lp-out-host-light"><div class="swatch" style="background:#28699e"></div><div class="tok"><span class="name">--lp-out-host</span> <span class="val">#28699e</span></div></div>
+      <div class="card" id="--lp-out-desc-light"><div class="swatch" style="background:#5e636d"></div><div class="tok"><span class="name">--lp-out-desc</span> <span class="val">#5e636d</span></div></div>
+      <div class="card" id="--lp-in-host-light"><div class="swatch" style="background:#616773"></div><div class="tok"><span class="name">--lp-in-host</span> <span class="val">#616773</span></div></div>
+      <div class="card" id="--lp-in-desc-light"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--lp-in-desc</span> <span class="val">var(--text-dim)</span></div></div>
       <div class="card" id="--on-badge-muted-light"><div class="swatch" style="background:#f4f4f4"></div><div class="tok"><span class="name">--on-badge-muted</span> <span class="val">#f4f4f4</span></div></div>
+      <div class="card" id="--status-ok-light"><div class="swatch" style="background:#2a7032"></div><div class="tok"><span class="name">--status-ok</span> <span class="val">#2a7032</span></div></div>
+      <div class="card" id="--status-warn-light"><div class="swatch" style="background:#8a5300"></div><div class="tok"><span class="name">--status-warn</span> <span class="val">#8a5300</span></div></div>
+      <div class="card" id="--status-down-light"><div class="swatch" style="background:#bf2a2a"></div><div class="tok"><span class="name">--status-down</span> <span class="val">#bf2a2a</span></div></div>
+      <div class="card" id="--status-off-light"><div class="swatch" style="background:#5d626d"></div><div class="tok"><span class="name">--status-off</span> <span class="val">#5d626d</span></div></div>
+      <div class="card" id="--status-local-light"><div class="swatch" style="background:#1a68b8"></div><div class="tok"><span class="name">--status-local</span> <span class="val">#1a68b8</span></div></div>
     </div>
 
     <div class="panel">
@@ -276,6 +318,13 @@
       <div class="card" id="--radius-bubble-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--radius-bubble</span> <span class="val">6px — bubble corner — only per-theme radius token</span></div></div>
       <div class="card" id="--head-h-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--head-h</span> <span class="val">56px — sidebar + chat header (+ safe area)</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--list-bar-h-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--list-bar-h</span> <span class="val">calc(64px + env(safe-area-inset-bottom)) — bottom bar (+ safe area)</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--sheet-max-w-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--sheet-max-w</span> <span class="val">480px — touch message sheet width cap (tablets)</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--msg-react-size-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--msg-react-size</span> <span class="val">52px — quick-reaction circle in the wide sheet</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--msg-pop-w-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--msg-pop-w</span> <span class="val">280px — tablet message popover width</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--msg-pop-react-size-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--msg-pop-react-size</span> <span class="val">36px — quick-reaction circle in the tablet popover</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--menu-row-h-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--menu-row-h</span> <span class="val">40px — compact menu row height (icon + label)</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--pop-gap-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--pop-gap</span> <span class="val">6px — anchored menu to its anchor</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--pop-edge-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--pop-edge</span> <span class="val">8px — anchored menu to its clamp edge</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--font-mono-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--font-mono</span> <span class="val">ui-monospace, SFMono-Regular, Menlo, Consolas, monospace — monospace stack — device info, logs</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--call-bg-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--call-bg</span> <span class="val">var(--bg-chat) — call screen canvas</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--call-fg-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--call-fg</span> <span class="val">var(--text) — call screen ink</span></div><div class="inh">inherited from dark</div></div>
@@ -293,15 +342,22 @@
       <div class="card" id="--call-avatar-fg-brutal"><div class="swatch" style="background:#f4f4f4"></div><div class="tok"><span class="name">--call-avatar-fg</span> <span class="val">#f4f4f4 — caller avatar ink</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--call-pip-bg-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--call-pip-bg</span> <span class="val">var(--bg-bubble-in) — self-view tile</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--call-btn-size-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--call-btn-size</span> <span class="val">56px — call control diameter</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--lp-out-host-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--lp-out-host</span> <span class="val">var(--text-meta-out)</span></div></div>
+      <div class="card" id="--lp-out-title-brutal"><div class="swatch" style="background:#3d3405"></div><div class="tok"><span class="name">--lp-out-title</span> <span class="val">#3d3405</span></div></div>
+      <div class="card" id="--lp-out-desc-brutal"><div class="swatch" style="background:#3d3405"></div><div class="tok"><span class="name">--lp-out-desc</span> <span class="val">#3d3405</span></div></div>
+      <div class="card" id="--lp-in-host-brutal"><div class="swatch" style="background:#a8a6b2"></div><div class="tok"><span class="name">--lp-in-host</span> <span class="val">#a8a6b2</span></div></div>
+      <div class="card" id="--lp-in-desc-brutal"><div class="swatch" style="background:#a8a6b2"></div><div class="tok"><span class="name">--lp-in-desc</span> <span class="val">#a8a6b2</span></div></div>
+      <div class="card" id="--status-down-brutal"><div class="swatch" style="background:#f47c79"></div><div class="tok"><span class="name">--status-down</span> <span class="val">#f47c79</span></div></div>
+      <div class="card" id="--status-local-brutal"><div class="swatch" style="background:#6a9fff"></div><div class="tok"><span class="name">--status-local</span> <span class="val">#6a9fff</span></div></div>
       <div class="card" id="--nb-ink-brutal"><div class="swatch" style="background:#121017"></div><div class="tok"><span class="name">--nb-ink</span> <span class="val">#121017</span></div></div>
       <div class="card" id="--nb-main-brutal"><div class="swatch" style="background:#e0b52f"></div><div class="tok"><span class="name">--nb-main</span> <span class="val">#e0b52f</span></div></div>
       <div class="card" id="--nb-main-ink-brutal"><div class="swatch" style="background:#211d05"></div><div class="tok"><span class="name">--nb-main-ink</span> <span class="val">#211d05</span></div></div>
     </div>
   </div>
-  <p class="legend">Pair table — computed from the tokens above (WCAG 2.x), not hand-measured:</p>
-  <table>
-    <tr><th>Pair</th><th>Ratio</th><th>Grade</th></tr>
 
+<p class="legend">Pair table — computed from the tokens above (WCAG 2.x), not hand-measured:</p>
+    <table>
+    <tr><th>Pair</th><th>Ratio</th><th>Grade</th></tr>
     <tr><td>Dark: --text on --bg</td><td class="mono">17.11</td><td class="ok">AAA</td></tr>
     <tr><td>Dark: --accent on --bg</td><td class="mono">7.05</td><td class="ok">AAA</td></tr>
     <tr><td>Dark: --text on outgoing bubble</td><td class="mono">7.28</td><td class="ok">AAA</td></tr>
@@ -318,6 +374,7 @@
     <tr><td>Light: --accent-2 on --bg</td><td class="mono">3.40</td><td class="warn">AA large/UI</td></tr>
     </table>
 </section>
+<!-- GENERATED:TOKENS:END -->
 
 <section>
   <h2 id="typography">Typography ladder</h2>
