@@ -817,6 +817,7 @@ internal object LangFr {
         "{n} subscribers" to "{n} abonnés",
         "{relay}: not accepting new connections (web check failed)" to "{relay} : n'accepte pas de nouvelles connexions (échec du contrôle web)",
         "{relay}: offline (not accepting connections for a while)" to "{relay} : hors ligne (n'accepte plus de connexions depuis un moment)",
+        "{relay}: relay reports degraded health" to "{relay} : le relais signale un état dégradé",
         "· sending" to "· envoi",
         "“Add and use” switches from the proxy in use ({name}); it stays saved." to "« Ajouter et utiliser » remplace le proxy utilisé ({name}) ; il reste enregistré.",
         "📦 {name} ({size}) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps." to "📦 {name} ({size}) a été envoyé avec Velta Dash, qui envoie des fichiers jusqu'à 2 Go directement entre les applications Velta.",

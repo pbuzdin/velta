@@ -1,6 +1,7 @@
 // app.js — Velta bootstrap: chat list, navigation, modals, PWA
 import { initListCollapse, WIDE_QUERY } from "./list-collapse.js";
 import { sendFailover, createFailoverLog, isStrictOn, SEND_STRICT_KEY } from "./relay-failover.js";
+import { normalizeRelayProbe } from "./relay-probe.js";
 import { createCore } from "./transport.js";
 import { createNetWatch, NET_DEFAULTS } from "./net-watch.js";
 import "./components.js";
@@ -1099,7 +1100,7 @@ let relaySmtpVia = null;       // #79: addr the SMTP loop is bound to (core patc
 // probe_relay does a real TLS request shell-side — what fails exactly when a
 // NEW connection can't be established, which is what the core's dot can't
 // tell us. #76
-const relayProbeCache = new Map(); // domain(lowercase) -> { ts, ok, pending? }
+const relayProbeCache = new Map(); // domain(lowercase) -> { ts, ok, health?, updatedAt?, failedSince?, pending? }
 const RELAY_PROBE_MIN_GAP_MS = 60000;
 
 async function probeRelayReachable(domain) {
@@ -1107,16 +1108,18 @@ async function probeRelayReachable(domain) {
   // TCP connect lies behind a fake-IP VPN. Without the shell (dev rigs) there
   // is no signal — assume reachable rather than paint false alarms.
   const invoke = tauriInvoke();
-  if (!invoke) return true;
+  if (!invoke) return { ok: true, health: null, updatedAt: null };
   try {
     // Through the configured proxy; no signal (not a failure) when the proxy
     // setting is unknown or can't be applied — the probe is skipped, never
     // sent direct.
     const proxy = await shellProxy();
-    return !!(await invoke("probe_relay", { domain, proxy }));
+    return normalizeRelayProbe(await invoke("probe_relay", { domain, proxy }));
   } catch (e) {
-    if (/skipped|proxy setting not known|core not ready/.test(String(e?.message || e))) return true;
-    return false;
+    if (/skipped|proxy setting not known|core not ready/.test(String(e?.message || e))) {
+      return { ok: true, health: null, updatedAt: null };
+    }
+    return { ok: false, health: null, updatedAt: null };
   }
 }
 
@@ -1127,13 +1130,20 @@ function scheduleRelayProbes(segs) {
     if (!d) continue;
     const c = relayProbeCache.get(d);
     if (c?.pending || (c && Date.now() - c.ts < RELAY_PROBE_MIN_GAP_MS)) continue;
-    const entry = { pending: true, failedSince: c?.ok === false ? (c.failedSince || c.ts) : undefined };
+    const entry = {
+      pending: true,
+      health: c?.health ?? null,
+      updatedAt: c?.updatedAt ?? null,
+      failedSince: c?.ok === false ? (c.failedSince || c.ts) : undefined,
+    };
     relayProbeCache.set(d, entry);
-    probeRelayReachable(d).catch(() => false).then(ok => {
-      entry.ok = ok;
+    probeRelayReachable(d).catch(() => ({ ok: false, health: null, updatedAt: null })).then(res => {
+      entry.ok = res.ok;
+      entry.health = res.health;
+      entry.updatedAt = res.updatedAt;
       entry.ts = Date.now();
       entry.pending = false;
-      if (ok) delete entry.failedSince;
+      if (res.ok) delete entry.failedSince;
       else if (entry.failedSince == null) entry.failedSince = entry.ts;
       if (core.backend?.kind !== "mock") renderRelayLine();
     });
@@ -1147,10 +1157,15 @@ const RELAY_DOWN_AFTER_MS = 45000;
 // period keeps short blips amber and only then drops to the calmer grey.
 const RELAY_OFFLINE_AFTER_MS = 10 * 60 * 1000;
 function relaySegmentDisplayState(state, probe, now = Date.now()) {
-  if (probe?.ok !== false) return state;
-  const since = probe.failedSince || probe.ts;
-  if (since && now - since >= RELAY_OFFLINE_AFTER_MS) return "offline";
-  return state === "ok" ? "unreachable" : state;
+  if (probe?.ok === false) {
+    const since = probe.failedSince || probe.ts;
+    if (since && now - since >= RELAY_OFFLINE_AFTER_MS) return "offline";
+    return state === "ok" ? "unreachable" : state;
+  }
+  if (probe?.health === "degraded") {
+    return state === "ok" ? "degraded" : state;
+  }
+  return state;
 }
 
 // The core exposes per-transport status only inside its connectivity HTML
@@ -1334,7 +1349,7 @@ function renderRelayLine() {
   // established session can keep the core's dot green for hours), and the
   // sending relay also inherits the account-global SMTP dot (the core renders
   // SMTP outside the per-transport sections it parses).
-  const SEVERITY = { ok: 0, connecting: 1, unreachable: 2, offline: 2, down: 3 };
+  const SEVERITY = { ok: 0, connecting: 1, degraded: 2, unreachable: 2, offline: 2, down: 3 };
   // #79: the SMTP loop's ACTUALLY bound transport (core patch reports it in
   // the connectivity HTML) outranks the pinned sending addr for the envelope/dashes —
   // on failover the marker follows the messages. Old cores report nothing
@@ -1348,7 +1363,8 @@ function renderRelayLine() {
     // couldn't be matched against the account address.
     (rawSegs.length === 1 && !effectiveSendDomain));
   const segs = rawSegs.map(s => {
-    const probe = s.domain ? relayProbeCache.get(String(s.domain).toLowerCase()) : null;
+    const domKey = s.domain ? String(s.domain).toLowerCase() : "";
+    const probe = domKey ? relayProbeCache.get(domKey) : null;
     let segState = relaySegmentDisplayState(s.state, probe);
     if (isSendRelay(s) && relaySmtpState && (SEVERITY[relaySmtpState] ?? 0) > (SEVERITY[segState] ?? 0)) {
       segState = relaySmtpState;
@@ -1371,6 +1387,9 @@ function renderRelayLine() {
   }
   const segTitle = s => {
     const base = s.domain ? `${s.domain}: ${s.text}` : (s.text || title);
+    if (s.state === "degraded") {
+      return t("{relay}: relay reports degraded health", { relay: base });
+    }
     if (s.state === "unreachable") return t("{relay}: not accepting new connections (web check failed)", { relay: base });
     if (s.state === "offline") return t("{relay}: offline (not accepting connections for a while)", { relay: base });
     if (failover && isSendRelay(s)) return `${base} — ${t("Sending via {via} — {failed} failed", failover)}`;

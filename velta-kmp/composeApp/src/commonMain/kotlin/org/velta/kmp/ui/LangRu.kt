@@ -817,6 +817,7 @@ internal object LangRu {
         "{n} subscribers" to "Подписчиков: {n}",
         "{relay}: not accepting new connections (web check failed)" to "{relay}: не принимает новые подключения (веб-проверка не прошла)",
         "{relay}: offline (not accepting connections for a while)" to "{relay}: офлайн (давно не принимает подключения)",
+        "{relay}: relay reports degraded health" to "{relay}: релей сообщает о деградации",
         "· sending" to "· отправка",
         "“Add and use” switches from the proxy in use ({name}); it stays saved." to "«Добавить и использовать» переключит с текущего прокси ({name}); он останется сохранённым.",
         "📦 {name} ({size}) was sent with Velta Dash, which sends files up to 2 GB straight between Velta apps." to "📦 {name} ({size}) отправлено через Velta Dash — передача файлов до 2 ГБ напрямую между приложениями Velta.",

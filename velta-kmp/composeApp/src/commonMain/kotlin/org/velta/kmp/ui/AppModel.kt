@@ -1218,7 +1218,7 @@ class AppModel(
     private var smtpVia: String? = null
 
     /** #76 probe cache per domain (web relayProbeCache): ok/ts/failedSince. */
-    private data class ProbeEntry(val ok: Boolean?, val ts: Long, val failedSince: Long?)
+    private data class ProbeEntry(val ok: Boolean?, val ts: Long, val failedSince: Long?, val health: String? = null)
     private val relayProbes = HashMap<String, ProbeEntry>()
 
     private var relayLineBusy = false
@@ -3965,10 +3965,11 @@ class AppModel(
         return parse.segs.mapIndexed { i, seg ->
             val domainKey = seg.domain.lowercase()
             val probe = synchronized(reloadLock) { relayProbes[domainKey] }
-            var state = relaySegmentDisplayState(seg.state, probe?.ok, probe?.failedSince, now)
+            var state = relaySegmentDisplayState(seg.state, probe?.ok, probe?.failedSince, now, probe?.health)
             var isSend = segsSendRelay(parse.segs.size, seg.domain, effectiveSend)
             val base = if (seg.domain.isNotEmpty()) "${seg.domain}: ${seg.text}" else seg.text.ifEmpty { L.t("Relay") }
             var title = when (state) {
+                "degraded" -> L.t("{relay}: relay reports degraded health").replace("{relay}", base)
                 "unreachable" -> L.t("{relay}: not accepting new connections (web check failed)").replace("{relay}", base)
                 "offline" -> L.t("{relay}: offline (not accepting connections for a while)").replace("{relay}", base)
                 else -> base
@@ -4007,19 +4008,19 @@ class AppModel(
                 } else if (cached != null && now - cached.ts < RELAY_PROBE_MIN_GAP_MS) {
                     launch = false
                 } else {
-                    relayProbes[d] = ProbeEntry(null, now, cached?.failedSince)
+                    relayProbes[d] = ProbeEntry(null, now, cached?.failedSince, cached?.health)
                     launch = true
                 }
             }
             if (!launch) continue
             scope.launch {
-                val ok = runCatching { probeRelayReachable(d) }.getOrDefault(false)
+                val res = runCatching { probeRelayHealth(d) }.getOrDefault(RelayProbeResult(false))
                 synchronized(reloadLock) {
                     val prev = relayProbes[d]
-                    relayProbes[d] = if (ok) {
-                        ProbeEntry(true, wallClockMillis(), null)
+                    relayProbes[d] = if (res.reachable) {
+                        ProbeEntry(true, wallClockMillis(), null, res.health)
                     } else {
-                        ProbeEntry(false, wallClockMillis(), prev?.failedSince ?: wallClockMillis())
+                        ProbeEntry(false, wallClockMillis(), prev?.failedSince ?: wallClockMillis(), null)
                     }
                 }
                 refreshRelayLine()

@@ -2165,7 +2165,7 @@ private fun RelayDetailChip(
                 1.dp,
                 when (state) {
                     "down" -> RELAY_DOWN
-                    "unreachable", "offline" -> RELAY_WAIT
+                    "degraded", "unreachable", "offline" -> RELAY_WAIT
                     else -> Velta.tokens.border
                 },
                 RoundedCornerShape(999.dp),

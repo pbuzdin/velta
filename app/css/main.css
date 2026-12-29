@@ -286,6 +286,7 @@ svg { width: 24px; height: 24px; display: block; }
 #relay-line .relay-seg[data-state="ok"]         { color: var(--status-ok); }
 #relay-line .relay-seg[data-state="connecting"] { color: var(--status-warn); }
 #relay-line .relay-seg[data-state="unreachable"] { color: var(--status-warn); }
+#relay-line .relay-seg[data-state="degraded"]    { color: var(--status-warn); }
 /* #108 sustained offline (probe failing > 10 min): calm grey, not amber —
    a relay down for days is a fact, not an active problem. */
 #relay-line .relay-seg[data-state="offline"]     { color: var(--status-off); }
@@ -345,6 +346,7 @@ svg { width: 24px; height: 24px; display: block; }
 }
 .relay-detail-chip[data-state="down"] { border-color: var(--status-down); }
 .relay-detail-chip[data-state="unreachable"] { border-color: var(--status-warn); }
+.relay-detail-chip[data-state="degraded"] { border-color: var(--status-warn); }
 .relay-detail-chip[data-state="offline"] { border-color: var(--status-off); }
 /* Frosted variant where supported: the relay line's state colors ghost
    through each chip (62% bg keeps the 11px labels readable). Without
