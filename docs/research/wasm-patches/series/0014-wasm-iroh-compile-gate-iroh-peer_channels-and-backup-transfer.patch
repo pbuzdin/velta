@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Pavel <pbuzdin@gmail.com>
-Date: Tue, 29 Dec 2026 09:17:38 +0300
+Date: Tue, 29 Dec 2026 09:27:32 +0300
 Subject: [PATCH] wasm(iroh): compile-gate iroh, peer_channels, and
  backup-transfer on wasm32
 
@@ -18,14 +18,14 @@ of blocking 60 s.
 Native Tauri, KMP Android, and CLI builds are unchanged.
 ---
  Cargo.toml                   |  7 +++-
- deltachat-jsonrpc/src/api.rs | 78 ++++++++++++++++++++++------------
+ deltachat-jsonrpc/src/api.rs | 79 +++++++++++++++++++++++------------
  src/imex.rs                  |  4 ++
  src/imex/transfer_wasm.rs    | 81 ++++++++++++++++++++++++++++++++++++
  src/lib.rs                   |  4 ++
  src/mimefactory.rs           | 58 ++++++++++++++++----------
- src/peer_channels_wasm.rs    | 75 +++++++++++++++++++++++++++++++++
+ src/peer_channels_wasm.rs    | 79 +++++++++++++++++++++++++++++++++++
  src/qr.rs                    | 18 ++++++--
- 8 files changed, 272 insertions(+), 53 deletions(-)
+ 8 files changed, 277 insertions(+), 53 deletions(-)
  create mode 100644 src/imex/transfer_wasm.rs
  create mode 100644 src/peer_channels_wasm.rs
 
@@ -62,10 +62,18 @@ index 8951ae4..9a28819 100644
  getrandom = { version = "0.3", features = ["wasm_js"] }
  getrandom-old = { package = "getrandom", version = "0.2", features = ["js"] }
 diff --git a/deltachat-jsonrpc/src/api.rs b/deltachat-jsonrpc/src/api.rs
-index 0bb6f27..8b2e3a5 100644
+index 0bb6f27..7feceab 100644
 --- a/deltachat-jsonrpc/src/api.rs
 +++ b/deltachat-jsonrpc/src/api.rs
-@@ -143,6 +143,7 @@ async fn with_state<F, T>(&self, id: u32, with_state: F) -> T
+@@ -2,6 +2,7 @@
+ use std::path::{Path, PathBuf};
+ use std::str;
+ use std::sync::Arc;
++#[cfg(not(target_arch = "wasm32"))]
+ use std::time::Duration;
+ use std::{collections::HashMap, str::FromStr};
+ 
+@@ -143,6 +144,7 @@ async fn with_state<F, T>(&self, id: u32, with_state: F) -> T
          with_state(state)
      }
  
@@ -73,7 +81,7 @@ index 0bb6f27..8b2e3a5 100644
      async fn inner_get_backup_qr(&self, account_id: u32) -> Result<Qr> {
          let mut receiver = self
              .with_state(account_id, |state| state.backup_provider_qr.subscribe())
-@@ -158,6 +159,7 @@ async fn inner_get_backup_qr(&self, account_id: u32) -> Result<Qr> {
+@@ -158,6 +160,7 @@ async fn inner_get_backup_qr(&self, account_id: u32) -> Result<Qr> {
          }
      }
  
@@ -81,7 +89,7 @@ index 0bb6f27..8b2e3a5 100644
      async fn inner_get_accept_backup_qr(&self, account_id: u32) -> Result<Qr> {
          let mut receiver = self
              .with_state(account_id, |state| state.accept_backup_qr.subscribe())
-@@ -2284,14 +2286,22 @@ async fn provide_backup(&self, account_id: u32) -> Result<()> {
+@@ -2284,14 +2287,22 @@ async fn provide_backup(&self, account_id: u32) -> Result<()> {
      /// even if there is no concurrent call to [`CommandApi::provide_backup`],
      /// but will fail after 60 seconds to avoid deadlocks.
      async fn get_backup_qr(&self, account_id: u32) -> Result<String> {
@@ -112,7 +120,7 @@ index 0bb6f27..8b2e3a5 100644
      }
  
      /// Renders the given text as a QR code SVG image.
-@@ -2343,28 +2353,44 @@ async fn accept_backup(&self, account_id: u32) -> Result<()> {
+@@ -2343,28 +2354,44 @@ async fn accept_backup(&self, account_id: u32) -> Result<()> {
      ///
      /// Blocks until the listener is ready, then fails after 60 seconds.
      async fn get_accept_backup_qr(&self, account_id: u32) -> Result<String> {
@@ -408,16 +416,17 @@ index 1322454..9771d56 100644
                      .render_webxdc_status_update_object(
 diff --git a/src/peer_channels_wasm.rs b/src/peer_channels_wasm.rs
 new file mode 100644
-index 0000000..a5e363b
+index 0000000..0d83984
 --- /dev/null
 +++ b/src/peer_channels_wasm.rs
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,79 @@
 +//! Stub WebXDC realtime peer channels for `wasm32` PWA builds (#1077).
 +//!
 +//! Browsers cannot open raw UDP/QUIC sockets or host an `iroh` gossip endpoint,
 +//! so `iroh` and `iroh-gossip` are compile-gated out on `wasm32`.
 +
 +use anyhow::{Result, bail};
++use tokio::sync::oneshot;
 +
 +use crate::context::Context;
 +use crate::message::MsgId;
@@ -465,7 +474,10 @@ index 0000000..a5e363b
 +}
 +
 +/// Fails fast on `wasm32`: WebXDC realtime over iroh gossip is not supported in PWA.
-+pub async fn send_webxdc_realtime_advertisement(_ctx: &Context, _msg_id: MsgId) -> Result<()> {
++pub async fn send_webxdc_realtime_advertisement(
++    _ctx: &Context,
++    _msg_id: MsgId,
++) -> Result<Option<oneshot::Receiver<()>>> {
 +    bail!("{PEER_CHANNELS_UNSUPPORTED_MSG}")
 +}
 +
