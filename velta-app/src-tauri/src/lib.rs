@@ -801,8 +801,79 @@ async fn expand_invite_link(url: String, proxy: Option<String>) -> Result<Vec<St
 /// VPN — the local proxy accepts the handshake immediately — so this does a
 /// real TLS request. Any response, even 4xx/5xx, means the host accepts new
 /// connections; a transport error means it doesn't.
+const RELAY_HEALTH_PATH: &str = ".well-known/velta-relay-health";
+const RELAY_HEALTH_STALE_SECS: u64 = 300;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct RelayProbeResult {
+    reachable: bool,
+    health: Option<String>,
+    updated_at: Option<u64>,
+}
+
+fn parse_relay_health_json(body: &str, now_secs: u64) -> Option<(String, u64)> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    if val.get("v")?.as_u64()? != 1 {
+        return None;
+    }
+    let status = val.get("status")?.as_str()?;
+    if status != "ok" && status != "degraded" {
+        return None;
+    }
+    let updated_at = val.get("updated_at")?.as_u64()?;
+    let effective = if now_secs.saturating_sub(updated_at) > RELAY_HEALTH_STALE_SECS {
+        "degraded"
+    } else {
+        status
+    };
+    Some((effective.to_string(), updated_at))
+}
+
+/// IMF-fixdate ("Sun, 28 Dec 2025 14:00:00 GMT") to epoch seconds, stdlib only.
+fn http_date_secs(s: &str) -> Option<u64> {
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    let day: i64 = parts[1].parse().ok()?;
+    let month: i64 = match parts[2].to_ascii_lowercase().as_str() {
+        "jan" => 1, "feb" => 2, "mar" => 3, "apr" => 4, "may" => 5, "jun" => 6,
+        "jul" => 7, "aug" => 8, "sep" => 9, "oct" => 10, "nov" => 11, "dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[3].parse().ok()?;
+    let hms: Vec<&str> = parts[4].split(':').collect();
+    if hms.len() != 3 {
+        return None;
+    }
+    let h: i64 = hms[0].parse().ok()?;
+    let m: i64 = hms[1].parse().ok()?;
+    let sec: i64 = hms[2].parse().ok()?;
+    if !(1..=31).contains(&day) || !(0..=23).contains(&h) || !(0..=59).contains(&m) || !(0..=60).contains(&sec) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    if days < 0 {
+        return None;
+    }
+    Some((days * 86400 + h * 3600 + m * 60 + sec) as u64)
+}
+
+fn probe_root_reachable(agent: &ureq::Agent, base_url: &str) -> bool {
+    match agent.get(base_url).call() {
+        Ok(_) | Err(ureq::Error::Status(_, _)) => true,
+        Err(ureq::Error::Transport(_)) => false,
+    }
+}
+
 #[tauri::command]
-async fn probe_relay(domain: String, proxy: Option<String>) -> Result<bool, String> {
+async fn probe_relay(domain: String, proxy: Option<String>) -> Result<RelayProbeResult, String> {
     let host = domain.trim().to_lowercase();
     let ok_char =
         |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
@@ -815,9 +886,49 @@ async fn probe_relay(domain: String, proxy: Option<String>) -> Result<bool, Stri
 }
 
 /// Err("skipped: ..."): the proxy can't be applied, nothing was sent.
-fn probe_relay_blocking(url: &str, proxy: Option<&str>) -> Result<bool, String> {
+fn probe_relay_blocking(url: &str, proxy: Option<&str>) -> Result<RelayProbeResult, String> {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    probe_relay_blocking_at(url, proxy, now_secs)
+}
+
+fn probe_relay_blocking_at(base_url: &str, proxy: Option<&str>, now_secs: u64) -> Result<RelayProbeResult, String> {
+    use std::io::Read;
     let agent = check_agent(proxy, 6).map_err(|e| format!("skipped: {e}"))?;
-    Ok(agent.get(url).call().is_ok())
+    let base = if base_url.ends_with('/') {
+        base_url.to_string()
+    } else {
+        format!("{base_url}/")
+    };
+    let health_url = format!("{base}{RELAY_HEALTH_PATH}");
+    match agent.get(&health_url).call() {
+        Ok(resp) => {
+            // Reference updated_at against the server's clock (HTTP Date header),
+            // not the client's — a phone clock skewed >5 min must not flag a fresh file.
+            let server_now = resp.header("date").and_then(http_date_secs).unwrap_or(now_secs);
+            let mut body = Vec::new();
+            let _ = resp.into_reader().take(16 * 1024).read_to_end(&mut body);
+            let text = String::from_utf8_lossy(&body);
+            if let Some((health, updated_at)) = parse_relay_health_json(&text, server_now) {
+                return Ok(RelayProbeResult {
+                    reachable: true,
+                    health: Some(health),
+                    updated_at: Some(updated_at),
+                });
+            }
+            let reachable = probe_root_reachable(&agent, &base);
+            Ok(RelayProbeResult { reachable, health: None, updated_at: None })
+        }
+        // HTTP error status (404 on third-party relays) OR transport failure on
+        // /.well-known/* (WAF/RST/timeout): still try https://<host>/ before calling
+        // the relay unreachable.
+        Err(_) => {
+            let reachable = probe_root_reachable(&agent, &base);
+            Ok(RelayProbeResult { reachable, health: None, updated_at: None })
+        }
+    }
 }
 
 /// Proxy URL for link-preview fetches, or None for a direct fetch. Takes the
@@ -1676,6 +1787,7 @@ mod path_contained_tests {
     }
 }
 
+mod webxdc_archive;
 mod webxdc_serve;
 mod picked;
 pub mod builtin_xdc;
@@ -7237,7 +7349,7 @@ pub fn run() {
                 responder.respond(response);
             });
         })
-        .invoke_handler(tauri::generate_handler![js_log, rpc, wait_for_boot, transfer::transfer_lan_scan_start, transfer::transfer_lan_scan_poll, transfer::transfer_lan_scan_stop, transfer::transfer_lan_connect, transfer::transfer_lan_confirm, transfer::transfer_lan_cancel, transfer_notify, set_ui_visible, get_event_reader_mode, events_listener_ready, battery_optimization_exempt, request_battery_exemption, device_maker, get_latest_version, download_update, fetch_page_title, expand_invite_link, fetch_link_preview, relay_invite_claim, probe_relay, c3_probe::probe_c3_relay, lufi::lufi_open_file, lufi::lufi_read_slice, lufi::lufi_close_file, lufi::lufi_config, lufi::lufi_ws_open, lufi::lufi_ws_send, lufi::lufi_ws_close, lufi::lufi_delete, cryptex::cryptex_new_password, cryptex::cryptex_create, cryptex::cryptex_progress, cryptex::cryptex_cancel, cryptex::cryptex_open, cryptex::cryptex_destroy, cryptex::cryptex_fetch, allow_picked_path, list_folder_files, extract_zip_file, extract_zip_to_tree, saf_pick_tree, webxdc_begin, webxdc_end, set_notify_prefs, set_logging_enabled, read_log_file, open_in_app_browser, open_webview_browser, take_opened_urls, chat_link_token, get_sidecar_status, get_db_lock_status, get_db_key_issue, get_db_pin_state, set_db_pin, clear_db_pin, unlock_with_pin, lock_now, get_db_hello_state, hello_supported, set_db_hello, clear_db_hello, unlock_with_hello, biometric_state, biometric_set, set_autolock_mins, volume_encryption_status, get_accounts_dir, resolve_upload_path, stage_upload, encrypt_upload, prepare_builtin_xdc, resolve_content_uri, convert_heic_photo, prep_backup, backup_scratch_dir, publish_backup, save_attachment, save_to_collection, share_file, open_document, media_base_url, read_media_bytes, copy_image_to_clipboard, notify_incoming, install_update, get_battery_status, is_network_roaming, push::push_status, push::push_select, push::push_off, call_audio_start, call_audio_speaker, call_audio_stop, call_permission, share_text,proxy::proxy_install, proxy::proxy_list, proxy::proxy_select, proxy::proxy_rename, proxy::proxy_delete, proxy::proxy_link, proxy::proxy_status, proxy::proxy_backup_begin, proxy::proxy_backup_end, proxy::proxy_reapply, ws_transport::ws_transport_status, ws_transport::ws_transport_add, ws_transport::ws_transport_select, ws_transport::ws_transport_delete, ws_transport::ws_transport_test, p2p::p2p_status, p2p::p2p_set_enabled, p2p::p2p_set_seal, p2p::p2p_set_name, p2p::p2p_create_invite, p2p::p2p_accept_invite, p2p::p2p_send, p2p::p2p_send_file, p2p::p2p_send_folder, p2p::p2p_send_tree, p2p::p2p_send_content_uri, p2p::p2p_cancel_file, p2p::p2p_resume_file, p2p::p2p_remove_peer, p2p::p2p_messages, p2p::p2p_pair_nearby, p2p::p2p_approve_pair, p2p::p2p_group_create, p2p::p2p_group_add, p2p::p2p_group_remove, p2p::p2p_group_rename, p2p::p2p_group_disband, p2p::p2p_group_leave, p2p::p2p_group_delete, p2p::p2p_peer_groups, p2p::p2p_typing, p2p::p2p_group_send, p2p::p2p_group_send_file, p2p::p2p_group_file_retry, p2p::p2p_group_messages, xfer::xfer_offer, xfer::xfer_fetch, xfer::xfer_withdraw, xfer::xfer_status, xfer::xfer_file_size, xfer::xfer_health, scheduled::scheduled_op, scheduled::scheduled_run_due, scheduled::scheduled_exact_status, scheduled::scheduled_exact_request, get_storage_status, convert_to_standard_storage, cancel_storage_migration, delete_legacy_encrypted_profiles]);
+        .invoke_handler(tauri::generate_handler![js_log, rpc, wait_for_boot, transfer::transfer_lan_scan_start, transfer::transfer_lan_scan_poll, transfer::transfer_lan_scan_stop, transfer::transfer_lan_connect, transfer::transfer_lan_confirm, transfer::transfer_lan_cancel, transfer_notify, set_ui_visible, get_event_reader_mode, events_listener_ready, battery_optimization_exempt, request_battery_exemption, device_maker, get_latest_version, download_update, fetch_page_title, expand_invite_link, fetch_link_preview, relay_invite_claim, probe_relay, c3_probe::probe_c3_relay, lufi::lufi_open_file, lufi::lufi_read_slice, lufi::lufi_close_file, lufi::lufi_config, lufi::lufi_ws_open, lufi::lufi_ws_send, lufi::lufi_ws_close, lufi::lufi_delete, cryptex::cryptex_new_password, cryptex::cryptex_create, cryptex::cryptex_progress, cryptex::cryptex_cancel, cryptex::cryptex_open, cryptex::cryptex_destroy, cryptex::cryptex_fetch, allow_picked_path, list_folder_files, extract_zip_file, extract_zip_to_tree, saf_pick_tree, webxdc_begin, webxdc_end, webxdc_serve::download_xdc_bytes, set_notify_prefs, set_logging_enabled, read_log_file, open_in_app_browser, open_webview_browser, take_opened_urls, chat_link_token, get_sidecar_status, get_db_lock_status, get_db_key_issue, get_db_pin_state, set_db_pin, clear_db_pin, unlock_with_pin, lock_now, get_db_hello_state, hello_supported, set_db_hello, clear_db_hello, unlock_with_hello, biometric_state, biometric_set, set_autolock_mins, volume_encryption_status, get_accounts_dir, resolve_upload_path, stage_upload, encrypt_upload, prepare_builtin_xdc, resolve_content_uri, convert_heic_photo, prep_backup, backup_scratch_dir, publish_backup, save_attachment, save_to_collection, share_file, open_document, media_base_url, read_media_bytes, copy_image_to_clipboard, notify_incoming, install_update, get_battery_status, is_network_roaming, push::push_status, push::push_select, push::push_off, call_audio_start, call_audio_speaker, call_audio_stop, call_permission, share_text,proxy::proxy_install, proxy::proxy_list, proxy::proxy_select, proxy::proxy_rename, proxy::proxy_delete, proxy::proxy_link, proxy::proxy_status, proxy::proxy_backup_begin, proxy::proxy_backup_end, proxy::proxy_reapply, ws_transport::ws_transport_status, ws_transport::ws_transport_add, ws_transport::ws_transport_select, ws_transport::ws_transport_delete, ws_transport::ws_transport_test, p2p::p2p_status, p2p::p2p_set_enabled, p2p::p2p_set_seal, p2p::p2p_set_name, p2p::p2p_create_invite, p2p::p2p_accept_invite, p2p::p2p_send, p2p::p2p_send_file, p2p::p2p_send_folder, p2p::p2p_send_tree, p2p::p2p_send_content_uri, p2p::p2p_cancel_file, p2p::p2p_resume_file, p2p::p2p_remove_peer, p2p::p2p_messages, p2p::p2p_pair_nearby, p2p::p2p_approve_pair, p2p::p2p_group_create, p2p::p2p_group_add, p2p::p2p_group_remove, p2p::p2p_group_rename, p2p::p2p_group_disband, p2p::p2p_group_leave, p2p::p2p_group_delete, p2p::p2p_peer_groups, p2p::p2p_typing, p2p::p2p_group_send, p2p::p2p_group_send_file, p2p::p2p_group_file_retry, p2p::p2p_group_messages, xfer::xfer_offer, xfer::xfer_fetch, xfer::xfer_withdraw, xfer::xfer_status, xfer::xfer_file_size, xfer::xfer_health, scheduled::scheduled_op, scheduled::scheduled_run_due, scheduled::scheduled_exact_status, scheduled::scheduled_exact_request, get_storage_status, convert_to_standard_storage, cancel_storage_migration, delete_legacy_encrypted_profiles]);
 
     builder = builder.plugin(tauri_plugin_notification::init());
 
@@ -8478,12 +8590,176 @@ mod check_proxy_tests {
         let (target, direct) = counter();
         let (pport, via) = counter();
         let url = format!("http://127.0.0.1:{target}/");
-        assert_eq!(probe_relay_blocking(&url, Some(&format!("http://127.0.0.1:{pport}"))), Ok(false));
+        assert_eq!(
+            probe_relay_blocking(&url, Some(&format!("http://127.0.0.1:{pport}"))),
+            Ok(RelayProbeResult { reachable: false, health: None, updated_at: None })
+        );
         let skipped = probe_relay_blocking(&url, Some("socks4://127.0.0.1:1"));
         assert!(matches!(skipped, Err(ref e) if e.starts_with("skipped")), "{skipped:?}");
         settle();
         assert!(via.load(Ordering::SeqCst) >= 1);
         assert_eq!(direct.load(Ordering::SeqCst), 0, "request went direct");
+    }
+
+    #[test]
+    fn relay_probe_health_json_and_404_fallback() {
+        use std::io::{Read, Write};
+        fn serve_once(status_line: &'static str, body: &'static str, max_reqs: usize) -> u16 {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for _ in 0..max_reqs {
+                    if let Ok((mut s, _)) = l.accept() {
+                        let mut buf = [0u8; 1024];
+                        let _ = s.read(&mut buf);
+                        let resp = format!(
+                            "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                }
+            });
+            port
+        }
+
+        let now = 1_766_930_400u64;
+        // 1) Valid 200 ok
+        let p_ok = serve_once(
+            "200 OK",
+            r#"{"v":1,"status":"ok","updated_at":1766930350,"checks":{"postfix_queue":"ok"}}"#,
+            1,
+        );
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{p_ok}/"), None, now),
+            Ok(RelayProbeResult { reachable: true, health: Some("ok".into()), updated_at: Some(1_766_930_350) })
+        );
+
+        // 2) Valid 200 degraded
+        let p_deg = serve_once(
+            "200 OK",
+            r#"{"v":1,"status":"degraded","updated_at":1766930390}"#,
+            1,
+        );
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{p_deg}/"), None, now),
+            Ok(RelayProbeResult { reachable: true, health: Some("degraded".into()), updated_at: Some(1_766_930_390) })
+        );
+
+        // 3) Stale updated_at (> 5 min) -> degraded
+        let p_stale = serve_once(
+            "200 OK",
+            r#"{"v":1,"status":"ok","updated_at":1766930000}"#,
+            1,
+        );
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{p_stale}/"), None, now),
+            Ok(RelayProbeResult { reachable: true, health: Some("degraded".into()), updated_at: Some(1_766_930_000) })
+        );
+
+        // 4) 404 fallback to / -> reachable with no health signal (third-party relay)
+        let p_404 = serve_once("404 Not Found", "not found", 2);
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{p_404}/"), None, now),
+            Ok(RelayProbeResult { reachable: true, health: None, updated_at: None })
+        );
+
+        // 5) Non-JSON 200 fallback to /
+        let p_html = serve_once("200 OK", "<html>hi</html>", 2);
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{p_html}/"), None, now),
+            Ok(RelayProbeResult { reachable: true, health: None, updated_at: None })
+        );
+    }
+
+    #[test]
+    fn relay_http_date_parser_matches_known_epoch() {
+        assert_eq!(http_date_secs("Sun, 28 Dec 2025 14:00:00 GMT"), Some(1_766_930_400));
+        assert_eq!(http_date_secs("Sun, 28 Dec 2025 14:01:00 GMT"), Some(1_766_930_460));
+        assert_eq!(http_date_secs("Sun, 28 Dec 2025 15:00:00 GMT"), Some(1_766_934_000));
+        assert_eq!(http_date_secs("not a date"), None);
+        assert_eq!(http_date_secs("Sun, 28 Dec 2025 99:00:00 GMT"), None);
+    }
+
+    #[test]
+    fn relay_probe_staleness_uses_server_date_header() {
+        use std::io::{Read, Write};
+        // Server Date is 14:00:00 GMT (1766930400); updated_at 60s older (fresh).
+        // Client clock passed below is ~1h fast: client clock must not mark it stale.
+        let body = r#"{"v":1,"status":"ok","updated_at":1766930340}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nDate: Sun, 28 Dec 2025 14:00:00 GMT\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{port}/"), None, 1_766_934_000),
+            Ok(RelayProbeResult { reachable: true, health: Some("ok".into()), updated_at: Some(1_766_930_340) })
+        );
+    }
+
+    #[test]
+    fn relay_probe_health_transport_drop_falls_back_to_root() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let health_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let root_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hh = health_hits.clone();
+        let rh = root_hits.clone();
+        std::thread::spawn(move || {
+            for _ in 0..8 {
+                if let Ok((mut s, _)) = l.accept() {
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    if req.contains("/.well-known/velta-relay-health") {
+                        hh.fetch_add(1, Ordering::SeqCst);
+                        drop(s); // close without HTTP response -> ureq Transport error
+                    } else {
+                        rh.fetch_add(1, Ordering::SeqCst);
+                        let body = "root ok";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{port}/"), None, 1_766_930_400),
+            Ok(RelayProbeResult { reachable: true, health: None, updated_at: None })
+        );
+        assert!(health_hits.load(Ordering::SeqCst) >= 1);
+        assert!(root_hits.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn relay_probe_health_and_root_drop_is_unreachable() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..6 {
+                if let Ok((s, _)) = l.accept() {
+                    drop(s);
+                }
+            }
+        });
+        assert_eq!(
+            probe_relay_blocking_at(&format!("http://127.0.0.1:{port}/"), None, 1_766_930_400),
+            Ok(RelayProbeResult { reachable: false, health: None, updated_at: None })
+        );
     }
 }
 

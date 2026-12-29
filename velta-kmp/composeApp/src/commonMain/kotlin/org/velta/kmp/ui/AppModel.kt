@@ -1213,12 +1213,20 @@ class AppModel(
 
     var relaySegments by mutableStateOf<List<RelaySegDisplay>>(emptyList())
         private set
+    var relayStandbyCount by mutableStateOf(0)
+        private set
+    var relayPoolState by mutableStateOf(RelayPoolState())
+        private set
+    private var relayActiveAddrs: List<String> = emptyList()
+    private var relayStandbyAddrs: List<String> = emptyList()
+    private var relayPoolAccountId: Long? = null
+    private var relayPoolSweepJob: kotlinx.coroutines.Job? = null
 
     /** #79: the transport SMTP is actually bound to (may fail over). */
     private var smtpVia: String? = null
 
     /** #76 probe cache per domain (web relayProbeCache): ok/ts/failedSince. */
-    private data class ProbeEntry(val ok: Boolean?, val ts: Long, val failedSince: Long?)
+    private data class ProbeEntry(val ok: Boolean?, val ts: Long, val failedSince: Long?, val health: String? = null)
     private val relayProbes = HashMap<String, ProbeEntry>()
 
     private var relayLineBusy = false
@@ -3949,6 +3957,7 @@ class AppModel(
                 val parse = parseConnectivityHtml(html)
                 synchronized(reloadLock) { smtpVia = parse.smtpVia }
                 scheduleRelayProbes(parse.segs)
+                syncRelayPool(veltaCore, id, parse)
                 relaySegments = relayDisplaySegments(parse)
             } finally {
                 relayLineBusy = false
@@ -3965,10 +3974,11 @@ class AppModel(
         return parse.segs.mapIndexed { i, seg ->
             val domainKey = seg.domain.lowercase()
             val probe = synchronized(reloadLock) { relayProbes[domainKey] }
-            var state = relaySegmentDisplayState(seg.state, probe?.ok, probe?.failedSince, now)
+            var state = relaySegmentDisplayState(seg.state, probe?.ok, probe?.failedSince, now, probe?.health)
             var isSend = segsSendRelay(parse.segs.size, seg.domain, effectiveSend)
             val base = if (seg.domain.isNotEmpty()) "${seg.domain}: ${seg.text}" else seg.text.ifEmpty { L.t("Relay") }
             var title = when (state) {
+                "degraded" -> L.t("{relay}: relay reports degraded health").replace("{relay}", base)
                 "unreachable" -> L.t("{relay}: not accepting new connections (web check failed)").replace("{relay}", base)
                 "offline" -> L.t("{relay}: offline (not accepting connections for a while)").replace("{relay}", base)
                 else -> base
@@ -3979,7 +3989,121 @@ class AppModel(
             }
             if (seg.quota.isNotEmpty()) title = "$title · ${seg.quota}"
             RelaySegDisplay(seg.domain, state, title, isSend)
+        }.let { all ->
+            val slice = selectStatusBarSegments(all, { it.domain }, relayActiveAddrs, relayStandbyAddrs)
+            relayStandbyCount = slice.standbyCount
+            slice.segments
         }
+    }
+
+    private fun loadRelayPoolState(id: Long): RelayPoolState {
+        if (relayPoolAccountId == id) return relayPoolState
+        relayPoolAccountId = id
+        val loaded = parseRelayPoolState(platform.pref("$RELAY_POOL_PREF_PREFIX$id"))
+        relayPoolState = loaded
+        return loaded
+    }
+
+    private fun saveRelayPoolState(id: Long, st: RelayPoolState) {
+        relayPoolAccountId = id
+        relayPoolState = st
+        platform.setPref("$RELAY_POOL_PREF_PREFIX$id", serializeRelayPoolState(st))
+    }
+
+    private suspend fun applyRelayPoolActions(veltaCore: VeltaCore, id: Long, actions: List<RelayPoolAction>) {
+        for (act in actions) {
+            runCatching { veltaCore.setTransportEnabled(id, act.addr, act.type == "enable") }
+        }
+    }
+
+    private suspend fun syncRelayPool(veltaCore: VeltaCore, id: Long, parse: ConnectivityParse) {
+        val cards = relays
+        if (cards.isEmpty()) return
+        val now = wallClockMillis()
+        val segByDomain = parse.segs.associateBy { relayDomainOf(it.domain) }
+        val obs = cards.map { card ->
+            val dom = relayDomainOf(card.addr)
+            val seg = segByDomain[dom]
+            val probe = synchronized(reloadLock) { relayProbes[dom] }
+            val effState = seg?.let { relaySegmentDisplayState(it.state, probe?.ok, probe?.failedSince, now) }
+            RelayObservation(
+                addr = card.addr,
+                enabled = card.enabled,
+                state = effState,
+                probeOk = probe?.ok,
+                sending = card.sending,
+            )
+        }
+        var poolSt = loadRelayPoolState(id)
+        val activeSet = poolSt.activeAddrs.toSet()
+        val activeObs = obs.filter { normRelayAddr(it.addr) in activeSet }
+        val allActiveFailing = activeObs.size >= 2 && activeObs.all {
+            it.state == "down" || it.state == "offline" || it.state == "unreachable" || it.probeOk == false
+        }
+        for (o in activeObs) {
+            if (o.state == "ok" && o.probeOk != false) {
+                poolSt = recordKarmaSignal(poolSt, o.addr, "uptime", now, online = true, allActiveFailing = allActiveFailing)
+            } else if (o.state in setOf("degraded", "unreachable", "offline", "down", "delayed")) {
+                poolSt = recordKarmaSignal(poolSt, o.addr, o.state!!, now, online = true, allActiveFailing = allActiveFailing)
+            }
+        }
+        val res = reconcilePool(poolSt, obs, now)
+        saveRelayPoolState(id, res.state)
+        relayActiveAddrs = res.activeAddrs
+        relayStandbyAddrs = res.standbyAddrs
+        relayStandbyCount = res.standbyAddrs.size
+        if (res.actions.isNotEmpty()) {
+            applyRelayPoolActions(veltaCore, id, res.actions)
+            relays = runCatching { veltaCore.relayCards(id) }.getOrDefault(relays)
+        }
+        relayPoolSweepJob?.cancel()
+        if (res.drainingAddrs.isNotEmpty() || res.keepaliveAddrs.isNotEmpty()) {
+            relayPoolSweepJob = scope.launch {
+                kotlinx.coroutines.delay(minOf(DRAIN_WINDOW_MS, KEEPALIVE_WINDOW_MS) + 500L)
+                refreshRelayLine()
+            }
+        }
+    }
+
+    /** #1056: toggle smart relay pool locally on this device. */
+    fun updateSmartRelayPool(on: Boolean) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        val next = loadRelayPoolState(id).copy(enabled = on)
+        saveRelayPoolState(id, next)
+        scope.launch {
+            val html = runCatching { veltaCore.connectivityHtml(id) }.getOrDefault("")
+            syncRelayPool(veltaCore, id, parseConnectivityHtml(html))
+            refreshRelays()
+            refreshRelayLine()
+        }
+    }
+
+    /** #1056: manual override — promote a standby relay into the active 2-relay set. */
+    fun promoteRelay(addr: String) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        scope.launch {
+            val obs = relays.map { RelayObservation(it.addr, it.enabled, sending = it.sending) }
+            val res = manualPromote(loadRelayPoolState(id), addr, obs, wallClockMillis())
+            saveRelayPoolState(id, res.state)
+            relayActiveAddrs = res.activeAddrs
+            relayStandbyAddrs = res.standbyAddrs
+            relayStandbyCount = res.standbyAddrs.size
+            applyRelayPoolActions(veltaCore, id, res.actions)
+            if (accountId == id) {
+                showToast(L.t("Relay promoted to active"))
+                refreshRelays()
+                refreshRelayLine()
+            }
+        }
+    }
+
+    /** #1056: clear manual pin on a relay so karma failover can manage it again. */
+    fun unpinRelay(addr: String) {
+        val id = accountId ?: return
+        saveRelayPoolState(id, manualUnpin(loadRelayPoolState(id), addr))
+        refreshRelayLine()
     }
 
     /** Web isSendRelay: the SMTP-bound transport; a single relay always counts. */
@@ -4007,19 +4131,19 @@ class AppModel(
                 } else if (cached != null && now - cached.ts < RELAY_PROBE_MIN_GAP_MS) {
                     launch = false
                 } else {
-                    relayProbes[d] = ProbeEntry(null, now, cached?.failedSince)
+                    relayProbes[d] = ProbeEntry(null, now, cached?.failedSince, cached?.health)
                     launch = true
                 }
             }
             if (!launch) continue
             scope.launch {
-                val ok = runCatching { probeRelayReachable(d) }.getOrDefault(false)
+                val res = runCatching { probeRelayHealth(d) }.getOrDefault(RelayProbeResult(false))
                 synchronized(reloadLock) {
                     val prev = relayProbes[d]
-                    relayProbes[d] = if (ok) {
-                        ProbeEntry(true, wallClockMillis(), null)
+                    relayProbes[d] = if (res.reachable) {
+                        ProbeEntry(true, wallClockMillis(), null, res.health)
                     } else {
-                        ProbeEntry(false, wallClockMillis(), prev?.failedSince ?: wallClockMillis())
+                        ProbeEntry(false, wallClockMillis(), prev?.failedSince ?: wallClockMillis(), null)
                     }
                 }
                 refreshRelayLine()
@@ -4123,6 +4247,7 @@ class AppModel(
         scope.launch {
             try {
                 veltaCore.resetRelayKarma(id)
+                saveRelayPoolState(id, resetPoolKarma(loadRelayPoolState(id), wallClockMillis()))
                 if (accountId == id) showToast(L.t("Relay scores cleared"))
             } catch (t: Throwable) {
                 if (accountId == id) showToast(t.message ?: t.toString(), 4000)
@@ -4138,6 +4263,19 @@ class AppModel(
         scope.launch {
             try {
                 veltaCore.setTransportEnabled(id, addr, enabled)
+                val obs = relays.map {
+                    RelayObservation(
+                        it.addr,
+                        if (it.addr.equals(addr, ignoreCase = true)) enabled else it.enabled,
+                        sending = it.sending,
+                    )
+                }
+                val res = manualToggle(loadRelayPoolState(id), addr, enabled, obs, wallClockMillis())
+                saveRelayPoolState(id, res.state)
+                relayActiveAddrs = res.activeAddrs
+                relayStandbyAddrs = res.standbyAddrs
+                relayStandbyCount = res.standbyAddrs.size
+                applyRelayPoolActions(veltaCore, id, res.actions)
                 if (accountId == id) {
                     showToast(
                         if (enabled) L.t("Relay resumed")
@@ -4327,6 +4465,10 @@ class AppModel(
         relaysNotice = null
         relayConnectivity = null
         relaySegments = emptyList()
+        relayStandbyCount = 0
+        relayActiveAddrs = emptyList()
+        relayStandbyAddrs = emptyList()
+        relayPoolAccountId = null
         chatMessages = emptyList()
         chatHead = null
         loadedForChatId = null
@@ -5294,6 +5436,8 @@ class AppModel(
 
     /** Webxdc runtime bridge (androidMain) — internal accessors. */
     fun callCore(): VeltaCore? = core
+    /** #1012: accounts root, to resolve a relative webxdc archive path. */
+    fun callAccountsDir(): String = platform.accountsDir()
     fun callAccountId(): Long? = accountId
     suspend fun callWebxdcBlob(msgId: Long, path: String): String? {
         val c = core ?: return null
