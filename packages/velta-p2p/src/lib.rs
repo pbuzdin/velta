@@ -108,6 +108,8 @@ const BEACON_DOMAIN: &[u8] = b"velta-loop-beacon-v2\0";
 /// Bound replay of a captured signed beacon.
 const BEACON_MAX_AGE_SECS: u64 = 60;
 const BEACON_FUTURE_SKEW_SECS: u64 = 30;
+/// Max addresses in a signed beacon (wire limit enforced by `sign_bytes`).
+const BEACON_MAX_ADDRS: usize = 16;
 /// A neighbor heard this long ago is considered gone.
 const NEIGHBOR_TTL: Duration = Duration::from_secs(10);
 /// #544: an outbound text unacked this long is re-sent. A frame accepted by
@@ -153,13 +155,34 @@ impl BeaconPayload {
         if node.to_string() != self.node_id {
             bail!("beacon node id is not canonical");
         }
-        if self.addrs.len() > 16 {
+        if self.addrs.len() > BEACON_MAX_ADDRS {
             bail!("too many beacon addresses");
         }
         let mut out = BEACON_DOMAIN.to_vec();
         out.extend_from_slice(&serde_json::to_vec(self)?);
         Ok(out)
     }
+}
+
+/// Beacon address selection: private IPv4 first (stable within each class),
+/// deduped, capped at `BEACON_MAX_ADDRS` so signing never exceeds the wire
+/// limit even with many VPN/Docker interfaces.
+fn select_beacon_addrs(addrs: Vec<String>) -> Vec<String> {
+    fn rank(s: &str) -> u8 {
+        match s.parse::<SocketAddr>() {
+            Ok(sa) if matches!(sa.ip(), IpAddr::V4(v4) if v4.is_private()) => 0,
+            Ok(sa) if sa.ip().is_ipv4() => 1,
+            _ => 2,
+        }
+    }
+    let mut addrs = addrs;
+    addrs.sort_by_key(|s| rank(s));
+    let mut seen = std::collections::HashSet::new();
+    addrs
+        .into_iter()
+        .filter(|a| seen.insert(a.clone()))
+        .take(BEACON_MAX_ADDRS)
+        .collect()
 }
 
 fn beacon_now_secs() -> u64 {
@@ -3477,10 +3500,11 @@ impl P2p {
                         }
                     }
                     targets.dedup();
-                    let payload = self.beacon_json(na.ip_addrs().map(|a| a.to_string()).collect());
-                    let data = payload.to_string();
-                    for t in &targets {
-                        let _ = socket.send_to(data.as_bytes(), *t).await;
+                    if let Some(payload) = self.beacon_json(na.ip_addrs().map(|a| a.to_string()).collect()) {
+                        let data = payload.to_string();
+                        for t in &targets {
+                            let _ = socket.send_to(data.as_bytes(), *t).await;
+                        }
                     }
                 }
             }
@@ -3502,24 +3526,28 @@ impl P2p {
         Ok(())
     }
 
-    fn beacon_json(&self, addrs: Vec<String>) -> Value {
+    fn beacon_json(&self, addrs: Vec<String>) -> Option<Value> {
         self.beacon_json_at(addrs, beacon_now_secs())
     }
 
-    fn beacon_json_at(&self, addrs: Vec<String>, issued_at: u64) -> Value {
+    fn beacon_json_at(&self, addrs: Vec<String>, issued_at: u64) -> Option<Value> {
         let payload = BeaconPayload {
             v: 2,
-            name: self.inner.lock().unwrap().name.clone(),
+            // Never exceed sign_bytes' 64-char name limit on a long device name.
+            name: self.inner.lock().unwrap().name.chars().take(64).collect(),
             node_id: self.node_id().to_string(),
-            addrs,
+            addrs: select_beacon_addrs(addrs),
             issued_at,
         };
-        let sig = HEXLOWER.encode(
-            &self.secret
-                .sign(&payload.sign_bytes().expect("valid local beacon"))
-                .to_bytes(),
-        );
-        serde_json::to_value(SignedBeacon { payload, sig }).expect("beacon serializes")
+        let bytes = match payload.sign_bytes() {
+            Ok(b) => b,
+            Err(e) => {
+                log(&format!("beacon sign skipped: {e}"));
+                return None;
+            }
+        };
+        let sig = HEXLOWER.encode(&self.secret.sign(&bytes).to_bytes());
+        serde_json::to_value(SignedBeacon { payload, sig }).ok()
     }
 
     fn verify_beacon(beacon: &Value) -> Option<(NodeId, BeaconPayload)> {
@@ -8202,7 +8230,7 @@ mod tests {
     async fn nearby_beacons_require_the_advertised_node_signature() {
         let (alice, _alice_rx) = start("alice-beacon-auth").await;
         let (bob, bob_rx) = start("bob-beacon-auth").await;
-        let mut beacon = alice.beacon_json(vec!["127.0.0.1:4444".into()]);
+        let mut beacon = alice.beacon_json(vec!["127.0.0.1:4444".into()]).unwrap();
         let from = "127.0.0.1:1".parse().unwrap();
 
         let mut unsigned = beacon.clone();
@@ -8226,16 +8254,76 @@ mod tests {
         let stale = alice.beacon_json_at(
             vec!["127.0.0.1:4444".into()],
             beacon_now_secs().saturating_sub(BEACON_MAX_AGE_SECS + 1),
-        );
+        )
+        .unwrap();
         bob.hear_beacon(&stale, "127.0.0.1:1".parse().unwrap());
         assert!(!bob.inner.lock().unwrap().nearby.contains_key(&alice.node_id()));
 
         let future = alice.beacon_json_at(
             vec!["127.0.0.1:4444".into()],
             beacon_now_secs().saturating_add(BEACON_FUTURE_SKEW_SECS + 1),
-        );
+        )
+        .unwrap();
         bob.hear_beacon(&future, "127.0.0.1:1".parse().unwrap());
         assert!(!bob.inner.lock().unwrap().nearby.contains_key(&alice.node_id()));
+    }
+
+    #[test]
+    fn select_beacon_addrs_private_v4_first_dedup_and_cap16() {
+        let mut raw = Vec::new();
+        let mut expected_first16 = Vec::new();
+        for i in 1..=20u8 {
+            raw.push(format!("203.0.113.{i}:9000"));
+            raw.push(format!("[2001:db8::{i:x}]:9000"));
+            let priv_addr = format!("10.1.0.{i}:8000");
+            if expected_first16.len() < 16 {
+                expected_first16.push(priv_addr.clone());
+            }
+            raw.push(priv_addr.clone());
+            raw.push(priv_addr); // duplicate must not consume an extra slot
+        }
+        let sel = select_beacon_addrs(raw);
+        assert_eq!(sel.len(), BEACON_MAX_ADDRS);
+        assert_eq!(sel, expected_first16, "private IPv4 only, original order, deduped");
+
+        let mut pub17: Vec<String> = (1..=17u8).map(|i| format!("198.51.100.{i}:1")).collect();
+        pub17.push("198.51.100.1:1".into());
+        assert_eq!(select_beacon_addrs(pub17).len(), BEACON_MAX_ADDRS);
+        assert!(select_beacon_addrs(Vec::new()).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn beacon_with_many_addresses_never_panics_and_signs_valid_payload() {
+        let (alice, _rx) = start("beacon-many-addrs").await;
+        let mut many = Vec::new();
+        for i in 1..=25u8 {
+            many.push(format!("203.0.113.{i}:1111"));
+            many.push(format!("192.168.50.{i}:2222"));
+            many.push(format!("[2001:db8::{i:x}]:3333"));
+        }
+        let a = alice.clone();
+        let b = tokio::spawn(async move { a.beacon_json(many) })
+            .await
+            .expect("beacon task must not panic on >16 addresses")
+            .expect("beacon produced");
+        assert_eq!(b["addrs"].as_array().unwrap().len(), BEACON_MAX_ADDRS);
+        assert!(P2p::verify_beacon(&b).is_some(), "signed beacon must verify");
+        let mut seen_non_priv = false;
+        for s in b["addrs"].as_array().unwrap() {
+            let sa: SocketAddr = s.as_str().unwrap().parse().unwrap();
+            let priv_v4 = matches!(sa.ip(), IpAddr::V4(v4) if v4.is_private());
+            if priv_v4 {
+                assert!(!seen_non_priv, "private IPv4 must sort before non-private");
+            } else {
+                seen_non_priv = true;
+            }
+        }
+
+        // Overlong multibyte name (>64 chars): truncated on char boundary, never panics.
+        alice.inner.lock().unwrap().name = "é".repeat(80);
+        let b2 = alice.beacon_json(vec!["127.0.0.1:4444".into()]).expect("long name still yields beacon");
+        assert_eq!(b2["name"].as_str().unwrap().chars().count(), 64);
+        assert!(P2p::verify_beacon(&b2).is_some());
     }
 
     /// A tokenless beacon tap must not pair by itself: the receiving device
@@ -8249,7 +8337,7 @@ mod tests {
 
         // Bob hears Alice's (tokenless) beacon and taps "Pair".
         let na = alice.endpoint.addr();
-        let beacon = alice.beacon_json(na.ip_addrs().map(|a| a.to_string()).collect());
+        let beacon = alice.beacon_json(na.ip_addrs().map(|a| a.to_string()).collect()).unwrap();
         bob.hear_beacon(&beacon, "127.0.0.1:1".parse().unwrap());
 
         let tap = |bob: Arc<P2p>, alice_id: String| {
