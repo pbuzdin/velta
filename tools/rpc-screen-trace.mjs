@@ -24,6 +24,8 @@
 //                              core.getMessages(chatId, { aroundId, before: 10,
 //                              limit: 60 }) — the chat-open anchor path
 //                              (chat-view.js:1073 + 1086)
+// All fake data is plain text (no service notices), so _hydrateServicePeople
+// issues no extra round trip in any scenario.
 //
 // Bytes are UTF-8 lengths (Buffer.byteLength) of the JSON lines actually sent
 // through the fake transport in each direction. JSON.parse ms = median of 20
@@ -34,9 +36,10 @@
 import { pathToFileURL } from "node:url";
 import { performance } from "node:perf_hooks";
 import { JsonRpcCore } from "../app/js/rpc-core.js";
+import { pageBounds } from "../app/js/format.js";
 
-export const ACCOUNT = 1;
-export const CHAT = 10;
+const ACCOUNT = 1;
+const CHAT = 10;
 // Fixed epoch seconds so every generated timestamp (and byte count) is stable.
 const BASE_TS = 1_767_000_000;
 
@@ -199,30 +202,6 @@ function makeMessageWorld(count, chatId = CHAT) {
 
 /* ---------------- scripted fake core ---------------- */
 
-// Window math mirrors the client's pageBounds (app/js/format.js:11-30) so the
-// new-mode aggregate returns exactly the window the fallback slices locally.
-function pageWindow(world, { beforeId = null, afterId = null, aroundId = null, before = 10, limit = 40 } = {}) {
-  const ids = world.ids;
-  const n = ids.length;
-  if (aroundId != null) {
-    const idx = ids.indexOf(aroundId);
-    if (idx >= 0) {
-      const end = Math.min(n, Math.max(0, idx - before) + limit);
-      return { start: Math.max(0, end - limit), end };
-    }
-  } else if (afterId != null) {
-    const idx = ids.indexOf(afterId);
-    if (idx < 0) return { start: n, end: n };
-    return { start: idx + 1, end: Math.min(n, idx + 1 + limit) };
-  }
-  let end = n;
-  if (beforeId != null) {
-    const idx = ids.indexOf(beforeId);
-    if (idx >= 0) end = idx;
-  }
-  return { start: Math.max(0, end - limit), end };
-}
-
 function makeHandlers(mode, world) {
   const old = mode === "old";
   const h = {
@@ -254,7 +233,7 @@ function makeHandlers(mode, world) {
     // around_id, from_id, before, limit) (client call rpc-core.js:1932-1935)
     h.get_chat_history_page = ([accountId, chatId, beforeId, afterId, aroundId, fromId, before, limit]) => {
       if (old) throw NOT_FOUND;
-      const { start, end } = pageWindow(world, { beforeId, afterId, aroundId, before, limit });
+      const { start, end } = pageBounds(world.ids, { beforeId, afterId, aroundId, before, limit });
       const ids = world.ids.slice(start, end);
       return {
         ids,
@@ -330,7 +309,7 @@ const drivers = {
     const page = await core.getMessages(world.chatId, { limit: 50 });
     if (page.messages.length !== 50) throw new Error(`expected 50 messages, got ${page.messages.length}`);
     if (!page.hasMore || page.hasNewer) throw new Error("newest page must be hasMore=true hasNewer=false");
-    return { messages: page.messages.length, hasMore: page.hasMore, hasNewer: page.hasNewer };
+    return { messages: page.messages.length };
   },
   // c — load 5 older pages from the newest one: same core, so the old mode
   // still holds the warm id cache from the open (its real cost profile).
@@ -375,7 +354,7 @@ function makeCore(transport) {
 async function runScenario({ mode, world, driver }) {
   const transport = makeTransport(mode, world);
   const core = makeCore(transport);
-  const detail = await drivers[driver]({ core, world, transport });
+  const detail = await driver({ core, world, transport });
   const perMethod = {};
   let requestBytes = 0;
   let responseBytes = 0;
@@ -399,84 +378,58 @@ async function runScenario({ mode, world, driver }) {
   };
 }
 
-// Median over `reps` passes of JSON.parse across every response text
-// (one warm pass first); each pass parses all responses once.
-function measureParseMs(texts, reps = 20) {
+// Median of 20 passes of JSON.parse across every response text (one warm pass first).
+function measureParseMs(texts) {
   const parseAll = () => { for (const t of texts) JSON.parse(t); };
   parseAll();
   const times = [];
-  for (let i = 0; i < reps; i++) {
+  for (let i = 0; i < 20; i++) {
     const t0 = performance.now();
     parseAll();
     times.push(performance.now() - t0);
   }
   times.sort((a, b) => a - b);
-  const mid = reps / 2;
-  return (times[mid - 1] + times[mid]) / 2;
+  return (times[9] + times[10]) / 2;
 }
 
 /* ---------------- report ---------------- */
 
-const num = n => n.toLocaleString("en-US");
 const perMethodText = perMethod =>
   Object.entries(perMethod).map(([m, n]) => `${m} x${n}`).join(", ");
 
 const SCENARIOS = [
-  { name: "chat list full load, 200 chats", world: makeChatWorld(200), driver: "chatListFull" },
-  { name: "chat list full load, 5000 chats", world: makeChatWorld(5000), driver: "chatListFull" },
-  { name: "refresh, 1 changed chat (5000)", world: makeChatWorld(5000), driver: "chatListRefresh" },
-  { name: "open chat, newest 50 of 50000", world: makeMessageWorld(50_000), driver: "chatOpenNewest" },
-  { name: "5 older pages x50 (50000)", world: makeMessageWorld(50_000), driver: "chatOlderPages" },
-  { name: "jump to first unread (50000)", world: makeMessageWorld(50_000), driver: "chatJumpUnread" },
+  { name: "chat list full load, 200 chats", world: makeChatWorld(200), driver: drivers.chatListFull },
+  { name: "chat list full load, 5000 chats", world: makeChatWorld(5000), driver: drivers.chatListFull },
+  { name: "refresh, 1 changed chat (5000)", world: makeChatWorld(5000), driver: drivers.chatListRefresh },
+  { name: "open chat, newest 50 of 50000", world: makeMessageWorld(50_000), driver: drivers.chatOpenNewest },
+  { name: "5 older pages x50 (50000)", world: makeMessageWorld(50_000), driver: drivers.chatOlderPages },
+  { name: "jump to first unread (50000)", world: makeMessageWorld(50_000), driver: drivers.chatJumpUnread },
 ];
-
-function printTable(rows) {
-  const header = ["scenario", "mode", "round trips", "calls per method", "request bytes", "response bytes", "JSON.parse ms (median of 20)", "largest response"];
-  const cells = rows.map(r => [
-    r.name,
-    r.mode,
-    String(r.roundTrips),
-    perMethodText(r.perMethod),
-    num(r.requestBytes),
-    num(r.responseBytes),
-    r.parseMs.toFixed(3),
-    `${num(r.largest.bytes)} (${r.largest.method})`,
-  ]);
-  const width = header.map((h, i) => Math.max(h.length, ...cells.map(c => c[i].length)));
-  const l = (s, w) => s.padEnd(w);
-  const rgt = (s, w) => s.padStart(w);
-  const align = [l, l, rgt, l, rgt, rgt, rgt, l];
-  console.log(header.map((h, i) => align[i](h, width[i])).join(" | "));
-  console.log(width.map(w => "-".repeat(w)).join("-+-"));
-  for (const c of cells) console.log(c.map((s, i) => align[i](s, width[i])).join(" | "));
-}
 
 async function main() {
   const rows = [];
   for (const s of SCENARIOS) {
     for (const mode of ["new", "old"]) {
       const m = await runScenario({ mode, world: s.world, driver: s.driver });
-      const parseMs = measureParseMs(m.responses, 20);
-      rows.push({ name: s.name, mode, ...m, parseMs });
+      rows.push({
+        scenario: s.name,
+        mode,
+        roundTrips: m.roundTrips,
+        calls: perMethodText(m.perMethod),
+        requestBytes: m.requestBytes,
+        responseBytes: m.responseBytes,
+        parseMs: +measureParseMs(m.responses).toFixed(3),
+        largest: `${m.largest.method} (${m.largest.bytes} B)`,
+      });
     }
   }
   console.log("RPC screen trace — real JsonRpcCore over a scripted fake core (issue #799)");
-  console.log(`node ${process.version}; fixed deterministic data; bytes = UTF-8 length of the JSON lines through the fake transport`);
-  console.log(`modes: new = get_chatlist_page / get_chat_history_page implemented; old = both answer -32601 "Method not found" (the probe round trip is counted)`);
-  console.log("");
-  printTable(rows);
-  console.log("");
-  console.log("scenario notes:");
-  console.log("- full load drives core.getChatList({}) (app.js:1543; rpc-core.js:1737).");
-  console.log("- refresh drives the incremental dirty path: core.getChatListIds({}) + core.getChatListItems([changedId]) (app.js:1905-1913) — no get_chatlist_page in either mode; the changed chat moved to the top (order dirty).");
-  console.log("- open/newest drives core.getMessages(chatId, { limit: 50 }) (chat-view.js:7414/1717).");
-  console.log("- older pages drives 5 x core.getMessages(chatId, { beforeId, limit: 50 }) (chat-view.js:2568/7550) on the same core as the open, opening page excluded (old mode: id cache warm from the open).");
-  console.log("- jump drives core.getFirstUnreadMessageId(chatId) then core.getMessages(chatId, { aroundId, before: 10, limit: 60 }) (chat-view.js:1073+1086).");
-  console.log("- all fake data is plain text messages (no service notices), so _hydrateServicePeople issues no extra round trip in any scenario.");
+  console.log(`node ${process.version}; new = paging ops implemented; old = -32601 fallback (failed probe counted)`);
+  console.table(rows);
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) await main();
 
 // Engine pieces, exported for tests/rpc-screen-trace.test.mjs.
-export { makeChatWorld, makeMessageWorld, runScenario, measureParseMs };
+export { makeChatWorld, makeMessageWorld, runScenario, drivers };

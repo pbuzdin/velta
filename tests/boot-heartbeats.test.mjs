@@ -53,7 +53,7 @@ test("#197 android: headless init emits the stages it reaches", () => {
   const proxy = ensure.indexOf("proxy::boot(");
   const ws = ensure.indexOf("ws_transport::boot_now(");
   const transports = ensure.indexOf('log("boot: transports booted")');
-  assert.ok(rpc > 0 && proxy > rpc && ws > proxy && transports > ws, "android rpc then transports");
+  assert.ok(rpc > 0 && ws > rpc && proxy > ws && transports > proxy, "android rpc, ws transport, proxy keeper, then booted log");
 });
 
 test("desktop boot gate: Ready only after the transports, no timeout, send_replace", () => {

@@ -108,6 +108,8 @@ const BEACON_DOMAIN: &[u8] = b"velta-loop-beacon-v2\0";
 /// Bound replay of a captured signed beacon.
 const BEACON_MAX_AGE_SECS: u64 = 60;
 const BEACON_FUTURE_SKEW_SECS: u64 = 30;
+/// Max addresses in a signed beacon (wire limit enforced by `sign_bytes`).
+const BEACON_MAX_ADDRS: usize = 16;
 /// A neighbor heard this long ago is considered gone.
 const NEIGHBOR_TTL: Duration = Duration::from_secs(10);
 /// #544: an outbound text unacked this long is re-sent. A frame accepted by
@@ -153,13 +155,34 @@ impl BeaconPayload {
         if node.to_string() != self.node_id {
             bail!("beacon node id is not canonical");
         }
-        if self.addrs.len() > 16 {
+        if self.addrs.len() > BEACON_MAX_ADDRS {
             bail!("too many beacon addresses");
         }
         let mut out = BEACON_DOMAIN.to_vec();
         out.extend_from_slice(&serde_json::to_vec(self)?);
         Ok(out)
     }
+}
+
+/// Beacon address selection: private IPv4 first (stable within each class),
+/// deduped, capped at `BEACON_MAX_ADDRS` so signing never exceeds the wire
+/// limit even with many VPN/Docker interfaces.
+fn select_beacon_addrs(addrs: Vec<String>) -> Vec<String> {
+    fn rank(s: &str) -> u8 {
+        match s.parse::<SocketAddr>() {
+            Ok(sa) if matches!(sa.ip(), IpAddr::V4(v4) if v4.is_private()) => 0,
+            Ok(sa) if sa.ip().is_ipv4() => 1,
+            _ => 2,
+        }
+    }
+    let mut addrs = addrs;
+    addrs.sort_by_key(|s| rank(s));
+    let mut seen = std::collections::HashSet::new();
+    addrs
+        .into_iter()
+        .filter(|a| seen.insert(a.clone()))
+        .take(BEACON_MAX_ADDRS)
+        .collect()
 }
 
 fn beacon_now_secs() -> u64 {
@@ -412,11 +435,19 @@ fn require_space(dir: &std::path::Path, bytes: u64) -> Result<()> {
     Ok(())
 }
 
-/// Removes `partial-*` files left in the blobs tree by a crash (a kill while
-/// a transfer was mid-flight; an in-transfer abandon removes its own partial
-/// via [`FileRx::discard`], but that never runs after a hard exit). At
-/// startup no transfer can be live, so every partial on disk is trash.
-/// Finished blobs are named `<id>_<name>` and are never touched.
+/// Partial staging files are `partial-<id>` / `partial-<node>-<id>`; transfer
+/// ids pass `is_safe_transfer_id`, which never allows a `.` (dot). Finished
+/// files carry a dot extension or an `f-` prefix and never match this.
+fn is_partial_file_name(name: &str) -> bool {
+    name.starts_with("partial-") && !name.contains('.')
+}
+
+/// Removes orphaned partial files left in the blobs tree by a crash (a kill
+/// while a transfer was mid-flight; an in-transfer abandon removes its own
+/// partial via [`FileRx::discard`], but that never runs after a hard exit).
+/// At startup no transfer can be live, so partials on disk are trash. A
+/// finished blob whose user file name started with `partial-` (received from
+/// a peer) must never be swept: sweep only dot-free partial names.
 fn sweep_orphan_partials(blobs_dir: &std::path::Path) {
     fn sweep(dir: &std::path::Path) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -424,7 +455,7 @@ fn sweep_orphan_partials(blobs_dir: &std::path::Path) {
             if path.is_file()
                 && path
                     .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("partial-"))
+                    .is_some_and(|n| is_partial_file_name(&n.to_string_lossy()))
             {
                 let _ = std::fs::remove_file(&path);
             }
@@ -2830,10 +2861,12 @@ impl P2p {
             }
         };
         // unique_path + rename under one lock: two seals finishing at once
-        // must not pick the same free name.
+        // must not pick the same free name. Disk names start with `f-` so a
+        // peer-chosen file name starting with `partial-` can never make a
+        // finished blob look like a staging partial at startup sweep.
         let final_path = {
             let _naming = self.rx_naming.lock().unwrap();
-            let final_path = unique_path(&t.dir, &t.name);
+            let final_path = unique_path(&t.dir, &format!("f-{id}_{}", t.name));
             if std::fs::rename(&t.partial, &final_path).is_err() {
                 drop(_naming);
                 self.rx_finishing.lock().unwrap().remove(&(node_id, id.clone()));
@@ -2843,10 +2876,8 @@ impl P2p {
             }
             final_path
         };
-        let display = final_path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| t.name.clone());
+        // UI sees the clean peer file name, not the on-disk `f-<id>_` prefix.
+        let display = t.name.clone();
         {
             let mut inner = self.inner.lock().unwrap();
             if let Some(peer) = inner.peers.get_mut(&node_id) {
@@ -3477,10 +3508,11 @@ impl P2p {
                         }
                     }
                     targets.dedup();
-                    let payload = self.beacon_json(na.ip_addrs().map(|a| a.to_string()).collect());
-                    let data = payload.to_string();
-                    for t in &targets {
-                        let _ = socket.send_to(data.as_bytes(), *t).await;
+                    if let Some(payload) = self.beacon_json(na.ip_addrs().map(|a| a.to_string()).collect()) {
+                        let data = payload.to_string();
+                        for t in &targets {
+                            let _ = socket.send_to(data.as_bytes(), *t).await;
+                        }
                     }
                 }
             }
@@ -3502,24 +3534,28 @@ impl P2p {
         Ok(())
     }
 
-    fn beacon_json(&self, addrs: Vec<String>) -> Value {
+    fn beacon_json(&self, addrs: Vec<String>) -> Option<Value> {
         self.beacon_json_at(addrs, beacon_now_secs())
     }
 
-    fn beacon_json_at(&self, addrs: Vec<String>, issued_at: u64) -> Value {
+    fn beacon_json_at(&self, addrs: Vec<String>, issued_at: u64) -> Option<Value> {
         let payload = BeaconPayload {
             v: 2,
-            name: self.inner.lock().unwrap().name.clone(),
+            // Never exceed sign_bytes' 64-char name limit on a long device name.
+            name: self.inner.lock().unwrap().name.chars().take(64).collect(),
             node_id: self.node_id().to_string(),
-            addrs,
+            addrs: select_beacon_addrs(addrs),
             issued_at,
         };
-        let sig = HEXLOWER.encode(
-            &self.secret
-                .sign(&payload.sign_bytes().expect("valid local beacon"))
-                .to_bytes(),
-        );
-        serde_json::to_value(SignedBeacon { payload, sig }).expect("beacon serializes")
+        let bytes = match payload.sign_bytes() {
+            Ok(b) => b,
+            Err(e) => {
+                log(&format!("beacon sign skipped: {e}"));
+                return None;
+            }
+        };
+        let sig = HEXLOWER.encode(&self.secret.sign(&bytes).to_bytes());
+        serde_json::to_value(SignedBeacon { payload, sig }).ok()
     }
 
     fn verify_beacon(beacon: &Value) -> Option<(NodeId, BeaconPayload)> {
@@ -5406,15 +5442,12 @@ impl P2p {
                     }));
                     return;
                 }
-                let final_path = unique_path(&t.dir, &t.name);
+                let final_path = unique_path(&t.dir, &format!("f-{id}_{}", t.name));
                 if std::fs::rename(&t.partial, &final_path).is_err() {
                     let _ = std::fs::remove_file(&t.partial);
                     return;
                 }
-                let display = final_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| t.name.clone());
+                let display = t.name.clone();
                 let (ts_eff, name) = {
                     let mut guard = self.inner.lock().unwrap();
                     let inner = &mut *guard;
@@ -6283,7 +6316,15 @@ mod tests {
         assert!(matches!(frames.try_recv(), Ok(Frame::Ack { .. })));
         assert!(matches!(frames2.try_recv(), Ok(Frame::Ack { .. })));
         assert!(!engine.rx_finishing(&a, "s1"));
-        assert_eq!(std::fs::read(engine.blobs_dir.join(a.to_string()).join("s.txt")).unwrap(), b"abcd");
+        let stored_bytes = |peer: NodeId| {
+            let dir = engine.blobs_dir.join(peer.to_string());
+            let files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file()).collect();
+            assert_eq!(files.len(), 1, "one finished file in the peer blob dir");
+            let p = files[0].path();
+            assert!(p.file_name().unwrap().to_string_lossy().starts_with("f-"), "on-disk name carries non-partial prefix");
+            std::fs::read(p).unwrap()
+        };
+        assert_eq!(stored_bytes(a), b"abcd");
 
         // The live path: spawn, then the Ack arrives once the seal is done.
         let b = fake_node_id();
@@ -6295,7 +6336,7 @@ mod tests {
         engine.spawn_file_end(b, "s2".into(), &tx);
         let ack = tokio::time::timeout(Duration::from_secs(10), frames.recv()).await.unwrap();
         assert!(matches!(ack, Some(Frame::Ack { ref id }) if id == "s2"));
-        assert_eq!(std::fs::read(engine.blobs_dir.join(b.to_string()).join("t.txt")).unwrap(), b"xyz");
+        assert_eq!(stored_bytes(b), b"xyz");
 
         // A short file still fails and leaves nothing behind.
         engine.handle_frame(b, Frame::FileBegin {
@@ -6339,7 +6380,12 @@ mod tests {
         engine.handle_frame(b, end(), &tx);
         assert!(engine.rx_files.lock().unwrap().is_empty());
 
-        let read = |n: NodeId| std::fs::read(engine.blobs_dir.join(n.to_string()).join("f.txt")).unwrap();
+        let read = |n: NodeId| {
+            let dir = engine.blobs_dir.join(n.to_string());
+            let files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file()).collect();
+            assert_eq!(files.len(), 1);
+            std::fs::read(files[0].path()).unwrap()
+        };
         assert_eq!(read(a), b"AAAAA");
         assert_eq!(read(b), b"BBB");
 
@@ -8202,7 +8248,7 @@ mod tests {
     async fn nearby_beacons_require_the_advertised_node_signature() {
         let (alice, _alice_rx) = start("alice-beacon-auth").await;
         let (bob, bob_rx) = start("bob-beacon-auth").await;
-        let mut beacon = alice.beacon_json(vec!["127.0.0.1:4444".into()]);
+        let mut beacon = alice.beacon_json(vec!["127.0.0.1:4444".into()]).unwrap();
         let from = "127.0.0.1:1".parse().unwrap();
 
         let mut unsigned = beacon.clone();
@@ -8226,16 +8272,76 @@ mod tests {
         let stale = alice.beacon_json_at(
             vec!["127.0.0.1:4444".into()],
             beacon_now_secs().saturating_sub(BEACON_MAX_AGE_SECS + 1),
-        );
+        )
+        .unwrap();
         bob.hear_beacon(&stale, "127.0.0.1:1".parse().unwrap());
         assert!(!bob.inner.lock().unwrap().nearby.contains_key(&alice.node_id()));
 
         let future = alice.beacon_json_at(
             vec!["127.0.0.1:4444".into()],
             beacon_now_secs().saturating_add(BEACON_FUTURE_SKEW_SECS + 1),
-        );
+        )
+        .unwrap();
         bob.hear_beacon(&future, "127.0.0.1:1".parse().unwrap());
         assert!(!bob.inner.lock().unwrap().nearby.contains_key(&alice.node_id()));
+    }
+
+    #[test]
+    fn select_beacon_addrs_private_v4_first_dedup_and_cap16() {
+        let mut raw = Vec::new();
+        let mut expected_first16 = Vec::new();
+        for i in 1..=20u8 {
+            raw.push(format!("203.0.113.{i}:9000"));
+            raw.push(format!("[2001:db8::{i:x}]:9000"));
+            let priv_addr = format!("10.1.0.{i}:8000");
+            if expected_first16.len() < 16 {
+                expected_first16.push(priv_addr.clone());
+            }
+            raw.push(priv_addr.clone());
+            raw.push(priv_addr); // duplicate must not consume an extra slot
+        }
+        let sel = select_beacon_addrs(raw);
+        assert_eq!(sel.len(), BEACON_MAX_ADDRS);
+        assert_eq!(sel, expected_first16, "private IPv4 only, original order, deduped");
+
+        let mut pub17: Vec<String> = (1..=17u8).map(|i| format!("198.51.100.{i}:1")).collect();
+        pub17.push("198.51.100.1:1".into());
+        assert_eq!(select_beacon_addrs(pub17).len(), BEACON_MAX_ADDRS);
+        assert!(select_beacon_addrs(Vec::new()).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn beacon_with_many_addresses_never_panics_and_signs_valid_payload() {
+        let (alice, _rx) = start("beacon-many-addrs").await;
+        let mut many = Vec::new();
+        for i in 1..=25u8 {
+            many.push(format!("203.0.113.{i}:1111"));
+            many.push(format!("192.168.50.{i}:2222"));
+            many.push(format!("[2001:db8::{i:x}]:3333"));
+        }
+        let a = alice.clone();
+        let b = tokio::spawn(async move { a.beacon_json(many) })
+            .await
+            .expect("beacon task must not panic on >16 addresses")
+            .expect("beacon produced");
+        assert_eq!(b["addrs"].as_array().unwrap().len(), BEACON_MAX_ADDRS);
+        assert!(P2p::verify_beacon(&b).is_some(), "signed beacon must verify");
+        let mut seen_non_priv = false;
+        for s in b["addrs"].as_array().unwrap() {
+            let sa: SocketAddr = s.as_str().unwrap().parse().unwrap();
+            let priv_v4 = matches!(sa.ip(), IpAddr::V4(v4) if v4.is_private());
+            if priv_v4 {
+                assert!(!seen_non_priv, "private IPv4 must sort before non-private");
+            } else {
+                seen_non_priv = true;
+            }
+        }
+
+        // Overlong multibyte name (>64 chars): truncated on char boundary, never panics.
+        alice.inner.lock().unwrap().name = "é".repeat(80);
+        let b2 = alice.beacon_json(vec!["127.0.0.1:4444".into()]).expect("long name still yields beacon");
+        assert_eq!(b2["name"].as_str().unwrap().chars().count(), 64);
+        assert!(P2p::verify_beacon(&b2).is_some());
     }
 
     /// A tokenless beacon tap must not pair by itself: the receiving device
@@ -8249,7 +8355,7 @@ mod tests {
 
         // Bob hears Alice's (tokenless) beacon and taps "Pair".
         let na = alice.endpoint.addr();
-        let beacon = alice.beacon_json(na.ip_addrs().map(|a| a.to_string()).collect());
+        let beacon = alice.beacon_json(na.ip_addrs().map(|a| a.to_string()).collect()).unwrap();
         bob.hear_beacon(&beacon, "127.0.0.1:1".parse().unwrap());
 
         let tap = |bob: Arc<P2p>, alice_id: String| {
@@ -8524,6 +8630,49 @@ mod tests {
         assert!(err.contains("not enough free space"), "{err}");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn received_file_with_partial_prefix_name_survives_restart() {
+        let (alice, alice_rx) = start("partial-name-a").await;
+        let tag = "partial-name-b";
+        let dir_b = temp_dir(tag);
+        let blobs_b = temp_dir(&format!("{tag}-blobs"));
+        let (btx, bob_rx) = std_mpsc::channel();
+        let bob = P2p::start(dir_b.clone(), blobs_b.clone(), Sink::Test(btx)).await.unwrap();
+        bob.set_name("bob".into()).unwrap();
+        pair(&alice, &alice_rx, &bob).await;
+        let aid = alice.node_id().to_string();
+        let bid = bob.node_id().to_string();
+        let (ap, adata) = write_blob(&alice, "src.bin", 40_000);
+        alice.send_file(&bid, &ap, "partial-report.txt", "").unwrap();
+        let on_bob = wait_for(&bob_rx, 30, |e| e["kind"] == "message" && e["file"]["name"] == "partial-report.txt");
+        assert_eq!(on_bob["file"]["name"], "partial-report.txt", "clean display name, no on-disk prefix");
+        wait_for(&alice_rx, 10, |e| e["kind"] == "file-progress" && e["done"] == true);
+
+        bob.close().await;
+        drop(bob);
+        drop(bob_rx);
+
+        let (btx2, _bob_rx2) = std_mpsc::channel();
+        let bob2 = P2p::start(dir_b.clone(), blobs_b.clone(), Sink::Test(btx2)).await.unwrap();
+        let view = bob2.messages(&aid, 50).unwrap();
+        assert_eq!(view.len(), 1, "message row still present");
+        assert_eq!(view[0]["file"]["name"], "partial-report.txt");
+        let path = view[0]["file"]["path"].as_str().unwrap();
+        assert!(std::path::Path::new(path).is_file(), "finished blob file still on disk after restart");
+        assert_eq!(std::fs::read(path).unwrap(), adata);
+        bob2.close().await;
+    }
+
+    #[test]
+    fn partial_file_name_filter_only_matches_dot_free_staging_names() {
+        assert!(is_partial_file_name("partial-abc123"));
+        assert!(is_partial_file_name("partial-a1b2-abc-DEF_9"));
+        assert!(!is_partial_file_name("partial-report.txt"));
+        assert!(!is_partial_file_name("partial-.hidden"));
+        assert!(!is_partial_file_name("partial-archive.tar.gz"));
+        assert!(!is_partial_file_name("f-partial-report.txt"));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_crash_orphaned_partial_is_swept_at_start() {
         // #606: only an in-transfer abandon removes a partial
@@ -8538,12 +8687,18 @@ mod tests {
         std::fs::write(peer_dir.join("partial-deadbeef-crash"), b"junk").unwrap();
         std::fs::write(blobs.join("partial-root"), b"junk").unwrap();
         std::fs::write(peer_dir.join("1234_kept.bin"), b"keep").unwrap();
+        std::fs::write(peer_dir.join("partial-report.txt"), b"legacy finished").unwrap();
         let (tx, _rx) = std_mpsc::channel();
         let a = P2p::start(temp_dir(tag), blobs.clone(), Sink::Test(tx)).await.unwrap();
         assert!(!peer_dir.join("partial-crash").exists(), "1:1 orphan partial swept");
         assert!(!peer_dir.join("partial-deadbeef-crash").exists(), "group orphan partial swept");
         assert!(!blobs.join("partial-root").exists(), "root-level stray swept");
         assert_eq!(std::fs::read(peer_dir.join("1234_kept.bin")).unwrap(), b"keep", "finished blob survives");
+        assert_eq!(
+            std::fs::read(peer_dir.join("partial-report.txt")).unwrap(),
+            b"legacy finished",
+            "a dot-bearing file name starting with partial- is never swept"
+        );
         a.close().await;
     }
 

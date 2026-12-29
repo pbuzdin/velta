@@ -21,7 +21,8 @@
 // --wasm-opt   optimize the copied wasm in place with binaryen (pass a path,
 //              or bare to use the $PATH one); deploy dists want this (~30 MB
 //              no-opt → ~18.5 MB -Os)
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -74,9 +75,17 @@ or build locally:          packages/velta-wasm/README.md (wasm-pack)`)
   process.exit(2)
 }
 
-// 1. App tree as-is. The dist differs from app/ only by the added files and
-//    the index.html patches below, so a plain copy is the whole transform.
-cpSync(appRoot, outDir, { recursive: true })
+// 1. App tree, minus source-only assets. The dist differs from app/ only by
+//    the dropped files, the minified JS/CSS (step 4c) and the added files and
+//    index.html patches below.
+//    icons/velta-logo-src.png is the 1024px master that tools/generate-icons.py
+//    renders the shipped icons from; nothing in app/ loads it at runtime.
+//    icons/icon.svg is the traced vector source for the native icon sets.
+const SOURCE_ONLY = ['icons/velta-logo-src.png', 'icons/icon.svg']
+const sourceOnly = new Set(SOURCE_ONLY.map((f) => join(appRoot, f)))
+cpSync(appRoot, outDir, { recursive: true, filter: (src) => !sourceOnly.has(src) })
+// A rebuild into an older dist must not keep a previously copied source file.
+for (const f of SOURCE_ONLY) rmSync(join(outDir, f), { force: true })
 
 // 2. Wasm core assets (glue + binary only; .d.ts/package.json are dev-only).
 mkdirSync(join(outDir, 'wasm'), { recursive: true })
@@ -163,6 +172,66 @@ if (!existsSync(shimSrc) || !existsSync(join(outDir, 'webxdc-host', 'sw-route.js
   process.exit(2)
 }
 cpSync(shimSrc, join(outDir, 'webxdc-shim.js'))
+
+// 4c. Minify the copied JS/CSS in the dist only (app/ stays readable source).
+//     esbuild comes from velta-app/node_modules like build-tauri-frontend.mjs;
+//     when that is missing (PWA workflow jobs do not run npm ci there) fetch
+//     the exact version pinned in velta-app/package-lock.json into a cache dir.
+//     transform() never bundles and keeps each file's module/script shape;
+//     top-level names stay as they are, so classic scripts that publish
+//     globals (ui-scale, chat-appearance, boot-net) keep working.
+//     pwa-config.js is also skipped: pwa-web.yml and e2e-pwa-onboarding.mjs
+//     match its exact formatting (and self-hosters edit it by hand).
+//     vendor/ is left byte-identical: those bundles are already minified and
+//     carry license headers (sjcl, Mediabunny) that must ship unchanged.
+async function loadEsbuild() {
+  const req = createRequire(join(repoRoot, 'velta-app', 'package.json'))
+  try { return req('esbuild') } catch {}
+  const lock = JSON.parse(readFileSync(join(repoRoot, 'velta-app', 'package-lock.json'), 'utf8'))
+  const version = lock.packages?.['node_modules/esbuild']?.version
+  if (!version) {
+    console.error('FAIL: esbuild is not installed and velta-app/package-lock.json does not pin it')
+    process.exit(2)
+  }
+  const cache = join(repoRoot, 'build', 'pwa-esbuild')
+  const cached = createRequire(join(cache, 'package.json'))
+  try { return cached('esbuild') } catch {}
+  console.log('esbuild not in velta-app/node_modules - installing esbuild@' + version + ' into ' + cache)
+  mkdirSync(cache, { recursive: true })
+  try {
+    execFileSync('npm', ['install', '--prefix', cache, '--no-fund', '--no-audit', '--no-save', '--no-package-lock', 'esbuild@' + version], { stdio: 'inherit' })
+    return cached('esbuild')
+  } catch (e) {
+    console.error('FAIL: could not load or install esbuild (' + e.message + '); run: npm ci --prefix velta-app')
+    process.exit(2)
+  }
+}
+{
+  const esbuild = await loadEsbuild()
+  const targets = [...walk(outDir)]
+    .map((p) => relative(outDir, p).replaceAll('\\', '/'))
+    .filter((f) => (f.endsWith('.js') || f.endsWith('.css')) && !f.startsWith('wasm/') && !f.startsWith('vendor/') && f !== 'pwa-config.js')
+    .sort()
+  let before = 0
+  let after = 0
+  for (const f of targets) {
+    const path = join(outDir, f)
+    const src = readFileSync(path, 'utf8')
+    const loader = f.endsWith('.css') ? 'css' : 'js'
+    let out
+    try {
+      out = (await esbuild.transform(src, { loader, minify: true, legalComments: 'inline', target: ['es2022', 'chrome109', 'safari16'], logLevel: 'silent' })).code
+    } catch (e) {
+      console.error('FAIL: esbuild could not minify ' + f + ': ' + e.message)
+      process.exit(2)
+    }
+    before += Buffer.byteLength(src)
+    // Never grow a file that is already minified.
+    if (Buffer.byteLength(out) < Buffer.byteLength(src)) writeFileSync(path, out)
+    after += statSync(path).size
+  }
+  console.log('minified ' + targets.length + ' JS/CSS files: ' + (before / 1024).toFixed(1) + ' KB -> ' + (after / 1024).toFixed(1) + ' KB')
+}
 
 // 5. Service worker: precache the whole dist (app shell + wasm). Version is a
 //    content hash of everything but the SW itself, so a redeploy invalidates

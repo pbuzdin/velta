@@ -28,3 +28,17 @@ test("#202/#916 desktop sidecar never puts the DEK in the child env or argv", ()
   assert.match(spawn, /send_db_key\(&mut stdin, key\.as_deref\(\)\)/);
   assert.doesNotMatch(spawn, /install_env|set_var/);
 });
+
+test("#916/A3 rpc-shim hands the DEK to core in memory, never set_var", () => {
+  const shim = (p) => readFileSync(new URL(`../velta-kmp/native/rpc-shim/src/${p}`, import.meta.url), "utf8");
+  for (const f of ["lib.rs", "main.rs", "dash_host.rs", "loop_host.rs"]) {
+    assert.doesNotMatch(shim(f), /set_var\(\s*"VELTA_DB_KEY"/, `${f} writes VELTA_DB_KEY`);
+  }
+  const shimLib = shim("lib.rs");
+  assert.match(shimLib, /deltachat::accounts::set_velta_db_key\(core_key\)/);
+  assert.match(shimLib, /std::env::remove_var\("VELTA_DB_KEY"\)/);
+  for (const f of ["dash_host.rs", "loop_host.rs"]) {
+    assert.doesNotMatch(shim(f), /env::var\("VELTA_DB_KEY"\)/, `${f} still reads env key`);
+    assert.match(shim(f), /crate::session_db_key\(\)\?/);
+  }
+});

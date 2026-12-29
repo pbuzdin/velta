@@ -17,13 +17,42 @@ const body = (src, head) => {
   return src.slice(from, src.indexOf("\n}\n", from));
 };
 
-test("boot_transports uses the app handle and boots proxy, then WebSocket", () => {
+test("boot_transports uses the app handle and boots WebSocket first, then one proxy pass", () => {
   const boots = body(sidecar, "async fn boot_transports(app: &tauri::AppHandle)");
   const host = boots.indexOf("Host::from_app(app)");
-  const proxy = boots.indexOf("crate::proxy::boot_now(&host)");
   const ws = boots.indexOf("crate::ws_transport::boot_now(&host)");
-  assert.ok(host > 0 && proxy > host && ws > proxy);
+  const proxy = boots.indexOf("crate::proxy::boot_now(&host)");
+  assert.ok(host > 0 && ws > host && proxy > ws, "WS listener before proxy pass");
+  assert.equal(
+    proxy,
+    boots.lastIndexOf("crate::proxy::boot_now(&host)"),
+    "one proxy pass after WS boot, no pre-WS pass and no second Windows pass",
+  );
   assert.match(boots, /timeout\(TRANSPORT_BOOT_TIMEOUT, boots\)/);
+});
+
+test("proxy keeper serializes passes and never clears a saved active transport's velta-ws URL", () => {
+  const proxyRs = rs("proxy.rs");
+  const apply = body(proxyRs, "pub(super) async fn apply_proxy()");
+  const lock = apply.indexOf("APPLY.lock().await");
+  assert.ok(lock >= 0 && lock < apply.indexOf("platform::account_ids().await"), "APPLY lock taken first");
+  assert.match(
+    apply,
+    /None if ours => \{[\s\S]*!detached && keep_unbooted_ws\(&cur, ws_saved_active\)[\s\S]*set_config\(id, "proxy_url", None\)/,
+  );
+  assert.match(
+    proxyRs,
+    /fn keep_unbooted_ws\(cur: &str, ws_saved_active: bool\) -> bool \{\s*cur\.starts_with\(crate::ws_transport::OURS\) && ws_saved_active\s*\}/,
+  );
+  assert.match(rs("ws_transport.rs"), /pub fn saved_active\(app: &crate::Host\) -> bool \{\s*store::active_id\(&app::load\(app\)\)\.is_some\(\)\s*\}/);
+});
+
+test("Android core boot boots the WS transport before starting the proxy keeper", () => {
+  const ensure = lib.slice(lib.indexOf("fn ensure_android_core"), lib.indexOf("async fn android_core_tx"));
+  const ws = ensure.indexOf("ws_transport::boot_now(&Host::current()).await");
+  const proxy = ensure.indexOf("proxy::boot(&Host::current())");
+  const reapply = ensure.indexOf("proxy::reapply_proxy().await");
+  assert.ok(ws > 0 && proxy > ws && reapply > proxy, "ws boot_now -> proxy boot -> awaited reapply");
 });
 
 for (const cmd of ["unlock_with_pin", "unlock_with_hello"]) {

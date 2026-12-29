@@ -61,6 +61,11 @@ static WORKER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
 static LIVE: Mutex<Option<mpsc::UnboundedSender<String>>> = Mutex::new(None);
 
+/// Session's DEK in `x'<64 hex>'` form for the shim's own attachment-key
+/// readers (Dash, Loop, `readBlob`). Held in memory, never `VELTA_DB_KEY`
+/// in the environment; cleared by `stop_core`.
+static SESSION_DB_KEY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
 #[cfg(target_os = "android")]
 static VM: Mutex<Option<JavaVM>> = Mutex::new(None);
 #[cfg(target_os = "android")]
@@ -204,9 +209,10 @@ fn worker_main(
 /// Opens one session. Returns 1, or -1 (generic) / -3 (`Accounts::new`).
 /// A session that is already serving returns 1 without a second `Accounts`.
 ///
-/// `db_key` is the 64-hex database-encryption DEK. The vendored core reads
-/// `VELTA_DB_KEY` when accounts open (patch #20). Set it here, before the
-/// worker exists. Empty string = keyless (upstream behavior).
+/// `db_key` is the 64-hex database-encryption DEK. It is handed to the core
+/// in memory (`deltachat::accounts::set_velta_db_key`, patch #20) before the
+/// worker exists — never written to `VELTA_DB_KEY` in this process's
+/// environment. Empty string = keyless (upstream behavior).
 /// The three entry points `main.rs` (#424) drives. `pub` because the bin is
 /// a separate crate from the lib; not part of any external API contract.
 #[doc(hidden)]
@@ -219,8 +225,9 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
         let _ = prev.join();
     }
     // Never inherit a key from an earlier session in this process: a start
-    // that runs keyless must not see the previous start's VELTA_DB_KEY.
-    set_core_env(None);
+    // that runs keyless must not see the previous session's key or an
+    // inherited VELTA_DB_KEY.
+    set_core_key(None);
     let mut blobs_done = false;
     if !db_key.is_empty() {
         // One canonical DEK form: bare hex and `x'hex'` both accepted here,
@@ -242,7 +249,7 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
         if prep.use_key {
             // A database that could not be re-keyed yet keeps the whole
             // session on the legacy key (databases and attachments alike).
-            set_core_env(Some(prep.key_override.as_deref().unwrap_or(&hex)));
+            set_core_key(Some(prep.key_override.as_deref().unwrap_or(&hex)));
         } else {
             crate::log("running keyless this start; retrying migration next boot");
         }
@@ -272,14 +279,21 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
     }
 }
 
-/// Signals the session to end. Idempotent. Does not join: the next
-/// `start_core` joins the worker so this call stays non-blocking (#224).
-/// The only writer of `VELTA_DB_KEY` in this process.
-fn set_core_env(hex: Option<&str>) {
-    match hex {
-        Some(h) => std::env::set_var("VELTA_DB_KEY", db_key::core_env_key(h)),
-        None => std::env::remove_var("VELTA_DB_KEY"),
-    }
+/// Installs (or with `None` clears) the session's core DB key in memory via
+/// patch #20's `set_velta_db_key` and in `SESSION_DB_KEY` for the shim's own
+/// attachment-key providers. Never writes the DEK to `VELTA_DB_KEY` in the
+/// process environment (`--db-key-stdin` goal, A3).
+fn set_core_key(hex: Option<&str>) {
+    let core_key = hex.map(db_key::core_env_key);
+    *SESSION_DB_KEY.write().unwrap_or_else(|e| e.into_inner()) = core_key.clone();
+    deltachat::accounts::set_velta_db_key(core_key);
+    std::env::remove_var("VELTA_DB_KEY");
+}
+
+/// Session DEK in core form (`x'<64 hex>'`) for Dash, Loop and `readBlob`.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn session_db_key() -> Option<String> {
+    SESSION_DB_KEY.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[doc(hidden)]
@@ -292,8 +306,8 @@ pub fn stop_core() -> i32 {
     if let Ok(mut live) = LIVE.lock() {
         *live = None;
     }
-    // Do not leave the DEK in the process environment after the core stops.
-    set_core_env(None);
+    // Do not keep the DEK in memory (or inherited env) after the core stops.
+    set_core_key(None);
     0
 }
 
@@ -605,7 +619,7 @@ const MAX_READ_BLOB_BYTES: u64 = 32 * 1024 * 1024;
 /// Plaintext of a blob: core seals attachments at rest under the session
 /// key (VLTA), so the UI cannot hand the raw file to an image decoder.
 /// Legacy plaintext files pass through. None when unreadable, sealed under
-/// another key, or over the cap. `db_key` is the session's `VELTA_DB_KEY`.
+/// another key, or over the cap. `db_key` is the session's core-form DEK.
 #[cfg(any(target_os = "android", test))]
 fn read_blob(path: &std::path::Path, db_key: Option<&str>) -> Option<Vec<u8>> {
     let key = db_key.and_then(|raw| velta_attachment::AttachmentKey::from_db_key(raw).ok().flatten());
@@ -628,10 +642,88 @@ pub extern "system" fn Java_org_velta_kmp_core_RpcShim_readBlob<'local>(
         Ok(s) => s.into(),
         Err(_) => return std::ptr::null_mut(),
     };
-    let db_key = std::env::var("VELTA_DB_KEY").ok();
+    let db_key = session_db_key();
     match read_blob(std::path::Path::new(&path), db_key.as_deref()).and_then(|b| env.byte_array_from_slice(&b).ok()) {
         Some(arr) => arr.into_raw(),
         None => std::ptr::null_mut(),
+    }
+}
+
+/// Streaming counterpart to `read_blob` for non-image consumers (save, open,
+/// video, audio). `AttachmentReader` verifies each VLTA chunk's AES-GCM tag
+/// while `std::io::copy` streams to a temp file beside `dst`, so memory use is
+/// one chunk regardless of blob size and the 32 MiB `read_blob` cap does not
+/// apply. Plaintext files pass through. `dst` is replaced only by atomic
+/// rename after a complete verified read; on failure `dst` is left untouched
+/// and the partial temp file is removed.
+#[cfg(any(target_os = "android", test))]
+fn unseal_blob_to_file(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    db_key: Option<&str>,
+) -> anyhow::Result<()> {
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let key = db_key.and_then(|raw| {
+        velta_attachment::AttachmentKey::from_db_key(raw)
+            .ok()
+            .flatten()
+    });
+    let mut reader = velta_attachment::AttachmentReader::open(src, key.as_ref())
+        .map_err(|e| anyhow::anyhow!("open attachment: {e:#}"))?;
+    let expected = reader.len();
+    let dir = dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(
+        ".unseal-{}-{}.part",
+        std::process::id(),
+        NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let work = |reader: &mut velta_attachment::AttachmentReader| -> anyhow::Result<()> {
+        let mut out = std::fs::File::create(&tmp)?;
+        let written = std::io::copy(reader, &mut out)?;
+        if written != expected {
+            anyhow::bail!("short attachment read: {written} of {expected} bytes");
+        }
+        out.sync_all()?;
+        drop(out);
+        std::fs::rename(&tmp, dst)?;
+        Ok(())
+    };
+    let result = work(&mut reader);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// JNI: `RpcShim.unsealBlobToFile(src, dst) -> Boolean` — see [unseal_blob_to_file].
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_velta_kmp_core_RpcShim_unsealBlobToFile<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    src: JString<'local>,
+    dst: JString<'local>,
+) -> jni::sys::jboolean {
+    let Ok(src) = env.get_string(&src) else {
+        return 0;
+    };
+    let Ok(dst) = env.get_string(&dst) else {
+        return 0;
+    };
+    let src_str: String = src.into();
+    let dst_str: String = dst.into();
+    let db_key = std::env::var("VELTA_DB_KEY").ok();
+    match unseal_blob_to_file(
+        std::path::Path::new(&src_str),
+        std::path::Path::new(&dst_str),
+        db_key.as_deref(),
+    ) {
+        Ok(()) => 1,
+        Err(_) => 0,
     }
 }
 
@@ -659,6 +751,156 @@ mod tests {
         assert_eq!(read_blob(&sealed, Some(&env_key)).as_deref(), Some(&data[..]));
         assert_eq!(read_blob(&plain, Some(&env_key)).as_deref(), Some(&data[..]));
         assert_eq!(read_blob(&sealed, None), None, "sealed blob must fail closed without the key");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn seal_test_blob(
+        dir: &std::path::Path,
+        name: &str,
+        data: &[u8],
+        hex: &str,
+    ) -> (std::path::PathBuf, String) {
+        let key = velta_attachment::AttachmentKey::from_db_key(&format!("x'{hex}'"))
+            .unwrap()
+            .unwrap();
+        let sealed = dir.join(name);
+        let mut f = std::fs::File::create(&sealed).expect("create sealed");
+        velta_attachment::encrypt(&key, &mut &data[..], data.len() as u64, &mut f).expect("seal");
+        drop(f);
+        (sealed, format!("x'{hex}'"))
+    }
+
+    fn no_part_files(dir: &std::path::Path) -> bool {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".part"))
+    }
+
+    #[test]
+    fn unseal_to_file_streams_blobs_above_readblob_cap() {
+        let dir =
+            std::env::temp_dir().join(format!("velta-shim-unseal-big-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let n = (MAX_READ_BLOB_BYTES + 64 * 1024) as usize;
+        let data: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+        let (sealed, env_key) = seal_test_blob(&dir, "big.bin", &data, &"c".repeat(64));
+
+        assert_eq!(
+            read_blob(&sealed, Some(&env_key)),
+            None,
+            "blob exceeds readBlob's RAM cap"
+        );
+        let dst = dir.join("out").join("unsealed.bin");
+        unseal_blob_to_file(&sealed, &dst, Some(&env_key))
+            .expect("streaming unseal succeeds above cap");
+        assert_eq!(std::fs::read(&dst).unwrap(), data);
+        assert!(no_part_files(&dir.join("out")));
+
+        // Plaintext blobs and empty files pass through byte-exact.
+        let plain = dir.join("plain.bin");
+        std::fs::write(&plain, b"plain bytes").unwrap();
+        let plain_dst = dir.join("plain-out.bin");
+        unseal_blob_to_file(&plain, &plain_dst, Some(&env_key)).unwrap();
+        assert_eq!(std::fs::read(&plain_dst).unwrap(), b"plain bytes");
+        let empty_dst = dir.join("empty-out.bin");
+        std::fs::write(&plain, b"").unwrap();
+        unseal_blob_to_file(&plain, &empty_dst, None).unwrap();
+        assert_eq!(std::fs::metadata(&empty_dst).unwrap().len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unseal_to_file_fails_closed_without_leaving_or_overwriting_dst() {
+        let dir =
+            std::env::temp_dir().join(format!("velta-shim-unseal-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sealed, _) =
+            seal_test_blob(&dir, "sealed.bin", b"secret voice message", &"c".repeat(64));
+        let wrong_key = format!("x'{}'", "d".repeat(64));
+
+        let existing = dir.join("existing.out");
+        std::fs::write(&existing, b"KEEP").unwrap();
+        assert!(
+            unseal_blob_to_file(&sealed, &existing, None).is_err(),
+            "sealed blob with no key fails"
+        );
+        assert_eq!(
+            std::fs::read(&existing).unwrap(),
+            b"KEEP",
+            "existing dst not overwritten"
+        );
+        assert!(
+            unseal_blob_to_file(&sealed, &existing, Some(&wrong_key)).is_err(),
+            "wrong key fails"
+        );
+        assert_eq!(std::fs::read(&existing).unwrap(), b"KEEP");
+
+        let fresh = dir.join("fresh.out");
+        assert!(unseal_blob_to_file(&sealed, &fresh, None).is_err());
+        assert!(!fresh.exists(), "no dst file created on failure");
+        assert!(no_part_files(&dir), "no .part temp files left behind");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unseal_to_file_cleans_partial_temp_when_last_or_middle_chunk_fails() {
+        let dir =
+            std::env::temp_dir().join(format!("velta-shim-unseal-tamper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (probe, env_key) = seal_test_blob(&dir, "probe.bin", b"tiny", &"c".repeat(64));
+        let probe_bytes = std::fs::read(&probe).unwrap();
+        let chunk_len = u32::from_be_bytes(probe_bytes[8..12].try_into().unwrap()) as usize;
+
+        let data: Vec<u8> = (0..(2 * chunk_len + 4096))
+            .map(|i| (i % 239) as u8)
+            .collect();
+        let (sealed, _) = seal_test_blob(&dir, "multi.bin", &data, &"c".repeat(64));
+        let good = std::fs::read(&sealed).unwrap();
+
+        // Corrupt inside the second chunk so chunk 1 already streamed to temp before failure.
+        let second_chunk_off = 128 + chunk_len + 28;
+        let mut bad_mid = good.clone();
+        bad_mid[second_chunk_off + 4] ^= 0xff;
+        std::fs::write(&sealed, &bad_mid).unwrap();
+        let dst = dir.join("mid.out");
+        assert!(
+            unseal_blob_to_file(&sealed, &dst, Some(&env_key)).is_err(),
+            "corrupt second chunk fails"
+        );
+        assert!(!dst.exists(), "partial dst not published");
+        assert!(
+            no_part_files(&dir),
+            "partial temp cleaned after mid-stream auth failure"
+        );
+
+        // Corrupt final byte (last chunk tag) on a fresh target.
+        let mut bad_tail = good.clone();
+        let last = bad_tail.len() - 1;
+        bad_tail[last] ^= 0xff;
+        std::fs::write(&sealed, &bad_tail).unwrap();
+        let dst2 = dir.join("tail.out");
+        assert!(
+            unseal_blob_to_file(&sealed, &dst2, Some(&env_key)).is_err(),
+            "corrupt last tag fails"
+        );
+        assert!(!dst2.exists());
+        assert!(no_part_files(&dir));
+
+        // Truncated ciphertext fails cleanly too.
+        std::fs::write(&sealed, &good[..good.len() - 17]).unwrap();
+        let dst3 = dir.join("trunc.out");
+        assert!(
+            unseal_blob_to_file(&sealed, &dst3, Some(&env_key)).is_err(),
+            "truncated file fails"
+        );
+        assert!(!dst3.exists());
+        assert!(no_part_files(&dir));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -750,14 +992,17 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    /// CB2: the key must not outlive the session that set it.
+    /// CB2: the key must not outlive the session that set it, and never
+    /// sits in the process environment during or after the session.
     #[test]
-    fn core_env_key_does_not_leak_between_sessions() {
+    fn session_key_does_not_leak_to_env_or_between_sessions() {
         let hex = "ab".repeat(32);
-        set_core_env(Some(&hex));
-        assert_eq!(std::env::var("VELTA_DB_KEY").unwrap(), format!("x'{hex}'"));
+        set_core_key(Some(&hex));
+        assert_eq!(session_db_key().as_deref(), Some(format!("x'{hex}'").as_str()));
+        assert!(std::env::var("VELTA_DB_KEY").is_err(), "session key written to env");
         assert_eq!(stop_core(), 0);
-        assert!(std::env::var("VELTA_DB_KEY").is_err(), "stop_core left the key behind");
+        assert!(session_db_key().is_none(), "stop_core left the session key behind");
+        assert!(std::env::var("VELTA_DB_KEY").is_err(), "stop_core left env key behind");
     }
 
     fn tmp_root(tag: &str) -> std::path::PathBuf {
