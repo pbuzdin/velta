@@ -749,15 +749,17 @@ impl Xfer {
             .context("binding transfer endpoint")?;
         std::fs::create_dir_all(&dir)?;
         let offers_file = dir.join("offers.json");
-        if key.is_none() && velta_attachment::is_encrypted(&offers_file).unwrap_or(false) {
-            bail!("transfer offers are sealed and no key is available");
-        }
         if app_locked() {
             bail!("transfer storage is locked");
         }
+        let offers_encrypted = velta_attachment::is_encrypted(&offers_file).context("inspecting dash offers store")?;
+        if offers_encrypted && key.is_none() {
+            bail!("transfer offers are sealed and no key is available");
+        }
         let offers = match read_private(&offers_file, key.as_ref()) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
-            Err(_) => HashMap::new(),
+            Ok(b) => serde_json::from_slice(&b).context("parsing dash offers store")?,
+            Err(e) if is_not_found_io(&e) => HashMap::new(),
+            Err(e) => return Err(e).context("reading dash offers store"),
         };
         clean_parts(&dir.join("part"), PART_MAX_AGE);
         let x = Arc::new(Xfer {
@@ -1300,29 +1302,43 @@ pub struct XferState {
     inner: tokio::sync::Mutex<Option<Arc<Xfer>>>,
 }
 
+fn is_not_found_io(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// The endpoint's secret key: sealed under the attachment key when the
 /// profile has one (older plaintext keys are re-sealed), otherwise a
 /// plaintext file readable only by this user. A sealed key file is never
-/// replaced by a new keyless file when no key is available.
+/// replaced by a new keyless file when no key is available, and read or
+/// decode errors on an existing key fail closed instead of minting a new one.
 fn load_or_create_key(dir: &Path, key: Option<&AttachmentKey>) -> Result<SecretKey> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join("identity.key");
-    if key.is_none() && velta_attachment::is_encrypted(&path).unwrap_or(false) {
+    if app_locked() {
+        bail!("transfer storage is locked");
+    }
+    let sealed = velta_attachment::is_encrypted(&path).context("inspecting dash identity key")?;
+    if sealed && key.is_none() {
         bail!("transfer identity is sealed and no key is available");
     }
-    if let Ok(raw) = read_private(&path, key) {
-        if let Ok(b) = HEXLOWER.decode(String::from_utf8_lossy(&raw).trim().as_bytes()) {
-            if let Ok(b) = <[u8; 32]>::try_from(b) {
-                let sealed = velta_attachment::is_encrypted(&path).unwrap_or(false);
-                if key.is_some() && !sealed {
-                    write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
-                }
-                return Ok(SecretKey::from_bytes(&b));
-            }
+    let raw = match read_private(&path, key) {
+        Ok(raw) => Some(raw),
+        Err(e) if is_not_found_io(&e) => None,
+        Err(e) => return Err(e).context("reading dash identity key"),
+    };
+    if let Some(raw) = raw {
+        let b = HEXLOWER
+            .decode(String::from_utf8_lossy(&raw).trim().as_bytes())
+            .context("decoding dash identity key")?;
+        let b: [u8; 32] = <[u8; 32]>::try_from(b.as_slice())
+            .map_err(|_| anyhow::anyhow!("dash identity key must be 32 bytes"))?;
+        if key.is_some() && !sealed {
+            write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
         }
+        return Ok(SecretKey::from_bytes(&b));
     }
-    // Missing, unreadable (sealed under a key we no longer have) or corrupt:
-    // a new node id. Open tickets then fail over to email.
+    // Only a missing identity file gets a fresh key.
     let b: [u8; 32] = random_bytes();
     write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
     Ok(SecretKey::from_bytes(&b))
@@ -2489,5 +2505,52 @@ mod tests {
         assert_eq!(std::fs::read(out).unwrap(), bytes);
         r.close().await;
         a.close().await;
+    }
+
+    #[test]
+    fn locked_wrong_key_and_corrupt_identity_never_overwrite_key_file() {
+        let dir = tmp("identity-strict-errors");
+        let k = akey(0x55);
+        let secret = load_or_create_key(&dir, Some(&k)).unwrap();
+        let id_path = dir.join("identity.key");
+        let sealed_bytes = std::fs::read(&id_path).unwrap();
+        assert!(velta_attachment::is_encrypted(&id_path).unwrap());
+
+        assert!(load_or_create_key(&dir, None).is_err());
+        assert_eq!(std::fs::read(&id_path).unwrap(), sealed_bytes);
+
+        assert!(load_or_create_key(&dir, Some(&akey(0x66))).is_err());
+        assert_eq!(std::fs::read(&id_path).unwrap(), sealed_bytes);
+
+        assert_eq!(load_or_create_key(&dir, Some(&k)).unwrap().public(), secret.public());
+
+        // Corrupt plaintext key file: decode fails closed, never regenerated over.
+        let plain_dir = tmp("identity-corrupt-hex");
+        let plain_path = plain_dir.join("identity.key");
+        std::fs::write(&plain_path, b"not-hex-key").unwrap();
+        assert!(load_or_create_key(&plain_dir, Some(&k)).is_err());
+        assert_eq!(std::fs::read(&plain_path).unwrap(), b"not-hex-key");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn offers_store_errors_fail_closed_without_overwriting() {
+        let k = akey(0x31);
+
+        let sealed_dir = tmp("offers-wrong-key");
+        write_private(&sealed_dir.join("offers.json"), b"{}", Some(&k)).unwrap();
+        let sealed_bytes = std::fs::read(sealed_dir.join("offers.json")).unwrap();
+        assert!(Xfer::start(skey(), None, sealed_dir.clone(), Some(akey(0x32))).await.is_err());
+        assert_eq!(std::fs::read(sealed_dir.join("offers.json")).unwrap(), sealed_bytes);
+        assert!(Xfer::start(skey(), None, sealed_dir.clone(), None).await.is_err());
+        assert_eq!(std::fs::read(sealed_dir.join("offers.json")).unwrap(), sealed_bytes);
+
+        let corrupt_dir = tmp("offers-corrupt-json");
+        std::fs::write(corrupt_dir.join("offers.json"), b"{broken").unwrap();
+        assert!(Xfer::start(skey(), None, corrupt_dir.clone(), Some(k.clone())).await.is_err());
+        assert_eq!(std::fs::read(corrupt_dir.join("offers.json")).unwrap(), b"{broken");
+
+        let empty_dir = tmp("offers-missing-ok");
+        let x = Xfer::start(skey(), None, empty_dir.clone(), Some(k)).await.unwrap();
+        x.close().await;
     }
 }
