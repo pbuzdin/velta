@@ -169,7 +169,7 @@ impl Accounts {
         // but do not return an error if account is passphare-protected.
         // Velta patch #20 (#178): a fresh database is encrypted at creation
         // when the app provides a raw key (empty = upstream behavior).
-        let velta_db_key = std::env::var("VELTA_DB_KEY").unwrap_or_default();
+        let velta_db_key = velta_attachment::sql_key();
         ctx.open(velta_db_key).await?;
 
         self.accounts.insert(account_config.id, ctx);
@@ -842,7 +842,7 @@ impl Config {
             // but do not return an error if account is passphare-protected.
             // Velta patch #20 (#178): open with the app-provided raw key when
             // one is set (empty = upstream plaintext behavior).
-            let velta_db_key = std::env::var("VELTA_DB_KEY").unwrap_or_default();
+            let velta_db_key = velta_attachment::sql_key();
             ctx.open(velta_db_key).await?;
 
             accounts.insert(account_config.id, ctx);

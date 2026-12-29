@@ -205,8 +205,9 @@ fn worker_main(
 /// A session that is already serving returns 1 without a second `Accounts`.
 ///
 /// `db_key` is the 64-hex database-encryption DEK. The vendored core reads
-/// `VELTA_DB_KEY` when accounts open (patch #20). Set it here, before the
-/// worker exists. Empty string = keyless (upstream behavior).
+/// the in-memory key slot (`velta_attachment::sql_key`) when accounts open
+/// (patch #20). Set it here, before the worker exists. Empty string = keyless
+/// (upstream behavior).
 /// The three entry points `main.rs` (#424) drives. `pub` because the bin is
 /// a separate crate from the lib; not part of any external API contract.
 #[doc(hidden)]
@@ -219,7 +220,7 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
         let _ = prev.join();
     }
     // Never inherit a key from an earlier session in this process: a start
-    // that runs keyless must not see the previous start's VELTA_DB_KEY.
+    // that runs keyless must not see the previous start's slot or env key.
     set_core_env(None);
     let mut blobs_done = false;
     if !db_key.is_empty() {
@@ -274,12 +275,10 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
 
 /// Signals the session to end. Idempotent. Does not join: the next
 /// `start_core` joins the worker so this call stays non-blocking (#224).
-/// The only writer of `VELTA_DB_KEY` in this process.
+/// Sets or clears the session SQLCipher key in the shared in-memory slot;
+/// scrubs `VELTA_DB_KEY` from the process environment on every call.
 fn set_core_env(hex: Option<&str>) {
-    match hex {
-        Some(h) => std::env::set_var("VELTA_DB_KEY", db_key::core_env_key(h)),
-        None => std::env::remove_var("VELTA_DB_KEY"),
-    }
+    velta_attachment::set_sql_key(hex.map(db_key::core_env_key));
 }
 
 #[doc(hidden)]
@@ -628,7 +627,7 @@ pub extern "system" fn Java_org_velta_kmp_core_RpcShim_readBlob<'local>(
         Ok(s) => s.into(),
         Err(_) => return std::ptr::null_mut(),
     };
-    let db_key = std::env::var("VELTA_DB_KEY").ok();
+    let db_key = velta_attachment::sql_key_opt();
     match read_blob(std::path::Path::new(&path), db_key.as_deref()).and_then(|b| env.byte_array_from_slice(&b).ok()) {
         Some(arr) => arr.into_raw(),
         None => std::ptr::null_mut(),
@@ -755,9 +754,13 @@ mod tests {
     fn core_env_key_does_not_leak_between_sessions() {
         let hex = "ab".repeat(32);
         set_core_env(Some(&hex));
-        assert_eq!(std::env::var("VELTA_DB_KEY").unwrap(), format!("x'{hex}'"));
+        assert!(std::env::var_os("VELTA_DB_KEY").is_none(), "session key written into process environment");
+        assert_eq!(velta_attachment::sql_key(), format!("x'{hex}'"), "in-memory key slot holds session key");
+        assert_eq!(velta_attachment::sql_key_opt().as_deref(), Some(format!("x'{hex}'")).as_deref());
         assert_eq!(stop_core(), 0);
-        assert!(std::env::var("VELTA_DB_KEY").is_err(), "stop_core left the key behind");
+        assert!(std::env::var_os("VELTA_DB_KEY").is_none(), "stop_core left the key in env");
+        assert!(velta_attachment::sql_key().is_empty(), "stop_core left the key in slot");
+        assert!(velta_attachment::sql_key_opt().is_none());
     }
 
     fn tmp_root(tag: &str) -> std::path::PathBuf {

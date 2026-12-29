@@ -28,3 +28,14 @@ test("#202/#916 desktop sidecar never puts the DEK in the child env or argv", ()
   assert.match(spawn, /send_db_key\(&mut stdin, key\.as_deref\(\)\)/);
   assert.doesNotMatch(spawn, /install_env|set_var/);
 });
+
+test("sidecar session key goes to in-memory slot, never process env (core patch #20 reads slot)", () => {
+  const shimLib = readFileSync(new URL("../velta-kmp/native/rpc-shim/src/lib.rs", import.meta.url), "utf8");
+  const coreAccounts = readFileSync(new URL("../core/src/accounts.rs", import.meta.url), "utf8");
+  const fnFrom = shimLib.indexOf("fn set_core_env(");
+  assert.ok(fnFrom >= 0);
+  const body = shimLib.slice(fnFrom, shimLib.indexOf("\n}\n", fnFrom));
+  assert.doesNotMatch(body, /set_var\("VELTA_DB_KEY"/);
+  assert.match(body, /velta_attachment::set_sql_key\(/);
+  assert.doesNotMatch(coreAccounts, /std::env::var\("VELTA_DB_KEY"\)/);
+});

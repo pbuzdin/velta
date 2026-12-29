@@ -6,7 +6,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use aes_gcm::aead::{Aead, AeadInPlace, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -24,6 +24,48 @@ const TAG_LEN: usize = 16;
 const CHUNK_OVERHEAD: u64 = (NONCE_LEN + TAG_LEN) as u64;
 const KEY_INFO: &[u8] = b"velta/attachments/v1";
 const RECORD_INFO: &[u8] = b"velta/records/v1";
+
+static SQL_KEY: OnceLock<RwLock<Option<Zeroizing<String>>>> = OnceLock::new();
+
+fn sql_key_slot() -> &'static RwLock<Option<Zeroizing<String>>> {
+    SQL_KEY.get_or_init(|| RwLock::new(None))
+}
+
+/// Stores (or clears with `None`) the session SQLCipher key (`x'<hex>'`) in
+/// process memory for core opens, without keeping a copy in the process
+/// environment block. Any existing `VELTA_DB_KEY` env copy is removed.
+pub fn set_sql_key(value: Option<String>) {
+    let mut g = sql_key_slot().write().unwrap_or_else(|e| e.into_inner());
+    *g = value.map(Zeroizing::new);
+    // SAFETY: called while holding the SQL_KEY write lock, which serializes
+    // this process's key-slot writers and env removal.
+    unsafe {
+        std::env::remove_var("VELTA_DB_KEY");
+    }
+}
+
+/// The session SQLCipher key for core account opens: the in-memory slot when
+/// set, else `VELTA_DB_KEY` (legacy env-based hosts and tests). Empty string
+/// when neither is set.
+pub fn sql_key() -> String {
+    {
+        let g = sql_key_slot().read().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = g.as_ref() {
+            return k.to_string();
+        }
+    }
+    std::env::var("VELTA_DB_KEY").unwrap_or_default()
+}
+
+/// Non-empty form of [`sql_key`] for attachment key providers.
+pub fn sql_key_opt() -> Option<String> {
+    let v = Zeroizing::new(sql_key());
+    if v.is_empty() {
+        None
+    } else {
+        Some(v.to_string())
+    }
+}
 
 /// A profile-specific attachment master key. Its Debug output is redacted.
 #[derive(Clone)]
@@ -1045,5 +1087,37 @@ mod tests {
         let short = dir.path().join("short.bin");
         std::fs::write(&short, b"VLTA").unwrap();
         assert!(!is_encrypted(&short).unwrap());
+    }
+
+    #[test]
+    fn sql_key_slot_prefers_memory_scrubs_env_and_clears_both() {
+        let slot_guard = sql_key_slot().write().unwrap_or_else(|e| e.into_inner());
+        drop(slot_guard);
+        // SAFETY: no other test in this crate reads or writes VELTA_DB_KEY or
+        // the SQL_KEY slot; cleanup runs at the end of this test.
+        unsafe {
+            std::env::set_var("VELTA_DB_KEY", "x'env-key'");
+        }
+        assert_eq!(
+            sql_key(),
+            "x'env-key'",
+            "env fallback works when slot unset"
+        );
+
+        set_sql_key(Some("x'slot-key'".to_string()));
+        assert_eq!(sql_key(), "x'slot-key'", "slot value wins");
+        assert!(
+            std::env::var_os("VELTA_DB_KEY").is_none(),
+            "set_sql_key scrubbed env copy"
+        );
+        assert_eq!(sql_key_opt().as_deref(), Some("x'slot-key'"));
+
+        set_sql_key(None);
+        assert!(
+            sql_key().is_empty(),
+            "clearing slot also removes env so fallback cannot resurrect"
+        );
+        assert!(sql_key_opt().is_none());
+        assert!(std::env::var_os("VELTA_DB_KEY").is_none());
     }
 }

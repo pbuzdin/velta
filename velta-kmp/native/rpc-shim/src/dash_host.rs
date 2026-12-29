@@ -39,9 +39,10 @@ impl Drop for DashGuard {
 }
 
 pub fn start_dash(dir: String) -> i32 {
-    // Read VELTA_DB_KEY per use: the env is cleared between shim sessions.
+    // Read the session key slot (or env fallback) per use: cleared between
+    // shim sessions, so a captured key would go stale.
     velta_xfer::set_attachment_key_provider(Box::new(|| {
-        let raw = std::env::var("VELTA_DB_KEY").ok()?;
+        let raw = velta_attachment::sql_key_opt()?;
         velta_attachment::AttachmentKey::from_db_key(&raw)
             .map_err(|err| {
                 eprintln!("[xfer] attachment key rejected: {err}");

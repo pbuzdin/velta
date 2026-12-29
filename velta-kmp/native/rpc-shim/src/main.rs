@@ -13,7 +13,8 @@
 //!
 //! Env, mirroring the JNI `startCore` arguments:
 //! - `VELTA_ACCOUNTS_DIR` — accounts root (required)
-//! - `VELTA_DB_KEY` — 64-hex DEK; empty/absent = keyless (upstream behavior)
+//! - `VELTA_DB_KEY` — 64-hex DEK fallback read once at startup, then scrubbed
+//!   from the environment into the in-memory key slot; empty/absent = keyless
 //! - `--db-key-stdin` — read the DEK from the first stdin line instead of
 //!   `VELTA_DB_KEY` (#916, used by the Tauri desktop shell)
 
@@ -72,9 +73,10 @@ fn main() {
     };
     // #916: the Tauri desktop shell passes `--db-key-stdin` and writes the
     // DEK as the first stdin line, so the key never sits in this process's
-    // environment block (`/proc/<pid>/environ`, process inspectors) or on
-    // the command line. Callers that do not pass the flag (KMP desktop,
-    // benches, tests) keep using `VELTA_DB_KEY`.
+    // environment block (`/proc/<pid>/environ`, PEB env inspectors) or on
+    // the command line. Without the flag (benches, tests, legacy callers)
+    // `VELTA_DB_KEY` is read once here, then scrubbed and kept only in the
+    // in-memory key slot (core patch #20 reads `velta_attachment::sql_key`).
     let db_key = if std::env::args().any(|a| a == DB_KEY_STDIN_FLAG) {
         match read_key_line(&mut std::io::stdin().lock()) {
             Ok(k) => k,

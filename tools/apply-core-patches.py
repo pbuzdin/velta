@@ -1606,7 +1606,7 @@ pub struct JsonrpcTransportServerMetadata {
     # Accounts::new/load_accounts and add_account opened every database with
     # an empty passphrase, so a SQLCipher-encrypted dc.db stayed closed and a
     # fresh one was created plaintext. When the embedding app provides a raw
-    # key (VELTA_DB_KEY, format x'<64 hex>'), open with it instead: existing
+    # key (x'<64 hex>', from process key slot or VELTA_DB_KEY fallback), open with it instead: existing
     # encrypted databases unlock, fresh ones are encrypted at creation. A
     # plaintext database + nonempty key returns Ok(false) (account stays
     # closed) -- the app must migrate plaintext files BEFORE handing the key
@@ -1618,7 +1618,7 @@ pub struct JsonrpcTransportServerMetadata {
         applied="open with the app-provided raw key when",
         anchor="            // Try to open without a passphrase,\n            // but do not return an error if account is passphare-protected.\n            ctx.open(\"\".to_string()).await?;\n",
         where="replace",
-        text="            // Try to open without a passphrase,\n            // but do not return an error if account is passphare-protected.\n            // Velta patch #20 (#178): open with the app-provided raw key when\n            // one is set (empty = upstream plaintext behavior).\n            let velta_db_key = std::env::var(\"VELTA_DB_KEY\").unwrap_or_default();\n            ctx.open(velta_db_key).await?;\n",
+        text="            // Try to open without a passphrase,\n            // but do not return an error if account is passphare-protected.\n            // Velta patch #20 (#178): open with the app-provided raw key when\n            // one is set (empty = upstream plaintext behavior).\n            let velta_db_key = velta_attachment::sql_key();\n            ctx.open(velta_db_key).await?;\n",
     ),
     dict(
         id="#20 keyed creation (accounts.rs, add_account)",
@@ -1626,7 +1626,7 @@ pub struct JsonrpcTransportServerMetadata {
         applied="encrypted at creation",
         anchor="        // Try to open without a passphrase,\n        // but do not return an error if account is passphare-protected.\n        ctx.open(\"\".to_string()).await?;\n",
         where="replace",
-        text="        // Try to open without a passphrase,\n        // but do not return an error if account is passphare-protected.\n        // Velta patch #20 (#178): a fresh database is encrypted at creation\n        // when the app provides a raw key (empty = upstream behavior).\n        let velta_db_key = std::env::var(\"VELTA_DB_KEY\").unwrap_or_default();\n        ctx.open(velta_db_key).await?;\n",
+        text="        // Try to open without a passphrase,\n        // but do not return an error if account is passphare-protected.\n        // Velta patch #20 (#178): a fresh database is encrypted at creation\n        // when the app provides a raw key (empty = upstream behavior).\n        let velta_db_key = velta_attachment::sql_key();\n        ctx.open(velta_db_key).await?;\n",
     ),
 
     dict(
