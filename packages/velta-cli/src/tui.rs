@@ -192,6 +192,7 @@ const BG_SELECTED: Color = Color::Rgb(0x2b, 0x52, 0x78); // --bg-bubble-out, sel
 const ACCENT: Color = Color::Rgb(0x5a, 0xa2, 0xe6); // --accent (actions / focused verb)
 const TEXT: Color = Color::Rgb(0xf2, 0xf2, 0xf5); // --text
 const TEXT_DIM: Color = Color::Rgb(0x8b, 0x8b, 0x96); // --text-dim
+const ERROR: Color = Color::Rgb(0xf0, 0x71, 0x78); // error highlight
 
 fn theme_base() -> Style {
     Style::default().fg(TEXT).bg(BG)
@@ -509,6 +510,20 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
             Style::default()
         }
     };
+    let choice_style = |selected: bool| {
+        if ob.field == ObField::Choice && !ob.busy && selected {
+            active
+        } else {
+            Style::default()
+        }
+    };
+    let cursor = |fld: ObField| {
+        if ob.field == fld && !ob.busy {
+            "▏"
+        } else {
+            ""
+        }
+    };
     let mut lines = vec![
         Line::from(Span::styled(
             format!("Welcome to Velta CLI v{}", crate::update::CURRENT_VERSION),
@@ -519,12 +534,12 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
         Line::from(vec![
             Span::styled(
                 format!("{}Autopick fastest relay", mark(!ob.custom)),
-                field_style(ObField::Choice),
+                choice_style(!ob.custom),
             ),
             Span::raw("    "),
             Span::styled(
                 format!("{}Enter relay domain", mark(ob.custom)),
-                field_style(ObField::Choice),
+                choice_style(ob.custom),
             ),
         ]),
     ];
@@ -532,7 +547,11 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
         lines.push(Line::from(vec![
             Span::raw("Relay:  "),
             Span::styled(
-                format!("{}▏", crate::security::sanitize_line(&ob.relay)),
+                format!(
+                    "{}{}",
+                    crate::security::sanitize_line(&ob.relay),
+                    cursor(ObField::Relay)
+                ),
                 field_style(ObField::Relay),
             ),
         ]));
@@ -544,7 +563,11 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
     lines.push(Line::from(vec![
         Span::raw("Name:   "),
         Span::styled(
-            format!("{}▏", crate::security::sanitize_line(&ob.name)),
+            format!(
+                "{}{}",
+                crate::security::sanitize_line(&ob.name),
+                cursor(ObField::Name)
+            ),
             field_style(ObField::Name),
         ),
         Span::styled("  (optional)", dim),
@@ -561,8 +584,16 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
         dim,
     )));
     lines.push(Line::default());
-    lines.push(Line::from(crate::security::sanitize_terminal_text(
-        &ob.status, true,
+    let status_style = if ob.busy {
+        dim
+    } else if !ob.status.is_empty() {
+        theme_base().fg(ERROR)
+    } else {
+        Style::default()
+    };
+    lines.push(Line::from(Span::styled(
+        crate::security::sanitize_terminal_text(&ob.status, true),
+        status_style,
     )));
     f.render_widget(Block::default().style(theme_base()), f.area());
     let block = Block::default()
@@ -1949,10 +1980,69 @@ async fn preview(
 
 /// Rows the composer text takes once wrapped to `width` columns.
 fn composer_rows(text: &str, width: u16) -> usize {
-    Paragraph::new(text.to_string())
+    let base = Paragraph::new(text.to_string())
         .wrap(Wrap { trim: false })
         .line_count(width)
-        .max(1)
+        .max(1);
+    if text.ends_with('\n') {
+        base + 1
+    } else {
+        base
+    }
+}
+
+/// Visual `(col, row)` of the cursor at the end of `text` when wrapped to `width` columns.
+fn composer_cursor_pos(text: &str, width: u16) -> (u16, usize) {
+    let w = width.max(1);
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let mut prefix_rows = 0usize;
+    let mut parts = text.split('\n').peekable();
+    let mut last = "";
+    while let Some(part) = parts.next() {
+        if parts.peek().is_some() {
+            prefix_rows += if part.is_empty() {
+                1
+            } else {
+                Paragraph::new(part)
+                    .wrap(Wrap { trim: false })
+                    .line_count(w)
+                    .max(1)
+            };
+        } else {
+            last = part;
+        }
+    }
+    if last.is_empty() {
+        return (0, prefix_rows);
+    }
+    let actual_rows = Paragraph::new(last)
+        .wrap(Wrap { trim: false })
+        .line_count(w)
+        .max(1);
+    let sentinel = if !last.contains('\u{e000}') {
+        '\u{e000}'
+    } else {
+        '\u{e001}'
+    };
+    let sentinel_str = sentinel.to_string();
+    let buf_h = (actual_rows + 1).min(u16::MAX as usize) as u16;
+    let mut buf = ratatui::buffer::Buffer::empty(Rect::new(0, 0, w, buf_h));
+    Paragraph::new(format!("{last}{sentinel}"))
+        .wrap(Wrap { trim: false })
+        .render(Rect::new(0, 0, w, buf_h), &mut buf);
+    for row in 0..buf_h {
+        for col in 0..w {
+            if buf[(col, row)].symbol() == sentinel_str {
+                if row as usize >= actual_rows {
+                    return (w.saturating_sub(1), prefix_rows + actual_rows - 1);
+                }
+                return (col, prefix_rows + row as usize);
+            }
+        }
+    }
+    (w.saturating_sub(1), prefix_rows + actual_rows - 1)
 }
 
 fn msg_lines(m: &MsgRow) -> Vec<Line<'static>> {
@@ -3188,6 +3278,21 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
             );
         let hidden = (composer_lines - shown_lines).min(u16::MAX as usize) as u16;
         f.render_widget(composer.scroll((hidden, 0)), areas.composer);
+        if app.focus == Focus::Compose {
+            let composer_inner = Block::default().borders(Borders::ALL).inner(areas.composer);
+            if composer_inner.width > 0 && composer_inner.height > 0 {
+                let (col, row) = composer_cursor_pos(&app.composer, composer_inner.width);
+                let vis_row = row
+                    .saturating_sub(hidden as usize)
+                    .min(composer_inner.height.saturating_sub(1) as usize)
+                    as u16;
+                let vis_col = col.min(composer_inner.width.saturating_sub(1));
+                f.set_cursor_position(ratatui::layout::Position::new(
+                    composer_inner.x + vis_col,
+                    composer_inner.y + vis_row,
+                ));
+            }
+        }
     }
 
     f.render_widget(
@@ -5553,6 +5658,123 @@ sys.exit(p.wait())
             .unwrap();
         }
         assert_eq!(app.scroll_up, 0);
+    }
+    #[test]
+    fn compose_focus_sets_terminal_cursor_position() {
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(40, 16)).unwrap();
+        let draw_and_cursor = |term: &mut Terminal<ratatui::backend::TestBackend>,
+                               app: &mut App| {
+            term.draw(|f| draw(f, app)).unwrap();
+            term.get_cursor_position().unwrap()
+        };
+
+        // Empty composer -> top-left of composer inner area.
+        let areas = app_areas(&app, Rect::new(0, 0, 40, 16));
+        let inner = Block::default().borders(Borders::ALL).inner(areas.composer);
+        let pos = draw_and_cursor(&mut term, &mut app);
+        assert_eq!((pos.x, pos.y), (inner.x, inner.y));
+
+        // Single-line text.
+        app.composer = "hello".into();
+        let pos = draw_and_cursor(&mut term, &mut app);
+        assert_eq!((pos.x, pos.y), (inner.x + 5, inner.y));
+
+        // Multi-line draft.
+        app.composer = "first\nhi".into();
+        let areas = app_areas(&app, Rect::new(0, 0, 40, 16));
+        let inner = Block::default().borders(Borders::ALL).inner(areas.composer);
+        let pos = draw_and_cursor(&mut term, &mut app);
+        assert_eq!((pos.x, pos.y), (inner.x + 2, inner.y + 1));
+
+        // Wrapped line exceeding composer inner width (38 cols).
+        app.composer = "a".repeat(40);
+        let areas = app_areas(&app, Rect::new(0, 0, 40, 16));
+        let inner = Block::default().borders(Borders::ALL).inner(areas.composer);
+        let pos = draw_and_cursor(&mut term, &mut app);
+        assert_eq!((pos.x, pos.y), (inner.x + 2, inner.y + 1));
+    }
+
+    #[test]
+    fn onboard_single_cursor_single_radio_highlight_and_error_style() {
+        let render_ob = |ob: &Onboard| {
+            let mut term = Terminal::new(ratatui::backend::TestBackend::new(90, 16)).unwrap();
+            term.draw(|f| draw_onboard(f, ob)).unwrap();
+            term.backend().buffer().clone()
+        };
+        let buf_text = |buf: &ratatui::buffer::Buffer| {
+            (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Choice focus, autopick selected: only Autopick highlighted, zero cursors.
+        let ob = Onboard {
+            custom: false,
+            relay: String::new(),
+            name: String::new(),
+            field: ObField::Choice,
+            status: String::new(),
+            busy: false,
+        };
+        let buf = render_ob(&ob);
+        let rows = buf_text(&buf);
+        let all_text = rows.join("\n");
+        assert_eq!(all_text.matches('▏').count(), 0);
+        let radio_y = rows
+            .iter()
+            .position(|r| r.contains("Autopick fastest relay"))
+            .unwrap() as u16;
+        let auto_x = rows[radio_y as usize].find("Autopick").unwrap() as u16;
+        let custom_x = rows[radio_y as usize].find("Enter relay").unwrap() as u16;
+        assert_eq!(buf[(auto_x, radio_y)].bg, BG_SELECTED);
+        assert_ne!(buf[(custom_x, radio_y)].bg, BG_SELECTED);
+
+        // Custom relay focus + error status: single cursor on Relay, error in ERROR color.
+        let ob = Onboard {
+            custom: true,
+            relay: "bad".into(),
+            name: "Pavel".into(),
+            field: ObField::Relay,
+            status: "invalid relay domain".into(),
+            busy: false,
+        };
+        let buf = render_ob(&ob);
+        let rows = buf_text(&buf);
+        assert_eq!(rows.join("\n").matches('▏').count(), 1);
+        assert!(rows.iter().any(|r| r.contains("Relay:  bad▏")));
+        assert!(rows
+            .iter()
+            .any(|r| r.contains("Name:   Pavel") && !r.contains("Pavel▏")));
+        let err_y = rows
+            .iter()
+            .position(|r| r.contains("invalid relay domain"))
+            .unwrap() as u16;
+        let err_x = rows[err_y as usize].find("invalid").unwrap() as u16;
+        assert_eq!(buf[(err_x, err_y)].fg, ERROR);
+
+        // Name focus: single cursor on Name, none on Relay.
+        let ob = Onboard {
+            custom: true,
+            relay: "example.org".into(),
+            name: "Pavel".into(),
+            field: ObField::Name,
+            status: String::new(),
+            busy: false,
+        };
+        let buf = render_ob(&ob);
+        let rows = buf_text(&buf);
+        assert_eq!(rows.join("\n").matches('▏').count(), 1);
+        assert!(rows.iter().any(|r| r.contains("Name:   Pavel▏")));
+        assert!(rows
+            .iter()
+            .any(|r| r.contains("Relay:  example.org") && !r.contains("example.org▏")));
     }
 }
 
