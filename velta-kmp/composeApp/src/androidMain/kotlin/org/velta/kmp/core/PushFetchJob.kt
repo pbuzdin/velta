@@ -41,43 +41,38 @@ class PushFetchJob : JobService() {
         val key = params.jobId
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val self = currentCoroutineContext().job
-            try {
-                val model = AppHolder.obtain(applicationContext)
-                var passes = 0
-                var done = false
-                do {
-                    synchronized(lock) { rerunRequested = false }
-                    done = try {
-                        withTimeoutOrNull(BackgroundPolicy.JOB_MAX_MS) {
-                            model.catchUpFetch("push", push = true)
-                        } ?: false
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "push fetch failed: $t")
-                        false
-                    }
-                    if (done) delay(FETCH_NOTIFY_GRACE_MS)
-                    passes++
-                } while (passes < MAX_PASSES && synchronized(lock) { rerunRequested })
-                Log.d(TAG, "push fetch: finished (done=$done, passes=$passes)")
-            } finally {
-                synchronized(lock) {
-                    if (activeJob === self) activeJob = null
+            val model by lazy { AppHolder.obtain(applicationContext) }
+            var done = false
+            var passes = 0
+            gate.runPasses(
+                self,
+                MAX_PASSES,
+                onFinished = { reschedule ->
+                    if (running.remove(key, self)) jobFinished(params, reschedule)
+                },
+            ) {
+                done = try {
+                    withTimeoutOrNull(BackgroundPolicy.JOB_MAX_MS) {
+                        model.catchUpFetch("push", push = true)
+                    } ?: false
+                } catch (t: Throwable) {
+                    Log.w(TAG, "push fetch failed: $t")
+                    false
                 }
-                if (running.remove(key, self)) jobFinished(params, false)
+                if (done) delay(FETCH_NOTIFY_GRACE_MS)
+                passes++
             }
+            Log.d(TAG, "push fetch: finished (done=$done, passes=$passes)")
         }
         running[key] = job
-        synchronized(lock) { activeJob = job }
+        gate.register(job)
         job.start()
         return true
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
         val job = running.remove(params.jobId)
-        synchronized(lock) {
-            if (activeJob === job) activeJob = null
-            rerunRequested = false
-        }
+        gate.stop(job)
         job?.cancel()
         Log.d(TAG, "push fetch: stopped by the system, rescheduling")
         return true
@@ -86,46 +81,36 @@ class PushFetchJob : JobService() {
     companion object {
         private const val TAG = "PushFetchJob"
         private const val MAX_PASSES = 3
-        private val lock = Any()
-
-        @Volatile
-        private var activeJob: Job? = null
-        private var rerunRequested = false
+        private val gate = PushFetchGate()
 
         /** Next to BackgroundPolicy.JOB_ID (0x564C) and SchedSendJob.JOB_ID (0x564D). */
         const val JOB_ID = 0x564E
 
-        fun schedule(context: Context): Boolean {
-            synchronized(lock) {
-                if (activeJob?.isActive == true) {
-                    rerunRequested = true
-                    return true
-                }
-                val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
-                val component = ComponentName(context, PushFetchJob::class.java)
-                if (Build.VERSION.SDK_INT >= 31) {
-                    val expedited = JobInfo.Builder(JOB_ID, component)
-                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                        .setExpedited(true)
-                        .build()
-                    val ok = try {
-                        scheduler.schedule(expedited) == JobScheduler.RESULT_SUCCESS
-                    } catch (t: RuntimeException) {
-                        Log.w(TAG, "expedited job rejected: $t")
-                        false
-                    }
-                    if (ok) return true
-                }
-                val plain = JobInfo.Builder(JOB_ID, component)
+        fun schedule(context: Context): Boolean = gate.requestPush {
+            val scheduler = context.getSystemService(JobScheduler::class.java) ?: return@requestPush false
+            val component = ComponentName(context, PushFetchJob::class.java)
+            if (Build.VERSION.SDK_INT >= 31) {
+                val expedited = JobInfo.Builder(JOB_ID, component)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                    .setOverrideDeadline(0)
+                    .setExpedited(true)
                     .build()
-                return try {
-                    scheduler.schedule(plain) == JobScheduler.RESULT_SUCCESS
+                val ok = try {
+                    scheduler.schedule(expedited) == JobScheduler.RESULT_SUCCESS
                 } catch (t: RuntimeException) {
-                    Log.e(TAG, "push fetch job rejected", t)
+                    Log.w(TAG, "expedited job rejected: $t")
                     false
                 }
+                if (ok) return@requestPush true
+            }
+            val plain = JobInfo.Builder(JOB_ID, component)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setOverrideDeadline(0)
+                .build()
+            try {
+                scheduler.schedule(plain) == JobScheduler.RESULT_SUCCESS
+            } catch (t: RuntimeException) {
+                Log.e(TAG, "push fetch job rejected", t)
+                false
             }
         }
     }

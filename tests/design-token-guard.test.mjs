@@ -60,6 +60,15 @@ test("no var() hex fallbacks: every token is defined", () => {
   assert.doesNotMatch(css, /var\(--[a-z0-9-]+,\s*#/i);
 });
 
+test("every bare var(--token) in main.css names a defined custom property", () => {
+  const css = read("app/css/main.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const defined = new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map(m => m[1]));
+  const missing = [...new Set(
+    [...css.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)].map(m => m[1]).filter(name => !defined.has(name)),
+  )];
+  assert.deepEqual(missing, [], "undefined bare var() tokens:\n" + missing.join("\n"));
+});
+
 // Velta Beam + Velta Circle (webxdc): each bundles its own velta-tokens.css,
 // generated from main.css; the apps' own CSS uses var(--…) only.
 const XDC = ["send-direct", "group-call"];

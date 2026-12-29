@@ -578,13 +578,13 @@ const ICO = {
   webxdc: ICON.webxdc,
   mic: ICON.mic,
   lock: ICON.lock,
-  check: ICON.check,
+  check: ICON.tick1,
   edit: ICON.edit,
   resend: ICON.resend,
-  otherRelay: ICON.otherRelay,
+  otherRelay: ICON.wsTransport,
   pin: ICON.pin,
   share: ICON.share,
-  dots: ICON.dotsVertical,
+  dots: ICON.dotsVerticalLg,
   openLink: ICON.openLink,
 };
 
@@ -1773,6 +1773,7 @@ export class ChatView {
     const joined = () => !messages.length || messages.some(m => this.msgIndex.has(m.id));
     if (!newMsgs.length && joined()) return;
     if (!joined()) {
+      let filledAny = false;
       let seamId = seam?.msg?.id ?? null;
       for (let i = 0; i < 3 && seamId != null && !joined(); i++) {
         let fill;
@@ -1783,11 +1784,13 @@ export class ChatView {
         const fillNew = fill.messages.filter(m => !this.msgIndex.has(m.id));
         if (fillNew.length) {
           this._insertItems(this._annotateMessages(fillNew, this._lastMsgItem()?.dayKey ?? null));
+          filledAny = true;
           seamId = fillNew[fillNew.length - 1].id;
         }
         if (!fill.hasNewer) break;
       }
       if (!joined()) {
+        if (filledAny) this._setVsItems();
         // The burst outran the per-event budget. Never append the diff
         // page across the hole. A user parked at the bottom is watching
         // the sync — give them the rebuilt tail (one page, contiguous by
@@ -1936,8 +1939,11 @@ export class ChatView {
   // The composer button (#392) opens this same dialog for a send that has
   // been pending for 20s. The always-on tray is not this surface.
   async _retryOtherRelay(m) {
+    const session = this._session;
+    if (!this._isCurrent(session)) return;
     try {
       const strict = await this.core.getConfig("ui.velta.send_strict");
+      if (!this._isCurrent(session)) return;
       if (String(strict || "").trim() === "1") {
         toast(t("Only the pinned relay can send."));
         return;
@@ -1946,6 +1952,7 @@ export class ChatView {
         this.core.listTransports(),
         this.core.listTransportStates().catch(() => []),
       ]);
+      if (!this._isCurrent(session)) return;
       const choices = otherRelayChoices(transports, states, m.sentVia);
       if (!choices.length) {
         toast(t("No other relay is available."));
@@ -1970,6 +1977,7 @@ export class ChatView {
         button.textContent = label;
         button.addEventListener("click", () => {
           modal.close();
+          if (!this._isCurrent(session)) return;
           this._resendVia(m, addr);
         });
         body.append(button);
@@ -1977,6 +1985,7 @@ export class ChatView {
       add(t("Next relay"), "");
       for (const addr of choices) add(addr, addr);
     } catch (err) {
+      if (!this._isCurrent(session)) return;
       errToast(t("Resend failed: {why}", { why: err?.message || err }));
     }
   }
@@ -4404,7 +4413,7 @@ export class ChatView {
     // Local groups: who has it, per member ("Bob ✓  Cal ✗").
     const deliveryRows = Array.isArray(m.delivery) && m.delivery.length
       ? `<div class="info-row"><span class="k">${escapeHtml(t("Delivered"))}</span><span class="v">${escapeHtml(t("{n} of {total}", { n: m.delivery.filter(d => d.delivered).length, total: m.delivery.length }))}</span></div>`
-        + m.delivery.map(d => `<div class="info-row"><span class="k" style="padding-left:12px">${escapeHtml(d.name)}</span><span class="v">${d.delivered ? `${ICON.check} ${escapeHtml(t("received"))}` : d.sending ? `… ${escapeHtml(t("sending"))}` : `${ICON.close} ${escapeHtml(t("not yet"))}`}${d.retryable ? ` <button type="button" class="btn-text" data-retry-member="${escapeAttr(d.id)}">${escapeHtml(t("Retry"))}</button>` : ""}</span></div>`).join("")
+        + m.delivery.map(d => `<div class="info-row"><span class="k" style="padding-left:12px">${escapeHtml(d.name)}</span><span class="v">${d.delivered ? `${ICON.tick1} ${escapeHtml(t("received"))}` : d.sending ? `… ${escapeHtml(t("sending"))}` : `${ICON.close} ${escapeHtml(t("not yet"))}`}${d.retryable ? ` <button type="button" class="btn-text" data-retry-member="${escapeAttr(d.id)}">${escapeHtml(t("Retry"))}</button>` : ""}</span></div>`).join("")
         + (m.delivery.some(d => d.retryable) ? `<div class="info-row"><span class="k">${escapeHtml(t("Files"))}</span><span class="v">${escapeHtml(t("go only to members who are online when you send. Retry sends it again to that member."))}</span></div>` : "")
       : "";
     const info = showModal({
@@ -7534,7 +7543,7 @@ export class ChatView {
         if (!/does not exist/i.test(String(err?.message || err))) throw err;
       }
       if (!this._isCurrent(session)) return;
-      if (!target || Number(target.chatId) !== Number(session.chatId)) {
+      if (!target || String(target.chatId) !== String(session.chatId)) {
         if (this._isCurrent(session)) toast(t("Message is no longer in this chat's history"));
         return;
       }

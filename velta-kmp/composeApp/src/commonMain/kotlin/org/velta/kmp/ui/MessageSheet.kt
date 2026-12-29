@@ -139,7 +139,7 @@ internal fun sheetIcon(a: SheetAction): ImageVector = when (a) {
     SheetAction.SelectText -> VeltaIcons.selectText
     SheetAction.Forward -> VeltaIcons.forward
     SheetAction.Resend -> VeltaIcons.resend
-    SheetAction.RetryOtherRelay -> VeltaIcons.otherRelay
+    SheetAction.RetryOtherRelay -> VeltaIcons.wsTransport
     SheetAction.SaveToSaved -> VeltaIcons.star
     SheetAction.Select -> VeltaIcons.selectCircle
     SheetAction.Info -> VeltaIcons.info
@@ -906,7 +906,7 @@ internal fun SelectCheck(selected: Boolean) {
             .semantics { contentDescription = label; this.selected = selected },
         contentAlignment = Alignment.Center,
     ) {
-        if (selected) Icon(VeltaIcons.check, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color(0xFFF4F4F4))
+        if (selected) Icon(VeltaIcons.tick1, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color(0xFFF4F4F4))
     }
 }
 

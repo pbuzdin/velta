@@ -1911,21 +1911,28 @@ class AppModel(
         val client = RpcClient(
             spawned,
             log = { line -> println("velta-kmp: $line") },
-            onDead = { onCoreDead() },
+            // A dead core reports twice (the RPC reader and, a few failed
+            // polls later, its event loop). Once a reconnect has attached a new
+            // core, the old one's late report must not kill the new session.
+            onDead = { onCoreDead(expectedTransport = spawned) },
         )
         val veltaCore = VeltaCore(client)
         core = veltaCore
         veltaCore.startEventLoop(
             scope,
             onEvent = { event -> handleEvent(event) },
-            onStopped = { onCoreDead() },
+            onStopped = { onCoreDead(expectedCore = veltaCore) },
         )
         return veltaCore
     }
 
     /** The RPC connection died on its own (core gone, socket closed): release
      * the UI so the app degrades visibly, then try one self-heal reconnect. */
-    private fun onCoreDead() {
+    private fun onCoreDead(expectedTransport: RpcTransport? = null, expectedCore: VeltaCore? = null) {
+        // Identity check lives inside onCoreDead right before clearing the
+        // slots, so there is no check-then-act gap back in the callback.
+        if (expectedTransport != null && (core == null || transport !== expectedTransport)) return
+        if (expectedCore != null && core !== expectedCore) return
         if (storageSwap || !connected || locked) return // locked = deliberate stop
         connected = false
         core = null
@@ -7745,9 +7752,35 @@ class AppModel(
                 loadedFromIdx = from
                 hasMoreMessages = from > 0
                 loadingOlder = false
-                pendingPrependCount = older.size
-                // Page-before-window prepend: sort the page only (#507).
-                chatMessages = older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages
+                // The guard drops before pendingPrependCount shows, so a scroll
+                // can start the next page while this one is not prepended yet.
+                // Merge under the prepend lock and skip rows already there, so
+                // whichever page lands second keeps the other's rows (#511).
+                val sortedOlder = older.sortedBy { it.sortTimestamp ?: it.timestamp }
+                synchronized(prependLock) {
+                    val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
+                    val fresh = sortedOlder.filter { it.id !in loadedIds }
+                    // Page-before-window prepend: sort the page only (#507).
+                    if (fresh.isNotEmpty()) {
+                        // A later (even older) page may already sit in front:
+                        // insert before the first row newer than this page.
+                        val current = chatMessages
+                        val newest = fresh.last()
+                        fun key(m: MessageObject) = m.sortTimestamp ?: m.timestamp
+                        var at = current.indexOfFirst {
+                            key(it) > key(newest) || (key(it) == key(newest) && it.id > newest.id)
+                        }
+                        if (at < 0) {
+                            val last = current.lastOrNull()
+                            at = if (last != null && (key(newest) > key(last) || (key(newest) == key(last) && newest.id > last.id))) current.size else 0
+                        }
+                        // Only rows inserted at index 0 shift the visible index
+                        // by their count; an empty page leaves any pending
+                        // count from an earlier prepend for the UI to consume.
+                        if (at == 0) pendingPrependCount += fresh.size
+                        chatMessages = current.subList(0, at) + fresh + current.subList(at, current.size)
+                    }
+                }
                 watchDash(older, current.chatId, current.isGroup)
                 if (current.isGroup) loadSenderNames(veltaCore, id, older)
             } catch (t: Throwable) {

@@ -183,3 +183,23 @@ WCAG AA in dark/light. Not verified: real iroh gossip with 3+ devices.
 Ceilings: someone holding the file must have the app open; the sender holds the whole
 file in memory (`importFiles` reads it fully), so this is for files that
 fit in RAM; each chunk crosses JSON-RPC as a number array (~4× size).
+
+---
+
+## Lufi AGENTS §5.4.1 text (moved from root AGENTS)
+
+### 5.4.1 Large file via Lufi (#138)
+
+Attach menu → "Large file" (Tauri shell only, not in local chats): the file
+is encrypted on-device with SJCL exactly like the Lufi web client
+(`app/vendor/sjcl.js` = Lufi's own sjcl.js 1.0.8, hash-pinned by
+`tests/lufi.test.mjs`), uploaded slice by slice over `wss://<server>/upload`
+by `lufi.rs`, and the chat gets `📦 name (size)` + `<server>/r/<short>#<key>`.
+Recipients without Velta open the link in any browser; the Lufi page
+decrypts. KEEP: every network call takes the account proxy from
+`shellProxy()` and `lufi.rs` routes it through `link_preview_proxy` —
+fail closed, never a direct fallback. KEEP: the deletion token lives only in
+localStorage (`velta-lufi-files`, per account+msg), never in the message.
+Server URL default `https://upload.disroot.org` (changeable in the upload
+dialog, `velta-lufi-server`). Details, live round-trip recipe:
+docs/agents/large-file.md.

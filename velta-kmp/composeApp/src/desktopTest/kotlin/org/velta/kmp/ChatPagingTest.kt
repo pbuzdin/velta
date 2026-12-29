@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -614,6 +615,60 @@ class ChatPagingTest {
             awaitState { model.chatMessages.size == AppModel.MESSAGE_PAGE_SIZE }
             model.loadOlderMessages()
             awaitState { model.pendingPrependCount == 105 }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun loadOlderOverlapCountsOnlyFreshRowsInPrependCount() = runBlocking {
+        // Open window is ids 106..305 (loadedFromIdx = 105). Deleting the
+        // oldest 5 messages shifts the next [0, 105) slice to ids 6..110: 106..110
+        // are already loaded, only ids 6..105 (100 rows) are new and land at index 0.
+        val transport = raceTransport(AppModel.MESSAGE_PAGE_SIZE + 105)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(scriptedPlatform(transport), scope)
+        try {
+            model.connect()
+            withTimeout(10_000) { while (model.screen != AppModel.Screen.ChatList) yield() }
+            model.openChat(model.chats.first())
+            awaitState { model.chatMessages.size == AppModel.MESSAGE_PAGE_SIZE && !model.chatLoading }
+            model.pendingPrependCount = 0
+            transport.dynamic["get_message_ids"] = (6..305).joinToString(",", "[", "]")
+
+            model.loadOlderMessages()
+            awaitState { model.chatMessages.size == 300 }
+
+            assertEquals((6L..305L).toList(), model.chatMessages.map { it.id }, "overlap rows deduped")
+            assertEquals(100, model.pendingPrependCount, "only rows actually prepended at the front count")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun loadOlderWithAllSliceRowsAlreadyLoadedAddsNoStalePrependCount() = runBlocking {
+        // Oldest 105 ids deleted → [0, 105) slice of ids 106..305 is 106..210,
+        // all already inside the loaded 106..305 window. Nothing is prepended:
+        // pendingPrependCount must stay 0, or the next message size change
+        // in the UI would scroll by a page that never prepended.
+        val transport = raceTransport(AppModel.MESSAGE_PAGE_SIZE + 105)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(scriptedPlatform(transport), scope)
+        try {
+            model.connect()
+            withTimeout(10_000) { while (model.screen != AppModel.Screen.ChatList) yield() }
+            model.openChat(model.chats.first())
+            awaitState { model.chatMessages.size == AppModel.MESSAGE_PAGE_SIZE && !model.chatLoading }
+            model.pendingPrependCount = 0
+            transport.dynamic["get_message_ids"] = (106..305).joinToString(",", "[", "]")
+
+            model.loadOlderMessages()
+            awaitState { !model.hasMoreMessages }
+            delay(50)
+
+            assertEquals((106L..305L).toList(), model.chatMessages.map { it.id }, "window unchanged")
+            assertEquals(0, model.pendingPrependCount, "no prepend happened, no scroll compensation pending")
         } finally {
             scope.cancel()
         }

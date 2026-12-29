@@ -56,7 +56,7 @@ test("the composer button is the oldest own send pending for 20s", () => {
 
 test("the composer button stays hidden until a send is stuck, then opens the dialog", () => {
   assert.match(html, /id="btn-other-relay"[^>]*hidden/);
-  assert.match(html, /data-icon="otherRelay"/);
+  assert.match(html, /data-icon="wsTransport"/);
   assert.match(chatView, /const open = this\.chat && !this\.chat\.isP2p;\r?\n    const stuck = open \? stuckOutgoing\(this\.items, Date\.now\(\)\)/);
   assert.match(chatView, /if \(this\._stuckMsg\) this\._retryOtherRelay\(this\._stuckMsg\)/);
   assert.match(chatView, /New messages also go out through the relay you pick\./);

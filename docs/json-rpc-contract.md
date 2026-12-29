@@ -103,8 +103,8 @@ old pre-dispatch intercept is gone).
 
 | Exception | Shells | Keep / fix | One-line reason |
 |---|---|---|---|
-| Sidecar respawn stdin-swap (`SIDECAR_CHILD` → `RpcState.stdin`) | Desktop Tauri | **keep** | DEK is process env; lock/unlock must replace the child without dropping the managed `RpcState`. |
-| `VELTA_DB_KEY` env (`x'<64 hex>'`) | Desktop sidecar spawn; Android `init_android_core`; KMP shim `start_core` | **keep** | Quilt #20: SQLCipher open inside `Accounts::load_accounts` / `add_account`. JSON-RPC has no `open` / `change_passphrase`. Unset = upstream empty passphrase. |
+| Sidecar respawn stdin-swap (`SIDECAR_CHILD` → `RpcState.stdin`) | Desktop Tauri | **keep** | DEK arrives over stdin (`--db-key-stdin`) and is held in memory by the shim (`set_velta_db_key`, never env); lock/unlock must replace the child without dropping the managed `RpcState`. |
+| `VELTA_DB_KEY` env (`x'<64 hex>'`) | Android `init_android_core` (in-process); legacy sidecar fallback (rpc-shim `start_core` uses in-memory `set_velta_db_key` instead and strips env `VELTA_DB_KEY`) | **keep** | Quilt #20: SQLCipher open inside `Accounts::load_accounts` / `add_account` via in-memory `set_velta_db_key` once set, else env. JSON-RPC has no `open` / `change_passphrase`. Unset = upstream empty passphrase. |
 | Pre-open SQLCipher migrate (`db_key.rs`) | Desktop + Android Tauri | **keep** | Plaintext `dc.db` must be rewritten before `Accounts::new` opens the files. |
 | `ANDROID_ACCOUNTS` + `deltachat::Context` (`proxy_android.rs`; headless `start_io`; `stop_background_fetch`; UnifiedPush `set_push_device_token`) | Android Tauri | **keep** (narrow) | In-process owner for headless proxy/push/IO. Desktop twin already uses JSON-RPC (`proxy_desktop` / `sidecar_call`). Do not add more `Context` calls — use `bg_rpc` or a new method. |
 | Wasm memfs + sqlite VFS (`vfs_*`, `sqlite_*`, OPFS checkpoint) | PWA | **keep** | Persistence for an in-memory core; not chat/mail state. |
@@ -117,6 +117,62 @@ Shell-side state that *mirrors* core state (saved SOCKS5 list, scheduled
 outbox, notify prefs) is allowed only as a cache or a queue the shell
 owns. The source of truth for accounts, chats, messages, and transports
 is the JSON-RPC session.
+
+---
+
+## Round trips, payload size and binary data (#799)
+
+JSON text stays the encoding. What a screen costs is round trips and
+payload size, and both are measured with `node tools/rpc-screen-trace.mjs`:
+the real `JsonRpcCore` over a scripted core, with payloads that carry every
+field of the wire structs. `tests/rpc-screen-trace.test.mjs` pins the round
+trips, so a change that adds one fails.
+
+| Screen (web + Tauri data calls) | Core with the paging ops | Core without them |
+|---|---|---|
+| Chat list, full load (200 / 5000 chats) | 1 round trip, 116 KB / 2.9 MB | 3, same bytes (a failed probe, then `get_chatlist_entries` + `get_chatlist_items_by_entries`) |
+| Chat list, one chat changed | 2, 24 KB (ids + the changed item) | 2 |
+| Open chat, newest 50 of 50,000 | 1, 50 KB | 3, 338 KB: 289 KB of it is the full id list |
+| 5 older pages | 5, 248 KB | 5, 246 KB (the id list is cached) |
+| Open chat at the first unread | 2, 59 KB | 4, 348 KB |
+
+- The two quilt ops are `get_chat_history_page` (#899) and
+  `get_chatlist_page` (#903). Every client falls back to
+  `get_message_ids` + `get_messages` and `get_chatlist_entries` +
+  `get_chatlist_items_by_entries` when the method is missing; the failed
+  probe costs one round trip per session and method.
+- The web app's default chat list does not use `get_chatlist_page`:
+  `incrementalChatList` in `app.js` fetches every id and full items only
+  for the first screen, which is smaller than a full page for large lists.
+  `getChatList` takes the page for a search, in P2P mode, or on a core
+  without chat-list events.
+- Decoding is not a bottleneck. `JSON.parse` of the largest payload here, a
+  2.9 MB list of 5000 chats, takes about 5 ms on desktop Node; a 50-message
+  page takes 0.1 ms. A binary encoding of the same API (MessagePack, CBOR)
+  would save a fraction of that, so it is not adopted. Reconsider only with
+  a profile that shows encode or decode time on a screen's critical path.
+
+### Bytes that travel as JSON
+
+| Path | Where | Size | Verdict |
+|---|---|---|---|
+| `get_webxdc_blob` | Tauri protocol handler, for every file a webxdc app loads (`webxdc_serve.rs`); KMP WebView (`WebxdcScreen.android.kt`); PWA for icons only, app files go through `readCoreFile` | whole archive files, base64, no cap | move off JSON on Tauri and KMP (#1012) |
+| `get_http_response` | app browser, downloading an `.xdc` (`app-browser.js`) | up to 32 MiB, base64 | move off JSON on Tauri; the PWA has no other path under its CSP (#1012) |
+| `send_webxdc_realtime_data`, `WebxdcRealtimeData` | webxdc realtime | at most 128 KB as a byte array | keep: the core has no binary API for it |
+| `parse_vcard`, `make_vcard` | vCard cards, identity export | KB-scale | keep |
+| `fetch_link_preview` (Tauri command) | link previews | at most 512 KB as a data URL | keep, capped |
+| Attachments, avatars, profile images | paths in JSON; bytes over `blobfile://` / `read_media_bytes` (Tauri), `/blob?p=` (PWA), `RpcShim.readBlob` (KMP images) / `RpcShim.unsealFile` (KMP unsealed file) | — | already off JSON |
+
+### Full-list fetches that remain (#1011)
+
+- KMP `jumpToMessage` loads every message id on each jump, also on a paged
+  window, to index the anchor.
+- KMP `sumStorage` loads every id and then every message in chunks, only to
+  sum file sizes.
+- KMP reloads the whole chat list on `ChatlistItemChanged`; the web
+  refreshes the changed ids only.
+- A burst of incoming messages costs one `get_message` per event on the web
+  and two calls per event on KMP for a chat that is not open.
 
 ---
 
