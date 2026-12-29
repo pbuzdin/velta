@@ -57,6 +57,46 @@ pub struct Accounts {
     background_fetch_interrupt_sender: Arc<parking_lot::Mutex<Option<Sender<()>>>>,
 }
 
+/// Velta #20 (#178): raw SQLCipher passphrase installed in memory by an
+/// in-process host (`set_velta_db_key`) so the DEK never enters `VELTA_DB_KEY`
+/// in the process environment. OnceLock unset = never called (env fallback);
+/// inner `None` = explicitly keyless session; `Some(k)` = `x'<64 hex>'` key.
+static VELTA_DB_KEY: std::sync::OnceLock<std::sync::RwLock<Option<String>>> =
+    std::sync::OnceLock::new();
+
+/// Sets (or clears with `None`, meaning a keyless session) the in-memory raw
+/// database key used by `load_accounts` and `add_account`. Hosts that call
+/// this no longer need to write the key into `VELTA_DB_KEY` in the environment.
+pub fn set_velta_db_key(key: Option<String>) {
+    let cell = VELTA_DB_KEY.get_or_init(|| std::sync::RwLock::new(None));
+    *cell.write().unwrap_or_else(|e| e.into_inner()) = key;
+}
+
+/// Raw passphrase for opening an account database: the in-memory key once
+/// `set_velta_db_key` has been called, else legacy `VELTA_DB_KEY` env (empty
+/// when unset, keeping upstream behavior byte-for-byte).
+fn velta_open_passphrase() -> String {
+    if let Some(cell) = VELTA_DB_KEY.get() {
+        return cell
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default();
+    }
+    std::env::var("VELTA_DB_KEY").unwrap_or_default()
+}
+
+#[cfg(test)]
+mod velta_in_memory_key_tests {
+    #[test]
+    fn test_velta_in_memory_key_overrides_and_clears() {
+        super::set_velta_db_key(Some("x'0011'".to_string()));
+        assert_eq!(super::velta_open_passphrase(), "x'0011'");
+        super::set_velta_db_key(None);
+        assert_eq!(super::velta_open_passphrase(), "");
+    }
+}
+
 impl Accounts {
     /// Loads or creates an accounts folder at the given `dir`.
     pub async fn new(dir: PathBuf, writable: bool) -> Result<Self> {
@@ -169,7 +209,7 @@ impl Accounts {
         // but do not return an error if account is passphare-protected.
         // Velta patch #20 (#178): a fresh database is encrypted at creation
         // when the app provides a raw key (empty = upstream behavior).
-        let velta_db_key = std::env::var("VELTA_DB_KEY").unwrap_or_default();
+        let velta_db_key = velta_open_passphrase();
         ctx.open(velta_db_key).await?;
 
         self.accounts.insert(account_config.id, ctx);
@@ -842,7 +882,7 @@ impl Config {
             // but do not return an error if account is passphare-protected.
             // Velta patch #20 (#178): open with the app-provided raw key when
             // one is set (empty = upstream plaintext behavior).
-            let velta_db_key = std::env::var("VELTA_DB_KEY").unwrap_or_default();
+            let velta_db_key = velta_open_passphrase();
             ctx.open(velta_db_key).await?;
 
             accounts.insert(account_config.id, ctx);

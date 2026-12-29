@@ -62,7 +62,7 @@
 </head>
 <body>
 <h1 id="top">Velta Design System</h1>
-<p class="sub">Static token reference · snapshot of <span class="mono">app/css/main.css</span> · v1.5.11 · 2026-12-07 · companion to <span class="mono">velta-design-system.svg</span> · regenerate card markup when tokens change</p>
+<p class="sub">Static token reference · snapshot of <span class="mono">app/css/main.css</span> · v1.5.17 · 2026-12-28 · companion to <span class="mono">velta-design-system.svg</span> · regenerate card markup when tokens change</p>
 <p class="sub toc">Sections:
   <a href="#colors-dark">colors-dark</a> · <a href="#colors-light">colors-light</a> · <a href="#colors-brutal">colors-brutal</a> ·
   <a href="#typography">typography</a> · <a href="#spacing">spacing</a> · <a href="#radii">radii</a> ·
@@ -81,6 +81,12 @@
       <div class="card" id="--bg-hover"><div class="swatch" style="background:rgba(244,244,244,.055)"></div><div class="tok"><span class="name">--bg-hover</span> <span class="val">rgba(244,244,244,.055) — hover overlay — surfaces only, never text</span></div></div>
       <div class="card" id="--bg-active"><div class="swatch" style="background:#2b5278"></div><div class="tok"><span class="name">--bg-active</span> <span class="val">#2b5278 — pressed/active fill</span></div></div>
       <div class="card" id="--selection-bg"><div class="swatch" style="background:#2b5278"></div><div class="tok"><span class="name">--selection-bg</span> <span class="val">#2b5278 — selected-chat fill — its own token, independent of the outgoing bubble (#182)</span></div></div>
+      <div class="card" id="--accent-strong"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--accent-strong</span> <span class="val">var(--accent) — filled controls and unread badges — in light, accent text darkened 12%; follows custom accents</span></div></div>
+      <div class="card" id="--accent-strong-hover"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--accent-strong-hover</span> <span class="val">var(--accent-hover) — hovered strong accent fill</span></div></div>
+      <div class="card" id="--accent-strong-active"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--accent-strong-active</span> <span class="val">var(--accent-active) — pressed strong accent fill</span></div></div>
+      <div class="card" id="--on-accent-strong"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--on-accent-strong</span> <span class="val">var(--on-accent) — ink on strong accent fills — soft white in light</span></div></div>
+      <div class="card" id="--selection-meta"><div class="swatch" style="background:rgba(244,244,244,.75)"></div><div class="tok"><span class="name">--selection-meta</span> <span class="val">rgba(244,244,244,.75) — secondary text and icons on the selected chat</span></div></div>
+      <div class="card" id="--badge-muted-bg"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--badge-muted-bg</span> <span class="val">var(--text-dim) — muted chat unread badge fill — soft neutral in light</span></div></div>
       <div class="card" id="--bg-bubble-in"><div class="swatch" style="background:#1c1c26"></div><div class="tok"><span class="name">--bg-bubble-in</span> <span class="val">#1c1c26 — incoming bubble</span></div></div>
       <div class="card" id="--bg-bubble-out"><div class="swatch" style="background:#2b5278"></div><div class="tok"><span class="name">--bg-bubble-out</span> <span class="val">#2b5278 — outgoing bubble</span></div></div>
       <div class="card" id="--bg-reply"><div class="swatch" style="background:rgba(244,244,244,.06)"></div><div class="tok"><span class="name">--bg-reply</span> <span class="val">rgba(244,244,244,.06) — quote/reply strip</span></div></div>
@@ -167,7 +173,13 @@
       <div class="card" id="--bg-chat-light"><div class="swatch" style="background:#e7ebf0"></div><div class="tok"><span class="name">--bg-chat</span> <span class="val">#e7ebf0 — chat pane canvas</span></div></div>
       <div class="card" id="--bg-hover-light"><div class="swatch" style="background:rgba(16,16,16,.05)"></div><div class="tok"><span class="name">--bg-hover</span> <span class="val">rgba(16,16,16,.05) — hover overlay — surfaces only, never text</span></div></div>
       <div class="card" id="--bg-active-light"><div class="swatch" style="background:#5aa2e6"></div><div class="tok"><span class="name">--bg-active</span> <span class="val">#5aa2e6 — pressed/active fill</span></div></div>
-      <div class="card" id="--selection-bg-light"><div class="swatch" style="background:#5aa2e6"></div><div class="tok"><span class="name">--selection-bg</span> <span class="val">#5aa2e6 — selected-chat fill — its own token, independent of the outgoing bubble (#182)</span></div></div>
+      <div class="card" id="--selection-bg-light"><div class="swatch" style="background:#dbe7f3"></div><div class="tok"><span class="name">--selection-bg</span> <span class="val">#dbe7f3 — selected-chat fill — its own token, independent of the outgoing bubble (#182)</span></div></div>
+      <div class="card" id="--accent-strong-light"><div class="swatch" style="background:#1a5ea5"></div><div class="tok"><span class="name">--accent-strong</span> <span class="val">#1a5ea5 — filled controls and unread badges — in light, accent text darkened 12%; follows custom accents</span></div></div>
+      <div class="card" id="--accent-strong-hover-light"><div class="swatch" style="background:color-mix(in srgb, var(--accent-strong) 88%, var(--text))"></div><div class="tok"><span class="name">--accent-strong-hover</span> <span class="val">color-mix(in srgb, var(--accent-strong) 88%, var(--text)) — hovered strong accent fill</span></div></div>
+      <div class="card" id="--accent-strong-active-light"><div class="swatch" style="background:color-mix(in srgb, var(--accent-strong) 80%, var(--text))"></div><div class="tok"><span class="name">--accent-strong-active</span> <span class="val">color-mix(in srgb, var(--accent-strong) 80%, var(--text)) — pressed strong accent fill</span></div></div>
+      <div class="card" id="--on-accent-strong-light"><div class="swatch" style="background:#f4f4f4"></div><div class="tok"><span class="name">--on-accent-strong</span> <span class="val">#f4f4f4 — ink on strong accent fills — soft white in light</span></div></div>
+      <div class="card" id="--selection-meta-light"><div class="swatch" style="background:#3a3d45"></div><div class="tok"><span class="name">--selection-meta</span> <span class="val">#3a3d45 — secondary text and icons on the selected chat</span></div></div>
+      <div class="card" id="--badge-muted-bg-light"><div class="swatch" style="background:#dededf"></div><div class="tok"><span class="name">--badge-muted-bg</span> <span class="val">#dededf — muted chat unread badge fill — soft neutral in light</span></div></div>
       <div class="card" id="--bg-bubble-in-light"><div class="swatch" style="background:#f4f4f4"></div><div class="tok"><span class="name">--bg-bubble-in</span> <span class="val">#f4f4f4 — incoming bubble</span></div></div>
       <div class="card" id="--bg-bubble-out-light"><div class="swatch" style="background:#e1f0fb"></div><div class="tok"><span class="name">--bg-bubble-out</span> <span class="val">#e1f0fb — outgoing bubble</span></div></div>
       <div class="card" id="--bg-reply-light"><div class="swatch" style="background:rgba(16,16,16,.05)"></div><div class="tok"><span class="name">--bg-reply</span> <span class="val">rgba(16,16,16,.05) — quote/reply strip</span></div></div>
@@ -239,6 +251,12 @@
       <div class="card" id="--bg-hover-brutal"><div class="swatch" style="background:rgba(244, 244, 244, .07)"></div><div class="tok"><span class="name">--bg-hover</span> <span class="val">rgba(244, 244, 244, .07) — hover overlay — surfaces only, never text</span></div></div>
       <div class="card" id="--bg-active-brutal"><div class="swatch" style="background:#e0b52f"></div><div class="tok"><span class="name">--bg-active</span> <span class="val">#e0b52f — pressed/active fill</span></div></div>
       <div class="card" id="--selection-bg-brutal"><div class="swatch" style="background:#e0b52f"></div><div class="tok"><span class="name">--selection-bg</span> <span class="val">#e0b52f — selected-chat fill — its own token, independent of the outgoing bubble (#182)</span></div></div>
+      <div class="card" id="--accent-strong-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--accent-strong</span> <span class="val">var(--accent) — filled controls and unread badges — in light, accent text darkened 12%; follows custom accents</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--accent-strong-hover-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--accent-strong-hover</span> <span class="val">var(--accent-hover) — hovered strong accent fill</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--accent-strong-active-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--accent-strong-active</span> <span class="val">var(--accent-active) — pressed strong accent fill</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--on-accent-strong-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--on-accent-strong</span> <span class="val">var(--on-accent) — ink on strong accent fills — soft white in light</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--selection-meta-brutal"><div class="swatch" style="background:rgba(244,244,244,.75)"></div><div class="tok"><span class="name">--selection-meta</span> <span class="val">rgba(244,244,244,.75) — secondary text and icons on the selected chat</span></div><div class="inh">inherited from dark</div></div>
+      <div class="card" id="--badge-muted-bg-brutal"><div class="swatch" style="background:var(--panel-2)"></div><div class="tok"><span class="name">--badge-muted-bg</span> <span class="val">var(--text-dim) — muted chat unread badge fill — soft neutral in light</span></div><div class="inh">inherited from dark</div></div>
       <div class="card" id="--bg-bubble-in-brutal"><div class="swatch" style="background:#2d2d38"></div><div class="tok"><span class="name">--bg-bubble-in</span> <span class="val">#2d2d38 — incoming bubble</span></div></div>
       <div class="card" id="--bg-bubble-out-brutal"><div class="swatch" style="background:#e0b52f"></div><div class="tok"><span class="name">--bg-bubble-out</span> <span class="val">#e0b52f — outgoing bubble</span></div></div>
       <div class="card" id="--bg-reply-brutal"><div class="swatch" style="background:rgba(18, 16, 22, .08)"></div><div class="tok"><span class="name">--bg-reply</span> <span class="val">rgba(18, 16, 22, .08) — quote/reply strip</span></div></div>
@@ -318,6 +336,10 @@
     <tr><td>Light: --green on --bg</td><td class="mono">5.51</td><td class="ok">AA</td></tr>
     <tr><td>Light: --danger on --bg</td><td class="mono">5.33</td><td class="ok">AA</td></tr>
     <tr><td>Light: --accent-2 on --bg</td><td class="mono">3.40</td><td class="warn">AA large/UI</td></tr>
+    <tr><td>Light: --text on selected chat</td><td class="mono">14.15</td><td class="ok">AAA</td></tr>
+    <tr><td>Light: --selection-meta on selected chat</td><td class="mono">8.66</td><td class="ok">AAA</td></tr>
+    <tr><td>Light: --on-accent-strong on --accent-strong</td><td class="mono">5.99</td><td class="ok">AA</td></tr>
+    <tr><td>Light: --text on muted unread badge</td><td class="mono">13.21</td><td class="ok">AAA</td></tr>
     </table>
 <!-- GENERATED-TABLE:END -->
 

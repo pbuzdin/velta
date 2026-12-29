@@ -31,3 +31,10 @@
 # wasm32, so any profile with a blob panicked at the first entry. The
 # wasm32 branch reads the blob and appends the bytes to the tar directly.
 # Native path unchanged.
+
+0014-wasm-iroh-compile-gate-iroh-peer_channels-and-backup-transfer.patch
+# 0014 (#1077): compile-gate native-only iroh, iroh-gossip (plus transitive
+# quinn/netdev/portmapper), peer_channels (WebXDC realtime), and imex/transfer
+# + backup-transfer RPCs out of wasm32 PWA builds. Backup-transfer and WebXDC
+# realtime RPCs fail fast with a clear "not supported in PWA" error; qr.rs
+# uses a JSON-compatible IrohNodeAddr stub. Native path unchanged.

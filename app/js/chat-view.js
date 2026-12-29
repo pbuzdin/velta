@@ -13,6 +13,7 @@ import { anchorPositioningSupported } from "./anchor-pos.js";
 import { recentApps, recordApp, appendAttachLists, openAppBrowser } from "./app-browser.js";
 import { audioPlayerHtml, mountAudioPlayer, decodeAudioDuration } from "./audio-player.js";
 import { openWebxdc, appIconUrl, loadInfoWithRetry, builtinAppCard, isWebxdcInfoMsg, infoFor, GROUP_CALL_FILE_RE, isGroupCallApp, joinGroupCallFor, announceGroupCall, suspendWebxdc, restoreDock } from "./webxdc-manager.js";
+import { mountWebxdcWidget } from "./webxdc-widget.js";
 import { cardHtml, wireCard } from "./group-call-card.js";
 import { currentGroupCall, onGroupCallChange, leaveGroupCall } from "./group-call-host.js";
 import { askGroupCallName } from "./group-call-ui.js";
@@ -1775,6 +1776,7 @@ export class ChatView {
     const joined = () => !messages.length || messages.some(m => this.msgIndex.has(m.id));
     if (!newMsgs.length && joined()) return;
     if (!joined()) {
+      let filledAny = false;
       let seamId = seam?.msg?.id ?? null;
       for (let i = 0; i < 3 && seamId != null && !joined(); i++) {
         let fill;
@@ -1785,11 +1787,13 @@ export class ChatView {
         const fillNew = fill.messages.filter(m => !this.msgIndex.has(m.id));
         if (fillNew.length) {
           this._insertItems(this._annotateMessages(fillNew, this._lastMsgItem()?.dayKey ?? null));
+          filledAny = true;
           seamId = fillNew[fillNew.length - 1].id;
         }
         if (!fill.hasNewer) break;
       }
       if (!joined()) {
+        if (filledAny) this._setVsItems();
         // The burst outran the per-event budget. Never append the diff
         // page across the hole. A user parked at the bottom is watching
         // the sync — give them the rebuilt tail (one page, contiguous by
@@ -1938,8 +1942,11 @@ export class ChatView {
   // The composer button (#392) opens this same dialog for a send that has
   // been pending for 20s. The always-on tray is not this surface.
   async _retryOtherRelay(m) {
+    const session = this._session;
+    if (!this._isCurrent(session)) return;
     try {
       const strict = await this.core.getConfig("ui.velta.send_strict");
+      if (!this._isCurrent(session)) return;
       if (String(strict || "").trim() === "1") {
         toast(t("Only the pinned relay can send."));
         return;
@@ -1948,6 +1955,7 @@ export class ChatView {
         this.core.listTransports(),
         this.core.listTransportStates().catch(() => []),
       ]);
+      if (!this._isCurrent(session)) return;
       const choices = otherRelayChoices(transports, states, m.sentVia);
       if (!choices.length) {
         toast(t("No other relay is available."));
@@ -1972,6 +1980,7 @@ export class ChatView {
         button.textContent = label;
         button.addEventListener("click", () => {
           modal.close();
+          if (!this._isCurrent(session)) return;
           this._resendVia(m, addr);
         });
         body.append(button);
@@ -1979,6 +1988,7 @@ export class ChatView {
       add(t("Next relay"), "");
       for (const addr of choices) add(addr, addr);
     } catch (err) {
+      if (!this._isCurrent(session)) return;
       errToast(t("Resend failed: {why}", { why: err?.message || err }));
     }
   }
@@ -2715,6 +2725,7 @@ export class ChatView {
       // BEFORE the scroller measures the mount — the stale "Receiving…"
       // state never shows (#519).
       paintXferIn(cached);
+      cached.querySelector?.(".webxdc-widget")?._wxPaint?.();
       this._healCachedImage(cached);
       if (cached.querySelector?.("video")) {
         debugLog(`render: CACHED video row ${item.key} t=${Date.now() % 100000}`);
@@ -3359,6 +3370,18 @@ export class ChatView {
       // a forwarded app card stayed "app" + placeholder glyph.
       loadInfoWithRetry(m.id, { alive: () => alive() })
         .then(hydrateWebxdcCard).catch(() => {});
+      // #1020: native widget from the newest payload.veltaWidget. A group-call
+      // file is replaced by the call card below, so it never grows a widget.
+      if (!GROUP_CALL_FILE_RE.test(m.fileName || "")) {
+        mountWebxdcWidget(webxdcCard, this.core.accountId, m.id, this.core, {
+          alive: () => alive(),
+          onHeight: notifyHeight,
+          limits: () => {
+            const info = infoFor(m.id) || {};
+            return { interval: info.sendUpdateInterval ?? 1000, maxSize: info.sendUpdateMaxSize || 0 };
+          },
+        });
+      }
       // Group calls: the TRUSTED built-in app becomes a call card (creator,
       // name, who's in, Join / You're in + Leave / ended). The file name only
       // picks the candidates; trust is the bundle hash (isGroupCallApp).
@@ -5723,8 +5746,9 @@ export class ChatView {
   _takeQuote() {
     const quoteId = this.replyFragment ? null : (this.replyTo?.id ?? null);
     const quoteText = quoteId != null ? (this.replyTo?.text || "") : null;
-    const prefix = this.replyFragment
-      ? this.replyFragment.split("\n").map(l => "> " + l).join("\n") + "\n\n"
+    const fragment = this.replyFragment?.trim();
+    const prefix = fragment
+      ? fragment.split("\n").map(l => "> " + l.trimEnd()).join("\n") + "\n\n"
       : "";
     this.replyTo = null;
     this.replyFragment = null;
@@ -5831,7 +5855,8 @@ export class ChatView {
     const text = input.value.trim();
     if (!text) return;
     const quoteId = this.replyFragment ? null : (this.replyTo?.id ?? null);
-    const prefix = this.replyFragment ? this.replyFragment.split("\n").map(l => "> " + l).join("\n") + "\n\n" : "";
+    const fragment = this.replyFragment?.trim();
+    const prefix = fragment ? fragment.split("\n").map(l => "> " + l.trimEnd()).join("\n") + "\n\n" : "";
     const ok = await this.scheduled.add({ chatId: session.chatId, text: prefix + text, quoteId, dueAt: at });
     if (!ok || !this._isCurrent(session)) return;
     this._takeQuote();
@@ -7541,7 +7566,7 @@ export class ChatView {
         if (!/does not exist/i.test(String(err?.message || err))) throw err;
       }
       if (!this._isCurrent(session)) return;
-      if (!target || Number(target.chatId) !== Number(session.chatId)) {
+      if (!target || String(target.chatId) !== String(session.chatId)) {
         if (this._isCurrent(session)) toast(t("Message is no longer in this chat's history"));
         return;
       }

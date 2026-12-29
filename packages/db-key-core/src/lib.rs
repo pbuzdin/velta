@@ -324,7 +324,9 @@ pub fn convert(
 /// encrypted copy is quarantined as `dc.db.locked-<ts>`, never deleted) and
 /// the account is plaintext again, so the next start retries the migration.
 /// A crash anywhere before the backup is deleted leaves `plain.bak` (and
-/// usually the marker) for the next start, which recovers or prunes it.
+/// usually the marker) for the next start, which re-runs this function on
+/// `Kind::Ours` (while the live db still descends from the backup) to verify
+/// and prune it, or recovers it after a failed swap.
 pub fn finish_plaintext_upgrade(db: &Path, key_hex: &str, log: &dyn Fn(&str)) -> Result<(), String> {
     let bak = sibling(db, PLAIN_BAK);
     let marker = sibling(db, "migrating");
@@ -574,6 +576,14 @@ pub fn prepare_dbs_with_progress(
                             state.migrated += 1;
                             log(&format!("migrated {}", db.display()));
                         }
+                        Err(e) if opens(db, Some(k)) => {
+                            // Verification failed and rollback could not replace
+                            // the live file, but it opens with our key: it is
+                            // the database the core must open (keyed), never
+                            // a reason to run keyless over an encrypted db.
+                            state.already += 1;
+                            log(&format!("upgrade finish failed ({e}); encrypted {} stays live", db.display()));
+                        }
                         Err(e) => {
                             state.failed += 1;
                             log(&format!("MIGRATION FAILED for {}: {e}", db.display()));
@@ -582,24 +592,56 @@ pub fn prepare_dbs_with_progress(
                     false
                 }
                 Kind::Ours => {
-                    state.already += 1;
-                    // It opens, so the core uses it from now on, whatever the
-                    // identity check below decides about the backup.
-                    clear_markers(db);
-                    // The encrypted copy opens with the key. Drop the
-                    // migration backup only once it is proven to hold the
-                    // same data (never a fresh db over a lost file).
                     let bak = sibling(db, "plain.bak");
-                    if bak.exists() {
-                        match key_hex.map(|k| bak_superseded(db, &bak, None, k)) {
-                            Some(Ok(())) => {
-                                let _ = fs::remove_file(&bak);
+                    let pending_for_key = key_hex.filter(|k| verifying_for_key(db, k));
+                    // Only finish on the next boot when the backup still proves
+                    // the live db descends from it; once the live db diverged
+                    // (core wrote to it), plain.bak is stale and never replaces it.
+                    if let Some(k) = pending_for_key.filter(|k| {
+                        !bak.exists() || bak_superseded(db, &bak, None, k).is_ok()
+                    }) {
+                        match finish_plaintext_upgrade(db, k, log) {
+                            Ok(()) => {
+                                state.already += 1;
+                                log(&format!("verified pending upgrade of {}", db.display()));
+                                false
                             }
-                            Some(Err(e)) => log(&format!("KEEPING backup {}: {e}", bak.display())),
-                            None => {}
+                            Err(e) if opens(db, Some(k)) => {
+                                state.already += 1;
+                                log(&format!("upgrade finish failed ({e}); encrypted {} stays live", db.display()));
+                                false
+                            }
+                            Err(e) if opens(db, None) => {
+                                // Rolled back to the plaintext backup: reclassify
+                                // and migrate again on the second pass.
+                                log(&format!("upgrade finish rolled back {}: {e}", db.display()));
+                                true
+                            }
+                            Err(e) => {
+                                log(&format!("upgrade finish failed for {}: {e}", db.display()));
+                                state.locked += 1;
+                                false
+                            }
                         }
+                    } else {
+                        state.already += 1;
+                        // It opens, so the core uses it from now on, whatever the
+                        // identity check below decides about the backup.
+                        clear_markers(db);
+                        // The encrypted copy opens with the key. Drop the
+                        // migration backup only once it is proven to hold the
+                        // same data (never a fresh db over a lost file).
+                        if bak.exists() {
+                            match key_hex.map(|k| bak_superseded(db, &bak, None, k)) {
+                                Some(Ok(())) => {
+                                    let _ = fs::remove_file(&bak);
+                                }
+                                Some(Err(e)) => log(&format!("KEEPING backup {}: {e}", bak.display())),
+                                None => {}
+                            }
+                        }
+                        false
                     }
-                    false
                 }
                 Kind::Foreign => {
                     // Foreign = "did not open with THIS key": a healthy
@@ -1593,6 +1635,46 @@ mod tests {
         fs::remove_file(sibling(&db, PLAIN_BAK)).unwrap();
         prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
         assert!(!sibling(&db, VERIFYING).exists());
+    }
+
+    /// A `verifying` marker on a `Kind::Ours` database runs the full finish
+    /// (row counts + quick_check), not just an identity check before pruning:
+    /// post-swap writes that diverge row counts roll back to the backup and
+    /// the restored plaintext migrates cleanly on the second pass.
+    #[test]
+    fn verifying_marker_runs_full_finish_checks_on_next_start() {
+        let dir = tmpdir("ours-full-finish");
+        let db = plant_plain_db(&dir.join("acc1"), 3);
+        swap_unverified(&db);
+        keyed_exec(&db, "DELETE FROM msgs WHERE id IN (SELECT id FROM msgs LIMIT 1)");
+
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        assert_eq!((p.migrated, p.locked, p.failed, p.use_key), (1, 0, 0, true));
+        assert_eq!(keyed_count(&db, KEY, "SELECT count(*) FROM msgs"), 3);
+        assert!(!sibling(&db, PLAIN_BAK).exists());
+        assert!(!sibling(&db, VERIFYING).exists());
+    }
+
+    /// Verification and rollback both fail while the live encrypted database
+    /// still opens with our key: the key must still go to the core this boot
+    /// (`use_key = true`), never a keyless session over an encrypted db.
+    #[cfg(unix)]
+    #[test]
+    fn unrolled_back_openable_encrypted_db_keeps_use_key() {
+        let dir = tmpdir("ours-unrolled-key");
+        let db = plant_plain_db(&dir.join("acc1"), 3);
+        swap_unverified(&db);
+        // sync_file(db) needs a writable handle; rollback rename needs a
+        // writable parent dir. Both fail, opens(db, Some(KEY)) stays true.
+        chmod(&db, 0o444);
+        chmod(&dir.join("acc1"), 0o555);
+        let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+        chmod(&dir.join("acc1"), 0o755);
+        chmod(&db, 0o644);
+
+        assert_eq!(p.already, 1);
+        assert!(p.use_key, "un-rolled-back encrypted db must keep use_key true: {p:?}");
+        assert!(opens(&db, Some(KEY)), "encrypted live db still opens with our key");
     }
 
     /// SQLite replays any valid `dc.db-wal` into the `dc.db` beside it: the

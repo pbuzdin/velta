@@ -111,13 +111,15 @@ relevant section here when changing DEK custody, wraps, storage migration or CSP
   it that way.
 - **Data at rest is keyed (#178) on native keyed shells (Tauri desktop/Android and KMP Android) — one live mode since #916; PWA encrypts its whole OPFS snapshot.** One random
   256-bit DEK per install opens every account's SQLCipher database; it
-  reaches the core as the `VELTA_DB_KEY` env var (core quilt patch #20,
-  read in `Accounts::load_accounts`/`add_account`). Tauri desktop instead
+  reaches Tauri Android in-process core as the `VELTA_DB_KEY` env var
+  (core quilt patch #20). The rpc-shim sidecar instead hands the DEK to the
+  core in memory (`set_velta_db_key`, patch #20 — never `set_var` in env)
+  and reads session attachment keys from memory. Tauri desktop
   starts `velta-rpc-server --db-key-stdin`, strips any inherited
   `VELTA_DB_KEY` from the child and writes the DEK (an empty line =
   keyless) as the first stdin line; the sidecar refuses to start if stdin
   ends before that line. Callers without the flag (KMP desktop, benches,
-  tests) keep the env path. Custody per platform:
+  tests) pass the env value once at startup; `main` strips it from env. Custody per platform:
   desktop keychain (`keyring`, scoped per identity since #527:
   `chat.velta.dbkey.<identifier>` — the legacy shared `chat.velta.dbkey`
   item is adopted only when it demonstrably opens this identity's

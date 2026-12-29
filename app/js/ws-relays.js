@@ -16,6 +16,64 @@ const TOKENS_KEY = "velta-ws-relay-tokens";
 const DEVICES_KEY = "velta-ws-devices";
 export const WS_SUBPROTOCOL = "velta.v1";
 
+// #795: a local proxy on this device is stored as its full loopback URL
+// (ws://127.0.0.1:PORT, ws://localhost:PORT, ws://[::1]:PORT), port kept.
+// Plain ws:// is accepted for loopback only; everything else stays wss://.
+export function isLoopbackHost(h) {
+  const host = String(h || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host === "::1") return true;
+  const p = host.split(".");
+  return p.length === 4 && p[0] === "127" && p.every((x) => /^\d{1,3}$/.test(x) && +x <= 255);
+}
+
+/** Canonical ws:// loopback URL, or null. Accepts ws://loopback[:port][/path]
+ *  and a bare loopback host with an explicit port (127.0.0.1:8641). */
+export function canonicalLocalRelay(raw) {
+  const s = String(raw || "").trim();
+  if (!s || s.length > 512 || /[\s\u0000-\u001f\u007f?#@\\]/.test(s)) return null;
+  const scheme = /^ws:\/\//i.test(s);
+  if (!scheme && /^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return null;
+  let u;
+  try { u = new URL(scheme ? s : `ws://${s}`); } catch { return null; }
+  const host = u.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (u.protocol !== "ws:" || u.username || u.password || !isLoopbackHost(host)) return null;
+  // Without ws:// only an explicit port marks a local proxy.
+  if (!scheme && !u.port) return null;
+  const p = u.port ? +u.port : 80;
+  if (p < 1 || p > 65535) return null;
+  const path = u.pathname.replace(/\/+$/, "");
+  if (path && (!/^\/[A-Za-z0-9/._~-]+$/.test(path) || path.includes("//"))) return null;
+  const hostOut = host === "::1" ? "[::1]" : host;
+  return `ws://${hostOut}${p === 80 ? "" : `:${p}`}${path}`;
+}
+
+/** True when a relay list entry is a local loopback proxy URL. */
+export function isLocalRelay(id) {
+  return typeof id === "string" && id.startsWith("ws://") && canonicalLocalRelay(id) === id;
+}
+
+/** A relay list entry: a local loopback URL, else a bare remote host. */
+export function normalizeRelayId(raw) {
+  const local = canonicalLocalRelay(raw);
+  if (local) return local;
+  if (/^ws:\/\//i.test(String(raw || "").trim())) return null;
+  return normalizeHost(raw);
+}
+
+/** Storage key for a relay's invite token and device id: host for remote
+ *  relays, host:port for local ones, so local proxies on different ports
+ *  (and a remote relay) never share an invite. */
+export function relayAuthKey(id) {
+  const local = canonicalLocalRelay(id);
+  if (local) {
+    try {
+      const u = new URL(local);
+      return `${u.hostname}:${u.port || "80"}`;
+    } catch { return ""; }
+  }
+  return normalizeHost(id) || "";
+}
+
 export function normalizeHost(raw) {
   let s = String(raw || "").trim().toLowerCase();
   s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[/?#]/)[0].replace(/:\d+$/, "");
@@ -41,7 +99,7 @@ function storedList() {
     if (!Array.isArray(list)) return null;
     const hosts = [];
     for (const item of list) {
-      const host = normalizeHost(item);
+      const host = normalizeRelayId(item);
       if (host && !hosts.includes(host)) hosts.push(host);
     }
     return hosts;
@@ -77,9 +135,10 @@ function dropStalePageHost() {
   if (!host) return;
   let list;
   try { list = JSON.parse(localStorage.getItem(LIST_KEY) || "null"); } catch { return; }
-  if (!Array.isArray(list) || !list.some((h) => normalizeHost(h) === host)) return;
+  const stale = (h) => !isLocalRelay(normalizeRelayId(h) || "") && normalizeHost(h) === host;
+  if (!Array.isArray(list) || !list.some(stale)) return;
   if (wsRelayToken(host)) return;
-  localStorage.setItem(LIST_KEY, JSON.stringify(list.filter((h) => normalizeHost(h) !== host)));
+  localStorage.setItem(LIST_KEY, JSON.stringify(list.filter((h) => !stale(h))));
   if (localStorage.getItem(ACTIVE_KEY) === host) localStorage.removeItem(ACTIVE_KEY);
   setWsRelayUrl(host, "");
   setWsRelayToken(host, "");
@@ -111,6 +170,7 @@ function relayUrls() {
 }
 
 function storedProxyUrl(host) {
+  if (isLocalRelay(host)) return host;
   const raw = relayUrls()[host];
   if (typeof raw !== "string") return "";
   try {
@@ -124,6 +184,8 @@ function storedProxyUrl(host) {
 
 /** Save a canonical full proxy URL for a host (including an nginx path). */
 export function setWsRelayUrl(host, url) {
+  const local = canonicalLocalRelay(host);
+  if (local) return !url || canonicalLocalRelay(url) === local;
   const h = normalizeHost(host);
   if (!h) return false;
   const all = relayUrls();
@@ -143,6 +205,7 @@ export function setWsRelayUrl(host, url) {
 // Untouched installs keep the baked URL, including a non-wss dev proxy.
 export function wsProxyUrl() {
   const active = activeWsRelay();
+  if (isLocalRelay(active)) return active;
   const custom = storedProxyUrl(active);
   if (custom) return custom;
   const stored = storedList();
@@ -165,12 +228,12 @@ function tokens() {
 }
 
 export function wsRelayToken(host) {
-  const tok = tokens()[normalizeHost(host) || ""];
+  const tok = tokens()[relayAuthKey(host)];
   return typeof tok === "string" && /^[A-Za-z0-9_.-]{1,1024}$/.test(tok) ? tok : "";
 }
 
 export function setWsRelayToken(host, token) {
-  const h = normalizeHost(host);
+  const h = relayAuthKey(host);
   if (!h) return;
   const all = tokens();
   if (token) all[h] = String(token);
@@ -179,8 +242,16 @@ export function setWsRelayToken(host, token) {
 }
 
 /** The invite token for the proxy wsProxyUrl() points at ("" when none). */
+/** The relay list entry a proxy URL belongs to (local URL or remote host). */
+function relayIdForUrl(url) {
+  const local = canonicalLocalRelay(url);
+  if (local) return local;
+  const u = new URL(url);
+  return u.protocol === "ws:" ? "" : normalizeHost(u.hostname) || "";
+}
+
 export function wsProxyToken(url = wsProxyUrl()) {
-  try { return url ? wsRelayToken(new URL(url).hostname) : ""; }
+  try { const id = url ? relayIdForUrl(url) : ""; return id ? wsRelayToken(id) : ""; }
   catch { return ""; }
 }
 
@@ -191,7 +262,7 @@ export function validWsDevice(d) {
 
 /** This browser's stable device id for a proxy host (created on first use). */
 export function wsRelayDevice(host) {
-  const h = normalizeHost(host);
+  const h = relayAuthKey(host);
   if (!h) return "";
   let all = {};
   try {
@@ -207,7 +278,7 @@ export function wsRelayDevice(host) {
 
 /** The device id for the proxy wsProxyUrl() points at ("" without an invite). */
 export function wsProxyDevice(url = wsProxyUrl()) {
-  try { return url && wsProxyToken(url) ? wsRelayDevice(new URL(url).hostname) : ""; }
+  try { const id = url ? relayIdForUrl(url) : ""; return id && wsProxyToken(url) ? wsRelayDevice(id) : ""; }
   catch { return ""; }
 }
 
@@ -223,7 +294,7 @@ function write(list, active) {
 }
 
 export function addWsRelay(raw) {
-  const host = normalizeHost(raw);
+  const host = normalizeRelayId(raw);
   if (!host) return null;
   const list = listWsRelays();
   if (!list.includes(host)) write([...list, host], activeWsRelay());
@@ -231,7 +302,7 @@ export function addWsRelay(raw) {
 }
 
 export function editWsRelay(from, raw) {
-  const next = normalizeHost(raw);
+  const next = normalizeRelayId(raw);
   const list = listWsRelays();
   if (!next || !list.includes(from)) return null;
   if (next !== from && list.includes(next)) return null;
@@ -242,7 +313,7 @@ export function editWsRelay(from, raw) {
     const tok = wsRelayToken(from);
     setWsRelayToken(from, ""); if (tok) setWsRelayToken(next, tok);
     setWsRelayUrl(from, "");
-    if (custom) { const u = new URL(custom); u.hostname = next; setWsRelayUrl(next, u.href); }
+    if (custom && !isLocalRelay(next)) { const u = new URL(custom); u.hostname = next; setWsRelayUrl(next, u.href); }
   }
   return next;
 }
@@ -313,6 +384,10 @@ export function probeC3Relay(host) {
       .then((proxy) => invoke("probe_c3_relay", { host, proxy }))
       .then((v) => v === true, () => false);
   }
+  const local = canonicalLocalRelay(host);
+  // The loopback address itself is never a mail host; probe a mail domain
+  // instead (same name Test uses) — /dns/127.0.0.1 is outside --allow.
+  if (local) return probeDns(`${local}/dns/${relayTestName(local)}`);
   const h = normalizeHost(host);
   return h ? probeDns(`${storedProxyUrl(h) || `wss://${h}`}/dns/${h}`) : Promise.resolve(false);
 }
@@ -327,8 +402,12 @@ export function probeDnsVia(proxyHost, name) {
   if (raw.includes("://")) {
     try {
       const u = new URL(raw);
-      proxy = normalizeHost(u.hostname) || "";
-      if (u.protocol === "wss:" && !u.username && !u.password && !u.search && !u.hash) base = raw.replace(/\/+$/, "");
+      const local = canonicalLocalRelay(raw);
+      if (local) { proxy = local; base = local; }
+      else {
+        proxy = normalizeHost(u.hostname) || "";
+        if (u.protocol === "wss:" && !u.username && !u.password && !u.search && !u.hash) base = raw.replace(/\/+$/, "");
+      }
     } catch { /* rejected below */ }
   } else {
     proxy = normalizeHost(raw) || "";
@@ -337,4 +416,87 @@ export function probeDnsVia(proxyHost, name) {
   const host = normalizeHost(name);
   if (!proxy || !base || !host) return Promise.resolve(false);
   return probeDns(`${base}/dns/${host}`);
+}
+
+// ---- #795: Test button for the PWA "WebSocket relays" list ----
+
+/** Chrome's Local Network Access permission for loopback targets:
+ *  "granted" | "denied" | "prompt", or "unsupported" where the browser has
+ *  no such permission (older Chrome, Firefox, Safari). Never throws. */
+export async function loopbackPermissionState(nav = globalThis.navigator) {
+  try {
+    if (!nav?.permissions?.query) return "unsupported";
+    const st = await nav.permissions.query({ name: "loopback-network" });
+    return ["granted", "denied", "prompt"].includes(st?.state) ? st.state : "unsupported";
+  } catch {
+    return "unsupported";
+  }
+}
+
+/** Map what a relay test observed to one result state:
+ *  ok | permission-denied | timeout | unreachable | bad-answer.
+ *  A refused WS handshake (401/403) is hidden by the WebSocket API and reads
+ *  as unreachable (plain HTTP status probing is blocked by CSP/CORS). */
+export function mapRelayTestResult(obs = {}) {
+  if (obs.answered) return "ok";
+  if (obs.opened) return "bad-answer";
+  if (obs.permission === "denied") return "permission-denied";
+  if (obs.timedOut) return "timeout";
+  return "unreachable";
+}
+
+function relayBaseFor(id) {
+  if (isLocalRelay(id)) return id;
+  const h = normalizeHost(id);
+  return h ? storedProxyUrl(h) || `wss://${h}` : "";
+}
+
+/** The mail host a relay test asks /dns/ for: the relay itself when it is a
+ *  remote host (deployed proxies allowlist their own name), else the page's
+ *  current remote relay, else the caller's fallback. */
+export function relayTestName(id, fallback = "") {
+  if (!isLocalRelay(id)) return normalizeHost(id) || "";
+  for (const r of [activeWsRelay(), ...listWsRelays(), bakedHost()]) {
+    if (r && !isLocalRelay(r) && normalizeHost(r)) return normalizeHost(r);
+  }
+  return normalizeHost(fallback) || "example.com";
+}
+
+/** Test one relay from the page (a user click, so the browser may ask for
+ *  local network access). Resolves to a mapRelayTestResult state. */
+export async function testWsRelay(id, { timeoutMs = 6000, name = "" } = {}) {
+  const base = relayBaseFor(id);
+  if (!base) return "unreachable";
+  const local = isLocalRelay(id);
+  const permission = local ? await loopbackPermissionState() : "unsupported";
+  const target = `${base}/dns/${name || relayTestName(id)}`;
+  const obs = await new Promise((resolve) => {
+    let done = false;
+    let ws = null;
+    let opened = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { ws?.close(); } catch {}
+      resolve(v);
+    };
+    const timer = setTimeout(() => finish({ opened, timedOut: true }), timeoutMs);
+    try {
+      const protos = wsProtocolsFor(base);
+      ws = protos ? new WebSocket(target, protos) : new WebSocket(target);
+    } catch {
+      return finish({ opened });
+    }
+    ws.onopen = () => { opened = true; };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== "string") return finish({ opened: true });
+      try { finish({ opened: true, answered: Array.isArray(JSON.parse(ev.data)) }); }
+      catch { finish({ opened: true }); }
+    };
+    ws.onerror = () => finish({ opened });
+    ws.onclose = () => finish({ opened });
+  });
+  obs.permission = permission;
+  return mapRelayTestResult(obs);
 }

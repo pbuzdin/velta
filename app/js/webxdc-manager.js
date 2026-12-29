@@ -9,6 +9,7 @@ import { svg, P } from "./icons.js";
 import { LruCache } from "./lru.js";
 import { wantsPanel } from "./webxdc-panel.js";
 import { rememberDock, forgetDock, forgetDockMsg, dockFor, clearDocks } from "./webxdc-dock.js";
+import { clearWidgets } from "./webxdc-widget.js";
 import { tauriInvoke } from "./tauri.js";
 import { currentGroupCall, routeRealtime, routeStatusUpdate, joinGroupCall, leaveGroupCall, setGroupCallMuted, onGroupCallChange } from "./group-call-host.js";
 import { trustedAppName } from "./xdc-trust.js";
@@ -80,6 +81,7 @@ export function initWebxdc(coreInstance) {
   });
   core.addEventListener("account-changing", () => {
     clearDocks();
+    clearWidgets();
     closeWebxdc();
     serials.clear();
     infoCache.clear(); // msg ids are per-account

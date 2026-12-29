@@ -100,7 +100,7 @@ const fig = (cls, inner, label) =>
 
 const sections = [];
 
-sections.push({ id: "button-primary", title: "Button — primary", contract: "The one filled accent action per view (.btn-primary on a .btn-text base): accent fill, --on-accent ink. One per dialog foot or screen; never in lists.", rows: [
+sections.push({ id: "button-primary", title: "Button — primary", contract: "The one filled accent action per view (.btn-primary on a .btn-text base): accent fill, --on-accent ink (light: deeper --accent-strong with soft-white --on-accent-strong). One per dialog foot or screen; never in lists.", rows: [
   fig("", `<button class="btn-text btn-primary" type="button">Save profile</button>`, "default"),
   fig("f-hover", `<button class="btn-text btn-primary is-hover" type="button">Save profile</button>`, "hover <code>--accent-hover</code>"),
   fig("f-pressed", `<button class="btn-text btn-primary is-pressed" type="button">Save profile</button>`, "pressed <code>--accent-active</code>"),
@@ -119,7 +119,7 @@ sections.push({ id: "icon-button", title: "Icon button", contract: "40px round, 
   fig("f-hover", `<button class="icon-btn is-hover" type="button" aria-label="Search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>`, "hover <code>--bg-hover</code>"),
 ]});
 
-sections.push({ id: "tabs", title: "Tabs — category chips", contract: "Equal-width chips (.chat-cats); active = accent fill + --on-accent-chip; a disabled category hides its chip entirely, it never greys out.", rows: [
+sections.push({ id: "tabs", title: "Tabs — category chips", contract: "Equal-width chips (.chat-cats); active = accent fill + --on-accent-chip (light: --accent-strong + --on-accent-strong); a disabled category hides its chip entirely, it never greys out.", rows: [
   fig("", `<div class="chat-cats" style="padding:2px 0"><button type="button">All</button><button type="button">Unread</button><button type="button" class="active">Groups</button><button type="button">Bots</button></div>`, "default · selected"),
   fig("f-hover", `<div class="chat-cats" style="padding:2px 0"><button type="button">All</button><button type="button" class="is-hover">Unread</button><button type="button" class="active">Groups</button><button type="button">Bots</button></div>`, "hover (non-active)"),
 ]});
