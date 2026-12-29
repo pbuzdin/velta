@@ -39,7 +39,12 @@ sealed interface JumpPlan {
 /** [ids] = the chat's message ids (oldest first), [loadedFrom] = index of
  *  the first loaded one. A little context above the target is loaded too. */
 fun jumpPlan(ids: List<Long>, loadedFrom: Int, target: Long, context: Int = 20): JumpPlan {
-    val idx = ids.indexOf(target)
+    return jumpPlanAt(ids.indexOf(target), loadedFrom, context)
+}
+
+/** [jumpPlan] from the target's index ([idx] < 0 = not in the chat), for
+ *  callers that get the index from the core (#1011) instead of the id list. */
+fun jumpPlanAt(idx: Int, loadedFrom: Int, context: Int = 20): JumpPlan {
     if (idx < 0) return JumpPlan.Gone
     if (idx >= loadedFrom) return JumpPlan.Loaded
     if (loadedFrom - idx > JUMP_MAX_MESSAGES) return JumpPlan.TooFar

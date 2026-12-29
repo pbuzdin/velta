@@ -61,6 +61,10 @@ open class ScriptedRpcTransport(private val script: Map<String, String>) : RpcTr
             // #799. Same fallback contract as the history page: an unscripted
             // call must answer, or loadChats hangs instead of using the two calls.
             "get_chatlist_page" to "ERROR:method not found",
+            // #1011. Same contract: cores without the index / storage ops answer
+            // method-not-found; an unscripted call would hang the jump or profile.
+            "get_chat_message_index" to "ERROR:method not found",
+            "get_chat_storage_bytes" to "ERROR:method not found",
             // #465: the Loop engine is sealed-by-default — the model sends
             // this on every loop init; without an answer setSeal hangs the
             // init coroutine and loopReady never sets (#473 fixture gap).

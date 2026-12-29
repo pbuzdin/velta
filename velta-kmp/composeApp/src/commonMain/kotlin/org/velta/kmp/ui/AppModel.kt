@@ -1930,6 +1930,7 @@ class AppModel(
         veltaCore.startEventLoop(
             scope,
             onEvent = { event -> handleEvent(event) },
+            onBatch = { events -> prefetchIncoming(events) },
             onStopped = { onCoreDead(expectedCore = veltaCore) },
         )
         return veltaCore
@@ -3470,6 +3471,12 @@ class AppModel(
         scope.launch {
             try {
                 if (!profileLive(epoch)) return@launch
+                // #1011: one core call sums the chat's stored file bytes.
+                val summed = veltaCore.chatStorageBytes(id, chatId)
+                if (summed != null) {
+                    publishStorage(epoch, formatStorageBytes(summed))
+                    return@launch
+                }
                 val ids = veltaCore.messageIds(id, chatId)
                 var total = 0L
                 for (chunk in ids.chunked(STORAGE_PAGE)) {
@@ -7149,9 +7156,14 @@ class AppModel(
                 // A paged window (#799) follows core's chat order and keeps no
                 // index: it starts at its oldest row the chat still has.
                 val paged = pagedOldestId != null && loadedForChatId == chat.chatId
-                val ids = veltaCore.messageIds(id, chat.chatId).let { if (paged) it else it.sorted() }
+                // #1011: on a paged window the core can give the anchor's index
+                // directly, so the full id list is not loaded.
+                val indexed = if (paged) indexedJump(veltaCore, id, chat.chatId, msgId) else null
+                if (indexed != null && !stillOn(id, chat.chatId)) return@launch
+                val ids = if (indexed != null) emptyList()
+                    else veltaCore.messageIds(id, chat.chatId).let { if (paged) it else it.sorted() }
                 if (!stillOn(id, chat.chatId)) return@launch
-                val loadedFrom = when {
+                val loadedFrom = indexed?.loadedFrom ?: when {
                     paged -> {
                         val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
                         ids.indexOfFirst { it in loadedIds }.let { if (it < 0) ids.size else it }
@@ -7159,7 +7171,8 @@ class AppModel(
                     loadedForChatId == chat.chatId -> loadedFromIdx
                     else -> ids.size
                 }
-                when (val plan = jumpPlan(ids, loadedFrom, msgId)) {
+                val plan0 = indexed?.plan ?: jumpPlan(ids, loadedFrom, msgId)
+                when (val plan = plan0) {
                     JumpPlan.Gone -> {
                         releaseJumpGuards()
                         showToast(L.t("Message is no longer in this chat's history"))
@@ -7173,7 +7186,7 @@ class AppModel(
                         landJump(msgId)
                     }
                     is JumpPlan.LoadFrom -> if (paged) {
-                        val anchor = ids.getOrNull(loadedFrom)
+                        val anchor = if (indexed != null) indexed.anchor else ids.getOrNull(loadedFrom)
                         val page = veltaCore.chatHistoryPage(id, chat.chatId, beforeId = anchor, limit = loadedFrom - plan.from)
                         if (page == null || !stillOn(id, chat.chatId)) return@launch
                         // hasNewer false = the anchor was deleted meanwhile (see loadPagedOlder).
@@ -7216,6 +7229,28 @@ class AppModel(
     }
 
     private fun stillOn(id: Long, chatId: Long) = accountId == id && (screen as? Screen.Chat)?.chatId == chatId
+
+    private class IndexedJump(val plan: JumpPlan, val loadedFrom: Int, val anchor: Long?)
+
+    /** #1011: the jump plan from `get_chat_message_index` instead of the full
+     *  id list. Null when the core lacks the op, or when the oldest loaded row
+     *  was deleted meanwhile (the id list then finds the next live row). */
+    private suspend fun indexedJump(veltaCore: VeltaCore, id: Long, chatId: Long, msgId: Long): IndexedJump? {
+        val target = veltaCore.chatMessageIndex(id, chatId, msgId) ?: return null
+        val idx = target.index ?: return IndexedJump(JumpPlan.Gone, 0, null)
+        val oldest = chatMessages.firstOrNull()
+        val loadedFrom: Int
+        val anchor: Long?
+        if (oldest == null) {
+            loadedFrom = target.count
+            anchor = null
+        } else {
+            val at = if (oldest.id == msgId) idx else veltaCore.chatMessageIndex(id, chatId, oldest.id)?.index ?: return null
+            loadedFrom = at
+            anchor = oldest.id
+        }
+        return IndexedJump(jumpPlanAt(idx, loadedFrom), loadedFrom, anchor)
+    }
 
     // ---- Search in chat (stable app.js openChatSearch) ----
     var chatSearchOpen by mutableStateOf(false)
@@ -8177,6 +8212,11 @@ class AppModel(
     private var dirtyAllChats = false
     private var dirtyList = false
     private var dirtyHead = false
+    /** #1011: chat-list rows the core named (ChatlistItemChanged with a chat,
+     *  or a message event's chat) — refreshed without the whole list. */
+    private val dirtyListIds = HashSet<Long>()
+    /** #1011: the chat-list order may have changed (ChatlistChanged). */
+    private var dirtyListOrder = false
     private var reloadJob: Job? = null
 
     /** #507: Android onStop pauses UI reloads (desktop never sets this);
@@ -8193,6 +8233,17 @@ class AppModel(
                 else -> dirtyChatIds += chatId
             }
             if (head) dirtyHead = true
+            if (reloadJob == null) {
+                reloadJob = scope.launch { flushReloads() }
+            }
+        }
+    }
+
+    /** #1011: refresh named chat-list rows, or re-read the order (ChatlistChanged). */
+    private fun scheduleChatListRowsRefresh(chatId: Long? = null, order: Boolean = false) {
+        synchronized(reloadLock) {
+            if (chatId != null) dirtyListIds += chatId
+            if (order) dirtyListOrder = true
             if (reloadJob == null) {
                 reloadJob = scope.launch { flushReloads() }
             }
@@ -8225,12 +8276,16 @@ class AppModel(
                 dirtyAllChats,
                 dirtyList,
                 dirtyHead,
+                dirtyListIds.toSet(),
+                dirtyListOrder,
             )
             dirtyChatIds.clear()
             dirtyMsgIds.clear()
             dirtyAllChats = false
             dirtyList = false
             dirtyHead = false
+            dirtyListIds.clear()
+            dirtyListOrder = false
             reloadJob = null
             s
         }
@@ -8249,9 +8304,64 @@ class AppModel(
                 }
                 if (snapshot.head) refreshOpenChatHead(current)
             }
-            Screen.ChatList ->
-                if (snapshot.all || snapshot.ids.isNotEmpty() || snapshot.msgs.isNotEmpty() || snapshot.list) loadChats()
+            Screen.ChatList -> when {
+                snapshot.all || snapshot.list -> loadChats()
+                snapshot.listOrder || snapshot.listIds.isNotEmpty() ||
+                    snapshot.ids.isNotEmpty() || snapshot.msgs.isNotEmpty() ->
+                    refreshChatListRows(snapshot.listIds + snapshot.ids + snapshot.msgs.keys, snapshot.listOrder)
+            }
             else -> {}
+        }
+    }
+
+    /**
+     * #1011: dirty-id chat list refresh (web `incrementalChatList`). Re-reads
+     * the order (`get_chatlist_entries`, ids only) when it may have changed,
+     * and full items only for the named chats and chats new to the list.
+     * Falls back to the full load when the list was never loaded.
+     */
+    private suspend fun refreshChatListRows(changed: Set<Long>, order: Boolean) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        if (chats.isEmpty()) {
+            loadChats()
+            return
+        }
+        try {
+            val entries = if (order) veltaCore.chatlistEntries(id) else null
+            if (accountId != id) return
+            val known = chats.mapTo(HashSet()) { it.id }
+            val need = LinkedHashSet<Long>()
+            for (c in changed) if (entries == null || c in entries) need += c
+            if (entries != null) for (e in entries) if (e !in known) need += e
+            val fetched = if (need.isEmpty()) emptyList() else veltaCore.chatlistItems(id, need.toList())
+            if (accountId != id) return
+            val byId = chats.associateByTo(LinkedHashMap()) { it.id }
+            val got = fetched.mapTo(HashSet()) { it.id }
+            // A named chat the core no longer returns as an item is gone.
+            for (c in need) if (c !in got) byId.remove(c)
+            for (item in fetched) {
+                if (item.isArchived) byId.remove(item.id) else byId[item.id] = item
+            }
+            val rows = if (entries != null) {
+                val listed = entries.toHashSet()
+                byId.values.filter { it.id in listed }
+            } else {
+                byId.values.toList()
+            }
+            chats = rows.sortedWith(
+                compareByDescending<ChatListItem> { it.isPinned }
+                    .thenByDescending { it.lastUpdated ?: 0L },
+            )
+            applyBotNames()
+            ensureContactBots()
+            scope.launch { loadIdentities(id, chats) }
+            if (order) loadArchivedChats()
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            println("velta-kmp: chat list rows failed: $t")
+            loadChats()
         }
     }
 
@@ -8324,6 +8434,8 @@ class AppModel(
         val all: Boolean,
         val list: Boolean,
         val head: Boolean,
+        val listIds: Set<Long> = emptySet(),
+        val listOrder: Boolean = false,
     )
 
     /** Name/avatar/member changes of the open chat: re-read its list item. */
@@ -8406,9 +8518,11 @@ class AppModel(
             "ChatlistItemChanged" -> if (forCurrent) {
                 // List refresh only (web app.js does the same): the message
                 // window rides IncomingMsg / msg events, not the summary line.
-                if (chatId == null) scheduleChatReload(null, listOnly = true) else scheduleChatReload(chatId, listOnly = true)
+                // #1011: a named chat refreshes only its row on the list screen.
+                if (chatId == null) scheduleChatReload(null, listOnly = true) else scheduleChatListRowsRefresh(chatId)
             }
-            "ChatlistChanged" -> if (forCurrent) scheduleChatReload(null, listOnly = true)
+            // #1011: order only, like the web's chatlist-changed handler.
+            "ChatlistChanged" -> if (forCurrent) scheduleChatListRowsRefresh(order = true)
             "ContactsChanged", "IncomingMsgBunch" -> if (forCurrent) {
                 // Names/avatars may change in any chat (sender names are
                 // re-resolved on every group load; the head re-reads).
@@ -8553,9 +8667,42 @@ class AppModel(
         )
     }
 
+    /** #1011: messages of the current event batch, fetched with one
+     *  `get_messages` per account. Keyed by (account, msgId); a null value is
+     *  a message the batch fetch did not return. */
+    private val incomingPrefetch = HashMap<Pair<Long, Long>, MessageObject?>()
+
     private suspend fun incomingMessage(veltaCore: VeltaCore, accountId: Long, event: CoreEvent): MessageObject? {
         val msgId = event.event?.get("msgId")?.toString()?.trim('"')?.toLongOrNull() ?: return null
+        val key = accountId to msgId
+        if (incomingPrefetch.containsKey(key)) return incomingPrefetch.remove(key)
         return runCatching { veltaCore.messages(accountId, listOf(msgId)).firstOrNull() }.getOrNull()
+    }
+
+    /** #1011: an event batch with several incoming messages that will be
+     *  notified fetches them with one `get_messages` per account instead of
+     *  one call per event. Only messages [notifyIncoming] would read. */
+    private suspend fun prefetchIncoming(events: List<CoreEvent>) {
+        incomingPrefetch.clear()
+        val prefs = notifyPrefs
+        if (!messageNoticeAllowed(prefs.enabled, prefs.system) || notifier == null) return
+        val veltaCore = core ?: return
+        val byAccount = LinkedHashMap<Long, LinkedHashSet<Long>>()
+        for (event in events) {
+            if (event.kind != "IncomingMsg") continue
+            val eventAccount = event.accountId ?: accountId ?: continue
+            val chatId = event.chatId()?.takeIf { it > 0L } ?: continue
+            val msgId = event.msgId()?.takeIf { it > 0L } ?: continue
+            val current = screen
+            if (appInForeground && eventAccount == accountId && current is Screen.Chat && current.chatId == chatId) continue
+            byAccount.getOrPut(eventAccount) { LinkedHashSet() } += msgId
+        }
+        for ((acct, ids) in byAccount) {
+            if (ids.size < 2) continue
+            val loaded = runCatching { veltaCore.messages(acct, ids.toList()) }.getOrNull() ?: continue
+            val byId = loaded.associateBy { it.id }
+            for (m in ids) incomingPrefetch[acct to m] = byId[m]
+        }
     }
 
     /** Muted chats stay quiet unless the text @mentions us and the switch is on. */
