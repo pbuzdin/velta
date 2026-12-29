@@ -1,6 +1,7 @@
 //! Plaintext → SQLCipher database migration, shim side (#259 step 2).
 //!
-//! Core patch #20 opens accounts with `VELTA_DB_KEY` and never falls back,
+//! Core patch #20 opens accounts with the in-memory `set_velta_db_key` key
+//! (or legacy `VELTA_DB_KEY`) and never falls back,
 //! so a profile created by a pre-#20 build (plaintext `dc.db`) upgrades to
 //! a DEK-shipping build and stays closed forever unless the plaintext
 //! database is converted first.
