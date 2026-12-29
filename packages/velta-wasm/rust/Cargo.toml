@@ -31,5 +31,8 @@ astral-tokio-tar = { path = "../../../vendor-crates/astral-tokio-tar" }
 mail-builder = { path = "../../../vendor-crates/mail-builder" }
 
 [profile.release]
-opt-level = "s"
-lto = true
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
