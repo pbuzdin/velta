@@ -210,9 +210,15 @@ X `ref_src` / `ref_url`, Amazon `linkCode`, and a clean URL left as-is).
 
 ## Path scoping
 
-`scoped_accounts_path` (lib.rs) scopes every shell filesystem command to
-the AppLocalData root — NOT just the accounts subdir: `uploads/`
-(`resolve_upload_path`) is a SIBLING of `accounts/` and legitimately
+`scoped_accounts_path` and `canonical_user_path` (lib.rs) apply ONE component
+rule — `media_rel_allowed` via `media_serve_allowed` — inside AppLocalData:
+`uploads/`, `xfer/out/`, `accounts/xfer-in/` and `*-blobs/` dirs under
+`accounts/` only, never all of `accounts/` (`dbkey.wrap`, `accounts.toml`,
+`dc.db`, `p2p/identity.key` refused even when `is_pick` is true). Outside
+AppLocalData, `scoped_accounts_path` refuses; `canonical_user_path` and
+`stage_upload` admit only real user picks outside Velta's own dirs
+(`media_pick_evidence`, never `picked::check`'s blanket AppLocalData pass).
+`uploads/` is a SIBLING of `accounts/` and legitimately
 holds picked attachments pre-send. Desktop picker files are copied into
 `uploads/` at pick time (`resolveAttachmentPath`, chat-view.js; Android
 content-URIs always were). Clipboard paste writes the bytes there on

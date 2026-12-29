@@ -569,9 +569,9 @@ default), `sec` (random per-ticket secret).
   The UI card and `velta-xfer-pending` record point at this durable copy, not
   the seven-day-swept `uploads/` staging path; boot sweep migrates old records
   through `xfer_status`. `xfer/out/` is an explicit narrow media scope so
-  outgoing previews remain readable: both the xfer commands (`media_scope_roots`)
-  and blobfile / the loopback media server (`media_rel_allowed`) admit exactly
-  `xfer/out/<file>`, never `xfer/part/`, `offers.json` or `identity.key`.
+  outgoing previews remain readable: both the xfer commands and blobfile / the
+  loopback media server (`media_rel_allowed` via `media_serve_allowed`) admit
+  exactly `xfer/out/<file>`, never `xfer/part/`, `offers.json` or `identity.key`.
 - The fetch dials the ticket's relay only when it is our **own** advertised
   relay or the **sender's** chatmail relay: the app passes the sender
   contact's mail domains as `peers`, and `allowed_relay` accepts
