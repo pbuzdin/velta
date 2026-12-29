@@ -7,10 +7,17 @@ import android.widget.FrameLayout
 import android.widget.VideoView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
 
 private fun MediaPlayer.applySpeed(rate: Float) {
     if (Build.VERSION.SDK_INT < 23) return
@@ -32,10 +39,26 @@ private fun applyCover(frame: FrameLayout, control: VideoControl) {
 }
 
 /** VideoView in a centering frame. Stretch scales the view to cover the
- *  frame (aspect kept; the frame clips). */
+ *  frame (aspect kept; the frame clips). Core blobs are VLTA-sealed on
+ *  Android, so unseal to a scratch cache file on IO before setVideoPath. */
 @Composable
 actual fun VideoSurface(path: String, control: VideoControl, stretch: Boolean, modifier: Modifier) {
-    val holder = remember(path) { arrayOfNulls<MediaPlayer>(1) }
+    val context = LocalContext.current
+    val scratchDir = remember(context) { File(context.cacheDir, "unsealed-blobs").apply { mkdirs() } }
+    val holder = remember { arrayOfNulls<MediaPlayer>(1) }
+    var playable by remember(path) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(path) {
+        playable = null
+        control.failed = false
+        val unsealed = withContext(Dispatchers.IO) { BlobUnseal.cachedFile(path, scratchDir)?.absolutePath }
+        if (unsealed == null) {
+            control.failed = true
+            control.playing = false
+        } else {
+            playable = unsealed
+        }
+    }
     LaunchedEffect(path) {
         while (true) {
             delay(250)
@@ -86,12 +109,17 @@ actual fun VideoSurface(path: String, control: VideoControl, stretch: Boolean, m
             control.onSeek = { ms -> video.seekTo(ms.toInt()) }
             control.onRate = { r -> holder[0]?.applySpeed(r) }
             frame.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> applyCover(v as FrameLayout, control) }
-            video.setVideoPath(path)
             frame
         },
         update = { frame ->
             frame.tag = stretch
             applyCover(frame, control)
+            val video = frame.getChildAt(0) as VideoView
+            val p = playable
+            if (p != null && video.tag != p) {
+                video.tag = p
+                video.setVideoPath(p)
+            }
         },
         onRelease = { frame ->
             holder[0] = null

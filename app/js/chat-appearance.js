@@ -145,7 +145,7 @@
       const bubble = ensureSurface(mix(c, s.bubbleIn, 0.86), s.text, 7, 1);
       out.bubbleOut = bubble;
       out.bgActive = accent;
-      out.selectionBg = accent; // #182: the light selected-chat fill is the accent itself
+      out.selectionBg = mix(accent, s.sidebar, 0.87); // soft 13% accent tint (#182)
       out.metaOut = ensureContrast(mix(c, s.text, 0.25), bubble, 4.5, -1);
       // The mention chip lays a tint of the text color OVER the bubble
       // (8% in-rows, 14% out-rows), so the effective background darkens WITH
@@ -172,6 +172,7 @@
     // Quote sender sits on --bg-reply over the incoming bubble (SURF.quote =
     // that composite); 4.6 leaves headroom over rounding.
     out.quoteName = ensureContrast(dark ? accent : out.outLink, s.quote, 4.6, dir);
+    out.accentStrong = dark ? accent : mix(out.accentText, s.text, 0.12);
     out.onBubbleOut = s.text;
     return out;
   }
@@ -179,7 +180,7 @@
     accent: "--accent", accentHover: "--accent-hover", accentActive: "--accent-active", onAccent: "--on-accent",
     accentTint: "--accent-tint", bubbleOut: "--bg-bubble-out", bgActive: "--bg-active", selectionBg: "--selection-bg",
     metaOut: "--text-meta-out", outLink: "--out-link", ticksRead: "--ticks-read", onAccentChip: "--on-accent-chip",
-    accentTextIn: "--accent-text-in", quoteName: "--quote-name", accentText: "--accent-text",
+    accentTextIn: "--accent-text-in", quoteName: "--quote-name", accentText: "--accent-text", accentStrong: "--accent-strong",
   };
   const BRUTAL_KEYS = ["accent", "accentHover", "accentActive", "onAccent", "accentTint", "onAccentChip", "accentText"];
   // The <style> text for a custom accent. Dark covers the default (no

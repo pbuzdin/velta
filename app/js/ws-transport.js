@@ -14,7 +14,7 @@ import { escapeHtml } from "./format.js";
 import { tauriInvoke } from "./tauri.js";
 import { t } from "./i18n.js";
 import { ICON } from "./icons.js";
-import { addWsRelay, normalizeHost, setWsRelayToken, setWsRelayUrl, useWsRelay } from "./ws-relays.js";
+import { addWsRelay, canonicalLocalRelay, normalizeHost, setWsRelayToken, setWsRelayUrl, useWsRelay } from "./ws-relays.js";
 
 export const WS_URL_MAX = 512;
 export const WS_LABEL_MAX = 64;
@@ -301,6 +301,9 @@ export async function acceptWsLink(link, { confirmModal, toast, errToast, onChan
 }
 
 function pwaProxyHost(url) {
+  // #795: a local proxy link (ws://loopback:PORT) is stored as its full URL.
+  const local = canonicalLocalRelay(url);
+  if (local) return local;
   try {
     const u = new URL(url);
     return u.protocol === "wss:" && !u.port ? normalizeHost(u.hostname) || "" : "";

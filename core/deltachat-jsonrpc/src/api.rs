@@ -190,6 +190,13 @@ pub struct ChatListPage {
     pub items: HashMap<u32, ChatListItemFetchResult>,
 }
 
+#[derive(serde::Serialize, typescript_type_def::TypeDef, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessageIndex {
+    pub index: Option<u32>,
+    pub count: u32,
+}
+
 #[rpc(all_positional)]
 impl CommandApi {
     /// Test function.
@@ -1534,6 +1541,31 @@ impl CommandApi {
             .into_iter()
             .map(|id| id.to_u32())
             .collect())
+    }
+
+    /// Index of a message in its chat's `(timestamp, id)` order, plus the
+    /// chat's visible message count (#1011). `index` is null when the
+    /// message is not a visible row of the chat.
+    async fn get_chat_message_index(
+        &self,
+        account_id: u32,
+        chat_id: u32,
+        msg_id: u32,
+    ) -> Result<ChatMessageIndex> {
+        let ctx = self.get_context(account_id).await?;
+        let (index, count) =
+            chat::get_chat_message_index(&ctx, ChatId::new(chat_id), MsgId::new(msg_id)).await?;
+        Ok(ChatMessageIndex {
+            index: index.map(|i| u32::try_from(i).unwrap_or(u32::MAX)),
+            count: u32::try_from(count).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Stored attachment bytes of a chat, the sum of the `fileBytes` that
+    /// `get_messages` reports for its visible messages (#1011).
+    async fn get_chat_storage_bytes(&self, account_id: u32, chat_id: u32) -> Result<u64> {
+        let ctx = self.get_context(account_id).await?;
+        chat::get_chat_storage_bytes(&ctx, ChatId::new(chat_id)).await
     }
 
     /// One history window: ids plus the `get_messages` objects (#799).

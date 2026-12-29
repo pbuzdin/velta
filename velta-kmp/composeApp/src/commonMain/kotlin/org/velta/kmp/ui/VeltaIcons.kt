@@ -2069,10 +2069,15 @@ object VeltaIcons {
         ).apply {
             addPath(
                 pathData = PathData {
-        moveTo(3.0f, 16.154f)
-        horizontalLineTo(7.846f)
-        verticalLineTo(21.0f)
-        horizontalLineTo(3.0f)
+        moveTo(4.0f, 3.0f)
+        horizontalLineTo(9.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 10.0f, 4.0f)
+        verticalLineTo(9.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 9.0f, 10.0f)
+        horizontalLineTo(4.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 3.0f, 9.0f)
+        verticalLineTo(4.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 4.0f, 3.0f)
         close()
                 },
                 stroke = SolidColor(Color(0xFF000000)),
@@ -2082,10 +2087,15 @@ object VeltaIcons {
             )
             addPath(
                 pathData = PathData {
-        moveTo(16.154f, 3.0f)
-        horizontalLineTo(21.0f)
-        verticalLineTo(7.846f)
-        horizontalLineTo(16.154f)
+        moveTo(15.0f, 3.0f)
+        horizontalLineTo(20.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 21.0f, 4.0f)
+        verticalLineTo(9.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 20.0f, 10.0f)
+        horizontalLineTo(15.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 14.0f, 9.0f)
+        verticalLineTo(4.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 15.0f, 3.0f)
         close()
                 },
                 stroke = SolidColor(Color(0xFF000000)),
@@ -2095,10 +2105,15 @@ object VeltaIcons {
             )
             addPath(
                 pathData = PathData {
-        moveTo(3.0f, 3.0f)
-        horizontalLineTo(7.846f)
-        verticalLineTo(7.846f)
-        horizontalLineTo(3.0f)
+        moveTo(4.0f, 14.0f)
+        horizontalLineTo(9.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 10.0f, 15.0f)
+        verticalLineTo(20.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 9.0f, 21.0f)
+        horizontalLineTo(4.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 3.0f, 20.0f)
+        verticalLineTo(15.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 4.0f, 14.0f)
         close()
                 },
                 stroke = SolidColor(Color(0xFF000000)),
@@ -2108,166 +2123,15 @@ object VeltaIcons {
             )
             addPath(
                 pathData = PathData {
-        moveTo(11.654f, 3.0f)
-        horizontalLineTo(12.346f)
-        verticalLineTo(3.692f)
-        horizontalLineTo(11.654f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(11.654f, 7.327f)
-        horizontalLineTo(12.346f)
-        verticalLineTo(8.019f)
-        horizontalLineTo(11.654f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(7.327f, 11.654f)
-        horizontalLineTo(8.019f)
-        verticalLineTo(12.346f)
-        horizontalLineTo(7.327f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(11.654f, 15.981f)
-        horizontalLineTo(12.346f)
-        verticalLineTo(16.673f)
-        horizontalLineTo(11.654f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(11.654f, 20.308f)
-        horizontalLineTo(12.346f)
-        verticalLineTo(21.0f)
-        horizontalLineTo(11.654f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(3.0f, 11.654f)
-        horizontalLineTo(3.692f)
-        verticalLineTo(12.346f)
-        horizontalLineTo(3.0f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(11.654f, 11.654f)
-        horizontalLineTo(12.346f)
-        verticalLineTo(12.346f)
-        horizontalLineTo(11.654f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(15.981f, 11.654f)
-        horizontalLineTo(16.673f)
-        verticalLineTo(12.346f)
-        horizontalLineTo(15.981f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(20.308f, 11.654f)
-        horizontalLineTo(21.0f)
-        verticalLineTo(12.346f)
-        horizontalLineTo(20.308f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(15.981f, 15.981f)
-        horizontalLineTo(16.673f)
-        verticalLineTo(16.673f)
-        horizontalLineTo(15.981f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(20.308f, 15.981f)
-        horizontalLineTo(21.0f)
-        verticalLineTo(16.673f)
-        horizontalLineTo(20.308f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(15.981f, 20.308f)
-        horizontalLineTo(16.673f)
-        verticalLineTo(21.0f)
-        horizontalLineTo(15.981f)
-        close()
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(20.308f, 20.308f)
-        horizontalLineTo(21.0f)
-        verticalLineTo(21.0f)
-        horizontalLineTo(20.308f)
+        moveTo(16.0f, 15.0f)
+        horizontalLineTo(19.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 20.0f, 16.0f)
+        verticalLineTo(19.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 19.0f, 20.0f)
+        horizontalLineTo(16.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 15.0f, 19.0f)
+        verticalLineTo(16.0f)
+        arcTo(1.0f, 1.0f, 0.0f, false, true, 16.0f, 15.0f)
         close()
                 },
                 stroke = SolidColor(Color(0xFF000000)),

@@ -523,7 +523,12 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   `photo` (pure-outline `h.01` sun), `send`, `tick1`, `playFilled`, `download`
   as appropriate. `LOOP_SVG` and `DASH_SVG` are filled brand marks outside
   `P`; `hydrateIcons` replaces `data-icon="loop"`/`"dash"` with them directly.
-  `qr`/`invite` share `QR_GLYPH` (Biticon MIT, 16 `<rect>`s, `P.invite === P.qr`).
+  `qr` keeps `QR_GLYPH` (Biticon MIT, 16 `<rect>`s); `invite` has its own
+  pure-outline QR glyph (3 `7×7` finders + one `5×5` box, integer coords so 20px
+  drawer rows don't overlap subpixel modules). `app/js/icon-stroke.js` sets
+  `--icon-sw-14/16/20/22` on `<html>` for integer device-px house strokes
+  (applied to `.ctx-item`, drawer summaries, `.bar-btn`, `.drawer-links` etc.
+  scoped to `viewBox="0 0 24 24"`; re-applied on resize/UI scale).
   Drawer icons must stay pure outline (`no fill="currentColor"`, test-pinned).
 - `app/js/lan-transfer-send.js` — pure models for Tauri LAN 6-digit profile
   copy sender card (#945 base, #1005 UX rework on master post-1.5.17):
@@ -1228,7 +1233,9 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   `dotsVerticalLg`, `openExternal` → `openLink`, `imageQuality` → `photo`,
   `relaySend` → `send`. Filled brand marks `LOOP_SVG`/`DASH_SVG` live outside
   `P`; `data-icon="loop"`/`"dash"` placeholders hydrate to them. Drawer
-  glyphs must be pure outline. `qr`/`invite` share Biticon MIT `QR_GLYPH`.
+  glyphs must be pure outline. `qr` keeps Biticon MIT `QR_GLYPH`; `invite` uses a
+  separate 20px-legible outline QR glyph. House strokes on drawer/bar/menu rows
+  snap to integer device px via `--icon-sw-*` (`icon-stroke.js`).
 - CSS is a single hand-written file (`app/css/main.css`).
 - The plain `app/` tree has no service worker (`app/sw.js` was removed,
   #48). The dist worker's cache name is the content hash in §4.2.1, not a

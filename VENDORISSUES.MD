@@ -629,20 +629,23 @@ ArcaneChat would ignore.
 
 ### 20. Database encryption at rest: keyed open (core/src/accounts.rs)
 
-**Tracker: pbuzdin/velta#178. Status: patched locally (quilt ops "#20 keyed …", 3 ops, 1 file).**
+**Tracker: pbuzdin/velta#178. Status: patched locally (quilt ops "#20 …", 4 ops, 1 file).**
 Upstream deprecated db encryption (chatmail/core#7403) but 2.66 still ships
 `Context::open`/`change_passphrase` on SQLCipher. `Accounts` however always
 opened with an empty passphrase (`load_accounts`, `add_account`), so an
 encrypted dc.db stayed closed and a fresh one was created plaintext. The ops
-read `VELTA_DB_KEY` (raw SQLCipher key `x'<64 hex>'`) and open with it when
-set — existing encrypted databases unlock, fresh ones are encrypted at
-creation, and a wrong key returns `Ok(false)` (account closed, never an
-error). Unset env keeps upstream behavior byte-for-byte, so the wasm build
-and stock rpc-server users are unaffected. The velta-app desktop shell
+open with the raw SQLCipher key `x'<64 hex>'` from `set_velta_db_key` (in-memory
+handoff once called, used by the rpc-shim so `--db-key-stdin` never re-enters
+`VELTA_DB_KEY` in env) or legacy `VELTA_DB_KEY` env when `set_velta_db_key` was
+never called — existing encrypted databases unlock, fresh ones are encrypted
+at creation, and a wrong key returns `Ok(false)` (account closed, never an
+error). Unset key and env keeps upstream behavior byte-for-byte, so the wasm
+build and stock rpc-server users are unaffected. The velta-app desktop shell
 generates the DEK into the OS keychain and migrates plaintext databases
 BEFORE the core opens anything (`velta-app/src-tauri/src/db_key.rs`:
-desktop passes the key to the sidecar's env, Android sets it in-process
-with the DEK from AndroidKeyStore via org.velta.VeltaKeystore); the
+desktop passes the key over sidecar stdin `--db-key-stdin`, which the shim
+hands to `start_core` → `set_velta_db_key` in memory; Tauri Android sets it
+in-process via env with the DEK from AndroidKeyStore / org.velta.VeltaKeystore); the
 guard test `test_velta_keyed_open_roundtrip` rides the quilt and fails to
 compile if a core bump removes `Context::open`. Plan and phases (Android
 Keystore, PWA snapshot encryption): docs/security/db-encryption-plan.md.

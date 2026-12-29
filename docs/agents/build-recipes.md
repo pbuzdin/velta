@@ -216,9 +216,9 @@ Wasm mail in that dist (`tests/ws-relays.test.mjs`, `tests/wasm-blob-url.test.mj
   a redeploy must rewrite `VERSION` or browsers keep the old shell.
   Assets are cache-first from the worker's own VERSION cache; navigations
   are network-first (see "SW updates" below).
-  Registration is `{ updateViaCache: 'none' }`. The drawer
-  `[data-v="sw"]` matches `velta-vNN` and `velta-pwa-<12 hex>` and paints
-  again on `navigator.serviceWorker.ready` (the drawer is built before the
+  Registration is `{ updateViaCache: 'none' }`. The About Velta
+  `[data-about-sw-ver]` row matches `velta-vNN` and `velta-pwa-<12 hex>` and paints
+  again on `navigator.serviceWorker.ready` (About can be opened before the
   cache exists). `app/diag.html` still parses only `velta-v\d+`.
 - **OPFS snapshot layout (#123/#126, 10-13).** SQLite does NOT live in the
   memfs: rusqlite on wasm32 keeps every db in sqlite-wasm-rs's memory VFS,

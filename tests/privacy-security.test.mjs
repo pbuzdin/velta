@@ -29,17 +29,18 @@ test("Profile management has no app-lock box; Privacy & security has it", () => 
   assert.ok(!/isAndroid\(\)\)\s*\{\s*\/\/ PIN is a desktop mode/.test(ps));
 });
 
-test("Privacy & security sits in the main drawer, Tauri-only", () => {
-  const invite = ui.indexOf('data-act="invite"');
+test("Privacy & security (App lock & encryption…) sits in the drawer's Privacy & Security category, Tauri-only", () => {
   const item = ui.indexOf('data-act="privacy-security"');
-  const settings = ui.indexOf('<div class="drawer-sec">${t("Settings")}</div>');
-  assert.ok(invite > 0 && item > invite && item < settings);
+  const cat = ui.indexOf('data-drawer-cat="privacy-safety"');
+  const nextCat = ui.indexOf('<details class="drawer-cat"', cat);
+  assert.ok(cat > 0 && item > cat && item < nextCat);
+  assert.match(ui, /data-act="privacy-security">[^`]*App lock & encryption…/);
   assert.match(app, /onPrivacySecurity: window\.__TAURI__ && tauriInvoke\(\)/);
 });
 
 test("new strings exist in ru and fr", () => {
   const keys = [...app.matchAll(/t\("((?:Privacy & security|App-lock PIN is on: Velta|Add a Velta app-lock PIN|Database encryption isn't set up|Set up a screen lock|The biometric prompt did not succeed: )[^"]*)"/g)].map((m) => m[1]);
-  keys.push("Privacy & security…");
+  keys.push("App lock & encryption…");
   assert.ok(keys.length >= 6);
   for (const l of ["ru", "fr"]) {
     const j = JSON.parse(read(`../app/locales/${l}.json`));

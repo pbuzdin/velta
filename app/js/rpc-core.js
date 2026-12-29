@@ -582,6 +582,7 @@ export class JsonRpcCore extends EventTarget {
   _dispatchPollResult(result) {
     if (!result) return 0;
     const list = Array.isArray(result) ? result : [result];
+    this._prefetchIncomingBatch(list);
     for (const ev of list) {
       if (!ev?.event) continue;
       if (debugLog.enabled) debugLog(`event raw: ${JSON.stringify(ev).slice(0, 400)}`);
@@ -1144,9 +1145,43 @@ export class JsonRpcCore extends EventTarget {
     });
   }
 
+  // #1011: a batch with several IncomingMsg events fetches their messages
+  // with one get_messages for the active account instead of one per event.
+  // Entries are promises of the raw get_messages map; each is used once.
+  _prefetchIncomingBatch(list) {
+    const ids = new Set();
+    for (const item of list) {
+      const ev = item?.event;
+      if (ev?.kind !== "IncomingMsg") continue;
+      const msgId = ev.msgId ?? ev.msg_id;
+      const accountId = item.contextId ?? item.context_id;
+      if (msgId && accountId != null && accountId === this.accountId) ids.add(msgId);
+    }
+    // Only one batch's entries are live at a time: anything an account switch
+    // or dropped event skipped falls back to get_message, not held forever.
+    if (this._incomingBatch) this._incomingBatch.clear();
+    if (ids.size < 2) return;
+    const accountId = this.accountId;
+    const promise = this._call("get_messages", accountId, [...ids]).catch(() => null);
+    if (!this._incomingBatch) this._incomingBatch = new Map();
+    for (const id of ids) this._incomingBatch.set(`${accountId}:${id}`, promise);
+  }
+
+  async _prefetchedMessage(msgId, accountId) {
+    const key = `${accountId}:${msgId}`;
+    const promise = this._incomingBatch?.get(key);
+    if (!promise) return undefined;
+    this._incomingBatch.delete(key);
+    const loaded = await promise;
+    const entry = loaded?.[String(msgId)];
+    if (entry?.kind === "message" || entry?.kind === "Message") return entry;
+    // Batch failed or the message did not load: fall back to get_message.
+    return undefined;
+  }
+
   async _getDecoratedMessage(msgId, accountId = this.accountId) {
     try {
-      const m = await this._call("get_message", accountId, msgId);
+      const m = (await this._prefetchedMessage(msgId, accountId)) ?? await this._call("get_message", accountId, msgId);
       const msg = this._mapMessage(m);
       await this._hydrateServicePeople([msg], accountId);
       return msg;
@@ -2417,9 +2452,10 @@ export class JsonRpcCore extends EventTarget {
   async getChatMembers(chatId) {
     const { accountId } = this;
     const full = await this._call("get_full_chat_by_id", this.accountId, chatId);
-    // Keep self (ContactId::SELF = 1) so the member count and list include
-    // this account; only skip the other reserved ids (info, archived link, …).
-    const ids = (full.contactIds || []).filter(id => id > 9 || id === 1);
+    // Keep self (ContactId::SELF = 1) in groups so the member count and list
+    // include this account; owned channels (OutBroadcast) list only subscribers,
+    // and other reserved ids (info, archived link, …) are always skipped.
+    const ids = (full.contactIds || []).filter(id => id > 9 || (id === 1 && full.chatType !== "OutBroadcast"));
     if (!ids.length) return [];
     const byId = await this._call("get_contacts_by_ids", accountId, ids);
     return ids.map(id => byId[String(id)]).filter(Boolean).map(c => this._mapContact(c));

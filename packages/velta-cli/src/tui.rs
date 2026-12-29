@@ -17,10 +17,12 @@ use crossterm::terminal::{
 };
 use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Widget, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Widget, Wrap,
+};
 use ratatui::Terminal;
 use std::path::{Path, PathBuf};
 
@@ -128,8 +130,12 @@ struct App {
     /// A newer Velta CLI release, when the startup check found one.
     update: Option<crate::update::TuiUpdate>,
     update_modal: Option<UpdateModal>,
-    /// Where the update check keeps its cache (for dismissing a version).
-    update_cache: PathBuf,
+    /// Where the update check keeps its cache (for dismissing a version),
+    /// `None` when the host has no user cache directory.
+    update_cache: Option<PathBuf>,
+    /// Wrapped row count per message, keyed by (message id, width, content hash),
+    /// so drawing does not re-run the word wrapper on the whole history.
+    wrap_rows_cache: HashMap<(u32, u16, u64), usize>,
     /// Quit and start the newly installed binary.
     restart: bool,
     /// Executable installed by the update, captured before the swap.
@@ -192,6 +198,7 @@ const BG_SELECTED: Color = Color::Rgb(0x2b, 0x52, 0x78); // --bg-bubble-out, sel
 const ACCENT: Color = Color::Rgb(0x5a, 0xa2, 0xe6); // --accent (actions / focused verb)
 const TEXT: Color = Color::Rgb(0xf2, 0xf2, 0xf5); // --text
 const TEXT_DIM: Color = Color::Rgb(0x8b, 0x8b, 0x96); // --text-dim
+const ERROR: Color = Color::Rgb(0xf0, 0x71, 0x78); // error highlight
 
 fn theme_base() -> Style {
     Style::default().fg(TEXT).bg(BG)
@@ -298,7 +305,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
     };
 
     install_panic_hook();
-    let mouse_on = !cli.no_mouse;
+    let mouse_on = !cli.no_mouse();
     let (guard, mut term) = TerminalGuard::enter(mouse_on)?;
     client.accounts.start_io().await;
 
@@ -328,7 +335,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         quit: false,
         pending_send: None,
         layout: match cli.command {
-            crate::cli::Command::Tui { layout } => layout,
+            crate::cli::Command::Tui { layout, .. } => layout,
             _ => LayoutMode::Auto,
         },
         width: term.size().map(|s| s.width).unwrap_or(SPLIT_MIN_WIDTH),
@@ -336,6 +343,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         update: None,
         update_modal: None,
         update_cache: crate::update::cache_path(cli.data_dir.as_deref()),
+        wrap_rows_cache: HashMap::new(),
         restart: false,
         restart_exe: None,
     };
@@ -509,6 +517,20 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
             Style::default()
         }
     };
+    let choice_style = |selected: bool| {
+        if ob.field == ObField::Choice && !ob.busy && selected {
+            active
+        } else {
+            Style::default()
+        }
+    };
+    let cursor = |fld: ObField| {
+        if ob.field == fld && !ob.busy {
+            "▏"
+        } else {
+            ""
+        }
+    };
     let mut lines = vec![
         Line::from(Span::styled(
             format!("Welcome to Velta CLI v{}", crate::update::CURRENT_VERSION),
@@ -519,12 +541,12 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
         Line::from(vec![
             Span::styled(
                 format!("{}Autopick fastest relay", mark(!ob.custom)),
-                field_style(ObField::Choice),
+                choice_style(!ob.custom),
             ),
             Span::raw("    "),
             Span::styled(
                 format!("{}Enter relay domain", mark(ob.custom)),
-                field_style(ObField::Choice),
+                choice_style(ob.custom),
             ),
         ]),
     ];
@@ -532,7 +554,11 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
         lines.push(Line::from(vec![
             Span::raw("Relay:  "),
             Span::styled(
-                format!("{}▏", crate::security::sanitize_line(&ob.relay)),
+                format!(
+                    "{}{}",
+                    crate::security::sanitize_line(&crate::relay::mask_relay_display(&ob.relay)),
+                    cursor(ObField::Relay)
+                ),
                 field_style(ObField::Relay),
             ),
         ]));
@@ -544,7 +570,11 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
     lines.push(Line::from(vec![
         Span::raw("Name:   "),
         Span::styled(
-            format!("{}▏", crate::security::sanitize_line(&ob.name)),
+            format!(
+                "{}{}",
+                crate::security::sanitize_line(&ob.name),
+                cursor(ObField::Name)
+            ),
             field_style(ObField::Name),
         ),
         Span::styled("  (optional)", dim),
@@ -561,12 +591,21 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
         dim,
     )));
     lines.push(Line::default());
-    lines.push(Line::from(crate::security::sanitize_terminal_text(
-        &ob.status, true,
+    let status_style = if ob.busy {
+        dim
+    } else if !ob.status.is_empty() {
+        theme_base().fg(ERROR)
+    } else {
+        Style::default()
+    };
+    lines.push(Line::from(Span::styled(
+        crate::security::sanitize_terminal_text(&ob.status, true),
+        status_style,
     )));
     f.render_widget(Block::default().style(theme_base()), f.area());
     let block = Block::default()
         .borders(Borders::ALL)
+        .padding(Padding::horizontal(1))
         .title(Span::styled(" Velta · new account ", theme_focus_border()))
         .style(theme_base())
         .border_style(theme_dim());
@@ -850,6 +889,42 @@ async fn load_older(app: &mut App, client: &Client) -> Result<()> {
     Ok(())
 }
 
+async fn reload_chats_soft(app: &mut App, client: &Client) {
+    if let Err(e) = reload_chats(app, client).await {
+        app.status = format!(
+            "chat list reload failed: {}",
+            sanitize_line(&format!("{e:#}"))
+        );
+    }
+}
+
+/// Non-startup refresh: a chat deleted between list and message load must not
+/// exit the TUI (which would drop in-memory drafts). Reload the chat list,
+/// keep drafts via `sync_composer_chat`/`drafts`, and show the error.
+async fn reload_msgs_soft(app: &mut App, client: &Client) -> bool {
+    match reload_msgs(app, client).await {
+        Ok(()) => true,
+        Err(e) => {
+            let msg = sanitize_line(&format!("{e:#}"));
+            let _ = reload_chats(app, client).await;
+            app.status = format!("chat reload failed: {msg}");
+            false
+        }
+    }
+}
+
+async fn load_older_soft(app: &mut App, client: &Client) -> bool {
+    match load_older(app, client).await {
+        Ok(()) => true,
+        Err(e) => {
+            let msg = sanitize_line(&format!("{e:#}"));
+            let _ = reload_chats(app, client).await;
+            app.status = format!("load older failed: {msg}");
+            false
+        }
+    }
+}
+
 /// What the queued core events ask the TUI to refresh.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 struct Refresh {
@@ -954,13 +1029,14 @@ async fn event_loop(
     // Update check runs in the background; startup never waits for it.
     let (update_tx, mut update_rx) = tokio::sync::mpsc::unbounded_channel::<UpdateMsg>();
     if check_updates {
-        let tx = update_tx.clone();
-        let path = app.update_cache.clone();
-        tokio::spawn(async move {
-            if let Some(found) = crate::update::tui_check(path).await {
-                let _ = tx.send(UpdateMsg::Found(found));
-            }
-        });
+        if let Some(path) = app.update_cache.clone() {
+            let tx = update_tx.clone();
+            tokio::spawn(async move {
+                if let Some(found) = crate::update::tui_check(path).await {
+                    let _ = tx.send(UpdateMsg::Found(found));
+                }
+            });
+        }
     }
     let mut frame_area = Rect::default();
     loop {
@@ -1083,11 +1159,11 @@ async fn event_loop(
         app.pending_send = id;
         if pending.any() && Instant::now() >= last_reload + RELOAD_INTERVAL {
             if pending.chats {
-                reload_chats(app, client).await?;
+                reload_chats_soft(app, client).await;
             }
             if pending.msgs || pending.chats {
                 // The chat list reload can move the selection to another chat.
-                reload_msgs(app, client).await?;
+                reload_msgs_soft(app, client).await;
             }
             pending = Refresh::default();
             last_reload = Instant::now();
@@ -1339,8 +1415,8 @@ async fn run_receive_overlay(app: &mut App, term: &mut Term, client: &mut Client
             app.members.clear();
             app.members_chat = None;
             client.accounts.start_io().await;
-            reload_chats(app, client).await?;
-            reload_msgs(app, client).await?;
+            reload_chats_soft(app, client).await;
+            reload_msgs_soft(app, client).await;
         }
         ReceiveExit::Back => {}
         ReceiveExit::Quit => app.quit = true,
@@ -1641,7 +1717,14 @@ async fn handle_key(
         return Ok(());
     }
     if app.preview.is_some() {
-        app.preview = None;
+        match key.code {
+            KeyCode::Char('q') => app.quit = true,
+            KeyCode::Char('?') => {
+                app.preview = None;
+                app.show_help = true;
+            }
+            _ => app.preview = None,
+        }
         return Ok(());
     }
     if app.show_help {
@@ -1769,7 +1852,7 @@ async fn handle_key(
                                             app.pending_send = Some(id);
                                         }
                                     }
-                                    reload_msgs(app, client).await?;
+                                    reload_msgs_soft(app, client).await;
                                     app.msg_selected = None;
                                     app.scroll_up = 0;
                                     app.focus = Focus::Timeline;
@@ -1828,8 +1911,9 @@ async fn handle_key(
     // History paging for keyboards without PgUp: Ctrl+up older, Ctrl+down newer.
     if app.focus != Focus::Chats && key.modifiers.contains(KeyModifiers::CONTROL) {
         if key.code == KeyCode::Up {
-            load_older(app, client).await?;
-            app.scroll_up += 10;
+            if load_older_soft(app, client).await {
+                app.scroll_up += 10;
+            }
             return Ok(());
         }
         if key.code == KeyCode::Down {
@@ -1850,7 +1934,7 @@ async fn handle_key(
                     app.chat_state.select(Some(i));
                     app.msgs.clear();
                     app.scroll_up = 0;
-                    reload_msgs(app, client).await?;
+                    reload_msgs_soft(app, client).await;
                 }
             }
             _ => move_msg_selection(app, 1),
@@ -1862,14 +1946,13 @@ async fn handle_key(
                     app.chat_state.select(Some(i));
                     app.msgs.clear();
                     app.scroll_up = 0;
-                    reload_msgs(app, client).await?;
+                    reload_msgs_soft(app, client).await;
                 }
             }
             _ => move_msg_selection(app, -1),
         },
         KeyCode::PageUp => {
-            if app.focus != Focus::Chats {
-                load_older(app, client).await?;
+            if app.focus != Focus::Chats && load_older_soft(app, client).await {
                 app.scroll_up += 10;
             }
         }
@@ -1878,10 +1961,9 @@ async fn handle_key(
                 if !app.chats.is_empty() {
                     app.chat_state.select(Some(0));
                     app.msgs.clear();
-                    reload_msgs(app, client).await?;
+                    reload_msgs_soft(app, client).await;
                 }
-            } else {
-                load_older(app, client).await?;
+            } else if load_older_soft(app, client).await {
                 app.msg_selected = Some(0);
             }
         }
@@ -1890,7 +1972,7 @@ async fn handle_key(
                 if !app.chats.is_empty() {
                     app.chat_state.select(Some(app.chats.len() - 1));
                     app.msgs.clear();
-                    reload_msgs(app, client).await?;
+                    reload_msgs_soft(app, client).await;
                 }
             } else {
                 app.msg_selected = app.msgs.len().checked_sub(1);
@@ -1914,12 +1996,21 @@ async fn handle_key(
 /// Preview the newest image in the open chat. Always explicit (`p`):
 /// nothing is decoded or shown automatically, so contact-request and
 /// unverified chats never auto-preview.
+/// Pick the message to preview on `p`: the selected message if it is an image,
+/// otherwise the newest image in the loaded timeline.
+fn select_preview_message(app: &App) -> Option<&MsgRow> {
+    app.msg_selected
+        .and_then(|idx| app.msgs.get(idx))
+        .filter(|m| m.is_image)
+        .or_else(|| app.msgs.iter().rev().find(|m| m.is_image))
+}
+
 async fn preview(
     app: &mut App,
     client: &Client,
     #[cfg(feature = "graphics")] gfx: Option<&crate::graphics::Graphics>,
 ) {
-    let Some(msg) = app.msgs.iter().rev().find(|m| m.is_image) else {
+    let Some(msg) = select_preview_message(app) else {
         app.status = "no image in view".into();
         return;
     };
@@ -1949,13 +2040,167 @@ async fn preview(
 
 /// Rows the composer text takes once wrapped to `width` columns.
 fn composer_rows(text: &str, width: u16) -> usize {
-    Paragraph::new(text.to_string())
+    let base = Paragraph::new(text.to_string())
         .wrap(Wrap { trim: false })
         .line_count(width)
-        .max(1)
+        .max(1);
+    if text.ends_with('\n') {
+        base + 1
+    } else {
+        base
+    }
 }
 
-fn msg_lines(m: &MsgRow) -> Vec<Line<'static>> {
+/// Visual `(col, row)` of the cursor at the end of `text` when wrapped to `width` columns.
+fn composer_cursor_pos(text: &str, width: u16) -> (u16, usize) {
+    let w = width.max(1);
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let mut prefix_rows = 0usize;
+    let mut parts = text.split('\n').peekable();
+    let mut last = "";
+    while let Some(part) = parts.next() {
+        if parts.peek().is_some() {
+            prefix_rows += if part.is_empty() {
+                1
+            } else {
+                Paragraph::new(part)
+                    .wrap(Wrap { trim: false })
+                    .line_count(w)
+                    .max(1)
+            };
+        } else {
+            last = part;
+        }
+    }
+    if last.is_empty() {
+        return (0, prefix_rows);
+    }
+    let actual_rows = Paragraph::new(last)
+        .wrap(Wrap { trim: false })
+        .line_count(w)
+        .max(1);
+    let sentinel = if !last.contains('\u{e000}') {
+        '\u{e000}'
+    } else {
+        '\u{e001}'
+    };
+    let sentinel_str = sentinel.to_string();
+    let buf_h = (actual_rows + 1).min(u16::MAX as usize) as u16;
+    let mut buf = ratatui::buffer::Buffer::empty(Rect::new(0, 0, w, buf_h));
+    Paragraph::new(format!("{last}{sentinel}"))
+        .wrap(Wrap { trim: false })
+        .render(Rect::new(0, 0, w, buf_h), &mut buf);
+    for row in 0..buf_h {
+        for col in 0..w {
+            if buf[(col, row)].symbol() == sentinel_str {
+                if row as usize >= actual_rows {
+                    return (w.saturating_sub(1), prefix_rows + actual_rows - 1);
+                }
+                return (col, prefix_rows + row as usize);
+            }
+        }
+    }
+    (w.saturating_sub(1), prefix_rows + actual_rows - 1)
+}
+
+/// Wrap `text` into lines whose display width is at most `max_w` columns,
+/// preferring word boundaries and breaking over-wide tokens cleanly.
+fn wrap_text(text: &str, max_w: usize) -> Vec<String> {
+    let max_w = max_w.max(1);
+    if text.is_empty() {
+        return vec![String::new()];
+    }
+    let char_w = |c: char| Span::raw(c.to_string()).width();
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0usize;
+
+    let push_long_token =
+        |tok: &str, out: &mut Vec<String>, cur: &mut String, cur_w: &mut usize| {
+            for ch in tok.chars() {
+                let cw = char_w(ch);
+                if *cur_w > 0 && *cur_w + cw > max_w {
+                    out.push(std::mem::take(cur));
+                    *cur_w = 0;
+                }
+                cur.push(ch);
+                *cur_w += cw;
+            }
+        };
+
+    for (wi, word) in text.split(' ').enumerate() {
+        let word_w = Span::raw(word).width();
+        if wi == 0 {
+            if word_w <= max_w {
+                cur.push_str(word);
+                cur_w = word_w;
+            } else {
+                push_long_token(word, &mut out, &mut cur, &mut cur_w);
+            }
+        } else if cur_w + 1 + word_w <= max_w {
+            cur.push(' ');
+            cur.push_str(word);
+            cur_w += 1 + word_w;
+        } else {
+            out.push(std::mem::take(&mut cur));
+            cur_w = 0;
+            if word_w <= max_w {
+                cur.push_str(word);
+                cur_w = word_w;
+            } else {
+                push_long_token(word, &mut out, &mut cur, &mut cur_w);
+            }
+        }
+    }
+    out.push(cur);
+    out
+}
+
+fn wrap_prefixed(text: &str, prefix: &str, width: u16, style: Option<Style>) -> Vec<Line<'static>> {
+    let prefix_w = Span::raw(prefix).width();
+    let content_w = (width as usize).saturating_sub(prefix_w).max(1);
+    wrap_text(text, content_w)
+        .into_iter()
+        .map(|chunk| {
+            let s = format!("{prefix}{chunk}");
+            match style {
+                Some(st) => Line::from(Span::styled(s, st)),
+                None => Line::from(s),
+            }
+        })
+        .collect()
+}
+
+/// Truncate `text` to at most `max_width` terminal columns, appending `…` when truncated.
+fn truncate_ellipsis(text: &str, max_width: u16) -> String {
+    let max_w = max_width as usize;
+    if max_w == 0 {
+        return String::new();
+    }
+    if Span::raw(text).width() <= max_w {
+        return text.to_string();
+    }
+    if max_w == 1 {
+        return "\u{2026}".to_string();
+    }
+    let limit = max_w - 1;
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let cw = Span::raw(ch.to_string()).width();
+        if used + cw > limit {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    out.push('\u{2026}');
+    out
+}
+
+fn msg_lines(m: &MsgRow, width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let secs = m.timestamp.rem_euclid(86_400);
     lines.push(Line::from(vec![
@@ -1973,19 +2218,80 @@ fn msg_lines(m: &MsgRow) -> Vec<Line<'static>> {
     if let Some(q) = &m.quote {
         let first = q.lines().next().unwrap_or("");
         let snippet: String = first.chars().take(80).collect();
-        lines.push(Line::from(Span::styled(
-            format!("  \u{2502} {snippet}"),
-            theme_dim(),
-        )));
+        lines.extend(wrap_prefixed(
+            &snippet,
+            "  \u{2502} ",
+            width,
+            Some(theme_dim()),
+        ));
     }
     if let Some(a) = &m.attachment {
-        lines.push(Line::from(format!("  {a}")));
+        let mut att = wrap_prefixed(a, "  ", width, None);
+        let mut placed = false;
+        if m.is_image {
+            const CUE: &str = " (p to preview)";
+            let cue_w = Span::raw(CUE).width();
+            if let Some(last) = att.last_mut() {
+                let used: usize = last.spans.iter().map(|s| s.width()).sum();
+                if used + cue_w <= width as usize {
+                    last.spans.push(Span::styled(CUE, theme_dim()));
+                    placed = true;
+                }
+            }
+            if !placed {
+                att.push(Line::from(Span::styled(
+                    "  (p to preview)".to_string(),
+                    theme_dim(),
+                )));
+            }
+        }
+        lines.extend(att);
     }
     for l in m.text.lines() {
-        lines.push(Line::from(format!("  {l}")));
+        lines.extend(wrap_prefixed(l, "  ", width, None));
     }
     lines.push(Line::default());
     lines
+}
+
+/// Wrapped row counts per message at `width` (already `.max(1)`), memoized by
+/// message id, width, and a hash of every field `msg_lines` renders. Wrapping
+/// never joins adjacent logical lines, so per-message counts sum to the full
+/// paragraph's `line_count`.
+fn msg_row_counts(
+    cache: &mut HashMap<(u32, u16, u64), usize>,
+    msgs: &[MsgRow],
+    width: u16,
+) -> Vec<usize> {
+    use std::hash::{Hash, Hasher};
+    let w = width.max(1);
+    if cache.len() > 4096 {
+        cache.clear();
+    }
+    msgs.iter()
+        .map(|m| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (
+                &m.timestamp,
+                &m.from,
+                &m.mention,
+                &m.quote,
+                &m.attachment,
+                &m.text,
+                &m.is_image,
+            )
+                .hash(&mut hasher);
+            let key = (m.id, w, hasher.finish());
+            if let Some(&n) = cache.get(&key) {
+                return n;
+            }
+            let n = Paragraph::new(msg_lines(m, w))
+                .wrap(Wrap { trim: false })
+                .line_count(w);
+            cache.insert(key, n);
+            n
+        })
+        .collect()
 }
 
 const MENTION_VISIBLE: usize = 5;
@@ -2200,9 +2506,12 @@ async fn receive_overlay(
         let mut key_error = None;
         let mut new_tap = None;
         let mut tap_gone = false;
+        let mut tap_closed = false;
         let mut finished: Option<anyhow::Result<()>> = None;
+        let mut lan_stopped_now = false;
         {
             let (acceptor, taps, events) = (&mut sess.acceptor, &mut sess.tap_rx, &sess.events);
+            let lan_stopped = &mut sess.lan_stopped;
             tokio::select! {
                 biased;
                 ev = input.next() => match receive_key(ev, active_tap.is_some()) {
@@ -2220,7 +2529,10 @@ async fn receive_overlay(
                         (true, Some(taps)) => taps.recv().await,
                         _ => std::future::pending().await,
                     }
-                } => new_tap = tap,
+                } => match tap {
+                    Some(t) => new_tap = Some(t),
+                    None => tap_closed = true,
+                },
                 _ = async {
                     match active_tap.as_ref() {
                         Some(tap) => tap.remote_cancelled.cancelled().await,
@@ -2236,7 +2548,30 @@ async fn receive_overlay(
                         }
                     }
                 }
+                _ = async {
+                    match lan_stopped.as_mut() {
+                        Some(rx) if !*rx.borrow() => {
+                            while rx.changed().await.is_ok() {
+                                if *rx.borrow() {
+                                    return;
+                                }
+                            }
+                            std::future::pending::<()>().await;
+                        }
+                        _ => std::future::pending::<()>().await,
+                    }
+                } => lan_stopped_now = true,
             }
+        }
+        if tap_closed {
+            sess.tap_rx = None;
+        }
+        if lan_stopped_now {
+            // LAN receive stopped itself after several unfinished handshakes.
+            // Warn and keep the QR code available.
+            sess.lan_stopped = None;
+            ui.lan_active = false;
+            ui.note = velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED.into();
         }
         if tap_gone {
             if let Some(tap) = active_tap.take() {
@@ -2275,7 +2610,7 @@ async fn receive_overlay(
                 }
             }
             Some(ReceiveKey::Back) => {
-                *status = "profile transfer cancelled".into();
+                status.clear();
                 sess.cancel(client).await;
                 return Ok(ReceiveExit::Back);
             }
@@ -2327,6 +2662,7 @@ fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
+        .padding(Padding::horizontal(1))
         .title(title)
         .style(theme_base())
         .border_style(theme_focus_border());
@@ -2405,37 +2741,54 @@ fn qr_block_size(qr_blocks: &str) -> (u16, usize) {
     (w.min(u16::MAX as usize) as u16, qr_blocks.lines().count())
 }
 
-fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layout::Rect) {
-    if inner.width == 0 || inner.height == 0 {
-        return;
+/// Render a QR code alongside or above instructions. Prefers side-by-side
+/// `[QR | Instructions]` when `inner.width >= qr_w + 32` so 80x24 terminals
+/// fit cleanly without falling back to "too small".
+fn draw_qr_with_text(
+    f: &mut ratatui::Frame,
+    qr_blocks: &str,
+    text: Vec<Line<'static>>,
+    inner: ratatui::layout::Rect,
+) -> bool {
+    let (qr_w, qr_h) = qr_block_size(qr_blocks);
+    let qr_style = Style::default().fg(TEXT).bg(BG_CHAT);
+    let qr_lines: Vec<Line> = qr_blocks
+        .lines()
+        .map(|l| Line::from(Span::styled(l.to_string(), qr_style)))
+        .collect();
+
+    if inner.width >= qr_w.saturating_add(32) {
+        let parts = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Length(qr_w.saturating_add(2)),
+                Constraint::Min(0),
+            ])
+            .split(inner);
+        let text_h = Paragraph::new(text.clone())
+            .wrap(Wrap { trim: false })
+            .line_count(parts[1].width.max(1));
+        if qr_h <= inner.height as usize && text_h <= inner.height as usize {
+            // Never wrap QR rows: wrapping a row of blocks tears the modules apart.
+            f.render_widget(Paragraph::new(qr_lines).style(qr_style), parts[0]);
+            f.render_widget(
+                Paragraph::new(text)
+                    .style(theme_base())
+                    .wrap(Wrap { trim: false }),
+                parts[1],
+            );
+            return true;
+        }
     }
-    let (qr_w, qr_h) = qr_block_size(&ui.qr_blocks);
-    let mut text = vec![
-        Line::from("On the sending device: scan this QR or tap this device on Wi-Fi:"),
-        Line::from(format!(
-            "Tap this name on the sending device: {}",
-            ui.device_name
-        )),
-    ];
-    if !ui.note.is_empty() {
-        text.push(Line::from(Span::styled(ui.note.clone(), theme_dim())));
-    }
+
     let text_h = Paragraph::new(text.clone())
         .wrap(Wrap { trim: false })
         .line_count(inner.width.max(1));
-
     if (qr_w as usize) <= inner.width as usize && qr_h + 1 + text_h <= inner.height as usize {
-        let qr_style = Style::default().fg(TEXT).bg(BG_CHAT);
-        let qr_lines: Vec<Line> = ui
-            .qr_blocks
-            .lines()
-            .map(|l| Line::from(Span::styled(l.to_string(), qr_style)))
-            .collect();
         let parts = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(qr_h as u16 + 1), Constraint::Min(0)])
             .split(inner);
-        // Never wrap QR rows: wrapping a row of blocks tears the modules apart.
         f.render_widget(Paragraph::new(qr_lines).style(qr_style), parts[0]);
         f.render_widget(
             Paragraph::new(text)
@@ -2443,6 +2796,32 @@ fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layou
                 .wrap(Wrap { trim: false }),
             parts[1],
         );
+        return true;
+    }
+
+    false
+}
+
+fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layout::Rect) {
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let (qr_w, qr_h) = qr_block_size(&ui.qr_blocks);
+    let mut text = if ui.lan_active {
+        vec![
+            Line::from("On the sending device: scan this QR or tap this device on Wi-Fi:"),
+            Line::from(format!(
+                "Tap this name on the sending device: {}",
+                ui.device_name
+            )),
+        ]
+    } else {
+        vec![Line::from("On the sending device: scan this QR:")]
+    };
+    if !ui.note.is_empty() {
+        text.push(Line::from(Span::styled(ui.note.clone(), theme_dim())));
+    }
+    if draw_qr_with_text(f, &ui.qr_blocks, text, inner) {
         return;
     }
 
@@ -2533,7 +2912,10 @@ fn tui_areas(area: Rect, shown_lines: usize, layout: PaneLayout, focus: Focus) -
 
 /// Geometry for the layout `app` is showing right now.
 fn app_areas(app: &App, area: Rect) -> TuiAreas {
-    let composer_width = area.width.saturating_sub(2);
+    let composer_width = tui_areas(area, 0, app.pane_layout(), app.focus)
+        .composer
+        .width
+        .saturating_sub(4);
     let shown_lines = composer_rows(&app.composer, composer_width.max(1)).min(COMPOSER_LINES);
     tui_areas(area, shown_lines, app.pane_layout(), app.focus)
 }
@@ -2585,7 +2967,7 @@ async fn select_chat_at(app: &mut App, client: &Client, idx: usize) -> Result<()
     sync_composer_chat(app);
     app.msgs.clear();
     app.scroll_up = 0;
-    reload_msgs(app, client).await?;
+    reload_msgs_soft(app, client).await;
     Ok(())
 }
 
@@ -2798,6 +3180,7 @@ fn draw_invite_qr(f: &mut ratatui::Frame, qr_blocks: &str, qr_text: &str) {
     f.render_widget(Block::default().style(theme_base()), area);
     let block = Block::default()
         .borders(Borders::ALL)
+        .padding(Padding::horizontal(1))
         .title(" Invite QR (Esc/Enter closes) ")
         .style(theme_base())
         .border_style(theme_focus_border());
@@ -2813,27 +3196,7 @@ fn draw_invite_qr(f: &mut ratatui::Frame, qr_blocks: &str, qr_text: &str) {
     )];
     text.push(Line::from(safe_text.clone()));
     text.push(Line::from("Esc / Enter / q closes"));
-    let text_h = Paragraph::new(text.clone())
-        .wrap(Wrap { trim: false })
-        .line_count(inner.width.max(1));
-
-    if (qr_w as usize) <= inner.width as usize && qr_h + 1 + text_h <= inner.height as usize {
-        let qr_style = Style::default().fg(TEXT).bg(BG_CHAT);
-        let qr_lines: Vec<Line> = qr_blocks
-            .lines()
-            .map(|l| Line::from(Span::styled(l.to_string(), qr_style)))
-            .collect();
-        let parts = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(qr_h as u16 + 1), Constraint::Min(0)])
-            .split(inner);
-        f.render_widget(Paragraph::new(qr_lines).style(qr_style), parts[0]);
-        f.render_widget(
-            Paragraph::new(text)
-                .style(theme_base())
-                .wrap(Wrap { trim: false }),
-            parts[1],
-        );
+    if draw_qr_with_text(f, qr_blocks, text, inner) {
         return;
     }
 
@@ -2871,34 +3234,53 @@ fn about_lines() -> Vec<Line<'static>> {
     ]
 }
 
-async fn about_overlay(term: &mut Term) -> Result<bool> {
-    wait_modal_close(term, |f| {
-        let area = f.area();
-        let lines = about_lines();
-        let rect = popup_rect(area, 62, lines.len() as u16 + 2);
-        Clear.render(rect, f.buffer_mut());
-        f.render_widget(
-            Paragraph::new(lines).style(theme_base()).block(
+fn draw_about(f: &mut ratatui::Frame) {
+    let area = f.area();
+    let lines = about_lines();
+    let inner_w = area.width.min(64).saturating_sub(4).max(1);
+    let needed = Paragraph::new(lines.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(inner_w);
+    let rect = popup_rect(area, 64, (needed as u16).saturating_add(2));
+    Clear.render(rect, f.buffer_mut());
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(theme_base())
+            .wrap(Wrap { trim: false })
+            .block(
                 Block::default()
                     .borders(Borders::ALL)
+                    .padding(Padding::horizontal(1))
                     .title(" Velta · Welcome ")
                     .style(theme_base())
                     .border_style(theme_focus_border()),
             ),
-            rect,
-        );
-    })
-    .await
+        rect,
+    );
+}
+
+async fn about_overlay(term: &mut Term) -> Result<bool> {
+    wait_modal_close(term, draw_about).await
 }
 
 /// Bottom hotkey bar: ALWAYS shows keys for the current focus — `app.status`
 /// lives on its own line above and never replaces these hints.
 fn hotkey_line(app: &App, width: u16) -> String {
+    if app.preview.is_some() {
+        return if width < 40 {
+            "Esc / p close preview".into()
+        } else {
+            "Esc / p close preview  ? help  q quit".into()
+        };
+    }
+    let read_only = selected_chat(app).is_some_and(|c| !c.can_send);
     if width < 40 {
         return match app.focus {
             Focus::Compose => "Enter send  Esc back".into(),
             Focus::Chats => "Enter open  ? help  q quit".into(),
+            Focus::Timeline if app.single_pane() && read_only => "Esc chats  ? help".into(),
             Focus::Timeline if app.single_pane() => "Esc chats  i write  ? help".into(),
+            Focus::Timeline if read_only => "? help  q quit".into(),
             Focus::Timeline => "i write  ? help  q quit".into(),
         };
     }
@@ -2906,16 +3288,27 @@ fn hotkey_line(app: &App, width: u16) -> String {
         return match app.focus {
             Focus::Compose => "Enter send  Esc back  Ctrl+C quit".into(),
             Focus::Chats => "\u{2191}\u{2193} select  Enter open  P receive  ? help  q quit".into(),
+            Focus::Timeline if app.single_pane() && read_only => "Esc chats  ? help".into(),
             Focus::Timeline if app.single_pane() => "Esc chats  i write  R reply  ? help".into(),
+            Focus::Timeline if read_only => "? help  q quit".into(),
             Focus::Timeline => "i write  R reply  ? help".into(),
         };
     }
     match app.focus {
         Focus::Compose => "Enter send  Esc back  @ mention  / commands  Ctrl+C quit".into(),
+        Focus::Chats if read_only => {
+            "j/k move  / cmds  L layout  P receive  ? help  q quit".into()
+        }
         Focus::Chats => "j/k move  / cmds  i write  L layout  P receive  ? help  q quit".into(),
+        Focus::Timeline if app.single_pane() && read_only => {
+            "Esc chats  \u{2191}\u{2193} select  Ctrl+\u{2191} older  ? help  q quit".into()
+        }
         Focus::Timeline if app.single_pane() => {
             "Esc chats  \u{2191}\u{2193} select  i write  R reply  Ctrl+\u{2191} older  ? help  q quit"
                 .into()
+        }
+        Focus::Timeline if read_only => {
+            "\u{2191}\u{2193} select  Ctrl+\u{2191} older  Tab pane  ? help  q quit".into()
         }
         Focus::Timeline => {
             "\u{2191}\u{2193} select  i write  R reply  Ctrl+\u{2191} older  Tab pane  ? help  q quit".into()
@@ -2946,55 +3339,141 @@ fn popup_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
     }
 }
 
-const HELP_LINES: &[&str] = &[
-    "\u{2191}\u{2193}/j/k  select chat or message row",
-    "Tab, h/l  switch pane    /  command menu",
-    "/new /group /add /invite /join /receive",
-    "/attach /say /help /welcome (Tab insert, Esc close)",
-    "n  new chat     I  invite QR     U  update",
-    "i  compose (Enter sends)  Enter  open chat",
-    "r/R/Ctrl+R  reply to selected message",
-    "Esc  close menu/reply, then leave composer",
-    "@...  mention member (Tab/Enter insert)",
-    "Esc, b  back to chats (single pane)",
-    "g/G top/bot  Ctrl+\u{2191}/PgUp older  Ctrl+\u{2193} newer",
-    "p  preview newest image",
-    "P  receive a profile from another device",
-    "L  layout: auto -> single -> split",
-    "?  help    q, Ctrl+C  quit",
-    "",
-    "--layout auto|split|single",
-    "",
-    "any key closes",
+// One (hotkey, description) pair per row; slash summaries mirror slash.rs SLASH_COMMANDS.
+const HELP_ROWS: &[(&str, &str)] = &[
+    ("\u{2191}\u{2193}, j/k", "select chat or message row"),
+    ("Tab, h/l", "switch pane"),
+    ("/", "command menu"),
+    ("n, /new", "start a chat by address"),
+    ("/group", "create a group chat"),
+    ("Enter", "open chat"),
+    ("i", "compose (Enter sends)"),
+    ("r/R", "reply (also Ctrl+R)"),
+    ("Esc", "close menu/reply or leave"),
+    ("Esc, b", "back to chats (single pane)"),
+    ("g/G", "top/bot, Ctrl+\u{2191}\u{2193} older/newer"),
+    ("p", "preview selected/newest image"),
+    ("P", "receive a profile (/receive)"),
+    ("I", "show invite QR for this chat"),
+    ("/add", "add member to this group"),
+    ("/join", "join via invite link or QR"),
+    ("/attach", "send file (/say literal text)"),
+    ("L", "layout: auto -> single -> split"),
+    ("@...", "mention member (Tab/Enter)"),
+    ("U", "update"),
 ];
+
+fn help_key_width(inner_w: u16) -> u16 {
+    let natural = HELP_ROWS
+        .iter()
+        .map(|(k, _)| Span::raw(*k).width())
+        .max()
+        .unwrap_or(1) as u16
+        + 2;
+    natural.min(inner_w.saturating_sub(8).max(4)).max(4)
+}
 
 fn draw_help(f: &mut ratatui::Frame) {
     let area = f.area();
-    // Size the popup to the wrapped text, so narrow screens lose no lines.
-    let inner_w = area.width.saturating_sub(4).clamp(1, 62);
-    let lines: Vec<Line> = HELP_LINES.iter().map(|l| Line::from(*l)).collect();
-    let needed = Paragraph::new(lines.clone())
-        .wrap(Wrap { trim: false })
-        .line_count(inner_w);
-    let rect = popup_rect(
-        area,
-        64,
-        (needed.min(u16::MAX as usize) as u16).saturating_add(2),
-    );
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let w = area.width.saturating_sub(2).clamp(1, 66).min(area.width);
+    let inner_w = w.saturating_sub(4).max(1);
+    let key_w = help_key_width(inner_w);
+    let desc_w = inner_w.saturating_sub(key_w).max(1);
+    let body_style = theme_base();
+    let key_style = theme_focus_border();
+
+    let body_h: usize = HELP_ROWS
+        .iter()
+        .map(|(_, d)| {
+            Paragraph::new(*d)
+                .wrap(Wrap { trim: false })
+                .line_count(desc_w)
+                .max(1)
+        })
+        .sum();
+    let footer_rows = 2usize;
+    let needed_inner = body_h.saturating_add(footer_rows);
+    let h = needed_inner
+        .saturating_add(2)
+        .min(area.height as usize)
+        .max(1) as u16;
+    let rect = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .padding(Padding::horizontal(1))
+        .title(" Help ")
+        .style(theme_base())
+        .border_style(theme_focus_border());
+    let inner = block.inner(rect);
     Clear.render(rect, f.buffer_mut());
-    f.render_widget(
-        Paragraph::new(lines)
-            .style(theme_base())
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Help ")
-                    .style(theme_base())
-                    .border_style(theme_focus_border()),
-            )
-            .wrap(Wrap { trim: false }),
-        rect,
-    );
+    f.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let kw = key_w.min(inner.width.saturating_sub(1));
+    let dw = inner.width.saturating_sub(kw).max(1);
+    let footer_h = (footer_rows as u16).min(inner.height);
+    let body_bottom = inner.bottom().saturating_sub(footer_h);
+    let mut y = inner.y;
+    for (k, d) in HELP_ROWS {
+        if y >= body_bottom {
+            break;
+        }
+        let row_h = Paragraph::new(*d)
+            .wrap(Wrap { trim: false })
+            .line_count(dw)
+            .max(1) as u16;
+        let draw_h = row_h.min(body_bottom - y);
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(*k, key_style))).style(body_style),
+            Rect {
+                x: inner.x,
+                y,
+                width: kw,
+                height: draw_h,
+            },
+        );
+        f.render_widget(
+            Paragraph::new(*d)
+                .style(body_style)
+                .wrap(Wrap { trim: false }),
+            Rect {
+                x: inner.x + kw,
+                y,
+                width: dw,
+                height: draw_h,
+            },
+        );
+        y += draw_h;
+    }
+
+    if footer_h > 0 {
+        let footer_y = inner.bottom().saturating_sub(footer_h);
+        let all_footer = ["--layout auto|split|single", "any key closes"];
+        let start = footer_rows - footer_h as usize;
+        let lines: Vec<Line> = all_footer[start..]
+            .iter()
+            .map(|s| Line::from(Span::styled(*s, theme_dim())))
+            .collect();
+        f.render_widget(
+            Paragraph::new(lines).style(body_style),
+            Rect {
+                x: inner.x,
+                y: footer_y,
+                width: inner.width,
+                height: footer_h,
+            },
+        );
+    }
 }
 
 fn draw_too_small(f: &mut ratatui::Frame) {
@@ -3010,6 +3489,72 @@ fn too_small(area: Rect) -> bool {
     area.width < MIN_WIDTH || area.height < MIN_HEIGHT
 }
 
+fn draw_empty_state(f: &mut ratatui::Frame, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    const KEY_W: usize = 7;
+    let rows = [
+        ("n", "Start a new chat"),
+        ("/group", "Create a group chat"),
+        ("I", "Show your invite QR code"),
+        ("P", "Receive profile from another device"),
+        ("?", "Show all hotkeys"),
+    ];
+    let desc_w: usize = rows.iter().map(|(_, d)| d.len()).max().unwrap_or(1);
+    let table_w = (KEY_W + 2 + desc_w) as u16;
+    let needed = rows.len() as u16 + 3;
+    let top = area.y + area.height.saturating_sub(needed.min(area.height)) / 2;
+
+    let header = Paragraph::new(vec![
+        Line::from(Span::styled(
+            "No chats yet",
+            theme_base().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            "Start a conversation or bring your profile over:",
+            theme_dim(),
+        )),
+    ])
+    .style(theme_base())
+    .alignment(Alignment::Center)
+    .wrap(Wrap { trim: false });
+    f.render_widget(
+        header,
+        Rect {
+            x: area.x,
+            y: top,
+            width: area.width,
+            height: 2u16.min(area.bottom().saturating_sub(top)),
+        },
+    );
+
+    let body_y = top.saturating_add(3).min(area.bottom());
+    let body_h = area.bottom().saturating_sub(body_y);
+    if body_h == 0 {
+        return;
+    }
+    let key_style = theme_focus_border();
+    let body_lines: Vec<Line> = rows
+        .iter()
+        .map(|(k, d)| {
+            Line::from(vec![
+                Span::styled(format!("{:<width$}", k, width = KEY_W), key_style),
+                Span::styled(format!("  {d}"), theme_base()),
+            ])
+        })
+        .collect();
+    f.render_widget(
+        Paragraph::new(body_lines).style(theme_base()),
+        Rect {
+            x: area.x + area.width.saturating_sub(table_w.min(area.width)) / 2,
+            y: body_y,
+            width: table_w.min(area.width),
+            height: body_h,
+        },
+    );
+}
+
 fn draw(f: &mut ratatui::Frame, app: &mut App) {
     let area = f.area();
     app.width = area.width;
@@ -3020,7 +3565,10 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     }
     let single = app.pane_layout() == PaneLayout::Single;
     // A paste can hold several lines; show the last ones.
-    let composer_width = area.width.saturating_sub(2);
+    let composer_width = tui_areas(area, 0, app.pane_layout(), app.focus)
+        .composer
+        .width
+        .saturating_sub(4);
     let composer_lines = composer_rows(&app.composer, composer_width.max(1));
     let shown_lines = composer_lines.min(COMPOSER_LINES);
     let areas = tui_areas(area, shown_lines, app.pane_layout(), app.focus);
@@ -3038,11 +3586,12 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
                 } else {
                     ""
                 };
+                let list_w = areas.list_inner.width;
                 ListItem::new(vec![
-                    Line::from(format!("{mark}{}", c.name)),
+                    Line::from(truncate_ellipsis(&format!("{mark}{}", c.name), list_w)),
                     // fg-only: keep the selected-row background behind the preview.
                     Line::from(Span::styled(
-                        format!("  {}", c.preview),
+                        truncate_ellipsis(&format!("  {}", c.preview), list_w),
                         Style::default().fg(TEXT_DIM),
                     )),
                 ])
@@ -3067,18 +3616,30 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
             )
             .highlight_style(theme_selected());
         f.render_stateful_widget(list, areas.list_outer, &mut app.chat_state);
+        if single && app.chats.is_empty() {
+            draw_empty_state(f, areas.list_inner);
+        }
     }
 
     if areas.show_chat {
-        let title = match selected_chat(app) {
-            Some(c) if !c.can_send && single => {
-                format!(" {} (read-only) \u{b7} Esc: chats ", c.name)
+        let title = if app.preview.is_some() {
+            match selected_chat(app) {
+                Some(c) if areas.chat_outer.width >= 44 => {
+                    format!(" {} \u{b7} Image preview (Esc / p close) ", c.name)
+                }
+                _ => " Image preview (Esc / p close) ".into(),
             }
-            Some(c) if !c.can_send => format!(" {} (read-only) ", c.name),
-            Some(c) if single => format!(" {} \u{b7} Esc: chats ", c.name),
-            Some(c) => format!(" {} ", c.name),
-            None if single => " Messages \u{b7} Esc: chats ".into(),
-            None => " Messages ".into(),
+        } else {
+            match selected_chat(app) {
+                Some(c) if !c.can_send && single => {
+                    format!(" {} (read-only) \u{b7} Esc: chats ", c.name)
+                }
+                Some(c) if !c.can_send => format!(" {} (read-only) ", c.name),
+                Some(c) if single => format!(" {} \u{b7} Esc: chats ", c.name),
+                Some(c) => format!(" {} ", c.name),
+                None if single => " Messages \u{b7} Esc: chats ".into(),
+                None => " Messages ".into(),
+            }
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -3103,32 +3664,35 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
                     inner,
                 ),
             }
+        } else if app.chats.is_empty() {
+            draw_empty_state(f, inner);
         } else {
-            let groups: Vec<Vec<Line>> = app.msgs.iter().map(msg_lines).collect();
+            let w = inner.width.max(1);
+            // Wrapped row counts come from the per-message cache; rendering
+            // still flattens each message's lines once without re-wrapping them.
+            let counts = msg_row_counts(&mut app.wrap_rows_cache, &app.msgs, w);
+            let mut starts = Vec::with_capacity(counts.len());
+            let mut total = 0usize;
+            for &c in &counts {
+                starts.push(total);
+                total += c;
+            }
             let mut lines: Vec<Line> = Vec::new();
-            let mut starts = Vec::with_capacity(groups.len());
-            for g in &groups {
-                starts.push(lines.len());
-                lines.extend(g.iter().cloned());
+            for m in &app.msgs {
+                lines.extend(msg_lines(m, w));
             }
             let height = inner.height as usize;
-            // Count rows after wrapping: a long message takes several rows, and
-            // counting logical lines left the newest messages below the view.
-            let total = Paragraph::new(lines.clone())
-                .wrap(Wrap { trim: false })
-                .line_count(inner.width.max(1));
             let max_scroll = total.saturating_sub(height);
             let mut offset = max_scroll - app.scroll_up.min(max_scroll);
             let mut highlight: Option<(usize, usize)> = None;
-            if let Some(sel) = app.msg_selected.filter(|s| *s < groups.len()) {
-                let start = starts[sel];
-                let end = start + groups[sel].len().saturating_sub(1).max(1);
-                let wrapped_start = Paragraph::new(lines[..start].to_vec())
+            if let Some(sel) = app.msg_selected.filter(|s| *s < app.msgs.len()) {
+                let trailing_rows = Paragraph::new(vec![Line::default()])
                     .wrap(Wrap { trim: false })
-                    .line_count(inner.width.max(1));
-                let wrapped_end = Paragraph::new(lines[..end].to_vec())
-                    .wrap(Wrap { trim: false })
-                    .line_count(inner.width.max(1));
+                    .line_count(w);
+                let wrapped_start = starts[sel];
+                let wrapped_end = (starts[sel] + counts[sel])
+                    .saturating_sub(trailing_rows)
+                    .max(wrapped_start + 1);
                 if wrapped_start < offset {
                     offset = wrapped_start.min(max_scroll);
                 } else if wrapped_end > offset + height {
@@ -3178,6 +3742,7 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
+                    .padding(Padding::horizontal(1))
                     .title(composer_title)
                     .style(theme_base())
                     .border_style(if app.focus == Focus::Compose {
@@ -3188,6 +3753,24 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
             );
         let hidden = (composer_lines - shown_lines).min(u16::MAX as usize) as u16;
         f.render_widget(composer.scroll((hidden, 0)), areas.composer);
+        if app.focus == Focus::Compose {
+            let composer_inner = Block::default()
+                .borders(Borders::ALL)
+                .padding(Padding::horizontal(1))
+                .inner(areas.composer);
+            if composer_inner.width > 0 && composer_inner.height > 0 {
+                let (col, row) = composer_cursor_pos(&app.composer, composer_inner.width);
+                let vis_row = row
+                    .saturating_sub(hidden as usize)
+                    .min(composer_inner.height.saturating_sub(1) as usize)
+                    as u16;
+                let vis_col = col.min(composer_inner.width.saturating_sub(1));
+                f.set_cursor_position(ratatui::layout::Position::new(
+                    composer_inner.x + vis_col,
+                    composer_inner.y + vis_row,
+                ));
+            }
+        }
     }
 
     f.render_widget(
@@ -3265,6 +3848,7 @@ fn draw_update_modal(f: &mut ratatui::Frame, app: &mut App) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
+        .padding(Padding::horizontal(1))
         .title(format!(" Update available: {} ", u.version))
         .title_bottom(Line::from(format!(" {actions} ")))
         .style(theme_base())
@@ -3317,8 +3901,8 @@ fn handle_update_key(
             }
         }
         KeyCode::Char('d') if state == InstallState::Idle || state == InstallState::Failed => {
-            if let Some(u) = &app.update {
-                let _ = crate::update::dismiss(&app.update_cache, &u.version);
+            if let (Some(u), Some(path)) = (&app.update, &app.update_cache) {
+                let _ = crate::update::dismiss(path, &u.version);
             }
             app.update = None;
             app.update_modal = None;
@@ -3409,7 +3993,8 @@ mod tests {
             show_help: false,
             update: None,
             update_modal: None,
-            update_cache: PathBuf::new(),
+            update_cache: None,
+            wrap_rows_cache: HashMap::new(),
             restart: false,
             restart_exe: None,
         }
@@ -3497,6 +4082,24 @@ mod tests {
         assert!(big
             .join("\n")
             .contains("Tap this name on the sending device: MyTermux"));
+
+        // LAN receive stopped (or disabled): QR-only header, no dead tap hint.
+        let stopped_ui = ReceiveUi {
+            qr_blocks: qr_blocks.clone(),
+            device_name: "MyTermux".into(),
+            lan_active: false,
+            pending_tap: None,
+            confirmed_tap: None,
+            progress_permille: None,
+            note: velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED.into(),
+        };
+        let stopped = render_receive_rows(&stopped_ui, w, h).join("\n");
+        assert!(stopped.contains("scan this QR:"), "{stopped}");
+        assert!(
+            !stopped.contains("Tap this name on the sending device"),
+            "{stopped}"
+        );
+        assert!(stopped.contains("LAN receive stopped"), "{stopped}");
     }
 
     #[test]
@@ -4550,6 +5153,112 @@ sys.exit(p.wait())
     }
 
     #[test]
+    fn help_two_columns_align_and_fit_80x24() {
+        let render_help = |w: u16, h: u16| {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(draw_help).unwrap();
+            term.backend().buffer().clone()
+        };
+        let row_text = |buf: &ratatui::buffer::Buffer, y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+
+        // Full table and both footer lines fit on a standard 80x24 terminal and on 48x30.
+        for (w, h) in [(80u16, 24u16), (48u16, 30u16)] {
+            let buf = render_help(w, h);
+            let full: String = (0..h)
+                .map(|y| row_text(&buf, y))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(full.contains("update"), "{w}x{h} missing last row:\n{full}");
+            assert!(
+                full.contains("any key closes"),
+                "{w}x{h} missing footer:\n{full}"
+            );
+            assert!(
+                full.contains("--layout auto|split|single"),
+                "{w}x{h} missing flag footer:\n{full}"
+            );
+        }
+
+        // Index by chars (every glyph in Help is 1 cell wide) rather than UTF-8 byte offsets.
+        let chars_of = |buf: &ratatui::buffer::Buffer, y: u16| -> Vec<char> {
+            row_text(buf, y).chars().collect()
+        };
+        let pos_of = |cs: &[char], sub: &str, before: usize| -> Option<usize> {
+            let t: Vec<char> = sub.chars().collect();
+            cs[..before]
+                .windows(t.len())
+                .position(|w| w == t.as_slice())
+        };
+        let rpos_of = |cs: &[char], sub: &str, before: usize| -> Option<usize> {
+            let t: Vec<char> = sub.chars().collect();
+            cs[..before]
+                .windows(t.len())
+                .rposition(|w| w == t.as_slice())
+        };
+
+        let buf = render_help(90, 36);
+        let mut key_xs = Vec::new();
+        let mut desc_xs = Vec::new();
+        for (k, d) in [
+            ("Tab, h/l", "switch pane"),
+            ("/group", "create a group chat"),
+            ("Enter", "open chat"),
+            ("L", "layout: auto -> single -> split"),
+        ] {
+            let y = (0..36u16)
+                .find(|&y| pos_of(&chars_of(&buf, y), d, 90).is_some())
+                .unwrap();
+            let cs = chars_of(&buf, y);
+            let d_idx = pos_of(&cs, d, cs.len()).unwrap();
+            desc_xs.push(d_idx);
+            key_xs.push(rpos_of(&cs, k, d_idx).unwrap());
+        }
+        assert!(
+            key_xs.windows(2).all(|w| w[0] == w[1]),
+            "key xs: {key_xs:?}"
+        );
+        assert!(
+            desc_xs.windows(2).all(|w| w[0] == w[1]),
+            "desc xs: {desc_xs:?}"
+        );
+        assert_eq!(desc_xs[0] - key_xs[0], 10, "key column width");
+
+        let y0 = (0..36u16)
+            .find(|&y| pos_of(&chars_of(&buf, y), "select chat or message row", 90).is_some())
+            .unwrap();
+        let first_cs = chars_of(&buf, y0);
+        let border_x = first_cs.iter().position(|c| *c == '│').unwrap();
+        assert_eq!(
+            key_xs[0],
+            border_x + 2,
+            "border + 1 col horizontal padding before key"
+        );
+
+        // Wrapped descriptions keep continuation lines in the description column.
+        let narrow = render_help(40, 30);
+        let ny = (0..30u16)
+            .find(|&y| pos_of(&chars_of(&narrow, y), "select chat or", 40).is_some())
+            .unwrap();
+        let first_cs = chars_of(&narrow, ny);
+        let d_col = pos_of(&first_cs, "select chat or", first_cs.len()).unwrap();
+        let cont_cs = chars_of(&narrow, ny + 1);
+        let inner_start = cont_cs.iter().position(|c| *c == '│').unwrap() + 2;
+        assert!(
+            cont_cs[inner_start..d_col].iter().all(|c| *c == ' '),
+            "continuation indents to desc col: {cont_cs:?}"
+        );
+        assert_ne!(
+            narrow[(d_col as u16, ny + 1)].symbol(),
+            " ",
+            "description continues at desc column: {cont_cs:?}"
+        );
+    }
+
+    #[test]
     fn single_pane_navigation() {
         let mut app = sample_app();
         app.layout = LayoutMode::Single;
@@ -5040,6 +5749,196 @@ sys.exit(p.wait())
             .collect();
         assert!(s.contains("Invite QR"), "{s}");
         assert!(s.contains("https://velta.cc/join/?demo"), "{s}");
+    }
+
+    #[test]
+    fn wrap_row_cache_matches_full_paragraph_counts_and_old_highlight() {
+        let mut app = sample_app();
+        app.msgs.clear();
+        push_test_msg(&mut app, 1, "short");
+        push_test_msg(
+            &mut app,
+            2,
+            "a very long message body with several words that wraps across multiple rows at narrow widths and even wider panes",
+        );
+        app.msgs[1].quote = Some("quoted context line that is fairly long and wraps too".into());
+        push_test_msg(
+            &mut app,
+            3,
+            "unicode: привет мир, 👋 emoji width and wrapping behavior",
+        );
+        push_test_msg(&mut app, 4, "");
+        app.msgs[3].attachment = Some("[image: picture-with-a-long-name.png, 120 KB]".into());
+
+        for w in [1u16, 7, 20, 45, 100] {
+            let cached = msg_row_counts(&mut app.wrap_rows_cache, &app.msgs, w);
+            let fresh = msg_row_counts(&mut HashMap::new(), &app.msgs, w);
+            assert_eq!(
+                cached, fresh,
+                "cache hit must equal fresh count at width {w}"
+            );
+            let all_lines: Vec<Line> = app.msgs.iter().flat_map(|m| msg_lines(m, w)).collect();
+            let full_total = Paragraph::new(all_lines.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(w);
+            assert_eq!(cached.iter().sum::<usize>(), full_total, "total at {w}");
+
+            let mut line_starts = Vec::with_capacity(app.msgs.len());
+            let mut line_at = 0usize;
+            for m in &app.msgs {
+                line_starts.push(line_at);
+                line_at += msg_lines(m, w).len();
+            }
+            let trailing_rows = Paragraph::new(vec![Line::default()])
+                .wrap(Wrap { trim: false })
+                .line_count(w);
+            for (sel, &line_start) in line_starts.iter().enumerate() {
+                let g_len = msg_lines(&app.msgs[sel], w).len();
+                let end = line_start + g_len.saturating_sub(1).max(1);
+                let old_ws = Paragraph::new(all_lines[..line_start].to_vec())
+                    .wrap(Wrap { trim: false })
+                    .line_count(w);
+                let old_we = Paragraph::new(all_lines[..end].to_vec())
+                    .wrap(Wrap { trim: false })
+                    .line_count(w);
+                let new_ws: usize = cached[..sel].iter().sum();
+                let new_we = (new_ws + cached[sel])
+                    .saturating_sub(trailing_rows)
+                    .max(new_ws + 1);
+                assert_eq!(new_ws, old_ws, "wrapped_start msg {sel} width {w}");
+                assert_eq!(new_we, old_we, "wrapped_end msg {sel} width {w}");
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_row_cache_invalidates_on_width_and_content_change() {
+        let mut app = sample_app();
+        app.msgs.clear();
+        push_test_msg(&mut app, 1, "hi");
+        let mut cache = HashMap::new();
+        let first = msg_row_counts(&mut cache, &app.msgs, 10);
+        assert_eq!(cache.len(), 1);
+        let again = msg_row_counts(&mut cache, &app.msgs, 10);
+        assert_eq!(first, again);
+        assert_eq!(cache.len(), 1, "same key must not insert duplicates");
+
+        let narrow = msg_row_counts(&mut cache, &app.msgs, 4);
+        assert!(narrow[0] >= first[0]);
+        assert_eq!(cache.len(), 2, "different width is a separate cache entry");
+
+        app.msgs[0].text = "a much longer body that wraps into several more rows than hi".into();
+        let after_edit = msg_row_counts(&mut cache, &app.msgs, 10);
+        let fresh = msg_row_counts(&mut HashMap::new(), &app.msgs, 10);
+        assert_eq!(after_edit, fresh);
+        assert!(after_edit[0] > first[0]);
+    }
+
+    #[test]
+    fn onboard_masks_dclogin_query_credentials() {
+        let ob = Onboard {
+            custom: true,
+            relay: "dclogin:example.org?email=a%40b.example&password=TOPSECRETPW".into(),
+            name: String::new(),
+            field: ObField::Relay,
+            status: String::new(),
+            busy: false,
+        };
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        term.draw(|f| draw_onboard(f, &ob)).unwrap();
+        let s: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            !s.contains("TOPSECRETPW"),
+            "dclogin password leaked in onboarding: {s}"
+        );
+        assert!(
+            s.contains("dclogin:example.org"),
+            "scheme/host still recognizable: {s}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn page_up_load_older_error_does_not_escape_or_lose_draft() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+        let mut app = sample_app();
+        app.account = core_client::configured_account_ids(&client)
+            .await
+            .into_iter()
+            .next();
+        app.chats[0].id = 9999;
+        app.focus = Focus::Timeline;
+        app.composer = "unsent draft text".into();
+        app.composer_chat = Some(9999);
+        let res = handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await;
+        assert!(res.is_ok(), "load_older error escaped handle_key: {res:?}");
+        assert!(!app.status.is_empty(), "error shown in status line");
+        assert!(
+            app.status.contains("failed") || app.status.contains("no chat"),
+            "status names failure: {}",
+            app.status
+        );
+        assert!(
+            app.chats.is_empty(),
+            "chat list reloaded from core after failure"
+        );
+        assert!(
+            app.composer.contains("unsent draft text")
+                || app.drafts.values().any(|d| d.contains("unsent draft text")),
+            "unsent draft lost: composer={:?} drafts={:?}",
+            app.composer,
+            app.drafts
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chat_switch_reload_msgs_error_does_not_escape_or_lose_draft() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+        let mut app = two_chats_app();
+        app.account = core_client::configured_account_ids(&client)
+            .await
+            .into_iter()
+            .next();
+        app.chat_state.select(Some(0));
+        app.chats[1].id = 8888;
+        app.focus = Focus::Chats;
+        app.composer = "draft on ten".into();
+        app.composer_chat = Some(10);
+        let res = handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await;
+        assert!(res.is_ok(), "reload_msgs error escaped handle_key: {res:?}");
+        assert!(!app.status.is_empty(), "error shown in status line");
+        assert!(
+            app.drafts.get(&10).map(String::as_str) == Some("draft on ten")
+                || app.composer == "draft on ten",
+            "unsent draft lost: composer={:?} drafts={:?}",
+            app.composer,
+            app.drafts
+        );
     }
 
     #[test]
@@ -5553,6 +6452,633 @@ sys.exit(p.wait())
             .unwrap();
         }
         assert_eq!(app.scroll_up, 0);
+    }
+    #[test]
+    fn compose_focus_sets_terminal_cursor_position() {
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(40, 16)).unwrap();
+        let draw_and_cursor = |term: &mut Terminal<ratatui::backend::TestBackend>,
+                               app: &mut App| {
+            term.draw(|f| draw(f, app)).unwrap();
+            term.get_cursor_position().unwrap()
+        };
+
+        // Empty composer -> top-left of composer inner area.
+        let areas = app_areas(&app, Rect::new(0, 0, 40, 16));
+        let inner = Block::default()
+            .borders(Borders::ALL)
+            .padding(Padding::horizontal(1))
+            .inner(areas.composer);
+        let pos = draw_and_cursor(&mut term, &mut app);
+        assert_eq!((pos.x, pos.y), (inner.x, inner.y));
+
+        // Single-line text.
+        app.composer = "hello".into();
+        let pos = draw_and_cursor(&mut term, &mut app);
+        assert_eq!((pos.x, pos.y), (inner.x + 5, inner.y));
+
+        // Multi-line draft.
+        app.composer = "first\nhi".into();
+        let areas = app_areas(&app, Rect::new(0, 0, 40, 16));
+        let inner = Block::default()
+            .borders(Borders::ALL)
+            .padding(Padding::horizontal(1))
+            .inner(areas.composer);
+        let pos = draw_and_cursor(&mut term, &mut app);
+        assert_eq!((pos.x, pos.y), (inner.x + 2, inner.y + 1));
+
+        // Wrapped line exceeding composer inner width (36 cols after padding).
+        app.composer = "a".repeat(40);
+        let areas = app_areas(&app, Rect::new(0, 0, 40, 16));
+        let inner = Block::default()
+            .borders(Borders::ALL)
+            .padding(Padding::horizontal(1))
+            .inner(areas.composer);
+        let pos = draw_and_cursor(&mut term, &mut app);
+        assert_eq!((pos.x, pos.y), (inner.x + 40 - inner.width, inner.y + 1));
+        assert_eq!(term.backend().buffer()[(pos.x - 1, pos.y)].symbol(), "a");
+
+        // Split pane: cursor tracks composer inner width, not terminal width.
+        app.layout = LayoutMode::Split;
+        app.composer = "hi".into();
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        let pos = draw_and_cursor(&mut term, &mut app);
+        let areas = app_areas(&app, Rect::new(0, 0, 100, 24));
+        let inner = Block::default()
+            .borders(Borders::ALL)
+            .padding(Padding::horizontal(1))
+            .inner(areas.composer);
+        assert_eq!((pos.x, pos.y), (inner.x + 2, inner.y));
+    }
+
+    #[test]
+    fn onboard_single_cursor_single_radio_highlight_and_error_style() {
+        let render_ob = |ob: &Onboard| {
+            let mut term = Terminal::new(ratatui::backend::TestBackend::new(90, 16)).unwrap();
+            term.draw(|f| draw_onboard(f, ob)).unwrap();
+            term.backend().buffer().clone()
+        };
+        let buf_text = |buf: &ratatui::buffer::Buffer| {
+            (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Choice focus, autopick selected: only Autopick highlighted, zero cursors.
+        let ob = Onboard {
+            custom: false,
+            relay: String::new(),
+            name: String::new(),
+            field: ObField::Choice,
+            status: String::new(),
+            busy: false,
+        };
+        let buf = render_ob(&ob);
+        let rows = buf_text(&buf);
+        let all_text = rows.join("\n");
+        assert_eq!(all_text.matches('▏').count(), 0);
+        let radio_y = rows
+            .iter()
+            .position(|r| r.contains("Autopick fastest relay"))
+            .unwrap() as u16;
+        let auto_x = rows[radio_y as usize].find("Autopick").unwrap() as u16;
+        let custom_x = rows[radio_y as usize].find("Enter relay").unwrap() as u16;
+        assert_eq!(buf[(auto_x, radio_y)].bg, BG_SELECTED);
+        assert_ne!(buf[(custom_x, radio_y)].bg, BG_SELECTED);
+
+        // Custom relay focus + error status: single cursor on Relay, error in ERROR color.
+        let ob = Onboard {
+            custom: true,
+            relay: "bad".into(),
+            name: "Pavel".into(),
+            field: ObField::Relay,
+            status: "invalid relay domain".into(),
+            busy: false,
+        };
+        let buf = render_ob(&ob);
+        let rows = buf_text(&buf);
+        assert_eq!(rows.join("\n").matches('▏').count(), 1);
+        assert!(rows.iter().any(|r| r.contains("Relay:  bad▏")));
+        assert!(rows
+            .iter()
+            .any(|r| r.contains("Name:   Pavel") && !r.contains("Pavel▏")));
+        let err_y = rows
+            .iter()
+            .position(|r| r.contains("invalid relay domain"))
+            .unwrap() as u16;
+        let err_x = rows[err_y as usize].find("invalid").unwrap() as u16;
+        assert_eq!(buf[(err_x, err_y)].fg, ERROR);
+
+        // Name focus: single cursor on Name, none on Relay.
+        let ob = Onboard {
+            custom: true,
+            relay: "example.org".into(),
+            name: "Pavel".into(),
+            field: ObField::Name,
+            status: String::new(),
+            busy: false,
+        };
+        let buf = render_ob(&ob);
+        let rows = buf_text(&buf);
+        assert_eq!(rows.join("\n").matches('▏').count(), 1);
+        assert!(rows.iter().any(|r| r.contains("Name:   Pavel▏")));
+        assert!(rows
+            .iter()
+            .any(|r| r.contains("Relay:  example.org") && !r.contains("example.org▏")));
+    }
+    #[test]
+    fn wrapped_messages_keep_hanging_indent_and_quotes_keep_bar() {
+        let msg = MsgRow {
+            id: 42,
+            chat_id: 10,
+            from: "Alice".into(),
+            outgoing: false,
+            timestamp: 1_700_000_000,
+            text: "This is a long message body that must wrap across multiple lines".into(),
+            attachment: None,
+            image_path: None,
+            is_image: false,
+            mention: None,
+            quote: Some("Quoted text that is also long enough to wrap cleanly".into()),
+        };
+        let lines = msg_lines(&msg, 24);
+        let texts: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let quote_lines: Vec<&String> = texts
+            .iter()
+            .filter(|l| l.contains("Quoted") || l.contains("wrap cleanly") || l.starts_with("  │ "))
+            .collect();
+        assert!(quote_lines.len() >= 2, "expected wrapped quote: {texts:?}");
+        for ql in &quote_lines {
+            assert!(
+                ql.starts_with("  │ "),
+                "quote continuation lost bar: {ql:?}"
+            );
+        }
+        // Body lines are between quote lines and the trailing blank line.
+        let body_start = 1 + quote_lines.len();
+        let body_lines = &texts[body_start..texts.len() - 1];
+        assert!(body_lines.len() >= 2, "expected wrapped body: {texts:?}");
+        for bl in body_lines {
+            assert!(
+                bl.starts_with("  "),
+                "body continuation lost 2-space indent: {bl:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn chat_list_truncates_overflowing_names_and_previews_with_ellipsis() {
+        let mut app = sample_app();
+        app.chats[0].name = "Very Long Group Conversation Name Here".into();
+        app.chats[0].preview = "This preview message should end with an ellipsis".into();
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let areas = app_areas(&app, Rect::new(0, 0, 80, 20));
+        let read_row = |y: u16| -> String {
+            (areas.list_inner.x..areas.list_inner.x + areas.list_inner.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        };
+        let name_row = read_row(areas.list_inner.y);
+        let prev_row = read_row(areas.list_inner.y + 1);
+        assert!(
+            name_row.ends_with('…'),
+            "expected ellipsis on name: {name_row:?}"
+        );
+        assert!(
+            prev_row.ends_with('…'),
+            "expected ellipsis on preview: {prev_row:?}"
+        );
+        assert!(
+            prev_row.starts_with("  "),
+            "expected 2-space indent on preview: {prev_row:?}"
+        );
+    }
+    #[test]
+    fn wrap_text_preserves_leading_and_inner_spaces() {
+        assert_eq!(
+            wrap_text("    fn main() {}", 40),
+            vec!["    fn main() {}".to_string()]
+        );
+        assert_eq!(wrap_text("a  b", 20), vec!["a  b".to_string()]);
+        let lines = wrap_prefixed("  indented", "  ", 40, None);
+        assert_eq!(lines[0].to_string(), "    indented");
+    }
+
+    #[test]
+    fn image_rows_show_dim_preview_cue_and_non_images_do_not() {
+        let mut img_msg = sample_app().msgs.remove(0);
+        img_msg.is_image = true;
+        img_msg.attachment = Some("[image: cat.png, 12 KB]".into());
+        let lines = msg_lines(&img_msg, 80);
+        let att_line = lines
+            .iter()
+            .find(|l| l.to_string().contains("[image: cat.png, 12 KB]"))
+            .expect("image attachment line");
+        assert!(att_line.to_string().contains("(p to preview)"));
+        let cue_span = att_line
+            .spans
+            .iter()
+            .find(|s| s.content.contains("(p to preview)"))
+            .expect("cue span");
+        assert_eq!(cue_span.style.fg, Some(TEXT_DIM));
+
+        let mut file_msg = img_msg;
+        file_msg.is_image = false;
+        file_msg.attachment = Some("[file: report.pdf, 40 KB]".into());
+        let file_lines = msg_lines(&file_msg, 80);
+        assert!(file_lines
+            .iter()
+            .all(|l| !l.to_string().contains("(p to preview)")));
+    }
+
+    #[test]
+    fn select_preview_message_prefers_selected_image_and_falls_back_to_newest() {
+        let mut app = sample_app();
+        let older_img = MsgRow {
+            id: 1,
+            chat_id: 10,
+            from: "Alice".into(),
+            outgoing: false,
+            timestamp: 1_700_000_000,
+            text: String::new(),
+            attachment: Some("[image: old.png]".into()),
+            image_path: None,
+            is_image: true,
+            mention: None,
+            quote: None,
+        };
+        let text_only = MsgRow {
+            id: 2,
+            chat_id: 10,
+            from: "Bob".into(),
+            outgoing: false,
+            timestamp: 1_700_000_010,
+            text: "hi".into(),
+            attachment: None,
+            image_path: None,
+            is_image: false,
+            mention: None,
+            quote: None,
+        };
+        let newer_img = MsgRow {
+            id: 3,
+            chat_id: 10,
+            from: "Alice".into(),
+            outgoing: false,
+            timestamp: 1_700_000_020,
+            text: String::new(),
+            attachment: Some("[image: new.png]".into()),
+            image_path: None,
+            is_image: true,
+            mention: None,
+            quote: None,
+        };
+        app.msgs = vec![older_img, text_only, newer_img];
+
+        // Selected image wins over newer image.
+        app.msg_selected = Some(0);
+        assert_eq!(select_preview_message(&app).map(|m| m.id), Some(1));
+
+        // Selected non-image falls back to newest image.
+        app.msg_selected = Some(1);
+        assert_eq!(select_preview_message(&app).map(|m| m.id), Some(3));
+
+        // No selection falls back to newest image.
+        app.msg_selected = None;
+        assert_eq!(select_preview_message(&app).map(|m| m.id), Some(3));
+    }
+
+    #[test]
+    fn image_preview_updates_timeline_title_and_hotkey_bar() {
+        let mut app = sample_app();
+        app.focus = Focus::Timeline;
+        app.preview = Some(Preview::Text("[image: a.png, 2 KB]".into()));
+        let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("Image preview (Esc / p close)"),
+            "missing preview title: {text}"
+        );
+        assert!(
+            text.contains("Esc / p close preview"),
+            "missing preview hotkey hint: {text}"
+        );
+        assert!(hotkey_line(&app, 32).contains("Esc / p close preview"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn preview_hotkeys_match_hints() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Timeline;
+
+        app.preview = Some(Preview::Text("img".into()));
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            app.preview.is_none() && app.show_help,
+            "? opens help from preview"
+        );
+
+        app.show_help = false;
+        app.preview = Some(Preview::Text("img".into()));
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            app.preview.is_none() && !app.quit,
+            "p closes preview without quitting"
+        );
+
+        app.preview = Some(Preview::Text("img".into()));
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(app.quit, "q quits from preview as hinted");
+    }
+
+    #[test]
+    fn side_by_side_qr_rejects_text_that_overflows_height() {
+        let qr = (0..4)
+            .map(|_| "█".repeat(10))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text: Vec<Line<'static>> = (0..10)
+            .map(|i| Line::from(format!("line {i} with plenty of words to wrap")))
+            .collect();
+        let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        let mut ok = true;
+        term.draw(|f| {
+            ok = draw_qr_with_text(f, &qr, text, Rect::new(0, 0, 45, 6));
+        })
+        .unwrap();
+        assert!(
+            !ok,
+            "overflowing side-by-side text must fall back instead of clipping"
+        );
+    }
+
+    #[test]
+    fn empty_profile_renders_quick_start_guide_in_split_and_single_pane() {
+        for (w, h, mode) in [(90, 24, LayoutMode::Split), (64, 24, LayoutMode::Single)] {
+            let mut app = sample_app();
+            app.chats.clear();
+            app.msgs.clear();
+            app.chat_state.select(None);
+            app.layout = mode;
+            app.focus = Focus::Chats;
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| draw(f, &mut app)).unwrap();
+            let buf = term.backend().buffer();
+            let text: String = (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("No chats yet"), "{mode:?}: {text}");
+            assert!(text.contains("Start a new chat"), "{mode:?}: {text}");
+            assert!(text.contains("/group"), "{mode:?}: {text}");
+            assert!(text.contains("invite QR"), "{mode:?}: {text}");
+            assert!(text.contains("Receive profile"), "{mode:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn empty_quickstart_columns_align() {
+        let mut app = sample_app();
+        app.chats.clear();
+        app.msgs.clear();
+        app.chat_state.select(None);
+        app.layout = LayoutMode::Split;
+        app.focus = Focus::Chats;
+        let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let row_str = |y: u16| (0..90u16).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        let pairs = [
+            ("n", "Start a new chat"),
+            ("/group", "Create a group chat"),
+            ("I", "Show your invite QR code"),
+            ("P", "Receive profile from another device"),
+            ("?", "Show all hotkeys"),
+        ];
+        let mut key_xs = Vec::new();
+        let mut desc_xs = Vec::new();
+        for (k, d) in pairs {
+            let y = (0..24u16).find(|&y| row_str(y).contains(d)).unwrap();
+            let line = row_str(y);
+            let d_idx = line.find(d).unwrap();
+            desc_xs.push(d_idx);
+            key_xs.push(line[..d_idx].rfind(k).unwrap());
+        }
+        assert!(
+            key_xs.windows(2).all(|w| w[0] == w[1]),
+            "key xs: {key_xs:?}"
+        );
+        assert!(
+            desc_xs.windows(2).all(|w| w[0] == w[1]),
+            "desc xs: {desc_xs:?}"
+        );
+    }
+
+    #[test]
+    fn invite_and_receive_qr_render_side_by_side_on_80x24() {
+        let payload = "OPENPGP4FPR:0123456789ABCDEF0123456789ABCDEF01234567#a=u%40example.org&n=Pavel&i=12345&s=67890";
+        let qr_blocks = crate::qr::render_half_blocks(payload).unwrap();
+        let (qr_w, qr_h) = qr_block_size(&qr_blocks);
+        assert!(
+            qr_w + 32 <= 78,
+            "test payload qr_w={qr_w} should fit side-by-side in 80x24"
+        );
+        assert!(
+            qr_h <= 22,
+            "test payload qr_h={qr_h} should fit height in 80x24"
+        );
+
+        // Invite QR on 80x24
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| draw_invite_qr(f, &qr_blocks, payload))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let joined = rows.join("\n");
+        assert!(
+            !joined.contains("Terminal too small"),
+            "invite QR fell back: {joined}"
+        );
+        assert!(
+            joined.contains("Scan in Velta"),
+            "invite instructions missing: {joined}"
+        );
+        // Side-by-side: instruction text appears on a row that also has QR blocks.
+        assert!(
+            rows.iter()
+                .any(|r| r.contains('█') && r.contains("Scan in Velta")),
+            "expected side-by-side invite QR + instructions on same row: {joined}"
+        );
+
+        // Receive QR on 80x24
+        let ui = ReceiveUi {
+            qr_blocks,
+            device_name: "Linux Box".into(),
+            lan_active: true,
+            pending_tap: None,
+            confirmed_tap: None,
+            progress_permille: None,
+            note: String::new(),
+        };
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| draw_receive_overlay(f, &ui)).unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let joined = rows.join("\n");
+        assert!(
+            !joined.contains("Terminal too small"),
+            "receive QR fell back: {joined}"
+        );
+        assert!(
+            joined.contains("Linux Box"),
+            "receive device name missing: {joined}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.contains('█') && r.contains("On the sending device")),
+            "expected side-by-side receive QR + instructions on same row: {joined}"
+        );
+    }
+
+    #[test]
+    fn modals_and_composer_have_horizontal_padding() {
+        // Help modal
+        let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+        term.draw(draw_help).unwrap();
+        let buf = term.backend().buffer();
+        let help_row = (0..30)
+            .find(|&y| {
+                (0..90)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("select chat or message row")
+            })
+            .expect("help row");
+        let left_border = (0..90)
+            .find(|&x| buf[(x, help_row)].symbol() == "│")
+            .unwrap();
+        assert_eq!(buf[(left_border + 1, help_row)].symbol(), " ");
+
+        // About modal
+        let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        term.draw(draw_about).unwrap();
+        let buf = term.backend().buffer();
+        let about_row = (0..24)
+            .find(|&y| {
+                (0..90)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("Minimal terminal messenger")
+            })
+            .expect("about row");
+        let left_border = (0..90)
+            .find(|&x| buf[(x, about_row)].symbol() == "│")
+            .unwrap();
+        assert_eq!(buf[(left_border + 1, about_row)].symbol(), " ");
+
+        // Onboarding
+        let ob = Onboard {
+            custom: false,
+            relay: String::new(),
+            name: String::new(),
+            field: ObField::Choice,
+            status: String::new(),
+            busy: false,
+        };
+        let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        term.draw(|f| draw_onboard(f, &ob)).unwrap();
+        let buf = term.backend().buffer();
+        assert_eq!(buf[(0, 1)].symbol(), "│");
+        assert_eq!(buf[(1, 1)].symbol(), " ");
+
+        // Composer
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer = "hello".into();
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let areas = app_areas(&app, Rect::new(0, 0, 80, 20));
+        let cy = areas.composer.y + 1;
+        assert_eq!(buf[(areas.composer.x, cy)].symbol(), "│");
+        assert_eq!(buf[(areas.composer.x + 1, cy)].symbol(), " ");
+        assert_eq!(buf[(areas.composer.x + 2, cy)].symbol(), "h");
+    }
+
+    #[test]
+    fn read_only_chat_hides_write_and_reply_hotkeys() {
+        let mut app = sample_app();
+        app.chats[0].can_send = false;
+        for focus in [Focus::Timeline, Focus::Chats] {
+            app.focus = focus;
+            for width in [32u16, 64, 100] {
+                let line = hotkey_line(&app, width);
+                assert!(
+                    !line.contains("i write"),
+                    "focus={focus:?} w={width}: {line}"
+                );
+                assert!(
+                    !line.contains("R reply"),
+                    "focus={focus:?} w={width}: {line}"
+                );
+            }
+        }
     }
 }
 

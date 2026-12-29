@@ -7,6 +7,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -1212,12 +1213,20 @@ class AppModel(
 
     var relaySegments by mutableStateOf<List<RelaySegDisplay>>(emptyList())
         private set
+    var relayStandbyCount by mutableStateOf(0)
+        private set
+    var relayPoolState by mutableStateOf(RelayPoolState())
+        private set
+    private var relayActiveAddrs: List<String> = emptyList()
+    private var relayStandbyAddrs: List<String> = emptyList()
+    private var relayPoolAccountId: Long? = null
+    private var relayPoolSweepJob: kotlinx.coroutines.Job? = null
 
     /** #79: the transport SMTP is actually bound to (may fail over). */
     private var smtpVia: String? = null
 
     /** #76 probe cache per domain (web relayProbeCache): ok/ts/failedSince. */
-    private data class ProbeEntry(val ok: Boolean?, val ts: Long, val failedSince: Long?)
+    private data class ProbeEntry(val ok: Boolean?, val ts: Long, val failedSince: Long?, val health: String? = null)
     private val relayProbes = HashMap<String, ProbeEntry>()
 
     private var relayLineBusy = false
@@ -1911,21 +1920,29 @@ class AppModel(
         val client = RpcClient(
             spawned,
             log = { line -> println("velta-kmp: $line") },
-            onDead = { onCoreDead() },
+            // A dead core reports twice (the RPC reader and, a few failed
+            // polls later, its event loop). Once a reconnect has attached a new
+            // core, the old one's late report must not kill the new session.
+            onDead = { onCoreDead(expectedTransport = spawned) },
         )
         val veltaCore = VeltaCore(client)
         core = veltaCore
         veltaCore.startEventLoop(
             scope,
             onEvent = { event -> handleEvent(event) },
-            onStopped = { onCoreDead() },
+            onBatch = { events -> prefetchIncoming(events) },
+            onStopped = { onCoreDead(expectedCore = veltaCore) },
         )
         return veltaCore
     }
 
     /** The RPC connection died on its own (core gone, socket closed): release
      * the UI so the app degrades visibly, then try one self-heal reconnect. */
-    private fun onCoreDead() {
+    private fun onCoreDead(expectedTransport: RpcTransport? = null, expectedCore: VeltaCore? = null) {
+        // Identity check lives inside onCoreDead right before clearing the
+        // slots, so there is no check-then-act gap back in the callback.
+        if (expectedTransport != null && (core == null || transport !== expectedTransport)) return
+        if (expectedCore != null && core !== expectedCore) return
         if (storageSwap || !connected || locked) return // locked = deliberate stop
         connected = false
         core = null
@@ -3454,6 +3471,12 @@ class AppModel(
         scope.launch {
             try {
                 if (!profileLive(epoch)) return@launch
+                // #1011: one core call sums the chat's stored file bytes.
+                val summed = veltaCore.chatStorageBytes(id, chatId)
+                if (summed != null) {
+                    publishStorage(epoch, formatStorageBytes(summed))
+                    return@launch
+                }
                 val ids = veltaCore.messageIds(id, chatId)
                 var total = 0L
                 for (chunk in ids.chunked(STORAGE_PAGE)) {
@@ -3780,7 +3803,8 @@ class AppModel(
                     // Web statusLine: the header keeps the row's own bot flag.
                     chatHead = chatHead?.copy(lastSeen = contact.lastSeen)
                 } else {
-                    val count = if (head.kind == "channel" && !canPost) null else ids?.size ?: 0
+                    val validIds = ids?.filter { it > 9L || (it == 1L && type != "OutBroadcast") }
+                    val count = if (head.kind == "channel" && !canPost) null else validIds?.size ?: 0
                     chatHead = chatHead?.copy(memberCount = count, canPost = canPost)
                 }
             }
@@ -3940,6 +3964,7 @@ class AppModel(
                 val parse = parseConnectivityHtml(html)
                 synchronized(reloadLock) { smtpVia = parse.smtpVia }
                 scheduleRelayProbes(parse.segs)
+                syncRelayPool(veltaCore, id, parse)
                 relaySegments = relayDisplaySegments(parse)
             } finally {
                 relayLineBusy = false
@@ -3956,10 +3981,11 @@ class AppModel(
         return parse.segs.mapIndexed { i, seg ->
             val domainKey = seg.domain.lowercase()
             val probe = synchronized(reloadLock) { relayProbes[domainKey] }
-            var state = relaySegmentDisplayState(seg.state, probe?.ok, probe?.failedSince, now)
+            var state = relaySegmentDisplayState(seg.state, probe?.ok, probe?.failedSince, now, probe?.health)
             var isSend = segsSendRelay(parse.segs.size, seg.domain, effectiveSend)
             val base = if (seg.domain.isNotEmpty()) "${seg.domain}: ${seg.text}" else seg.text.ifEmpty { L.t("Relay") }
             var title = when (state) {
+                "degraded" -> L.t("{relay}: relay reports degraded health").replace("{relay}", base)
                 "unreachable" -> L.t("{relay}: not accepting new connections (web check failed)").replace("{relay}", base)
                 "offline" -> L.t("{relay}: offline (not accepting connections for a while)").replace("{relay}", base)
                 else -> base
@@ -3970,7 +3996,121 @@ class AppModel(
             }
             if (seg.quota.isNotEmpty()) title = "$title · ${seg.quota}"
             RelaySegDisplay(seg.domain, state, title, isSend)
+        }.let { all ->
+            val slice = selectStatusBarSegments(all, { it.domain }, relayActiveAddrs, relayStandbyAddrs)
+            relayStandbyCount = slice.standbyCount
+            slice.segments
         }
+    }
+
+    private fun loadRelayPoolState(id: Long): RelayPoolState {
+        if (relayPoolAccountId == id) return relayPoolState
+        relayPoolAccountId = id
+        val loaded = parseRelayPoolState(platform.pref("$RELAY_POOL_PREF_PREFIX$id"))
+        relayPoolState = loaded
+        return loaded
+    }
+
+    private fun saveRelayPoolState(id: Long, st: RelayPoolState) {
+        relayPoolAccountId = id
+        relayPoolState = st
+        platform.setPref("$RELAY_POOL_PREF_PREFIX$id", serializeRelayPoolState(st))
+    }
+
+    private suspend fun applyRelayPoolActions(veltaCore: VeltaCore, id: Long, actions: List<RelayPoolAction>) {
+        for (act in actions) {
+            runCatching { veltaCore.setTransportEnabled(id, act.addr, act.type == "enable") }
+        }
+    }
+
+    private suspend fun syncRelayPool(veltaCore: VeltaCore, id: Long, parse: ConnectivityParse) {
+        val cards = relays
+        if (cards.isEmpty()) return
+        val now = wallClockMillis()
+        val segByDomain = parse.segs.associateBy { relayDomainOf(it.domain) }
+        val obs = cards.map { card ->
+            val dom = relayDomainOf(card.addr)
+            val seg = segByDomain[dom]
+            val probe = synchronized(reloadLock) { relayProbes[dom] }
+            val effState = seg?.let { relaySegmentDisplayState(it.state, probe?.ok, probe?.failedSince, now) }
+            RelayObservation(
+                addr = card.addr,
+                enabled = card.enabled,
+                state = effState,
+                probeOk = probe?.ok,
+                sending = card.sending,
+            )
+        }
+        var poolSt = loadRelayPoolState(id)
+        val activeSet = poolSt.activeAddrs.toSet()
+        val activeObs = obs.filter { normRelayAddr(it.addr) in activeSet }
+        val allActiveFailing = activeObs.size >= 2 && activeObs.all {
+            it.state == "down" || it.state == "offline" || it.state == "unreachable" || it.probeOk == false
+        }
+        for (o in activeObs) {
+            if (o.state == "ok" && o.probeOk != false) {
+                poolSt = recordKarmaSignal(poolSt, o.addr, "uptime", now, online = true, allActiveFailing = allActiveFailing)
+            } else if (o.state in setOf("degraded", "unreachable", "offline", "down", "delayed")) {
+                poolSt = recordKarmaSignal(poolSt, o.addr, o.state!!, now, online = true, allActiveFailing = allActiveFailing)
+            }
+        }
+        val res = reconcilePool(poolSt, obs, now)
+        saveRelayPoolState(id, res.state)
+        relayActiveAddrs = res.activeAddrs
+        relayStandbyAddrs = res.standbyAddrs
+        relayStandbyCount = res.standbyAddrs.size
+        if (res.actions.isNotEmpty()) {
+            applyRelayPoolActions(veltaCore, id, res.actions)
+            relays = runCatching { veltaCore.relayCards(id) }.getOrDefault(relays)
+        }
+        relayPoolSweepJob?.cancel()
+        if (res.drainingAddrs.isNotEmpty() || res.keepaliveAddrs.isNotEmpty()) {
+            relayPoolSweepJob = scope.launch {
+                kotlinx.coroutines.delay(minOf(DRAIN_WINDOW_MS, KEEPALIVE_WINDOW_MS) + 500L)
+                refreshRelayLine()
+            }
+        }
+    }
+
+    /** #1056: toggle smart relay pool locally on this device. */
+    fun updateSmartRelayPool(on: Boolean) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        val next = loadRelayPoolState(id).copy(enabled = on)
+        saveRelayPoolState(id, next)
+        scope.launch {
+            val html = runCatching { veltaCore.connectivityHtml(id) }.getOrDefault("")
+            syncRelayPool(veltaCore, id, parseConnectivityHtml(html))
+            refreshRelays()
+            refreshRelayLine()
+        }
+    }
+
+    /** #1056: manual override — promote a standby relay into the active 2-relay set. */
+    fun promoteRelay(addr: String) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        scope.launch {
+            val obs = relays.map { RelayObservation(it.addr, it.enabled, sending = it.sending) }
+            val res = manualPromote(loadRelayPoolState(id), addr, obs, wallClockMillis())
+            saveRelayPoolState(id, res.state)
+            relayActiveAddrs = res.activeAddrs
+            relayStandbyAddrs = res.standbyAddrs
+            relayStandbyCount = res.standbyAddrs.size
+            applyRelayPoolActions(veltaCore, id, res.actions)
+            if (accountId == id) {
+                showToast(L.t("Relay promoted to active"))
+                refreshRelays()
+                refreshRelayLine()
+            }
+        }
+    }
+
+    /** #1056: clear manual pin on a relay so karma failover can manage it again. */
+    fun unpinRelay(addr: String) {
+        val id = accountId ?: return
+        saveRelayPoolState(id, manualUnpin(loadRelayPoolState(id), addr))
+        refreshRelayLine()
     }
 
     /** Web isSendRelay: the SMTP-bound transport; a single relay always counts. */
@@ -3998,19 +4138,19 @@ class AppModel(
                 } else if (cached != null && now - cached.ts < RELAY_PROBE_MIN_GAP_MS) {
                     launch = false
                 } else {
-                    relayProbes[d] = ProbeEntry(null, now, cached?.failedSince)
+                    relayProbes[d] = ProbeEntry(null, now, cached?.failedSince, cached?.health)
                     launch = true
                 }
             }
             if (!launch) continue
             scope.launch {
-                val ok = runCatching { probeRelayReachable(d) }.getOrDefault(false)
+                val res = runCatching { probeRelayHealth(d) }.getOrDefault(RelayProbeResult(false))
                 synchronized(reloadLock) {
                     val prev = relayProbes[d]
-                    relayProbes[d] = if (ok) {
-                        ProbeEntry(true, wallClockMillis(), null)
+                    relayProbes[d] = if (res.reachable) {
+                        ProbeEntry(true, wallClockMillis(), null, res.health)
                     } else {
-                        ProbeEntry(false, wallClockMillis(), prev?.failedSince ?: wallClockMillis())
+                        ProbeEntry(false, wallClockMillis(), prev?.failedSince ?: wallClockMillis(), null)
                     }
                 }
                 refreshRelayLine()
@@ -4114,6 +4254,7 @@ class AppModel(
         scope.launch {
             try {
                 veltaCore.resetRelayKarma(id)
+                saveRelayPoolState(id, resetPoolKarma(loadRelayPoolState(id), wallClockMillis()))
                 if (accountId == id) showToast(L.t("Relay scores cleared"))
             } catch (t: Throwable) {
                 if (accountId == id) showToast(t.message ?: t.toString(), 4000)
@@ -4129,6 +4270,19 @@ class AppModel(
         scope.launch {
             try {
                 veltaCore.setTransportEnabled(id, addr, enabled)
+                val obs = relays.map {
+                    RelayObservation(
+                        it.addr,
+                        if (it.addr.equals(addr, ignoreCase = true)) enabled else it.enabled,
+                        sending = it.sending,
+                    )
+                }
+                val res = manualToggle(loadRelayPoolState(id), addr, enabled, obs, wallClockMillis())
+                saveRelayPoolState(id, res.state)
+                relayActiveAddrs = res.activeAddrs
+                relayStandbyAddrs = res.standbyAddrs
+                relayStandbyCount = res.standbyAddrs.size
+                applyRelayPoolActions(veltaCore, id, res.actions)
                 if (accountId == id) {
                     showToast(
                         if (enabled) L.t("Relay resumed")
@@ -4303,6 +4457,7 @@ class AppModel(
         contactBotsError = null
         identities = emptyMap()
         chatMembers = emptyMap()
+        synchronized(memberLoadLock) { dirtyMemberChats.clear() }
         selfMentionAccount = 0L
         selfMentionMember = null
         senderNames = emptyMap()
@@ -4317,6 +4472,10 @@ class AppModel(
         relaysNotice = null
         relayConnectivity = null
         relaySegments = emptyList()
+        relayStandbyCount = 0
+        relayActiveAddrs = emptyList()
+        relayStandbyAddrs = emptyList()
+        relayPoolAccountId = null
         chatMessages = emptyList()
         chatHead = null
         loadedForChatId = null
@@ -5284,6 +5443,8 @@ class AppModel(
 
     /** Webxdc runtime bridge (androidMain) — internal accessors. */
     fun callCore(): VeltaCore? = core
+    /** #1012: accounts root, to resolve a relative webxdc archive path. */
+    fun callAccountsDir(): String = platform.accountsDir()
     fun callAccountId(): Long? = accountId
     suspend fun callWebxdcBlob(msgId: Long, path: String): String? {
         val c = core ?: return null
@@ -6995,9 +7156,14 @@ class AppModel(
                 // A paged window (#799) follows core's chat order and keeps no
                 // index: it starts at its oldest row the chat still has.
                 val paged = pagedOldestId != null && loadedForChatId == chat.chatId
-                val ids = veltaCore.messageIds(id, chat.chatId).let { if (paged) it else it.sorted() }
+                // #1011: on a paged window the core can give the anchor's index
+                // directly, so the full id list is not loaded.
+                val indexed = if (paged) indexedJump(veltaCore, id, chat.chatId, msgId) else null
+                if (indexed != null && !stillOn(id, chat.chatId)) return@launch
+                val ids = if (indexed != null) emptyList()
+                    else veltaCore.messageIds(id, chat.chatId).let { if (paged) it else it.sorted() }
                 if (!stillOn(id, chat.chatId)) return@launch
-                val loadedFrom = when {
+                val loadedFrom = indexed?.loadedFrom ?: when {
                     paged -> {
                         val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
                         ids.indexOfFirst { it in loadedIds }.let { if (it < 0) ids.size else it }
@@ -7005,7 +7171,8 @@ class AppModel(
                     loadedForChatId == chat.chatId -> loadedFromIdx
                     else -> ids.size
                 }
-                when (val plan = jumpPlan(ids, loadedFrom, msgId)) {
+                val plan0 = indexed?.plan ?: jumpPlan(ids, loadedFrom, msgId)
+                when (val plan = plan0) {
                     JumpPlan.Gone -> {
                         releaseJumpGuards()
                         showToast(L.t("Message is no longer in this chat's history"))
@@ -7019,7 +7186,7 @@ class AppModel(
                         landJump(msgId)
                     }
                     is JumpPlan.LoadFrom -> if (paged) {
-                        val anchor = ids.getOrNull(loadedFrom)
+                        val anchor = if (indexed != null) indexed.anchor else ids.getOrNull(loadedFrom)
                         val page = veltaCore.chatHistoryPage(id, chat.chatId, beforeId = anchor, limit = loadedFrom - plan.from)
                         if (page == null || !stillOn(id, chat.chatId)) return@launch
                         // hasNewer false = the anchor was deleted meanwhile (see loadPagedOlder).
@@ -7039,7 +7206,7 @@ class AppModel(
                     } else {
                         val older = veltaCore.messages(id, ids.subList(plan.from, loadedFrom))
                         if (!stillOn(id, chat.chatId)) return@launch
-                        val merged = (older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages).distinctBy { it.id }
+                        val merged = (older.sortedWith(MESSAGE_CHRONO_ORDER) + chatMessages).distinctBy { it.id }
                         // The page sits entirely before the loaded window and
                         // both are time-ordered — sort the page, not the list (#507).
                         loadedForChatId = chat.chatId
@@ -7062,6 +7229,28 @@ class AppModel(
     }
 
     private fun stillOn(id: Long, chatId: Long) = accountId == id && (screen as? Screen.Chat)?.chatId == chatId
+
+    private class IndexedJump(val plan: JumpPlan, val loadedFrom: Int, val anchor: Long?)
+
+    /** #1011: the jump plan from `get_chat_message_index` instead of the full
+     *  id list. Null when the core lacks the op, or when the oldest loaded row
+     *  was deleted meanwhile (the id list then finds the next live row). */
+    private suspend fun indexedJump(veltaCore: VeltaCore, id: Long, chatId: Long, msgId: Long): IndexedJump? {
+        val target = veltaCore.chatMessageIndex(id, chatId, msgId) ?: return null
+        val idx = target.index ?: return IndexedJump(JumpPlan.Gone, 0, null)
+        val oldest = chatMessages.firstOrNull()
+        val loadedFrom: Int
+        val anchor: Long?
+        if (oldest == null) {
+            loadedFrom = target.count
+            anchor = null
+        } else {
+            val at = if (oldest.id == msgId) idx else veltaCore.chatMessageIndex(id, chatId, oldest.id)?.index ?: return null
+            loadedFrom = at
+            anchor = oldest.id
+        }
+        return IndexedJump(jumpPlanAt(idx, loadedFrom), loadedFrom, anchor)
+    }
 
     // ---- Search in chat (stable app.js openChatSearch) ----
     var chatSearchOpen by mutableStateOf(false)
@@ -7316,7 +7505,7 @@ class AppModel(
         if (storageBusy) return
         if (blockAccountOp()) return
         if (!platform.storageConvertSupported()) {
-            storageError = "Plaintext storage mode is retired — Velta keeps profiles encrypted."
+            storageError = L.t("Plaintext storage mode is retired — Velta keeps profiles encrypted.")
             return
         }
         val veltaCore = core ?: return
@@ -7337,27 +7526,27 @@ class AppModel(
                     val info = veltaCore.accountInfo(id)
                     if (info.configured) id to (info.addr ?: "") else null
                 }
-                if (configured.isEmpty()) error("No configured profile to convert.")
+                if (configured.isEmpty()) error(L.t("No configured profile to convert."))
                 platform.clearStorageStaging()
-                val staging = platform.storageStagingDir() ?: error("This install cannot convert in place.")
+                val staging = platform.storageStagingDir() ?: error(L.t("This install cannot convert in place."))
                 storageCancelable = true
                 val tars = mutableListOf<Pair<String, String>>()
                 for ((index, pair) in configured.withIndex()) {
                     if (storageCancel) error("cancelled")
                     val (id, addr) = pair
                     storageExportId = id
-                    storageProgress = "Exporting profile ${index + 1} of ${configured.size}"
+                    storageProgress = L.t("Exporting profile {n} of {total}").replace("{n}", (index + 1).toString()).replace("{total}", configured.size.toString())
                     runCatching { veltaCore.stopIo(id) }
                     stoppedIo += id
                     veltaCore.exportBackup(id, staging)
                     val tar = platform.takeNewestBackup(staging, index)
-                        ?: error("Export produced no backup.")
+                        ?: error(L.t("Export produced no backup."))
                     tars += addr to tar
                 }
                 storageExportId = null
                 storageCancelable = false
                 if (storageCancel) error("cancelled")
-                storageProgress = "Switching to standard storage…"
+                storageProgress = L.t("Switching to standard storage…")
                 storageSwap = true
                 connected = false
                 platform.holdStorageRecovery(true)
@@ -7378,10 +7567,10 @@ class AppModel(
                         delay(100)
                     }
                 }
-                if (!parkedOk) error("Could not move the encrypted profiles aside.")
+                if (!parkedOk) error(L.t("Could not move the encrypted profiles aside."))
                 parked = true
                 val spawned = platform.spawnRpcServerWithKey(platform.accountsDir(), "")
-                    ?: error("Could not start standard storage.")
+                    ?: error(L.t("Could not start standard storage."))
                 val fresh = attachCore(spawned)
                 connected = true
                 for ((addr, path) in tars) {
@@ -7389,15 +7578,15 @@ class AppModel(
                     fresh.importBackup(newId, path)
                     val info = fresh.accountInfo(newId)
                     if (!info.configured || !importedAddrMatches(addr, info.addr)) {
-                        error("Imported profile does not match the backup.")
+                        error(L.t("Imported profile does not match the backup."))
                     }
                 }
                 if (!platform.writeStorageMode(STORAGE_MODE_STANDARD)) {
-                    error("Could not record standard storage.")
+                    error(L.t("Could not record standard storage."))
                 }
                 committed = true
                 if (!platform.archiveParkedAccounts()) {
-                    storageError = "Converted. Restart Velta to finish saving the old encrypted profiles."
+                    storageError = L.t("Converted. Restart Velta to finish saving the old encrypted profiles.")
                 }
                 platform.clearStorageStaging()
                 platform.holdStorageRecovery(false)
@@ -7428,11 +7617,11 @@ class AppModel(
                     storageError = null
                     showToast(L.t("Cancelling… original profiles will remain untouched."))
                 } else if (storageError == null) {
-                    val detail = t.message ?: "Conversion failed."
-                    storageError = if (committed) detail else "$detail The encrypted profiles were kept."
+                    val detail = t.message ?: L.t("Conversion failed.")
+                    storageError = if (committed) detail else L.t("{detail} The encrypted profiles were kept.").replace("{detail}", detail)
                     showToast(storageError ?: detail, 8000)
                 } else {
-                    showToast(storageError ?: "Conversion failed.", 8000)
+                    showToast(storageError ?: L.t("Conversion failed."), 8000)
                 }
                 if (committed) {
                     // Marker is already standard. A failed resume must not roll the new tree back.
@@ -7473,7 +7662,7 @@ class AppModel(
         if (blockAccountOp()) return
         if (!platform.storageOptInSupported()) return
         if (!platform.writeStorageMode(STORAGE_MODE_ENCRYPTED)) {
-            storageError = "Could not switch storage mode."
+            storageError = L.t("Could not switch storage mode.")
             return
         }
         storageError = null
@@ -7497,7 +7686,7 @@ class AppModel(
             val deleted = withContext(Dispatchers.IO) { platform.deleteLegacyEncrypted() }
             storageBusy = false
             if (!deleted) {
-                storageError = "Could not delete the old encrypted profiles."
+                storageError = L.t("Could not delete the old encrypted profiles.")
                 return@launch
             }
             storageError = null
@@ -7578,27 +7767,61 @@ class AppModel(
         screen = Screen.ChatList
     }
 
+    private val memberLoadLock = Any()
+    private val dirtyMemberChats = mutableSetOf<Long>()
+    private var memberLoadJob: Job? = null
+    private var memberLoadGen = 0L
+
     private fun loadChatMembers(chatId: Long) {
+        if (core == null || accountId == null) return
+        synchronized(memberLoadLock) {
+            dirtyMemberChats += chatId
+            if (memberLoadJob == null) {
+                val gen = ++memberLoadGen
+                val job = scope.launch(start = CoroutineStart.LAZY) { drainMemberLoads(gen) }
+                memberLoadJob = job
+                job.start()
+            }
+        }
+    }
+
+    private suspend fun drainMemberLoads(gen: Long) {
+        chatMembersLoading = true
+        try {
+            while (true) {
+                val next = synchronized(memberLoadLock) {
+                    dirtyMemberChats.firstOrNull()?.also { dirtyMemberChats.remove(it) }
+                } ?: break
+                loadChatMembersNow(next)
+            }
+        } finally {
+            synchronized(memberLoadLock) {
+                if (memberLoadGen == gen) {
+                    memberLoadJob = null
+                    chatMembersLoading = false
+                }
+            }
+        }
+    }
+
+    private suspend fun loadChatMembersNow(chatId: Long) {
         val veltaCore = core
         val id = accountId
         if (veltaCore == null || id == null) return
-        chatMembersLoading = true
-        scope.launch {
-            try {
-                val members = veltaCore.chatContactIds(id, chatId).mapNotNull { cid ->
-                    val c = runCatching { veltaCore.contact(id, cid) }.getOrNull() ?: return@mapNotNull null
-                    val name = contactDisplayName(c).ifBlank { return@mapNotNull null }
-                    val fpr = runCatching {
-                        identityFingerprintFromEncrInfo(veltaCore.contactEncryptionInfo(id, cid) ?: "")
-                    }.getOrNull()
-                    MentionMember(cid, name, fprCode(fpr), c.color, c.profileImage, fpr)
-                }
-                if (accountId == id) chatMembers = chatMembers + (chatId to members)
-            } catch (t: Throwable) {
-                println("velta-kmp: chat members for $chatId failed: $t")
-            } finally {
-                if (accountId == id) chatMembersLoading = false
+        try {
+            val members = veltaCore.chatContactIds(id, chatId).filter { it > 9L || it == 1L }.mapNotNull { cid ->
+                val c = runCatching { veltaCore.contact(id, cid) }.getOrNull() ?: return@mapNotNull null
+                val name = contactDisplayName(c).ifBlank { return@mapNotNull null }
+                val fpr = runCatching {
+                    identityFingerprintFromEncrInfo(veltaCore.contactEncryptionInfo(id, cid) ?: "")
+                }.getOrNull()
+                MentionMember(cid, name, fprCode(fpr), c.color, c.profileImage, fpr)
             }
+            if (accountId == id) chatMembers = chatMembers + (chatId to members)
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            println("velta-kmp: chat members for $chatId failed: $t")
         }
     }
 
@@ -7694,7 +7917,7 @@ class AppModel(
                 loadedForChatId = chatId
                 loadedFromIdx = from
                 val messages = veltaCore.messages(id, ids.drop(from))
-                val sorted = messages.sortedBy { it.sortTimestamp ?: it.timestamp }
+                val sorted = messages.sortedWith(MESSAGE_CHRONO_ORDER)
                 if (opening) {
                     if ((screen as? Screen.Chat)?.chatId != chatId) return@launch
                     val loadedAnchor = anchorId?.takeIf { a -> sorted.any { it.id == a } }
@@ -7745,9 +7968,35 @@ class AppModel(
                 loadedFromIdx = from
                 hasMoreMessages = from > 0
                 loadingOlder = false
-                pendingPrependCount = older.size
-                // Page-before-window prepend: sort the page only (#507).
-                chatMessages = older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages
+                // The guard drops before pendingPrependCount shows, so a scroll
+                // can start the next page while this one is not prepended yet.
+                // Merge under the prepend lock and skip rows already there, so
+                // whichever page lands second keeps the other's rows (#511).
+                val sortedOlder = older.sortedWith(MESSAGE_CHRONO_ORDER)
+                synchronized(prependLock) {
+                    val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
+                    val fresh = sortedOlder.filter { it.id !in loadedIds }
+                    // Page-before-window prepend: sort the page only (#507).
+                    if (fresh.isNotEmpty()) {
+                        // A later (even older) page may already sit in front:
+                        // insert before the first row newer than this page.
+                        val current = chatMessages
+                        val newest = fresh.last()
+                        fun key(m: MessageObject) = m.sortTimestamp ?: m.timestamp
+                        var at = current.indexOfFirst {
+                            key(it) > key(newest) || (key(it) == key(newest) && it.id > newest.id)
+                        }
+                        if (at < 0) {
+                            val last = current.lastOrNull()
+                            at = if (last != null && (key(newest) > key(last) || (key(newest) == key(last) && newest.id > last.id))) current.size else 0
+                        }
+                        // Only rows inserted at index 0 shift the visible index
+                        // by their count; an empty page leaves any pending
+                        // count from an earlier prepend for the UI to consume.
+                        if (at == 0) pendingPrependCount += fresh.size
+                        chatMessages = current.subList(0, at) + fresh + current.subList(at, current.size)
+                    }
+                }
                 watchDash(older, current.chatId, current.isGroup)
                 if (current.isGroup) loadSenderNames(veltaCore, id, older)
             } catch (t: Throwable) {
@@ -7793,7 +8042,7 @@ class AppModel(
             }
         }
         if ((screen as? Screen.Chat)?.chatId != chatId) return true
-        val sorted = rows.sortedBy { it.sortTimestamp ?: it.timestamp }
+        val sorted = rows.sortedWith(MESSAGE_CHRONO_ORDER)
         val fetchedIds = sorted.map { it.id }
         val shown = if (anchorId != null && fetchedIds.none { it == anchorId } && hasOlder) sorted
         else sorted.drop(openWindowFrom(fetchedIds, MESSAGE_PAGE_SIZE, anchorId))
@@ -7866,7 +8115,7 @@ class AppModel(
             // above, and history_from returns ids in ascending chat order.
             cursor = page.messages.last().id
         }
-        val sorted = loaded.sortedBy { it.sortTimestamp ?: it.timestamp }
+        val sorted = loaded.sortedWith(MESSAGE_CHRONO_ORDER)
         if ((screen as? Screen.Chat)?.chatId != chatId) return
         pagedOldestId = sorted.firstOrNull()?.id
         if (opening) openScroll = OpenScroll.Bottom
@@ -7922,7 +8171,7 @@ class AppModel(
     private fun prependPaged(page: ChatHistoryPage, release: () -> Unit): List<MessageObject> =
         synchronized(prependLock) {
             val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
-            val older = page.messages.filter { it.id !in loadedIds }.sortedBy { it.sortTimestamp ?: it.timestamp }
+            val older = page.messages.filter { it.id !in loadedIds }.sortedWith(MESSAGE_CHRONO_ORDER)
             // A page that adds nothing says nothing about the rows above the
             // window, unless it is empty: then there are none.
             if (older.isNotEmpty() || page.messages.isEmpty()) hasMoreMessages = page.hasOlder
@@ -7963,6 +8212,11 @@ class AppModel(
     private var dirtyAllChats = false
     private var dirtyList = false
     private var dirtyHead = false
+    /** #1011: chat-list rows the core named (ChatlistItemChanged with a chat,
+     *  or a message event's chat) — refreshed without the whole list. */
+    private val dirtyListIds = HashSet<Long>()
+    /** #1011: the chat-list order may have changed (ChatlistChanged). */
+    private var dirtyListOrder = false
     private var reloadJob: Job? = null
 
     /** #507: Android onStop pauses UI reloads (desktop never sets this);
@@ -7979,6 +8233,17 @@ class AppModel(
                 else -> dirtyChatIds += chatId
             }
             if (head) dirtyHead = true
+            if (reloadJob == null) {
+                reloadJob = scope.launch { flushReloads() }
+            }
+        }
+    }
+
+    /** #1011: refresh named chat-list rows, or re-read the order (ChatlistChanged). */
+    private fun scheduleChatListRowsRefresh(chatId: Long? = null, order: Boolean = false) {
+        synchronized(reloadLock) {
+            if (chatId != null) dirtyListIds += chatId
+            if (order) dirtyListOrder = true
             if (reloadJob == null) {
                 reloadJob = scope.launch { flushReloads() }
             }
@@ -8011,12 +8276,16 @@ class AppModel(
                 dirtyAllChats,
                 dirtyList,
                 dirtyHead,
+                dirtyListIds.toSet(),
+                dirtyListOrder,
             )
             dirtyChatIds.clear()
             dirtyMsgIds.clear()
             dirtyAllChats = false
             dirtyList = false
             dirtyHead = false
+            dirtyListIds.clear()
+            dirtyListOrder = false
             reloadJob = null
             s
         }
@@ -8035,9 +8304,64 @@ class AppModel(
                 }
                 if (snapshot.head) refreshOpenChatHead(current)
             }
-            Screen.ChatList ->
-                if (snapshot.all || snapshot.ids.isNotEmpty() || snapshot.msgs.isNotEmpty() || snapshot.list) loadChats()
+            Screen.ChatList -> when {
+                snapshot.all || snapshot.list -> loadChats()
+                snapshot.listOrder || snapshot.listIds.isNotEmpty() ||
+                    snapshot.ids.isNotEmpty() || snapshot.msgs.isNotEmpty() ->
+                    refreshChatListRows(snapshot.listIds + snapshot.ids + snapshot.msgs.keys, snapshot.listOrder)
+            }
             else -> {}
+        }
+    }
+
+    /**
+     * #1011: dirty-id chat list refresh (web `incrementalChatList`). Re-reads
+     * the order (`get_chatlist_entries`, ids only) when it may have changed,
+     * and full items only for the named chats and chats new to the list.
+     * Falls back to the full load when the list was never loaded.
+     */
+    private suspend fun refreshChatListRows(changed: Set<Long>, order: Boolean) {
+        val veltaCore = core ?: return
+        val id = accountId ?: return
+        if (chats.isEmpty()) {
+            loadChats()
+            return
+        }
+        try {
+            val entries = if (order) veltaCore.chatlistEntries(id) else null
+            if (accountId != id) return
+            val known = chats.mapTo(HashSet()) { it.id }
+            val need = LinkedHashSet<Long>()
+            for (c in changed) if (entries == null || c in entries) need += c
+            if (entries != null) for (e in entries) if (e !in known) need += e
+            val fetched = if (need.isEmpty()) emptyList() else veltaCore.chatlistItems(id, need.toList())
+            if (accountId != id) return
+            val byId = chats.associateByTo(LinkedHashMap()) { it.id }
+            val got = fetched.mapTo(HashSet()) { it.id }
+            // A named chat the core no longer returns as an item is gone.
+            for (c in need) if (c !in got) byId.remove(c)
+            for (item in fetched) {
+                if (item.isArchived) byId.remove(item.id) else byId[item.id] = item
+            }
+            val rows = if (entries != null) {
+                val listed = entries.toHashSet()
+                byId.values.filter { it.id in listed }
+            } else {
+                byId.values.toList()
+            }
+            chats = rows.sortedWith(
+                compareByDescending<ChatListItem> { it.isPinned }
+                    .thenByDescending { it.lastUpdated ?: 0L },
+            )
+            applyBotNames()
+            ensureContactBots()
+            scope.launch { loadIdentities(id, chats) }
+            if (order) loadArchivedChats()
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            println("velta-kmp: chat list rows failed: $t")
+            loadChats()
         }
     }
 
@@ -8063,27 +8387,32 @@ class AppModel(
                 val fetched = veltaCore.messages(id, msgIds.toList())
                 if ((screen as? Screen.Chat)?.chatId != chatId) return@launch
                 for (m in fetched) noteBotContact(m.sender)
-                val byId = fetched.associateBy { it.id }
                 val loaded = chatMessages
                 val touchesWindow = loaded.any { it.id in msgIds }
-                val maxLoaded = loaded.lastOrNull()?.id ?: 0L
                 val loadedIds = loaded.mapTo(HashSet()) { it.id }
-                val fetchedIds = fetched.map { it.id }
+                val oldestLoaded = loaded.firstOrNull()
                 // Hidden reaction and edit mails come back from get_messages by id
                 // and are absent from get_message_ids. Ask for the id list only
-                // when a fetched id would otherwise append past the window.
-                val visible = if (fetchedIds.none { it !in loadedIds && it > maxLoaded }) {
-                    emptySet()
-                } else {
-                    veltaCore.messageIds(id, chatId).toSet()
+                // when a fetched row is new to the window and not older than the
+                // unloaded paging boundary.
+                val needsVisibility = fetched.any { m ->
+                    m.id !in loadedIds &&
+                        !(hasMoreMessages && oldestLoaded != null && MESSAGE_CHRONO_ORDER.compare(m, oldestLoaded) < 0)
                 }
-                val appendIds = visibleAppends(loadedIds, maxLoaded, fetchedIds, visible).toSet()
-                val appended = fetched
-                    .filter { it.id in appendIds }
-                    .sortedBy { it.sortTimestamp ?: it.timestamp }
+                val visible = if (needsVisibility) {
+                    veltaCore.messageIds(id, chatId).toSet()
+                } else {
+                    emptySet()
+                }
+                val (merged, appended) = mergeLiveMessageUpdates(
+                    loaded = loaded,
+                    requestedIds = msgIds,
+                    fetched = fetched,
+                    visibleIds = visible,
+                    hasMoreMessages = hasMoreMessages,
+                )
                 if (!touchesWindow && appended.isEmpty()) return@launch
-                val swapped = loaded.mapNotNull { m -> if (m.id in msgIds) byId[m.id] else m }
-                chatMessages = if (appended.isEmpty()) swapped else swapped + appended
+                chatMessages = merged
                 // The oldest row may be the one that went: move the paging anchor.
                 if (pagedOldestId != null) chatMessages.firstOrNull()?.let { pagedOldestId = it.id }
                 watchDash(chatMessages, chatId, isGroup)
@@ -8105,6 +8434,8 @@ class AppModel(
         val all: Boolean,
         val list: Boolean,
         val head: Boolean,
+        val listIds: Set<Long> = emptySet(),
+        val listOrder: Boolean = false,
     )
 
     /** Name/avatar/member changes of the open chat: re-read its list item. */
@@ -8181,14 +8512,17 @@ class AppModel(
             "ChatEphemeralTimerModified" -> if (forCurrent) scheduleChatReload(chatId)
             "ChatModified" -> if (forCurrent) {
                 scheduleChatReload(chatId, head = chatId != null && (screen as? Screen.Chat)?.chatId == chatId)
+                if (chatId != null && (screen as? Screen.Profile)?.chatId == chatId) loadChatMembers(chatId)
                 scheduleChatReload(null, listOnly = true)
             }
             "ChatlistItemChanged" -> if (forCurrent) {
                 // List refresh only (web app.js does the same): the message
                 // window rides IncomingMsg / msg events, not the summary line.
-                if (chatId == null) scheduleChatReload(null, listOnly = true) else scheduleChatReload(chatId, listOnly = true)
+                // #1011: a named chat refreshes only its row on the list screen.
+                if (chatId == null) scheduleChatReload(null, listOnly = true) else scheduleChatListRowsRefresh(chatId)
             }
-            "ChatlistChanged" -> if (forCurrent) scheduleChatReload(null, listOnly = true)
+            // #1011: order only, like the web's chatlist-changed handler.
+            "ChatlistChanged" -> if (forCurrent) scheduleChatListRowsRefresh(order = true)
             "ContactsChanged", "IncomingMsgBunch" -> if (forCurrent) {
                 // Names/avatars may change in any chat (sender names are
                 // re-resolved on every group load; the head re-reads).
@@ -8333,9 +8667,42 @@ class AppModel(
         )
     }
 
+    /** #1011: messages of the current event batch, fetched with one
+     *  `get_messages` per account. Keyed by (account, msgId); a null value is
+     *  a message the batch fetch did not return. */
+    private val incomingPrefetch = HashMap<Pair<Long, Long>, MessageObject?>()
+
     private suspend fun incomingMessage(veltaCore: VeltaCore, accountId: Long, event: CoreEvent): MessageObject? {
         val msgId = event.event?.get("msgId")?.toString()?.trim('"')?.toLongOrNull() ?: return null
+        val key = accountId to msgId
+        if (incomingPrefetch.containsKey(key)) return incomingPrefetch.remove(key)
         return runCatching { veltaCore.messages(accountId, listOf(msgId)).firstOrNull() }.getOrNull()
+    }
+
+    /** #1011: an event batch with several incoming messages that will be
+     *  notified fetches them with one `get_messages` per account instead of
+     *  one call per event. Only messages [notifyIncoming] would read. */
+    private suspend fun prefetchIncoming(events: List<CoreEvent>) {
+        incomingPrefetch.clear()
+        val prefs = notifyPrefs
+        if (!messageNoticeAllowed(prefs.enabled, prefs.system) || notifier == null) return
+        val veltaCore = core ?: return
+        val byAccount = LinkedHashMap<Long, LinkedHashSet<Long>>()
+        for (event in events) {
+            if (event.kind != "IncomingMsg") continue
+            val eventAccount = event.accountId ?: accountId ?: continue
+            val chatId = event.chatId()?.takeIf { it > 0L } ?: continue
+            val msgId = event.msgId()?.takeIf { it > 0L } ?: continue
+            val current = screen
+            if (appInForeground && eventAccount == accountId && current is Screen.Chat && current.chatId == chatId) continue
+            byAccount.getOrPut(eventAccount) { LinkedHashSet() } += msgId
+        }
+        for ((acct, ids) in byAccount) {
+            if (ids.size < 2) continue
+            val loaded = runCatching { veltaCore.messages(acct, ids.toList()) }.getOrNull() ?: continue
+            val byId = loaded.associateBy { it.id }
+            for (m in ids) incomingPrefetch[acct to m] = byId[m]
+        }
     }
 
     /** Muted chats stay quiet unless the text @mentions us and the switch is on. */

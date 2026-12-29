@@ -152,7 +152,7 @@ export class MockCore extends EventTarget {
       mk({ id: 14, name: "Kenji Sato", contactId: 3, muted: true, unread: 5 }),
       mk({ id: 15, name: "Velta Devs", kind: "group", memberCount: 23, unread: 180, avatar: GROUP_AVATARS[15] }),
       mk({ id: 16, name: "Mara Voss", contactId: 4 }),
-      mk({ id: 17, name: "News · Delta Chat", kind: "channel", memberCount: 12800, muted: true, unread: 31 }),
+      mk({ id: 17, name: "News · Delta Chat", kind: "channel", chatType: "InBroadcast", canPost: false, memberCount: 12800, muted: true, unread: 31 }),
       mk({ id: 18, name: "Tariq Aziz", contactId: 5, archived: true }),
       mk({ id: 19, name: "Lena Fischer", contactId: 6, encrypted: false }),
       mk({ id: 20, name: "Family", kind: "group", memberCount: 4, archived: true }),
@@ -712,15 +712,20 @@ export class MockCore extends EventTarget {
   }
 
   async getChatMembers(chatId) {
-    const GROUP_MEMBERS = { 13: [2, 3, 4, 5, 6], 15: [2, 4, 6, 7], 17: [2], 20: [3, 6] };
+    const GROUP_MEMBERS = { 13: [2, 3, 4, 5, 6], 15: [2, 4, 6, 7], 20: [3, 6] };
     const chat = this.chats.find(c => c.id === chatId);
     if (!chat || (chat.kind !== "group" && chat.kind !== "channel")) return [];
-    const self = { id: 1, name: this.account.displayName, color: this.account.color };
     const gone = new Set(this._removedMembers?.[chat.id] || []);
-    return [self, ...(GROUP_MEMBERS[chat.id] || []).concat(this._extraMembers[chat.id] || []).filter(id => !gone.has(id)).map(id => {
+    const toContacts = ids => ids.filter(id => !gone.has(id)).map(id => {
       const c = this.contacts.find(x => x.id === id);
       return c && { id: c.id, name: c.name, addr: c.addr, color: c.color, avatar: c.avatar, online: c.online, lastSeen: c.lastSeen };
-    }).filter(Boolean)];
+    }).filter(Boolean);
+    if (chat.kind === "channel") {
+      if (chat.chatType !== "OutBroadcast" && !chat.canPost) return [];
+      return toContacts(this._extraMembers[chat.id] || []);
+    }
+    const self = { id: 1, name: this.account.displayName, color: this.account.color };
+    return [self, ...toContacts((GROUP_MEMBERS[chat.id] || []).concat(this._extraMembers[chat.id] || []))];
   }
 
   // Demo twin of addChatMembers: extra members ride a side map so the
@@ -1207,13 +1212,13 @@ export class MockCore extends EventTarget {
       groupAdminId: adminGroup && MOCK_ADMIN_GROUPS ? 1 : null,
       chatType: kind === "channel" ? "OutBroadcast" : null,
       canPost: kind === "channel",
-      memberCount: (contactIds?.length || 0) + 1, pinned: false, muted: false,
+      memberCount: kind === "channel" ? (contactIds?.length || 0) : (contactIds?.length || 0) + 1, pinned: false, muted: false,
       archived: false, verified: false, unread: 0, draft: null, encrypted: true,
       messages: [this._mkMsg({ id }, { kind: "service", text: kind === "group" ? `Group "${name}" created` : kind === "channel" ? `Channel "${name}" created` : "Messages are end-to-end encrypted.", ts: Date.now() })],
     };
     this.chats.push(chat);
     this._msgIndex = null;
-    if (kind === "group") this._extraMembers[id] = [...(contactIds || [])];
+    if (kind === "group" || kind === "channel") this._extraMembers[id] = [...(contactIds || [])];
     this._emit("chat-updated", { chatId: id });
     return id;
   }
