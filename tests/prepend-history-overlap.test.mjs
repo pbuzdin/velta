@@ -37,11 +37,11 @@ const itemKeys = view => view.items.map(i => i.key);
 const wait = ms => sleep(ms);
 const toastCount = () => document.getElementById("toasts")?.children.length ?? 0;
 
-// Two rows synced late with timestamps older than the window's seam (160 <
-// ts < 161): the core's (timestamp, id) order puts them before id 161.
+// Two newer rows that arrived at the window's tail, and also appear in an
+// overlapping older page from the core (e.g. stale cached id list / fallback).
 const LATE = [
-  message(201, 7, { ts: 1700000000000 + 160 * 1000 + 300 }),
-  message(202, 7, { ts: 1700000000000 + 160 * 1000 + 600 }),
+  message(201, 7, { ts: 1700000000000 + 201 * 1000 }),
+  message(202, 7, { ts: 1700000000000 + 202 * 1000 }),
 ];
 // The page before the seam in (timestamp, id) order: the two late rows last.
 const pageBeforeSeam = (chatId) => [...range(122, 160).map(i => message(i, chatId)), ...LATE.map(m => ({ ...m }))];
@@ -322,11 +322,9 @@ test("with the real scroller, a page overlapping by two rows keeps the list and 
   assert.equal(s.dom, s.shown, "arrivals keep the list in sync");
 
   h.serve(async (id, opts = {}) => {
-    // The core's canonical (timestamp, id) order: the late rows sit right
-    // before the seam, so the page before it overlaps the window by two.
-    const all = [...range(1, 200).map(i => message(i, id)), ...LATE.map(m => ({ ...m }))].sort((a, b) => a.ts - b.ts || a.id - b.id);
-    const at = all.findIndex(m => m.id === opts.beforeId);
-    return { messages: all.slice(Math.max(0, at - 40), at), hasMore: at > 40, hasNewer: false };
+    // Simulate an overlapping older page that includes the two already-loaded
+    // tail rows right before the seam.
+    return { messages: [...range(123, 160).map(i => message(i, id)), ...LATE.map(m => ({ ...m }))], hasMore: true, hasNewer: false };
   });
   await h.pageUp();
 
