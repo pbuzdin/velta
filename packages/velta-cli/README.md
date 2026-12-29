@@ -147,8 +147,8 @@ velta [--data-dir PATH | --desktop-profile] [--account ID] [--db-key-stdin] [--j
                            send text, or a file/image with --file (text becomes the caption)
   watch                    stream core events as NDJSON until Ctrl+C
   qr [chat-id]             invite / verify QR as Unicode half-blocks
-  create --auto | --relay HOST_OR_LINK [--name NAME]
-                           create a new account
+  create --auto | --relay HOST_OR_LINK | --relay-stdin [--name NAME]
+                           create a new account (--relay-stdin reads link from stdin)
   receive [--name NAME] [--no-lan]
                            receive a profile from another Velta device
   tui [--layout auto|split|single]
@@ -183,14 +183,20 @@ again. With `--json`, `state` is `delivered`, `failed` or `queued`.
 core pick a relay: it probes its public relay pool in parallel and uses the
 fastest one that answers (`init_transports`). `--relay` uses one relay instead
 and accepts a domain (`nine.testrun.org`), an `https://` URL, or a full
-`dcaccount:` or `dclogin:` link. Exactly one of `--auto` and `--relay` is
-required. `--name` sets the display name.
+`dcaccount:` or `dclogin:` link. `--relay-stdin` reads that link from the first
+line of stdin instead of argv, keeping a `dclogin:` password out of shell
+history and process lists (cannot be combined with `--db-key-stdin`, which
+also reads stdin). Exactly one of `--auto`, `--relay`, and `--relay-stdin` is
+required. `--name` sets the display name. On the TUI welcome screen a typed
+`dclogin:` link's query part is masked while you type.
 
 ```sh
 # Desktop: the new database key is generated and kept in the OS keyring.
 velta create --auto --name "Alice"
 velta create --relay nine.testrun.org
 velta --json create --relay dcaccount:https://nine.testrun.org/new
+# Pass a dclogin: link without putting its password on argv:
+velta create --relay-stdin < ~/relay-link.txt
 
 # Termux or another system without an OS keyring: choose or generate the key.
 ./velta --data-dir ~/velta-profile create --auto
@@ -262,7 +268,10 @@ prerelease would blind it (that is how `cli-v1.0.1` went dark — see issue
 - **Cache.** `~/.cache/velta-cli/update-check.json` on Linux and Termux
   (`$XDG_CACHE_HOME`), `~/Library/Caches/velta-cli/` on macOS,
   `%LOCALAPPDATA%\velta-cli\` on Windows. With `--data-dir PATH` it is
-  `PATH/velta-cli-update-check.json`.
+  `PATH/velta-cli-update-check.json`. When no user cache directory is set
+  (for example `HOME` and `XDG_CACHE_HOME` both unset on Linux), no cache
+  file is read or written and no background refresh runs; it never falls
+  back to a shared temp directory.
 - **`velta update --check`** asks GitHub now, bypassing the cache, and prints
   the current and latest version (JSON with `--json`). It exits 0 whether or
   not an update is available.
@@ -276,7 +285,9 @@ prerelease would blind it (that is how `cli-v1.0.1` went dark — see issue
   installs that exact release, older ones included.
 - **Previous version.** Each update (including one started from the TUI)
   saves the binary it replaces as `<name>.prev` next to the executable, keeping
-  only one previous copy. **`velta update --rollback`** puts that copy back,
+  only one previous copy. The backup is staged first and moved to `<name>.prev`
+  only after the swap succeeds, so a failed swap leaves the old `<name>.prev`
+  intact. **`velta update --rollback`** puts that copy back,
   offline, and saves the binary it replaced, so running it again undoes the
   rollback. Without a saved copy it fails with `no previous version saved`.
 - A binary under Homebrew (`/opt/homebrew/`, `Cellar/`) or in a system
@@ -312,11 +323,13 @@ catches corrupted or incomplete downloads. Release assets are not signed yet.
 | `q`, `Ctrl+C` | quit and restore the terminal |
 
 The TUI checks for updates in the background at startup (same cache and
-opt-outs as the CLI) and shows a quiet `↑ 0.2.0 [U]` badge in the status bar
+opt-outs as the CLI, and skipped entirely when no cache directory is set) and
+shows a quiet `↑ 0.2.0 [U]` badge in the status bar
 when a newer release exists. `U` opens a dialog with the current and latest
 version, the release URL and the release notes (`j`/`k` scroll). `Enter` or `i`
 installs it with the same SHA-256 check, showing download, verification and
-install progress; afterwards the TUI restarts into the new binary (on Windows
+install progress (refused unless the target version is newer than the running
+one); afterwards the TUI restarts into the new binary (on Windows
 it asks you to start `velta` again). `d` dismisses that version, so the badge
 stays hidden until a newer one is released. `Esc` or `q` closes the dialog.
 
@@ -410,7 +423,8 @@ arrives as key presses.
 
 When the profile has no configured account, `velta tui` shows a welcome screen
 instead of failing. Choose **Autopick fastest relay** or **Enter relay domain** (a
-domain, `https://` URL, or `dcaccount:`/`dclogin:` link), optionally type a
+domain, `https://` URL, or `dcaccount:`/`dclogin:` link; a `dclogin:` query
+string is masked on screen), optionally type a
 display name, and press Enter. Progress is shown while the account is created;
 Esc or Ctrl+C cancels, and a failed attempt leaves no unfinished account. When
 the account is ready the chat view opens on it. `R` on the welcome screen

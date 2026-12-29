@@ -281,7 +281,12 @@ async fn run_cli_with_stdin(
                 }
             }
             tap = tap_recv_fut => {
-                let Some(tap) = tap else { continue };
+                let Some(tap) = tap else {
+                    // Channel closed: drop the receiver so select stops
+                    // waking immediately on it every iteration.
+                    session.tap_rx = None;
+                    continue;
+                };
                 if cli.no_prompt || stdin_closed {
                     // No answer can come from a closed stdin: reject at once
                     // instead of holding the confirmation slot.

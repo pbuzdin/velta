@@ -128,8 +128,12 @@ struct App {
     /// A newer Velta CLI release, when the startup check found one.
     update: Option<crate::update::TuiUpdate>,
     update_modal: Option<UpdateModal>,
-    /// Where the update check keeps its cache (for dismissing a version).
-    update_cache: PathBuf,
+    /// Where the update check keeps its cache (for dismissing a version),
+    /// `None` when the host has no user cache directory.
+    update_cache: Option<PathBuf>,
+    /// Wrapped row count per message, keyed by (message id, width, content hash),
+    /// so drawing does not re-run the word wrapper on the whole history.
+    wrap_rows_cache: HashMap<(u32, u16, u64), usize>,
     /// Quit and start the newly installed binary.
     restart: bool,
     /// Executable installed by the update, captured before the swap.
@@ -336,6 +340,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         update: None,
         update_modal: None,
         update_cache: crate::update::cache_path(cli.data_dir.as_deref()),
+        wrap_rows_cache: HashMap::new(),
         restart: false,
         restart_exe: None,
     };
@@ -532,7 +537,10 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
         lines.push(Line::from(vec![
             Span::raw("Relay:  "),
             Span::styled(
-                format!("{}▏", crate::security::sanitize_line(&ob.relay)),
+                format!(
+                    "{}▏",
+                    crate::security::sanitize_line(&crate::relay::mask_relay_display(&ob.relay))
+                ),
                 field_style(ObField::Relay),
             ),
         ]));
@@ -850,6 +858,42 @@ async fn load_older(app: &mut App, client: &Client) -> Result<()> {
     Ok(())
 }
 
+async fn reload_chats_soft(app: &mut App, client: &Client) {
+    if let Err(e) = reload_chats(app, client).await {
+        app.status = format!(
+            "chat list reload failed: {}",
+            sanitize_line(&format!("{e:#}"))
+        );
+    }
+}
+
+/// Non-startup refresh: a chat deleted between list and message load must not
+/// exit the TUI (which would drop in-memory drafts). Reload the chat list,
+/// keep drafts via `sync_composer_chat`/`drafts`, and show the error.
+async fn reload_msgs_soft(app: &mut App, client: &Client) -> bool {
+    match reload_msgs(app, client).await {
+        Ok(()) => true,
+        Err(e) => {
+            let msg = sanitize_line(&format!("{e:#}"));
+            let _ = reload_chats(app, client).await;
+            app.status = format!("chat reload failed: {msg}");
+            false
+        }
+    }
+}
+
+async fn load_older_soft(app: &mut App, client: &Client) -> bool {
+    match load_older(app, client).await {
+        Ok(()) => true,
+        Err(e) => {
+            let msg = sanitize_line(&format!("{e:#}"));
+            let _ = reload_chats(app, client).await;
+            app.status = format!("load older failed: {msg}");
+            false
+        }
+    }
+}
+
 /// What the queued core events ask the TUI to refresh.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 struct Refresh {
@@ -954,13 +998,14 @@ async fn event_loop(
     // Update check runs in the background; startup never waits for it.
     let (update_tx, mut update_rx) = tokio::sync::mpsc::unbounded_channel::<UpdateMsg>();
     if check_updates {
-        let tx = update_tx.clone();
-        let path = app.update_cache.clone();
-        tokio::spawn(async move {
-            if let Some(found) = crate::update::tui_check(path).await {
-                let _ = tx.send(UpdateMsg::Found(found));
-            }
-        });
+        if let Some(path) = app.update_cache.clone() {
+            let tx = update_tx.clone();
+            tokio::spawn(async move {
+                if let Some(found) = crate::update::tui_check(path).await {
+                    let _ = tx.send(UpdateMsg::Found(found));
+                }
+            });
+        }
     }
     let mut frame_area = Rect::default();
     loop {
@@ -1083,11 +1128,11 @@ async fn event_loop(
         app.pending_send = id;
         if pending.any() && Instant::now() >= last_reload + RELOAD_INTERVAL {
             if pending.chats {
-                reload_chats(app, client).await?;
+                reload_chats_soft(app, client).await;
             }
             if pending.msgs || pending.chats {
                 // The chat list reload can move the selection to another chat.
-                reload_msgs(app, client).await?;
+                reload_msgs_soft(app, client).await;
             }
             pending = Refresh::default();
             last_reload = Instant::now();
@@ -1339,8 +1384,8 @@ async fn run_receive_overlay(app: &mut App, term: &mut Term, client: &mut Client
             app.members.clear();
             app.members_chat = None;
             client.accounts.start_io().await;
-            reload_chats(app, client).await?;
-            reload_msgs(app, client).await?;
+            reload_chats_soft(app, client).await;
+            reload_msgs_soft(app, client).await;
         }
         ReceiveExit::Back => {}
         ReceiveExit::Quit => app.quit = true,
@@ -1769,7 +1814,7 @@ async fn handle_key(
                                             app.pending_send = Some(id);
                                         }
                                     }
-                                    reload_msgs(app, client).await?;
+                                    reload_msgs_soft(app, client).await;
                                     app.msg_selected = None;
                                     app.scroll_up = 0;
                                     app.focus = Focus::Timeline;
@@ -1828,8 +1873,9 @@ async fn handle_key(
     // History paging for keyboards without PgUp: Ctrl+up older, Ctrl+down newer.
     if app.focus != Focus::Chats && key.modifiers.contains(KeyModifiers::CONTROL) {
         if key.code == KeyCode::Up {
-            load_older(app, client).await?;
-            app.scroll_up += 10;
+            if load_older_soft(app, client).await {
+                app.scroll_up += 10;
+            }
             return Ok(());
         }
         if key.code == KeyCode::Down {
@@ -1850,7 +1896,7 @@ async fn handle_key(
                     app.chat_state.select(Some(i));
                     app.msgs.clear();
                     app.scroll_up = 0;
-                    reload_msgs(app, client).await?;
+                    reload_msgs_soft(app, client).await;
                 }
             }
             _ => move_msg_selection(app, 1),
@@ -1862,14 +1908,13 @@ async fn handle_key(
                     app.chat_state.select(Some(i));
                     app.msgs.clear();
                     app.scroll_up = 0;
-                    reload_msgs(app, client).await?;
+                    reload_msgs_soft(app, client).await;
                 }
             }
             _ => move_msg_selection(app, -1),
         },
         KeyCode::PageUp => {
-            if app.focus != Focus::Chats {
-                load_older(app, client).await?;
+            if app.focus != Focus::Chats && load_older_soft(app, client).await {
                 app.scroll_up += 10;
             }
         }
@@ -1878,10 +1923,9 @@ async fn handle_key(
                 if !app.chats.is_empty() {
                     app.chat_state.select(Some(0));
                     app.msgs.clear();
-                    reload_msgs(app, client).await?;
+                    reload_msgs_soft(app, client).await;
                 }
-            } else {
-                load_older(app, client).await?;
+            } else if load_older_soft(app, client).await {
                 app.msg_selected = Some(0);
             }
         }
@@ -1890,7 +1934,7 @@ async fn handle_key(
                 if !app.chats.is_empty() {
                     app.chat_state.select(Some(app.chats.len() - 1));
                     app.msgs.clear();
-                    reload_msgs(app, client).await?;
+                    reload_msgs_soft(app, client).await;
                 }
             } else {
                 app.msg_selected = app.msgs.len().checked_sub(1);
@@ -1986,6 +2030,45 @@ fn msg_lines(m: &MsgRow) -> Vec<Line<'static>> {
     }
     lines.push(Line::default());
     lines
+}
+
+/// Wrapped row counts per message at `width` (already `.max(1)`), memoized by
+/// message id, width, and a hash of every field `msg_lines` renders. Wrapping
+/// never joins adjacent logical lines, so per-message counts sum to the full
+/// paragraph's `line_count`.
+fn msg_row_counts(
+    cache: &mut HashMap<(u32, u16, u64), usize>,
+    msgs: &[MsgRow],
+    width: u16,
+) -> Vec<usize> {
+    use std::hash::{Hash, Hasher};
+    let w = width.max(1);
+    if cache.len() > 4096 {
+        cache.clear();
+    }
+    msgs.iter()
+        .map(|m| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (
+                &m.timestamp,
+                &m.from,
+                &m.mention,
+                &m.quote,
+                &m.attachment,
+                &m.text,
+            )
+                .hash(&mut hasher);
+            let key = (m.id, w, hasher.finish());
+            if let Some(&n) = cache.get(&key) {
+                return n;
+            }
+            let n = Paragraph::new(msg_lines(m))
+                .wrap(Wrap { trim: false })
+                .line_count(w);
+            cache.insert(key, n);
+            n
+        })
+        .collect()
 }
 
 const MENTION_VISIBLE: usize = 5;
@@ -2200,6 +2283,7 @@ async fn receive_overlay(
         let mut key_error = None;
         let mut new_tap = None;
         let mut tap_gone = false;
+        let mut tap_closed = false;
         let mut finished: Option<anyhow::Result<()>> = None;
         {
             let (acceptor, taps, events) = (&mut sess.acceptor, &mut sess.tap_rx, &sess.events);
@@ -2220,7 +2304,10 @@ async fn receive_overlay(
                         (true, Some(taps)) => taps.recv().await,
                         _ => std::future::pending().await,
                     }
-                } => new_tap = tap,
+                } => match tap {
+                    Some(t) => new_tap = Some(t),
+                    None => tap_closed = true,
+                },
                 _ = async {
                     match active_tap.as_ref() {
                         Some(tap) => tap.remote_cancelled.cancelled().await,
@@ -2237,6 +2324,9 @@ async fn receive_overlay(
                     }
                 }
             }
+        }
+        if tap_closed {
+            sess.tap_rx = None;
         }
         if tap_gone {
             if let Some(tap) = active_tap.take() {
@@ -2585,7 +2675,7 @@ async fn select_chat_at(app: &mut App, client: &Client, idx: usize) -> Result<()
     sync_composer_chat(app);
     app.msgs.clear();
     app.scroll_up = 0;
-    reload_msgs(app, client).await?;
+    reload_msgs_soft(app, client).await;
     Ok(())
 }
 
@@ -3104,31 +3194,32 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
                 ),
             }
         } else {
-            let groups: Vec<Vec<Line>> = app.msgs.iter().map(msg_lines).collect();
+            let w = inner.width.max(1);
+            // Wrapped row counts come from the per-message cache; rendering
+            // still flattens each group's lines once without re-wrapping them.
+            let counts = msg_row_counts(&mut app.wrap_rows_cache, &app.msgs, w);
+            let mut starts = Vec::with_capacity(counts.len());
+            let mut total = 0usize;
+            for &c in &counts {
+                starts.push(total);
+                total += c;
+            }
             let mut lines: Vec<Line> = Vec::new();
-            let mut starts = Vec::with_capacity(groups.len());
-            for g in &groups {
-                starts.push(lines.len());
-                lines.extend(g.iter().cloned());
+            for m in &app.msgs {
+                lines.extend(msg_lines(m));
             }
             let height = inner.height as usize;
-            // Count rows after wrapping: a long message takes several rows, and
-            // counting logical lines left the newest messages below the view.
-            let total = Paragraph::new(lines.clone())
-                .wrap(Wrap { trim: false })
-                .line_count(inner.width.max(1));
             let max_scroll = total.saturating_sub(height);
             let mut offset = max_scroll - app.scroll_up.min(max_scroll);
             let mut highlight: Option<(usize, usize)> = None;
-            if let Some(sel) = app.msg_selected.filter(|s| *s < groups.len()) {
-                let start = starts[sel];
-                let end = start + groups[sel].len().saturating_sub(1).max(1);
-                let wrapped_start = Paragraph::new(lines[..start].to_vec())
+            if let Some(sel) = app.msg_selected.filter(|s| *s < app.msgs.len()) {
+                let trailing_rows = Paragraph::new(vec![Line::default()])
                     .wrap(Wrap { trim: false })
-                    .line_count(inner.width.max(1));
-                let wrapped_end = Paragraph::new(lines[..end].to_vec())
-                    .wrap(Wrap { trim: false })
-                    .line_count(inner.width.max(1));
+                    .line_count(w);
+                let wrapped_start = starts[sel];
+                let wrapped_end = (starts[sel] + counts[sel])
+                    .saturating_sub(trailing_rows)
+                    .max(wrapped_start + 1);
                 if wrapped_start < offset {
                     offset = wrapped_start.min(max_scroll);
                 } else if wrapped_end > offset + height {
@@ -3317,8 +3408,8 @@ fn handle_update_key(
             }
         }
         KeyCode::Char('d') if state == InstallState::Idle || state == InstallState::Failed => {
-            if let Some(u) = &app.update {
-                let _ = crate::update::dismiss(&app.update_cache, &u.version);
+            if let (Some(u), Some(path)) = (&app.update, &app.update_cache) {
+                let _ = crate::update::dismiss(path, &u.version);
             }
             app.update = None;
             app.update_modal = None;
@@ -3409,7 +3500,8 @@ mod tests {
             show_help: false,
             update: None,
             update_modal: None,
-            update_cache: PathBuf::new(),
+            update_cache: None,
+            wrap_rows_cache: HashMap::new(),
             restart: false,
             restart_exe: None,
         }
@@ -5040,6 +5132,196 @@ sys.exit(p.wait())
             .collect();
         assert!(s.contains("Invite QR"), "{s}");
         assert!(s.contains("https://velta.cc/join/?demo"), "{s}");
+    }
+
+    #[test]
+    fn wrap_row_cache_matches_full_paragraph_counts_and_old_highlight() {
+        let mut app = sample_app();
+        app.msgs.clear();
+        push_test_msg(&mut app, 1, "short");
+        push_test_msg(
+            &mut app,
+            2,
+            "a very long message body with several words that wraps across multiple rows at narrow widths and even wider panes",
+        );
+        app.msgs[1].quote = Some("quoted context line that is fairly long and wraps too".into());
+        push_test_msg(
+            &mut app,
+            3,
+            "unicode: привет мир, 👋 emoji width and wrapping behavior",
+        );
+        push_test_msg(&mut app, 4, "");
+        app.msgs[3].attachment = Some("[image: picture-with-a-long-name.png, 120 KB]".into());
+
+        for w in [1u16, 7, 20, 45, 100] {
+            let cached = msg_row_counts(&mut app.wrap_rows_cache, &app.msgs, w);
+            let fresh = msg_row_counts(&mut HashMap::new(), &app.msgs, w);
+            assert_eq!(
+                cached, fresh,
+                "cache hit must equal fresh count at width {w}"
+            );
+            let all_lines: Vec<Line> = app.msgs.iter().flat_map(msg_lines).collect();
+            let full_total = Paragraph::new(all_lines.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(w);
+            assert_eq!(cached.iter().sum::<usize>(), full_total, "total at {w}");
+
+            let mut line_starts = Vec::with_capacity(app.msgs.len());
+            let mut line_at = 0usize;
+            for m in &app.msgs {
+                line_starts.push(line_at);
+                line_at += msg_lines(m).len();
+            }
+            let trailing_rows = Paragraph::new(vec![Line::default()])
+                .wrap(Wrap { trim: false })
+                .line_count(w);
+            for (sel, &line_start) in line_starts.iter().enumerate() {
+                let g_len = msg_lines(&app.msgs[sel]).len();
+                let end = line_start + g_len.saturating_sub(1).max(1);
+                let old_ws = Paragraph::new(all_lines[..line_start].to_vec())
+                    .wrap(Wrap { trim: false })
+                    .line_count(w);
+                let old_we = Paragraph::new(all_lines[..end].to_vec())
+                    .wrap(Wrap { trim: false })
+                    .line_count(w);
+                let new_ws: usize = cached[..sel].iter().sum();
+                let new_we = (new_ws + cached[sel])
+                    .saturating_sub(trailing_rows)
+                    .max(new_ws + 1);
+                assert_eq!(new_ws, old_ws, "wrapped_start msg {sel} width {w}");
+                assert_eq!(new_we, old_we, "wrapped_end msg {sel} width {w}");
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_row_cache_invalidates_on_width_and_content_change() {
+        let mut app = sample_app();
+        app.msgs.clear();
+        push_test_msg(&mut app, 1, "hi");
+        let mut cache = HashMap::new();
+        let first = msg_row_counts(&mut cache, &app.msgs, 10);
+        assert_eq!(cache.len(), 1);
+        let again = msg_row_counts(&mut cache, &app.msgs, 10);
+        assert_eq!(first, again);
+        assert_eq!(cache.len(), 1, "same key must not insert duplicates");
+
+        let narrow = msg_row_counts(&mut cache, &app.msgs, 4);
+        assert!(narrow[0] >= first[0]);
+        assert_eq!(cache.len(), 2, "different width is a separate cache entry");
+
+        app.msgs[0].text = "a much longer body that wraps into several more rows than hi".into();
+        let after_edit = msg_row_counts(&mut cache, &app.msgs, 10);
+        let fresh = msg_row_counts(&mut HashMap::new(), &app.msgs, 10);
+        assert_eq!(after_edit, fresh);
+        assert!(after_edit[0] > first[0]);
+    }
+
+    #[test]
+    fn onboard_masks_dclogin_query_credentials() {
+        let ob = Onboard {
+            custom: true,
+            relay: "dclogin:example.org?email=a%40b.example&password=TOPSECRETPW".into(),
+            name: String::new(),
+            field: ObField::Relay,
+            status: String::new(),
+            busy: false,
+        };
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        term.draw(|f| draw_onboard(f, &ob)).unwrap();
+        let s: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            !s.contains("TOPSECRETPW"),
+            "dclogin password leaked in onboarding: {s}"
+        );
+        assert!(
+            s.contains("dclogin:example.org"),
+            "scheme/host still recognizable: {s}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn page_up_load_older_error_does_not_escape_or_lose_draft() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+        let mut app = sample_app();
+        app.account = core_client::configured_account_ids(&client)
+            .await
+            .into_iter()
+            .next();
+        app.chats[0].id = 9999;
+        app.focus = Focus::Timeline;
+        app.composer = "unsent draft text".into();
+        app.composer_chat = Some(9999);
+        let res = handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await;
+        assert!(res.is_ok(), "load_older error escaped handle_key: {res:?}");
+        assert!(!app.status.is_empty(), "error shown in status line");
+        assert!(
+            app.status.contains("failed") || app.status.contains("no chat"),
+            "status names failure: {}",
+            app.status
+        );
+        assert!(
+            app.chats.is_empty(),
+            "chat list reloaded from core after failure"
+        );
+        assert!(
+            app.composer.contains("unsent draft text")
+                || app.drafts.values().any(|d| d.contains("unsent draft text")),
+            "unsent draft lost: composer={:?} drafts={:?}",
+            app.composer,
+            app.drafts
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chat_switch_reload_msgs_error_does_not_escape_or_lose_draft() {
+        let d = tempfile::tempdir().unwrap();
+        let mut client = core_client::Client::open(d.path()).await.unwrap();
+        client.accounts.add_account().await.unwrap();
+        let mut app = two_chats_app();
+        app.account = core_client::configured_account_ids(&client)
+            .await
+            .into_iter()
+            .next();
+        app.chat_state.select(Some(0));
+        app.chats[1].id = 8888;
+        app.focus = Focus::Chats;
+        app.composer = "draft on ten".into();
+        app.composer_chat = Some(10);
+        let res = handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await;
+        assert!(res.is_ok(), "reload_msgs error escaped handle_key: {res:?}");
+        assert!(!app.status.is_empty(), "error shown in status line");
+        assert!(
+            app.drafts.get(&10).map(String::as_str) == Some("draft on ten")
+                || app.composer == "draft on ten",
+            "unsent draft lost: composer={:?} drafts={:?}",
+            app.composer,
+            app.drafts
+        );
     }
 
     #[test]
