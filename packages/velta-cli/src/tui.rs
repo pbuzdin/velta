@@ -3225,56 +3225,141 @@ fn popup_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
     }
 }
 
-const HELP_LINES: &[&str] = &[
-    "\u{2191}\u{2193}/j/k  select chat or message row",
-    "Tab, h/l  switch pane    /  command menu",
-    "/new /group /add /invite /join /receive",
-    "/attach /say /help /welcome (Tab insert, Esc close)",
-    "n  new chat     I  invite QR     U  update",
-    "i  compose (Enter sends)  Enter  open chat",
-    "r/R/Ctrl+R  reply to selected message",
-    "Esc  close menu/reply, then leave composer",
-    "@...  mention member (Tab/Enter insert)",
-    "Esc, b  back to chats (single pane)",
-    "g/G top/bot  Ctrl+\u{2191}/PgUp older  Ctrl+\u{2193} newer",
-    "p  preview selected/newest image",
-    "P  receive a profile from another device",
-    "L  layout: auto -> single -> split",
-    "?  help    q, Ctrl+C  quit",
-    "",
-    "--layout auto|split|single",
-    "",
-    "any key closes",
+// One (hotkey, description) pair per row; slash summaries mirror slash.rs SLASH_COMMANDS.
+const HELP_ROWS: &[(&str, &str)] = &[
+    ("\u{2191}\u{2193}, j/k", "select chat or message row"),
+    ("Tab, h/l", "switch pane"),
+    ("/", "command menu"),
+    ("n, /new", "start a chat by address"),
+    ("/group", "create a group chat"),
+    ("Enter", "open chat"),
+    ("i", "compose (Enter sends)"),
+    ("r/R", "reply (also Ctrl+R)"),
+    ("Esc", "close menu/reply or leave"),
+    ("Esc, b", "back to chats (single pane)"),
+    ("g/G", "top/bot, Ctrl+\u{2191}\u{2193} older/newer"),
+    ("p", "preview selected/newest image"),
+    ("P", "receive a profile (/receive)"),
+    ("I", "show invite QR for this chat"),
+    ("/add", "add member to this group"),
+    ("/join", "join via invite link or QR"),
+    ("/attach", "send file (/say literal text)"),
+    ("L", "layout: auto -> single -> split"),
+    ("@...", "mention member (Tab/Enter)"),
+    ("U", "update"),
 ];
+
+fn help_key_width(inner_w: u16) -> u16 {
+    let natural = HELP_ROWS
+        .iter()
+        .map(|(k, _)| Span::raw(*k).width())
+        .max()
+        .unwrap_or(1) as u16
+        + 2;
+    natural.min(inner_w.saturating_sub(8).max(4)).max(4)
+}
 
 fn draw_help(f: &mut ratatui::Frame) {
     let area = f.area();
-    // Size the popup to the wrapped text, accounting for borders + horizontal padding.
-    let inner_w = area.width.saturating_sub(6).clamp(1, 62);
-    let lines: Vec<Line> = HELP_LINES.iter().map(|l| Line::from(*l)).collect();
-    let needed = Paragraph::new(lines.clone())
-        .wrap(Wrap { trim: false })
-        .line_count(inner_w);
-    let rect = popup_rect(
-        area,
-        66,
-        (needed.min(u16::MAX as usize) as u16).saturating_add(2),
-    );
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let w = area.width.saturating_sub(2).clamp(1, 66).min(area.width);
+    let inner_w = w.saturating_sub(4).max(1);
+    let key_w = help_key_width(inner_w);
+    let desc_w = inner_w.saturating_sub(key_w).max(1);
+    let body_style = theme_base();
+    let key_style = theme_focus_border();
+
+    let body_h: usize = HELP_ROWS
+        .iter()
+        .map(|(_, d)| {
+            Paragraph::new(*d)
+                .wrap(Wrap { trim: false })
+                .line_count(desc_w)
+                .max(1)
+        })
+        .sum();
+    let footer_rows = 2usize;
+    let needed_inner = body_h.saturating_add(footer_rows);
+    let h = needed_inner
+        .saturating_add(2)
+        .min(area.height as usize)
+        .max(1) as u16;
+    let rect = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .padding(Padding::horizontal(1))
+        .title(" Help ")
+        .style(theme_base())
+        .border_style(theme_focus_border());
+    let inner = block.inner(rect);
     Clear.render(rect, f.buffer_mut());
-    f.render_widget(
-        Paragraph::new(lines)
-            .style(theme_base())
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .padding(Padding::horizontal(1))
-                    .title(" Help ")
-                    .style(theme_base())
-                    .border_style(theme_focus_border()),
-            )
-            .wrap(Wrap { trim: false }),
-        rect,
-    );
+    f.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let kw = key_w.min(inner.width.saturating_sub(1));
+    let dw = inner.width.saturating_sub(kw).max(1);
+    let footer_h = (footer_rows as u16).min(inner.height);
+    let body_bottom = inner.bottom().saturating_sub(footer_h);
+    let mut y = inner.y;
+    for (k, d) in HELP_ROWS {
+        if y >= body_bottom {
+            break;
+        }
+        let row_h = Paragraph::new(*d)
+            .wrap(Wrap { trim: false })
+            .line_count(dw)
+            .max(1) as u16;
+        let draw_h = row_h.min(body_bottom - y);
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(*k, key_style))).style(body_style),
+            Rect {
+                x: inner.x,
+                y,
+                width: kw,
+                height: draw_h,
+            },
+        );
+        f.render_widget(
+            Paragraph::new(*d)
+                .style(body_style)
+                .wrap(Wrap { trim: false }),
+            Rect {
+                x: inner.x + kw,
+                y,
+                width: dw,
+                height: draw_h,
+            },
+        );
+        y += draw_h;
+    }
+
+    if footer_h > 0 {
+        let footer_y = inner.bottom().saturating_sub(footer_h);
+        let all_footer = ["--layout auto|split|single", "any key closes"];
+        let start = footer_rows - footer_h as usize;
+        let lines: Vec<Line> = all_footer[start..]
+            .iter()
+            .map(|s| Line::from(Span::styled(*s, theme_dim())))
+            .collect();
+        f.render_widget(
+            Paragraph::new(lines).style(body_style),
+            Rect {
+                x: inner.x,
+                y: footer_y,
+                width: inner.width,
+                height: footer_h,
+            },
+        );
+    }
 }
 
 fn draw_too_small(f: &mut ratatui::Frame) {
@@ -4935,6 +5020,112 @@ sys.exit(p.wait())
             let rows = render_at(&mut app, w, h);
             assert!(rows.iter().all(|r| r.chars().count() == w as usize));
         }
+    }
+
+    #[test]
+    fn help_two_columns_align_and_fit_80x24() {
+        let render_help = |w: u16, h: u16| {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(draw_help).unwrap();
+            term.backend().buffer().clone()
+        };
+        let row_text = |buf: &ratatui::buffer::Buffer, y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+
+        // Full table and both footer lines fit on a standard 80x24 terminal and on 48x30.
+        for (w, h) in [(80u16, 24u16), (48u16, 30u16)] {
+            let buf = render_help(w, h);
+            let full: String = (0..h)
+                .map(|y| row_text(&buf, y))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(full.contains("update"), "{w}x{h} missing last row:\n{full}");
+            assert!(
+                full.contains("any key closes"),
+                "{w}x{h} missing footer:\n{full}"
+            );
+            assert!(
+                full.contains("--layout auto|split|single"),
+                "{w}x{h} missing flag footer:\n{full}"
+            );
+        }
+
+        // Index by chars (every glyph in Help is 1 cell wide) rather than UTF-8 byte offsets.
+        let chars_of = |buf: &ratatui::buffer::Buffer, y: u16| -> Vec<char> {
+            row_text(buf, y).chars().collect()
+        };
+        let pos_of = |cs: &[char], sub: &str, before: usize| -> Option<usize> {
+            let t: Vec<char> = sub.chars().collect();
+            cs[..before]
+                .windows(t.len())
+                .position(|w| w == t.as_slice())
+        };
+        let rpos_of = |cs: &[char], sub: &str, before: usize| -> Option<usize> {
+            let t: Vec<char> = sub.chars().collect();
+            cs[..before]
+                .windows(t.len())
+                .rposition(|w| w == t.as_slice())
+        };
+
+        let buf = render_help(90, 36);
+        let mut key_xs = Vec::new();
+        let mut desc_xs = Vec::new();
+        for (k, d) in [
+            ("Tab, h/l", "switch pane"),
+            ("/group", "create a group chat"),
+            ("Enter", "open chat"),
+            ("L", "layout: auto -> single -> split"),
+        ] {
+            let y = (0..36u16)
+                .find(|&y| pos_of(&chars_of(&buf, y), d, 90).is_some())
+                .unwrap();
+            let cs = chars_of(&buf, y);
+            let d_idx = pos_of(&cs, d, cs.len()).unwrap();
+            desc_xs.push(d_idx);
+            key_xs.push(rpos_of(&cs, k, d_idx).unwrap());
+        }
+        assert!(
+            key_xs.windows(2).all(|w| w[0] == w[1]),
+            "key xs: {key_xs:?}"
+        );
+        assert!(
+            desc_xs.windows(2).all(|w| w[0] == w[1]),
+            "desc xs: {desc_xs:?}"
+        );
+        assert_eq!(desc_xs[0] - key_xs[0], 10, "key column width");
+
+        let y0 = (0..36u16)
+            .find(|&y| pos_of(&chars_of(&buf, y), "select chat or message row", 90).is_some())
+            .unwrap();
+        let first_cs = chars_of(&buf, y0);
+        let border_x = first_cs.iter().position(|c| *c == '│').unwrap();
+        assert_eq!(
+            key_xs[0],
+            border_x + 2,
+            "border + 1 col horizontal padding before key"
+        );
+
+        // Wrapped descriptions keep continuation lines in the description column.
+        let narrow = render_help(40, 30);
+        let ny = (0..30u16)
+            .find(|&y| pos_of(&chars_of(&narrow, y), "select chat or", 40).is_some())
+            .unwrap();
+        let first_cs = chars_of(&narrow, ny);
+        let d_col = pos_of(&first_cs, "select chat or", first_cs.len()).unwrap();
+        let cont_cs = chars_of(&narrow, ny + 1);
+        let inner_start = cont_cs.iter().position(|c| *c == '│').unwrap() + 2;
+        assert!(
+            cont_cs[inner_start..d_col].iter().all(|c| *c == ' '),
+            "continuation indents to desc col: {cont_cs:?}"
+        );
+        assert_ne!(
+            narrow[(d_col as u16, ny + 1)].symbol(),
+            " ",
+            "description continues at desc column: {cont_cs:?}"
+        );
     }
 
     #[test]
