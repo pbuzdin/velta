@@ -1,8 +1,9 @@
 //! Command-line parsing and headless subcommands.
 
+use std::io::BufRead;
 use std::path::PathBuf;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 
@@ -89,15 +90,19 @@ pub enum Command {
     #[command(group(
         clap::ArgGroup::new("relay_source")
             .required(true)
-            .args(["auto", "relay"])
+            .args(["auto", "relay", "relay_stdin"])
     ))]
     Create {
         /// Pick the fastest relay from the core's public relay pool.
         #[arg(long)]
         auto: bool,
         /// Relay domain, https:// URL, or dcaccount:/dclogin: link.
-        #[arg(long, value_name = "HOST_OR_LINK")]
+        #[arg(long, value_name = "HOST_OR_LINK", conflicts_with = "relay_stdin")]
         relay: Option<String>,
+        /// Read the relay domain or dcaccount:/dclogin: link from the first line of stdin
+        /// (keeps a dclogin: password out of argv and shell history).
+        #[arg(long, conflicts_with_all = ["relay", "auto"])]
+        relay_stdin: bool,
         /// Display name for the new account.
         #[arg(long, value_name = "NAME")]
         name: Option<String>,
@@ -220,6 +225,16 @@ impl Cli {
     pub fn validate(&self) -> Result<()> {
         if self.desktop_profile && self.data_dir.is_some() {
             bail!("--desktop-profile cannot be combined with --data-dir");
+        }
+        if matches!(
+            self.command,
+            Command::Create {
+                relay_stdin: true,
+                ..
+            }
+        ) && self.db_key_stdin
+        {
+            bail!("--relay-stdin cannot be combined with --db-key-stdin (both read stdin)");
         }
         Ok(())
     }
@@ -396,8 +411,26 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
                 println!("{}", sanitize_line(&data));
             }
         }
-        Command::Create { relay, name, .. } => {
-            let choice = match relay {
+        Command::Create {
+            relay,
+            relay_stdin,
+            name,
+            ..
+        } => {
+            let relay_input = if *relay_stdin {
+                let mut line = String::new();
+                std::io::stdin()
+                    .lock()
+                    .read_line(&mut line)
+                    .context("cannot read relay link from stdin")?;
+                if line.trim().is_empty() {
+                    bail!("stdin did not contain a relay link on the first line");
+                }
+                Some(line)
+            } else {
+                relay.clone()
+            };
+            let choice = match &relay_input {
                 Some(r) => crate::relay::parse_relay(r)?,
                 None => crate::relay::RelayChoice::Auto,
             };
@@ -636,7 +669,9 @@ mod tests {
         ])
         .unwrap();
         match cli.command {
-            Command::Create { auto, relay, name } => {
+            Command::Create {
+                auto, relay, name, ..
+            } => {
                 assert!(!auto);
                 assert_eq!(relay.as_deref(), Some("nine.testrun.org"));
                 assert_eq!(name.as_deref(), Some("P"));
@@ -646,6 +681,21 @@ mod tests {
         // Exactly one of --auto / --relay.
         assert!(Cli::try_parse_from(["velta", "create"]).is_err());
         assert!(Cli::try_parse_from(["velta", "create", "--auto", "--relay", "x.org"]).is_err());
+    }
+
+    #[test]
+    fn relay_stdin_flag_parses_and_conflicts() {
+        let cli = Cli::try_parse_from(["velta", "create", "--relay-stdin", "--name", "P"]).unwrap();
+        assert!(matches!(cli.command, Command::Create { .. }));
+        assert!(
+            Cli::try_parse_from(["velta", "create", "--relay-stdin", "--relay", "x.org"]).is_err()
+        );
+        assert!(Cli::try_parse_from(["velta", "create", "--relay-stdin", "--auto"]).is_err());
+        let same_sub = Cli::try_parse_from(["velta", "create", "--relay-stdin", "--db-key-stdin"]);
+        assert!(same_sub.is_err() || same_sub.unwrap().validate().is_err());
+        let before_sub =
+            Cli::try_parse_from(["velta", "--db-key-stdin", "create", "--relay-stdin"]);
+        assert!(before_sub.is_err() || before_sub.unwrap().validate().is_err());
     }
 
     #[test]
