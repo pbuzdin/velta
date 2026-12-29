@@ -1,0 +1,537 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pavel <pbuzdin@gmail.com>
+Date: Tue, 29 Dec 2026 09:10:36 +0300
+Subject: [PATCH] wasm(iroh): compile-gate iroh, peer_channels, and
+ backup-transfer on wasm32
+
+Refs #1077.
+
+Move iroh and iroh-gossip under cfg(not(target_arch = wasm32)) in
+Cargo.toml (dropping iroh, iroh-gossip, quinn, netdev, and portmapper
+from PWA wasm32 builds), add lightweight wasm32 stubs for peer_channels
+and imex::transfer, add a JSON-compatible IrohNodeAddr stub in qr.rs,
+and fail fast in backup-transfer JSON-RPC endpoints on wasm32 instead
+of blocking 60 s.
+
+Native Tauri, KMP Android, and CLI builds are unchanged.
+---
+ Cargo.toml                   |  4 +-
+ deltachat-jsonrpc/src/api.rs | 78 ++++++++++++++++++++++------------
+ src/imex.rs                  |  4 ++
+ src/imex/transfer_wasm.rs    | 81 ++++++++++++++++++++++++++++++++++++
+ src/lib.rs                   |  4 ++
+ src/mimefactory.rs           | 58 ++++++++++++++++----------
+ src/peer_channels_wasm.rs    | 75 +++++++++++++++++++++++++++++++++
+ src/qr.rs                    | 18 ++++++--
+ 8 files changed, 269 insertions(+), 53 deletions(-)
+ create mode 100644 src/imex/transfer_wasm.rs
+ create mode 100644 src/peer_channels_wasm.rs
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 8951ae4..2642958 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -63,8 +63,6 @@ hex = "0.4.0"
+ hkdf = { version = "0.12", default-features = false }
+ humansize = "2"
+ image = { version = "0.25.6", default-features=false, features = ["gif", "jpeg", "ico", "png", "pnm", "webp", "bmp"] }
+-iroh-gossip = { version = "0.35", default-features = false, features = ["net"] }
+-iroh = { version = "0.35", default-features = false }
+ kamadak-exif = "0.6.1"
+ libc = { workspace = true }
+ mail-builder = { version = "2.0.1", default-features = false }
+@@ -116,6 +114,8 @@ fd-lock = "4"
+ http-body-util = "0.1.3"
+ hyper = "1"
+ hyper-util = "0.1.16"
++iroh-gossip = { version = "0.35", default-features = false, features = ["net"] }
++iroh = { version = "0.35", default-features = false }
+ shadowsocks = { version = "1.23.1", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
+ # Velta 2.63 uses brotli on native tokio-rustls (upstream change vs 2.54 aws-lc-rs)
+ tokio-rustls = { version = "0.26.2", default-features = false, features = ["tls12", "brotli"] }
+diff --git a/deltachat-jsonrpc/src/api.rs b/deltachat-jsonrpc/src/api.rs
+index 0bb6f27..8b2e3a5 100644
+--- a/deltachat-jsonrpc/src/api.rs
++++ b/deltachat-jsonrpc/src/api.rs
+@@ -143,6 +143,7 @@ async fn with_state<F, T>(&self, id: u32, with_state: F) -> T
+         with_state(state)
+     }
+ 
++    #[cfg(not(target_arch = "wasm32"))]
+     async fn inner_get_backup_qr(&self, account_id: u32) -> Result<Qr> {
+         let mut receiver = self
+             .with_state(account_id, |state| state.backup_provider_qr.subscribe())
+@@ -158,6 +159,7 @@ async fn inner_get_backup_qr(&self, account_id: u32) -> Result<Qr> {
+         }
+     }
+ 
++    #[cfg(not(target_arch = "wasm32"))]
+     async fn inner_get_accept_backup_qr(&self, account_id: u32) -> Result<Qr> {
+         let mut receiver = self
+             .with_state(account_id, |state| state.accept_backup_qr.subscribe())
+@@ -2284,14 +2286,22 @@ async fn provide_backup(&self, account_id: u32) -> Result<()> {
+     /// even if there is no concurrent call to [`CommandApi::provide_backup`],
+     /// but will fail after 60 seconds to avoid deadlocks.
+     async fn get_backup_qr(&self, account_id: u32) -> Result<String> {
+-        let qr = tokio::time::timeout(
+-            Duration::from_secs(60),
+-            self.inner_get_backup_qr(account_id),
+-        )
+-        .await
+-        .context("Backup provider did not start in time")?
+-        .context("Failed to get backup QR code")?;
+-        qr::format_backup(&qr)
++        #[cfg(target_arch = "wasm32")]
++        {
++            let _ = account_id;
++            anyhow::bail!("Direct device-to-device backup transfer is not supported in PWA");
++        }
++        #[cfg(not(target_arch = "wasm32"))]
++        {
++            let qr = tokio::time::timeout(
++                Duration::from_secs(60),
++                self.inner_get_backup_qr(account_id),
++            )
++            .await
++            .context("Backup provider did not start in time")?
++            .context("Failed to get backup QR code")?;
++            qr::format_backup(&qr)
++        }
+     }
+ 
+     /// Renders the given text as a QR code SVG image.
+@@ -2343,28 +2353,44 @@ async fn accept_backup(&self, account_id: u32) -> Result<()> {
+     ///
+     /// Blocks until the listener is ready, then fails after 60 seconds.
+     async fn get_accept_backup_qr(&self, account_id: u32) -> Result<String> {
+-        let qr = tokio::time::timeout(
+-            Duration::from_secs(60),
+-            self.inner_get_accept_backup_qr(account_id),
+-        )
+-        .await
+-        .context("Accept-backup listener did not start in time")?
+-        .context("Failed to get accept-backup QR code")?;
+-        qr::format_accept(&qr)
++        #[cfg(target_arch = "wasm32")]
++        {
++            let _ = account_id;
++            anyhow::bail!("Direct device-to-device backup transfer is not supported in PWA");
++        }
++        #[cfg(not(target_arch = "wasm32"))]
++        {
++            let qr = tokio::time::timeout(
++                Duration::from_secs(60),
++                self.inner_get_accept_backup_qr(account_id),
++            )
++            .await
++            .context("Accept-backup listener did not start in time")?
++            .context("Failed to get accept-backup QR code")?;
++            qr::format_accept(&qr)
++        }
+     }
+ 
+     /// SVG of the QR for the running [`CommandApi::accept_backup`].
+     async fn get_accept_backup_qr_svg(&self, account_id: u32) -> Result<String> {
+-        let ctx = self.get_context(account_id).await?;
+-        let qr = tokio::time::timeout(
+-            Duration::from_secs(60),
+-            self.inner_get_accept_backup_qr(account_id),
+-        )
+-        .await
+-        .context("Accept-backup listener did not start in time")?
+-        .context("Failed to get accept-backup QR code")?;
+-        let text = qr::format_accept(&qr)?;
+-        create_qr_svg(&ctx, &text).await
++        #[cfg(target_arch = "wasm32")]
++        {
++            let _ = account_id;
++            anyhow::bail!("Direct device-to-device backup transfer is not supported in PWA");
++        }
++        #[cfg(not(target_arch = "wasm32"))]
++        {
++            let ctx = self.get_context(account_id).await?;
++            let qr = tokio::time::timeout(
++                Duration::from_secs(60),
++                self.inner_get_accept_backup_qr(account_id),
++            )
++            .await
++            .context("Accept-backup listener did not start in time")?
++            .context("Failed to get accept-backup QR code")?;
++            let text = qr::format_accept(&qr)?;
++            create_qr_svg(&ctx, &text).await
++        }
+     }
+ 
+     /// Pushes this account's profile to a device showing a DCACCEPT QR.
+diff --git a/src/imex.rs b/src/imex.rs
+index 5705927..15b64a3 100644
+--- a/src/imex.rs
++++ b/src/imex.rs
+@@ -29,6 +29,10 @@
+     read_file, time, usize_to_u64, write_file,
+ };
+ 
++#[cfg(not(target_arch = "wasm32"))]
++mod transfer;
++#[cfg(target_arch = "wasm32")]
++#[path = "imex/transfer_wasm.rs"]
+ mod transfer;
+ 
+ pub(crate) use transfer::maybe_readd_backup_transfer_msg;
+diff --git a/src/imex/transfer_wasm.rs b/src/imex/transfer_wasm.rs
+new file mode 100644
+index 0000000..17743bd
+--- /dev/null
++++ b/src/imex/transfer_wasm.rs
+@@ -0,0 +1,81 @@
++//! Stub device-to-device backup transfer for `wasm32` PWA builds (#1077).
++//!
++//! Direct backup transfer (`DCBACKUP:` / `DCACCEPT:`) runs over `iroh` QUIC
++//! endpoints, which browsers cannot bind or dial. File-based backup export and
++//! import (`imex::imex`) remain available in the PWA.
++
++use std::future::Future;
++use std::pin::Pin;
++use std::task::{Context as TaskContext, Poll};
++
++use anyhow::{Result, bail};
++
++use crate::context::Context;
++use crate::qr::Qr;
++
++/// Error message returned by backup-transfer APIs and RPCs in `wasm32` PWA builds.
++pub const BACKUP_TRANSFER_UNSUPPORTED_MSG: &str =
++    "Direct device-to-device backup transfer is not supported in PWA";
++
++/// No-op on `wasm32`: no in-progress iroh backup transfer message to restore.
++pub(crate) async fn maybe_readd_backup_transfer_msg(_context: &Context) -> Result<()> {
++    Ok(())
++}
++
++/// Stub `BackupProvider` for `wasm32` — `prepare` always fails fast.
++#[derive(Debug)]
++pub struct BackupProvider;
++
++impl BackupProvider {
++    /// Fails fast on `wasm32`.
++    pub async fn prepare(_context: &Context) -> Result<Self> {
++        bail!("{BACKUP_TRANSFER_UNSUPPORTED_MSG}")
++    }
++
++    /// Unreachable on `wasm32` because `prepare` never succeeds.
++    pub fn qr(&self) -> Qr {
++        unreachable!("{BACKUP_TRANSFER_UNSUPPORTED_MSG}")
++    }
++}
++
++impl Future for BackupProvider {
++    type Output = Result<()>;
++
++    fn poll(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
++        Poll::Ready(Err(anyhow::anyhow!("{BACKUP_TRANSFER_UNSUPPORTED_MSG}")))
++    }
++}
++
++/// Stub `BackupAcceptor` for `wasm32` — `prepare` always fails fast.
++#[derive(Debug)]
++pub struct BackupAcceptor;
++
++impl BackupAcceptor {
++    /// Fails fast on `wasm32`.
++    pub async fn prepare(_context: &Context) -> Result<Self> {
++        bail!("{BACKUP_TRANSFER_UNSUPPORTED_MSG}")
++    }
++
++    /// Unreachable on `wasm32` because `prepare` never succeeds.
++    pub fn qr(&self) -> Qr {
++        unreachable!("{BACKUP_TRANSFER_UNSUPPORTED_MSG}")
++    }
++}
++
++impl Future for BackupAcceptor {
++    type Output = Result<()>;
++
++    fn poll(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
++        Poll::Ready(Err(anyhow::anyhow!("{BACKUP_TRANSFER_UNSUPPORTED_MSG}")))
++    }
++}
++
++/// Fails fast on `wasm32`: receiving a backup over iroh is not supported in PWA.
++pub async fn get_backup(_context: &Context, _qr: Qr) -> Result<()> {
++    bail!("{BACKUP_TRANSFER_UNSUPPORTED_MSG}")
++}
++
++/// Fails fast on `wasm32`: pushing a backup over iroh is not supported in PWA.
++pub async fn send_backup(_context: &Context, _qr: Qr) -> Result<()> {
++    bail!("{BACKUP_TRANSFER_UNSUPPORTED_MSG}")
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 6f9aad0..5c6979b 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -124,6 +124,10 @@ pub fn velta_take_slow_sql_log() -> Vec<String> {
+ pub mod tools;
+ 
+ pub mod accounts;
++#[cfg(not(target_arch = "wasm32"))]
++pub mod peer_channels;
++#[cfg(target_arch = "wasm32")]
++#[path = "peer_channels_wasm.rs"]
+ pub mod peer_channels;
+ pub mod reaction;
+ 
+diff --git a/src/mimefactory.rs b/src/mimefactory.rs
+index 1322454..9771d56 100644
+--- a/src/mimefactory.rs
++++ b/src/mimefactory.rs
+@@ -4,8 +4,10 @@
+ 
+ use anyhow::{Context as _, Result, bail, ensure, format_err};
+ use base64::Engine as _;
++#[cfg(not(target_arch = "wasm32"))]
+ use data_encoding::BASE32_NOPAD;
+ use deltachat_contact_tools::sanitize_bidi_characters;
++#[cfg(not(target_arch = "wasm32"))]
+ use iroh_gossip::proto::TopicId;
+ use mail_builder::headers::HeaderType;
+ use mail_builder::headers::address::Address;
+@@ -31,6 +33,7 @@
+ use crate::message::{Message, MsgId, Viewtype};
+ use crate::mimeparser::SystemMessage;
+ use crate::param::Param;
++#[cfg(not(target_arch = "wasm32"))]
+ use crate::peer_channels::{create_iroh_header, get_iroh_topic_for_msg};
+ use crate::pgp::{SeipdVersion, addresses_from_public_key, pubkey_supports_seipdv2, relay_addrs};
+ use crate::simplify::escape_message_footer_marks;
+@@ -188,6 +191,7 @@ pub struct MimeFactory {
+     attach_selfavatar: bool,
+ 
+     /// This field is used to sustain the topic id of webxdcs needed for peer channels.
++    #[cfg(not(target_arch = "wasm32"))]
+     webxdc_topic: Option<TopicId>,
+ 
+     /// Pre-message / post-message / atomic message.
+@@ -841,6 +845,7 @@ pub async fn from_msg(context: &Context, msg: Message) -> Result<MimeFactory> {
+             past_members.len(),
+             member_timestamps.len(),
+         );
++        #[cfg(not(target_arch = "wasm32"))]
+         let webxdc_topic = get_iroh_topic_for_msg(context, msg.id).await?;
+         let factory = MimeFactory {
+             from_addr,
+@@ -860,6 +865,7 @@ pub async fn from_msg(context: &Context, msg: Message) -> Result<MimeFactory> {
+             references,
+             req_mdn,
+             attach_selfavatar,
++            #[cfg(not(target_arch = "wasm32"))]
+             webxdc_topic,
+             pre_message_mode: PreMessageMode::None,
+         };
+@@ -1738,20 +1744,27 @@ async fn render_message(
+                 ));
+             }
+             SystemMessage::IrohNodeAddr => {
+-                let node_addr = context
+-                    .get_or_try_init_peer_channel()
+-                    .await?
+-                    .get_node_addr()
+-                    .await?;
++                #[cfg(not(target_arch = "wasm32"))]
++                {
++                    let node_addr = context
++                        .get_or_try_init_peer_channel()
++                        .await?
++                        .get_node_addr()
++                        .await?;
+ 
+-                // We should not send `null` as relay URL
+-                // as this is the only way to reach the node.
+-                debug_assert!(node_addr.relay_url().is_some());
+-                headers.push((
+-                    HeaderDef::IrohNodeAddr.into(),
+-                    mail_builder::headers::text::Text::new(serde_json::to_string(&node_addr)?)
+-                        .into(),
+-                ));
++                    // We should not send `null` as relay URL
++                    // as this is the only way to reach the node.
++                    debug_assert!(node_addr.relay_url().is_some());
++                    headers.push((
++                        HeaderDef::IrohNodeAddr.into(),
++                        mail_builder::headers::text::Text::new(serde_json::to_string(&node_addr)?)
++                            .into(),
++                    ));
++                }
++                #[cfg(target_arch = "wasm32")]
++                {
++                    bail!("{}", crate::peer_channels::PEER_CHANNELS_UNSUPPORTED_MSG);
++                }
+             }
+             SystemMessage::CallAccepted => {
+                 headers.push((
+@@ -2006,14 +2019,17 @@ async fn render_message(
+             let json = msg.param.get(Param::Arg).unwrap_or_default();
+             parts.push(context.build_status_update_part(json));
+         } else if msg.viewtype == Viewtype::Webxdc {
+-            let topic = self
+-                .webxdc_topic
+-                .map(|top| BASE32_NOPAD.encode(top.as_bytes()).to_ascii_lowercase())
+-                .unwrap_or(create_iroh_header(context, msg.id).await?);
+-            headers.push((
+-                HeaderDef::IrohGossipTopic.get_headername(),
+-                mail_builder::headers::raw::Raw::new(topic).into(),
+-            ));
++            #[cfg(not(target_arch = "wasm32"))]
++            {
++                let topic = self
++                    .webxdc_topic
++                    .map(|top| BASE32_NOPAD.encode(top.as_bytes()).to_ascii_lowercase())
++                    .unwrap_or(create_iroh_header(context, msg.id).await?);
++                headers.push((
++                    HeaderDef::IrohGossipTopic.get_headername(),
++                    mail_builder::headers::raw::Raw::new(topic).into(),
++                ));
++            }
+             if !matches!(self.pre_message_mode, PreMessageMode::Pre { .. })
+                 && let (Some(json), _) = context
+                     .render_webxdc_status_update_object(
+diff --git a/src/peer_channels_wasm.rs b/src/peer_channels_wasm.rs
+new file mode 100644
+index 0000000..a5e363b
+--- /dev/null
++++ b/src/peer_channels_wasm.rs
+@@ -0,0 +1,75 @@
++//! Stub WebXDC realtime peer channels for `wasm32` PWA builds (#1077).
++//!
++//! Browsers cannot open raw UDP/QUIC sockets or host an `iroh` gossip endpoint,
++//! so `iroh` and `iroh-gossip` are compile-gated out on `wasm32`.
++
++use anyhow::{Result, bail};
++
++use crate::context::Context;
++use crate::message::MsgId;
++
++/// Error message returned when a caller invokes a WebXDC realtime peer-channel
++/// operation in a `wasm32` PWA build.
++pub const PEER_CHANNELS_UNSUPPORTED_MSG: &str =
++    "WebXDC realtime peer channels are not supported in PWA";
++
++/// Placeholder `Iroh` handle stored on `Context` in `wasm32` builds.
++/// Never populated; kept so `Context` field layout stays identical across targets.
++#[derive(Debug)]
++pub struct Iroh;
++
++impl Iroh {
++    /// No-op close for `wasm32`.
++    pub async fn close(&self) -> Result<()> {
++        Ok(())
++    }
++
++    /// No-op network change notification for `wasm32`.
++    pub async fn network_change(&self) {}
++}
++
++/// Placeholder gossip topic identifier on `wasm32`.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct TopicId;
++
++/// Ignores incoming `Iroh-Node-Addr` headers on `wasm32`.
++pub async fn add_gossip_peer_from_header(
++    _context: &Context,
++    _instance_id: MsgId,
++    _node_addr: &str,
++) -> Result<()> {
++    Ok(())
++}
++
++/// Ignores incoming `Iroh-Gossip-Topic` stubs on `wasm32`.
++pub(crate) async fn insert_topic_stub(
++    _ctx: &Context,
++    _msg_id: MsgId,
++    _topic: TopicId,
++) -> Result<()> {
++    Ok(())
++}
++
++/// Fails fast on `wasm32`: WebXDC realtime over iroh gossip is not supported in PWA.
++pub async fn send_webxdc_realtime_advertisement(_ctx: &Context, _msg_id: MsgId) -> Result<()> {
++    bail!("{PEER_CHANNELS_UNSUPPORTED_MSG}")
++}
++
++/// Fails fast on `wasm32`: WebXDC realtime over iroh gossip is not supported in PWA.
++pub async fn send_webxdc_realtime_data(
++    _ctx: &Context,
++    _msg_id: MsgId,
++    _data: Vec<u8>,
++) -> Result<()> {
++    bail!("{PEER_CHANNELS_UNSUPPORTED_MSG}")
++}
++
++/// Idempotent no-op on `wasm32` so closing a WebXDC app never fails.
++pub async fn leave_webxdc_realtime(_ctx: &Context, _msg_id: MsgId) -> Result<()> {
++    Ok(())
++}
++
++/// Parses a topic header into a placeholder `TopicId` on `wasm32`.
++pub(crate) fn iroh_topic_from_str(_topic: &str) -> Result<TopicId> {
++    Ok(TopicId)
++}
+diff --git a/src/qr.rs b/src/qr.rs
+index 73f673f..518e694 100644
+--- a/src/qr.rs
++++ b/src/qr.rs
+@@ -31,6 +31,16 @@
+ const HTTPS_SCHEME: &str = "https://";
+ const SHADOWSOCKS_SCHEME: &str = "ss://";
+ 
++/// Iroh node address carried in `DCBACKUP:` / `DCACCEPT:` QR codes.
++#[cfg(not(target_arch = "wasm32"))]
++pub type IrohNodeAddr = iroh::NodeAddr;
++
++/// JSON-compatible stub for `iroh::NodeAddr` on `wasm32` builds where `iroh` is compile-gated out (#1077).
++#[cfg(target_arch = "wasm32")]
++#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
++#[serde(transparent)]
++pub struct IrohNodeAddr(pub serde_json::Value);
++
+ /// Backup transfer based on iroh-net.
+ pub(crate) const DCBACKUP_SCHEME_PREFIX: &str = "DCBACKUP";
+ 
+@@ -138,7 +148,7 @@ pub enum Qr {
+     /// Provides a backup that can be retrieved using iroh-net based backup transfer protocol.
+     Backup2 {
+         /// Iroh node address.
+-        node_addr: iroh::NodeAddr,
++        node_addr: IrohNodeAddr,
+ 
+         /// Authentication token.
+         auth_token: String,
+@@ -149,7 +159,7 @@ pub enum Qr {
+     /// ([`crate::imex::BackupAcceptor`]).
+     AcceptBackup {
+         /// Iroh node address of the device waiting to receive.
+-        node_addr: iroh::NodeAddr,
++        node_addr: IrohNodeAddr,
+ 
+         /// Authentication token the sender must present.
+         auth_token: String,
+@@ -779,7 +789,7 @@ fn decode_backup2(qr: &str) -> Result<Qr> {
+         .split_once('&')
+         .context("Backup QR code has no separator")?;
+     let auth_token = auth_token.to_string();
+-    let node_addr = serde_json::from_str::<iroh::NodeAddr>(node_addr)
++    let node_addr = serde_json::from_str::<IrohNodeAddr>(node_addr)
+         .context("Invalid node addr in backup QR code")?;
+ 
+     Ok(Qr::Backup2 {
+@@ -807,7 +817,7 @@ fn decode_accept(qr: &str) -> Result<Qr> {
+         .split_once('&')
+         .context("Accept QR code has no separator")?;
+     let auth_token = auth_token.to_string();
+-    let node_addr = serde_json::from_str::<iroh::NodeAddr>(node_addr)
++    let node_addr = serde_json::from_str::<IrohNodeAddr>(node_addr)
+         .context("Invalid node addr in accept QR code")?;
+ 
+     Ok(Qr::AcceptBackup {
+-- 
+2.47.3
+
