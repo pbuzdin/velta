@@ -161,7 +161,7 @@ trips, so a change that adds one fails.
 | `send_webxdc_realtime_data`, `WebxdcRealtimeData` | webxdc realtime | at most 128 KB as a byte array | keep: the core has no binary API for it |
 | `parse_vcard`, `make_vcard` | vCard cards, identity export | KB-scale | keep |
 | `fetch_link_preview` (Tauri command) | link previews | at most 512 KB as a data URL | keep, capped |
-| Attachments, avatars, profile images | paths in JSON; bytes over `blobfile://` / `read_media_bytes` (Tauri), `/blob?p=` (PWA), `RpcShim.readBlob` (KMP) | — | already off JSON |
+| Attachments, avatars, profile images | paths in JSON; bytes over `blobfile://` / `read_media_bytes` (Tauri), `/blob?p=` (PWA), `RpcShim.readBlob` (KMP images) / `RpcShim.unsealFile` (KMP unsealed file) | — | already off JSON |
 
 ### Full-list fetches that remain (#1011)
 
