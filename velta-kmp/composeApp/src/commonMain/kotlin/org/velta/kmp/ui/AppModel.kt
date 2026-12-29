@@ -7,6 +7,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -3787,7 +3788,8 @@ class AppModel(
                     // Web statusLine: the header keeps the row's own bot flag.
                     chatHead = chatHead?.copy(lastSeen = contact.lastSeen)
                 } else {
-                    val count = if (head.kind == "channel" && !canPost) null else ids?.size ?: 0
+                    val validIds = ids?.filter { it > 9L || (it == 1L && type != "OutBroadcast") }
+                    val count = if (head.kind == "channel" && !canPost) null else validIds?.size ?: 0
                     chatHead = chatHead?.copy(memberCount = count, canPost = canPost)
                 }
             }
@@ -4310,6 +4312,7 @@ class AppModel(
         contactBotsError = null
         identities = emptyMap()
         chatMembers = emptyMap()
+        synchronized(memberLoadLock) { dirtyMemberChats.clear() }
         selfMentionAccount = 0L
         selfMentionMember = null
         senderNames = emptyMap()
@@ -7585,27 +7588,61 @@ class AppModel(
         screen = Screen.ChatList
     }
 
+    private val memberLoadLock = Any()
+    private val dirtyMemberChats = mutableSetOf<Long>()
+    private var memberLoadJob: Job? = null
+    private var memberLoadGen = 0L
+
     private fun loadChatMembers(chatId: Long) {
+        if (core == null || accountId == null) return
+        synchronized(memberLoadLock) {
+            dirtyMemberChats += chatId
+            if (memberLoadJob == null) {
+                val gen = ++memberLoadGen
+                val job = scope.launch(start = CoroutineStart.LAZY) { drainMemberLoads(gen) }
+                memberLoadJob = job
+                job.start()
+            }
+        }
+    }
+
+    private suspend fun drainMemberLoads(gen: Long) {
+        chatMembersLoading = true
+        try {
+            while (true) {
+                val next = synchronized(memberLoadLock) {
+                    dirtyMemberChats.firstOrNull()?.also { dirtyMemberChats.remove(it) }
+                } ?: break
+                loadChatMembersNow(next)
+            }
+        } finally {
+            synchronized(memberLoadLock) {
+                if (memberLoadGen == gen) {
+                    memberLoadJob = null
+                    chatMembersLoading = false
+                }
+            }
+        }
+    }
+
+    private suspend fun loadChatMembersNow(chatId: Long) {
         val veltaCore = core
         val id = accountId
         if (veltaCore == null || id == null) return
-        chatMembersLoading = true
-        scope.launch {
-            try {
-                val members = veltaCore.chatContactIds(id, chatId).mapNotNull { cid ->
-                    val c = runCatching { veltaCore.contact(id, cid) }.getOrNull() ?: return@mapNotNull null
-                    val name = contactDisplayName(c).ifBlank { return@mapNotNull null }
-                    val fpr = runCatching {
-                        identityFingerprintFromEncrInfo(veltaCore.contactEncryptionInfo(id, cid) ?: "")
-                    }.getOrNull()
-                    MentionMember(cid, name, fprCode(fpr), c.color, c.profileImage, fpr)
-                }
-                if (accountId == id) chatMembers = chatMembers + (chatId to members)
-            } catch (t: Throwable) {
-                println("velta-kmp: chat members for $chatId failed: $t")
-            } finally {
-                if (accountId == id) chatMembersLoading = false
+        try {
+            val members = veltaCore.chatContactIds(id, chatId).filter { it > 9L || it == 1L }.mapNotNull { cid ->
+                val c = runCatching { veltaCore.contact(id, cid) }.getOrNull() ?: return@mapNotNull null
+                val name = contactDisplayName(c).ifBlank { return@mapNotNull null }
+                val fpr = runCatching {
+                    identityFingerprintFromEncrInfo(veltaCore.contactEncryptionInfo(id, cid) ?: "")
+                }.getOrNull()
+                MentionMember(cid, name, fprCode(fpr), c.color, c.profileImage, fpr)
             }
+            if (accountId == id) chatMembers = chatMembers + (chatId to members)
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            println("velta-kmp: chat members for $chatId failed: $t")
         }
     }
 
@@ -8214,6 +8251,7 @@ class AppModel(
             "ChatEphemeralTimerModified" -> if (forCurrent) scheduleChatReload(chatId)
             "ChatModified" -> if (forCurrent) {
                 scheduleChatReload(chatId, head = chatId != null && (screen as? Screen.Chat)?.chatId == chatId)
+                if (chatId != null && (screen as? Screen.Profile)?.chatId == chatId) loadChatMembers(chatId)
                 scheduleChatReload(null, listOnly = true)
             }
             "ChatlistItemChanged" -> if (forCurrent) {
