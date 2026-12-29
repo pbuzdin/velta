@@ -35,7 +35,7 @@ import { installGlassComposer } from "./glass-composer.js";
 import { createNotifyQueue } from "./notify-queue.js";
 import { p2pAvailable, p2pEnabled, setP2pEnabled, applyP2pSeal, p2pSealOn, pairNearbyFlow, showInviteModal, addContact, showCreateGroupModal, showAddMembersModal } from "./p2p.js";
 import { withLocalChat, hubModel, renameDevice, removePeer, dismissLocalGroup, groupRename, groupRemoveMember, peerGroupImpact, groupActionsModel, groupMemberHint, removePeerImpactText, lcQueueItems, retryQueuedItem, cancelQueuedItem } from "./local-chat.js";
-import { timeAgo, formatBytes, timeTag } from "./format.js";
+import { timeAgo, formatBytes, timeTag, afterTouchHold } from "./format.js";
 import { openInAppBrowser } from "./inapp-browser.js";
 import { dontKillMyAppUrl, makerLabel, shouldAskBattery, rememberBatteryAnswer } from "./battery-prompt.js";
 // Fix 5 (startup): rarely used features load on first use via import().
@@ -3005,6 +3005,9 @@ function hydrateChatItems(ids) {
 function wireChatListDelegation(list) {
   if (!list?.addEventListener) return;
   const rowOf = e => e.target?.closest?.("velta-chat-item");
+  // On touch the menu opens when the long-pressing finger lifts (see
+  // afterTouchHold): shown mid-gesture, the popover was closed by the lift.
+  const whenReleased = afterTouchHold(list);
   list.addEventListener("click", e => {
     const item = rowOf(e);
     if (item) openChat(Number(item.getAttribute("chat-id")));
@@ -3017,7 +3020,8 @@ function wireChatListDelegation(list) {
     const current = state.chats.find(c => c.id === Number(item.getAttribute("chat-id")));
     // #682: a stub in state.chats carries no flags — the mounted row's own
     // data is the fresh one then.
-    chatContextMenu(current && !current.ghost ? current : item.chat, e.clientX, e.clientY);
+    const chat = current && !current.ghost ? current : item.chat;
+    whenReleased(e, () => chatContextMenu(chat, e.clientX, e.clientY));
   });
 }
 wireChatListDelegation($("chat-list"));
@@ -4953,7 +4957,7 @@ function openProfileManagement() {
   body.innerHTML = `
     <div class="pm-tabs" data-tabs>
       <button type="button" class="pm-tab active" data-tab="add">${escapeHtml(t("Add profile"))}</button>
-      <button type="button" class="pm-tab" data-tab="device">${escapeHtml(t("Second device"))}</button>
+      ${tauriInvoke() ? `<button type="button" class="pm-tab" data-tab="device">${escapeHtml(t("Second device"))}</button>` : ""}
       <button type="button" class="pm-tab" data-tab="export">${escapeHtml(t("Export backup"))}</button>
       ${canImport ? `<button type="button" class="pm-tab" data-tab="import">${escapeHtml(t("Import backup"))}</button>` : ""}
       <button type="button" class="pm-tab" data-tab="delete" style="color:var(--danger)">${escapeHtml(t("Delete profile"))}</button>
@@ -5025,9 +5029,10 @@ function openProfileManagement() {
       <p class="p2p-hint">${escapeHtml(t("Move this profile to a new device, or receive a profile from another one. Both devices must be on the same network."))}</p>
       <div class="pm-actions pm-col">
         <button type="button" class="btn-text btn-primary" data-old>${escapeHtml(t("Show QR on this device"))}</button>
-        <button type="button" class="btn-text" data-recv>${escapeHtml(t("Show a QR to receive a profile"))}</button>
+        ${tauriInvoke() ? `<button type="button" class="btn-text" data-recv>${escapeHtml(t("Show a QR to receive a profile"))}</button>` : ""}
         <button type="button" class="btn-text" data-new>${escapeHtml(t("Receive a profile on this device…"))}</button>
       </div>
+      ${tauriInvoke() ? `
       <div data-lan-box style="margin-top:12px;border-top:1px solid var(--hairline);padding-top:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">
           <span class="pm-hint" style="font-weight:600;margin:0">${escapeHtml(t("Send to a nearby device with a 6-digit code"))}</span>
@@ -5036,6 +5041,7 @@ function openProfileManagement() {
         <p class="pm-hint" data-lan-hint style="margin:0 0 8px"></p>
         <div data-lan-devices></div>
       </div>
+      ` : ""}
       <div data-transfer-pane></div>
     </div>
     <div class="pm-pane" data-pane="export" hidden>
@@ -5394,7 +5400,7 @@ function openProfileManagement() {
   };
   // Poll timer always runs once started, so a failed initial start still recovers.
   const ensureLanPoll = () => {
-    if (lanTimer) return;
+    if (lanTimer || !tauriInvoke()) return;
     lanTimer = setInterval(async () => {
       if (modalClosed || panes.device.hidden || lanBusy) return;
       const inv = tauriInvoke();
@@ -5409,18 +5415,19 @@ function openProfileManagement() {
     }, 1200);
   };
   const startLanScan = async () => {
+    const inv = tauriInvoke();
+    if (!inv) return;
     ensureLanPoll();
     renderLanDevices();
-    const inv = tauriInvoke();
-    if (!inv || !state.account?.configured || !core.sendBackup) return;
+    if (!state.account?.configured || !core.sendBackup) return;
     try { lanDevices = await inv("transfer_lan_scan_start") || []; } catch {}
     if (modalClosed) return;
     renderLanDevices();
   };
   lanBox?.querySelector("[data-lan-rescan]")?.addEventListener("click", async () => {
-    if (lanBusy) return;
     const inv = tauriInvoke();
-    if (inv) await inv("transfer_lan_scan_stop").catch(() => {});
+    if (lanBusy || !inv) return;
+    await inv("transfer_lan_scan_stop").catch(() => {});
     lanDevices = [];
     if (lanTimer) { clearInterval(lanTimer); lanTimer = null; }
     renderLanDevices();
@@ -5554,7 +5561,7 @@ function openProfileManagement() {
       });
     });
   }
-  panes.device.querySelector("[data-recv]").addEventListener("click", () => {
+  panes.device.querySelector("[data-recv]")?.addEventListener("click", () => {
     if (!accountIsCurrent(epoch)) return;
     // Own sheet. Account switch inside beginAcceptBackup closes this modal.
     showReceiveQr(epoch);
@@ -7132,7 +7139,6 @@ function openPrivacySecurity() {
       <div class="pm-actions">
         <button type="button" class="btn-primary" data-storage-convert hidden>${escapeHtml(t("Convert to upstream-compatible storage"))}</button>
         <button type="button" class="btn-text" data-storage-cancel hidden>${escapeHtml(t("Cancel"))}</button>
-        <button type="button" class="btn-text" data-storage-opt-in hidden>${escapeHtml(t("Switch to Velta-only encrypted storage"))}</button>
       </div>
     </div>
     <div class="ps-storage-card" data-legacy-box hidden>
@@ -7187,7 +7193,6 @@ function openPrivacySecurity() {
     const progEl = storageBox.querySelector("[data-storage-progress]");
     const convertBtn = storageBox.querySelector("[data-storage-convert]");
     const cancelBtn = storageBox.querySelector("[data-storage-cancel]");
-    const optInBtn = storageBox.querySelector("[data-storage-opt-in]");
     const legacyDesc = legacyBox.querySelector("[data-legacy-desc]");
     const legacyDelBtn = legacyBox.querySelector("[data-legacy-delete]");
     const fmtBytes = (n) => {
@@ -7210,7 +7215,6 @@ function openPrivacySecurity() {
           : t("Velta-only encrypted storage — moving this profile to another client requires backup/restore migration. Velta still supports and opens this profile.");
         // Plaintext storage destination is retired (#916); backend refuses it too.
         convertBtn.hidden = true;
-        optInBtn.hidden = !isStd;
         if (applockBoxEl) applockBoxEl.hidden = isStd;
         if (st.legacy && st.legacy.exists) {
           legacyBox.hidden = false;
@@ -7249,20 +7253,6 @@ function openPrivacySecurity() {
     cancelBtn.addEventListener("click", () => {
       storageShell("cancel_storage_migration").catch(() => {});
       progEl.textContent = t("Cancelling… original profiles will remain untouched.");
-    });
-    optInBtn.addEventListener("click", async () => {
-      if (!window.confirm(t("Switch to Velta-only encrypted storage? Moving an encrypted profile to another client requires backup/restore migration."))) return;
-      optInBtn.disabled = true;
-      try {
-        await storageShell("set_storage_mode_encrypted");
-        toast(t("Switched to Velta-only encrypted storage."), 5000);
-        await refreshStorage();
-        setTimeout(() => location.reload(), 600);
-      } catch (err) {
-        errToast(String(err?.message || err), 8000);
-      } finally {
-        optInBtn.disabled = false;
-      }
     });
     legacyDelBtn.addEventListener("click", async () => {
       if (!window.confirm(t("Permanently delete the old Velta-only encrypted profiles? Only do this after verifying your messages, attachments, and keys in standard storage."))) return;
@@ -7767,7 +7757,7 @@ function showSplash() {
       <p class="splash-tag">${escapeHtml(t("End-to-end encrypted messaging built on Delta Chat — no phone number, no central server. Pick how to set up your profile:"))}</p>
       <div class="splash-actions" data-actions>
         <button class="btn-primary splash-btn" data-create type="button">${escapeHtml(t("Create an account"))}</button>
-        <button class="btn-text splash-btn" data-recv type="button">${escapeHtml(t("Show a QR to receive a profile"))}</button>
+        ${tauriInvoke() ? `<button class="btn-text splash-btn" data-recv type="button">${escapeHtml(t("Show a QR to receive a profile"))}</button>` : ""}
         <button class="btn-text splash-btn" data-second type="button">${escapeHtml(t("Add as a second device…"))}</button>
         ${tauriInvoke() || (!window.__TAURI__ && !window.VeltaBridge && (window.VELTA_PWA?.wasmCore || localStorage.getItem("velta-wasm") === "1")) ? `<button class="btn-text splash-btn" data-restore type="button">${escapeHtml(t("Restore from a backup…"))}</button>` : ""}
         ${identityBackupAvailable() ? `<button class="btn-text splash-btn" data-identity-restore type="button">${escapeHtml(t("Restore an identity backup…"))}</button>` : ""}
@@ -8788,7 +8778,10 @@ async function callPeerInfo(chatId) {
 // An unresolvable chat is allowed (the offer rings); see callAllowedForChatId.
 function callAllowed(chatId) {
   return callAllowedForChatId(chatId, {
-    loaded: id => state.chats.find(item => item.id === id),
+    loaded: id => {
+      const item = state.chats.find(item => item.id === id);
+      return item && !item.ghost ? item : undefined;
+    },
     lookup: id => core.getChat?.(id),
   });
 }
@@ -8801,7 +8794,7 @@ async function boot() {
     calls = initCalls(core, { notify: (msg) => toast(msg, 4500), peerInfo: callPeerInfo, canCall: callAllowed });
     window.addEventListener("velta-call-policy-changed", () => {
       if (state.activeChatId != null) {
-        const chat = state.chats.find(item => item.id === state.activeChatId);
+        const chat = activeChat();
         if (chat) {
           const allowed = callAllowedForChat(chat);
           $("btn-call").hidden = !allowed;

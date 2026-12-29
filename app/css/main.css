@@ -1828,7 +1828,7 @@ html[data-theme="brutal"] .msg-row.out .reaction-chip-note { color: var(--nb-mai
 .msg-react-note {
   width: 100%; box-sizing: border-box;
   font: inherit; font-size: 13px; color: var(--text);
-  background: var(--bg-input); border: 1px solid var(--border);
+  background: var(--bg-hover); border: 1px solid var(--border);
   border-radius: 8px; padding: 6px 10px; outline: none;
 }
 .msg-react-note:focus { border-color: var(--accent); }
@@ -2039,7 +2039,7 @@ html[data-theme="brutal"] .msg-row.out .reaction-chip-note { color: var(--nb-mai
 .media-preview .icon-btn { margin-left: auto; }
 /* Velta Dash pre-send route (#470): which way the attachment will go.
    Same tokens as .media-preview-name / .xfer-state (AA on the composer). */
-.media-route { font-size: var(--fs-2); color: var(--text-dim); max-width: 100%; }
+.media-route { font-size: 12.5px; color: var(--text-dim); max-width: 100%; }
 .media-route[data-route="blocked"] { color: var(--text); font-weight: 600; }
 /* Busy ring for every Dash wait (#470): the route check and the offer in the
    composer, waiting for the sender / fetching on a received card, and Send
@@ -2485,7 +2485,7 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   box-shadow: 0 0 0 2px var(--bg-sidebar), 0 0 0 4px var(--text);
 }
 .ca-swatch input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 5px; }
-.ca-custom { background: var(--ca-rainbow); } /* set from PRESETS in ui.js */
+.ca-custom { background: var(--ca-rainbow, var(--accent)); } /* set from PRESETS in ui.js */
 .ca-custom input[type="color"] {
   -webkit-appearance: none; appearance: none; position: absolute; inset: 4px;
   width: calc(100% - 8px); height: calc(100% - 8px); padding: 0; margin: 0;
@@ -4316,7 +4316,7 @@ html[data-theme="brutal"] .bar-btn.bar-accent {
 .relay-off-chip {
   display: inline-block; margin-inline-start: 4px; padding: 1px 8px;
   border-radius: 999px; border: 1px solid var(--border);
-  color: var(--muted); font-size: 11px; vertical-align: middle;
+  color: var(--text-dim); font-size: 11px; vertical-align: middle;
 }
 .relay-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .relay-addr { font-weight: 600; overflow-wrap: anywhere; }
@@ -4384,7 +4384,7 @@ html[data-theme="brutal"] .bar-btn.bar-accent {
 .member-search .text-field { flex: 1; min-width: 0; }
 .member-scroll { position: relative; }
 .member-row { display: flex; align-items: center; gap: 10px; padding: 0 6px; box-sizing: border-box; cursor: pointer; border-radius: 8px; }
-.member-row:hover { background: var(--hover); }
+.member-row:hover { background: var(--bg-hover); }
 .member-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .member-row velta-avatar { flex: 0 0 auto; }
 .member-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }

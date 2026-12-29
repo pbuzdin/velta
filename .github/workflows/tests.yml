@@ -131,17 +131,30 @@ jobs:
         run: node scripts/${{ matrix.test }}
 
   # Preserve the existing required-check context after splitting browser
-  # coverage into parallel jobs. A PR stays blocked until JavaScript and all browser jobs pass;
-  # a browser skip (no app/ or scripts/ changes) counts as passing.
+  # coverage into parallel jobs. A PR stays blocked until all four jobs pass;
+  # a browser skip (no app/ or scripts/ changes) counts as passing, but only
+  # when the `changes` path filter actually succeeded: if `changes` fails or
+  # is cancelled its output is empty, `browser` skips, and without this check
+  # the gate would report green. `changes` runs on pull_request only, so its
+  # skip is accepted on master pushes and manual dispatches.
   javascript-and-browser:
     if: always()
-    needs: [javascript, browser]
+    needs: [changes, javascript, browser]
     runs-on: ubuntu-latest
     steps:
       - name: Require JavaScript and browser suites
         env:
+          EVENT: ${{ github.event_name }}
+          CHANGES: ${{ needs.changes.result }}
           JAVASCRIPT: ${{ needs.javascript.result }}
           BROWSER: ${{ needs.browser.result }}
         run: |
           [ "$JAVASCRIPT" = success ] || { echo "::error::JavaScript suite: $JAVASCRIPT"; exit 1; }
+          if [ "$CHANGES" != success ]; then
+            if [ "$CHANGES" = skipped ] && [ "$EVENT" != pull_request ]; then
+              echo "Path filter skipped on $EVENT (expected)."
+            else
+              echo "::error::Path filter (changes): $CHANGES on $EVENT"; exit 1
+            fi
+          fi
           [ "$BROWSER" = success ] || [ "$BROWSER" = skipped ] || { echo "::error::Browser matrix: $BROWSER"; exit 1; }

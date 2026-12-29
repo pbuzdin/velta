@@ -69,6 +69,22 @@ object RpcShim {
      */
     external fun readBlob(path: String): ByteArray?
 
+    /**
+     * Stream a blob (VLTA-sealed or plaintext) to file [dst]. Decrypts chunk
+     * by chunk in native code — no whole-file byte array and no [readBlob]
+     * 32 MiB cap. Native writes via a temp file and renames only after a
+     * verified full read, so [dst] never holds a partial decrypt. False when
+     * unreadable or sealed under an absent/wrong session key.
+     */
+    external fun unsealBlobToFile(src: String, dst: String): Boolean
+
+    /** Safe [unsealBlobToFile] entry: also false when shim unavailable or symbol missing. */
+    fun unsealFile(src: String, dst: String): Boolean = try {
+        if (available) unsealBlobToFile(src, dst) else false
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
     @Volatile
     private var running = false
 

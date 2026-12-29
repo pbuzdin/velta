@@ -1911,21 +1911,28 @@ class AppModel(
         val client = RpcClient(
             spawned,
             log = { line -> println("velta-kmp: $line") },
-            onDead = { onCoreDead() },
+            // A dead core reports twice (the RPC reader and, a few failed
+            // polls later, its event loop). Once a reconnect has attached a new
+            // core, the old one's late report must not kill the new session.
+            onDead = { onCoreDead(expectedTransport = spawned) },
         )
         val veltaCore = VeltaCore(client)
         core = veltaCore
         veltaCore.startEventLoop(
             scope,
             onEvent = { event -> handleEvent(event) },
-            onStopped = { onCoreDead() },
+            onStopped = { onCoreDead(expectedCore = veltaCore) },
         )
         return veltaCore
     }
 
     /** The RPC connection died on its own (core gone, socket closed): release
      * the UI so the app degrades visibly, then try one self-heal reconnect. */
-    private fun onCoreDead() {
+    private fun onCoreDead(expectedTransport: RpcTransport? = null, expectedCore: VeltaCore? = null) {
+        // Identity check lives inside onCoreDead right before clearing the
+        // slots, so there is no check-then-act gap back in the callback.
+        if (expectedTransport != null && (core == null || transport !== expectedTransport)) return
+        if (expectedCore != null && core !== expectedCore) return
         if (storageSwap || !connected || locked) return // locked = deliberate stop
         connected = false
         core = null
@@ -7316,7 +7323,7 @@ class AppModel(
         if (storageBusy) return
         if (blockAccountOp()) return
         if (!platform.storageConvertSupported()) {
-            storageError = "Plaintext storage mode is retired — Velta keeps profiles encrypted."
+            storageError = L.t("Plaintext storage mode is retired — Velta keeps profiles encrypted.")
             return
         }
         val veltaCore = core ?: return
@@ -7337,27 +7344,27 @@ class AppModel(
                     val info = veltaCore.accountInfo(id)
                     if (info.configured) id to (info.addr ?: "") else null
                 }
-                if (configured.isEmpty()) error("No configured profile to convert.")
+                if (configured.isEmpty()) error(L.t("No configured profile to convert."))
                 platform.clearStorageStaging()
-                val staging = platform.storageStagingDir() ?: error("This install cannot convert in place.")
+                val staging = platform.storageStagingDir() ?: error(L.t("This install cannot convert in place."))
                 storageCancelable = true
                 val tars = mutableListOf<Pair<String, String>>()
                 for ((index, pair) in configured.withIndex()) {
                     if (storageCancel) error("cancelled")
                     val (id, addr) = pair
                     storageExportId = id
-                    storageProgress = "Exporting profile ${index + 1} of ${configured.size}"
+                    storageProgress = L.t("Exporting profile {n} of {total}").replace("{n}", (index + 1).toString()).replace("{total}", configured.size.toString())
                     runCatching { veltaCore.stopIo(id) }
                     stoppedIo += id
                     veltaCore.exportBackup(id, staging)
                     val tar = platform.takeNewestBackup(staging, index)
-                        ?: error("Export produced no backup.")
+                        ?: error(L.t("Export produced no backup."))
                     tars += addr to tar
                 }
                 storageExportId = null
                 storageCancelable = false
                 if (storageCancel) error("cancelled")
-                storageProgress = "Switching to standard storage…"
+                storageProgress = L.t("Switching to standard storage…")
                 storageSwap = true
                 connected = false
                 platform.holdStorageRecovery(true)
@@ -7378,10 +7385,10 @@ class AppModel(
                         delay(100)
                     }
                 }
-                if (!parkedOk) error("Could not move the encrypted profiles aside.")
+                if (!parkedOk) error(L.t("Could not move the encrypted profiles aside."))
                 parked = true
                 val spawned = platform.spawnRpcServerWithKey(platform.accountsDir(), "")
-                    ?: error("Could not start standard storage.")
+                    ?: error(L.t("Could not start standard storage."))
                 val fresh = attachCore(spawned)
                 connected = true
                 for ((addr, path) in tars) {
@@ -7389,15 +7396,15 @@ class AppModel(
                     fresh.importBackup(newId, path)
                     val info = fresh.accountInfo(newId)
                     if (!info.configured || !importedAddrMatches(addr, info.addr)) {
-                        error("Imported profile does not match the backup.")
+                        error(L.t("Imported profile does not match the backup."))
                     }
                 }
                 if (!platform.writeStorageMode(STORAGE_MODE_STANDARD)) {
-                    error("Could not record standard storage.")
+                    error(L.t("Could not record standard storage."))
                 }
                 committed = true
                 if (!platform.archiveParkedAccounts()) {
-                    storageError = "Converted. Restart Velta to finish saving the old encrypted profiles."
+                    storageError = L.t("Converted. Restart Velta to finish saving the old encrypted profiles.")
                 }
                 platform.clearStorageStaging()
                 platform.holdStorageRecovery(false)
@@ -7428,11 +7435,11 @@ class AppModel(
                     storageError = null
                     showToast(L.t("Cancelling… original profiles will remain untouched."))
                 } else if (storageError == null) {
-                    val detail = t.message ?: "Conversion failed."
-                    storageError = if (committed) detail else "$detail The encrypted profiles were kept."
+                    val detail = t.message ?: L.t("Conversion failed.")
+                    storageError = if (committed) detail else L.t("{detail} The encrypted profiles were kept.").replace("{detail}", detail)
                     showToast(storageError ?: detail, 8000)
                 } else {
-                    showToast(storageError ?: "Conversion failed.", 8000)
+                    showToast(storageError ?: L.t("Conversion failed."), 8000)
                 }
                 if (committed) {
                     // Marker is already standard. A failed resume must not roll the new tree back.
@@ -7473,7 +7480,7 @@ class AppModel(
         if (blockAccountOp()) return
         if (!platform.storageOptInSupported()) return
         if (!platform.writeStorageMode(STORAGE_MODE_ENCRYPTED)) {
-            storageError = "Could not switch storage mode."
+            storageError = L.t("Could not switch storage mode.")
             return
         }
         storageError = null
@@ -7497,7 +7504,7 @@ class AppModel(
             val deleted = withContext(Dispatchers.IO) { platform.deleteLegacyEncrypted() }
             storageBusy = false
             if (!deleted) {
-                storageError = "Could not delete the old encrypted profiles."
+                storageError = L.t("Could not delete the old encrypted profiles.")
                 return@launch
             }
             storageError = null
@@ -7745,9 +7752,35 @@ class AppModel(
                 loadedFromIdx = from
                 hasMoreMessages = from > 0
                 loadingOlder = false
-                pendingPrependCount = older.size
-                // Page-before-window prepend: sort the page only (#507).
-                chatMessages = older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages
+                // The guard drops before pendingPrependCount shows, so a scroll
+                // can start the next page while this one is not prepended yet.
+                // Merge under the prepend lock and skip rows already there, so
+                // whichever page lands second keeps the other's rows (#511).
+                val sortedOlder = older.sortedBy { it.sortTimestamp ?: it.timestamp }
+                synchronized(prependLock) {
+                    val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
+                    val fresh = sortedOlder.filter { it.id !in loadedIds }
+                    // Page-before-window prepend: sort the page only (#507).
+                    if (fresh.isNotEmpty()) {
+                        // A later (even older) page may already sit in front:
+                        // insert before the first row newer than this page.
+                        val current = chatMessages
+                        val newest = fresh.last()
+                        fun key(m: MessageObject) = m.sortTimestamp ?: m.timestamp
+                        var at = current.indexOfFirst {
+                            key(it) > key(newest) || (key(it) == key(newest) && it.id > newest.id)
+                        }
+                        if (at < 0) {
+                            val last = current.lastOrNull()
+                            at = if (last != null && (key(newest) > key(last) || (key(newest) == key(last) && newest.id > last.id))) current.size else 0
+                        }
+                        // Only rows inserted at index 0 shift the visible index
+                        // by their count; an empty page leaves any pending
+                        // count from an earlier prepend for the UI to consume.
+                        if (at == 0) pendingPrependCount += fresh.size
+                        chatMessages = current.subList(0, at) + fresh + current.subList(at, current.size)
+                    }
+                }
                 watchDash(older, current.chatId, current.isGroup)
                 if (current.isGroup) loadSenderNames(veltaCore, id, older)
             } catch (t: Throwable) {
