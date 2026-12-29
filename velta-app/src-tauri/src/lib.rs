@@ -455,6 +455,9 @@ async fn unlock_with_pin(app: tauri::AppHandle, pin: String) -> Result<(), Strin
     }
     #[cfg(not(target_os = "android"))]
     {
+    // Await the boot spawn + lock publication: a fast PIN entry must never
+    // respawn keyed before the boot's keyless spawn / velta-db-locked emit.
+    wait_desktop_boot_done().await;
     let data_dir = accounts_dir(&app);
     let raw = {
         let data_dir = data_dir.clone();
@@ -498,7 +501,6 @@ async fn lock_now(app: tauri::AppHandle) -> Result<(), String> {
     if hello && db_key::pin_locked(&dir) {
         status["pin"] = serde_json::json!(true);
     }
-    *DB_LOCK_STATUS.lock().unwrap() = Some(status.clone());
     // #178 phase 5: the thumbnail cache is a flat gallery of derived
     // plaintext images — it must not sit at rest while the session is
     // locked; it regenerates on demand after the unlock reload.
@@ -516,6 +518,7 @@ async fn lock_now(app: tauri::AppHandle) -> Result<(), String> {
         state.close().await;
     }
     sidecar::spawn_sidecar(&app, None, false);
+    *DB_LOCK_STATUS.lock().unwrap() = Some(status.clone());
     app.emit("velta-db-locked", status).ok();
     Ok(())
     }
@@ -586,6 +589,8 @@ async fn clear_db_hello(app: tauri::AppHandle) -> Result<(), String> {
 async fn unlock_with_hello(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(windows)]
     {
+        // Same boot-spawn race as unlock_with_pin: never respawn before boot.
+        wait_desktop_boot_done().await;
         let data_dir = accounts_dir(&app);
         let identity = app.config().identifier.clone();
         let raw = tauri::async_runtime::spawn_blocking(move || {
@@ -5145,6 +5150,29 @@ enum DesktopBoot {
     Failed,
 }
 
+/// Desktop boot thread finished its sidecar spawn AND published
+/// `DB_LOCK_STATUS` / emitted `velta-db-locked` (or exited early via
+/// `BootGuard`). Distinct from `DesktopBoot::Ready`, which is set inside
+/// `spawn_sidecar` before the lock status is published: an unlock command that
+/// waited only on `Ready` could still finish before the lock publication.
+#[cfg(not(target_os = "android"))]
+fn desktop_boot_done_tx() -> &'static tokio::sync::watch::Sender<bool> {
+    static TX: std::sync::OnceLock<tokio::sync::watch::Sender<bool>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| tokio::sync::watch::channel(false).0)
+}
+
+#[cfg(not(target_os = "android"))]
+fn mark_desktop_boot_done() {
+    // send_replace stores even with zero subscribers (never send).
+    let _ = desktop_boot_done_tx().send_replace(true);
+}
+
+#[cfg(not(target_os = "android"))]
+async fn wait_desktop_boot_done() {
+    let mut rx = desktop_boot_done_tx().subscribe();
+    let _ = rx.wait_for(|done| *done).await;
+}
+
 /// Held by the desktop boot thread. However that thread ends (return, panic
 /// in `db_key::startup`, ...), the page's `rpc()` must not wait on a state
 /// nobody will advance: `Starting` -> `Failed` (no sidecar was ever spawned),
@@ -5166,6 +5194,22 @@ impl Drop for BootGuard {
             }
             _ => false,
         });
+        mark_desktop_boot_done();
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod desktop_boot_done_tests {
+    use super::{desktop_boot_done_tx, mark_desktop_boot_done, wait_desktop_boot_done};
+
+    #[tokio::test]
+    async fn mark_done_stores_with_zero_subscribers_and_releases_late_waiters() {
+        assert_eq!(desktop_boot_done_tx().receiver_count(), 0, "no receivers before mark: send would drop it");
+        mark_desktop_boot_done();
+        assert!(*desktop_boot_done_tx().subscribe().borrow());
+        tokio::time::timeout(std::time::Duration::from_millis(200), wait_desktop_boot_done())
+            .await
+            .expect("late wait_desktop_boot_done must not block");
     }
 }
 
@@ -7131,7 +7175,6 @@ pub fn run() {
                         if hello && db_key::pin_locked(&accounts) {
                             status["pin"] = serde_json::json!(true);
                         }
-                        *DB_LOCK_STATUS.lock().unwrap() = Some(status.clone());
                         lock_event = Some(status);
                     }
                     if db_key.is_some() {
@@ -7141,10 +7184,12 @@ pub fn run() {
                     }
                     crate::store_seal::set_app_locked(app_locked);
                     sidecar::spawn_sidecar(&app_handle, db_key, true);
-                    // The lock screen goes up only after the boot spawn: a PIN /
-                    // Hello unlock tapped before it would respawn the sidecar
-                    // while the boot spawn was still running.
+                    // Publish and emit the lock screen only after the boot spawn:
+                    // an early DB_LOCK_STATUS let a PIN unlock race and then get
+                    // overwritten by this spawn / velta-db-locked. mark_desktop_boot_done
+                    // runs after this in BootGuard::drop, which unlock awaits.
                     if let Some(status) = lock_event {
+                        *DB_LOCK_STATUS.lock().unwrap() = Some(status.clone());
                         app_handle.emit("velta-db-locked", status).ok();
                     }
                     // Start Loop AFTER spawn_sidecar sets ATTACHMENT_KEY so its
