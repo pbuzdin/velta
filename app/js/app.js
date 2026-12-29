@@ -4957,7 +4957,7 @@ function openProfileManagement() {
   body.innerHTML = `
     <div class="pm-tabs" data-tabs>
       <button type="button" class="pm-tab active" data-tab="add">${escapeHtml(t("Add profile"))}</button>
-      <button type="button" class="pm-tab" data-tab="device">${escapeHtml(t("Second device"))}</button>
+      ${tauriInvoke() ? `<button type="button" class="pm-tab" data-tab="device">${escapeHtml(t("Second device"))}</button>` : ""}
       <button type="button" class="pm-tab" data-tab="export">${escapeHtml(t("Export backup"))}</button>
       ${canImport ? `<button type="button" class="pm-tab" data-tab="import">${escapeHtml(t("Import backup"))}</button>` : ""}
       <button type="button" class="pm-tab" data-tab="delete" style="color:var(--danger)">${escapeHtml(t("Delete profile"))}</button>
@@ -5029,9 +5029,10 @@ function openProfileManagement() {
       <p class="p2p-hint">${escapeHtml(t("Move this profile to a new device, or receive a profile from another one. Both devices must be on the same network."))}</p>
       <div class="pm-actions pm-col">
         <button type="button" class="btn-text btn-primary" data-old>${escapeHtml(t("Show QR on this device"))}</button>
-        <button type="button" class="btn-text" data-recv>${escapeHtml(t("Show a QR to receive a profile"))}</button>
+        ${tauriInvoke() ? `<button type="button" class="btn-text" data-recv>${escapeHtml(t("Show a QR to receive a profile"))}</button>` : ""}
         <button type="button" class="btn-text" data-new>${escapeHtml(t("Receive a profile on this device…"))}</button>
       </div>
+      ${tauriInvoke() ? `
       <div data-lan-box style="margin-top:12px;border-top:1px solid var(--hairline);padding-top:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">
           <span class="pm-hint" style="font-weight:600;margin:0">${escapeHtml(t("Send to a nearby device with a 6-digit code"))}</span>
@@ -5040,6 +5041,7 @@ function openProfileManagement() {
         <p class="pm-hint" data-lan-hint style="margin:0 0 8px"></p>
         <div data-lan-devices></div>
       </div>
+      ` : ""}
       <div data-transfer-pane></div>
     </div>
     <div class="pm-pane" data-pane="export" hidden>
@@ -5398,7 +5400,7 @@ function openProfileManagement() {
   };
   // Poll timer always runs once started, so a failed initial start still recovers.
   const ensureLanPoll = () => {
-    if (lanTimer) return;
+    if (lanTimer || !tauriInvoke()) return;
     lanTimer = setInterval(async () => {
       if (modalClosed || panes.device.hidden || lanBusy) return;
       const inv = tauriInvoke();
@@ -5413,18 +5415,19 @@ function openProfileManagement() {
     }, 1200);
   };
   const startLanScan = async () => {
+    const inv = tauriInvoke();
+    if (!inv) return;
     ensureLanPoll();
     renderLanDevices();
-    const inv = tauriInvoke();
-    if (!inv || !state.account?.configured || !core.sendBackup) return;
+    if (!state.account?.configured || !core.sendBackup) return;
     try { lanDevices = await inv("transfer_lan_scan_start") || []; } catch {}
     if (modalClosed) return;
     renderLanDevices();
   };
   lanBox?.querySelector("[data-lan-rescan]")?.addEventListener("click", async () => {
-    if (lanBusy) return;
     const inv = tauriInvoke();
-    if (inv) await inv("transfer_lan_scan_stop").catch(() => {});
+    if (lanBusy || !inv) return;
+    await inv("transfer_lan_scan_stop").catch(() => {});
     lanDevices = [];
     if (lanTimer) { clearInterval(lanTimer); lanTimer = null; }
     renderLanDevices();
@@ -5558,7 +5561,7 @@ function openProfileManagement() {
       });
     });
   }
-  panes.device.querySelector("[data-recv]").addEventListener("click", () => {
+  panes.device.querySelector("[data-recv]")?.addEventListener("click", () => {
     if (!accountIsCurrent(epoch)) return;
     // Own sheet. Account switch inside beginAcceptBackup closes this modal.
     showReceiveQr(epoch);
@@ -7754,7 +7757,7 @@ function showSplash() {
       <p class="splash-tag">${escapeHtml(t("End-to-end encrypted messaging built on Delta Chat — no phone number, no central server. Pick how to set up your profile:"))}</p>
       <div class="splash-actions" data-actions>
         <button class="btn-primary splash-btn" data-create type="button">${escapeHtml(t("Create an account"))}</button>
-        <button class="btn-text splash-btn" data-recv type="button">${escapeHtml(t("Show a QR to receive a profile"))}</button>
+        ${tauriInvoke() ? `<button class="btn-text splash-btn" data-recv type="button">${escapeHtml(t("Show a QR to receive a profile"))}</button>` : ""}
         <button class="btn-text splash-btn" data-second type="button">${escapeHtml(t("Add as a second device…"))}</button>
         ${tauriInvoke() || (!window.__TAURI__ && !window.VeltaBridge && (window.VELTA_PWA?.wasmCore || localStorage.getItem("velta-wasm") === "1")) ? `<button class="btn-text splash-btn" data-restore type="button">${escapeHtml(t("Restore from a backup…"))}</button>` : ""}
         ${identityBackupAvailable() ? `<button class="btn-text splash-btn" data-identity-restore type="button">${escapeHtml(t("Restore an identity backup…"))}</button>` : ""}
