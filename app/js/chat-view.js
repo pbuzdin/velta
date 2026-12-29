@@ -848,6 +848,12 @@ export function gestureSkipTarget(target) {
 const COVERED_VIEWTYPES = new Set(["image", "gif", "sticker", "video", "audio", "voice", "webxdc", "file", "vcard"]);
 const hasAttachmentMetadata = (m) => !!(m.filePath || m.fileName || m.fileMime || m.fileSize > 0);
 
+// Canonical chat chronology matching core's `ORDER BY timestamp, id`.
+// Core #479 ("Sync latest messages first") can deliver an older message with a
+// higher SQLite id than messages already on screen, so live merges must order
+// by (ts, id) rather than assuming higher id means newer.
+const cmpMsgChrono = (a, b) => (a.ts - b.ts) || (a.id - b.id);
+
 export class ChatView {
   constructor(core, { onChatsChanged, onForward, onOpenChat, onBack }) {
     this.core = core;
@@ -1620,7 +1626,8 @@ export class ChatView {
     // whole batch at once would push it past the threshold). Read before
     // the insert so the scroller re-measure is the only layout write.
     const wasNearBottom = this._nearBottom();
-    this._insertItems(this._annotateMessages(order.map(e => e.msg), this._lastMsgItem()?.dayKey ?? null));
+    const inserted = this._mergeChronoMessages(order.map(e => e.msg));
+    if (!inserted.length) return;
     this._setVsItems();
     // Follow down only when already near the tail (#71).
     if (wasNearBottom) {
@@ -1708,8 +1715,6 @@ export class ChatView {
     // A partial window must catch up contiguously, not diff an unrelated tail.
     if (this.hasNewer) { await this._loadNewer(); return; }
     const reload = ++session.reload;
-    let maxId = 0;
-    for (const it of this.items) if (it.type === "msg" && it.msg.id > maxId) maxId = it.msg.id;
     // A live msg-updated during this await is newer than the snapshot.
     // Applying the snapshot anyway puts an older percent back, or wipes the
     // file path the message event just set (the receive card then offers a
@@ -1720,17 +1725,19 @@ export class ChatView {
       ({ messages } = await this.core.getMessages(session.chatId, { limit: 40, fresh }));
     } catch { return; }
     if (!this._isCurrent(session) || session.reload !== reload) return;
-    const newMsgs = messages.filter(m => m.id > maxId && !this.msgIndex.has(m.id));
+    const firstLoaded = this._firstMsgItem();
+    const newMsgs = messages.filter(m => !this.msgIndex.has(m.id)
+      && (!this.hasMore || !firstLoaded || cmpMsgChrono(m, firstLoaded.msg) >= 0));
     // Remote deletions (e.g. another member asked for a message to be
     // removed) arrive as MsgsChanged without message ids. Anything inside
     // the refetched tail window that vanished from the id list is gone from
     // the chat — drop those rows so the open view reflects it.
     let deleted = [];
     if (messages.length) {
-      const tailMin = messages[0].id;
+      const tailFirst = messages[0];
       const tailIds = new Set(messages.map(m => m.id));
       for (const it of this.items) {
-        if (it.type === "msg" && it.msg.id >= tailMin && !tailIds.has(it.msg.id)) deleted.push(it.msg.id);
+        if (it.type === "msg" && cmpMsgChrono(it.msg, tailFirst) >= 0 && !tailIds.has(it.msg.id)) deleted.push(it.msg.id);
       }
       if (deleted.length) this.onMsgsDeleted(this.chat.id, deleted);
     }
@@ -1812,7 +1819,7 @@ export class ChatView {
     }
     const tailNew = newMsgs.filter(m => !this.msgIndex.has(m.id));
     if (tailNew.length) {
-      this._insertItems(this._annotateMessages(tailNew, this._lastMsgItem()?.dayKey ?? null));
+      this._mergeChronoMessages(tailNew);
     }
     this._setVsItems();
     if (this._nearBottom()) {
@@ -2555,11 +2562,72 @@ export class ChatView {
 
   // Day-chip continuation reads the last MESSAGE item. A non-message tail
   // item has no dayKey and must not force a spurious chip on the next batch.
+  _firstMsgItem() {
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].type === "msg") return this.items[i];
+    }
+    return null;
+  }
+
   _lastMsgItem() {
     for (let i = this.items.length - 1; i >= 0; i--) {
       if (this.items[i].type === "msg") return this.items[i];
     }
     return null;
+  }
+
+  // Merge live arrivals into this.items in canonical (ts, id) order.
+  // Fast path: every arrival is >= the current tail -> plain append.
+  // Backfill path (#479): rows older than the paged window wait for _loadOlder;
+  // rows inside the window (or when !hasMore) merge in order and refresh day chips.
+  _mergeChronoMessages(messages) {
+    const first = this._firstMsgItem();
+    const inWindow = (this.hasMore && first)
+      ? messages.filter(m => cmpMsgChrono(m, first.msg) >= 0)
+      : messages;
+    if (!inWindow.length) return [];
+    const sorted = inWindow.length > 1 ? [...inWindow].sort(cmpMsgChrono) : inWindow;
+    const last = this._lastMsgItem();
+    if (!last || cmpMsgChrono(sorted[0], last.msg) >= 0) {
+      this._insertItems(this._annotateMessages(sorted, last?.dayKey ?? null));
+      return sorted;
+    }
+    const newItems = this._annotateMessages(sorted, null);
+    const merged = [...this.items, ...newItems];
+    const msgItems = merged.filter(i => i.type === "msg").sort((a, b) => cmpMsgChrono(a.msg, b.msg));
+    let mi = 0;
+    for (let i = 0; i < merged.length; i++) if (merged[i].type === "msg") merged[i] = msgItems[mi++];
+    let lastDay = null;
+    for (const it of merged) {
+      if (it.type !== "msg") continue;
+      const shouldBeFirst = it.dayKey !== lastDay;
+      if (it.dayFirst !== shouldBeFirst) {
+        it.dayFirst = shouldBeFirst;
+        this._rowCache.delete(it.key);
+        this._rowSigCache.delete(it.key);
+        const mounted = this.listEl.querySelector?.(`[data-msgid="${it.msg.id}"]`);
+        if (mounted) {
+          const fresh = this._buildItem(it);
+          this._rowCache.set(it.key, fresh);
+          this._rowSigCache.set(it.key, this._rowSignature(it.msg));
+          mounted.replaceWith(fresh);
+          this.vs?.onItemHeightDidChange?.(it);
+        }
+      }
+      lastDay = it.dayKey;
+    }
+    this.items = merged;
+    this._scheduleCoreReplyRefresh();
+    if (this.thread && !this.threadPanel.hidden) {
+      for (const item of newItems) {
+        if (item.type !== "msg" || this._threadRendered.has(item.msg.id)) continue;
+        if (Number(item.msg.quote?.id || 0) !== this.thread.parentId) continue;
+        this._appendThreadRow(item);
+        this._updateThreadCount();
+        this._threadScrollEnd();
+      }
+    }
+    return sorted;
   }
 
   // Paging cursor: the oldest message the core still lists. Own deletes

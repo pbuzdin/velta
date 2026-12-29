@@ -7193,7 +7193,7 @@ class AppModel(
                     } else {
                         val older = veltaCore.messages(id, ids.subList(plan.from, loadedFrom))
                         if (!stillOn(id, chat.chatId)) return@launch
-                        val merged = (older.sortedBy { it.sortTimestamp ?: it.timestamp } + chatMessages).distinctBy { it.id }
+                        val merged = (older.sortedWith(MESSAGE_CHRONO_ORDER) + chatMessages).distinctBy { it.id }
                         // The page sits entirely before the loaded window and
                         // both are time-ordered — sort the page, not the list (#507).
                         loadedForChatId = chat.chatId
@@ -7882,7 +7882,7 @@ class AppModel(
                 loadedForChatId = chatId
                 loadedFromIdx = from
                 val messages = veltaCore.messages(id, ids.drop(from))
-                val sorted = messages.sortedBy { it.sortTimestamp ?: it.timestamp }
+                val sorted = messages.sortedWith(MESSAGE_CHRONO_ORDER)
                 if (opening) {
                     if ((screen as? Screen.Chat)?.chatId != chatId) return@launch
                     val loadedAnchor = anchorId?.takeIf { a -> sorted.any { it.id == a } }
@@ -7937,7 +7937,7 @@ class AppModel(
                 // can start the next page while this one is not prepended yet.
                 // Merge under the prepend lock and skip rows already there, so
                 // whichever page lands second keeps the other's rows (#511).
-                val sortedOlder = older.sortedBy { it.sortTimestamp ?: it.timestamp }
+                val sortedOlder = older.sortedWith(MESSAGE_CHRONO_ORDER)
                 synchronized(prependLock) {
                     val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
                     val fresh = sortedOlder.filter { it.id !in loadedIds }
@@ -8007,7 +8007,7 @@ class AppModel(
             }
         }
         if ((screen as? Screen.Chat)?.chatId != chatId) return true
-        val sorted = rows.sortedBy { it.sortTimestamp ?: it.timestamp }
+        val sorted = rows.sortedWith(MESSAGE_CHRONO_ORDER)
         val fetchedIds = sorted.map { it.id }
         val shown = if (anchorId != null && fetchedIds.none { it == anchorId } && hasOlder) sorted
         else sorted.drop(openWindowFrom(fetchedIds, MESSAGE_PAGE_SIZE, anchorId))
@@ -8080,7 +8080,7 @@ class AppModel(
             // above, and history_from returns ids in ascending chat order.
             cursor = page.messages.last().id
         }
-        val sorted = loaded.sortedBy { it.sortTimestamp ?: it.timestamp }
+        val sorted = loaded.sortedWith(MESSAGE_CHRONO_ORDER)
         if ((screen as? Screen.Chat)?.chatId != chatId) return
         pagedOldestId = sorted.firstOrNull()?.id
         if (opening) openScroll = OpenScroll.Bottom
@@ -8136,7 +8136,7 @@ class AppModel(
     private fun prependPaged(page: ChatHistoryPage, release: () -> Unit): List<MessageObject> =
         synchronized(prependLock) {
             val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
-            val older = page.messages.filter { it.id !in loadedIds }.sortedBy { it.sortTimestamp ?: it.timestamp }
+            val older = page.messages.filter { it.id !in loadedIds }.sortedWith(MESSAGE_CHRONO_ORDER)
             // A page that adds nothing says nothing about the rows above the
             // window, unless it is empty: then there are none.
             if (older.isNotEmpty() || page.messages.isEmpty()) hasMoreMessages = page.hasOlder
@@ -8277,27 +8277,32 @@ class AppModel(
                 val fetched = veltaCore.messages(id, msgIds.toList())
                 if ((screen as? Screen.Chat)?.chatId != chatId) return@launch
                 for (m in fetched) noteBotContact(m.sender)
-                val byId = fetched.associateBy { it.id }
                 val loaded = chatMessages
                 val touchesWindow = loaded.any { it.id in msgIds }
-                val maxLoaded = loaded.lastOrNull()?.id ?: 0L
                 val loadedIds = loaded.mapTo(HashSet()) { it.id }
-                val fetchedIds = fetched.map { it.id }
+                val oldestLoaded = loaded.firstOrNull()
                 // Hidden reaction and edit mails come back from get_messages by id
                 // and are absent from get_message_ids. Ask for the id list only
-                // when a fetched id would otherwise append past the window.
-                val visible = if (fetchedIds.none { it !in loadedIds && it > maxLoaded }) {
-                    emptySet()
-                } else {
-                    veltaCore.messageIds(id, chatId).toSet()
+                // when a fetched row is new to the window and not older than the
+                // unloaded paging boundary.
+                val needsVisibility = fetched.any { m ->
+                    m.id !in loadedIds &&
+                        !(hasMoreMessages && oldestLoaded != null && MESSAGE_CHRONO_ORDER.compare(m, oldestLoaded) < 0)
                 }
-                val appendIds = visibleAppends(loadedIds, maxLoaded, fetchedIds, visible).toSet()
-                val appended = fetched
-                    .filter { it.id in appendIds }
-                    .sortedBy { it.sortTimestamp ?: it.timestamp }
+                val visible = if (needsVisibility) {
+                    veltaCore.messageIds(id, chatId).toSet()
+                } else {
+                    emptySet()
+                }
+                val (merged, appended) = mergeLiveMessageUpdates(
+                    loaded = loaded,
+                    requestedIds = msgIds,
+                    fetched = fetched,
+                    visibleIds = visible,
+                    hasMoreMessages = hasMoreMessages,
+                )
                 if (!touchesWindow && appended.isEmpty()) return@launch
-                val swapped = loaded.mapNotNull { m -> if (m.id in msgIds) byId[m.id] else m }
-                chatMessages = if (appended.isEmpty()) swapped else swapped + appended
+                chatMessages = merged
                 // The oldest row may be the one that went: move the paging anchor.
                 if (pagedOldestId != null) chatMessages.firstOrNull()?.let { pagedOldestId = it.id }
                 watchDash(chatMessages, chatId, isGroup)
