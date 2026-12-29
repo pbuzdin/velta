@@ -1,0 +1,581 @@
+package org.velta.kmp.ui
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlin.math.abs
+import kotlin.math.pow
+
+/**
+ * #1056: Smart relay pool — 2 active (primary + backup) + up to 8 suspended
+ * standby relays with local per-device karma failover, offline gating,
+ * anti-flapping hysteresis/cooldown, short swap-out drain window, and
+ * 3-6 day background keepalive/straggler-drain sweeps.
+ *
+ * Pure, deterministic state machine mirroring app/js/relay-pool.js.
+ */
+
+const val MAX_ACTIVE_RELAYS = 2
+const val MAX_STANDBY_RELAYS = 8
+const val MAX_POOL_RELAYS = MAX_ACTIVE_RELAYS + MAX_STANDBY_RELAYS
+
+const val MIN_KARMA = -100.0
+const val MAX_KARMA = 100.0
+const val KARMA_HALF_LIFE_MS = 12L * 60 * 60 * 1000
+const val FAILOVER_KARMA_THRESHOLD = -15.0
+const val SWAP_HYSTERESIS_MARGIN = 10.0
+const val SWAP_COOLDOWN_MS = 5L * 60 * 1000
+const val DRAIN_WINDOW_MS = 20L * 1000
+
+const val KEEPALIVE_MIN_MS = 3L * 24 * 60 * 60 * 1000
+const val KEEPALIVE_MAX_MS = 6L * 24 * 60 * 60 * 1000
+const val KEEPALIVE_WINDOW_MS = 20L * 1000
+
+const val RELAY_POOL_PREF_PREFIX = "velta-relay-pool:"
+
+val KARMA_DELTAS: Map<String, Double> = mapOf(
+    "uptime" to 2.0,
+    "send_ok" to 5.0,
+    "probe_ok" to 3.0,
+    "canary_ok" to 4.0,
+    "delayed" to -6.0,
+    "degraded" to -10.0,
+    "imap_error" to -12.0,
+    "smtp_error" to -12.0,
+    "unreachable" to -15.0,
+    "canary_fail" to -18.0,
+    "offline" to -20.0,
+    "down" to -20.0,
+)
+
+private val UNHEALTHY_STATES = setOf("down", "offline", "unreachable", "degraded", "error")
+private val HARD_FAIL_STATES = setOf("down", "offline", "unreachable", "error")
+
+private val poolJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+fun normRelayAddr(addr: String?): String = (addr ?: "").trim().lowercase()
+
+fun relayDomainOf(addr: String?): String {
+    val s = normRelayAddr(addr)
+    val at = s.lastIndexOf('@')
+    return if (at >= 0) s.substring(at + 1) else s
+}
+
+/** Deterministic FNV-1a 32-bit hash mapped into [KEEPALIVE_MIN_MS, KEEPALIVE_MAX_MS]. */
+fun keepaliveIntervalFor(addr: String): Long {
+    val s = normRelayAddr(addr)
+    var h = 0x811c9dc5u
+    for (ch in s) {
+        h = h xor ch.code.toUInt()
+        h *= 0x01000193u
+    }
+    val span = (KEEPALIVE_MAX_MS - KEEPALIVE_MIN_MS).toULong()
+    return KEEPALIVE_MIN_MS + (h.toULong() % (span + 1uL)).toLong()
+}
+
+fun clampKarma(v: Double): Double =
+    if (v.isNaN() || v.isInfinite()) 0.0 else v.coerceIn(MIN_KARMA, MAX_KARMA)
+
+fun decayKarma(karma: Double, elapsedMs: Long, halfLifeMs: Long = KARMA_HALF_LIFE_MS): Double {
+    if (karma.isNaN() || karma == 0.0) return 0.0
+    if (elapsedMs <= 0L || halfLifeMs <= 0L) return clampKarma(karma)
+    val decayed = karma * 0.5.pow(elapsedMs.toDouble() / halfLifeMs.toDouble())
+    return if (abs(decayed) < 0.01) 0.0 else clampKarma(decayed)
+}
+
+@Serializable
+data class RelayPoolEntry(
+    val karma: Double = 0.0,
+    val lastUpdatedAt: Long = 0L,
+    val lastKeepaliveAt: Long = 0L,
+    val keepaliveIntervalMs: Long = KEEPALIVE_MIN_MS,
+    val pinned: Boolean = false,
+    val manualDisabled: Boolean = false,
+    val drainingUntil: Long? = null,
+    val keepaliveUntil: Long? = null,
+)
+
+@Serializable
+data class RelayPoolState(
+    val version: Int = 1,
+    val enabled: Boolean = true,
+    val activeAddrs: List<String> = emptyList(),
+    val lastSwapAt: Long = 0L,
+    val relays: Map<String, RelayPoolEntry> = emptyMap(),
+    val createdAt: Long = 0L,
+)
+
+data class RelayObservation(
+    val addr: String,
+    val enabled: Boolean = true,
+    val state: String? = null,
+    val probeOk: Boolean? = null,
+    val sending: Boolean = false,
+)
+
+data class RelayPoolAction(
+    val type: String, // "enable" | "disable"
+    val addr: String,
+    val reason: String, // "cap" | "failover" | "drain_complete" | "keepalive_start" | "keepalive_end"
+)
+
+data class RelaySwapEvent(
+    val outAddr: String,
+    val inAddr: String,
+    val reason: String,
+    val draining: Boolean,
+)
+
+data class RelayPoolReconcileResult(
+    val state: RelayPoolState,
+    val activeAddrs: List<String>,
+    val standbyAddrs: List<String>,
+    val drainingAddrs: List<String>,
+    val keepaliveAddrs: List<String>,
+    val actions: List<RelayPoolAction>,
+    val swapped: RelaySwapEvent?,
+    val offline: Boolean,
+)
+
+data class StatusBarRelaySlice<T>(
+    val segments: List<T>,
+    val standbyCount: Int,
+    val standbyAddrs: List<String>,
+)
+
+fun createRelayEntry(addr: String, nowMs: Long = 0L): RelayPoolEntry =
+    RelayPoolEntry(
+        karma = 0.0,
+        lastUpdatedAt = nowMs,
+        lastKeepaliveAt = nowMs,
+        keepaliveIntervalMs = keepaliveIntervalFor(addr),
+    )
+
+fun serializeRelayPoolState(state: RelayPoolState): String =
+    poolJson.encodeToString(state)
+
+fun parseRelayPoolState(raw: String?): RelayPoolState {
+    if (raw.isNullOrBlank()) return RelayPoolState()
+    return runCatching {
+        val parsed = poolJson.decodeFromString<RelayPoolState>(raw)
+        val cleanRelays = parsed.relays.entries.mapNotNull { (k, v) ->
+            val key = normRelayAddr(k)
+            if (key.isEmpty()) null else key to v.copy(
+                karma = clampKarma(v.karma),
+                keepaliveIntervalMs = if (v.keepaliveIntervalMs in KEEPALIVE_MIN_MS..KEEPALIVE_MAX_MS) {
+                    v.keepaliveIntervalMs
+                } else {
+                    keepaliveIntervalFor(key)
+                },
+            )
+        }.toMap()
+        parsed.copy(
+            version = 1,
+            activeAddrs = parsed.activeAddrs.map(::normRelayAddr).filter { it.isNotEmpty() },
+            relays = cleanRelays,
+        )
+    }.getOrDefault(RelayPoolState())
+}
+
+/**
+ * Offline gating: true when device is offline or all >=2 active relays fail
+ * simultaneously without any healthy relay or probe.
+ */
+fun isDeviceOffline(activeObservations: List<RelayObservation>, onlineHint: Boolean = true): Boolean {
+    if (!onlineHint) return true
+    if (activeObservations.size < 2) return false
+    val anyHealthy = activeObservations.any { it.state == "ok" || it.probeOk == true }
+    if (anyHealthy) return false
+    return activeObservations.all { (it.state in HARD_FAIL_STATES) || it.probeOk == false }
+}
+
+fun recordKarmaSignal(
+    state: RelayPoolState,
+    addr: String,
+    signal: String,
+    nowMs: Long,
+    online: Boolean = true,
+    allActiveFailing: Boolean = false,
+): RelayPoolState {
+    val key = normRelayAddr(addr)
+    val delta = KARMA_DELTAS[signal] ?: return state
+    if (key.isEmpty()) return state
+
+    val entry = state.relays[key] ?: createRelayEntry(key, nowMs)
+    val elapsed = if (entry.lastUpdatedAt > 0L) maxOf(0L, nowMs - entry.lastUpdatedAt) else 0L
+    val decayed = decayKarma(entry.karma, elapsed)
+    val updated = if (delta < 0.0 && (!online || allActiveFailing)) {
+        entry.copy(karma = decayed, lastUpdatedAt = nowMs)
+    } else {
+        entry.copy(karma = clampKarma(decayed + delta), lastUpdatedAt = nowMs)
+    }
+    return state.copy(relays = state.relays + (key to updated))
+}
+
+fun resetPoolKarma(state: RelayPoolState, nowMs: Long = 0L): RelayPoolState =
+    state.copy(relays = state.relays.mapValues { (_, v) -> v.copy(karma = 0.0, lastUpdatedAt = nowMs) })
+
+fun finishKeepalive(state: RelayPoolState, addr: String, nowMs: Long = 0L): RelayPoolState {
+    val key = normRelayAddr(addr)
+    val entry = state.relays[key] ?: return state
+    val updated = entry.copy(
+        keepaliveUntil = null,
+        lastKeepaliveAt = if (nowMs > 0L) nowMs else entry.lastKeepaliveAt,
+    )
+    return state.copy(relays = state.relays + (key to updated))
+}
+
+fun manualPromote(
+    state: RelayPoolState,
+    addr: String,
+    relays: List<RelayObservation>,
+    nowMs: Long,
+    maxActive: Int = MAX_ACTIVE_RELAYS,
+): RelayPoolReconcileResult {
+    val key = normRelayAddr(addr)
+    if (key.isEmpty()) return reconcilePool(state, relays, nowMs, maxActive = maxActive, allowAutoSwap = false)
+
+    val map = state.relays.toMutableMap()
+    val existing = map[key] ?: createRelayEntry(key, nowMs)
+    map[key] = existing.copy(
+        pinned = true,
+        manualDisabled = false,
+        drainingUntil = null,
+        keepaliveUntil = null,
+        lastKeepaliveAt = nowMs,
+    )
+    val active = state.activeAddrs.toMutableList()
+    if (key !in active) active.add(key)
+
+    while (active.size > maxActive) {
+        val candidates = active.filter { it != key }
+        val unpinned = candidates.filter { map[it]?.pinned != true }
+        val pool = if (unpinned.isNotEmpty()) unpinned else candidates
+        val victim = pool.minByOrNull { map[it]?.karma ?: 0.0 } ?: break
+        active.remove(victim)
+        map[victim]?.let { map[victim] = it.copy(pinned = false) }
+    }
+
+    return reconcilePool(
+        state.copy(activeAddrs = active, relays = map),
+        relays,
+        nowMs,
+        maxActive = maxActive,
+        allowAutoSwap = false,
+    )
+}
+
+fun manualToggle(
+    state: RelayPoolState,
+    addr: String,
+    enabled: Boolean,
+    relays: List<RelayObservation>,
+    nowMs: Long,
+    maxActive: Int = MAX_ACTIVE_RELAYS,
+): RelayPoolReconcileResult {
+    val key = normRelayAddr(addr)
+    if (key.isEmpty()) return reconcilePool(state, relays, nowMs, maxActive = maxActive, allowAutoSwap = false)
+
+    val map = state.relays.toMutableMap()
+    val existing = map[key] ?: createRelayEntry(key, nowMs)
+    if (!enabled) {
+        map[key] = existing.copy(
+            manualDisabled = true,
+            pinned = false,
+            drainingUntil = null,
+            keepaliveUntil = null,
+        )
+        return reconcilePool(
+            state.copy(activeAddrs = state.activeAddrs.filter { it != key }, relays = map),
+            relays,
+            nowMs,
+            maxActive = maxActive,
+            allowAutoSwap = false,
+        )
+    }
+
+    map[key] = existing.copy(
+        manualDisabled = false,
+        pinned = true,
+        drainingUntil = null,
+        keepaliveUntil = null,
+        lastKeepaliveAt = nowMs,
+    )
+    return manualPromote(state.copy(relays = map), addr, relays, nowMs, maxActive)
+}
+
+fun manualUnpin(state: RelayPoolState, addr: String): RelayPoolState {
+    val key = normRelayAddr(addr)
+    val entry = state.relays[key] ?: return state
+    return state.copy(relays = state.relays + (key to entry.copy(pinned = false)))
+}
+
+fun reconcilePool(
+    state: RelayPoolState,
+    relays: List<RelayObservation>,
+    nowMs: Long,
+    online: Boolean = true,
+    maxActive: Int = MAX_ACTIVE_RELAYS,
+    maxStandby: Int = MAX_STANDBY_RELAYS,
+    cooldownMs: Long = SWAP_COOLDOWN_MS,
+    hysteresisMargin: Double = SWAP_HYSTERESIS_MARGIN,
+    drainWindowMs: Long = DRAIN_WINDOW_MS,
+    keepaliveWindowMs: Long = KEEPALIVE_WINDOW_MS,
+    allowAutoSwap: Boolean = true,
+): RelayPoolReconcileResult {
+    val byKey = LinkedHashMap<String, RelayObservation>()
+    for (r in relays) {
+        val k = normRelayAddr(r.addr)
+        if (k.isNotEmpty() && k !in byKey) byKey[k] = r
+    }
+    val order = byKey.keys.toList()
+    val map = state.relays.toMutableMap()
+
+    for (k in order) {
+        val existing = map[k]
+        if (existing == null) {
+            map[k] = createRelayEntry(k, nowMs)
+        } else {
+            val elapsed = if (existing.lastUpdatedAt > 0L) maxOf(0L, nowMs - existing.lastUpdatedAt) else 0L
+            map[k] = existing.copy(
+                karma = decayKarma(existing.karma, elapsed),
+                lastUpdatedAt = nowMs,
+                lastKeepaliveAt = if (existing.lastKeepaliveAt == 0L) nowMs else existing.lastKeepaliveAt,
+            )
+        }
+    }
+
+    val active = state.activeAddrs.filter { it in byKey }.toMutableList()
+
+    if (!state.enabled || order.isEmpty()) {
+        val enabledList = order.filter { byKey[it]!!.enabled }
+        val disabledList = order.filter { !byKey[it]!!.enabled }
+        return RelayPoolReconcileResult(
+            state = state.copy(activeAddrs = active, relays = map),
+            activeAddrs = enabledList.map { byKey[it]!!.addr },
+            standbyAddrs = disabledList.map { byKey[it]!!.addr },
+            drainingAddrs = emptyList(),
+            keepaliveAddrs = emptyList(),
+            actions = emptyList(),
+            swapped = null,
+            offline = !online,
+        )
+    }
+
+    active.removeAll { map[it]!!.manualDisabled }
+
+    val sendingKey = order.firstOrNull { byKey[it]!!.sending && !map[it]!!.manualDisabled }
+    if (sendingKey != null && sendingKey !in active && active.size < maxActive) {
+        active.add(0, sendingKey)
+    }
+
+    if (active.size < maxActive) {
+        val eligible = order
+            .filter { it !in active && !map[it]!!.manualDisabled }
+            .sortedWith(
+                compareByDescending<String> { map[it]!!.pinned }
+                    .thenByDescending { byKey[it]!!.enabled }
+                    .thenByDescending { map[it]!!.karma }
+                    .thenBy { order.indexOf(it) },
+            )
+        for (k in eligible) {
+            if (active.size >= maxActive) break
+            active.add(k)
+        }
+    }
+
+    if (active.size > maxActive) {
+        val ranked = active.sortedWith(
+            compareByDescending<String> { map[it]!!.pinned }
+                .thenByDescending { it == sendingKey }
+                .thenByDescending { map[it]!!.karma }
+                .thenBy { active.indexOf(it) },
+        )
+        active.clear()
+        active.addAll(ranked.take(maxActive))
+    }
+
+    for (k in active) {
+        map[k] = map[k]!!.copy(drainingUntil = null, keepaliveUntil = null, lastKeepaliveAt = nowMs)
+    }
+
+    val activeObs = active.map { byKey[it]!! }
+    val offline = isDeviceOffline(activeObs, online)
+
+    var lastSwapAt = state.lastSwapAt
+    var swapped: RelaySwapEvent? = null
+    val standbyPool = order
+        .filter { it !in active && !map[it]!!.manualDisabled }
+        .take(maxStandby)
+
+    if (allowAutoSwap && !offline && standbyPool.isNotEmpty()) {
+        val cooldownOk = lastSwapAt == 0L || (nowMs - lastSwapAt) >= cooldownMs
+        if (cooldownOk) {
+            val unhealthyActives = active
+                .filter { !map[it]!!.pinned }
+                .filter { k ->
+                    val r = byKey[k]!!
+                    val e = map[k]!!
+                    (r.state in UNHEALTHY_STATES) || r.probeOk == false || e.karma <= FAILOVER_KARMA_THRESHOLD
+                }
+                .sortedBy { map[it]!!.karma }
+
+            if (unhealthyActives.isNotEmpty()) {
+                val outKey = unhealthyActives.first()
+                val outRelay = byKey[outKey]!!
+                val outEntry = map[outKey]!!
+
+                val healthyStandbys = standbyPool
+                    .filter { k ->
+                        val r = byKey[k]!!
+                        (r.state !in UNHEALTHY_STATES) && r.probeOk != false
+                    }
+                    .sortedWith(
+                        compareByDescending<String> { map[it]!!.karma }
+                            .thenBy { order.indexOf(it) },
+                    )
+
+                val inKey = healthyStandbys.firstOrNull()
+                if (inKey != null && map[inKey]!!.karma >= outEntry.karma + hysteresisMargin) {
+                    val idx = active.indexOf(outKey)
+                    active[idx] = inKey
+                    lastSwapAt = nowMs
+                    map[inKey] = map[inKey]!!.copy(
+                        lastKeepaliveAt = nowMs,
+                        keepaliveUntil = null,
+                        drainingUntil = null,
+                    )
+                    val stillReachable = (outRelay.state !in HARD_FAIL_STATES) && outRelay.probeOk != false
+                    map[outKey] = outEntry.copy(
+                        drainingUntil = if (stillReachable) nowMs + drainWindowMs else null,
+                    )
+                    swapped = RelaySwapEvent(
+                        outAddr = outRelay.addr,
+                        inAddr = byKey[inKey]!!.addr,
+                        reason = outRelay.state ?: "karma",
+                        draining = stillReachable,
+                    )
+                }
+            }
+        }
+    }
+
+    val drainCompleted = HashSet<String>()
+    val keepaliveCompleted = HashSet<String>()
+    for (k in order) {
+        var e = map[k]!!
+        if (e.drainingUntil != null && nowMs >= e.drainingUntil!!) {
+            e = e.copy(drainingUntil = null)
+            drainCompleted.add(k)
+        }
+        if (e.keepaliveUntil != null && nowMs >= e.keepaliveUntil!!) {
+            e = e.copy(keepaliveUntil = null)
+            keepaliveCompleted.add(k)
+        }
+        map[k] = e
+    }
+
+    val activeSet = active.toSet()
+    val currentStandby = order
+        .filter { it !in activeSet && !map[it]!!.manualDisabled }
+        .take(maxStandby)
+
+    val anyKeepaliveRunning = currentStandby.any { k ->
+        val until = map[k]!!.keepaliveUntil
+        until != null && nowMs < until
+    }
+    val keepaliveStarted = HashSet<String>()
+    if (!offline && !anyKeepaliveRunning) {
+        for (k in currentStandby) {
+            val e = map[k]!!
+            if (e.drainingUntil != null) continue
+            if (nowMs - e.lastKeepaliveAt >= e.keepaliveIntervalMs) {
+                map[k] = e.copy(
+                    keepaliveUntil = nowMs + keepaliveWindowMs,
+                    lastKeepaliveAt = nowMs,
+                )
+                keepaliveStarted.add(k)
+                break
+            }
+        }
+    }
+
+    val drainingAddrs = mutableListOf<String>()
+    val keepaliveAddrs = mutableListOf<String>()
+    val actions = mutableListOf<RelayPoolAction>()
+
+    for (k in order) {
+        val r = byKey[k]!!
+        val e = map[k]!!
+        val isActive = k in activeSet
+        val isDraining = !isActive && e.drainingUntil != null && nowMs < e.drainingUntil!!
+        val isKeepalive = !isActive && e.keepaliveUntil != null && nowMs < e.keepaliveUntil!!
+
+        if (isDraining) drainingAddrs.add(r.addr)
+        if (isKeepalive) keepaliveAddrs.add(r.addr)
+
+        val shouldEnable = isActive || isDraining || isKeepalive
+        if (shouldEnable && !r.enabled) {
+            val reason = when {
+                k in keepaliveStarted || isKeepalive -> "keepalive_start"
+                swapped != null && normRelayAddr(swapped.inAddr) == k -> "failover"
+                else -> "cap"
+            }
+            actions.add(RelayPoolAction("enable", r.addr, reason))
+        } else if (!shouldEnable && r.enabled) {
+            val reason = when {
+                k in drainCompleted -> "drain_complete"
+                k in keepaliveCompleted -> "keepalive_end"
+                swapped != null && normRelayAddr(swapped.outAddr) == k -> "failover"
+                else -> "cap"
+            }
+            actions.add(RelayPoolAction("disable", r.addr, reason))
+        }
+    }
+
+    val standbyAddrs = order.filter { it !in activeSet }.map { byKey[it]!!.addr }
+
+    return RelayPoolReconcileResult(
+        state = state.copy(activeAddrs = active, lastSwapAt = lastSwapAt, relays = map),
+        activeAddrs = active.map { byKey[it]!!.addr },
+        standbyAddrs = standbyAddrs,
+        drainingAddrs = drainingAddrs,
+        keepaliveAddrs = keepaliveAddrs,
+        actions = actions,
+        swapped = swapped,
+        offline = offline,
+    )
+}
+
+/**
+ * Pure helper for the 2-relay chat-list status bar:
+ * slices segments to at most maxActive (2) active relays and computes
+ * the standby count for the subtle "+N" badge/tooltip.
+ */
+fun <T> selectStatusBarSegments(
+    segments: List<T>,
+    domainOfSegment: (T) -> String?,
+    activeAddrs: List<String> = emptyList(),
+    standbyAddrs: List<String> = emptyList(),
+    maxActive: Int = MAX_ACTIVE_RELAYS,
+): StatusBarRelaySlice<T> {
+    if (segments.isEmpty()) {
+        return StatusBarRelaySlice(emptyList(), standbyAddrs.size, standbyAddrs)
+    }
+    val selected = if (activeAddrs.isNotEmpty()) {
+        val activeDomains = activeAddrs.map(::relayDomainOf).filter { it.isNotEmpty() }.toSet()
+        val matched = segments.filter { seg ->
+            val d = relayDomainOf(domainOfSegment(seg))
+            d.isNotEmpty() && d in activeDomains
+        }
+        if (matched.isNotEmpty()) matched.take(maxActive) else segments.take(maxActive)
+    } else {
+        segments.take(maxActive)
+    }
+    val standbyCount = if (standbyAddrs.isNotEmpty()) {
+        standbyAddrs.size
+    } else {
+        maxOf(0, segments.size - selected.size)
+    }
+    return StatusBarRelaySlice(selected, standbyCount, standbyAddrs)
+}

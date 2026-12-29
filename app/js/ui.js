@@ -21,6 +21,7 @@ import { t, currentLang, setLang, LANGS, translateTree } from "./i18n.js";
 import { glassComposerAvailable } from "./glass-composer.js";
 import { markLangCardDone } from "./lang-cards.js";
 import { DASH_SVG, ICON, LOOP_SVG, P, VELTA_MARK_SVG, svg } from "./icons.js";
+import { applyIconStrokeVars } from "./icon-stroke.js";
 import { mountInviteDomains } from "./invite-domains.js";
 import { anchorPositioningSupported, setMenuAnchor } from "./anchor-pos.js";
 import { CALL_POLICIES, callPolicy, setCallPolicy } from "./call-policy.js";
@@ -311,7 +312,14 @@ export function showActionBar({ items, reactions = [], selected = null, selected
   // The popover light-dismiss, when it fires, must also reach close().
   bar.addEventListener("toggle", (e) => { if (e.newState === "closed") close(); });
   openLightDismiss(bar);
+  // Measure the untransformed size, not menuIn's scale(.94) first frame:
+  // reading getBoundingClientRect() mid-animation undercounts width/height
+  // (~6%), then the settled bar overflows the right edge of the window.
+  const prevAnim = bar.style.animation;
+  bar.style.animation = "none";
   const r = bar.getBoundingClientRect();
+  bar.style.animation = prevAnim;
+  const z = uiZoom();
   const vw = globalThis.innerWidth || 1024;
   const vh = globalThis.innerHeight || 800;
   // Own (.out) bubbles right-align the bar to their edge; received bubbles
@@ -338,8 +346,8 @@ export function showActionBar({ items, reactions = [], selected = null, selected
     if (top > maxTop) top = minTop; // bubble fills the screen: ride its visible top
   }
   top = Math.max(minTop, Math.min(top, maxTop));
-  bar.style.left = Math.round(left) + "px";
-  bar.style.top = Math.round(top) + "px";
+  bar.style.left = Math.round(left) / z + "px";
+  bar.style.top = Math.round(top) / z + "px";
   return close;
 }
 
@@ -1128,7 +1136,7 @@ export function confirmDeleteMessagesModal(count, canForAll) {
   });
 }
 
-/* ---------- Version info (drawer footer + About) ---------- */
+/* ---------- Version info (About) ---------- */
 // Fallback only: the live core version is fetched via get_system_info in
 // app.js boot and pushed here with setCoreVersionDisplay (the running
 // sidecar/in-process core is the source of truth, not this constant).
@@ -1183,14 +1191,14 @@ export async function checkForUpdate() {
   renderUpdateBanner();
 }
 
-// Inserted before the drawer foot so it stays pinned at the drawer's bottom
-// (drawer-items scrolls, foot and banner do not). Re-runs on rebuildDrawer.
+// Appended to #drawer after .drawer-items so it stays pinned at the bottom of
+// the drawer flex column (drawer-items scrolls, the banner does not).
+// Re-runs on rebuildDrawer.
 function renderUpdateBanner() {
   if (!updateInfo) return;
   document.getElementById("bar-menu")?.classList.add("update");
   const drawer = document.getElementById("drawer");
-  const foot = drawer?.querySelector(".drawer-foot");
-  if (!foot || drawer.querySelector(".update-banner")) return;
+  if (!drawer || drawer.querySelector(".update-banner")) return;
   const banner = document.createElement("div");
   banner.className = "update-banner";
   const text = document.createElement("span");
@@ -1225,7 +1233,7 @@ function renderUpdateBanner() {
     }
   });
   banner.append(text, btn, prog);
-  foot.before(banner);
+  drawer.appendChild(banner);
 }
 
 // #60: stream the APK through the shell (download_update emits
@@ -1335,6 +1343,7 @@ export function applyUiScale() {
   // scroller's ResizeObserver never fires and it keeps heights measured in the
   // old scale — re-layouts then mix coordinate spaces and blank the list.
   // A resize event runs its "viewport changed" path: drop measured heights, re-measure.
+  applyIconStrokeVars();
   window.dispatchEvent(new Event("resize"));
 }
 export function setUiScale(v) {
@@ -1569,166 +1578,185 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     </div>
     <div class="drawer-items">
       <button type="button" class="ctx-item" data-act="saved">${ICON.bookmark}<span>${t("Saved Messages")}</span></button>
+      ${onScheduled ? `<button type="button" class="ctx-item" data-act="scheduled">${ICON.clock}<span>${t("Scheduled messages")}</span></button>` : ""}
       <button type="button" class="ctx-item" data-act="invite">${ICON.invite}<span>${t("Invite friends (QR)")}</span></button>
-      ${onPrivacySecurity ? `<button type="button" class="ctx-item" data-act="privacy-security">${ICON.shieldCheck}<span>${t("Privacy & security…")}</span></button>` : ""}
+      <button type="button" class="ctx-item" data-act="relays">${ICON.globe}<span>${t("Relays of this profile…")}</span></button>
       ${p2pAvailable || p2pOn ? `<div class="ctx-item" data-act="loop" role="button" tabindex="0">${LOOP_SVG}<span class="ctx-stack"><span>Velta Loop</span><span class="ctx-sub">${t("Local chat on the same network")}</span></span><span class="ctx-state">${t(p2pOn ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="p2p" aria-label="${escapeAttr(t("Velta Loop"))}"${p2pOn ? " checked" : ""}></div>` : ""}
       ${tauriInvoke() ? `<label class="ctx-item" data-setting="dash">${DASH_SVG}<span class="ctx-stack"><span>${t("Velta Dash")}</span><span class="ctx-sub">${escapeHtml(t("Fast transfer for files over 6 MB, directly between devices. It starts with a Velta contact after you both exchange a message; email is the fallback."))}</span></span><span class="ctx-state">${t(localStorage.getItem("velta-iroh-xfer") !== "0" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="iroh-xfer"${localStorage.getItem("velta-iroh-xfer") !== "0" ? " checked" : ""}></label>` : ""}
       <div class="drawer-sec">${t("Settings")}</div>
-      <details class="drawer-details">
-        <summary>${ICON.palette}<span data-theme-summary>${t("{label}: {state}", { label: t("Theme"), state: t(THEME_LABELS[theme] || "Auto") })}</span></summary>
-        <fieldset class="scale-opts" data-theme-opts>
-          <legend class="vh">${t("Theme")}</legend>
-          ${Object.entries(THEME_LABELS).map(([v, label]) => `<label class="scale-opt"><input type="radio" name="app-theme" value="${v}"${v === theme ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
-        </fieldset>
-        <label class="scale-opt" data-amoled-opt${document.documentElement.dataset.theme === "dark" ? "" : " hidden"}><input type="checkbox" role="switch" data-toggle-amoled${localStorage.getItem("velta-amoled") === "1" ? " checked" : ""}><span>${escapeHtml(t("Pure black (AMOLED)"))}</span></label>
-      </details>
-      <details class="drawer-details">
-        <summary>${ICON.palette}<span data-header-summary>${t("{label}: {state}", { label: t("Chat header"), state: t(HEADER_STYLES.find(([id]) => id === headerStyle())?.[1] || "Gradient") })}</span></summary>
-        <fieldset class="scale-opts" data-header-opts>
-          <legend class="vh">${t("Chat header")}</legend>
-          ${HEADER_STYLES.map(([v, label]) => `<label class="scale-opt"><input type="radio" name="header-style" value="${v}"${v === headerStyle() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
-        </fieldset>
-        <div class="bar-opts-hint">${t("1:1 chats. Hue wash is 15% of the contact color over the header.")}</div>
-      </details>
-      <details class="drawer-details">
-        <summary>${ICON.language}<span data-lang-summary>${t("{label}: {state}", { label: t("Language"), state: (LANGS.find(([v]) => v === currentLang()) || LANGS[0])[1] })}</span></summary>
-        <fieldset class="scale-opts" data-lang-opts>
-          <legend class="vh">${t("Language")}</legend>
-          ${LANGS.map(([v, name]) => `<label class="scale-opt"><input type="radio" name="ui-lang" value="${v}"${v === currentLang() ? " checked" : ""}><span>${name}</span></label>`).join("")}
-        </fieldset>
-        <div class="bar-opts-hint">${t("The app reloads to apply the language. Untranslated text stays in English.")}</div>
-      </details>
-      ${chatAppearanceHtml()}
-      <details class="drawer-details">
-        <summary>${ICON.textSize}<span data-scale-summary>${t("{label}: {state}", { label: t("Interface scale"), state: t(uiScaleLabel()) })}</span></summary>
-        <fieldset class="scale-opts" data-scale-opts>
-          <legend class="vh">${t("Interface scale")}</legend>
-          ${UI_SCALES.map(([v, label]) => `<label class="scale-opt"><input type="radio" name="ui-scale" value="${v}"${v === uiScaleValue() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
-        </fieldset>
-      </details>
-      <details class="drawer-details">
-        <summary>${ICON.bottomBar}<span>${t("Bottom bar buttons")}</span></summary>
-        <fieldset class="scale-opts" data-bar-opts>
-          <legend class="vh">${t("Bottom bar buttons")}</legend>
-          ${[["chats", "Chats"], ["contacts", "Contacts"], ["calls", "Calls"], ["qr", "QR code"], ["loop", "Velta Loop"]].map(([key, label]) => `<label class="scale-opt"${key === "loop" && !p2pAvailable && !p2pOn ? ' hidden' : ''}><input type="checkbox" role="switch" data-bar-key="${key}"${barHidden.includes(key) ? "" : " checked"}><span>${t(label)}</span></label>`).join("")}
-        </fieldset>
-        <div class="bar-opts-hint">${t("Menu button is always visible.")}</div>
-      </details>
-      <details class="drawer-details">
-        <summary>${ICON.sortLines}<span>${t("Chat categories")}</span></summary>
-        <fieldset class="scale-opts" data-cat-opts>
-          <legend class="vh">${t("Chat categories")}</legend>
-          ${[["unread", "Unread"], ["people", "People"], ["groups", "Groups"], ["channels", "Channels"], ["bots", "Bots"], ["system", "System"]].map(([key, label]) => `<label class="scale-opt"><input type="checkbox" role="switch" data-cat-key="${key}"${catsHidden.includes(key) ? "" : " checked"}><span>${t(label)}</span></label>`).join("")}
-        </fieldset>
-        <div class="bar-opts-hint">${t("\"All\" is always visible.")}</div>
-      </details>
-      <details class="drawer-details">
-        <summary>${ICON.notifications}<span>${t("Notifications")}</span></summary>
-        <fieldset class="scale-opts" data-notify-opts>
-          <legend class="vh">${t("Notifications")}</legend>
-          <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="notifications"${notifyChecked("velta-notify") ? " checked" : ""}><span>${t("Notifications")}</span></label>
-          <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="mentions"${notifyChecked("velta-notify-mentions") ? " checked" : ""}><span>${t("Replies only (skip the rest)")}</span></label>
-          <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="mutedmentions"${notifyChecked("velta-notify-muted-mentions") ? " checked" : ""}><span>${t("Notify me when mentioned in muted chats")}</span></label>
-          <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="text"${notifyChecked("velta-notify-text") ? " checked" : ""}><span>${t("Show message content")}</span></label>
-          <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="system"${notifyChecked("velta-notify-system") ? " checked" : ""}><span>${t("System notification for new messages")}</span></label>
-          ${androidApp ? `
-          <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="vibration"${notifyChecked("velta-notify-vibration") ? " checked" : ""}><span>${t("Vibration")}</span></label>
-          <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="sounds"${notifyChecked("velta-notify-sounds") ? " checked" : ""}><span>${t("In-chat sounds")}</span></label>` : ""}
-          <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="calls"${notifyChecked("velta-notify-calls") ? " checked" : ""}><span>${t("Calls")}</span></label>
-          ${androidApp ? `
-          <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="bg"${notifyChecked("velta-notify-bg") ? " checked" : ""}><span>${t("Use background connection")}</span></label>
-          <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="bgforce"${notifyChecked("velta-notify-bgforce") ? " checked" : ""}><span>${t("Force background connection")}</span></label>
-          <div class="bar-opts-hint">${t("Force keeps background fetching alive under battery restrictions (asks Android for exemption).")}</div>
-          <div class="bar-opts-hint"><a class="bat-dkma" href="https://dontkillmyapp.com/" data-dkma>${t("Phone still stops Velta? Extra steps for your phone")}</a></div>` : ""}
-        </fieldset>
-        <div class="bar-opts-hint">${t("Per-chat muting lives in each chat's info sheet.")}</div>
-      </details>
-      <details class="drawer-details">
-        <summary>${ICON.phone}<span data-call-policy-summary>${t("{label}: {state}", { label: t("Calls"), state: t(CALL_POLICIES.find(([mode]) => mode === callPolicy())?.[1] || "Everyone") })}</span></summary>
-        <fieldset class="scale-opts" data-call-policy-opts>
-          <legend class="vh">${t("Calls")}</legend>
-          ${CALL_POLICIES.map(([mode, label]) => `<label class="scale-opt"><input type="radio" name="call-policy" data-call-policy="${mode}"${mode === callPolicy() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
-        </fieldset>
-        <div class="bar-opts-hint">${t("Applies to outgoing and incoming audio and video calls. Group calls are unchanged.")}</div>
-      </details>
-      ${androidApp && onPushSection ? `<details class="drawer-details" data-push-section>
-        <summary>${ICON.notifications}<span data-push-summary>${t("Push notifications")}</span></summary>
-        <div data-push-body><div class="bar-opts-hint">${t("Loading…")}</div></div>
-      </details>` : ""}
-      ${onWebPushSection && !androidApp ? `<details class="drawer-details" data-webpush-section>
-        <summary>${ICON.notifications}<span data-webpush-summary>${t("Push notifications")}</span></summary>
-        <div data-webpush-body><div class="bar-opts-hint">${t("Loading…")}</div></div>
-      </details>` : ""}
-      <details class="drawer-details">
-        <summary>${ICON.photo}<span>${t("Image quality")}</span></summary>
-        <fieldset class="scale-opts" data-mq-opts>
-          <legend class="vh">${t("Image quality")}</legend>
-          ${[["0", "Standard (compress to 940 KB)"], ["1", "Compact (compress to 130 KB)"]].map(([value, label]) => `<label class="scale-opt"><input type="radio" name="media-quality" data-mq-value="${value}"${value === mediaQuality ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
-        </fieldset>
-        <div class="bar-opts-hint">${t("Large photos only — smaller images are sent unchanged.")}</div>
-        <div class="scale-opts">
-          <label class="scale-opt"><input type="checkbox" role="switch" data-compress-photos${localStorage.getItem("velta-compress-photos") === "0" ? "" : " checked"}><span>${t("Compress photos to save relay space")}</span></label>
+      <details class="drawer-cat" name="drawer-cat" data-drawer-cat="appearance">
+        <summary>${ICON.palette}<span>${t("Appearance")}</span></summary>
+        <div class="drawer-cat-body">
+        <details class="drawer-details">
+          <summary>${ICON.palette}<span data-theme-summary>${t("{label}: {state}", { label: t("Theme"), state: t(THEME_LABELS[theme] || "Auto") })}</span></summary>
+          <fieldset class="scale-opts" data-theme-opts>
+            <legend class="vh">${t("Theme")}</legend>
+            ${Object.entries(THEME_LABELS).map(([v, label]) => `<label class="scale-opt"><input type="radio" name="app-theme" value="${v}"${v === theme ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+          </fieldset>
+          <label class="scale-opt" data-amoled-opt${document.documentElement.dataset.theme === "dark" ? "" : " hidden"}><input type="checkbox" role="switch" data-toggle-amoled${localStorage.getItem("velta-amoled") === "1" ? " checked" : ""}><span>${escapeHtml(t("Pure black (AMOLED)"))}</span></label>
+        </details>
+        <details class="drawer-details">
+          <summary>${ICON.palette}<span data-header-summary>${t("{label}: {state}", { label: t("Chat header"), state: t(HEADER_STYLES.find(([id]) => id === headerStyle())?.[1] || "Gradient") })}</span></summary>
+          <fieldset class="scale-opts" data-header-opts>
+            <legend class="vh">${t("Chat header")}</legend>
+            ${HEADER_STYLES.map(([v, label]) => `<label class="scale-opt"><input type="radio" name="header-style" value="${v}"${v === headerStyle() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+          </fieldset>
+          <div class="bar-opts-hint">${t("1:1 chats. Hue wash is 15% of the contact color over the header.")}</div>
+        </details>
+        <details class="drawer-details">
+          <summary>${ICON.language}<span data-lang-summary>${t("{label}: {state}", { label: t("Language"), state: (LANGS.find(([v]) => v === currentLang()) || LANGS[0])[1] })}</span></summary>
+          <fieldset class="scale-opts" data-lang-opts>
+            <legend class="vh">${t("Language")}</legend>
+            ${LANGS.map(([v, name]) => `<label class="scale-opt"><input type="radio" name="ui-lang" value="${v}"${v === currentLang() ? " checked" : ""}><span>${name}</span></label>`).join("")}
+          </fieldset>
+          <div class="bar-opts-hint">${t("The app reloads to apply the language. Untranslated text stays in English.")}</div>
+        </details>
+        ${chatAppearanceHtml()}
+        <details class="drawer-details">
+          <summary>${ICON.textSize}<span data-scale-summary>${t("{label}: {state}", { label: t("Interface scale"), state: t(uiScaleLabel()) })}</span></summary>
+          <fieldset class="scale-opts" data-scale-opts>
+            <legend class="vh">${t("Interface scale")}</legend>
+            ${UI_SCALES.map(([v, label]) => `<label class="scale-opt"><input type="radio" name="ui-scale" value="${v}"${v === uiScaleValue() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+          </fieldset>
+        </details>
+        <details class="drawer-details">
+          <summary>${ICON.bottomBar}<span>${t("Bottom bar buttons")}</span></summary>
+          <fieldset class="scale-opts" data-bar-opts>
+            <legend class="vh">${t("Bottom bar buttons")}</legend>
+            ${[["chats", "Chats"], ["contacts", "Contacts"], ["calls", "Calls"], ["qr", "QR code"], ["loop", "Velta Loop"]].map(([key, label]) => `<label class="scale-opt"${key === "loop" && !p2pAvailable && !p2pOn ? ' hidden' : ''}><input type="checkbox" role="switch" data-bar-key="${key}"${barHidden.includes(key) ? "" : " checked"}><span>${t(label)}</span></label>`).join("")}
+          </fieldset>
+          <div class="bar-opts-hint">${t("Menu button is always visible.")}</div>
+        </details>
+        <details class="drawer-details">
+          <summary>${ICON.sortLines}<span>${t("Chat categories")}</span></summary>
+          <fieldset class="scale-opts" data-cat-opts>
+            <legend class="vh">${t("Chat categories")}</legend>
+            ${[["unread", "Unread"], ["people", "People"], ["groups", "Groups"], ["channels", "Channels"], ["bots", "Bots"], ["system", "System"]].map(([key, label]) => `<label class="scale-opt"><input type="checkbox" role="switch" data-cat-key="${key}"${catsHidden.includes(key) ? "" : " checked"}><span>${t(label)}</span></label>`).join("")}
+          </fieldset>
+          <div class="bar-opts-hint">${t("\"All\" is always visible.")}</div>
+        </details>
         </div>
-        <div class="bar-opts-hint">${t("Big JPEG/WebP photos are re-encoded as smaller WebP before sending, when that saves at least 10%. This also removes location and camera info from those photos. Animated images, transparent images, small photos and files are never changed.")}</div>
       </details>
-      <details class="drawer-details">
-        <summary>${ICON.download}<span>${t("Auto-download limit")}</span></summary>
-        <fieldset class="scale-opts" data-dl-opts>
-          <legend class="vh">${t("Auto-download limit")}</legend>
-          ${[["204800", "200 KB (default)"], ["0", "No limit"], ["1048576", "1 MB"], ["5242880", "5 MB"], ["26214400", "25 MB"]].map(([value, label]) => `<label class="scale-opt"><input type="radio" name="download-limit" data-dl-value="${value}"${value === downloadLimit ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
-        </fieldset>
-        <div class="bar-opts-hint" data-dl-hint>${escapeHtml(t(DL_LIMIT_HINT))}</div>
+      <details class="drawer-cat" name="drawer-cat" data-drawer-cat="chats-media">
+        <summary>${ICON.chats}<span>${t("Chats & Media")}</span></summary>
+        <div class="drawer-cat-body">
+        <details class="drawer-details">
+          <summary>${ICON.notifications}<span>${t("Notifications")}</span></summary>
+          <fieldset class="scale-opts" data-notify-opts>
+            <legend class="vh">${t("Notifications")}</legend>
+            <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="notifications"${notifyChecked("velta-notify") ? " checked" : ""}><span>${t("Notifications")}</span></label>
+            <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="mentions"${notifyChecked("velta-notify-mentions") ? " checked" : ""}><span>${t("Replies only (skip the rest)")}</span></label>
+            <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="mutedmentions"${notifyChecked("velta-notify-muted-mentions") ? " checked" : ""}><span>${t("Notify me when mentioned in muted chats")}</span></label>
+            <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="text"${notifyChecked("velta-notify-text") ? " checked" : ""}><span>${t("Show message content")}</span></label>
+            <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="system"${notifyChecked("velta-notify-system") ? " checked" : ""}><span>${t("System notification for new messages")}</span></label>
+            ${androidApp ? `
+            <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="vibration"${notifyChecked("velta-notify-vibration") ? " checked" : ""}><span>${t("Vibration")}</span></label>
+            <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="sounds"${notifyChecked("velta-notify-sounds") ? " checked" : ""}><span>${t("In-chat sounds")}</span></label>` : ""}
+            <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="calls"${notifyChecked("velta-notify-calls") ? " checked" : ""}><span>${t("Calls")}</span></label>
+            ${androidApp ? `
+            <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="bg"${notifyChecked("velta-notify-bg") ? " checked" : ""}><span>${t("Use background connection")}</span></label>
+            <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="bgforce"${notifyChecked("velta-notify-bgforce") ? " checked" : ""}><span>${t("Force background connection")}</span></label>
+            <div class="bar-opts-hint">${t("Force keeps background fetching alive under battery restrictions (asks Android for exemption).")}</div>
+            <div class="bar-opts-hint"><a class="bat-dkma" href="https://dontkillmyapp.com/" data-dkma>${t("Phone still stops Velta? Extra steps for your phone")}</a></div>` : ""}
+          </fieldset>
+          <div class="bar-opts-hint">${t("Per-chat muting lives in each chat's info sheet.")}</div>
+        </details>
+        ${androidApp && onPushSection ? `<details class="drawer-details" data-push-section>
+          <summary>${ICON.notifications}<span data-push-summary>${t("Push notifications")}</span></summary>
+          <div data-push-body><div class="bar-opts-hint">${t("Loading…")}</div></div>
+        </details>` : ""}
+        ${onWebPushSection && !androidApp ? `<details class="drawer-details" data-webpush-section>
+          <summary>${ICON.notifications}<span data-webpush-summary>${t("Push notifications")}</span></summary>
+          <div data-webpush-body><div class="bar-opts-hint">${t("Loading…")}</div></div>
+        </details>` : ""}
+        <details class="drawer-details">
+          <summary>${ICON.phone}<span data-call-policy-summary>${t("{label}: {state}", { label: t("Calls"), state: t(CALL_POLICIES.find(([mode]) => mode === callPolicy())?.[1] || "Everyone") })}</span></summary>
+          <fieldset class="scale-opts" data-call-policy-opts>
+            <legend class="vh">${t("Calls")}</legend>
+            ${CALL_POLICIES.map(([mode, label]) => `<label class="scale-opt"><input type="radio" name="call-policy" data-call-policy="${mode}"${mode === callPolicy() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+          </fieldset>
+          <div class="bar-opts-hint">${t("Applies to outgoing and incoming audio and video calls. Group calls are unchanged.")}</div>
+        </details>
+        <details class="drawer-details">
+          <summary>${ICON.photo}<span>${t("Image quality")}</span></summary>
+          <fieldset class="scale-opts" data-mq-opts>
+            <legend class="vh">${t("Image quality")}</legend>
+            ${[["0", "Standard (compress to 940 KB)"], ["1", "Compact (compress to 130 KB)"]].map(([value, label]) => `<label class="scale-opt"><input type="radio" name="media-quality" data-mq-value="${value}"${value === mediaQuality ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+          </fieldset>
+          <div class="bar-opts-hint">${t("Large photos only — smaller images are sent unchanged.")}</div>
+          <div class="scale-opts">
+            <label class="scale-opt"><input type="checkbox" role="switch" data-compress-photos${localStorage.getItem("velta-compress-photos") === "0" ? "" : " checked"}><span>${t("Compress photos to save relay space")}</span></label>
+          </div>
+          <div class="bar-opts-hint">${t("Big JPEG/WebP photos are re-encoded as smaller WebP before sending, when that saves at least 10%. This also removes location and camera info from those photos. Animated images, transparent images, small photos and files are never changed.")}</div>
+        </details>
+        <details class="drawer-details">
+          <summary>${ICON.download}<span>${t("Auto-download limit")}</span></summary>
+          <fieldset class="scale-opts" data-dl-opts>
+            <legend class="vh">${t("Auto-download limit")}</legend>
+            ${[["204800", "200 KB (default)"], ["0", "No limit"], ["1048576", "1 MB"], ["5242880", "5 MB"], ["26214400", "25 MB"]].map(([value, label]) => `<label class="scale-opt"><input type="radio" name="download-limit" data-dl-value="${value}"${value === downloadLimit ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+          </fieldset>
+          <div class="bar-opts-hint" data-dl-hint>${escapeHtml(t(DL_LIMIT_HINT))}</div>
+        </details>
+        <label class="ctx-item">${ICON.enterKey}<span>${t("Send on Enter")}</span><span class="ctx-state">${t(localStorage.getItem("velta-send-enter") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="send-enter"${localStorage.getItem("velta-send-enter") === "0" ? "" : " checked"}></label>
+        <label class="ctx-item">${ICON.download}<span>${t("Remember scroll position in chats")}</span><span class="ctx-state">${t(localStorage.getItem("velta-remember-scroll") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="remember-scroll"${localStorage.getItem("velta-remember-scroll") === "0" ? "" : " checked"}></label>
+        ${backendKind === "worker-wasm" ? "" : `<details class="drawer-details">
+          <summary>${ICON.smileyOutline}<span>${t("Reactions")}</span></summary>
+          <label class="ctx-item" title="${escapeHtml(t("Off keeps reaction activity out of the chat list: the preview stays the last message."))}">${ICON.smileyOutline}<span>${t("Show reactions in chat list previews")}</span><span class="ctx-state">${t(localStorage.getItem("velta-reaction-preview") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="reaction-preview"${localStorage.getItem("velta-reaction-preview") === "0" ? "" : " checked"}></label>
+          <div class="bar-opts-hint ctx-hint">${escapeHtml(t("Off keeps reaction activity out of the chat list: the preview stays the last message."))}</div>
+        </details>`}
+        </div>
       </details>
-      <button type="button" class="ctx-item" data-act="profile-management">${ICON.profileAdd}<span>${t("Profile management…")}</span></button>
-      <button type="button" class="ctx-item" data-act="relays">${ICON.globe}<span>${t("Relays of this profile…")}</span></button>
-      ${onProxy ? `<button type="button" class="ctx-item" data-act="proxy">${ICON.proxy}<span>${escapeHtml(t("SOCKS5 proxy:"))} ${escapeHtml(proxyLabel)}</span></button>` : ""}
-      ${onWsTransport ? `<button type="button" class="ctx-item" data-act="ws-transport">${ICON.wsTransport}<span>${t("{label}: {state}", { label: t("WebSocket transport"), state: escapeHtml(wsTransportLabel) })}</span></button>` : ""}
-      ${onWsRelays ? `<button type="button" class="ctx-item" data-act="ws-relays">${ICON.globe}<span>${t("WebSocket relays")}</span></button>` : ""}
-      ${identityBackupAvailable ? `<button type="button" class="ctx-item" data-act="identity-backup">${ICON.key}<span>${t("Identity backup…")}</span></button>` : ""}
-      <button type="button" class="ctx-item" data-act="invite-domains">${ICON.globe}<span>${t("Invite link domains")}</span></button>
-      ${inTauri ? `<details class="drawer-details">
-        <summary>${ICON.link}<span>${t("{label}: {state}", { label: t("Link previews"), state: t(LINK_PREVIEW_LABELS[linkPreviewMode()]) })}</span></summary>
-        <fieldset class="scale-opts" data-lp-opts>
-          <legend class="vh">${t("Link previews")}</legend>
-          ${[["off", "Off"], ["picture", "Send a picture"], ["fetch", "Load on this device"]].map(([value, label]) => `<label class="scale-opt"><input type="radio" name="link-preview-mode" data-lp-value="${value}"${value === linkPreviewMode() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
-        </fieldset>
-        <div class="bar-opts-hint">${t("Send a picture attaches a snapshot; other people do not open the site.")} ${t(LINK_PREVIEW_IP_WARNING)}</div>
-      </details>` : ""}
-      <details class="drawer-details">
-        <summary>${ICON.shield}<span>${t("{label}: {state}", { label: t("Text-only mode"), state: t(TEXT_ONLY_LABELS[textOnlyMode()]) })}</span></summary>
-        <fieldset class="scale-opts" data-textonly-opts>
-          <legend class="vh">${t("Text-only mode")}</legend>
-          ${[["unknown", "Unknown senders"], ["off", "Off"], ["all", "All messages"]].map(([value, label]) => `<label class="scale-opt"><input type="radio" name="text-only-mode" data-to-value="${value}"${value === textOnlyMode() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
-        </fieldset>
-        <div class="bar-opts-hint">${t("Don't load attachments or link previews unless you choose to show them. Text and links stay visible.")}</div>
+      <details class="drawer-cat" name="drawer-cat" data-drawer-cat="privacy-safety">
+        <summary>${ICON.shield}<span>${t("Privacy & Security")}</span></summary>
+        <div class="drawer-cat-body">
+        ${onPrivacySecurity ? `<button type="button" class="ctx-item" data-act="privacy-security">${ICON.shieldCheck}<span>${t("App lock & encryption…")}</span></button>` : ""}
+        ${inTauri ? `<details class="drawer-details">
+          <summary>${ICON.link}<span>${t("{label}: {state}", { label: t("Link previews"), state: t(LINK_PREVIEW_LABELS[linkPreviewMode()]) })}</span></summary>
+          <fieldset class="scale-opts" data-lp-opts>
+            <legend class="vh">${t("Link previews")}</legend>
+            ${[["off", "Off"], ["picture", "Send a picture"], ["fetch", "Load on this device"]].map(([value, label]) => `<label class="scale-opt"><input type="radio" name="link-preview-mode" data-lp-value="${value}"${value === linkPreviewMode() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+          </fieldset>
+          <div class="bar-opts-hint">${t("Send a picture attaches a snapshot; other people do not open the site.")} ${t(LINK_PREVIEW_IP_WARNING)}</div>
+        </details>` : ""}
+        <details class="drawer-details">
+          <summary>${ICON.shield}<span>${t("{label}: {state}", { label: t("Text-only mode"), state: t(TEXT_ONLY_LABELS[textOnlyMode()]) })}</span></summary>
+          <fieldset class="scale-opts" data-textonly-opts>
+            <legend class="vh">${t("Text-only mode")}</legend>
+            ${[["unknown", "Unknown senders"], ["off", "Off"], ["all", "All messages"]].map(([value, label]) => `<label class="scale-opt"><input type="radio" name="text-only-mode" data-to-value="${value}"${value === textOnlyMode() ? " checked" : ""}><span>${t(label)}</span></label>`).join("")}
+          </fieldset>
+          <div class="bar-opts-hint">${t("Don't load attachments or link previews unless you choose to show them. Text and links stay visible.")}</div>
+        </details>
+        <label class="ctx-item" title="${escapeHtml(t("Drops utm and click-id parameters when you paste or open a link. Undo brings them back."))}">${ICON.cleanLink}<span>${t("Strip tracking from links")}</span><span class="ctx-state">${t(trackingStripEnabled() ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="strip-trackers"${trackingStripEnabled() ? " checked" : ""}></label>
+        <label class="ctx-item" title="${escapeHtml(t("Off also stops seen-status sync between your own devices"))}">${ICON.tick2}<span>${t("Show and send read receipts")}</span><span class="ctx-state">${t(localStorage.getItem("velta-mdns") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="read-receipts"${localStorage.getItem("velta-mdns") === "0" ? "" : " checked"}></label>
+        <label class="ctx-item" title="${escapeHtml(t(CLIENT_MARKER_HINT))}">${VELTA_MARK_SVG}<span>${t("Tell contacts I use Velta")}</span><span class="ctx-state">${t(localStorage.getItem("velta-client-marker") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="client-marker"${localStorage.getItem("velta-client-marker") === "0" ? "" : " checked"}></label>
+        <div class="bar-opts-hint ctx-hint">${escapeHtml(t(CLIENT_MARKER_HINT))}</div>
+        </div>
       </details>
-      <label class="ctx-item" title="${escapeHtml(t("Drops utm and click-id parameters when you paste or open a link. Undo brings them back."))}">${ICON.cleanLink}<span>${t("Strip tracking from links")}</span><span class="ctx-state">${t(trackingStripEnabled() ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="strip-trackers"${trackingStripEnabled() ? " checked" : ""}></label>
-      <label class="ctx-item">${ICON.enterKey}<span>${t("Send on Enter")}</span><span class="ctx-state">${t(localStorage.getItem("velta-send-enter") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="send-enter"${localStorage.getItem("velta-send-enter") === "0" ? "" : " checked"}></label>
-      <label class="ctx-item" title="${escapeHtml(t("Off also stops seen-status sync between your own devices"))}">${ICON.tick2}<span>${t("Show and send read receipts")}</span><span class="ctx-state">${t(localStorage.getItem("velta-mdns") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="read-receipts"${localStorage.getItem("velta-mdns") === "0" ? "" : " checked"}></label>
-      <label class="ctx-item" title="${escapeHtml(t(CLIENT_MARKER_HINT))}">${VELTA_MARK_SVG}<span>${t("Tell contacts I use Velta")}</span><span class="ctx-state">${t(localStorage.getItem("velta-client-marker") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="client-marker"${localStorage.getItem("velta-client-marker") === "0" ? "" : " checked"}></label>
-      <div class="bar-opts-hint ctx-hint">${escapeHtml(t(CLIENT_MARKER_HINT))}</div>
-      <label class="ctx-item" title="${escapeHtml(t(NEWEST_FIRST_HINT))}">${ICON.download}<span>${t("Sync latest messages first")}</span><span class="ctx-state">${t(localStorage.getItem("velta-newest-first") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="newest-first"${localStorage.getItem("velta-newest-first") === "0" ? "" : " checked"}></label>
-      <div class="bar-opts-hint ctx-hint">${escapeHtml(t(NEWEST_FIRST_HINT))}</div>
-      ${backendKind === "worker-wasm" ? "" : `<details class="drawer-details">
-        <summary>${ICON.smileyOutline}<span>${t("Reactions")}</span></summary>
-        <label class="ctx-item" title="${escapeHtml(t("Off keeps reaction activity out of the chat list: the preview stays the last message."))}">${ICON.smileyOutline}<span>${t("Show reactions in chat list previews")}</span><span class="ctx-state">${t(localStorage.getItem("velta-reaction-preview") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="reaction-preview"${localStorage.getItem("velta-reaction-preview") === "0" ? "" : " checked"}></label>
-        <div class="bar-opts-hint ctx-hint">${escapeHtml(t("Off keeps reaction activity out of the chat list: the preview stays the last message."))}</div>
-      </details>`}
-      <label class="ctx-item" title="${escapeHtml(t("Copies messages you send to your other devices and syncs state between them"))}">${ICON.devices}<span>${t("Multi-device")}</span><span class="ctx-state" data-md-state>${escapeHtml(mdLabel(multiDeviceState))}</span><input type="checkbox" role="switch" data-toggle="multidevice"${multiDeviceState === "on" ? " checked" : ""}${multiDeviceState === "on" || multiDeviceState === "off" ? "" : ' aria-checked="mixed"'}></label>
-      <div class="bar-opts-hint ctx-hint" data-md-hint>${escapeHtml(t(MD_HINT))}</div>
-      <div class="bar-opts-hint ctx-hint md-note" data-md-note${multiDeviceReenabled ? "" : " hidden"}><span>${escapeHtml(t(MD_REENABLED_NOTE))}</span> <span class="md-note-acts"><button type="button" class="btn-text" data-md-off>${t("Turn off again")}</button><button type="button" class="btn-text" data-md-keep>${t("Keep on")}</button></span></div>
-      ${androidApp ? `<label class="ctx-item" title="${escapeHtml(t("While the phone is under 10% and off the charger, your latest message in each chat gets a 🪫 reaction so the other side knows replies may stop. Recipients see it as a normal reaction; other clients show the emoji only."))}">${ICON.battery}<span>${t("Low-battery marker")}</span><span class="ctx-state">${t(localStorage.getItem("velta-low-battery-react") === "1" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="low-battery"${localStorage.getItem("velta-low-battery-react") === "1" ? " checked" : ""}></label>` : ""}
-      <label class="ctx-item">${ICON.download}<span>${t("Remember scroll position in chats")}</span><span class="ctx-state">${t(localStorage.getItem("velta-remember-scroll") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="remember-scroll"${localStorage.getItem("velta-remember-scroll") === "0" ? "" : " checked"}></label>
-      <label class="ctx-item">${ICON.demo}<span>${t("Demo mode")}</span><span class="ctx-state">${t(localStorage.getItem("velta-mock") === "1" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="demo"${localStorage.getItem("velta-mock") === "1" ? " checked" : ""}></label>
-      ${onExportSettings ? `<button type="button" class="ctx-item" data-act="export-settings" title="${escapeHtml(t("Sends your Velta preferences as one text message to Saved Messages, so another device can apply them. No relays, keys or addresses."))}">${ICON.bookmarkExport}<span>${t("Export settings to Saved Messages")}</span></button>` : ""}
-      ${onScheduled ? `<button type="button" class="ctx-item" data-act="scheduled">${ICON.clock}<span>${t("Scheduled messages")}</span></button>` : ""}
+      <details class="drawer-cat" name="drawer-cat" data-drawer-cat="network">
+        <summary>${ICON.proxy}<span>${t("Network")}</span></summary>
+        <div class="drawer-cat-body">
+        ${onProxy ? `<button type="button" class="ctx-item" data-act="proxy">${ICON.proxy}<span>${escapeHtml(t("SOCKS5 proxy:"))} ${escapeHtml(proxyLabel)}</span></button>` : ""}
+        ${onWsTransport ? `<button type="button" class="ctx-item" data-act="ws-transport">${ICON.wsTransport}<span>${t("{label}: {state}", { label: t("WebSocket transport"), state: escapeHtml(wsTransportLabel) })}</span></button>` : ""}
+        ${onWsRelays ? `<button type="button" class="ctx-item" data-act="ws-relays">${ICON.globe}<span>${t("WebSocket relays")}</span></button>` : ""}
+        <button type="button" class="ctx-item" data-act="invite-domains">${ICON.link}<span>${t("Invite link domains")}</span></button>
+        </div>
+      </details>
+      <details class="drawer-cat" name="drawer-cat" data-drawer-cat="account-sync">
+        <summary>${ICON.profile}<span>${t("Account & Sync")}</span></summary>
+        <div class="drawer-cat-body">
+        <button type="button" class="ctx-item" data-act="profile-management">${ICON.profileAdd}<span>${t("Profile management…")}</span></button>
+        ${identityBackupAvailable ? `<button type="button" class="ctx-item" data-act="identity-backup">${ICON.key}<span>${t("Identity backup…")}</span></button>` : ""}
+        <label class="ctx-item" title="${escapeHtml(t("Copies messages you send to your other devices and syncs state between them"))}">${ICON.devices}<span>${t("Multi-device")}</span><span class="ctx-state" data-md-state>${escapeHtml(mdLabel(multiDeviceState))}</span><input type="checkbox" role="switch" data-toggle="multidevice"${multiDeviceState === "on" ? " checked" : ""}${multiDeviceState === "on" || multiDeviceState === "off" ? "" : ' aria-checked="mixed"'}></label>
+        <div class="bar-opts-hint ctx-hint" data-md-hint>${escapeHtml(t(MD_HINT))}</div>
+        <div class="bar-opts-hint ctx-hint md-note" data-md-note${multiDeviceReenabled ? "" : " hidden"}><span>${escapeHtml(t(MD_REENABLED_NOTE))}</span> <span class="md-note-acts"><button type="button" class="btn-text" data-md-off>${t("Turn off again")}</button><button type="button" class="btn-text" data-md-keep>${t("Keep on")}</button></span></div>
+        <label class="ctx-item" title="${escapeHtml(t(NEWEST_FIRST_HINT))}">${ICON.download}<span>${t("Sync latest messages first")}</span><span class="ctx-state">${t(localStorage.getItem("velta-newest-first") === "0" ? "off" : "on")}</span><input type="checkbox" role="switch" data-toggle="newest-first"${localStorage.getItem("velta-newest-first") === "0" ? "" : " checked"}></label>
+        <div class="bar-opts-hint ctx-hint">${escapeHtml(t(NEWEST_FIRST_HINT))}</div>
+        ${onExportSettings ? `<button type="button" class="ctx-item" data-act="export-settings" title="${escapeHtml(t("Sends your Velta preferences as one text message to Saved Messages, so another device can apply them. No relays, keys or addresses."))}">${ICON.bookmarkExport}<span>${t("Export settings to Saved Messages")}</span></button>` : ""}
+        ${androidApp ? `<label class="ctx-item" title="${escapeHtml(t("While the phone is under 10% and off the charger, your latest message in each chat gets a 🪫 reaction so the other side knows replies may stop. Recipients see it as a normal reaction; other clients show the emoji only."))}">${ICON.battery}<span>${t("Low-battery marker")}</span><span class="ctx-state">${t(localStorage.getItem("velta-low-battery-react") === "1" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="low-battery"${localStorage.getItem("velta-low-battery-react") === "1" ? " checked" : ""}></label>` : ""}
+        <label class="ctx-item">${ICON.demo}<span>${t("Demo mode")}</span><span class="ctx-state">${t(localStorage.getItem("velta-mock") === "1" ? "on" : "off")}</span><input type="checkbox" role="switch" data-toggle="demo"${localStorage.getItem("velta-mock") === "1" ? " checked" : ""}></label>
+        </div>
+      </details>
       <button type="button" class="ctx-item" data-act="about">${ICON.info}<span>${t("About Velta")}</span></button>
-    </div>
-    <div class="drawer-foot" data-versions>
-      <div class="drawer-ver"><span>Velta</span><span data-v="app">…</span></div>
-      <div class="drawer-ver"><span>${t("Chatmail core")}</span><span data-v="core">${CORE_VERSION}</span></div>
-      ${inTauri ? `<div class="drawer-ver"><span>Tauri</span><span data-v="tauri">…</span></div>` : ""}
-      ${inTauri ? "" : `<div class="drawer-ver"><span>${t("Service worker")}</span><span data-v="sw">…</span></div>`}
     </div>`;
   // Fingerprint header: rotate the classic header gradient to the active
   // profile's hue pair (from its color, else the name fingerprint).
@@ -1751,33 +1779,8 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
   const webPushSec = drawer.querySelector("[data-webpush-section]");
   if (webPushSec) onWebPushSection?.(webPushSec);
 
-  // Update banner lives at the drawer's bottom, above the version foot.
+  // Update banner lives at the drawer's bottom, only while an update is available.
   renderUpdateBanner();
-
-  // Fill the async parts of the footer once the drawer exists.
-  (async () => {
-    const box = drawer.querySelector("[data-versions]");
-    if (!box) return;
-    box.querySelector('[data-v="app"]').textContent = await getAppVersion();
-    const tv = await getTauriVersion();
-    if (tv) box.querySelector('[data-v="tauri"]').textContent = tv;
-    else box.querySelector('[data-v="tauri"]')?.closest(".drawer-ver")?.remove();
-    if (!inTauri) {
-      const el = box.querySelector('[data-v="sw"]');
-      const paint = async () => {
-        const sw = await getSwVersion();
-        if (sw) el.textContent = sw;
-        else if (el.textContent === "…") el.textContent = t("not registered");
-      };
-      await paint();
-      // Drawer is built during boot. The PWA worker is registered on window
-      // load and its cache appears only after install, so the first read is
-      // often empty. Paint again once that worker is active.
-      if (!/^(?:v\d+|pwa-[0-9a-f]{12})$/.test(el.textContent)) {
-        navigator.serviceWorker?.ready.then(() => paint()).catch(() => {});
-      }
-    }
-  })();
 
   const overlay = document.createElement("div");
   overlay.className = "pop-overlay transparent drawer-overlay";
@@ -2329,10 +2332,13 @@ async function showAbout({ onDiagnostics = null, backendKind = null } = {}) {
     foot,
     body: `
       <div class="info-row"><span class="k">${escapeHtml(t("App"))}</span><span class="v">Velta ${escapeHtml(version)}</span></div>
-      <div class="info-row"><span class="k">${escapeHtml(t("Core"))}</span><span class="v">deltachat-core-rust ${CORE_VERSION}</span></div>
+      <div class="info-row"><span class="k">${escapeHtml(t("Core"))}</span><span class="v">Velta Core <span data-v="core">${CORE_VERSION}</span></span></div>
+      ${tauri
+        ? `<div class="info-row" data-about-tauri hidden><span class="k">Tauri</span><span class="v" data-about-tauri-ver></span></div>`
+        : `<div class="info-row" data-about-sw><span class="k">${escapeHtml(t("Service worker"))}</span><span class="v" data-about-sw-ver>…</span></div>`}
       <div class="info-row"><span class="k">${escapeHtml(t("Transport"))}</span><span class="v">${escapeHtml(t("chatmail relays (IMAP/SMTP)"))}</span></div>
       <div class="info-row"><span class="k">${escapeHtml(t("Encryption"))}</span><span class="v">${escapeHtml(t("OpenPGP, end-to-end"))}</span></div>
-      <div class="info-row"><span class="k">${escapeHtml(t("UI stack"))}</span><span class="v">${escapeHtml(t("Progressive web components"))}</span></div>
+      <div class="info-row"><span class="k">${escapeHtml(t("UI stack"))}</span><span class="v">${escapeHtml(t("Vanilla Web Components"))}</span></div>
       ${tauri ? `<label class="info-row" data-file-logging>
         <span class="k">${escapeHtml(t("File logging"))}</span>
         <span class="v"><input type="checkbox" data-file-logging-sw></span>
@@ -2350,6 +2356,33 @@ async function showAbout({ onDiagnostics = null, backendKind = null } = {}) {
         </div>
       </details>`,
   });
+  // Runtime rows moved here from the removed drawer version footer: the Tauri
+  // framework version in the shells, the service worker version in the PWA.
+  if (tauri) {
+    const row = about.modal.querySelector("[data-about-tauri]");
+    getTauriVersion().then((v) => {
+      if (!row) return;
+      if (!v) { row.remove(); return; }
+      row.querySelector("[data-about-tauri-ver]").textContent = v;
+      row.hidden = false;
+    }, () => row?.remove());
+  } else {
+    const el = about.modal.querySelector("[data-about-sw-ver]");
+    const paint = async () => {
+      const sw = await getSwVersion();
+      if (!el) return;
+      if (sw) el.textContent = sw;
+      else if (el.textContent === "…") el.textContent = t("not registered");
+    };
+    paint().then(() => {
+      // The PWA worker is registered on window load and its cache appears
+      // only after install, so the first read can be empty. Paint again
+      // once that worker is active.
+      if (el && !/^(?:v\d+|pwa-[0-9a-f]{12})$/.test(el.textContent)) {
+        navigator.serviceWorker?.ready.then(() => paint()).catch(() => {});
+      }
+    }, () => {});
+  }
   // Device info for bug reports — collected when opened (viewport, orientation
   // and insets are live values), no personal identifiers (device-info.js).
   const det = about.modal.querySelector("[data-device-info]");

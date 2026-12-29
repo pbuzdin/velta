@@ -2880,26 +2880,103 @@ CREATE TABLE smtp_failure (
     // and not on use: CREATE TABLE takes the write connection even if the
     // table exists, so loading a message would wait for any running write.
     // Like the index above, no dbversion step.
+    // Velta patch (#852): notes are deleted with their message (trashing and
+    // expiring rewrite the `msgs` row with INSERT OR REPLACE, which deletes
+    // the old row) and with their contact, like `reactions`.
     sql.execute(
         "CREATE TABLE IF NOT EXISTS velta_reaction_notes (
             msg_id INTEGER NOT NULL,
             contact_id INTEGER NOT NULL,
             note TEXT NOT NULL,
-            PRIMARY KEY (msg_id, contact_id)
+            PRIMARY KEY (msg_id, contact_id),
+            FOREIGN KEY(msg_id) REFERENCES msgs(id) ON DELETE CASCADE,
+            FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE CASCADE
         )",
         (),
     )
     .await?;
+    // Velta patch (#852): pending notes are deleted with their contact.
     sql.execute(
         "CREATE TABLE IF NOT EXISTS velta_pending_reaction_notes (
             rfc724_mid TEXT NOT NULL,
             contact_id INTEGER NOT NULL,
             note TEXT NOT NULL,
-            PRIMARY KEY (rfc724_mid, contact_id)
+            PRIMARY KEY (rfc724_mid, contact_id),
+            FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE CASCADE
         )",
         (),
     )
     .await?;
+
+    // Velta patch (#852): databases that created the note tables without
+    // foreign keys are rebuilt once, on open or import. Notes whose message
+    // or contact is gone, and notes of trashed messages, are dropped; the
+    // other notes are kept. No dbversion step, like the tables above.
+    let notes_have_fk: Option<bool> = sql
+        .query_get_value(
+            "SELECT instr(sql, 'ON DELETE CASCADE') > 0 FROM sqlite_master
+             WHERE type='table' AND name='velta_reaction_notes'",
+            (),
+        )
+        .await?;
+    if notes_have_fk == Some(false) {
+        sql.transaction(|transaction| {
+            transaction.execute_batch(
+                "CREATE TABLE velta_reaction_notes_new (
+                    msg_id INTEGER NOT NULL,
+                    contact_id INTEGER NOT NULL,
+                    note TEXT NOT NULL,
+                    PRIMARY KEY (msg_id, contact_id),
+                    FOREIGN KEY(msg_id) REFERENCES msgs(id) ON DELETE CASCADE,
+                    FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE CASCADE
+                );
+                INSERT INTO velta_reaction_notes_new (msg_id, contact_id, note)
+                SELECT n.msg_id, n.contact_id, n.note
+                FROM velta_reaction_notes AS n
+                WHERE EXISTS (
+                    SELECT 1 FROM msgs WHERE msgs.id=n.msg_id AND msgs.chat_id!=3 -- ChatId::TRASH
+                )
+                AND EXISTS (
+                    SELECT 1 FROM contacts WHERE contacts.id=n.contact_id
+                );
+                DROP TABLE velta_reaction_notes;
+                ALTER TABLE velta_reaction_notes_new RENAME TO velta_reaction_notes;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    }
+    let pending_notes_have_fk: Option<bool> = sql
+        .query_get_value(
+            "SELECT instr(sql, 'ON DELETE CASCADE') > 0 FROM sqlite_master
+             WHERE type='table' AND name='velta_pending_reaction_notes'",
+            (),
+        )
+        .await?;
+    if pending_notes_have_fk == Some(false) {
+        sql.transaction(|transaction| {
+            transaction.execute_batch(
+                "CREATE TABLE velta_pending_reaction_notes_new (
+                    rfc724_mid TEXT NOT NULL,
+                    contact_id INTEGER NOT NULL,
+                    note TEXT NOT NULL,
+                    PRIMARY KEY (rfc724_mid, contact_id),
+                    FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE CASCADE
+                );
+                INSERT INTO velta_pending_reaction_notes_new (rfc724_mid, contact_id, note)
+                SELECT n.rfc724_mid, n.contact_id, n.note
+                FROM velta_pending_reaction_notes AS n
+                WHERE EXISTS (
+                    SELECT 1 FROM pending_reactions AS p
+                    WHERE p.rfc724_mid=n.rfc724_mid AND p.contact_id=n.contact_id
+                );
+                DROP TABLE velta_pending_reaction_notes;
+                ALTER TABLE velta_pending_reaction_notes_new RENAME TO velta_pending_reaction_notes;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    }
 
     let new_version = sql
         .get_raw_config_int(VERSION_CFG)

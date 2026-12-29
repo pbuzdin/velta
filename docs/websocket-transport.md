@@ -59,8 +59,11 @@ A selected SOCKS5 proxy and this transport both use the profile's single
   stale `socks5://velta-tunnel:` left by the archived DNS tunnel). A proxy
   the user set up themselves always wins and is never overwritten, so turning
   either transport off restores the previous state: ours is cleared and
-  `proxy_enabled` goes back to 0. After any change the account's IO is
-  restarted and the core is told the network changed.
+  `proxy_enabled` goes back to 0. A `socks5://velta-ws:` URL is never cleared
+  while a WebSocket transport is saved as active, and boot/unlock boots the WS
+  listener before the keeper's proxy pass, so IO never starts direct in between.
+  After any change the account's IO is restarted and the core is told the
+  network changed.
 * Backups/transfers: the shared detach logic (`proxy_backup_begin/end`)
   covers both, so a backup never carries a loopback or LAN proxy address.
 

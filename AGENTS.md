@@ -117,7 +117,7 @@ core patches by their **GitHub tracker issue** (e.g. `#250 (quilt #29)`), never
 by bare quilt op number (collides with old issues); closed tracker issues can
 still own live quilt ops (#178 → quilt #20/#22-attachment, #189 → #24).
 Machine source of truth for ops is `tools/apply-core-patches.py`. Full per-op
-table (all 401 ops / 55 files at last count), migration-169 downgrade warning,
+table (all 403 ops / 55 files at last count), migration-169 downgrade warning,
 #10/#11 relay details and upstream-status posture:
 [docs/agents/quilt-ops.md](docs/agents/quilt-ops.md) · re-vendor steps `COREUPDATE.md` §0.
 
@@ -397,7 +397,10 @@ Full original §6.2 bullets verbatim in [docs/agents/frontend-map.md](docs/agent
   `VeltaIcons.kt` generated via `gen-kmp-icons.mjs`). Pruned aliases test-banned —
   full replacement map in `frontend-map.md` `icons.js` entry. `LOOP_SVG`/`DASH_SVG`
   filled brand marks outside `P` via `hydrateIcons`; drawer icons pure outline;
-  `qr`/`invite` share Biticon MIT glyph. CSS one file `app/css/main.css`.
+  `qr` keeps Biticon MIT `QR_GLYPH`; `invite` has its own 20px-legible outline QR
+  glyph. Drawer/bar/menu house strokes snap to integer device px via `--icon-sw-*`
+  (`icon-stroke.js` → `applyIconStrokeVars` on boot, resize and UI scale).
+  CSS one file `app/css/main.css`.
 - No SW in `app/` (§4.2); `app/vendor/` carries local patches (`VENDORISSUES` #1/#18
   etc.) — read/re-apply from `VENDORISSUES.MD` when re-vendoring.
 - **Modal async flows settle BEFORE close:** `close()` synchronously fires
@@ -423,7 +426,7 @@ Full original rules/examples verbatim in [docs/agents/design-rules.md](docs/agen
 
 - Token snapshot `design/velta-design-system.html` + `.svg` header matches
   `APP_VERSION`; 2px grid with documented odd exceptions (`7 10 6`, `13`, ±5 bleed,
-  `9`); tokens only in reworked areas, **no `var(--x, #hex)` fallbacks**
+  pin-tray `9px` radius); tokens only in reworked areas, **no `var(--x, #hex)` fallbacks**
   (`design-token-guard.test.mjs`). **No pure black/white** except AMOLED `data-amoled`
   setting (`--bg`/`--bg-chat` only).
 - **WCAG AA hard rule:** normal text ≥ **4.5:1**, large (≥24px / ≥18.66px bold) and
@@ -623,7 +626,7 @@ Scanner triage policy: [docs/agents/security-triage.md](docs/agents/security-tri
 - **DEK & storage at rest:** native keyed shells (Tauri desktop/Android, KMP
   Android) share one 256-bit DEK per install; desktop sidecar `--db-key-stdin`
   (first stdin line DEK or empty=keyless; strips env `VELTA_DB_KEY`; refuses EOF
-  before line). Single live mode `VeltaEncrypted` — plaintext `standard` retired,
+  before line; core key held in memory via `set_velta_db_key`, never `set_var`). Single live mode `VeltaEncrypted` — plaintext `standard` retired,
   leftover markers upgrade in place before core opens DBs (`dc.db` never open
   during migration; `sync_file` `write(true)` on Windows). NEVER roll back verified
   encrypted DB to `plain.bak`; rollback/quarantine moves `-wal`/`-shm`/`-journal`.
@@ -761,36 +764,36 @@ Grep listed topic file for symbol; Read a slice. Do not paste these into root AG
 | Dated lessons, disk cleanup, profiling | `docs/agents/agent-notes.md`; old release pitfalls `docs/agents/pitfalls.md` |
 | RPC contract & tracer (#799) | `docs/json-rpc-contract.md` + `tools/rpc-screen-trace.mjs` |
 | Velta CLI/TUI | `packages/velta-cli/README.md` + `docs/agents/release-ci.md` |
+| ASTRYX design concept WIP (outside repo) | Workspace `astryx-concept/AGENTS.md` (+ `DESIGN.md`/`PORTING.md`) + root §Design system (ASTRYX) — build-less HTML/CSS neutral tokens only, NO JS/TS/TSX/React |
 
 ## Design system (ASTRYX)
 
-Astryx v0.7.15 · 174 components
-CLI: run every command as `npx astryx <cmd>` (shown below as `astryx ...`).
+**Scope: the ASTRYX-based design concept WIP lives in workspace sibling folder
+`astryx-concept/` (OUTSIDE this `velta/` git repo) — a design experiment, not
+product code.** Production `app/` does NOT use ASTRYX components or React: it uses
+vanilla JS on `VeltaElement` + `app/css/main.css` tokens (§6.2, §6.4). Generic ASTRYX
+React-component rules (`no-<div>`, component props, `xstyle`, `main.tsx` setup) apply
+**nowhere** — not to `app/` and not to `astryx-concept/` (which uses `<div>`,
+`<button>`, `<label>` HTML elements directly).
 
-SETUP (once, in app entry e.g. main.tsx) — without these, components render unstyled:
-  import "@astryxdesign/core/reset.css";
-  import "@astryxdesign/core/astryx.css";
-
-WORKFLOW — start every page from a template, never from scratch:
-1. `astryx build "<idea>"` — names the template to scaffold from and the parts it lacks.
-2. `astryx template <name> <path>` — scaffold it; keep its frame, gap and padding; replace the content.
-3. `astryx template <Block>` for parts it lacks; `astryx component <Name>` to read props before using one.
-Changing an existing page? Keep it: skip step 2 and add blocks/components inside its sections.
-Before you deliver a build, run `astryx doctor --built <dir>`; don't deliver it if it fails.
-
-RULES:
-- No <div> — components handle all layout and spacing.
-- Read `astryx docs layout` before changing a template's frame.
-- Dense data = rows (Table, List/Item), not Card-wrapped lists. Badge = counts only.
-- Style with component props first, then tokens (var(--color-*|--spacing-*|--radius-*)). No raw hex/px. No StyleX/Tailwind compiler here — don't use xstyle/utility classes directly. Some templates use StyleX and need a compiler plugin; see `astryx docs styling-overview`.
-- Palettes and custom colors go through the theme, never :root overrides. Run `astryx theme add <slug>` to import; `theme eject <slug>` only forks source. See `astryx docs theme`.
-- SELF-CHECK: re-read the file; replace any raw <div>/<span>, imported .css/@apply, or hardcoded #hex/px with the component or a token.
-
-`astryx help` lists every command. Key ones beyond the workflow:
-  search "<query>"   find any component / hook / doc / template
-  discover <words>   integrations you could add
-  docs <topic>       getting-started, principles, tokens, theme … (`astryx docs` lists all)
-  docs cli           commands and API reference
-  docs authoring     build an integration package, and every field it holds
-  upgrade --from <old version> --apply   run after a dependency bump
-<!-- ASTRYX:END -->
+Concept stack and rules (authoritative: workspace `astryx-concept/AGENTS.md`, plus
+`DESIGN.md` for token mapping/rationale and `PORTING.md` for porting decisions):
+- **Build-less, script-free HTML + one `<style>` block**; pure-CSS state via hidden
+  `<input>`/`<label for>` and `:has()` selectors. **NO JavaScript, NO React, NO
+  TypeScript/TSX, NO ASTRYX React components, no runtime deps or bundler.** Never
+  scaffold `astryx template` / `astryx build` TSX output or import React/StyleX here.
+- Only **ASTRYX neutral token values** (`@astryxdesign/theme-neutral@0.7.15` and
+  `@astryxdesign/core@0.7.15` — mapping in concept `DESIGN.md`) are borrowed, lifted
+  into the concept `:root` CSS custom properties. Colors/spacing/radii reference
+  that `:root` block — no raw hex outside it.
+- Core concept rules: no opaque `#000`/`#fff` surfaces/ink (off-black/off-white
+  families); 4px spacing base with **Golos Text** whole-pixel line-height ladder
+  (unitless line-heights banned); one accent hue on DATA only (unread/ticks/mentions;
+  chrome monochrome, controls inverted); visible `:focus-visible`, `aria-label` on
+  icon-only controls, 44px touch targets and 16px focused inputs at ≤700px (hit-area
+  `::after` expansion that never overlaps neighbours).
+- Verification gate (run from workspace root, commands in `astryx-concept/AGENTS.md`):
+  `taste-skill` `lint.mjs` and `inspect.mjs` on `astryx-concept/index.html` — expected
+  **0 FAIL, 1 defended WARN (`many-h1`)**. Read defended items before changing them;
+  never commit temporary screenshot-state `checked` flips. Port only decisions/tokens
+  into real apps via `astryx-concept/PORTING.md`, never markup wholesale.
