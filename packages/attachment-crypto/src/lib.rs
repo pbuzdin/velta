@@ -585,15 +585,13 @@ pub fn is_encrypted(path: &Path) -> Result<bool> {
     // size. A plaintext file starting "VLTA..." can't match 12 layout
     // bytes; short files are plain.
     const HEADER_LAYOUT_PREFIX: [u8; 12] = *b"VLTA\x01\x00\x00\x80\x00\x01\x00\x00";
-    let mut file = match File::open(path) {
-        Ok(f) => f,
-        Err(_) => return Ok(false),
-    };
+    let mut file = File::open(path)?;
     let mut prefix = [0u8; 12];
-    if file.read(&mut prefix)? < HEADER_LAYOUT_PREFIX.len() {
-        return Ok(false);
+    match file.read_exact(&mut prefix) {
+        Ok(()) => Ok(prefix == HEADER_LAYOUT_PREFIX),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(e.into()),
     }
-    Ok(prefix == HEADER_LAYOUT_PREFIX)
 }
 
 #[cfg(test)]
@@ -1045,5 +1043,36 @@ mod tests {
         let short = dir.path().join("short.bin");
         std::fs::write(&short, b"VLTA").unwrap();
         assert!(!is_encrypted(&short).unwrap());
+    }
+
+    #[test]
+    fn is_encrypted_propagates_open_and_read_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist.bin");
+        let err = is_encrypted(&missing).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+
+        // A directory cannot be read as a regular file and must not be reported as plaintext.
+        assert!(is_encrypted(dir.path()).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.path().join("unreadable.vlta");
+            std::fs::write(&locked, encrypted_bytes(b"secret")).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // Skip permission check when running as root (CAP_DAC_OVERRIDE bypasses 0000).
+            if File::open(&locked).is_err() {
+                let err = is_encrypted(&locked).unwrap_err();
+                assert_eq!(
+                    err.downcast_ref::<std::io::Error>().unwrap().kind(),
+                    std::io::ErrorKind::PermissionDenied
+                );
+            }
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
     }
 }

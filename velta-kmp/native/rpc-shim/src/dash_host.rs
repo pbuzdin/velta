@@ -168,10 +168,11 @@ async fn call(state: &Arc<XferState>, accounts: &Path, method: &str, params: &Va
             let path = arg(params, 0);
             let relay = opt_str(params, 1);
             let name = opt_str(params, 2);
+            let offer_path = validate_offer_path(accounts, Path::new(&path))?;
             let x = velta_xfer::bounded(state.ensure_at(relay, state_dir)).await.map_err(|e| anyhow!(e))?;
             x.sweep();
             let ticket = x
-                .offer(Path::new(&path), name.as_deref(), DEFAULT_TTL)
+                .offer(&offer_path, name.as_deref(), DEFAULT_TTL)
                 .await
                 .map_err(|e| anyhow!("{e:#}"))?;
             Ok(Value::String(ticket.encode()))
@@ -295,5 +296,85 @@ mod tests {
         let parsed: Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(parsed["id"], 3);
         assert_eq!(parsed["error"]["message"], "unknown method");
+    }
+}
+
+/// Rejects private files inside `accounts/` (such as `dc.db`, `accounts.toml`,
+/// `xfer/identity.key`, or `p2p/`): inside `accounts/`, only files under a
+/// `*-blobs` directory, `xfer-in/`, or `xfer/out/` may be offered.
+fn validate_offer_path(accounts: &Path, raw: &Path) -> Result<PathBuf> {
+    use std::path::Component;
+    let canon = std::fs::canonicalize(raw).map_err(|e| anyhow!("path not usable: {e}"))?;
+    if !canon.is_file() {
+        return Err(anyhow!("path outside allowed scope"));
+    }
+    let acc_canon = std::fs::canonicalize(accounts).unwrap_or_else(|_| accounts.to_path_buf());
+    if let Ok(rel) = canon.strip_prefix(&acc_canon) {
+        let mut names: Vec<&str> = Vec::new();
+        for c in rel.components() {
+            match c {
+                Component::Normal(n) => match n.to_str() {
+                    Some(n) => names.push(n),
+                    None => return Err(anyhow!("path outside allowed scope")),
+                },
+                _ => return Err(anyhow!("path outside allowed scope")),
+            }
+        }
+        let Some((_file, dirs)) = names.split_last() else {
+            return Err(anyhow!("path outside allowed scope"));
+        };
+        let allowed = dirs.iter().enumerate().any(|(i, d)| {
+            d.ends_with("-blobs")
+                || (i == 0 && *d == "xfer-in")
+                || (i == 0 && *d == "xfer" && dirs.get(1) == Some(&"out"))
+        });
+        if !allowed {
+            return Err(anyhow!("path outside allowed scope"));
+        }
+    }
+    Ok(canon)
+}
+
+#[cfg(test)]
+mod offer_scope_tests {
+    use super::*;
+
+    #[test]
+    fn validate_offer_path_blocks_private_accounts_files_and_allows_blobs() {
+        let dir = std::env::temp_dir().join(format!("velta-dash-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let accounts = dir.join("accounts");
+        let blobs = accounts.join("1").join("dc.db-blobs");
+        let xfer_in = accounts.join("xfer-in");
+        let xfer_out = accounts.join("xfer").join("out");
+        let xfer_root = accounts.join("xfer");
+        let p2p = accounts.join("p2p");
+        for d in [&blobs, &xfer_in, &xfer_out, &p2p] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let ok_blob = blobs.join("photo.jpg");
+        let ok_in = xfer_in.join("recv.bin");
+        let ok_out = xfer_out.join("abc123");
+        let bad_db = accounts.join("1").join("dc.db");
+        let bad_toml = accounts.join("accounts.toml");
+        let bad_id = xfer_root.join("identity.key");
+        let bad_p2p = p2p.join("identity.key");
+        let outside = dir.join("picked.mp4");
+        for f in [&ok_blob, &ok_in, &ok_out, &bad_db, &bad_toml, &bad_id, &bad_p2p, &outside] {
+            std::fs::write(f, b"x").unwrap();
+        }
+
+        assert!(validate_offer_path(&accounts, &ok_blob).is_ok());
+        assert!(validate_offer_path(&accounts, &ok_in).is_ok());
+        assert!(validate_offer_path(&accounts, &ok_out).is_ok());
+        assert!(validate_offer_path(&accounts, &outside).is_ok());
+
+        assert!(validate_offer_path(&accounts, &accounts).is_err());
+        assert!(validate_offer_path(&accounts, &bad_db).is_err());
+        assert!(validate_offer_path(&accounts, &bad_toml).is_err());
+        assert!(validate_offer_path(&accounts, &bad_id).is_err());
+        assert!(validate_offer_path(&accounts, &bad_p2p).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

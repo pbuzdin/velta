@@ -412,29 +412,23 @@ fn require_space(dir: &std::path::Path, bytes: u64) -> Result<()> {
     Ok(())
 }
 
-/// Removes `partial-*` files left in the blobs tree by a crash (a kill while
-/// a transfer was mid-flight; an in-transfer abandon removes its own partial
-/// via [`FileRx::discard`], but that never runs after a hard exit). At
-/// startup no transfer can be live, so every partial on disk is trash.
-/// Finished blobs are named `<id>_<name>` and are never touched.
+/// Dedicated staging directory under `blobs_dir` for in-flight inbound
+/// transfers. Keeping partials out of peer/group blob directories ensures
+/// crash-orphan cleanup can never delete a finished received file whose
+/// original name happens to start with `partial-`.
+const PARTIALS_DIR: &str = ".partials";
+
+/// Removes in-flight partial files left in `blobs_dir/.partials` by a crash
+/// (a kill while a transfer was mid-flight; an in-transfer abandon removes its
+/// own partial via [`FileRx::discard`], but that never runs after a hard exit).
+/// At startup no transfer can be live, so every file in `.partials` is trash.
+/// Finished blobs in peer/group subdirectories are never touched.
 fn sweep_orphan_partials(blobs_dir: &std::path::Path) {
-    fn sweep(dir: &std::path::Path) {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_file()
-                && path
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("partial-"))
-            {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-    }
-    sweep(blobs_dir);
-    for entry in std::fs::read_dir(blobs_dir).into_iter().flatten().flatten() {
+    let pdir = blobs_dir.join(PARTIALS_DIR);
+    for entry in std::fs::read_dir(&pdir).into_iter().flatten().flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            sweep(&path);
+        if path.is_file() {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }
@@ -3148,7 +3142,9 @@ impl P2p {
                     self.refuse_file(node_id, &id, &format!("rejected file: {e}"), tx);
                     return;
                 }
-                let partial = dir.join(format!("partial-{id}"));
+                let pdir = self.blobs_dir.join(PARTIALS_DIR);
+                let _ = std::fs::create_dir_all(&pdir);
+                let partial = pdir.join(format!("partial-{node_id}-{id}"));
                 let safe_name = sanitize_name(&name);
                 if let Some(old) = self.rx_files.lock().unwrap().remove(&(node_id, id.clone())) {
                     if old.gid.is_some() {
@@ -5351,7 +5347,9 @@ impl P2p {
                 }
                 let dir = self.blobs_dir.join(format!("g-{gid}"));
                 let _ = std::fs::create_dir_all(&dir);
-                let partial = dir.join(format!("partial-{node}-{id}"));
+                let pdir = self.blobs_dir.join(PARTIALS_DIR);
+                let _ = std::fs::create_dir_all(&pdir);
+                let partial = pdir.join(format!("partial-g-{gid}-{node}-{id}"));
                 match std::fs::File::create(&partial) {
                     Ok(_) => {
                         self.rx_files.lock().unwrap().insert(
@@ -8486,7 +8484,7 @@ mod tests {
         // Receiver side: a FileCancel from the peer drops the partial.
         a.handle_frame(b, Frame::FileBegin { id: "in1".into(), ts: 1, name: "x.bin".into(), size: 10, mime: String::new(), caption: String::new() }, &tb);
         a.handle_frame(b, Frame::FileChunk { id: "in1".into(), data: BASE64.encode(b"hello") }, &tb);
-        let partial = a.blobs_dir.join(b.to_string()).join("partial-in1");
+        let partial = a.blobs_dir.join(PARTIALS_DIR).join(format!("partial-{b}-in1"));
         assert!(partial.exists());
         a.handle_frame(b, Frame::FileCancel { id: "in1".into(), reason: "user".into() }, &tb);
         assert!(!partial.exists(), "partial removed");
@@ -8533,16 +8531,26 @@ mod tests {
         let tag = "sweep-partials";
         let blobs = temp_dir_path(&format!("{tag}-blobs"));
         let peer_dir = blobs.join("deadbeef");
+        let group_dir = blobs.join("g-cafebabe");
+        let pdir = blobs.join(PARTIALS_DIR);
         std::fs::create_dir_all(&peer_dir).unwrap();
-        std::fs::write(peer_dir.join("partial-crash"), b"junk").unwrap();
-        std::fs::write(peer_dir.join("partial-deadbeef-crash"), b"junk").unwrap();
-        std::fs::write(blobs.join("partial-root"), b"junk").unwrap();
+        std::fs::create_dir_all(&group_dir).unwrap();
+        std::fs::create_dir_all(&pdir).unwrap();
+        // Crash-orphaned partials live in .partials and must be swept.
+        std::fs::write(pdir.join("partial-deadbeef-crash"), b"junk").unwrap();
+        std::fs::write(pdir.join("partial-g-cafebabe-deadbeef-crash"), b"junk").unwrap();
+        // Legitimately received files whose names start with "partial-" must survive.
+        std::fs::write(peer_dir.join("partial-report.pdf"), b"real-pdf").unwrap();
+        std::fs::write(peer_dir.join("partial-crash"), b"real-file").unwrap();
+        std::fs::write(group_dir.join("partial-summary.txt"), b"group-file").unwrap();
         std::fs::write(peer_dir.join("1234_kept.bin"), b"keep").unwrap();
         let (tx, _rx) = std_mpsc::channel();
         let a = P2p::start(temp_dir(tag), blobs.clone(), Sink::Test(tx)).await.unwrap();
-        assert!(!peer_dir.join("partial-crash").exists(), "1:1 orphan partial swept");
-        assert!(!peer_dir.join("partial-deadbeef-crash").exists(), "group orphan partial swept");
-        assert!(!blobs.join("partial-root").exists(), "root-level stray swept");
+        assert!(!pdir.join("partial-deadbeef-crash").exists(), "1:1 orphan partial swept");
+        assert!(!pdir.join("partial-g-cafebabe-deadbeef-crash").exists(), "group orphan partial swept");
+        assert_eq!(std::fs::read(peer_dir.join("partial-report.pdf")).unwrap(), b"real-pdf", "received partial-* file survives");
+        assert_eq!(std::fs::read(peer_dir.join("partial-crash")).unwrap(), b"real-file", "received partial-crash survives");
+        assert_eq!(std::fs::read(group_dir.join("partial-summary.txt")).unwrap(), b"group-file", "group received partial-* file survives");
         assert_eq!(std::fs::read(peer_dir.join("1234_kept.bin")).unwrap(), b"keep", "finished blob survives");
         a.close().await;
     }
@@ -8599,7 +8607,7 @@ mod tests {
         a.handle_frame(b, Frame::FileBegin { id: "rr".into(), ts: 1, name: "rr.bin".into(), size: data.len() as u64, mime: String::new(), caption: String::new() }, &tb);
         a.handle_frame(b, Frame::FileChunk { id: "rr".into(), data: BASE64.encode(&data[..100_000]) }, &tb);
         // A torn tail on disk past what was counted is cut off.
-        let partial = a.blobs_dir.join(b.to_string()).join("partial-rr");
+        let partial = a.blobs_dir.join(PARTIALS_DIR).join(format!("partial-{b}-rr"));
         {
             use std::io::Write;
             std::fs::OpenOptions::new().append(true).open(&partial).unwrap().write_all(b"torn").unwrap();
@@ -9265,13 +9273,12 @@ mod tests {
         engine.inner.lock().unwrap().peers[other].live.iter().map(|h| h.proto).max().unwrap_or(0)
     }
 
-    fn partials_in(dir: &std::path::Path) -> Vec<String> {
-        std::fs::read_dir(dir)
+    fn partials_in(blobs_dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(blobs_dir.join(PARTIALS_DIR))
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|n| n.starts_with("partial-"))
             .collect()
     }
 
@@ -9390,7 +9397,7 @@ mod tests {
         let ev = wait_for(&b_rx, 30, |e| e["kind"] == "group-message" && e["id"] == id.as_str());
         assert_eq!(std::fs::read(ev["file"]["path"].as_str().unwrap()).unwrap(), data);
         until(20, "delivered", || a.group_xfers.lock().unwrap()[&id].members.values().all(|m| m.state == "done")).await;
-        assert!(partials_in(&b.blobs_dir.join(format!("g-{gid}"))).is_empty());
+        assert!(partials_in(&b.blobs_dir).is_empty());
     }
 
     /// Acceptance 2: a mixed group. The v4 sender streams raw 192 KiB chunks
@@ -9494,7 +9501,7 @@ mod tests {
         let sender = cr.node_id();
         let (tx, _r) = attach_live(&me, sender, 4);
         let rx_len = || me.rx_files.lock().unwrap().len();
-        let blobs = me.blobs_dir.join(format!("g-{gid}"));
+        let blobs = me.blobs_dir.clone();
         let raw = |g: &str, id: &str, data: &[u8]| Frame::GroupFileBytes { gid: g.into(), id: id.into(), data: data.to_vec() };
         let binary = [0u8, 0xff, 0xfe, b'\n', b'{', 0x80, 0, 1, 2, 3];
 

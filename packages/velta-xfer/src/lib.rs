@@ -739,7 +739,14 @@ impl Xfer {
             .await
             .context("binding transfer endpoint")?;
         std::fs::create_dir_all(&dir)?;
-        let offers = match read_private(&dir.join("offers.json"), key.as_ref()) {
+        let offers_path = dir.join("offers.json");
+        match velta_attachment::is_encrypted(&offers_path) {
+            Ok(true) if key.is_none() => bail!("dash offers store is encrypted and app is locked"),
+            Ok(_) => {}
+            Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(e) => return Err(e).context("inspecting dash offers store"),
+        }
+        let offers = match read_private(&offers_path, key.as_ref()) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
             Err(_) => HashMap::new(),
         };
@@ -1238,19 +1245,30 @@ pub struct XferState {
 fn load_or_create_key(dir: &Path, key: Option<&AttachmentKey>) -> Result<SecretKey> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join("identity.key");
-    if let Ok(raw) = read_private(&path, key) {
-        if let Ok(b) = HEXLOWER.decode(String::from_utf8_lossy(&raw).trim().as_bytes()) {
-            if let Ok(b) = <[u8; 32]>::try_from(b) {
-                let sealed = velta_attachment::is_encrypted(&path).unwrap_or(false);
-                if key.is_some() && !sealed {
-                    write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
-                }
-                return Ok(SecretKey::from_bytes(&b));
-            }
+    let sealed = match velta_attachment::is_encrypted(&path) {
+        Ok(s) => Some(s),
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => None,
+        Err(e) => return Err(e).context("inspecting dash identity key"),
+    };
+    if let Some(is_sealed) = sealed {
+        // Never overwrite an existing sealed identity key when locked (key is
+        // None) or unreadable — doing so would destroy the node id and leave a
+        // plaintext key on disk while the app is locked.
+        if is_sealed && key.is_none() {
+            bail!("dash identity key is encrypted and app is locked");
         }
+        let raw = read_private(&path, key).context("reading dash identity key")?;
+        let b = HEXLOWER
+            .decode(String::from_utf8_lossy(&raw).trim().as_bytes())
+            .context("decoding dash identity key")?;
+        let b: [u8; 32] = b
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("dash identity key must be 32 bytes"))?;
+        if key.is_some() && !is_sealed {
+            write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
+        }
+        return Ok(SecretKey::from_bytes(&b));
     }
-    // Missing, unreadable (sealed under a key we no longer have) or corrupt:
-    // a new node id. Open tickets then fail over to email.
     let b: [u8; 32] = random_bytes();
     write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
     Ok(SecretKey::from_bytes(&b))
@@ -2196,6 +2214,28 @@ mod tests {
         std::fs::write(parts.join("x.part"), b"old").unwrap();
         clean_parts(&parts, Duration::ZERO);
         assert_eq!(std::fs::read_dir(&parts).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn locked_app_does_not_overwrite_encrypted_identity_key() {
+        let dir = tmp("t10-locked");
+        let k = akey(0x55);
+        let secret = load_or_create_key(&dir, Some(&k)).unwrap();
+        let id_path = dir.join("identity.key");
+        let sealed_bytes = std::fs::read(&id_path).unwrap();
+        assert!(velta_attachment::is_encrypted(&id_path).unwrap());
+
+        // App locked (key = None): must fail and leave the sealed file untouched.
+        assert!(load_or_create_key(&dir, None).is_err());
+        assert!(velta_attachment::is_encrypted(&id_path).unwrap());
+        assert_eq!(std::fs::read(&id_path).unwrap(), sealed_bytes);
+
+        // Wrong key: must also fail without overwriting.
+        assert!(load_or_create_key(&dir, Some(&akey(0x66))).is_err());
+        assert_eq!(std::fs::read(&id_path).unwrap(), sealed_bytes);
+
+        // Unlocked with the real key: original identity is intact.
+        assert_eq!(load_or_create_key(&dir, Some(&k)).unwrap().public(), secret.public());
     }
 
     /// Across networks: no direct address in the ticket, so the bytes must go

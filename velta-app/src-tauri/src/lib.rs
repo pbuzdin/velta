@@ -1518,7 +1518,7 @@ fn allow_picked_path(app: tauri::AppHandle, path: String) -> Result<(), String> 
 /// Everything else under the app data dir (Loop identity, key wraps outside
 /// accounts/, p2p state, logs) is out of scope.
 pub(crate) fn media_scope_roots(local_data: &Path, accounts: &Path) -> Vec<PathBuf> {
-    vec![accounts.to_path_buf(), local_data.join("uploads"), local_data.join("xfer/out"), accounts.join("xfer-in")]
+    vec![local_data.join("uploads"), local_data.join("xfer/out"), accounts.join("xfer-in")]
 }
 
 /// #609 (pure): true when the canonical path `p` equals or sits under one of
@@ -1528,22 +1528,68 @@ pub(crate) fn path_contained(roots: &[PathBuf], p: &Path) -> bool {
     roots.iter().any(|r| p.starts_with(without_verbatim(r)))
 }
 
+/// True when `canon` is a file strictly inside a `*-blobs` directory or
+/// `xfer-in/` under `accounts` (matching `media_rel_allowed`). Refuses the
+/// `accounts/` directory itself and private state beside it (`accounts.toml`,
+/// `dc.db`, `dc.db-wal`, `p2p/identity.key`, `xfer/identity.key`, etc.).
+pub(crate) fn accounts_media_allowed(accounts: &Path, canon: &Path) -> bool {
+    use std::path::Component;
+    let p = without_verbatim(canon);
+    let root = without_verbatim(accounts);
+    let Ok(rel) = p.strip_prefix(&root) else {
+        return false;
+    };
+    let mut names: Vec<&str> = Vec::new();
+    for c in rel.components() {
+        match c {
+            Component::Normal(n) => match n.to_str() {
+                Some(n) => names.push(n),
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    let Some((_file, dirs)) = names.split_last() else {
+        return false;
+    };
+    dirs.iter()
+        .enumerate()
+        .any(|(i, d)| d.ends_with("-blobs") || (i == 0 && *d == "xfer-in"))
+}
+
+/// True when `canon` is a file strictly inside one of the flat media roots
+/// (`uploads/`, `xfer/out/`, `accounts/xfer-in/`) or a `*-blobs` dir under
+/// `accounts/`.
+pub(crate) fn path_in_media_scope(local_data: &Path, accounts: &Path, canon: &Path) -> bool {
+    let p = without_verbatim(canon);
+    for root in media_scope_roots(local_data, accounts) {
+        let r = without_verbatim(&root);
+        if let Ok(rel) = p.strip_prefix(&r) {
+            if rel.components().next().is_some() {
+                return true;
+            }
+        }
+    }
+    accounts_media_allowed(accounts, canon)
+}
+
 /// #609 (pure): may `canon` go through xfer_offer / xfer_file_size?
-/// Yes when it is inside the media scope (accounts/, uploads/, xfer-in/);
-/// no when it is anywhere else in Velta's own data dirs (the fs plugin scope
-/// covers all of AppLocalData, so "the dialog scope allows it" is no evidence
-/// there); otherwise only when `is_pick` has Rust-side evidence that the user
-/// picked it (dialog scope or an OS "open with").
+/// Yes when it is inside the media scope (uploads/, xfer/out/, accounts/xfer-in/,
+/// or a `*-blobs` dir under accounts/); no when it is anywhere else in Velta's
+/// own data dirs (the fs plugin scope covers all of AppLocalData, so "the dialog
+/// scope allows it" is no evidence there); otherwise only when `is_pick` has
+/// Rust-side evidence that the user picked it (dialog scope or an OS "open with").
 pub(crate) fn xfer_path_allowed(
     canon: &Path,
-    scope: &[PathBuf],
+    local_data: &Path,
+    accounts: &Path,
     own_data: &[PathBuf],
     is_pick: impl Fn(&Path) -> bool,
 ) -> bool {
-    if path_contained(scope, canon) {
+    if path_in_media_scope(local_data, accounts, canon) {
         return true;
     }
-    if path_contained(own_data, canon) {
+    if path_contained(own_data, canon) || path_contained(&[accounts.to_path_buf()], canon) {
         return false;
     }
     is_pick(canon)
@@ -1551,18 +1597,6 @@ pub(crate) fn xfer_path_allowed(
 
 fn canonical_dir(p: PathBuf) -> PathBuf {
     std::fs::canonicalize(&p).unwrap_or(p)
-}
-
-/// The accounts/, uploads/, xfer/out/ and xfer-in/ roots, canonicalized.
-fn media_roots(app: &tauri::AppHandle) -> Result<Vec<PathBuf>, String> {
-    let local = app
-        .path()
-        .resolve(".", tauri::path::BaseDirectory::AppLocalData)
-        .map_err(|e| e.to_string())?;
-    Ok(media_scope_roots(&canonical_dir(local.clone()), &canonical_dir(accounts_dir(app)))
-        .into_iter()
-        .map(|r| if r.exists() { canonical_dir(r) } else { r })
-        .collect())
 }
 
 /// Resolve a caller path: a relative one is a core path, relative to the
@@ -1576,20 +1610,34 @@ fn absolute_core_path(app: &tauri::AppHandle, path: &str) -> PathBuf {
     }
 }
 
-/// #609: canonicalize a caller-supplied xfer path and require it to be inside
-/// the media scope or a user pick (see `xfer_path_allowed`). Rejects
-/// non-existent paths, ".." traversal and symlink escapes — the canonical form
-/// is checked, not the lexical one. Errors are generic (no path echo).
+/// #609: canonicalize a caller-supplied xfer path and require it to be a
+/// regular file inside the media scope or a user pick (see `xfer_path_allowed`).
+/// Rejects directories, non-existent paths, ".." traversal and symlink escapes —
+/// the canonical form is checked, not the lexical one. Errors are generic (no
+/// path echo).
 pub(crate) fn canonical_user_path(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, String> {
     let canon = std::fs::canonicalize(absolute_core_path(app, path)).map_err(|e| format!("path not usable: {e}"))?;
-    let scope = media_roots(app)?;
-    let mut own: Vec<PathBuf> = Vec::new();
-    for base in [tauri::path::BaseDirectory::AppLocalData, tauri::path::BaseDirectory::AppData] {
+    if !canon.is_file() {
+        return Err("path outside allowed scope".to_string());
+    }
+    let local = canonical_dir(
+        app.path()
+            .resolve(".", tauri::path::BaseDirectory::AppLocalData)
+            .map_err(|e| e.to_string())?,
+    );
+    let accounts = canonical_dir(accounts_dir(app));
+    let mut own: Vec<PathBuf> = vec![local.clone(), accounts.clone()];
+    for base in [
+        tauri::path::BaseDirectory::AppData,
+        tauri::path::BaseDirectory::AppConfig,
+        tauri::path::BaseDirectory::AppCache,
+        tauri::path::BaseDirectory::AppLog,
+    ] {
         if let Ok(d) = app.path().resolve(".", base) {
             own.push(canonical_dir(d));
         }
     }
-    if xfer_path_allowed(&canon, &scope, &own, |p| picked::user_pick(app, p)) {
+    if xfer_path_allowed(&canon, &local, &accounts, &own, |p| picked::user_pick(app, p)) {
         Ok(canon)
     } else {
         Err("path outside allowed scope".to_string())
@@ -1608,21 +1656,29 @@ mod path_contained_tests {
     }
 
     #[test]
-    fn media_scope_is_accounts_uploads_and_xfer_dirs_only() {
+    fn media_scope_is_accounts_blobs_uploads_and_xfer_dirs_only() {
         let local = PathBuf::from("/data/app");
         let accounts = local.join("accounts");
-        let roots = media_scope_roots(&local, &accounts);
-        assert!(path_contained(&roots, Path::new("/data/app/accounts/accounts/u1/dc.db-blobs/a.jpg")));
-        assert!(path_contained(&roots, Path::new("/data/app/uploads/x.png")));
-        assert!(path_contained(&roots, Path::new("/data/app/xfer/out/abc")));
-        assert!(path_contained(&roots, Path::new("/data/app/accounts/xfer-in/r.bin")));
+        assert!(path_in_media_scope(&local, &accounts, Path::new("/data/app/accounts/accounts/u1/dc.db-blobs/a.jpg")));
+        assert!(path_in_media_scope(&local, &accounts, Path::new("/data/app/accounts/p2p-blobs/peer1/a.bin")));
+        assert!(path_in_media_scope(&local, &accounts, Path::new("/data/app/uploads/x.png")));
+        assert!(path_in_media_scope(&local, &accounts, Path::new("/data/app/xfer/out/abc")));
+        assert!(path_in_media_scope(&local, &accounts, Path::new("/data/app/accounts/xfer-in/r.bin")));
+        // accounts/ itself and private files inside accounts/ are NOT media
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/accounts")));
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/accounts/accounts.toml")));
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/accounts/accounts/u1/dc.db")));
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/accounts/accounts/u1/dc.db-wal")));
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/accounts/p2p/identity.key")));
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/accounts/xfer/identity.key")));
         // the rest of the app data dir is not media
-        assert!(!path_contained(&roots, Path::new("/data/app/loop/identity.key")));
-        assert!(!path_contained(&roots, Path::new("/data/app/p2p/state")));
-        assert!(!path_contained(&roots, Path::new("/data/app/velta.log")));
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/loop/identity.key")));
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/p2p/state")));
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/velta.log")));
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/xfer/identity.key")));
         // component-wise: a name prefix is not containment
-        assert!(!path_contained(&roots, Path::new("/data/app/uploads2/x")));
-        assert!(!path_contained(&roots, Path::new("/data/app/accounts-old/x")));
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/uploads2/x")));
+        assert!(!path_in_media_scope(&local, &accounts, Path::new("/data/app/accounts-old/x")));
     }
 
     #[test]
@@ -1639,17 +1695,16 @@ mod path_contained_tests {
         let unpicked = docs.join("secret.txt");
         std::fs::write(&picked, b"x").unwrap();
         std::fs::write(&unpicked, b"x").unwrap();
-        let scope = media_scope_roots(&local, &accounts);
-        let own = vec![local.clone()];
+        let own = vec![local.clone(), accounts.clone()];
         let pick_set = vec![std::fs::canonicalize(&picked).unwrap()];
         let is_pick = |p: &Path| pick_set.iter().any(|x| x == p);
         // a pick from Desktop/USB works
-        assert!(xfer_path_allowed(&std::fs::canonicalize(&picked).unwrap(), &scope, &own, is_pick));
+        assert!(xfer_path_allowed(&std::fs::canonicalize(&picked).unwrap(), &local, &accounts, &own, is_pick));
         // a file in ~/Documents the user never picked does not
-        assert!(!xfer_path_allowed(&std::fs::canonicalize(&unpicked).unwrap(), &scope, &own, is_pick));
+        assert!(!xfer_path_allowed(&std::fs::canonicalize(&unpicked).unwrap(), &local, &accounts, &own, is_pick));
         // a ".." detour to it canonicalizes to the same unpicked file
         let detour = desk.join("..").join("Documents").join("secret.txt");
-        assert!(!xfer_path_allowed(&std::fs::canonicalize(&detour).unwrap(), &scope, &own, is_pick));
+        assert!(!xfer_path_allowed(&std::fs::canonicalize(&detour).unwrap(), &local, &accounts, &own, is_pick));
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1657,13 +1712,16 @@ mod path_contained_tests {
     fn app_data_outside_the_scope_is_never_a_pick() {
         let local = PathBuf::from("/data/app");
         let accounts = local.join("accounts");
-        let scope = media_scope_roots(&local, &accounts);
-        let own = vec![local.clone()];
+        let own = vec![local.clone(), accounts.clone()];
         // even when the fs scope says "allowed" (it covers all of AppLocalData)
         let always = |_: &Path| true;
-        assert!(!xfer_path_allowed(Path::new("/data/app/loop/identity.key"), &scope, &own, always));
-        assert!(xfer_path_allowed(Path::new("/data/app/uploads/a.bin"), &scope, &own, |_| false));
-        assert!(xfer_path_allowed(Path::new("/usb/x.bin"), &scope, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/loop/identity.key"), &local, &accounts, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/accounts.toml"), &local, &accounts, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/accounts/u1/dc.db"), &local, &accounts, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/p2p/identity.key"), &local, &accounts, &own, always));
+        assert!(xfer_path_allowed(Path::new("/data/app/accounts/accounts/u1/dc.db-blobs/a.jpg"), &local, &accounts, &own, |_| false));
+        assert!(xfer_path_allowed(Path::new("/data/app/uploads/a.bin"), &local, &accounts, &own, |_| false));
+        assert!(xfer_path_allowed(Path::new("/usb/x.bin"), &local, &accounts, &own, always));
     }
 
     #[cfg(unix)]
@@ -1671,15 +1729,22 @@ mod path_contained_tests {
     fn symlink_escape_is_judged_by_its_target() {
         let home = tmp("sym");
         let local = home.join("appdata");
+        let accounts = local.join("accounts");
         let uploads = local.join("uploads");
         std::fs::create_dir_all(&uploads).unwrap();
         std::fs::create_dir_all(local.join("loop")).unwrap();
+        std::fs::create_dir_all(accounts.join("1")).unwrap();
         let key = local.join("loop").join("identity.key");
+        let db = accounts.join("1").join("dc.db");
         std::fs::write(&key, b"k").unwrap();
+        std::fs::write(&db, b"db").unwrap();
         std::os::unix::fs::symlink(&key, uploads.join("link.bin")).unwrap();
-        let scope = media_scope_roots(&local, &local.join("accounts"));
-        let canon = std::fs::canonicalize(uploads.join("link.bin")).unwrap();
-        assert!(!xfer_path_allowed(&canon, &scope, &[local.clone()], |_| true));
+        std::os::unix::fs::symlink(&db, uploads.join("db-link.bin")).unwrap();
+        let canon_key = std::fs::canonicalize(uploads.join("link.bin")).unwrap();
+        let canon_db = std::fs::canonicalize(uploads.join("db-link.bin")).unwrap();
+        let own = vec![local.clone(), accounts.clone()];
+        assert!(!xfer_path_allowed(&canon_key, &local, &accounts, &own, |_| true));
+        assert!(!xfer_path_allowed(&canon_db, &local, &accounts, &own, |_| true));
         let _ = std::fs::remove_dir_all(&home);
     }
 }
