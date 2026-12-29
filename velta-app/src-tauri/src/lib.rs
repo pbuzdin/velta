@@ -1719,6 +1719,9 @@ mod path_contained_tests {
         let always = |_: &Path| true;
         assert!(!xfer_path_allowed(Path::new("/data/app/loop/identity.key"), &local, &accounts, &own, always));
         assert!(!xfer_path_allowed(Path::new("/data/app/accounts/accounts.toml"), &local, &accounts, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/dbkey.wrap"), &local, &accounts, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/dbkey.wrap.hello"), &local, &accounts, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/accounts/dbkey.wrap"), &local, &accounts, &own, always));
         assert!(!xfer_path_allowed(Path::new("/data/app/accounts/accounts/u1/dc.db"), &local, &accounts, &own, always));
         assert!(!xfer_path_allowed(Path::new("/data/app/accounts/p2p/identity.key"), &local, &accounts, &own, always));
         assert!(xfer_path_allowed(Path::new("/data/app/accounts/accounts/u1/dc.db-blobs/a.jpg"), &local, &accounts, &own, |_| false));
