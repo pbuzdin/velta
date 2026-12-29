@@ -1862,7 +1862,7 @@ fn media_serve_allowed(canon: &Path, local_data: &Path, is_pick: &dyn Fn(&Path) 
 }
 
 /// `rel` is relative to the app-local data root.
-fn media_rel_allowed(rel: &Path) -> bool {
+pub(crate) fn media_rel_allowed(rel: &Path) -> bool {
     use std::path::Component;
     let mut names: Vec<&str> = Vec::new();
     for c in rel.components() {
@@ -2341,7 +2341,7 @@ fn media_base_url() -> String {
 
 /// `canonicalize` on Windows keeps the `\\?\` prefix. Compare both sides
 /// without it: a stripped path does not `starts_with` a verbatim one.
-fn without_verbatim(path: &std::path::Path) -> PathBuf {
+pub(crate) fn without_verbatim(path: &std::path::Path) -> PathBuf {
     let s = path.to_string_lossy();
     PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(s.as_ref()))
 }
@@ -2359,12 +2359,22 @@ fn scoped_accounts_path(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, S
     // os error 3. The core nests uuid dirs under a literal 'accounts' subdir
     // of accounts_dir on some profiles, so resolve against the real root.
     let canon = std::fs::canonicalize(absolute_core_path(app, path)).map_err(|e| e.to_string())?;
-    // #609: scope = accounts/ + uploads/ + xfer-in/, not the whole AppLocalData
-    // root (which also holds the Loop identity, p2p state, logs). uploads/ is a
-    // SIBLING of accounts/ and holds picked attachments pre-send, so
-    // read_media_bytes must reach it. Canonical on both sides: Windows paths
-    // carry a \\?\ prefix the base dirs don't (path_contained strips it).
-    if !path_contained(&media_roots(app)?, &canon) {
+    // Same media-only gate as the loopback media server (`media_rel_allowed`):
+    // uploads/, xfer/out/, accounts/*-blobs/, accounts/xfer-in/. NOT the whole
+    // accounts/ root: dbkey.wrap and dbkey.wrap.hello key wraps, accounts.toml
+    // and dc.db also live directly in accounts_dir and must never be readable
+    // (or unsealed) through media commands. Canonical on both sides.
+    let local = canonical_dir(
+        app.path()
+            .resolve(".", tauri::path::BaseDirectory::AppLocalData)
+            .map_err(|e| e.to_string())?,
+    );
+    let local = without_verbatim(&local);
+    let canon_no_verbatim = without_verbatim(&canon);
+    let rel = canon_no_verbatim
+        .strip_prefix(&local)
+        .map_err(|_| "path outside the media directories".to_string())?;
+    if !media_rel_allowed(rel) {
         return Err("path outside the media directories".into());
     }
     // Strip the \\?\ prefix before returning: paths handed to the frontend
