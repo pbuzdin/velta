@@ -2045,7 +2045,102 @@ fn composer_cursor_pos(text: &str, width: u16) -> (u16, usize) {
     (w.saturating_sub(1), prefix_rows + actual_rows - 1)
 }
 
-fn msg_lines(m: &MsgRow) -> Vec<Line<'static>> {
+/// Wrap `text` into lines whose display width is at most `max_w` columns,
+/// preferring word boundaries and breaking over-wide tokens cleanly.
+fn wrap_text(text: &str, max_w: usize) -> Vec<String> {
+    let max_w = max_w.max(1);
+    if text.is_empty() {
+        return vec![String::new()];
+    }
+    let char_w = |c: char| Span::raw(c.to_string()).width();
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0usize;
+
+    let push_long_token =
+        |tok: &str, out: &mut Vec<String>, cur: &mut String, cur_w: &mut usize| {
+            for ch in tok.chars() {
+                let cw = char_w(ch);
+                if *cur_w > 0 && *cur_w + cw > max_w {
+                    out.push(std::mem::take(cur));
+                    *cur_w = 0;
+                }
+                cur.push(ch);
+                *cur_w += cw;
+            }
+        };
+
+    for (wi, word) in text.split(' ').enumerate() {
+        let word_w = Span::raw(word).width();
+        if wi == 0 {
+            if word_w <= max_w {
+                cur.push_str(word);
+                cur_w = word_w;
+            } else {
+                push_long_token(word, &mut out, &mut cur, &mut cur_w);
+            }
+        } else if cur_w + 1 + word_w <= max_w {
+            cur.push(' ');
+            cur.push_str(word);
+            cur_w += 1 + word_w;
+        } else {
+            out.push(std::mem::take(&mut cur));
+            cur_w = 0;
+            if word_w <= max_w {
+                cur.push_str(word);
+                cur_w = word_w;
+            } else {
+                push_long_token(word, &mut out, &mut cur, &mut cur_w);
+            }
+        }
+    }
+    out.push(cur);
+    out
+}
+
+fn wrap_prefixed(text: &str, prefix: &str, width: u16, style: Option<Style>) -> Vec<Line<'static>> {
+    let prefix_w = Span::raw(prefix).width();
+    let content_w = (width as usize).saturating_sub(prefix_w).max(1);
+    wrap_text(text, content_w)
+        .into_iter()
+        .map(|chunk| {
+            let s = format!("{prefix}{chunk}");
+            match style {
+                Some(st) => Line::from(Span::styled(s, st)),
+                None => Line::from(s),
+            }
+        })
+        .collect()
+}
+
+/// Truncate `text` to at most `max_width` terminal columns, appending `…` when truncated.
+fn truncate_ellipsis(text: &str, max_width: u16) -> String {
+    let max_w = max_width as usize;
+    if max_w == 0 {
+        return String::new();
+    }
+    if Span::raw(text).width() <= max_w {
+        return text.to_string();
+    }
+    if max_w == 1 {
+        return "\u{2026}".to_string();
+    }
+    let limit = max_w - 1;
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let cw = Span::raw(ch.to_string()).width();
+        if used + cw > limit {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    out.push('\u{2026}');
+    out
+}
+
+fn msg_lines(m: &MsgRow, width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let secs = m.timestamp.rem_euclid(86_400);
     lines.push(Line::from(vec![
@@ -2063,16 +2158,18 @@ fn msg_lines(m: &MsgRow) -> Vec<Line<'static>> {
     if let Some(q) = &m.quote {
         let first = q.lines().next().unwrap_or("");
         let snippet: String = first.chars().take(80).collect();
-        lines.push(Line::from(Span::styled(
-            format!("  \u{2502} {snippet}"),
-            theme_dim(),
-        )));
+        lines.extend(wrap_prefixed(
+            &snippet,
+            "  \u{2502} ",
+            width,
+            Some(theme_dim()),
+        ));
     }
     if let Some(a) = &m.attachment {
-        lines.push(Line::from(format!("  {a}")));
+        lines.extend(wrap_prefixed(a, "  ", width, None));
     }
     for l in m.text.lines() {
-        lines.push(Line::from(format!("  {l}")));
+        lines.extend(wrap_prefixed(l, "  ", width, None));
     }
     lines.push(Line::default());
     lines
@@ -3154,11 +3251,12 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
                 } else {
                     ""
                 };
+                let list_w = areas.list_inner.width;
                 ListItem::new(vec![
-                    Line::from(format!("{mark}{}", c.name)),
+                    Line::from(truncate_ellipsis(&format!("{mark}{}", c.name), list_w)),
                     // fg-only: keep the selected-row background behind the preview.
                     Line::from(Span::styled(
-                        format!("  {}", c.preview),
+                        truncate_ellipsis(&format!("  {}", c.preview), list_w),
                         Style::default().fg(TEXT_DIM),
                     )),
                 ])
@@ -3220,7 +3318,11 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
                 ),
             }
         } else {
-            let groups: Vec<Vec<Line>> = app.msgs.iter().map(msg_lines).collect();
+            let groups: Vec<Vec<Line>> = app
+                .msgs
+                .iter()
+                .map(|m| msg_lines(m, inner.width.max(1)))
+                .collect();
             let mut lines: Vec<Line> = Vec::new();
             let mut starts = Vec::with_capacity(groups.len());
             for g in &groups {
@@ -5819,6 +5921,87 @@ sys.exit(p.wait())
         assert!(rows
             .iter()
             .any(|r| r.contains("Relay:  example.org") && !r.contains("example.org▏")));
+    }
+    #[test]
+    fn wrapped_messages_keep_hanging_indent_and_quotes_keep_bar() {
+        let msg = MsgRow {
+            id: 42,
+            chat_id: 10,
+            from: "Alice".into(),
+            outgoing: false,
+            timestamp: 1_700_000_000,
+            text: "This is a long message body that must wrap across multiple lines".into(),
+            attachment: None,
+            image_path: None,
+            is_image: false,
+            mention: None,
+            quote: Some("Quoted text that is also long enough to wrap cleanly".into()),
+        };
+        let lines = msg_lines(&msg, 24);
+        let texts: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let quote_lines: Vec<&String> = texts
+            .iter()
+            .filter(|l| l.contains("Quoted") || l.contains("wrap cleanly") || l.starts_with("  │ "))
+            .collect();
+        assert!(quote_lines.len() >= 2, "expected wrapped quote: {texts:?}");
+        for ql in &quote_lines {
+            assert!(
+                ql.starts_with("  │ "),
+                "quote continuation lost bar: {ql:?}"
+            );
+        }
+        // Body lines are between quote lines and the trailing blank line.
+        let body_start = 1 + quote_lines.len();
+        let body_lines = &texts[body_start..texts.len() - 1];
+        assert!(body_lines.len() >= 2, "expected wrapped body: {texts:?}");
+        for bl in body_lines {
+            assert!(
+                bl.starts_with("  "),
+                "body continuation lost 2-space indent: {bl:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn chat_list_truncates_overflowing_names_and_previews_with_ellipsis() {
+        let mut app = sample_app();
+        app.chats[0].name = "Very Long Group Conversation Name Here".into();
+        app.chats[0].preview = "This preview message should end with an ellipsis".into();
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let areas = app_areas(&app, Rect::new(0, 0, 80, 20));
+        let read_row = |y: u16| -> String {
+            (areas.list_inner.x..areas.list_inner.x + areas.list_inner.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        };
+        let name_row = read_row(areas.list_inner.y);
+        let prev_row = read_row(areas.list_inner.y + 1);
+        assert!(
+            name_row.ends_with('…'),
+            "expected ellipsis on name: {name_row:?}"
+        );
+        assert!(
+            prev_row.ends_with('…'),
+            "expected ellipsis on preview: {prev_row:?}"
+        );
+        assert!(
+            prev_row.starts_with("  "),
+            "expected 2-space indent on preview: {prev_row:?}"
+        );
+    }
+    #[test]
+    fn wrap_text_preserves_leading_and_inner_spaces() {
+        assert_eq!(
+            wrap_text("    fn main() {}", 40),
+            vec!["    fn main() {}".to_string()]
+        );
+        assert_eq!(wrap_text("a  b", 20), vec!["a  b".to_string()]);
+        let lines = wrap_prefixed("  indented", "  ", 40, None);
+        assert_eq!(lines[0].to_string(), "    indented");
     }
 }
 
