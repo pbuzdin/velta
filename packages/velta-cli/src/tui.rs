@@ -2201,8 +2201,10 @@ async fn receive_overlay(
         let mut new_tap = None;
         let mut tap_gone = false;
         let mut finished: Option<anyhow::Result<()>> = None;
+        let mut lan_stopped_now = false;
         {
             let (acceptor, taps, events) = (&mut sess.acceptor, &mut sess.tap_rx, &sess.events);
+            let lan_stopped = &mut sess.lan_stopped;
             tokio::select! {
                 biased;
                 ev = input.next() => match receive_key(ev, active_tap.is_some()) {
@@ -2236,7 +2238,27 @@ async fn receive_overlay(
                         }
                     }
                 }
+                _ = async {
+                    match lan_stopped.as_mut() {
+                        Some(rx) if !*rx.borrow() => {
+                            while rx.changed().await.is_ok() {
+                                if *rx.borrow() {
+                                    return;
+                                }
+                            }
+                            std::future::pending::<()>().await;
+                        }
+                        _ => std::future::pending::<()>().await,
+                    }
+                } => lan_stopped_now = true,
             }
+        }
+        if lan_stopped_now {
+            // LAN receive stopped itself after several unfinished handshakes.
+            // Warn and keep the QR code available.
+            sess.lan_stopped = None;
+            ui.lan_active = false;
+            ui.note = velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED.into();
         }
         if tap_gone {
             if let Some(tap) = active_tap.take() {
@@ -2410,13 +2432,17 @@ fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layou
         return;
     }
     let (qr_w, qr_h) = qr_block_size(&ui.qr_blocks);
-    let mut text = vec![
-        Line::from("On the sending device: scan this QR or tap this device on Wi-Fi:"),
-        Line::from(format!(
-            "Tap this name on the sending device: {}",
-            ui.device_name
-        )),
-    ];
+    let mut text = if ui.lan_active {
+        vec![
+            Line::from("On the sending device: scan this QR or tap this device on Wi-Fi:"),
+            Line::from(format!(
+                "Tap this name on the sending device: {}",
+                ui.device_name
+            )),
+        ]
+    } else {
+        vec![Line::from("On the sending device: scan this QR:")]
+    };
     if !ui.note.is_empty() {
         text.push(Line::from(Span::styled(ui.note.clone(), theme_dim())));
     }
@@ -3497,6 +3523,24 @@ mod tests {
         assert!(big
             .join("\n")
             .contains("Tap this name on the sending device: MyTermux"));
+
+        // LAN receive stopped (or disabled): QR-only header, no dead tap hint.
+        let stopped_ui = ReceiveUi {
+            qr_blocks: qr_blocks.clone(),
+            device_name: "MyTermux".into(),
+            lan_active: false,
+            pending_tap: None,
+            confirmed_tap: None,
+            progress_permille: None,
+            note: velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED.into(),
+        };
+        let stopped = render_receive_rows(&stopped_ui, w, h).join("\n");
+        assert!(stopped.contains("scan this QR:"), "{stopped}");
+        assert!(
+            !stopped.contains("Tap this name on the sending device"),
+            "{stopped}"
+        );
+        assert!(stopped.contains("LAN receive stopped"), "{stopped}");
     }
 
     #[test]
