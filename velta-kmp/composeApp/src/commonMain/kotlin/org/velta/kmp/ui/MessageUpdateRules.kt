@@ -20,7 +20,7 @@ fun visibleAppends(
 /**
  * Merge targeted `MsgsChanged` / `IncomingMsg` fetches into the open chat window.
  *
- * Core #479 ("Sync latest messages first") delivers older backlog batches after
+ * Core #479 (newest-first backlog sync) delivers older backlog batches after
  * newer ones, so an older message can arrive with a higher SQLite `id` than
  * messages already on screen:
  * - Rows already in [loaded] are updated in place (or dropped when deleted).
