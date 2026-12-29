@@ -1272,12 +1272,14 @@ async fn encrypt_upload(app: tauri::AppHandle, path: String) -> Result<(), Strin
 /// piped the bytes through the webview (plugin:fs read_file + write_file)
 /// and only then ran encrypt_upload — two full copies through JS memory
 /// before the composer strip could appear, which is what made attaching a
-/// large video visibly stall. The source must be a real pick (picked::check
-/// — the same evidence the fs-scope read relied on).
+/// large video visibly stall. The source must pass `canonical_user_path`
+/// (narrow media scope inside AppLocalData, a real user pick outside Velta's
+/// dirs) — `picked::check` alone accepts all of AppLocalData, so staging
+/// `accounts/dbkey.wrap` into `uploads/` would bypass the media scope and
+/// `read_media_bytes` would decrypt it back out.
 #[tauri::command]
 async fn stage_upload(app: tauri::AppHandle, src: String, filename: String) -> Result<String, String> {
-    crate::picked::check(&app, std::path::Path::new(&src))
-        .map_err(|_| "source was not picked by the user".to_string())?;
+    let src = canonical_user_path(&app, &src)?;
     tauri::async_runtime::spawn_blocking(move || {
         // V-07/#65: the name is renderer-supplied — reduce it to its final
         // component so the target can never leave uploads/.
