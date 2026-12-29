@@ -794,6 +794,7 @@ internal object LangRu {
         "just now" to "только что",
         "keepalive" to "проверка",
         "last seen {when}" to "был(а) {when}",
+        "local" to "локальный",
         "local device messages" to "сообщения на этом устройстве",
         "member" to "участник",
         "not set up — sign in to configure" to "не настроен — войдите, чтобы настроить",

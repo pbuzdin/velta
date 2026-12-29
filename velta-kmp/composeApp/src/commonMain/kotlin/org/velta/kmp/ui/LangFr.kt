@@ -794,6 +794,7 @@ internal object LangFr {
         "just now" to "à l'instant",
         "keepalive" to "maintien",
         "last seen {when}" to "vu {when}",
+        "local" to "local",
         "local device messages" to "messages locaux de l'appareil",
         "member" to "membre",
         "not set up — sign in to configure" to "non configuré — connectez-vous pour le configurer",
