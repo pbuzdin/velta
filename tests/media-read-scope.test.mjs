@@ -37,3 +37,13 @@ test("media_rel_allowed refuses key wraps, accounts.toml and databases directly 
   // Pure predicate unit coverage lives in Rust; source guard pins the helper stays shared.
   assert.match(lib, /pub\(crate\) fn media_rel_allowed\(rel: &Path\) -> bool/);
 });
+
+test("canonical_user_path and xfer_path_allowed refuse non-files and non-media own paths before is_pick", () => {
+  const canon = fnBody(lib, "pub(crate) fn canonical_user_path(");
+  assert.match(canon, /if !canon\.is_file\(\)/);
+  const allowed = fnBody(lib, "pub(crate) fn xfer_path_allowed(");
+  const scope = allowed.indexOf("path_in_media_scope(local_data, canon)");
+  const ownRefuse = allowed.indexOf("if path_contained(own_data, canon)");
+  const pick = allowed.indexOf("is_pick(canon)");
+  assert.ok(scope >= 0 && ownRefuse > scope && pick > ownRefuse, "media scope -> own-data refusal -> is_pick order");
+});
