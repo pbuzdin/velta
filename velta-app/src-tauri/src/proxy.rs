@@ -40,9 +40,16 @@ pub async fn log_resume_state() {
     platform::log_resume_state().await
 }
 
+/// A keeper-owned `socks5://velta-ws:` URL is never cleared while a WebSocket
+/// transport is saved as active: a proxy pass running before WS boot (or a
+/// failed WS start) must not drop the profile to direct IO. Leaving the old
+/// local port fails closed until a later pass writes the live URL.
+fn keep_unbooted_ws(cur: &str, ws_saved_active: bool) -> bool {
+    cur.starts_with(crate::ws_transport::OURS) && ws_saved_active
+}
+
 mod imp {
-    use super::platform;
-    use super::store;
+    use super::{keep_unbooted_ws, platform, store};
     use serde_json::Value;
     use std::collections::{HashSet, VecDeque};
     use std::path::PathBuf;
@@ -52,6 +59,9 @@ mod imp {
     /// keeper writes it; a selected SOCKS5 proxy wins if both are ever set.
     static WS_PROXY_URL: Mutex<Option<String>> = Mutex::new(None);
     static APPLIER: OnceLock<()> = OnceLock::new();
+    /// Serializes `apply_proxy` passes (boot, WS `set_ws_proxy`, minute keeper)
+    /// so a pass with a stale `desired` cannot clear or overwrite a newer one.
+    static APPLY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     /// Serializes install/select/delete.
     static OP: Mutex<()> = Mutex::new(());
     static HOST: Mutex<Option<crate::Host>> = Mutex::new(None);
@@ -173,6 +183,9 @@ mod imp {
     }
 
     pub(super) async fn apply_proxy() {
+        // Never hold another lock across this await: callers reach apply_proxy
+        // without holding OP, WS_PROXY_URL or HOST locks.
+        let _apply = APPLY.lock().await;
         let Some(host) = HOST.lock().unwrap().clone() else { return };
         let Some(ids) = platform::account_ids().await else { return };
         // #621: locked or unreadable list: change nothing in the profiles.
@@ -181,10 +194,13 @@ mod imp {
         }
         let st = load_store(&host);
         let desired = desired(&st);
+        let ws_saved_active = crate::ws_transport::saved_active(&host);
+        let mut deferred_ws_clear = false;
         for id in ids {
             let Some((cur, enabled)) = platform::proxy_config(id).await else { continue };
             // An account in the middle of an export gets no proxy.
-            let desired = if is_detached(id) { None } else { desired.clone() };
+            let detached = is_detached(id);
+            let desired = if detached { None } else { desired.clone() };
             let ours = ours(&cur, &st);
             let mut changed = false;
             let result = match &desired {
@@ -203,9 +219,14 @@ mod imp {
                     r
                 }
                 None if ours => {
-                    changed = true;
-                    let r = platform::set_config(id, "proxy_url", None).await;
-                    if r.is_ok() { platform::set_config(id, "proxy_enabled", Some("0")).await } else { r }
+                    if !detached && keep_unbooted_ws(&cur, ws_saved_active) {
+                        deferred_ws_clear = true;
+                        Ok(())
+                    } else {
+                        changed = true;
+                        let r = platform::set_config(id, "proxy_url", None).await;
+                        if r.is_ok() { platform::set_config(id, "proxy_enabled", Some("0")).await } else { r }
+                    }
                 }
                 None => Ok(()),
             };
@@ -221,7 +242,7 @@ mod imp {
         }
         // Remember what the keeper wrote: that is what "ours" means on the
         // next run, after the app restarted.
-        if st["last_written"].as_str() != desired.as_deref() {
+        if !deferred_ws_clear && st["last_written"].as_str() != desired.as_deref() {
             let mut st = st;
             st["last_written"] = desired.as_deref().map(Value::from).unwrap_or(Value::Null);
             if let Err(e) = save_store(&host, &st) {
@@ -240,7 +261,6 @@ mod imp {
         // local port), which stops all its mail. The keeper clears or
         // updates it.
         start_applier(app.clone());
-        tauri::async_runtime::spawn(apply_proxy());
     }
 
     /// [`boot`], awaited: the profiles carry the selected proxy (or have a
@@ -418,9 +438,9 @@ pub use imp::boot_now;
 #[cfg(any(target_os = "android", windows))]
 pub use imp::{deactivate_for_ws, set_ws_proxy, socks_proxy_active};
 
-/// Points every profile at the selected proxy now (boot: before IO starts).
-/// Only the Android headless core calls this; the desktops reapply via the
-/// keeper's minute tick.
+/// Points every profile at the selected proxy now (Android core boot, after
+/// `ws_transport::boot_now`, before IO starts). The desktops await
+/// `proxy::boot_now` instead.
 #[cfg(target_os = "android")]
 pub async fn reapply_proxy() {
     imp::reapply().await;
@@ -486,4 +506,19 @@ pub async fn proxy_backup_end(account_id: u32) -> Result<(), String> {
 pub async fn proxy_reapply() -> Result<(), String> {
     imp::reapply().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_unbooted_ws;
+
+    #[test]
+    fn ws_url_kept_only_while_transport_saved_active() {
+        let ws_url = format!("{}pass@127.0.0.1:12345", crate::ws_transport::OURS);
+        assert!(keep_unbooted_ws(&ws_url, true), "pre-WS pass must not clear a saved transport's URL");
+        assert!(!keep_unbooted_ws(&ws_url, false), "stale WS URL with no saved transport is cleared");
+        assert!(!keep_unbooted_ws("socks5://velta-tunnel:1080", true), "legacy tunnel URLs are never protected");
+        assert!(!keep_unbooted_ws("socks5://127.0.0.1:9050", true), "non-WS URLs do not match");
+        assert!(!keep_unbooted_ws("", true));
+    }
 }

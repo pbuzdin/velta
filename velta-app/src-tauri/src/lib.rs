@@ -5581,12 +5581,13 @@ fn ensure_android_core(accounts_dir: PathBuf) -> &'static RpcState {
                 Ok(tx) => {
                     log("android core RPC session ready");
                     log("boot: rpc session ready");
-                    // Proxies first (audit item 5): every profile points at
-                    // the selected SOCKS5 / WS proxy BEFORE anything can start
-                    // IO — the page cannot call start_io until tx is published
+                    // WS listener before the proxy keeper (audit item 5): WS
+                    // publishes WS_PROXY_URL first, then the keeper points
+                    // every profile at the proxy BEFORE anything can start IO
+                    // — the page cannot call start_io until tx is published
                     // below, and the headless start_io comes last.
-                    proxy::boot(&Host::current());
                     ws_transport::boot_now(&Host::current()).await;
+                    proxy::boot(&Host::current());
                     proxy::reapply_proxy().await;
                     log("boot: transports booted");
                     start_bg_event_poller(tx.clone());
