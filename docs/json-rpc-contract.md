@@ -103,8 +103,8 @@ old pre-dispatch intercept is gone).
 
 | Exception | Shells | Keep / fix | One-line reason |
 |---|---|---|---|
-| Sidecar respawn stdin-swap (`SIDECAR_CHILD` → `RpcState.stdin`) | Desktop Tauri | **keep** | DEK is process env; lock/unlock must replace the child without dropping the managed `RpcState`. |
-| `VELTA_DB_KEY` env (`x'<64 hex>'`) | Desktop sidecar spawn; Android `init_android_core`; KMP shim `start_core` | **keep** | Quilt #20: SQLCipher open inside `Accounts::load_accounts` / `add_account`. JSON-RPC has no `open` / `change_passphrase`. Unset = upstream empty passphrase. |
+| Sidecar respawn stdin-swap (`SIDECAR_CHILD` → `RpcState.stdin`) | Desktop Tauri | **keep** | DEK arrives over stdin (`--db-key-stdin`) and is held in memory by the shim (`set_velta_db_key`, never env); lock/unlock must replace the child without dropping the managed `RpcState`. |
+| `VELTA_DB_KEY` env (`x'<64 hex>'`) | Android `init_android_core` (in-process); legacy sidecar fallback (rpc-shim `start_core` uses in-memory `set_velta_db_key` instead and strips env `VELTA_DB_KEY`) | **keep** | Quilt #20: SQLCipher open inside `Accounts::load_accounts` / `add_account` via in-memory `set_velta_db_key` once set, else env. JSON-RPC has no `open` / `change_passphrase`. Unset = upstream empty passphrase. |
 | Pre-open SQLCipher migrate (`db_key.rs`) | Desktop + Android Tauri | **keep** | Plaintext `dc.db` must be rewritten before `Accounts::new` opens the files. |
 | `ANDROID_ACCOUNTS` + `deltachat::Context` (`proxy_android.rs`; headless `start_io`; `stop_background_fetch`; UnifiedPush `set_push_device_token`) | Android Tauri | **keep** (narrow) | In-process owner for headless proxy/push/IO. Desktop twin already uses JSON-RPC (`proxy_desktop` / `sidecar_call`). Do not add more `Context` calls — use `bg_rpc` or a new method. |
 | Wasm memfs + sqlite VFS (`vfs_*`, `sqlite_*`, OPFS checkpoint) | PWA | **keep** | Persistence for an in-memory core; not chat/mail state. |
@@ -161,7 +161,7 @@ trips, so a change that adds one fails.
 | `send_webxdc_realtime_data`, `WebxdcRealtimeData` | webxdc realtime | at most 128 KB as a byte array | keep: the core has no binary API for it |
 | `parse_vcard`, `make_vcard` | vCard cards, identity export | KB-scale | keep |
 | `fetch_link_preview` (Tauri command) | link previews | at most 512 KB as a data URL | keep, capped |
-| Attachments, avatars, profile images | paths in JSON; bytes over `blobfile://` / `read_media_bytes` (Tauri), `/blob?p=` (PWA), `RpcShim.readBlob` (KMP) | — | already off JSON |
+| Attachments, avatars, profile images | paths in JSON; bytes over `blobfile://` / `read_media_bytes` (Tauri), `/blob?p=` (PWA), `RpcShim.readBlob` (KMP images) / `RpcShim.unsealFile` (KMP unsealed file) | — | already off JSON |
 
 ### Full-list fetches that remain (#1011)
 

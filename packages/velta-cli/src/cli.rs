@@ -1,8 +1,9 @@
 //! Command-line parsing and headless subcommands.
 
+use std::io::BufRead;
 use std::path::PathBuf;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 
@@ -36,12 +37,12 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
-    /// Disable terminal graphics at runtime (graphics builds only).
-    #[arg(long, global = true)]
+    /// Disable terminal graphics at runtime (top-level compatibility alias for `velta tui --no-graphics`).
+    #[arg(long, hide = true)]
     pub no_graphics: bool,
 
-    /// Disable mouse support in the TUI (mouse is enabled by default).
-    #[arg(long, global = true)]
+    /// Disable mouse support in the TUI (top-level compatibility alias for `velta tui --no-mouse`).
+    #[arg(long, hide = true)]
     pub no_mouse: bool,
 
     /// Never prompt for the database key.
@@ -86,13 +87,22 @@ pub enum Command {
     /// Show the invite / verify QR code (optionally for a group chat).
     Qr { chat_id: Option<u32> },
     /// Create a new account on an autopicked or custom relay.
+    #[command(group(
+        clap::ArgGroup::new("relay_source")
+            .required(true)
+            .args(["auto", "relay", "relay_stdin"])
+    ))]
     Create {
         /// Pick the fastest relay from the core's public relay pool.
-        #[arg(long, conflicts_with = "relay", required_unless_present = "relay")]
+        #[arg(long)]
         auto: bool,
         /// Relay domain, https:// URL, or dcaccount:/dclogin: link.
-        #[arg(long, value_name = "HOST_OR_LINK")]
+        #[arg(long, value_name = "HOST_OR_LINK", conflicts_with = "relay_stdin")]
         relay: Option<String>,
+        /// Read the relay domain or dcaccount:/dclogin: link from the first line of stdin
+        /// (keeps a dclogin: password out of argv and shell history).
+        #[arg(long, conflicts_with_all = ["relay", "auto"])]
+        relay_stdin: bool,
         /// Display name for the new account.
         #[arg(long, value_name = "NAME")]
         name: Option<String>,
@@ -112,6 +122,12 @@ pub enum Command {
         /// two-pane split from 80 columns up; `split` and `single` force one.
         #[arg(long, value_enum, default_value = "auto", value_name = "LAYOUT")]
         layout: LayoutMode,
+        /// Disable terminal graphics at runtime (graphics builds only).
+        #[arg(long)]
+        no_graphics: bool,
+        /// Disable mouse support in the TUI (mouse is enabled by default).
+        #[arg(long)]
+        no_mouse: bool,
     },
     /// Check for or install a newer Velta CLI release (cli-v* on GitHub).
     Update {
@@ -210,12 +226,35 @@ impl Cli {
         if self.desktop_profile && self.data_dir.is_some() {
             bail!("--desktop-profile cannot be combined with --data-dir");
         }
+        if matches!(
+            self.command,
+            Command::Create {
+                relay_stdin: true,
+                ..
+            }
+        ) && self.db_key_stdin
+        {
+            bail!("--relay-stdin cannot be combined with --db-key-stdin (both read stdin)");
+        }
         Ok(())
+    }
+
+    /// Whether mouse support is disabled for the TUI.
+    pub fn no_mouse(&self) -> bool {
+        self.no_mouse || matches!(self.command, Command::Tui { no_mouse: true, .. })
     }
 
     /// Graphics are on only in builds compiled with the feature and without --no-graphics.
     pub fn graphics_enabled(&self) -> bool {
-        cfg!(feature = "graphics") && !self.no_graphics
+        let disabled = self.no_graphics
+            || matches!(
+                self.command,
+                Command::Tui {
+                    no_graphics: true,
+                    ..
+                }
+            );
+        cfg!(feature = "graphics") && !disabled
     }
 }
 
@@ -372,8 +411,26 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
                 println!("{}", sanitize_line(&data));
             }
         }
-        Command::Create { relay, name, .. } => {
-            let choice = match relay {
+        Command::Create {
+            relay,
+            relay_stdin,
+            name,
+            ..
+        } => {
+            let relay_input = if *relay_stdin {
+                let mut line = String::new();
+                std::io::stdin()
+                    .lock()
+                    .read_line(&mut line)
+                    .context("cannot read relay link from stdin")?;
+                if line.trim().is_empty() {
+                    bail!("stdin did not contain a relay link on the first line");
+                }
+                Some(line)
+            } else {
+                relay.clone()
+            };
+            let choice = match &relay_input {
                 Some(r) => crate::relay::parse_relay(r)?,
                 None => crate::relay::RelayChoice::Auto,
             };
@@ -515,11 +572,13 @@ mod tests {
     #[test]
     fn flags_work_after_subcommand() {
         let cli = Cli::try_parse_from(["velta", "tui", "--no-graphics", "--db-key-stdin"]).unwrap();
-        assert!(cli.no_graphics && cli.db_key_stdin);
+        assert!(!cli.graphics_enabled() && cli.db_key_stdin);
         assert!(matches!(
             cli.command,
             Command::Tui {
-                layout: LayoutMode::Auto
+                layout: LayoutMode::Auto,
+                no_graphics: true,
+                no_mouse: false,
             }
         ));
         let cli = Cli::try_parse_from(["velta", "qr", "7"]).unwrap();
@@ -610,7 +669,9 @@ mod tests {
         ])
         .unwrap();
         match cli.command {
-            Command::Create { auto, relay, name } => {
+            Command::Create {
+                auto, relay, name, ..
+            } => {
                 assert!(!auto);
                 assert_eq!(relay.as_deref(), Some("nine.testrun.org"));
                 assert_eq!(name.as_deref(), Some("P"));
@@ -623,9 +684,24 @@ mod tests {
     }
 
     #[test]
+    fn relay_stdin_flag_parses_and_conflicts() {
+        let cli = Cli::try_parse_from(["velta", "create", "--relay-stdin", "--name", "P"]).unwrap();
+        assert!(matches!(cli.command, Command::Create { .. }));
+        assert!(
+            Cli::try_parse_from(["velta", "create", "--relay-stdin", "--relay", "x.org"]).is_err()
+        );
+        assert!(Cli::try_parse_from(["velta", "create", "--relay-stdin", "--auto"]).is_err());
+        let same_sub = Cli::try_parse_from(["velta", "create", "--relay-stdin", "--db-key-stdin"]);
+        assert!(same_sub.is_err() || same_sub.unwrap().validate().is_err());
+        let before_sub =
+            Cli::try_parse_from(["velta", "--db-key-stdin", "create", "--relay-stdin"]);
+        assert!(before_sub.is_err() || before_sub.unwrap().validate().is_err());
+    }
+
+    #[test]
     fn tui_layout_flag() {
         let layout = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
-            Command::Tui { layout } => layout,
+            Command::Tui { layout, .. } => layout,
             other => panic!("{other:?}"),
         };
         assert_eq!(layout(&["velta", "tui"]), LayoutMode::Auto);
@@ -652,16 +728,43 @@ mod tests {
     #[test]
     fn no_mouse_flag_parses_before_and_after_subcommand() {
         let default_cli = Cli::try_parse_from(["velta", "tui"]).unwrap();
-        assert!(!default_cli.no_mouse);
+        assert!(!default_cli.no_mouse());
+        assert!(Cli::try_parse_from(["velta", "--no-mouse", "tui"])
+            .unwrap()
+            .no_mouse());
+        assert!(Cli::try_parse_from(["velta", "tui", "--no-mouse"])
+            .unwrap()
+            .no_mouse());
+        assert!(Cli::try_parse_from(["velta", "send", "1", "hi", "--no-mouse"]).is_err());
+    }
+
+    #[test]
+    fn tui_only_flags_are_hidden_from_headless_subcommand_help() {
+        let cmd = Cli::command();
+        for name in ["send", "create", "receive", "update", "messages", "chats"] {
+            let mut sub = cmd
+                .find_subcommand(name)
+                .unwrap_or_else(|| panic!("missing subcommand {name}"))
+                .clone();
+            let help = sub.render_long_help().to_string();
+            assert!(
+                !help.contains("--no-mouse"),
+                "{name} help leaked --no-mouse: {help}"
+            );
+            assert!(
+                !help.contains("--no-graphics"),
+                "{name} help leaked --no-graphics: {help}"
+            );
+        }
+        let mut tui_sub = cmd.find_subcommand("tui").unwrap().clone();
+        let tui_help = tui_sub.render_long_help().to_string();
         assert!(
-            Cli::try_parse_from(["velta", "--no-mouse", "tui"])
-                .unwrap()
-                .no_mouse
+            tui_help.contains("--no-mouse"),
+            "tui help missing --no-mouse: {tui_help}"
         );
         assert!(
-            Cli::try_parse_from(["velta", "tui", "--no-mouse"])
-                .unwrap()
-                .no_mouse
+            tui_help.contains("--no-graphics"),
+            "tui help missing --no-graphics: {tui_help}"
         );
     }
 

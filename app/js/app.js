@@ -7132,7 +7132,6 @@ function openPrivacySecurity() {
       <div class="pm-actions">
         <button type="button" class="btn-primary" data-storage-convert hidden>${escapeHtml(t("Convert to upstream-compatible storage"))}</button>
         <button type="button" class="btn-text" data-storage-cancel hidden>${escapeHtml(t("Cancel"))}</button>
-        <button type="button" class="btn-text" data-storage-opt-in hidden>${escapeHtml(t("Switch to Velta-only encrypted storage"))}</button>
       </div>
     </div>
     <div class="ps-storage-card" data-legacy-box hidden>
@@ -7187,7 +7186,6 @@ function openPrivacySecurity() {
     const progEl = storageBox.querySelector("[data-storage-progress]");
     const convertBtn = storageBox.querySelector("[data-storage-convert]");
     const cancelBtn = storageBox.querySelector("[data-storage-cancel]");
-    const optInBtn = storageBox.querySelector("[data-storage-opt-in]");
     const legacyDesc = legacyBox.querySelector("[data-legacy-desc]");
     const legacyDelBtn = legacyBox.querySelector("[data-legacy-delete]");
     const fmtBytes = (n) => {
@@ -7210,7 +7208,6 @@ function openPrivacySecurity() {
           : t("Velta-only encrypted storage — moving this profile to another client requires backup/restore migration. Velta still supports and opens this profile.");
         // Plaintext storage destination is retired (#916); backend refuses it too.
         convertBtn.hidden = true;
-        optInBtn.hidden = !isStd;
         if (applockBoxEl) applockBoxEl.hidden = isStd;
         if (st.legacy && st.legacy.exists) {
           legacyBox.hidden = false;
@@ -7249,20 +7246,6 @@ function openPrivacySecurity() {
     cancelBtn.addEventListener("click", () => {
       storageShell("cancel_storage_migration").catch(() => {});
       progEl.textContent = t("Cancelling… original profiles will remain untouched.");
-    });
-    optInBtn.addEventListener("click", async () => {
-      if (!window.confirm(t("Switch to Velta-only encrypted storage? Moving an encrypted profile to another client requires backup/restore migration."))) return;
-      optInBtn.disabled = true;
-      try {
-        await storageShell("set_storage_mode_encrypted");
-        toast(t("Switched to Velta-only encrypted storage."), 5000);
-        await refreshStorage();
-        setTimeout(() => location.reload(), 600);
-      } catch (err) {
-        errToast(String(err?.message || err), 8000);
-      } finally {
-        optInBtn.disabled = false;
-      }
     });
     legacyDelBtn.addEventListener("click", async () => {
       if (!window.confirm(t("Permanently delete the old Velta-only encrypted profiles? Only do this after verifying your messages, attachments, and keys in standard storage."))) return;
@@ -8788,7 +8771,10 @@ async function callPeerInfo(chatId) {
 // An unresolvable chat is allowed (the offer rings); see callAllowedForChatId.
 function callAllowed(chatId) {
   return callAllowedForChatId(chatId, {
-    loaded: id => state.chats.find(item => item.id === id),
+    loaded: id => {
+      const item = state.chats.find(item => item.id === id);
+      return item && !item.ghost ? item : undefined;
+    },
     lookup: id => core.getChat?.(id),
   });
 }
@@ -8801,7 +8787,7 @@ async function boot() {
     calls = initCalls(core, { notify: (msg) => toast(msg, 4500), peerInfo: callPeerInfo, canCall: callAllowed });
     window.addEventListener("velta-call-policy-changed", () => {
       if (state.activeChatId != null) {
-        const chat = state.chats.find(item => item.id === state.activeChatId);
+        const chat = activeChat();
         if (chat) {
           const allowed = callAllowedForChat(chat);
           $("btn-call").hidden = !allowed;
