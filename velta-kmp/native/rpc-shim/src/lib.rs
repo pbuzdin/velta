@@ -61,6 +61,11 @@ static WORKER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
 static LIVE: Mutex<Option<mpsc::UnboundedSender<String>>> = Mutex::new(None);
 
+/// Session's DEK in `x'<64 hex>'` form for the shim's own attachment-key
+/// readers (Dash, Loop, `readBlob`). Held in memory, never `VELTA_DB_KEY`
+/// in the environment; cleared by `stop_core`.
+static SESSION_DB_KEY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
 #[cfg(target_os = "android")]
 static VM: Mutex<Option<JavaVM>> = Mutex::new(None);
 #[cfg(target_os = "android")]
@@ -204,9 +209,10 @@ fn worker_main(
 /// Opens one session. Returns 1, or -1 (generic) / -3 (`Accounts::new`).
 /// A session that is already serving returns 1 without a second `Accounts`.
 ///
-/// `db_key` is the 64-hex database-encryption DEK. The vendored core reads
-/// `VELTA_DB_KEY` when accounts open (patch #20). Set it here, before the
-/// worker exists. Empty string = keyless (upstream behavior).
+/// `db_key` is the 64-hex database-encryption DEK. It is handed to the core
+/// in memory (`deltachat::accounts::set_velta_db_key`, patch #20) before the
+/// worker exists — never written to `VELTA_DB_KEY` in this process's
+/// environment. Empty string = keyless (upstream behavior).
 /// The three entry points `main.rs` (#424) drives. `pub` because the bin is
 /// a separate crate from the lib; not part of any external API contract.
 #[doc(hidden)]
@@ -219,8 +225,9 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
         let _ = prev.join();
     }
     // Never inherit a key from an earlier session in this process: a start
-    // that runs keyless must not see the previous start's VELTA_DB_KEY.
-    set_core_env(None);
+    // that runs keyless must not see the previous session's key or an
+    // inherited VELTA_DB_KEY.
+    set_core_key(None);
     let mut blobs_done = false;
     if !db_key.is_empty() {
         // One canonical DEK form: bare hex and `x'hex'` both accepted here,
@@ -242,7 +249,7 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
         if prep.use_key {
             // A database that could not be re-keyed yet keeps the whole
             // session on the legacy key (databases and attachments alike).
-            set_core_env(Some(prep.key_override.as_deref().unwrap_or(&hex)));
+            set_core_key(Some(prep.key_override.as_deref().unwrap_or(&hex)));
         } else {
             crate::log("running keyless this start; retrying migration next boot");
         }
@@ -272,14 +279,21 @@ pub fn start_core(accounts_dir: String, db_key: String) -> i32 {
     }
 }
 
-/// Signals the session to end. Idempotent. Does not join: the next
-/// `start_core` joins the worker so this call stays non-blocking (#224).
-/// The only writer of `VELTA_DB_KEY` in this process.
-fn set_core_env(hex: Option<&str>) {
-    match hex {
-        Some(h) => std::env::set_var("VELTA_DB_KEY", db_key::core_env_key(h)),
-        None => std::env::remove_var("VELTA_DB_KEY"),
-    }
+/// Installs (or with `None` clears) the session's core DB key in memory via
+/// patch #20's `set_velta_db_key` and in `SESSION_DB_KEY` for the shim's own
+/// attachment-key providers. Never writes the DEK to `VELTA_DB_KEY` in the
+/// process environment (`--db-key-stdin` goal, A3).
+fn set_core_key(hex: Option<&str>) {
+    let core_key = hex.map(db_key::core_env_key);
+    *SESSION_DB_KEY.write().unwrap_or_else(|e| e.into_inner()) = core_key.clone();
+    deltachat::accounts::set_velta_db_key(core_key);
+    std::env::remove_var("VELTA_DB_KEY");
+}
+
+/// Session DEK in core form (`x'<64 hex>'`) for Dash, Loop and `readBlob`.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn session_db_key() -> Option<String> {
+    SESSION_DB_KEY.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[doc(hidden)]
@@ -292,8 +306,8 @@ pub fn stop_core() -> i32 {
     if let Ok(mut live) = LIVE.lock() {
         *live = None;
     }
-    // Do not leave the DEK in the process environment after the core stops.
-    set_core_env(None);
+    // Do not keep the DEK in memory (or inherited env) after the core stops.
+    set_core_key(None);
     0
 }
 
@@ -605,7 +619,7 @@ const MAX_READ_BLOB_BYTES: u64 = 32 * 1024 * 1024;
 /// Plaintext of a blob: core seals attachments at rest under the session
 /// key (VLTA), so the UI cannot hand the raw file to an image decoder.
 /// Legacy plaintext files pass through. None when unreadable, sealed under
-/// another key, or over the cap. `db_key` is the session's `VELTA_DB_KEY`.
+/// another key, or over the cap. `db_key` is the session's core-form DEK.
 #[cfg(any(target_os = "android", test))]
 fn read_blob(path: &std::path::Path, db_key: Option<&str>) -> Option<Vec<u8>> {
     let key = db_key.and_then(|raw| velta_attachment::AttachmentKey::from_db_key(raw).ok().flatten());
@@ -628,7 +642,7 @@ pub extern "system" fn Java_org_velta_kmp_core_RpcShim_readBlob<'local>(
         Ok(s) => s.into(),
         Err(_) => return std::ptr::null_mut(),
     };
-    let db_key = std::env::var("VELTA_DB_KEY").ok();
+    let db_key = session_db_key();
     match read_blob(std::path::Path::new(&path), db_key.as_deref()).and_then(|b| env.byte_array_from_slice(&b).ok()) {
         Some(arr) => arr.into_raw(),
         None => std::ptr::null_mut(),
@@ -750,14 +764,17 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    /// CB2: the key must not outlive the session that set it.
+    /// CB2: the key must not outlive the session that set it, and never
+    /// sits in the process environment during or after the session.
     #[test]
-    fn core_env_key_does_not_leak_between_sessions() {
+    fn session_key_does_not_leak_to_env_or_between_sessions() {
         let hex = "ab".repeat(32);
-        set_core_env(Some(&hex));
-        assert_eq!(std::env::var("VELTA_DB_KEY").unwrap(), format!("x'{hex}'"));
+        set_core_key(Some(&hex));
+        assert_eq!(session_db_key().as_deref(), Some(format!("x'{hex}'").as_str()));
+        assert!(std::env::var("VELTA_DB_KEY").is_err(), "session key written to env");
         assert_eq!(stop_core(), 0);
-        assert!(std::env::var("VELTA_DB_KEY").is_err(), "stop_core left the key behind");
+        assert!(session_db_key().is_none(), "stop_core left the session key behind");
+        assert!(std::env::var("VELTA_DB_KEY").is_err(), "stop_core left env key behind");
     }
 
     fn tmp_root(tag: &str) -> std::path::PathBuf {
