@@ -41,6 +41,9 @@ static APP_LOCKED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_app_locked(locked: bool) {
     APP_LOCKED.store(locked, Ordering::SeqCst);
+    // Keep Dash (`velta-xfer`) gated on the same session lock flag: every
+    // lock/unlock/boot path already calls set_app_locked.
+    velta_xfer::set_app_locked(locked);
 }
 
 pub fn app_locked() -> bool {

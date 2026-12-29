@@ -748,7 +748,14 @@ impl Xfer {
             .await
             .context("binding transfer endpoint")?;
         std::fs::create_dir_all(&dir)?;
-        let offers = match read_private(&dir.join("offers.json"), key.as_ref()) {
+        let offers_file = dir.join("offers.json");
+        if key.is_none() && velta_attachment::is_encrypted(&offers_file).unwrap_or(false) {
+            bail!("transfer offers are sealed and no key is available");
+        }
+        if app_locked() {
+            bail!("transfer storage is locked");
+        }
+        let offers = match read_private(&offers_file, key.as_ref()) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
             Err(_) => HashMap::new(),
         };
@@ -809,11 +816,17 @@ impl Xfer {
     }
 
     fn persist(&self) {
+        let offers_path = self.dir.join("offers.json");
+        if app_locked()
+            || (self.key.is_none() && velta_attachment::is_encrypted(&offers_path).unwrap_or(false))
+        {
+            return;
+        }
         let bytes = {
             let o = self.offers.lock().unwrap();
             serde_json::to_vec(&*o).unwrap_or_default()
         };
-        if let Err(e) = write_private(&self.dir.join("offers.json"), &bytes, self.key.as_ref()) {
+        if let Err(e) = write_private(&offers_path, &bytes, self.key.as_ref()) {
             eprintln!("xfer: saving offers failed: {e:#}");
         }
     }
@@ -821,10 +834,19 @@ impl Xfer {
     /// Stores a copy of `path` and offers it; returns its ticket (valid for
     /// `ttl`). `name` is the file name the receiver sees.
     pub async fn offer(&self, path: &Path, name: Option<&str>, ttl: Duration) -> Result<Ticket> {
+        if app_locked() {
+            bail!("transfer storage is locked");
+        }
         let src = path.to_path_buf();
         let out_dir = self.dir.join("out");
         let key = self.key.clone();
-        let (hash, size, stored) = tokio::task::spawn_blocking(move || store_copy(&src, &out_dir, key.as_ref())).await??;
+        let (hash, size, stored) = tokio::task::spawn_blocking(move || {
+            if app_locked() {
+                bail!("transfer storage is locked");
+            }
+            store_copy(&src, &out_dir, key.as_ref())
+        })
+        .await??;
         let name = name
             .map(str::to_string)
             .or_else(|| path.file_name().and_then(|n| n.to_str()).map(str::to_string))
@@ -862,6 +884,9 @@ impl Xfer {
     /// Stops offering a file (delivered, mailed, or expired) and deletes the
     /// stored copy.
     pub fn withdraw(&self, hash: &str) {
+        if app_locked() {
+            return;
+        }
         let gone = self.offers.lock().unwrap().remove(hash);
         if let Some(o) = gone {
             let _ = std::fs::remove_file(&o.path);
@@ -878,6 +903,9 @@ impl Xfer {
     /// fresh expiries: it mails undelivered files, then withdraws them).
     /// Returns how many went.
     pub fn sweep(&self) -> usize {
+        if app_locked() {
+            return 0;
+        }
         let t = now();
         let dropped: Vec<Offer> = {
             let mut o = self.offers.lock().unwrap();
@@ -1040,6 +1068,9 @@ impl Xfer {
         peers: &[String],
         mut progress: impl FnMut(u64, u64),
     ) -> std::result::Result<PathBuf, FetchError> {
+        if app_locked() {
+            return Err(FetchError::Io("transfer storage is locked".into()));
+        }
         if ticket.proto != IROH_PROTO {
             return Err(FetchError::OtherProto(ticket.proto.clone()));
         }
@@ -1271,10 +1302,14 @@ pub struct XferState {
 
 /// The endpoint's secret key: sealed under the attachment key when the
 /// profile has one (older plaintext keys are re-sealed), otherwise a
-/// plaintext file readable only by this user.
+/// plaintext file readable only by this user. A sealed key file is never
+/// replaced by a new keyless file when no key is available.
 fn load_or_create_key(dir: &Path, key: Option<&AttachmentKey>) -> Result<SecretKey> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join("identity.key");
+    if key.is_none() && velta_attachment::is_encrypted(&path).unwrap_or(false) {
+        bail!("transfer identity is sealed and no key is available");
+    }
     if let Ok(raw) = read_private(&path, key) {
         if let Ok(b) = HEXLOWER.decode(String::from_utf8_lossy(&raw).trim().as_bytes()) {
             if let Ok(b) = <[u8; 32]>::try_from(b) {
@@ -1291,6 +1326,18 @@ fn load_or_create_key(dir: &Path, key: Option<&AttachmentKey>) -> Result<SecretK
     let b: [u8; 32] = random_bytes();
     write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
     Ok(SecretKey::from_bytes(&b))
+}
+
+/// Host session lock flag: while set, no endpoint (re)starts, no offers are
+/// written and no stored copies are created. Synced by the host's lock flag.
+static APP_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_app_locked(locked: bool) {
+    APP_LOCKED.store(locked, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn app_locked() -> bool {
+    APP_LOCKED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Hosts register this once. The shim reads `VELTA_DB_KEY` on each use
@@ -1333,7 +1380,13 @@ impl XferState {
 
     /// The running endpoint for `relay`, (re)bound with its state in `dir`.
     pub async fn ensure_at(&self, relay: Option<String>, dir: PathBuf) -> Result<Arc<Xfer>, String> {
+        if app_locked() {
+            return Err("transfer storage is locked".into());
+        }
         let mut g = self.inner.lock().await;
+        if app_locked() {
+            return Err("transfer storage is locked".into());
+        }
         if let Some(x) = g.as_ref() {
             // No relay known this call (metadata not loaded yet): keep the
             // running endpoint rather than restarting it relay-less, which
@@ -1357,6 +1410,9 @@ impl XferState {
     /// The running endpoint whatever its relay, or a new one (status and
     /// withdraw only read the offer list).
     pub async fn running_or_start(&self, relay: Option<String>, dir: PathBuf) -> Result<Arc<Xfer>, String> {
+        if app_locked() {
+            return Err("transfer storage is locked".into());
+        }
         match self.running().await {
             Some(x) => Ok(x),
             None => self.ensure_at(relay, dir).await,
