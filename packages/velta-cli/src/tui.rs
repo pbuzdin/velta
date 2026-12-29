@@ -2365,7 +2365,7 @@ async fn receive_overlay(
                 }
             }
             Some(ReceiveKey::Back) => {
-                *status = "profile transfer cancelled".into();
+                status.clear();
                 sess.cancel(client).await;
                 return Ok(ReceiveExit::Back);
             }
