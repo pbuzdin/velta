@@ -135,3 +135,47 @@ test("the bar rides the visible top of a message taller than the screen", async 
   assert.equal(parseFloat(menu.style.top), 100 - barH - 6, "above the bubble's top edge");
   closeAllPopups();
 });
+
+test("action bar measures without menuIn transform and divides written px by uiZoom", (t) => {
+  const node = installFakeDocument();
+  const prevW = globalThis.innerWidth, prevH = globalThis.innerHeight;
+  const prevDocEl = globalThis.document.documentElement;
+  const prevCreate = globalThis.document.createElement;
+  globalThis.innerWidth = 1130;
+  globalThis.innerHeight = 780;
+  globalThis.document.documentElement = { style: { zoom: "1.25" } };
+  let unanimatedMeasure = false;
+  globalThis.document.createElement = (tag) => {
+    const el = prevCreate(tag);
+    el.getBoundingClientRect = function () {
+      if (this.style.animation === "none") {
+        unanimatedMeasure = true;
+        return { width: 900, height: 200, top: 0, left: 0, right: 900, bottom: 200 };
+      }
+      // What a mid-animation read would wrongly return (scale(.94)).
+      return { width: 846, height: 188, top: 0, left: 0, right: 846, bottom: 188 };
+    };
+    return el;
+  };
+  t.after(() => {
+    globalThis.innerWidth = prevW;
+    globalThis.innerHeight = prevH;
+    globalThis.document.documentElement = prevDocEl;
+    globalThis.document.createElement = prevCreate;
+    closeAllPopups();
+  });
+  const scrollEl = {
+    getBoundingClientRect: () => ({ top: 120, bottom: 700, left: 0, right: 1130, width: 1130, height: 580 }),
+    addEventListener() {}, removeEventListener() {},
+  };
+  showActionBar({
+    items: [{ label: "Info", onClick() {} }], reactions: [],
+    anchor: { top: 134, bottom: 690, left: 400, right: 900, width: 500, height: 556 },
+    own: false, scrollEl,
+  });
+  assert.ok(unanimatedMeasure, "measured with menuIn transform disabled");
+  const menu = node("popups").querySelector(".msg-action-bar");
+  assert.ok(Math.abs(parseFloat(menu.style.left) - 222 / 1.25) < 0.01, `left ${menu.style.left} fits settled 900px width and uiZoom`);
+  assert.ok(Math.abs(parseFloat(menu.style.top) - 128 / 1.25) < 0.01, `top ${menu.style.top} uses settled height and uiZoom`);
+  closeAllPopups();
+});

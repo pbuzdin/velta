@@ -137,9 +137,12 @@ The last window load / targeted update is one `chatLoadJob` — a newer one
 cancels the older so a slow response cannot overwrite fresher rows. Decoded
 bitmaps ride a 48 MB LRU (`ImageMemory` in ui/Media.kt, path + size-bucket
 keys) — use `rememberCachedImage`/`cachedImage`, never bare `decodeImage`,
-in composition. Blobs are sealed at rest (VLTA) on Android: decode through
-the androidMain actuals, which unseal via `RpcShim.readBlob`, never by
-handing the raw path to BitmapFactory/MediaMetadataRetriever. Identity fingerprints cache per chat (`identityCache`,
+in composition. Blobs are sealed at rest (VLTA) on Android: decode images
+through the androidMain actuals (`unsealedBytes` → `RpcShim.readBlob`, ≤32 MiB
+cap), and route video/audio playback, save, open and `MediaMetadataRetriever`
+through `BlobUnseal` (`ui/BlobUnseal.kt`) → `RpcShim.unsealFile` (streaming JNI
+`unsealBlobToFile`, no RAM cap, atomic temp+rename into scratch/open dirs);
+never hand raw blob paths or fall back to raw copies on unseal failure. Identity fingerprints cache per chat (`identityCache`,
 cleared on ContactsChanged); UI reloads pause between Android onStop/onStart
 (`uiReloadsPaused`, NOT `uiVisible` — desktop never sets the latter) and
 replay as one flush on resume. The `shim` job in `build-kmp.yml`

@@ -549,34 +549,54 @@ impl Cache {
 
 /// Cache file: inside `--data-dir` when given, else the user cache dir
 /// (`~/.cache/velta-cli/update-check.json` on Linux and Termux).
-pub fn cache_path(data_dir: Option<&Path>) -> PathBuf {
+/// `None` when no user cache directory is set: never fall back to a shared
+/// temp dir where another user could plant the cache file.
+pub fn cache_path(data_dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(d) = data_dir {
-        return d.join("velta-cli-update-check.json");
+        return Some(d.join("velta-cli-update-check.json"));
     }
-    cache_root().join("velta-cli").join("update-check.json")
+    cache_root().map(|r| r.join("velta-cli").join("update-check.json"))
 }
 
-fn cache_root() -> PathBuf {
+fn cache_root() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     #[cfg(target_os = "windows")]
     {
-        let _ = home;
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        cache_root_from(home, local, None)
     }
     #[cfg(target_os = "macos")]
     {
-        home.map(|h| h.join("Library/Caches"))
-            .unwrap_or_else(std::env::temp_dir)
+        cache_root_from(home, None, None)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| home.map(|h| h.join(".cache")))
-            .unwrap_or_else(std::env::temp_dir)
+        cache_root_from(home, None, std::env::var_os("XDG_CACHE_HOME"))
+    }
+}
+
+fn cache_root_from(
+    home: Option<PathBuf>,
+    local_appdata: Option<PathBuf>,
+    xdg: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let abs = |p: PathBuf| p.is_absolute().then_some(p);
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (home, xdg);
+        local_appdata.and_then(abs)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (local_appdata, xdg);
+        home.and_then(abs).map(|h| h.join("Library/Caches"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = local_appdata;
+        xdg.map(PathBuf::from)
+            .and_then(abs)
+            .or_else(|| home.and_then(abs).map(|h| h.join(".cache")))
     }
 }
 
@@ -772,16 +792,23 @@ pub fn prev_path(exe: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Copy `exe` to `<exe>.prev` through a temp file, so a failed copy never
-/// damages an existing `.prev`. Keeps only this one previous copy.
-fn save_previous(exe: &Path) -> Result<()> {
+/// Stage a copy of `exe` in a temp file next to it without touching
+/// `<exe>.prev`. The staged file is moved to `<exe>.prev` only after the
+/// executable swap succeeds, so a failed swap leaves `.prev` intact.
+fn stage_previous(exe: &Path) -> Result<Option<PathBuf>> {
     if !exe.exists() {
-        return Ok(());
+        return Ok(None);
     }
     let dir = exe
         .parent()
         .ok_or_else(|| anyhow!("cannot find the directory of {}", exe.display()))?;
-    let tmp = dir.join(format!(".velta-prev-{}-{}", std::process::id(), now_unix()));
+    static STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(
+        ".velta-prev-{}-{}-{seq}",
+        std::process::id(),
+        now_unix()
+    ));
     let copy = (|| -> Result<()> {
         fs::copy(exe, &tmp).with_context(|| format!("cannot back up {}", exe.display()))?;
         #[cfg(unix)]
@@ -789,14 +816,13 @@ fn save_previous(exe: &Path) -> Result<()> {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
         }
-        fs::rename(&tmp, prev_path(exe))
-            .with_context(|| format!("cannot save {}", prev_path(exe).display()))?;
         Ok(())
     })();
-    if copy.is_err() {
+    if let Err(e) = copy {
         let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
-    copy
+    Ok(Some(tmp))
 }
 
 /// Clean up after a previous Windows update.
@@ -912,17 +938,27 @@ fn cleanup_parked(exe: &Path) {
 
 /// Put `new_bytes` in place of the executable `exe`.
 ///
-/// If `exe` exists, its current bytes are first saved to `<exe>.prev`.
-/// The new file is written next to `exe` first. On Unix it is renamed
-/// over `exe` (a running binary keeps its old inode). On Windows a
-/// running `.exe` cannot be overwritten, so the current one is renamed to
-/// `<exe>.old` first and the new one moved into place.
+/// If `exe` exists, its current bytes are staged first and moved to
+/// `<exe>.prev` only after the swap succeeds, so a failed swap leaves both
+/// `exe` and the previous `<exe>.prev` intact. The new file is written next to
+/// `exe` first. On Unix it is renamed over `exe` (a running binary keeps its
+/// old inode). On Windows a running `.exe` cannot be overwritten, so the
+/// current one is renamed to `<exe>.old` first and the new one moved into place.
 pub fn replace_executable(exe: &Path, new_bytes: &[u8]) -> Result<()> {
+    replace_executable_with(exe, new_bytes, &|from, to| fs::rename(from, to))
+}
+
+fn replace_executable_with<F>(exe: &Path, new_bytes: &[u8], rename: &F) -> Result<()>
+where
+    F: Fn(&Path, &Path) -> std::io::Result<()>,
+{
     let dir = exe
         .parent()
         .ok_or_else(|| anyhow!("cannot find the directory of {}", exe.display()))?;
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = dir.join(format!(
-        ".velta-update-{}-{}",
+        ".velta-update-{}-{}-{seq}",
         std::process::id(),
         now_unix()
     ));
@@ -947,10 +983,19 @@ pub fn replace_executable(exe: &Path, new_bytes: &[u8]) -> Result<()> {
     }
     // Keep the current binary for `velta update --rollback`. A rollback goes
     // through here too, so it swaps `<exe>` and `<exe>.prev` and is reversible.
-    if let Err(e) = save_previous(exe) {
+    let staged = match stage_previous(exe) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    let cleanup_temps = || {
         let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
+        if let Some(s) = &staged {
+            let _ = fs::remove_file(s);
+        }
+    };
 
     #[cfg(windows)]
     let result = (|| -> Result<()> {
@@ -960,9 +1005,9 @@ pub fn replace_executable(exe: &Path, new_bytes: &[u8]) -> Result<()> {
         // path is gone and cannot start itself; cleanup_old_exe restores a
         // parked copy only when a parked copy (or a later install) starts.
         let old = old_path(exe);
-        fs::rename(exe, &old).with_context(|| format!("cannot move {} aside", exe.display()))?;
-        if let Err(e) = fs::rename(&tmp, exe) {
-            let _ = fs::rename(&old, exe);
+        rename(exe, &old).with_context(|| format!("cannot move {} aside", exe.display()))?;
+        if let Err(e) = rename(&tmp, exe) {
+            let _ = rename(&old, exe);
             return Err(e).with_context(|| format!("cannot install {}", exe.display()));
         }
         // Fails while the old image is still running; cleaned up next start.
@@ -970,12 +1015,20 @@ pub fn replace_executable(exe: &Path, new_bytes: &[u8]) -> Result<()> {
         Ok(())
     })();
     #[cfg(not(windows))]
-    let result = fs::rename(&tmp, exe).with_context(|| format!("cannot replace {}", exe.display()));
+    let result = rename(&tmp, exe).with_context(|| format!("cannot replace {}", exe.display()));
 
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+    if let Err(e) = result {
+        cleanup_temps();
+        return Err(e);
     }
-    result
+    if let Some(staged) = staged {
+        let prev = prev_path(exe);
+        if let Err(e) = rename(&staged, &prev) {
+            let _ = fs::remove_file(&staged);
+            return Err(e).with_context(|| format!("cannot save {}", prev.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Restore `<exe>.prev` over `exe`, offline. The replaced binary becomes the
@@ -1129,9 +1182,10 @@ pub async fn run_update(args: &UpdateArgs, data_dir: Option<&Path>, json: bool) 
     if args.rollback {
         return run_rollback(args.force, json);
     }
-    let path = cache_path(data_dir);
     if args.refresh_cache {
-        let _ = refresh_cache(&path, false).await;
+        if let Some(path) = cache_path(data_dir) {
+            let _ = refresh_cache(&path, false).await;
+        }
         return Ok(());
     }
     let current = current_version();
@@ -1139,9 +1193,11 @@ pub async fn run_update(args: &UpdateArgs, data_dir: Option<&Path>, json: bool) 
     if args.check {
         let latest = resolve_target(args.version.as_deref(), args.prerelease).await?;
         if args.version.is_none() {
-            let mut cache = load_cache(&path);
-            cache.record(latest.as_ref(), args.prerelease, now_unix());
-            let _ = save_cache(&path, &cache);
+            if let Some(path) = cache_path(data_dir) {
+                let mut cache = load_cache(&path);
+                cache.record(latest.as_ref(), args.prerelease, now_unix());
+                let _ = save_cache(&path, &cache);
+            }
         }
         let newer = latest.as_ref().is_some_and(|r| r.version > current);
         if json {
@@ -1241,7 +1297,9 @@ pub fn cli_notice_allowed(disabled: bool, json: bool, stderr_tty: bool) -> bool 
 /// Print the update notice from a fresh cache, or start a detached refresh
 /// when the cache is stale. Never blocks on the network.
 pub fn cli_notice(data_dir: Option<&Path>) {
-    let path = cache_path(data_dir);
+    let Some(path) = cache_path(data_dir) else {
+        return;
+    };
     let cache = load_cache(&path);
     if cache.is_fresh(now_unix()) && !cache.prerelease {
         if let Some(v) = cache.available(&current_version()) {
@@ -1256,6 +1314,9 @@ pub fn cli_notice(data_dir: Option<&Path>) {
 }
 
 fn spawn_refresh(data_dir: Option<&Path>) {
+    if cache_path(data_dir).is_none() {
+        return;
+    }
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
@@ -1322,6 +1383,7 @@ pub async fn tui_install(
     tx: tokio::sync::mpsc::UnboundedSender<String>,
 ) -> Result<PathBuf> {
     let release = fetch_tag(&tag).await?;
+    ensure_tui_target_version(&release.version)?;
     install_release(&release, false, &|stage| {
         let s = match stage {
             Stage::Downloading => "Downloading...",
@@ -1331,6 +1393,14 @@ pub async fn tui_install(
         let _ = tx.send(s.to_string());
     })
     .await
+}
+
+fn ensure_tui_target_version(v: &Version) -> Result<()> {
+    let current = current_version();
+    if *v <= current {
+        bail!("refusing to install cli-v{v}: not newer than current {current}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1600,7 +1670,7 @@ mod tests {
     #[test]
     fn cache_round_trip_and_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let path = cache_path(Some(dir.path()));
+        let path = cache_path(Some(dir.path())).expect("explicit data_dir cache path");
         assert_eq!(path, dir.path().join("velta-cli-update-check.json"));
         let c = Cache {
             checked_at_unix: 42,
@@ -1619,11 +1689,104 @@ mod tests {
             load_cache(&dir.path().join("missing.json")),
             Cache::default()
         );
-        let default = cache_path(None);
+        if let Some(default) = cache_path(None) {
+            assert!(
+                default.ends_with("velta-cli/update-check.json")
+                    || default.ends_with("velta-cli\\update-check.json")
+            );
+        }
+    }
+
+    #[test]
+    fn cache_root_never_falls_back_to_temp_dir() {
+        #[cfg(target_os = "windows")]
+        {
+            assert!(cache_root_from(None, None, None).is_none());
+            assert!(cache_root_from(None, Some("relative\\cache".into()), None).is_none());
+            assert_eq!(
+                cache_root_from(None, Some("C:\\Users\\u\\AppData\\Local".into()), None),
+                Some(PathBuf::from("C:\\Users\\u\\AppData\\Local"))
+            );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(cache_root_from(None, None, None).is_none());
+            assert!(cache_root_from(Some("".into()), None, None).is_none());
+            assert_eq!(
+                cache_root_from(Some("/Users/u".into()), None, None),
+                Some(PathBuf::from("/Users/u/Library/Caches"))
+            );
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            assert!(cache_root_from(None, None, None).is_none());
+            assert!(cache_root_from(Some("".into()), None, None).is_none());
+            assert_eq!(
+                cache_root_from(Some("/home/u".into()), None, Some("rel/cache".into())),
+                Some(PathBuf::from("/home/u/.cache"))
+            );
+            assert_eq!(
+                cache_root_from(Some("/home/u".into()), None, Some("/xdg".into())),
+                Some(PathBuf::from("/xdg"))
+            );
+        }
+    }
+
+    #[test]
+    fn tui_target_version_must_be_newer_than_current() {
+        let cur = current_version();
+        assert!(ensure_tui_target_version(&cur).is_err());
+        let older = Version {
+            major: 0,
+            minor: 0,
+            patch: 1,
+            pre: Vec::new(),
+        };
+        if older < cur {
+            assert!(ensure_tui_target_version(&older).is_err());
+        }
+        let mut newer = cur.clone();
+        newer.major = newer.major.saturating_add(1);
+        assert!(ensure_tui_target_version(&newer).is_ok());
+    }
+
+    #[test]
+    fn failed_swap_keeps_previous_backup_on_all_platforms() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = temp_exe(dir.path());
+        let prev = prev_path(&exe);
+        fs::write(&exe, b"v2").unwrap();
+        fs::write(&prev, b"v1").unwrap();
+
+        let res = replace_executable_with(&exe, b"v3", &|from, to| {
+            if from
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(".velta-update-"))
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "locked",
+                ));
+            }
+            fs::rename(from, to)
+        });
+        assert!(res.is_err(), "injected swap failure must fail");
+        assert_eq!(fs::read(&exe).unwrap(), b"v2");
+        assert_eq!(fs::read(&prev).unwrap(), b"v1");
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".velta-prev-") || n.starts_with(".velta-update-"))
+            .collect();
         assert!(
-            default.ends_with("velta-cli/update-check.json")
-                || default.ends_with("velta-cli\\update-check.json")
+            leftovers.is_empty(),
+            "staging temp files left behind: {leftovers:?}"
         );
+
+        // A later successful swap updates .prev normally.
+        replace_executable(&exe, b"v3").unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"v3");
+        assert_eq!(fs::read(&prev).unwrap(), b"v2");
     }
 
     #[test]
@@ -1766,6 +1929,48 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn rollback_failed_swap_keeps_previous_backup_and_exe() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = temp_exe(dir.path());
+        let prev = prev_path(&exe);
+        fs::write(&exe, b"v2-new").unwrap();
+        fs::write(&prev, b"v1-prev").unwrap();
+
+        // Allow read (so backup copy and rollback read work) but deny rename/delete
+        // of exe so the executable swap fails after any pre-swap backup step.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1)
+            .open(&exe)
+            .unwrap();
+        let res = rollback_executable(&exe);
+        assert!(res.is_err(), "locked exe swap must fail");
+        drop(lock);
+
+        assert_eq!(
+            fs::read(&exe).unwrap(),
+            b"v2-new",
+            "exe unchanged after failed rollback"
+        );
+        assert_eq!(
+            fs::read(&prev).unwrap(),
+            b"v1-prev",
+            ".prev backup clobbered before failed swap"
+        );
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".velta-prev-") || n.starts_with(".velta-update-"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "staging temp files left behind: {leftovers:?}"
+        );
+    }
+
+    #[test]
     fn rollback_without_previous_binary_fails() {
         let dir = tempfile::tempdir().unwrap();
         let exe = temp_exe(dir.path());
@@ -1876,6 +2081,7 @@ mod tests {
         #[cfg(not(unix))]
         {
             let mut perms = fs::metadata(dir.path()).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
             perms.set_readonly(false);
             fs::set_permissions(dir.path(), perms).unwrap();
         }

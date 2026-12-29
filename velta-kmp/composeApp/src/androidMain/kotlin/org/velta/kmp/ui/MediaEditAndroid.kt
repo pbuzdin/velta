@@ -67,9 +67,10 @@ actual fun decodeImageScaled(path: String, maxSide: Int): ImageBitmap? = runCatc
 }.getOrNull()
 
 actual fun readVideoInfo(path: String, maxSide: Int): VideoInfo? {
+    val src = org.velta.kmp.ui.BlobUnseal.cachedFile(path) ?: return null
     val r = MediaMetadataRetriever()
     return try {
-        r.setDataSource(path)
+        r.setDataSource(src.absolutePath)
         val dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
         val frame = runCatching { r.getFrameAtTime(0) }.getOrNull()?.let { scaledDown(it, maxSide).asImageBitmap() }
         VideoInfo(frame, dur)

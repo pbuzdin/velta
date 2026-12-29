@@ -99,3 +99,23 @@ test("member row context menu fires with the member and pointer coordinates", as
   const plain = mountMemberList(document.createElement("div"), people, { viewportH: 240 });
   await plain.scroller.fire("contextmenu", { target: { closest: () => null } });
 });
+
+// Android: the long-press fires contextmenu while the finger is down, and
+// the popover menu's light dismiss closed it on that finger's own lift.
+test("member row menu on a touch long-press opens when the finger lifts", async () => {
+  installChatViewGlobals();
+  installFakeDocument();
+  const host = document.createElement("div");
+  const menus = [];
+  mountMemberList(host, people, { onContextMenu: (m, x, y) => menus.push([m.id, x, y]), viewportH: 240 });
+  const scroller = host.children[1];
+  const row = scroller.children[0].children[0];
+  const onRow = { target: { closest: sel => (sel === ".member-row" ? row : null) } };
+  await scroller.fire("pointerdown", { pointerType: "touch", pointerId: 3 });
+  await scroller.fire("contextmenu", { ...onRow, pointerType: "touch", clientX: 5, clientY: 6 });
+  assert.deepEqual(menus, [], "nothing while the finger is down");
+  await scroller.fire("pointerup", { pointerType: "touch", pointerId: 3 });
+  assert.deepEqual(menus, [], "not synchronously on the lift");
+  await new Promise(r => setTimeout(r, 0));
+  assert.deepEqual(menus, [[1, 5, 6]]);
+});

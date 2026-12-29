@@ -3921,11 +3921,13 @@ private fun ChatScreen(
         val added = model.pendingPrependCount
         if (added > 0) {
             // The item the user was reading moved down by `added` — restore it.
+            // Consume before scrollToItem suspends so a concurrent prepend
+            // (or effect restart) cannot have its added count wiped.
+            model.pendingPrependCount = 0
             listState.scrollToItem(
                 (listState.firstVisibleItemIndex + added).coerceAtMost(rows.size - 1),
                 listState.firstVisibleItemScrollOffset,
             )
-            model.pendingPrependCount = 0
         } else {
             // Follow only the newest message when the user is already at the
             // bottom — reading history must not be yanked.
@@ -4661,8 +4663,7 @@ private fun chatHeadStatus(head: AppModel.ChatHead?): String? {
     return when (head.kind) {
         "saved" -> L.t("your personal space")
         "device" -> L.t("local device messages")
-        "group" -> head.memberCount?.let { n -> L.t("{n} members").replace("{n}", n.toString()) }
-        "channel" -> if (head.canPost) head.memberCount?.let { n -> L.t("{n} subscribers").replace("{n}", n.toString()) } else null
+        "group", "channel" -> head.memberCount?.let { n -> chatMemberCountLabel(head.kind, n, head.canPost) }
         else -> when {
             head.isBot -> L.t("bot")
             (head.lastSeen ?: 0L) > 0L ->
@@ -4912,14 +4913,26 @@ private fun GroupManageBlock(model: AppModel, p: AppModel.ProfileData) {
                 Text(L.t("Invite via link/QR"))
             }
         }
-        if (kind == "group") {
-            Text(
-                L.t("Members"),
-                style = MaterialTheme.typography.labelMedium,
-                color = Velta.tokens.textDim,
-                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp).align(Alignment.Start),
-            )
+        if (kind == "group" || showsSubscribers(p.chatType)) {
             val members = model.chatMembers[p.chatId].orEmpty()
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (kind == "channel") L.t("Subscribers") else L.t("Members"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Velta.tokens.textDim,
+                    modifier = Modifier.weight(1f),
+                )
+                if (kind == "channel" && model.chatMembers[p.chatId] != null && !model.chatMembersLoading) {
+                    Text(
+                        members.size.toString(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Velta.tokens.textDim,
+                    )
+                }
+            }
             members.forEach { m ->
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -4940,7 +4953,7 @@ private fun GroupManageBlock(model: AppModel, p: AppModel.ProfileData) {
                     }
                 }
             }
-            if (canAddMembers(menu)) {
+            if (kind == "group" && canAddMembers(menu)) {
                 TextButton(onClick = { model.startAddMembers() }) { Text(L.t("Add members")) }
             }
         }
