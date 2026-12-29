@@ -10,6 +10,11 @@ import {
   attemptAutoMerge,
   mergeFlatJson,
   selectCandidates,
+  GENERATORS,
+  generatorEnv,
+  prProtectedChanges,
+  isProtectedPath,
+  runDefaultGenerators,
 } from "../tools/pr-auto-update.mjs";
 
 test("mergeFlatJson merges disjoint additions at EOF (the classic locale conflict)", () => {
@@ -215,4 +220,119 @@ test("generator failure rolls back to pre-merge state", (t) => {
   assert.equal(res.status, "conflict");
   assert.equal(must(wt, ["rev-parse", "HEAD"]).trim(), before);
   assert.equal(must(wt, ["status", "--porcelain"]), "");
+});
+
+// ---- hardening: trusted generators, sanitized env, tools/.github skip ----
+
+test("generatorEnv drops GitHub tokens and other credential variables", () => {
+  const env = generatorEnv({
+    PATH: "/usr/bin",
+    HOME: "/home/x",
+    GH_TOKEN: "secret",
+    GITHUB_TOKEN: "secret",
+    GH_ENTERPRISE_TOKEN: "secret",
+    ACTIONS_RUNTIME_TOKEN: "secret",
+    VELTARUS_PRIVATE_KEY: "secret",
+    GIT_ASKPASS: "/x",
+    NPM_CONFIG_PASSWORD: "secret",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.extraheader",
+  });
+  for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "ACTIONS_RUNTIME_TOKEN",
+    "VELTARUS_PRIVATE_KEY", "GIT_ASKPASS", "NPM_CONFIG_PASSWORD", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0"]) {
+    assert.equal(Object.hasOwn(env, k), false, `${k} stripped`);
+  }
+  assert.equal(env.PATH, "/usr/bin");
+  assert.equal(env.GIT_TERMINAL_PROMPT, "0");
+});
+
+// Stub generator: records its env + cwd and where it resolved the repo root
+// (import.meta.url, like the real design/theme/icon generators).
+const stubGen = (tag) => `import { writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+const root = fileURLToPath(new URL("../", import.meta.url));
+writeFileSync(new URL("../gen-log.jsonl", import.meta.url), JSON.stringify({ tag: ${JSON.stringify(tag)}, root, cwd: process.cwd(), env: process.env }) + "\\n", { flag: "a" });
+`;
+
+function writeStubs(dir, tag) {
+  mkdirSync(join(dir, "tools"), { recursive: true });
+  for (const s of GENERATORS) writeFileSync(join(dir, s), stubGen(tag), "utf8");
+}
+
+test("generators run the trusted master copies against the PR worktree, without GH_TOKEN", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pr-auto-up-gen-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const trusted = join(root, "master");
+  const wt = join(root, "pr-wt");
+  mkdirSync(trusted);
+  mkdirSync(wt);
+  writeStubs(trusted, "master");
+  writeStubs(wt, "pr");
+  const saved = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
+  process.env.GH_TOKEN = "gh-secret";
+  process.env.GITHUB_TOKEN = "github-secret";
+  try {
+    runDefaultGenerators(wt, trusted);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+  assert.equal(existsSync(join(trusted, "gen-log.jsonl")), false, "nothing written into the master checkout");
+  const lines = readFileSync(join(wt, "gen-log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(lines.length, GENERATORS.length);
+  for (const l of lines) {
+    assert.equal(l.tag, "master", "trusted master generator code ran, not the PR's copy");
+    assert.equal(l.env.GH_TOKEN, undefined);
+    assert.equal(l.env.GITHUB_TOKEN, undefined);
+    assert.ok(l.cwd === wt || l.cwd.endsWith("/pr-wt"), `cwd is the PR worktree (${l.cwd})`);
+  }
+  for (const s of GENERATORS) {
+    assert.equal(readFileSync(join(wt, s), "utf8"), stubGen("master"), "worktree tools/ replaced by master copy");
+  }
+});
+
+test("PRs changing tools/ or .github/ are detected (three-dot), master-side tool changes are not", (t) => {
+  const mk = (prChange, masterChange) => makeMergeRepo(t, { prChange, masterChange });
+  const toolsPr = mk(
+    (r) => { mkdirSync(join(r, "tools"), { recursive: true }); writeFileSync(join(r, "tools/gen-design-tokens.mjs"), "// pr\n"); },
+    editMasterMain,
+  );
+  assert.deepEqual(prProtectedChanges(toolsPr.repo, "pr", "master"), ["tools/gen-design-tokens.mjs"]);
+
+  const wfPr = mk(
+    (r) => { mkdirSync(join(r, ".github/workflows"), { recursive: true }); writeFileSync(join(r, ".github/workflows/x.yml"), "x\n"); },
+    editMasterMain,
+  );
+  assert.deepEqual(prProtectedChanges(wfPr.repo, "pr", "master"), [".github/workflows/x.yml"]);
+
+  const masterTools = mk(
+    editPrMain,
+    (r) => { editMasterMain(r); mkdirSync(join(r, "tools"), { recursive: true }); writeFileSync(join(r, "tools/gen-kmp-theme.mjs"), "// master\n"); },
+  );
+  assert.deepEqual(prProtectedChanges(masterTools.repo, "pr", "master"), [], "master changing generators does not skip the PR");
+});
+
+test("PRs changing app/js/icons.js (evaluated by gen-kmp-icons) are protected too", (t) => {
+  assert.ok(isProtectedPath("app/js/icons.js"));
+  assert.ok(!isProtectedPath("app/css/main.css"));
+  assert.ok(!isProtectedPath("app/js/icons-extra.js"));
+  const iconsPr = makeMergeRepo(t, {
+    prChange: (r) => {
+      mkdirSync(join(r, "app/js"), { recursive: true });
+      writeFileSync(join(r, "app/js/icons.js"), "globalThis.pwned = true;\nexport const P = {};\n");
+    },
+    masterChange: editMasterMain,
+  });
+  assert.deepEqual(prProtectedChanges(iconsPr.repo, "pr", "master"), ["app/js/icons.js"]);
+
+  const env = generatorEnv({ NODE_OPTIONS: "--require=/tmp/evil.cjs", NODE_PATH: "/tmp", PATH: "/usr/bin" });
+  assert.equal(env.NODE_OPTIONS, undefined);
+  assert.equal(env.NODE_PATH, undefined);
+  assert.equal(env.PATH, "/usr/bin");
+});
+
+test("workflow checks out master without persisting credentials", () => {
+  const wf = readFileSync(new URL("../.github/workflows/auto-update-prs.yml", import.meta.url), "utf8");
+  assert.match(wf, /persist-credentials:\s*false/);
 });

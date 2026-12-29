@@ -201,6 +201,53 @@ const chipGallery = async page => {
     }
   })
 }
+// Real renderWidget DOM inside real .msg-webxdc card surfaces, all four kinds
+// with selected/checked items, incoming and outgoing, compact enough to fit
+// the viewport so no widget text is skipped by the visibility check.
+const widgetGallery = async page => {
+  await openChat(page, 'Ada Byron')
+  await page.evaluate(async () => {
+    const { renderWidget } = await import('./js/webxdc-widget.js')
+    const widgets = [
+      { kind: 'poll', title: 'Lunch', options: [{ id: 'a', label: 'Soup', count: 3, mine: true }, { id: 'b', label: 'Salad', count: 1 }] },
+      { kind: 'checklist', title: 'Pack', items: [{ id: '1', label: 'Tent', done: true }, { id: '2', label: 'Map', done: false }], done: 1, total: 2 },
+      { kind: 'score', title: 'Score', turn: 'Ada', rows: [{ id: 'a', label: 'Ada', score: '12' }, { id: 'b', label: 'Bo', score: '9' }] },
+      { kind: 'total', title: 'Total', value: '$42', caption: 'Split bill' },
+    ]
+    const history = document.createElement('div')
+    history.className = 'history'
+    const stack = document.createElement('div')
+    stack.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:2px'
+    for (const out of [false, true]) {
+      const rowGrid = document.createElement('div')
+      rowGrid.style.cssText = 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px'
+      for (const w of widgets) {
+        const row = document.createElement('div')
+        row.className = `msg-row${out ? ' out' : ''}`
+        row.style.cssText = 'margin:0;width:auto;max-width:none'
+        const bubble = document.createElement('div')
+        bubble.className = 'bubble'
+        bubble.style.cssText = 'padding:4px;width:100%;max-width:none'
+        const card = document.createElement('div')
+        card.className = 'msg-webxdc'
+        card.style.cssText = 'min-width:0;width:100%;padding:6px;display:flex;flex-direction:column'
+        const host = document.createElement('div')
+        host.className = 'webxdc-widget'
+        card.appendChild(host)
+        bubble.appendChild(card)
+        row.appendChild(bubble)
+        rowGrid.appendChild(row)
+        renderWidget(host, w, () => {})
+      }
+      stack.appendChild(rowGrid)
+    }
+    history.appendChild(stack)
+    document.getElementById('history-scroll').replaceChildren(history)
+    document.getElementById('main-composer').hidden = true
+    document.getElementById('history-scroll').scrollTop = 0
+  })
+  await page.waitForTimeout(150)
+}
 // The 1:1 call screen exactly as calls.js builds it (ensureOverlay + render),
 // without a peer connection: incoming and active states.
 const callScreen = state => async page => {
@@ -228,6 +275,7 @@ const screens = [
   ['chat-ada', async p => { await openChat(p, 'Ada Byron'); await toBottom(p) }],
   ['invite-cards', inviteCards],
   ['chip-gallery', chipGallery],
+  ['widget-gallery', widgetGallery],
   ['chat-ada-top', async p => { await openChat(p, 'Ada Byron'); await p.evaluate(() => { for (const e of document.querySelectorAll('*')) if (e.scrollHeight > e.clientHeight + 50 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = 0 }); await p.waitForTimeout(400) }],
   ['chat-group-card', async p => { await openChat(p, 'Weekend Crew'); await toBottom(p); await p.locator('.msg-groupcall').first().evaluate(e => e.scrollIntoView({ block: 'center' })).catch(() => {}); await p.waitForTimeout(300) }],
   ['chat-devs', async p => { await openChat(p, 'Velta Devs'); await toBottom(p) }],

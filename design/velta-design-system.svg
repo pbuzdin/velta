@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="4660" viewBox="0 0 1440 4660" font-family="Segoe UI, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="4960" viewBox="0 0 1440 4960" font-family="Segoe UI, Arial, sans-serif">
   <defs>
     <style>
       .title { font-size: 32px; font-weight: 700; fill: #f2f2f5; }
@@ -15,7 +15,7 @@
   </defs>
 
   <!-- ======================== canvas ======================== -->
-  <rect width="1440" height="4660" fill="#0f0f14"/>
+  <rect width="1440" height="4960" fill="#0f0f14"/>
 
   <!-- ======================== header ======================== -->
   <g transform="translate(64,56)">
@@ -25,7 +25,7 @@
       <rect y="20" width="52" height="4" fill="#2b5278"/>
     </g>
     <text x="64" y="26" class="title">Velta Design System</text>
-    <text x="64" y="52" class="sub">Tokens from app/css/main.css · components from app/js · v1.5.8 · 2026-12-01 · dark is the primary theme · full token reference: design/velta-design-system.html</text>
+    <text x="64" y="52" class="sub">Tokens from app/css/main.css · components from app/js · v1.5.17 · 2026-12-28 · dark is the primary theme · full token reference: design/velta-design-system.html</text>
   </g>
 
   <!-- ======================== colors dark ======================== -->
@@ -846,5 +846,17 @@
     </g>
   </g>
 
-  <text x="64" y="4636" class="mono">Velta · Delta Chat client · regenerate alongside app/css/main.css</text>
+  <g transform="translate(64,4620)">
+    <text x="0" y="0" class="h2">Light theme — selected chat, badges and filled controls</text>
+    <text x="0" y="28" class="sub">Shown: default light values. Selection and strong accent follow custom accents; dark and brutal themes keep their existing colors.</text>
+    <g transform="translate(0,52)"><rect width="44" height="44" rx="6" fill="#dbe7f3" stroke="#2a2a35"/><text x="56" y="18" class="label">--selection-bg</text><text x="56" y="38" class="mono">#dbe7f3</text><text x="0" y="66" class="small">selected chat</text></g>
+    <g transform="translate(328,52)"><rect width="44" height="44" rx="6" fill="#3a3d45" stroke="#2a2a35"/><text x="56" y="18" class="label">--selection-meta</text><text x="56" y="38" class="mono">#3a3d45</text><text x="0" y="66" class="small">selected chat preview and time</text></g>
+    <g transform="translate(656,52)"><rect width="44" height="44" rx="6" fill="#1a5ea5" stroke="#2a2a35"/><text x="56" y="18" class="label">--accent-strong</text><text x="56" y="38" class="mono">#1a5ea5</text><text x="0" y="66" class="small">filled controls and unread badges</text></g>
+    <g transform="translate(984,52)"><rect width="44" height="44" rx="6" fill="#1a5695" stroke="#2a2a35"/><text x="56" y="18" class="label">--accent-strong-hover</text><text x="56" y="38" class="mono">#1a5695</text><text x="0" y="66" class="small">hovered strong accent fill</text></g>
+    <g transform="translate(0,156)"><rect width="44" height="44" rx="6" fill="#19508a" stroke="#2a2a35"/><text x="56" y="18" class="label">--accent-strong-active</text><text x="56" y="38" class="mono">#19508a</text><text x="0" y="66" class="small">pressed strong accent fill</text></g>
+    <g transform="translate(328,156)"><rect width="44" height="44" rx="6" fill="#f4f4f4" stroke="#2a2a35"/><text x="56" y="18" class="label">--on-accent-strong</text><text x="56" y="38" class="mono">#f4f4f4</text><text x="0" y="66" class="small">ink on strong accent fills</text></g>
+    <g transform="translate(656,156)"><rect width="44" height="44" rx="6" fill="#dededf" stroke="#2a2a35"/><text x="56" y="18" class="label">--badge-muted-bg</text><text x="56" y="38" class="mono">#dededf</text><text x="0" y="66" class="small">muted unread badge fill</text></g>
+  </g>
+
+  <text x="64" y="4936" class="mono">Velta · Delta Chat client · regenerate alongside app/css/main.css</text>
 </svg>

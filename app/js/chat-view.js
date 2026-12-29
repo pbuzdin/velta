@@ -12,7 +12,8 @@ import { attachRecentCommands, recordCommand, recentCommands } from "./recent-co
 import { anchorPositioningSupported } from "./anchor-pos.js";
 import { recentApps, recordApp, appendAttachLists, openAppBrowser } from "./app-browser.js";
 import { audioPlayerHtml, mountAudioPlayer, decodeAudioDuration } from "./audio-player.js";
-import { openWebxdc, appIconUrl, loadInfoWithRetry, builtinAppCard, isWebxdcInfoMsg, infoFor, GROUP_CALL_FILE_RE, isGroupCallApp, joinGroupCallFor, announceGroupCall } from "./webxdc-manager.js";
+import { openWebxdc, appIconUrl, loadInfoWithRetry, builtinAppCard, isWebxdcInfoMsg, infoFor, GROUP_CALL_FILE_RE, isGroupCallApp, joinGroupCallFor, announceGroupCall, suspendWebxdc, restoreDock } from "./webxdc-manager.js";
+import { mountWebxdcWidget } from "./webxdc-widget.js";
 import { cardHtml, wireCard } from "./group-call-card.js";
 import { currentGroupCall, onGroupCallChange, leaveGroupCall } from "./group-call-host.js";
 import { askGroupCallName } from "./group-call-ui.js";
@@ -1189,6 +1190,7 @@ export class ChatView {
         this._scrollBottomSettling();
       }
       this.startLive();
+      restoreDock(this.core.accountId, this.chat?.id);
       return true;
     } catch (err) {
       if (this._openGen !== openGen) return false;
@@ -1510,6 +1512,7 @@ export class ChatView {
     this._leaveTextSelection();
     this._quoteSel = null;
     this._cancelHistorySwipe?.();
+    suspendWebxdc(); // drop the frame; a user pin is restored on the next open
   }
 
   _clearHistory() {
@@ -1780,6 +1783,7 @@ export class ChatView {
     const joined = () => !messages.length || messages.some(m => this.msgIndex.has(m.id));
     if (!newMsgs.length && joined()) return;
     if (!joined()) {
+      let filledAny = false;
       let seamId = seam?.msg?.id ?? null;
       for (let i = 0; i < 3 && seamId != null && !joined(); i++) {
         let fill;
@@ -1790,11 +1794,13 @@ export class ChatView {
         const fillNew = fill.messages.filter(m => !this.msgIndex.has(m.id));
         if (fillNew.length) {
           this._insertItems(this._annotateMessages(fillNew, this._lastMsgItem()?.dayKey ?? null));
+          filledAny = true;
           seamId = fillNew[fillNew.length - 1].id;
         }
         if (!fill.hasNewer) break;
       }
       if (!joined()) {
+        if (filledAny) this._setVsItems();
         // The burst outran the per-event budget. Never append the diff
         // page across the hole. A user parked at the bottom is watching
         // the sync — give them the rebuilt tail (one page, contiguous by
@@ -1943,8 +1949,11 @@ export class ChatView {
   // The composer button (#392) opens this same dialog for a send that has
   // been pending for 20s. The always-on tray is not this surface.
   async _retryOtherRelay(m) {
+    const session = this._session;
+    if (!this._isCurrent(session)) return;
     try {
       const strict = await this.core.getConfig("ui.velta.send_strict");
+      if (!this._isCurrent(session)) return;
       if (String(strict || "").trim() === "1") {
         toast(t("Only the pinned relay can send."));
         return;
@@ -1953,6 +1962,7 @@ export class ChatView {
         this.core.listTransports(),
         this.core.listTransportStates().catch(() => []),
       ]);
+      if (!this._isCurrent(session)) return;
       const choices = otherRelayChoices(transports, states, m.sentVia);
       if (!choices.length) {
         toast(t("No other relay is available."));
@@ -1977,6 +1987,7 @@ export class ChatView {
         button.textContent = label;
         button.addEventListener("click", () => {
           modal.close();
+          if (!this._isCurrent(session)) return;
           this._resendVia(m, addr);
         });
         body.append(button);
@@ -1984,6 +1995,7 @@ export class ChatView {
       add(t("Next relay"), "");
       for (const addr of choices) add(addr, addr);
     } catch (err) {
+      if (!this._isCurrent(session)) return;
       errToast(t("Resend failed: {why}", { why: err?.message || err }));
     }
   }
@@ -2781,6 +2793,7 @@ export class ChatView {
       // BEFORE the scroller measures the mount — the stale "Receiving…"
       // state never shows (#519).
       paintXferIn(cached);
+      cached.querySelector?.(".webxdc-widget")?._wxPaint?.();
       this._healCachedImage(cached);
       if (cached.querySelector?.("video")) {
         debugLog(`render: CACHED video row ${item.key} t=${Date.now() % 100000}`);
@@ -2905,7 +2918,7 @@ export class ChatView {
       const name = infoFor(parentId)?.name || "Webxdc app";
       const parent = this.msgIndex?.get(parentId)?.msg;
       this._rememberApp(name, parent?.filePath, parent?.fileName);
-      openWebxdc(parentId, name, { href: m.webxdcHref || "" });
+      openWebxdc(parentId, name, { href: m.webxdcHref || "", chatId: this.chat?.id });
     };
     bubble.addEventListener("click", open);
     bubble.addEventListener("keydown", e => {
@@ -3178,7 +3191,7 @@ export class ChatView {
       bubble += `<div class="msg-webxdc" role="button" data-act="open-webxdc">
         <div class="webxdc-ico"><img data-webxdc-icon="${m.id}" alt="" decoding="async"${builtin ? ` src="${escapeAttr(builtin.iconUrl)}" style="display:block"` : ""}><span class="webxdc-ico-letter" hidden></span><span class="webxdc-ico-glyph"${builtin ? " hidden" : ""}>${ICO.webxdc || ICO.download}</span></div>
         <div><div class="file-name">${escapeHtml(appName)}</div><div class="file-sub"><span class="webxdc-summary">${escapeHtml(t("Webxdc app"))}</span></div></div>
-        <button type="button" class="webxdc-start" data-act="open-webxdc">${escapeHtml(t("Start"))}</button>
+        <div class="webxdc-actions"><button type="button" class="webxdc-pin-card" data-act="pin-webxdc">${escapeHtml(t("Pin"))}</button><button type="button" class="webxdc-start" data-act="open-webxdc">${escapeHtml(t("Start"))}</button></div>
       </div>`;
     } else if (m.viewtype === "file") {
       bubble += fileChipHtml(m, m.downloadState === "InProgress" ? this._inProgressLabel(m) : "");
@@ -3375,12 +3388,17 @@ export class ChatView {
     const webxdcCard = row.querySelector('.msg-webxdc[data-act="open-webxdc"]');
     if (webxdcCard && webxdcCard.dataset.wired !== "1") {
       webxdcCard.dataset.wired = "1";
-      webxdcCard.addEventListener("click", () => {
+      webxdcCard.addEventListener("click", (e) => {
         if (!alive()) return;
         const name = webxdcCard.querySelector(".file-name")?.textContent || "Webxdc app";
         this._rememberApp(name, m.filePath, m.fileName);
+        const chatId = this.chat?.id;
+        if (e.target.closest("[data-act=pin-webxdc]")) {
+          openWebxdc(m.id, name, { dock: true, chatId });
+          return;
+        }
         openWebxdc(m.id, name,
-          { panel: /^send-direct(-\d+)?\.xdc$/i.test(m.fileName || "") });
+          { panel: /^send-direct(-\d+)?\.xdc$/i.test(m.fileName || ""), chatId });
       });
       const builtin = builtinAppCard(m.fileName);
       const appName = (m.fileName || "app.xdc").replace(/\.xdc$/i, "");
@@ -3420,6 +3438,18 @@ export class ChatView {
       // a forwarded app card stayed "app" + placeholder glyph.
       loadInfoWithRetry(m.id, { alive: () => alive() })
         .then(hydrateWebxdcCard).catch(() => {});
+      // #1020: native widget from the newest payload.veltaWidget. A group-call
+      // file is replaced by the call card below, so it never grows a widget.
+      if (!GROUP_CALL_FILE_RE.test(m.fileName || "")) {
+        mountWebxdcWidget(webxdcCard, this.core.accountId, m.id, this.core, {
+          alive: () => alive(),
+          onHeight: notifyHeight,
+          limits: () => {
+            const info = infoFor(m.id) || {};
+            return { interval: info.sendUpdateInterval ?? 1000, maxSize: info.sendUpdateMaxSize || 0 };
+          },
+        });
+      }
       // Group calls: the TRUSTED built-in app becomes a call card (creator,
       // name, who's in, Join / You're in + Leave / ended). The file name only
       // picks the candidates; trust is the bundle hash (isGroupCallApp).
@@ -5784,8 +5814,9 @@ export class ChatView {
   _takeQuote() {
     const quoteId = this.replyFragment ? null : (this.replyTo?.id ?? null);
     const quoteText = quoteId != null ? (this.replyTo?.text || "") : null;
-    const prefix = this.replyFragment
-      ? this.replyFragment.split("\n").map(l => "> " + l).join("\n") + "\n\n"
+    const fragment = this.replyFragment?.trim();
+    const prefix = fragment
+      ? fragment.split("\n").map(l => "> " + l.trimEnd()).join("\n") + "\n\n"
       : "";
     this.replyTo = null;
     this.replyFragment = null;
@@ -5892,7 +5923,8 @@ export class ChatView {
     const text = input.value.trim();
     if (!text) return;
     const quoteId = this.replyFragment ? null : (this.replyTo?.id ?? null);
-    const prefix = this.replyFragment ? this.replyFragment.split("\n").map(l => "> " + l).join("\n") + "\n\n" : "";
+    const fragment = this.replyFragment?.trim();
+    const prefix = fragment ? fragment.split("\n").map(l => "> " + l.trimEnd()).join("\n") + "\n\n" : "";
     const ok = await this.scheduled.add({ chatId: session.chatId, text: prefix + text, quoteId, dueAt: at });
     if (!ok || !this._isCurrent(session)) return;
     this._takeQuote();
@@ -6262,7 +6294,7 @@ export class ChatView {
       this.appendOutgoing(msg);
       this.onChatsChanged();
       this._rememberApp("Velta Beam", msg?.filePath || path, msg?.fileName || "send-direct.xdc");
-      if (msg?.id != null) openWebxdc(msg.id, "Velta Beam", { panel: true });
+      if (msg?.id != null) openWebxdc(msg.id, "Velta Beam", { panel: true, chatId: session.chatId });
     } catch (err) {
       if (this._isCurrent(session)) errToast(t("Could not start direct send: ") + (err?.message || err), 4000);
     }
@@ -6272,7 +6304,7 @@ export class ChatView {
     const fc = m.fromContact || {};
     const open = () => {
       this._rememberApp("Velta Circle", m.filePath, m.fileName || "group-call.xdc");
-      openWebxdc(m.id, "Velta Circle");
+      openWebxdc(m.id, "Velta Circle", { chatId: this.chat?.id, groupCall: true });
     };
     // One wiring per card node for its lifetime; drawing only while it is in
     // the document (cached rows re-attach, see _gcRefresh above).
@@ -6311,7 +6343,7 @@ export class ChatView {
       await announceGroupCall(msg.id, title).catch(() => {});
       // The starter joins right away (consent prompt), then sees the call screen.
       try { await joinGroupCallFor(msg.id); } catch {}
-      openWebxdc(msg.id, "Velta Circle");
+      openWebxdc(msg.id, "Velta Circle", { chatId: session.chatId, groupCall: true });
     } catch (err) {
       if (this._isCurrent(session)) errToast(t("Could not start a group call: ") + (err?.message || err), 4000);
     }
@@ -7602,7 +7634,7 @@ export class ChatView {
         if (!/does not exist/i.test(String(err?.message || err))) throw err;
       }
       if (!this._isCurrent(session)) return;
-      if (!target || Number(target.chatId) !== Number(session.chatId)) {
+      if (!target || String(target.chatId) !== String(session.chatId)) {
         if (this._isCurrent(session)) toast(t("Message is no longer in this chat's history"));
         return;
       }

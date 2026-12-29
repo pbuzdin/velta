@@ -120,9 +120,11 @@ chmod +x velta
 ./velta --data-dir ~/velta-profile tui
 ```
 
-There is no OS keyring on Android, so an encrypted profile asks for its
-database key with the masked prompt, or reads it from stdin with
-`--db-key-stdin`. Without `--data-dir` the CLI uses its own default data dir
+There is no OS keyring on Android, so an encrypted profile reads its
+database key from the per-user key file (`~/.config/velta/db.key`, mode
+`0600`) when that exists, or asks for it with the masked prompt, or reads it
+from a file with `--db-key-file <path>` or from stdin with `--db-key-stdin`.
+Without `--data-dir` the CLI uses its own default data dir
 (`$XDG_DATA_HOME/org.velta.cli` or `~/.local/share/org.velta.cli`).
 
 ## Graphics: compile time and runtime
@@ -138,7 +140,7 @@ database key with the masked prompt, or reads it from stdin with
 ## Usage
 
 ```
-velta [--data-dir PATH | --desktop-profile] [--account ID] [--db-key-stdin] [--json] [--no-graphics] [--no-prompt] [--no-update-check] <command>
+velta [--data-dir PATH | --desktop-profile] [--account ID] [--db-key-stdin | --db-key-file PATH] [--json] [--no-graphics] [--no-prompt] [--no-update-check] <command>
 
   accounts                 list accounts
   chats                    list chats
@@ -147,8 +149,8 @@ velta [--data-dir PATH | --desktop-profile] [--account ID] [--db-key-stdin] [--j
                            send text, or a file/image with --file (text becomes the caption)
   watch                    stream core events as NDJSON until Ctrl+C
   qr [chat-id]             invite / verify QR as Unicode half-blocks
-  create --auto | --relay HOST_OR_LINK [--name NAME]
-                           create a new account
+  create --auto | --relay HOST_OR_LINK | --relay-stdin [--name NAME]
+                           create a new account (--relay-stdin reads link from stdin)
   receive [--name NAME] [--no-lan]
                            receive a profile from another Velta device
   tui [--layout auto|split|single]
@@ -183,14 +185,20 @@ again. With `--json`, `state` is `delivered`, `failed` or `queued`.
 core pick a relay: it probes its public relay pool in parallel and uses the
 fastest one that answers (`init_transports`). `--relay` uses one relay instead
 and accepts a domain (`nine.testrun.org`), an `https://` URL, or a full
-`dcaccount:` or `dclogin:` link. Exactly one of `--auto` and `--relay` is
-required. `--name` sets the display name.
+`dcaccount:` or `dclogin:` link. `--relay-stdin` reads that link from the first
+line of stdin instead of argv, keeping a `dclogin:` password out of shell
+history and process lists (cannot be combined with `--db-key-stdin`, which
+also reads stdin). Exactly one of `--auto`, `--relay`, and `--relay-stdin` is
+required. `--name` sets the display name. On the TUI welcome screen a typed
+`dclogin:` link's query part is masked while you type.
 
 ```sh
 # Desktop: the new database key is generated and kept in the OS keyring.
 velta create --auto --name "Alice"
 velta create --relay nine.testrun.org
 velta --json create --relay dcaccount:https://nine.testrun.org/new
+# Pass a dclogin: link without putting its password on argv:
+velta create --relay-stdin < ~/relay-link.txt
 
 # Termux or another system without an OS keyring: choose or generate the key.
 ./velta --data-dir ~/velta-profile create --auto
@@ -209,13 +217,21 @@ and `tui` may open such a directory; its database key is chosen before anything
 is created:
 
 - `--db-key-stdin`: the key from stdin.
+- `--db-key-file <path>`: the key from that file (for example a systemd
+  credential or a Docker secret).
 - Otherwise, if the OS keyring works: a key already stored under the profile's
   keyring service is reused, or a new key is generated and saved there
   (`chat.velta.dbkey.org.velta.cli` for CLI profiles; the desktop app's service
   `chat.velta.dbkey.org.velta` under `--desktop-profile`).
+- Otherwise, if the per-user key file already exists (and this is not
+  `--desktop-profile`): its key is reused, never replaced, and a note says so.
 - Otherwise, on a terminal: a masked prompt asks for a 64-hex key. Pressing
-  Enter generates one and shows it once; save it, because it is not stored
-  anywhere and is needed every time the profile is opened.
+  Enter generates one. Unless this is `--desktop-profile`, the CLI then offers
+  to save the key to the per-user key file
+  (`Save this key to ~/.config/velta/db.key (mode 0600, unencrypted on disk)? [Y/n]:`,
+  default yes). If it is saved, the CLI confirms it; if not (answered `n`, or
+  saving failed), a generated key is shown once and the CLI waits for Enter
+  before the TUI starts, so it can be saved elsewhere.
 - Otherwise (`--no-prompt` or no terminal): the command stops with an error
   that explains how to pass a key.
 
@@ -262,7 +278,10 @@ prerelease would blind it (that is how `cli-v1.0.1` went dark — see issue
 - **Cache.** `~/.cache/velta-cli/update-check.json` on Linux and Termux
   (`$XDG_CACHE_HOME`), `~/Library/Caches/velta-cli/` on macOS,
   `%LOCALAPPDATA%\velta-cli\` on Windows. With `--data-dir PATH` it is
-  `PATH/velta-cli-update-check.json`.
+  `PATH/velta-cli-update-check.json`. When no user cache directory is set
+  (for example `HOME` and `XDG_CACHE_HOME` both unset on Linux), no cache
+  file is read or written and no background refresh runs; it never falls
+  back to a shared temp directory.
 - **`velta update --check`** asks GitHub now, bypassing the cache, and prints
   the current and latest version (JSON with `--json`). It exits 0 whether or
   not an update is available.
@@ -276,7 +295,9 @@ prerelease would blind it (that is how `cli-v1.0.1` went dark — see issue
   installs that exact release, older ones included.
 - **Previous version.** Each update (including one started from the TUI)
   saves the binary it replaces as `<name>.prev` next to the executable, keeping
-  only one previous copy. **`velta update --rollback`** puts that copy back,
+  only one previous copy. The backup is staged first and moved to `<name>.prev`
+  only after the swap succeeds, so a failed swap leaves the old `<name>.prev`
+  intact. **`velta update --rollback`** puts that copy back,
   offline, and saves the binary it replaced, so running it again undoes the
   rollback. Without a saved copy it fails with `no previous version saved`.
 - A binary under Homebrew (`/opt/homebrew/`, `Cellar/`) or in a system
@@ -312,11 +333,13 @@ catches corrupted or incomplete downloads. Release assets are not signed yet.
 | `q`, `Ctrl+C` | quit and restore the terminal |
 
 The TUI checks for updates in the background at startup (same cache and
-opt-outs as the CLI) and shows a quiet `↑ 0.2.0 [U]` badge in the status bar
+opt-outs as the CLI, and skipped entirely when no cache directory is set) and
+shows a quiet `↑ 0.2.0 [U]` badge in the status bar
 when a newer release exists. `U` opens a dialog with the current and latest
 version, the release URL and the release notes (`j`/`k` scroll). `Enter` or `i`
 installs it with the same SHA-256 check, showing download, verification and
-install progress; afterwards the TUI restarts into the new binary (on Windows
+install progress (refused unless the target version is newer than the running
+one); afterwards the TUI restarts into the new binary (on Windows
 it asks you to start `velta` again). `d` dismisses that version, so the badge
 stays hidden until a newer one is released. `Esc` or `q` closes the dialog.
 
@@ -410,7 +433,8 @@ arrives as key presses.
 
 When the profile has no configured account, `velta tui` shows a welcome screen
 instead of failing. Choose **Autopick fastest relay** or **Enter relay domain** (a
-domain, `https://` URL, or `dcaccount:`/`dclogin:` link), optionally type a
+domain, `https://` URL, or `dcaccount:`/`dclogin:` link; a `dclogin:` query
+string is masked on screen), optionally type a
 display name, and press Enter. Progress is shown while the account is created;
 Esc or Ctrl+C cancels, and a failed attempt leaves no unfinished account. When
 the account is ready the chat view opens on it. `R` on the welcome screen
@@ -432,11 +456,33 @@ A panic hook restores the terminal.
 
 - **Database key.** The key is never read from a command-line argument or from
   the environment. Sources, in order: `--db-key-stdin` (first line of stdin),
+  `--db-key-file <path>` (the key in that file; an unreadable file or a key
+  that does not open the profile is an error, never a silent fallback),
   the OS keyring (CLI service `chat.velta.dbkey.org.velta.cli` first, then the
   desktop entries `chat.velta.dbkey.org.velta` and `chat.velta.dbkey`, each
   verified against every encrypted database before use; with
-  `--desktop-profile` only the desktop entries are checked), then a masked
-  prompt (disable with `--no-prompt`). Key buffers are zeroized. An inherited
+  `--desktop-profile` only the desktop entries are checked), the per-user key
+  file (not with `--desktop-profile`), then a masked prompt (disable with
+  `--no-prompt`). A key entered at that prompt is offered for saving to the
+  per-user key file too, unless one already exists or `--desktop-profile`
+  is used, so an existing headless profile only has to be unlocked once.
+- **Per-user key file.** When no OS keyring is available (SSH, a VPS, Docker,
+  Termux, a minimal Linux without Secret Service), the key can live in
+  `$XDG_CONFIG_HOME/velta/db.key` or `~/.config/velta/db.key`
+  (`~/Library/Application Support/velta/db.key` on macOS,
+  `%APPDATA%\velta\db.key` on Windows). It is kept outside the data dir, so
+  copying or backing up a profile does not bundle the key with its databases.
+  The directory is created with mode `0700` and the file with mode `0600`; an
+  existing key file is never overwritten. When opening a profile, the CLI
+  uses this file only if it is a regular file, not a symlink, and not
+  accessible by group or others; otherwise it warns on stderr (with the
+  `chmod 600` to run) and asks for the key instead. If the file holds the key
+  of a different profile, the CLI falls through to the prompt (and does not
+  offer to overwrite it). On Windows the `0600`/`0700` modes do not apply; the
+  file is protected by the user ACL on `%APPDATA%`. The file is
+  not encrypted: it protects the databases about as well as an unencrypted
+  SSH private key, which is fine on a single-user machine or one with full-disk
+  encryption, and weak against theft of the raw disk or a backup. Key buffers are zeroized. An inherited
   `VELTA_DB_KEY` is dropped; the CLI sets it inside its own process only after
   it has the key, because that is the only way the core takes it (#178), and
   before the async runtime starts. Profiles locked with an app-lock PIN keep
@@ -460,7 +506,10 @@ A panic hook restores the terminal.
   QUIC with mutual TLS, and both devices show a 6-digit code derived from both
   keys and one fresh nonce from each side. The phone commits to a hash of its
   nonce before the CLI sends its own, so nobody relaying between the two can
-  pick a nonce until the codes match. The CLI hands over the QR accept code only
+  pick a nonce for that connection. A device on the LAN could still try again
+  on new connections, dropping each one whose code does not match, so the CLI
+  stops LAN receive and warns you after 3 handshakes that ended without the
+  other device finishing; the QR code keeps working. The CLI hands over the QR accept code only
   after the code was confirmed on both devices, and drops the waiting account
   when the transfer is cancelled or fails.
 - **Images (`graphics`).** Decoding is pure Rust, in memory, with no temp files:

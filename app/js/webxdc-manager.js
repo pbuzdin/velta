@@ -5,8 +5,11 @@
 // defines window.webxdc inside the app.
 
 import { CLOSE_SVG, toast, confirmModal } from "./ui.js";
+import { svg, P } from "./icons.js";
 import { LruCache } from "./lru.js";
 import { wantsPanel } from "./webxdc-panel.js";
+import { rememberDock, forgetDock, forgetDockMsg, dockFor, clearDocks } from "./webxdc-dock.js";
+import { clearWidgets } from "./webxdc-widget.js";
 import { tauriInvoke } from "./tauri.js";
 import { currentGroupCall, routeRealtime, routeStatusUpdate, joinGroupCall, leaveGroupCall, setGroupCallMuted, onGroupCallChange } from "./group-call-host.js";
 import { trustedAppName } from "./xdc-trust.js";
@@ -65,7 +68,8 @@ export function initWebxdc(coreInstance) {
   });
   core.addEventListener("webxdc-instance-deleted", (e) => {
     const d = e?.detail || {};
-    if (active && active.msgId === Number(d.msgId)) closeWebxdc();
+    forgetDockMsg(core?.accountId, Number(d.msgId));
+    if (active && active.msgId === Number(d.msgId)) closeWebxdc({ forget: true });
     serials.delete(Number(d.msgId));
   });
   core.addEventListener("webxdc-realtime-data", (e) => {
@@ -76,6 +80,8 @@ export function initWebxdc(coreInstance) {
     post({ type: "velta-webxdc-realtime", data: Uint8Array.from(d.data || []) });
   });
   core.addEventListener("account-changing", () => {
+    clearDocks();
+    clearWidgets();
     closeWebxdc();
     serials.clear();
     infoCache.clear(); // msg ids are per-account
@@ -526,13 +532,18 @@ export function isWebxdcInfoMsg(m) {
   return !!m && m.kind === "service" && m.systemType === "WebxdcInfoMessage" && Number(m.parentId) > 0;
 }
 
-// #138: apps opened as a bottom panel (the built-in Velta Beam) leave the
-// chat usable above them; the panel can expand to full screen and back.
+// #138: apps opened as a panel (Velta Beam, or a user pin — #1022) leave the
+// chat usable below them; the panel can expand to full screen and back.
 // Toggling only flips classes on the overlay — the iframe is never moved or
 // re-created, so the app (and a running transfer) is not reloaded.
+// Every frame is mounted once under the chat header. Full screen is
+// position:fixed; pinning adds .webxdc-panel. Reparenting would reload it.
+
+let webxdcGen = 0;
 
 export async function openWebxdc(msgId, fallbackName = "Webxdc app", opts = {}) {
   if (typeof document === "undefined") return;
+  const gen = ++webxdcGen;
   // The webxdc.localhost handler only exists inside the Tauri shell. In a
   // plain browser (demo/dev) the frame would 404 every asset and spam the
   // console — explain instead of opening a dead overlay.
@@ -550,9 +561,14 @@ export async function openWebxdc(msgId, fallbackName = "Webxdc app", opts = {}) 
   }
   // Already open: keep the running frame (a reload would kill a transfer).
   if (active?.msgId === Number(msgId) && document.getElementById("webxdc-overlay")) {
-    if (active.panel) active.wrap?.querySelector(".webxdc-close")?.focus();
+    if (active.chatId == null && opts.chatId != null) active.chatId = opts.chatId;
+    if (opts.groupCall && !active.groupCall) { active.groupCall = true; if (active.docked) pinOpenWebxdc(); }
+    if (opts.dock && !active.docked) pinOpenWebxdc();
+    else if (active.panel) active.wrap?.querySelector(".webxdc-close")?.focus();
+    syncDockChrome();
     return;
   }
+  if (active?.docked && active.msgId !== Number(msgId)) forgetDock(active.account, active.chatId);
   if (active) closeWebxdcFrame(); // reopen: no history touch, entry reused below
   const account = core.accountId;
   const base = baseFor(account);
@@ -587,7 +603,12 @@ export async function openWebxdc(msgId, fallbackName = "Webxdc app", opts = {}) 
   // open app cannot read another instance's files.
   const invoke = tauriInvoke();
   await webxdcEndPending; // a just-closed frame's webxdc_end must land first
+  if (gen !== webxdcGen) return;
   await invoke?.("webxdc_begin", { account, msg: Number(msgId) }).catch(() => {});
+  if (gen !== webxdcGen) {
+    await invoke?.("webxdc_end", { account, msg: Number(msgId) }).catch(() => {});
+    return;
+  }
   const start = webxdcStartPath(opts.href);
   const q = start.indexOf("?"), h = start.indexOf("#");
   const hash = h >= 0 ? start.slice(h) : "";
@@ -597,11 +618,16 @@ export async function openWebxdc(msgId, fallbackName = "Webxdc app", opts = {}) 
 
   const wrap = document.createElement("div");
   wrap.id = "webxdc-overlay";
-  const panel = wantsPanel(infoCache.get(msgId)?.name || fallbackName, opts);
+  const chatId = opts.chatId ?? null;
+  const userDock = opts.dock === true && chatId != null;
+  const panel = userDock || wantsPanel(infoCache.get(msgId)?.name || fallbackName, opts);
+  const beam = opts.panel === true || wantsPanel(infoCache.get(msgId)?.name || fallbackName);
   wrap.innerHTML = `
     <div class="webxdc-bar">
       <div class="webxdc-title"></div>
-      ${panel ? `<button type="button" class="webxdc-expand icon-btn" aria-expanded="false" title="${escapeHtml(t("Expand to full screen"))}" aria-label="${escapeHtml(t("Expand to full screen"))}"><span aria-hidden="true">⤢</span></button>` : ""}
+      <button type="button" class="webxdc-pin icon-btn" aria-pressed="false" title="${escapeHtml(t("Pin app"))}" aria-label="${escapeHtml(t("Pin app"))}"${chatId == null || opts.groupCall === true ? " hidden" : ""}>${svg(P.pin)}</button>
+      <button type="button" class="webxdc-collapse icon-btn" hidden aria-expanded="true" title="${escapeHtml(t("Collapse app"))}" aria-label="${escapeHtml(t("Collapse app"))}">${svg(P.chevronDown)}</button>
+      <button type="button" class="webxdc-expand icon-btn" aria-expanded="false" title="${escapeHtml(t("Expand to full screen"))}" aria-label="${escapeHtml(t("Expand to full screen"))}"${panel ? "" : " hidden"}><span aria-hidden="true">⤢</span></button>
       <button type="button" class="webxdc-close icon-btn" title="${escapeHtml(t("Close app"))}" aria-label="${escapeHtml(t("Close app"))}">${CLOSE_SVG}</button>
     </div>`;
   if (panel) {
@@ -610,23 +636,40 @@ export async function openWebxdc(msgId, fallbackName = "Webxdc app", opts = {}) 
     wrap.setAttribute("role", "region");
   }
   wrap.appendChild(iframe);
-  // Panel: in the chat view's layout flow right below the chat header, so the
-  // message list shrinks between it and the composer (never overlays the
-  // input, also with the Android keyboard open). Inserted once — the frame is
-  // never moved afterwards (moving an iframe reloads it).
-  const chatHead = panel ? document.querySelector("#chat-view > .chat-head") : null;
+  // In the chat view's layout flow right below the chat header, so a pinned
+  // app shrinks the message list between it and the composer (never overlays
+  // the input, also with the Android keyboard open). Inserted once — the
+  // frame is never moved afterwards (moving an iframe reloads it).
+  const chatHead = document.querySelector("#chat-view > .chat-head");
   if (chatHead) chatHead.after(wrap);
   else document.body.appendChild(wrap);
 
   const title = wrap.querySelector(".webxdc-title");
   const info = infoCache.get(msgId);
-  title.textContent = info?.name || fallbackName || t("Webxdc app");
+  const name = info?.name || fallbackName || t("Webxdc app");
+  title.textContent = name;
 
   if (panel) wrap.setAttribute("aria-label", title.textContent);
-  active = { account, msgId: Number(msgId), iframe, serial: serials.get(Number(msgId)) || 0, panel, wrap };
+  active = {
+    account, chatId, msgId: Number(msgId), name,
+    iframe, serial: serials.get(Number(msgId)) || 0, panel, beam, docked: userDock,
+    groupCall: opts.groupCall === true, wrap,
+  };
+  if (userDock) rememberDock(account, chatId, msgId, name);
+  syncDockChrome();
   active.trust = trustFor(Number(msgId)); // group calls: bundle-hash check, before the app can ask
-  active.trust.then((t) => { if (t === "group-call" && active?.msgId === Number(msgId)) setCallScreen(Number(msgId)); });
-  wrap.querySelector(".webxdc-close").addEventListener("click", () => closeWebxdc());
+  active.trust.then((t) => {
+    if (!active || active.msgId !== Number(msgId)) return;
+    if (t === "group-call") {
+      setCallScreen(Number(msgId));
+      active.groupCall = true;
+      if (active.docked) pinOpenWebxdc();
+    }
+    syncDockChrome();
+  });
+  wrap.querySelector(".webxdc-close").addEventListener("click", () => closeWebxdc({ forget: true }));
+  wrap.querySelector(".webxdc-pin").addEventListener("click", () => pinOpenWebxdc());
+  wrap.querySelector(".webxdc-collapse").addEventListener("click", () => toggleWebxdcCollapsed());
   wrap.querySelector(".webxdc-expand")?.addEventListener("click", () => setWebxdcExpanded(!isWebxdcExpanded()));
   if (panel) {
     // No history entry while it is a panel: BACK keeps working for the chat
@@ -681,6 +724,91 @@ function applyExpanded(on) {
   }
 }
 
+function syncDockChrome() {
+  const wrap = active?.wrap;
+  if (!wrap) return;
+  const pin = wrap.querySelector(".webxdc-pin");
+  const collapse = wrap.querySelector(".webxdc-collapse");
+  const expand = wrap.querySelector(".webxdc-expand");
+  if (pin) {
+    const on = !!active.docked;
+    pin.hidden = active.chatId == null || !!active.groupCall;
+    pin.setAttribute("aria-pressed", String(on));
+    const label = on ? t("Unpin app") : t("Pin app");
+    pin.title = label;
+    pin.setAttribute("aria-label", label);
+  }
+  if (collapse) {
+    const collapsed = wrap.classList.contains("webxdc-collapsed");
+    collapse.hidden = !active.docked;
+    collapse.setAttribute("aria-expanded", String(!collapsed));
+    const label = collapsed ? t("Show app") : t("Collapse app");
+    collapse.title = label;
+    collapse.setAttribute("aria-label", label);
+  }
+  if (expand) expand.hidden = !active.panel;
+  if (active.panel) {
+    wrap.classList.add("webxdc-panel");
+    wrap.setAttribute("role", "region");
+    const title = wrap.querySelector(".webxdc-title")?.textContent || "";
+    if (title) wrap.setAttribute("aria-label", title);
+  }
+}
+
+/** Pin the open app above the history, or unpin it back to full screen. */
+export function pinOpenWebxdc() {
+  if (!active?.wrap) return;
+  if (active.docked) {
+    forgetDock(active.account, active.chatId);
+    active.docked = false;
+    active.panel = !!active.beam;
+    applyExpanded(false);
+    active.wrap.classList.remove("webxdc-collapsed");
+    if (active.panel) active.wrap.classList.add("webxdc-panel");
+    else active.wrap.classList.remove("webxdc-panel");
+    if (!active.panel) {
+      active.wrap.removeAttribute("role");
+      active.wrap.removeAttribute("aria-label");
+    }
+    syncDockChrome();
+    if (!active.panel && history.state?.velta !== "webxdc") history.pushState({ velta: "webxdc" }, "");
+    return;
+  }
+  if (active.groupCall || active.chatId == null) return;
+  active.docked = true;
+  active.panel = true;
+  active.wrap.classList.add("webxdc-panel");
+  applyExpanded(false);
+  rememberDock(active.account, active.chatId, active.msgId, active.name);
+  syncDockChrome();
+  // Drop the full-screen history entry now that BACK should move the chat,
+  // not close the app. popstate sees a panel and does not tear it down.
+  if (history.state?.velta === "webxdc") history.back();
+}
+
+function toggleWebxdcCollapsed() {
+  if (!active?.docked) return;
+  active.wrap.classList.toggle("webxdc-collapsed");
+  syncDockChrome();
+}
+
+/** Open the chat's pinned app again. No-op outside the Tauri shell and the PWA. */
+export async function restoreDock(accountId, chatId) {
+  if (typeof document === "undefined") return;
+  if (!window.__TAURI__ && !isPwaHost()) return;
+  const dock = dockFor(accountId, chatId);
+  if (!dock) return;
+  if (active?.docked && active.msgId === dock.msgId && String(active.chatId) === String(chatId)) return;
+  const gen = webxdcGen;
+  const msg = await core?.getMessage?.(dock.msgId)?.catch(() => null) ?? null;
+  if (gen !== webxdcGen || dockFor(accountId, chatId)?.msgId !== dock.msgId) return;
+  if (!msg || (msg.viewtype && msg.viewtype !== "webxdc")) {
+    forgetDock(accountId, chatId);
+    return;
+  }
+  await openWebxdc(dock.msgId, dock.name || "Webxdc app", { dock: true, chatId }).catch(() => {});
+}
+
 /** Panel apps only: expand to full screen (true) or back to the panel. */
 export function setWebxdcExpanded(on) {
   if (!active?.panel || on === isWebxdcExpanded()) return;
@@ -714,9 +842,16 @@ function closeWebxdcFrame() {
   setCallScreen(null); // the in-call bar may show again
 }
 
-export function closeWebxdc() {
+export function closeWebxdc({ forget = false } = {}) {
+  webxdcGen++;
+  if (forget && active?.docked) forgetDock(active.account, active.chatId);
   if (!active) return;
   const ownEntry = history.state?.velta === "webxdc";
   closeWebxdcFrame();
   if (ownEntry) history.back();
+}
+
+// Chat switch / close: drop the frame, keep a user pin so the chat can restore it.
+export function suspendWebxdc() {
+  closeWebxdc();
 }
