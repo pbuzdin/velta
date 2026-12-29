@@ -22,6 +22,7 @@
      pressed/active are different states, and the outgoing bubble must be free
      to change without dragging the chat-list selection along. */
   --selection-bg: #2b5278;
+  --selection-meta: rgba(244,244,244,.75); /* secondary text and icons on the selected chat */
   --bg-bubble-in: #1c1c26;
   --bg-bubble-out: #2b5278;
   --bg-reply: rgba(244,244,244,.06);
@@ -67,9 +68,14 @@
   --accent-hover: color-mix(in srgb, var(--accent) 90%, #f4f4f4);
   --accent-active: color-mix(in srgb, var(--accent) 88%, #0b0b10);
   --on-accent: #10131a; /* ink on accent fills: #f4f4f4 on #5aa2e6 was 2.6:1, on #3390ec 3.1:1 */
+  --accent-strong: var(--accent); /* filled controls and unread badges; deeper in light */
+  --accent-strong-hover: var(--accent-hover);
+  --accent-strong-active: var(--accent-active);
+  --on-accent-strong: var(--on-accent);
   --accent-text: var(--accent); /* accent-colored UI text (buttons, links, status) on app surfaces */
   --on-badge: #10131a; /* unread badges on --accent-2 */
   --on-badge-muted: #10131a; /* muted badge on --text-dim */
+  --badge-muted-bg: var(--text-dim);
   --out-link: #dfeaf6;
   --ticks-read: #6ec2ff;
   /* 1:1 call screen (#call-overlay). Dark full-screen surface in the soft
@@ -143,7 +149,8 @@ html[data-theme="light"] {
   --bg-chat: #e7ebf0;
   --bg-hover: rgba(16,16,16,.05);
   --bg-active: #5aa2e6;
-  --selection-bg: #5aa2e6;
+  --selection-bg: #dbe7f3; /* 13% --accent-tint over --bg-sidebar */
+  --selection-meta: #3a3d45; /* equal mix of --text and --text-dim */
   --bg-bubble-in: #f4f4f4;
   --bg-bubble-out: #e1f0fb;
   --bg-reply: rgba(16,16,16,.05);
@@ -165,6 +172,11 @@ html[data-theme="light"] {
   --call-pip-bg: var(--bg-sidebar);
   --accent-default: #3390ec;
   --accent-text: #1a68b8; /* 4.65:1 on #e9e9e9, 5.1 on #f4f4f4 */
+  --accent-strong: #1a5ea5;
+  --accent-strong-hover: color-mix(in srgb, var(--accent-strong) 88%, var(--text));
+  --accent-strong-active: color-mix(in srgb, var(--accent-strong) 80%, var(--text));
+  --on-accent-strong: #f4f4f4;
+  --badge-muted-bg: #dededf;
   --on-badge-muted: #f4f4f4; /* 5.9:1 on #5d626d */
   --accent-text-in: #1a68b8; /* raw #3390ec is 3.1:1 on #f4f4f4 */
   --quote-name: #14507e;
@@ -209,6 +221,24 @@ button:focus-visible, a:focus-visible {
 }
 input, textarea { font: inherit; color: inherit; }
 svg { width: 24px; height: 24px; display: block; }
+
+/* Integer-device-pixel stroke widths (--icon-sw-* set on <html> by icon-stroke.js;
+   fallback 2 = house default). Scoped to viewBox 24 so LOOP_SVG/DASH_SVG marks
+   and non-24 grids keep their own stroke geometry. */
+.ctx-item svg[viewBox="0 0 24 24"],
+.ctx-item svg[viewBox="0 0 24 24"] *,
+.drawer-cat > summary svg[viewBox="0 0 24 24"],
+.drawer-cat > summary svg[viewBox="0 0 24 24"] *,
+.drawer-details summary svg[viewBox="0 0 24 24"],
+.drawer-details summary svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-20, 2); }
+.bar-btn svg[viewBox="0 0 24 24"],
+.bar-btn svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-22, 2); }
+.drawer-links button svg[viewBox="0 0 24 24"],
+.drawer-links button svg[viewBox="0 0 24 24"] *,
+.acct-switch > summary svg[viewBox="0 0 24 24"],
+.acct-switch > summary svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-14, 2); }
+.acct-pop .ctx-item svg[viewBox="0 0 24 24"],
+.acct-pop .ctx-item svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-16, 2); }
 
 .app { display: flex; height: 100%; }
 
@@ -286,12 +316,14 @@ svg { width: 24px; height: 24px; display: block; }
 #relay-line .relay-seg[data-state="ok"]         { color: var(--status-ok); }
 #relay-line .relay-seg[data-state="connecting"] { color: var(--status-warn); }
 #relay-line .relay-seg[data-state="unreachable"] { color: var(--status-warn); }
+#relay-line .relay-seg[data-state="degraded"]    { color: var(--status-warn); }
 /* #108 sustained offline (probe failing > 10 min): calm grey, not amber —
    a relay down for days is a fact, not an active problem. */
 #relay-line .relay-seg[data-state="offline"]     { color: var(--status-off); }
 /* #102 sending delayed: relay up, SMTP retrying — amber like connecting;
    the difference lives in the line title and the detail chip text. */
 #relay-line .relay-seg[data-state="delayed"]    { color: var(--status-warn); }
+#relay-line .relay-seg[data-state="degraded"]   { color: var(--status-warn); }
 #relay-line .relay-seg[data-state="down"]       { color: var(--status-down); }
 #relay-line .relay-seg[data-state="local"]      { color: var(--status-local); }
 /* Sending dashes on the sending relay's segment only (marked per-segment
@@ -314,12 +346,20 @@ svg { width: 24px; height: 24px; display: block; }
    app.js); it hides itself again after a few seconds. */
 .relay-zone {
   position: relative; flex: none; z-index: 6;
-  height: 26px; display: flex;
-  /* Equal 10px gaps above and below the 6px line (measured: the header
-     contributes no extra gap, so symmetric padding is symmetric). The zone
-     height is fixed at 26px — 10 + 6 + 10 fills it exactly. */
-  padding: 10px 0;
+  height: 26px; display: flex; align-items: center; gap: 6px;
+  /* Equal 10px gaps above and below the 6px line via align-items: center
+     inside the fixed 26px zone so an optional +N standby badge fits cleanly. */
+  padding: 0;
 }
+.relay-standby-badge {
+  flex: none;
+  padding: 1px 6px;
+  font-size: 10.5px; font-weight: 600; line-height: 1.25;
+  color: var(--text-dim); background: var(--bg-hover);
+  border: 1px solid var(--border); border-radius: 999px;
+  cursor: pointer; white-space: nowrap;
+}
+.relay-standby-badge:hover { color: var(--text); border-color: var(--accent); }
 .relay-detail {
   position: absolute; inset: 0; z-index: 7;
   display: none; gap: 4px;
@@ -345,6 +385,10 @@ svg { width: 24px; height: 24px; display: block; }
 }
 .relay-detail-chip[data-state="down"] { border-color: var(--status-down); }
 .relay-detail-chip[data-state="unreachable"] { border-color: var(--status-warn); }
+.relay-detail-chip[data-state="degraded"] { border-color: var(--status-warn); }
+.relay-detail-chip.relay-standby-chip {
+  flex: 0 0 auto; padding: 4px 8px; font-weight: 600; color: var(--text-dim);
+}
 .relay-detail-chip[data-state="offline"] { border-color: var(--status-off); }
 /* Frosted variant where supported: the relay line's state colors ghost
    through each chip (62% bg keeps the 11px labels readable). Without
@@ -1417,6 +1461,23 @@ html .invite-card.invite-pending .invite-sub { color: color-mix(in srgb, var(--t
 .msg-row.out .msg-thread-btn::before { border-end-start-radius: 16px; border-end-end-radius: 0; }
 .msg-thread-btn { place-items: end center; }
 .msg-thread-btn svg { grid-area: 1 / 1; position: relative; width: 16px; height: 16px; margin-bottom: 8px; }
+/* Hug the bubble. The 32px disc used to be centered in the 44px hit box,
+   leaving (44 - 32) / 2 + 2px margin = 8px of dead space to its own bubble,
+   more than the gap to the unrelated bubble below. Padding on the far side
+   shrinks the grid area against the bubble-facing edge, so the disc AND the
+   16px icon (both centered in that area) move together and the icon stays
+   centered in the disc. justify-items: start/end would have pushed the icon
+   flush to the edge instead. The disc is content-box, so its 1px border
+   makes it 34px outside; 10px padding leaves exactly 34px. The hit box and
+   its 2px margins are unchanged, so the gap to the bubble is the 2px margin.
+   Logical padding follows RTL, like the disc's logical corners. */
+.msg-row:not(.out) .msg-thread-btn { padding-inline-end: 10px; }
+.msg-row.out .msg-thread-btn { padding-inline-start: 10px; }
+/* The bubble's bottom corner facing the disc goes sharp too, matching the
+   disc's own sharp corner so the pair reads as attached. Stickers have no
+   bubble fill, so they keep their shape. */
+.msg-row.has-thread:not(.out) .bubble:not(.sticker) { border-end-end-radius: 0; }
+.msg-row.has-thread.out .bubble:not(.sticker) { border-end-start-radius: 0; }
 .msg-thread-btn:focus-visible { outline: none; }
 .msg-thread-btn:focus-visible::before { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
@@ -1811,7 +1872,7 @@ html[data-theme="brutal"] .msg-row.out .reaction-chip-note { color: var(--nb-mai
 .msg-react-note {
   width: 100%; box-sizing: border-box;
   font: inherit; font-size: 13px; color: var(--text);
-  background: var(--bg-input); border: 1px solid var(--border);
+  background: var(--bg-hover); border: 1px solid var(--border);
   border-radius: 8px; padding: 6px 10px; outline: none;
 }
 .msg-react-note:focus { border-color: var(--accent); }
@@ -2022,7 +2083,7 @@ html[data-theme="brutal"] .msg-row.out .reaction-chip-note { color: var(--nb-mai
 .media-preview .icon-btn { margin-left: auto; }
 /* Velta Dash pre-send route (#470): which way the attachment will go.
    Same tokens as .media-preview-name / .xfer-state (AA on the composer). */
-.media-route { font-size: var(--fs-2); color: var(--text-dim); max-width: 100%; }
+.media-route { font-size: 12.5px; color: var(--text-dim); max-width: 100%; }
 .media-route[data-route="blocked"] { color: var(--text); font-weight: 600; }
 /* Busy ring for every Dash wait (#470): the route check and the offer in the
    composer, waiting for the sender / fetching on a received card, and Send
@@ -2439,6 +2500,40 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   .drawer-details summary:hover { background: var(--bg-hover); }
 }
 .drawer-details summary svg { width: var(--ico-3); height: var(--ico-3); color: var(--text-dim); flex: none; }
+/* Top-level drawer categories (ui.js buildDrawer): collapsible
+   <details name="drawer-cat"> groups under Settings. They read as section
+   headers, not as one more setting: semibold label, full-ink icon and
+   chevron (the nested .drawer-details chevrons stay --text-dim), and the
+   open group frames its items in an indented group with a hairline rail so
+   nested spoilers (Theme, Language, Image quality) clearly sit one level
+   down. Group stays on the plain drawer surface (no panel tint) so inner
+   item text colors keep their AA-verified background in every theme/accent. */
+.drawer-cat { margin: 0; }
+.drawer-cat > summary {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; padding: 10px 12px; border-radius: 8px;
+  font-size: 14.5px; font-weight: 600; text-align: left;
+  cursor: pointer; user-select: none; list-style: none; color: var(--text);
+}
+.drawer-cat > summary::-webkit-details-marker { display: none; }
+.drawer-cat > summary svg { width: var(--ico-3); height: var(--ico-3); color: var(--text); flex: none; }
+.drawer-cat > summary::after {
+  content: ""; width: 8px; height: 8px; margin-left: auto; margin-right: 2px; flex: none;
+  border-right: 2px solid var(--text); border-bottom: 2px solid var(--text);
+  transform: rotate(-45deg); transition: transform .15s;
+}
+.drawer-cat[open] > summary::after { transform: rotate(45deg); }
+.drawer-cat > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) {
+  .drawer-cat > summary:hover { background: var(--bg-hover); }
+}
+.drawer-cat-body {
+  margin: 2px 0 6px 22px; padding: 2px 2px 4px 4px;
+  border-left: 2px solid var(--border);
+}
+.drawer-cat-body > .ctx-item, .drawer-cat-body > .drawer-details { width: 100%; }
+html[data-theme="brutal"] .drawer-cat > summary { border-radius: 6px; }
+html[data-theme="brutal"] .drawer-cat-body { border-left-color: var(--nb-ink); }
 .scale-opts { display: flex; flex-direction: column; gap: 2px; padding: 2px 12px 8px 14px; }
 /* Drawer → Chat appearance (ui.js chatAppearanceHtml). The preview reuses
    the real .msg-row/.bubble rules, so it shows exactly what the chat will. */
@@ -2468,7 +2563,7 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   box-shadow: 0 0 0 2px var(--bg-sidebar), 0 0 0 4px var(--text);
 }
 .ca-swatch input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 5px; }
-.ca-custom { background: var(--ca-rainbow); } /* set from PRESETS in ui.js */
+.ca-custom { background: var(--ca-rainbow, var(--accent)); } /* set from PRESETS in ui.js */
 .ca-custom input[type="color"] {
   -webkit-appearance: none; appearance: none; position: absolute; inset: 4px;
   width: calc(100% - 8px); height: calc(100% - 8px); padding: 0; margin: 0;
@@ -2481,7 +2576,7 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
 .ca-actions { display: flex; justify-content: flex-end; padding-top: 2px; }
 .scale-opt {
   display: flex; align-items: center; gap: 10px;
-  padding: 7px 10px; border-radius: 8px; cursor: pointer;
+  padding: 10px; border-radius: 8px; cursor: pointer;
   font-size: 14px; color: var(--text);
 }
 @media (hover: hover) and (pointer: fine) {
@@ -2910,6 +3005,8 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
 
 /* Identity backup modal (V2.5): hint text, labeled fields, status line. */
 .modal-hint { margin: 0 0 10px; font-size: 13px; opacity: .8; }
+.pwa-invite-text { font-size: 14.5px; line-height: 1.5; margin-bottom: 4px; }
+.pwa-invite-choices { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
 .modal-field { display: block; margin: 10px 0; font-size: 13px; opacity: .9; }
 .modal-field .text-field { width: 100%; margin-top: 4px; }
 .modal-status { margin: 10px 0 0; font-size: 13px; opacity: .85; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -3020,7 +3117,7 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
   background: rgba(244, 244, 244, .14);
   border: 1px solid rgba(244, 244, 244, .28);
   color: #f4f4f4; font-size: 13px;
-  padding: 5px 11px; border-radius: 999px; cursor: pointer;
+  padding: 6px 12px; border-radius: 999px; cursor: pointer;
   transition: background .15s;
 }
 .drawer-links button:active,
@@ -3056,11 +3153,9 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
   font-size: 14.5px; font-weight: 600;
 }
 .drawer-items { padding: 8px; overflow-y: auto; flex: 1; min-height: 0; }
-.drawer-foot { padding: 8px 16px 14px; border-top: 1px solid rgba(244, 244, 244, .08); }
-.drawer-ver { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--text-dim); padding: 2px 0; }
 .drawer-sec { font-size: 12.5px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .06em; padding: 14px 12px 6px; }
 /* Update banner: pinned at the drawer's bottom (drawer-items scrolls, this
-   and the foot do not). Rendered by ui.js renderUpdateBanner when a newer
+   does not). Rendered by ui.js renderUpdateBanner when a newer
    release is published (version.txt asset on GitHub releases). */
 .update-banner {
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
@@ -3479,7 +3574,7 @@ li.failed .step-ico::after { transform: rotate(-45deg); }
 .acct-pop .ctx-item {
   background: rgba(244, 244, 244, .14);
   border: 1px solid rgba(244, 244, 244, .28);
-  border-radius: 999px; padding: 7px 12px;
+  border-radius: 999px; padding: 8px 12px;
   font-size: 13.5px;
   color: var(--text);
 }
@@ -4321,8 +4416,23 @@ html[data-theme="brutal"] .bar-btn.bar-accent {
 .relay-off-chip {
   display: inline-block; margin-inline-start: 4px; padding: 1px 8px;
   border-radius: 999px; border: 1px solid var(--border);
-  color: var(--muted); font-size: 11px; vertical-align: middle;
+  color: var(--text-dim); font-size: 11px; vertical-align: middle;
 }
+.relay-pool-chip {
+  display: inline-block; margin-inline-start: 4px; padding: 1px 8px;
+  border-radius: 999px; border: 1px solid var(--border);
+  background: var(--bg-hover); color: var(--text-dim);
+  font-size: 11px; font-weight: 500; vertical-align: middle;
+}
+.relay-pool-chip[data-role="active"] {
+  border-color: var(--status-ok); color: var(--text);
+}
+.relay-section-hdr {
+  margin: 10px 0 4px; font-size: 11.5px; font-weight: 600;
+  letter-spacing: .02em; text-transform: uppercase;
+  color: var(--text-dim);
+}
+.relay-section-hdr:first-child { margin-top: 0; }
 .relay-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .relay-addr { font-weight: 600; overflow-wrap: anywhere; }
 .relay-sending { font-weight: 400; opacity: .75; }
@@ -4389,7 +4499,7 @@ html[data-theme="brutal"] .bar-btn.bar-accent {
 .member-search .text-field { flex: 1; min-width: 0; }
 .member-scroll { position: relative; }
 .member-row { display: flex; align-items: center; gap: 10px; padding: 0 6px; box-sizing: border-box; cursor: pointer; border-radius: 8px; }
-.member-row:hover { background: var(--hover); }
+.member-row:hover { background: var(--bg-hover); }
 .member-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .member-row velta-avatar { flex: 0 0 auto; }
 .member-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
@@ -4745,3 +4855,82 @@ html[data-theme="brutal"] .load-error { border: 2px solid var(--nb-ink, var(--te
    surface as .load-error (--text on --bg-sidebar: AA in every theme). */
 .relay-failover { margin: 0 0 10px; padding: 8px 12px; border-left: 3px solid var(--accent); border-radius: 8px; background: var(--bg-sidebar); color: var(--text); font-size: 13.5px; line-height: 1.35; }
 html[data-theme="brutal"] .relay-failover { border: 2px solid var(--nb-ink, var(--text)); border-left-width: 4px; }
+
+/* #795: PWA "WebSocket relays" list with local loopback proxies and Test.
+   Text uses --text on the modal's --bg-sidebar (AA in dark, light and
+   brutal, and with custom accents); state is shown by the border colour. */
+.ws-relays-intro { font-size: 14.5px; line-height: 1.5; margin-bottom: 8px; color: var(--text); }
+.ws-relays .modal-list, .ws-relays [data-relay-list] { max-height: 260px; overflow: auto; }
+.ws-relays-form { display: flex; gap: 8px; margin: 10px 0 0; }
+.ws-relays-form .text-field { flex: 1; min-width: 0; }
+.ws-relays-hint { font-size: 13px; line-height: 1.4; margin: 8px 0 0; color: var(--text); }
+.ws-relay-row { align-items: flex-start; }
+.ws-relay-name { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; color: var(--text); }
+.ws-relay-active { color: var(--text); font-weight: 600; }
+.ws-relay-tag { display: inline-block; padding: 0 6px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; color: var(--text); }
+.ws-relay-actions { display: flex; flex-wrap: wrap; gap: 2px; }
+.ws-relay-status { flex-basis: 100%; font-size: 13px; line-height: 1.4; color: var(--text); }
+.ws-relay-status:empty { display: none; }
+.ws-relay-status.is-ok, .ws-relay-status.is-bad { margin-top: 4px; padding: 4px 8px; border-left: 3px solid var(--accent); border-radius: 6px; background: var(--bg-hover); }
+.ws-relay-status.is-bad { border-left-color: var(--danger); }
+
+/* Light theme: soft selected chats, deep accent fills with soft-white ink. */
+html[data-theme="light"] .chat-item.active { color: var(--text); }
+html[data-theme="light"] .chat-item.active .ci-name,
+html[data-theme="light"] .chat-item.active .ci-last .draft,
+html[data-theme="light"] .chat-item.active .ci-last .typing,
+html[data-theme="light"] .chat-item.active .ci-ticks.failed { color: var(--text); }
+html[data-theme="light"] .chat-item.active .ci-last,
+html[data-theme="light"] .chat-item.active .ci-time,
+html[data-theme="light"] .chat-item.active .ci-mute,
+html[data-theme="light"] .chat-item.active .ci-pin,
+html[data-theme="light"] .chat-item.active .ci-ticks,
+html[data-theme="light"] .chat-item.active .ci-lock,
+html[data-theme="light"] .chat-item.active .ci-lock.open { color: var(--selection-meta); }
+html[data-theme="light"] .chat-item.active .ci-ticks.read { color: var(--accent-strong); }
+
+html[data-theme="light"] .chat-cats button.active,
+html[data-theme="light"] .domain-tab[aria-selected="true"],
+html[data-theme="light"] .list-new,
+html[data-theme="light"] .ci-badge,
+html[data-theme="light"] .btn-primary,
+html[data-theme="light"] .msg-row .btn-text.btn-primary,
+html[data-theme="light"] .msg-row .lang-card .lang-card-btn.btn-primary:not([disabled]),
+html[data-theme="light"] #main-composer.armed .send-btn:not(:disabled),
+html[data-theme="light"] .ivc .ivc-btn.ivc-primary:not([disabled]),
+html[data-theme="light"] .update-banner-btn,
+html[data-theme="light"] .core-banner-btn,
+html[data-theme="light"] .bar-btn.bar-accent,
+html[data-theme="light"] .pin-tray-count,
+html[data-theme="light"] .go-down-badge,
+html[data-theme="light"] .share-account.current,
+html[data-theme="light"] .media-preview-actions .mp-toggle[aria-pressed="true"],
+html[data-theme="light"] #lc-queue-chip,
+html[data-theme="light"] .webxdc-start,
+html[data-theme="light"] #group-call-bar .gcb-mute[aria-pressed="true"],
+html[data-theme="light"] .xfer-glyph,
+html[data-theme="light"] .msg-file .file-ico,
+html[data-theme="light"] .vp-play,
+html[data-theme="light"] li.done .step-ico,
+html[data-theme="light"] .webxdc-ico .webxdc-ico-letter,
+html[data-theme="light"] .msg-text .mention.mention-me,
+html[data-theme="light"] .msg-row.out .msg-text .mention.mention-me {
+  background: var(--accent-strong); color: var(--on-accent-strong);
+}
+html[data-theme="light"] .ci-badge.muted { background: var(--badge-muted-bg); color: var(--text); }
+html[data-theme="light"] .ivc .ivc-btn.ivc-primary:not([disabled]),
+html[data-theme="light"] .share-account.current { border-color: var(--accent-strong); }
+html[data-theme="light"] .msg-row.selected .msg-checkbox,
+html[data-theme="light"] .msg-checkbox:checked { background: var(--accent-strong); border-color: var(--accent-strong); }
+
+html[data-theme="light"] .btn-text.btn-primary:active,
+html[data-theme="light"] .msg-row .lang-card .lang-card-btn.btn-primary:not([disabled]):active,
+html[data-theme="light"] #main-composer.armed .send-btn:not(:disabled):active,
+html[data-theme="light"] .ivc .ivc-btn.ivc-primary:not([disabled]):active { background: var(--accent-strong-active); }
+@media (hover: hover) and (pointer: fine) {
+  html[data-theme="light"] .btn-text.btn-primary:hover,
+  html[data-theme="light"] .msg-row .lang-card .lang-card-btn.btn-primary:not([disabled]):hover,
+  html[data-theme="light"] #main-composer.armed .send-btn:not(:disabled):hover,
+  html[data-theme="light"] .ivc .ivc-btn.ivc-primary:not([disabled]):hover { background: var(--accent-strong-hover); }
+  html[data-theme="light"] .list-new:hover, html[data-theme="light"] .webxdc-start:hover { filter: none; background: var(--accent-strong-hover); }
+}

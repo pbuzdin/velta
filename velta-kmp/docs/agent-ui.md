@@ -384,7 +384,11 @@ joined opens that chat (`secure_join` returns the existing id).
   Settings › Notifications matches the web keys (`ui/NotifyPrivacy.kt`). `velta-notify` and `velta-notify-system` default on (absent; `"0"` off); both must be on or no message card is posted. `velta-notify-mentions` is replies-only and default off (`"1"` on): allow `@`, or the display name as a case-insensitive substring ("sam" matches "samantha"); a blank name matches nothing. That gate is not the muted-chat gate (`mentionsMe` + `velta-notify-muted-mentions`). `velta-notify-text` off replaces the body with "New message" and keeps the chat and sender names. `velta-notify-calls` off skips the incoming-call OS card and cancels one already posted; the in-app ring still plays. Vibration (`velta-notify-vibration`) and Sounds (`velta-notify-sounds`, labelled "In-chat sounds" on the web) show only on Android. In KMP Sounds off mutes message sounds in chats AND in notifications (the no-sound channels below); Vibration is its own switch (#806). Each sound/vibration mix has its own channel (`messageChannelFor`): `messages` (both on, the id older builds made), `messages-no-vibration`, `messages-no-sound`, `messages-silent`. Ids are never deleted and recreated, because Android freezes a channel's sound and vibration at create and can restore a deleted id's old settings. The pre-release `messages-quiet` is deleted once. Turning `velta-notify-text` off also rebuilds the cards already on the Android shade with "New message" bodies, keeping sender, time and avatar and without alerting again (`redactPosted`); a card that cannot be rebuilt is removed (#823).
 - **#334 step 11 (app layer).** Profile of a group: rename
   (`set_chat_name`; groups and channels only), members (36dp kind-single
-  `AvatarTile`), add, remove.
+  `AvatarTile`), add, remove. Owned channels (`OutBroadcast`) show a
+  Subscribers list with a count once loaded (hidden while loading); incoming
+  channels (`InBroadcast`) show no roster. `loadChatMembers` coalesces callers
+  into one serialized dirty-set drain job (`dirtyMemberChats`), so event bursts
+  and add/remove callbacks never run overlapping member loads.
   `canRemoveMember` refuses contact 1 and, inside an admin group,
   anyone who is not the admin (`groupAdminId == 1`). `groupAdminId`
   arrives as JSON null on a normal group — `JsonPrimitive.content`

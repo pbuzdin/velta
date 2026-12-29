@@ -86,7 +86,69 @@ actual fun localZoneName(): String = ZoneId.systemDefault().id
 actual fun formatDue(epochMs: Long): String =
     DUE.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(epochMs))
 
-/** actual — HTTPS probe (web probe_relay, lib.rs:714: GET https://host/, 6 s). */
+/** actual — structured relay health probe (fetches /.well-known/velta-relay-health
+ * first, falls back to https://host/ on 404, non-JSON or transport error).
+ * Direct only: AppModel.scheduleRelayProbes skips this when a proxy is set. */
+actual suspend fun probeRelayHealth(domain: String): RelayProbeResult =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val host = domain.trim().lowercase()
+        if (host.isEmpty() || !host.contains(".")) return@withContext RelayProbeResult(false)
+        fun openGet(url: String): javax.net.ssl.HttpsURLConnection {
+            val c = java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
+            c.connectTimeout = 6000
+            c.readTimeout = 6000
+            c.requestMethod = "GET"
+            c.instanceFollowRedirects = false
+            return c
+        }
+        val health = runCatching {
+            val conn = openGet("https://$host/.well-known/velta-relay-health")
+            try {
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val bytes = conn.inputStream.use { inp ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(4096)
+                        var total = 0
+                        while (total < 16 * 1024) {
+                            val n = inp.read(buf, 0, minOf(buf.size, 16 * 1024 - total))
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            total += n
+                        }
+                        out.toByteArray()
+                    }
+                    val serverNow = runCatching {
+                        conn.getHeaderField("Date")?.let {
+                            java.time.ZonedDateTime.parse(
+                                it,
+                                java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME,
+                            ).toEpochSecond()
+                        }
+                    }.getOrNull() ?: (System.currentTimeMillis() / 1000L)
+                    val parsed = parseRelayHealthJson(String(bytes, Charsets.UTF_8), serverNow)
+                    if (parsed != null) RelayProbeResult(true, parsed.status, parsed.updatedAt) else null
+                } else {
+                    null
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+        if (health != null) return@withContext health
+        // 404, non-JSON or transport failure on the health path: fall back to /.
+        try {
+            val root = openGet("https://$host/")
+            try {
+                RelayProbeResult(root.responseCode > 0, null, null)
+            } finally {
+                root.disconnect()
+            }
+        } catch (_: Throwable) {
+            RelayProbeResult(false, null, null)
+        }
+    }
+
 actual suspend fun probeRelayReachable(domain: String): Boolean =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         try {

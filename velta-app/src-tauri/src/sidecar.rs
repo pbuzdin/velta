@@ -137,20 +137,18 @@ fn send_db_key(stdin: &mut impl std::io::Write, key: Option<&str>) -> std::io::R
     res
 }
 
-/// Apply the selected SOCKS5 proxy / WebSocket transport and WAIT for it, at
-/// boot and again after an unlock (a locked boot reads the sealed lists as
-/// empty): the page starts IO right after, and IO started earlier would reach
-/// the relay directly (or a dead local port). Bounded, so a hung transport
-/// cannot hold the page back forever.
+/// Boot the WebSocket transport first, then run one SOCKS5 proxy pass and WAIT
+/// for both, at boot and again after an unlock (a locked boot reads the sealed
+/// lists as empty): the page starts IO right after, and IO started earlier
+/// would reach the relay directly (or a dead local port). The WS transport must
+/// publish `WS_PROXY_URL` before the keeper's first pass so a saved
+/// `socks5://velta-ws:` URL is never cleared and started direct. Bounded, so a
+/// hung transport cannot hold the page back forever.
 #[cfg(not(target_os = "android"))]
 pub(crate) async fn boot_transports(app: &tauri::AppHandle) {
     let host = Host::from_app(app);
     let boots = async {
-        crate::proxy::boot_now(&host).await;
         crate::ws_transport::boot_now(&host).await;
-        // The WebSocket transport publishes its local proxy while it boots;
-        // write it into the profiles too.
-        #[cfg(windows)]
         crate::proxy::boot_now(&host).await;
     };
     if tokio::time::timeout(TRANSPORT_BOOT_TIMEOUT, boots).await.is_err() {

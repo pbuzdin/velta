@@ -225,7 +225,7 @@ object Accent {
             val bubble = ensureContrast(mix(c, s.bubbleIn, 0.86), s.text, 7.0, 1)
             bubbleOut = bubble
             bgActive = accent
-            selectionBg = accent
+            selectionBg = mix(accent, s.sidebar, 0.87)
             metaOut = ensureContrast(mix(c, s.text, 0.25), bubble, 4.5, -1)
             outLink = tintStable(ensureContrast(mix(c, s.text, 0.55), bubble, 4.5, -1), 0.14, bubble)
             ticksRead = ensureContrast(c, bubble, 3.0, -1)

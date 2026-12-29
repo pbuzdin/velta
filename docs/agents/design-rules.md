@@ -6,8 +6,12 @@ restructure. Root AGENTS §6.4 carries the condensed rules and checklist.
 ### 6.4 Visual design
 - Token snapshot: `design/velta-design-system.html` + `.svg`. Header version
   matches APP_VERSION. 2px spacing grid; odd steps on the ladder are amber
-  documented exceptions (bubble `7 10 6`, composer `13`, ±5 media bleed,
-  pin-tray `9`) — do not snap them to even pixels.
+  documented exceptions (bubble `7 10 6`, composer `13`, `btn-primary` `11`
+  vertical, ±5 media bleed margins, micro `1`/`1.5`/`3` chips; pin-tray `9` is a
+  radius exception, not padding) — do not snap them to even pixels. Paddings are
+  guarded by `tests/padding-grid.test.mjs`: documented + micro values pass, known
+  unlisted legacy entries sit in an exact grandfather list that must shrink when
+  touched, and new off-grid paddings fail.
 - **No pure black or pure white.** Opaque text and surface colors stay in the
   soft families: whites `#f2f2f5`/`#f4f4f4`, blacks `#0b0b10`–`#1c1c26`
   (`avatar.js` states the rule for fingerprint tiles; keep it everywhere).

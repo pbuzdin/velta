@@ -41,6 +41,9 @@ static APP_LOCKED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_app_locked(locked: bool) {
     APP_LOCKED.store(locked, Ordering::SeqCst);
+    // Keep Dash (`velta-xfer`) gated on the same session lock flag: every
+    // lock/unlock/boot path already calls set_app_locked.
+    velta_xfer::set_app_locked(locked);
 }
 
 pub fn app_locked() -> bool {
@@ -76,11 +79,12 @@ pub enum State {
     Plain,
     /// Sealed file, opened with this store's subkey.
     Sealed,
-    /// Missing file.
+    /// Missing file (NotFound only).
     Missing,
     /// Sealed (or the app is locked) and no key is available.
     Locked,
-    /// Present but neither valid JSON nor openable with this key/store.
+    /// Present but neither valid JSON nor openable with this key/store, or a
+    /// read error other than NotFound occurred.
     Unreadable,
 }
 
@@ -305,13 +309,16 @@ pub fn remove(path: &Path, _store: Store) -> Result<(), String> {
 pub fn state(path: &Path) -> State {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(_) => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return if app_locked() && live_key().is_none() {
                 State::Locked
             } else {
                 State::Missing
-            }
+            };
         }
+        // A transient read failure on an existing file is not "missing":
+        // Missing would let store_unavailable / unavailable save over it.
+        Err(_) => return State::Unreadable,
     };
     let sealed = is_sealed_bytes(&bytes);
     match live_key() {
@@ -540,5 +547,24 @@ mod tests {
             read(&p, PROXIES).unwrap().unwrap(),
             br#"{"proxies":[{"pass":"pw"}]}"#
         );
+    }
+
+    #[test]
+    fn non_not_found_read_error_is_unreadable_never_missing() {
+        let _s = Session::new();
+        let dir = tmp("state-read-err");
+        // A directory at the store path fails std::fs::read on both Windows
+        // and Unix with an error other than NotFound.
+        let p = dir.join(PROXIES.file);
+        std::fs::create_dir_all(&p).unwrap();
+
+        Session::set(Some(key(6)), false);
+        assert_eq!(state(&p), State::Unreadable);
+
+        Session::set(None, false);
+        assert_eq!(state(&p), State::Unreadable);
+
+        let missing = dir.join("absent.json");
+        assert_eq!(state(&missing), State::Missing);
     }
 }

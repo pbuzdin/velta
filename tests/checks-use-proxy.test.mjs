@@ -22,7 +22,7 @@ test("relay status and update checks hand the configured proxy to the shell", ()
   assert.match(ui, /updater\.check\(proxy \? \{ proxy \} : undefined\)/);
   const app = read("../app/js/app.js");
   assert.match(app, /invoke\("probe_relay", \{ domain, proxy \}\)/);
-  assert.match(app, /const proxy = await shellProxy\(\);\s*\n\s*return !!\(await invoke\("probe_relay"/);
+  assert.match(app, /const proxy = await shellProxy\(\);\s*\n\s*return normalizeRelayProbe\(await invoke\("probe_relay"/);
 });
 
 test("shell commands take the proxy and skip (never go direct) when it can't be applied", () => {
