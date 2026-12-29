@@ -740,15 +740,14 @@ impl Xfer {
             .context("binding transfer endpoint")?;
         std::fs::create_dir_all(&dir)?;
         let offers_path = dir.join("offers.json");
-        match velta_attachment::is_encrypted(&offers_path) {
+        let offers = match velta_attachment::is_encrypted(&offers_path) {
             Ok(true) if key.is_none() => bail!("dash offers store is encrypted and app is locked"),
-            Ok(_) => {}
-            Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => {}
+            Ok(_) => {
+                let b = read_private(&offers_path, key.as_ref()).context("reading dash offers store")?;
+                serde_json::from_slice(&b).context("parsing dash offers store")?
+            }
+            Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => HashMap::new(),
             Err(e) => return Err(e).context("inspecting dash offers store"),
-        }
-        let offers = match read_private(&offers_path, key.as_ref()) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
-            Err(_) => HashMap::new(),
         };
         clean_parts(&dir.join("part"), PART_MAX_AGE);
         let x = Arc::new(Xfer {
@@ -2236,6 +2235,27 @@ mod tests {
 
         // Unlocked with the real key: original identity is intact.
         assert_eq!(load_or_create_key(&dir, Some(&k)).unwrap().public(), secret.public());
+    }
+
+    #[tokio::test]
+    async fn offers_store_errors_fail_closed_without_overwriting() {
+        let k = akey(0x31);
+
+        let sealed_dir = tmp("offers-wrong-key");
+        write_private(&sealed_dir.join("offers.json"), b"{}", Some(&k)).unwrap();
+        let sealed_bytes = std::fs::read(sealed_dir.join("offers.json")).unwrap();
+        assert!(Xfer::start(skey(), None, sealed_dir.clone(), Some(akey(0x32))).await.is_err());
+        assert_eq!(std::fs::read(sealed_dir.join("offers.json")).unwrap(), sealed_bytes);
+        assert!(Xfer::start(skey(), None, sealed_dir.clone(), None).await.is_err());
+        assert_eq!(std::fs::read(sealed_dir.join("offers.json")).unwrap(), sealed_bytes);
+
+        let corrupt_dir = tmp("offers-corrupt-json");
+        std::fs::write(corrupt_dir.join("offers.json"), b"{broken").unwrap();
+        assert!(Xfer::start(skey(), None, corrupt_dir.clone(), Some(k.clone())).await.is_err());
+        assert_eq!(std::fs::read(corrupt_dir.join("offers.json")).unwrap(), b"{broken");
+
+        let empty_dir = tmp("offers-missing-ok");
+        let _x = Xfer::start(skey(), None, empty_dir.clone(), Some(k)).await.unwrap();
     }
 
     /// Across networks: no direct address in the ticket, so the bytes must go
