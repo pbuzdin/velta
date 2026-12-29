@@ -397,7 +397,10 @@ Full original §6.2 bullets verbatim in [docs/agents/frontend-map.md](docs/agent
   `VeltaIcons.kt` generated via `gen-kmp-icons.mjs`). Pruned aliases test-banned —
   full replacement map in `frontend-map.md` `icons.js` entry. `LOOP_SVG`/`DASH_SVG`
   filled brand marks outside `P` via `hydrateIcons`; drawer icons pure outline;
-  `qr`/`invite` share Biticon MIT glyph. CSS one file `app/css/main.css`.
+  `qr` keeps Biticon MIT `QR_GLYPH`; `invite` has its own 20px-legible outline QR
+  glyph. Drawer/bar/menu house strokes snap to integer device px via `--icon-sw-*`
+  (`icon-stroke.js` → `applyIconStrokeVars` on boot, resize and UI scale).
+  CSS one file `app/css/main.css`.
 - No SW in `app/` (§4.2); `app/vendor/` carries local patches (`VENDORISSUES` #1/#18
   etc.) — read/re-apply from `VENDORISSUES.MD` when re-vendoring.
 - **Modal async flows settle BEFORE close:** `close()` synchronously fires
@@ -423,7 +426,7 @@ Full original rules/examples verbatim in [docs/agents/design-rules.md](docs/agen
 
 - Token snapshot `design/velta-design-system.html` + `.svg` header matches
   `APP_VERSION`; 2px grid with documented odd exceptions (`7 10 6`, `13`, ±5 bleed,
-  `9`); tokens only in reworked areas, **no `var(--x, #hex)` fallbacks**
+  pin-tray `9px` radius); tokens only in reworked areas, **no `var(--x, #hex)` fallbacks**
   (`design-token-guard.test.mjs`). **No pure black/white** except AMOLED `data-amoled`
   setting (`--bg`/`--bg-chat` only).
 - **WCAG AA hard rule:** normal text ≥ **4.5:1**, large (≥24px / ≥18.66px bold) and

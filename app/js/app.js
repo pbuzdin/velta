@@ -49,6 +49,7 @@ import { parseInviteLink, inviteLabel, bindInviteInterception, showInviteDomains
 import { activeWsRelay, addWsRelay, listWsRelays, normalizeHost, probeC3Relay, probeDnsVia, useWsRelay } from "./ws-relays.js";
 import { getChoice as getMdChoice, recordChoice as recordMdChoice, markNotified as markMdNotified, classify as classifyMultiDevice, mdLabel, retryDelay as mdRetryDelay, offConfirmText as mdOffConfirmText, forgetAccount as forgetMdAccount, MD_REENABLED_NOTE } from "./multidevice.js";
 import { openImageLightbox, openVideoLightbox, bindMenuToggle, buildDrawer, showModal, footButtons, showContextMenu, toast, closeAllPopups, confirmModal, showInvite, showEditProfile, notifyIncoming, notifyThrottled, setCoreVersionDisplay, checkForUpdate, popoverSupported, fillSplashVersion, uiZoom, applyUiScale } from "./ui.js";
+import { applyIconStrokeVars } from "./icon-stroke.js";
 import { installGlassComposer } from "./glass-composer.js";
 import { createNotifyQueue } from "./notify-queue.js";
 import { p2pAvailable, p2pEnabled, setP2pEnabled, applyP2pSeal, p2pSealOn, pairNearbyFlow, showInviteModal, addContact, showCreateGroupModal, showAddMembersModal } from "./p2p.js";
@@ -1691,6 +1692,9 @@ deferIdle(() => refreshRelayStatus());
 // theme: "auto" (follow the system, default) | "dark" | "light".
 const themeQuery = matchMedia("(prefers-color-scheme: light)");
 applyTheme();
+// resize also fires on applyUiScale(), browser zoom and cross-monitor DPR moves.
+applyIconStrokeVars();
+window.addEventListener("resize", applyIconStrokeVars);
 themeQuery.addEventListener?.("change", () => {
   if (state.theme === "auto") applyTheme();
 });
@@ -7344,6 +7348,8 @@ function rebuildDrawer() {
   // silently dropping them, and unhook the old drawer's document listeners.
   const wasOpen = !!drawer?.el?.classList.contains("open");
   const switcherWasOpen = !!drawer?.acctSwitch?.open;
+  // Same for the open settings category (<details name="drawer-cat">).
+  const openDrawerCat = drawer?.el?.querySelector("details[data-drawer-cat][open]")?.dataset.drawerCat || null;
   drawer?.destroy?.();
   drawer?.el.remove();
   drawer?.overlayEl?.remove();
@@ -7514,6 +7520,11 @@ function rebuildDrawer() {
     if (switcherWasOpen && drawer.acctSwitch) drawer.acctSwitch.open = true;
     void drawer.el.offsetWidth;
     drawer.el.style.transition = "";
+  }
+  // Restore even when the drawer is closed: reopening it shows the same category.
+  if (openDrawerCat) {
+    const cat = drawer.el.querySelector(`details[data-drawer-cat="${CSS.escape(openDrawerCat)}"]`);
+    if (cat) cat.open = true;
   }
   ensureMultiDevice();
 }

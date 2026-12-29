@@ -222,6 +222,24 @@ button:focus-visible, a:focus-visible {
 input, textarea { font: inherit; color: inherit; }
 svg { width: 24px; height: 24px; display: block; }
 
+/* Integer-device-pixel stroke widths (--icon-sw-* set on <html> by icon-stroke.js;
+   fallback 2 = house default). Scoped to viewBox 24 so LOOP_SVG/DASH_SVG marks
+   and non-24 grids keep their own stroke geometry. */
+.ctx-item svg[viewBox="0 0 24 24"],
+.ctx-item svg[viewBox="0 0 24 24"] *,
+.drawer-cat > summary svg[viewBox="0 0 24 24"],
+.drawer-cat > summary svg[viewBox="0 0 24 24"] *,
+.drawer-details summary svg[viewBox="0 0 24 24"],
+.drawer-details summary svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-20, 2); }
+.bar-btn svg[viewBox="0 0 24 24"],
+.bar-btn svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-22, 2); }
+.drawer-links button svg[viewBox="0 0 24 24"],
+.drawer-links button svg[viewBox="0 0 24 24"] *,
+.acct-switch > summary svg[viewBox="0 0 24 24"],
+.acct-switch > summary svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-14, 2); }
+.acct-pop .ctx-item svg[viewBox="0 0 24 24"],
+.acct-pop .ctx-item svg[viewBox="0 0 24 24"] * { stroke-width: var(--icon-sw-16, 2); }
+
 .app { display: flex; height: 100%; }
 
 /* ---------- Sidebar ---------- */
@@ -2482,6 +2500,40 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   .drawer-details summary:hover { background: var(--bg-hover); }
 }
 .drawer-details summary svg { width: var(--ico-3); height: var(--ico-3); color: var(--text-dim); flex: none; }
+/* Top-level drawer categories (ui.js buildDrawer): collapsible
+   <details name="drawer-cat"> groups under Settings. They read as section
+   headers, not as one more setting: semibold label, full-ink icon and
+   chevron (the nested .drawer-details chevrons stay --text-dim), and the
+   open group frames its items in an indented group with a hairline rail so
+   nested spoilers (Theme, Language, Image quality) clearly sit one level
+   down. Group stays on the plain drawer surface (no panel tint) so inner
+   item text colors keep their AA-verified background in every theme/accent. */
+.drawer-cat { margin: 0; }
+.drawer-cat > summary {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; padding: 10px 12px; border-radius: 8px;
+  font-size: 14.5px; font-weight: 600; text-align: left;
+  cursor: pointer; user-select: none; list-style: none; color: var(--text);
+}
+.drawer-cat > summary::-webkit-details-marker { display: none; }
+.drawer-cat > summary svg { width: var(--ico-3); height: var(--ico-3); color: var(--text); flex: none; }
+.drawer-cat > summary::after {
+  content: ""; width: 8px; height: 8px; margin-left: auto; margin-right: 2px; flex: none;
+  border-right: 2px solid var(--text); border-bottom: 2px solid var(--text);
+  transform: rotate(-45deg); transition: transform .15s;
+}
+.drawer-cat[open] > summary::after { transform: rotate(45deg); }
+.drawer-cat > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) {
+  .drawer-cat > summary:hover { background: var(--bg-hover); }
+}
+.drawer-cat-body {
+  margin: 2px 0 6px 22px; padding: 2px 2px 4px 4px;
+  border-left: 2px solid var(--border);
+}
+.drawer-cat-body > .ctx-item, .drawer-cat-body > .drawer-details { width: 100%; }
+html[data-theme="brutal"] .drawer-cat > summary { border-radius: 6px; }
+html[data-theme="brutal"] .drawer-cat-body { border-left-color: var(--nb-ink); }
 .scale-opts { display: flex; flex-direction: column; gap: 2px; padding: 2px 12px 8px 14px; }
 /* Drawer → Chat appearance (ui.js chatAppearanceHtml). The preview reuses
    the real .msg-row/.bubble rules, so it shows exactly what the chat will. */
@@ -2524,7 +2576,7 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
 .ca-actions { display: flex; justify-content: flex-end; padding-top: 2px; }
 .scale-opt {
   display: flex; align-items: center; gap: 10px;
-  padding: 7px 10px; border-radius: 8px; cursor: pointer;
+  padding: 10px; border-radius: 8px; cursor: pointer;
   font-size: 14px; color: var(--text);
 }
 @media (hover: hover) and (pointer: fine) {
@@ -3065,7 +3117,7 @@ html[data-theme="brutal"] .msg-row:not(.out) .btn-text { color: var(--accent-2);
   background: rgba(244, 244, 244, .14);
   border: 1px solid rgba(244, 244, 244, .28);
   color: #f4f4f4; font-size: 13px;
-  padding: 5px 11px; border-radius: 999px; cursor: pointer;
+  padding: 6px 12px; border-radius: 999px; cursor: pointer;
   transition: background .15s;
 }
 .drawer-links button:active,
@@ -3524,7 +3576,7 @@ li.failed .step-ico::after { transform: rotate(-45deg); }
 .acct-pop .ctx-item {
   background: rgba(244, 244, 244, .14);
   border: 1px solid rgba(244, 244, 244, .28);
-  border-radius: 999px; padding: 7px 12px;
+  border-radius: 999px; padding: 8px 12px;
   font-size: 13.5px;
   color: var(--text);
 }
