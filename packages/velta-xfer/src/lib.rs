@@ -742,11 +742,11 @@ impl Xfer {
         let offers_path = dir.join("offers.json");
         let offers = match velta_attachment::is_encrypted(&offers_path) {
             Ok(true) if key.is_none() => bail!("dash offers store is encrypted and app is locked"),
-            Ok(_) => {
-                let b = read_private(&offers_path, key.as_ref()).context("reading dash offers store")?;
-                serde_json::from_slice(&b).context("parsing dash offers store")?
-            }
-            Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => HashMap::new(),
+            Ok(_) => match read_private(&offers_path, key.as_ref()) {
+                Ok(b) => serde_json::from_slice(&b).context("parsing dash offers store")?,
+                Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => HashMap::new(),
+                Err(e) => return Err(e).context("reading dash offers store"),
+            },
             Err(e) => return Err(e).context("inspecting dash offers store"),
         };
         clean_parts(&dir.join("part"), PART_MAX_AGE);
@@ -1244,26 +1244,26 @@ pub struct XferState {
 fn load_or_create_key(dir: &Path, key: Option<&AttachmentKey>) -> Result<SecretKey> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join("identity.key");
-    let sealed = match velta_attachment::is_encrypted(&path) {
-        Ok(s) => Some(s),
+    let sealed = velta_attachment::is_encrypted(&path).context("inspecting dash identity key")?;
+    // Never overwrite an existing sealed identity key when locked (key is
+    // None) or unreadable — doing so would destroy the node id and leave a
+    // plaintext key on disk while the app is locked.
+    if sealed && key.is_none() {
+        bail!("dash identity key is encrypted and app is locked");
+    }
+    let raw = match read_private(&path, key) {
+        Ok(raw) => Some(raw),
         Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => None,
-        Err(e) => return Err(e).context("inspecting dash identity key"),
+        Err(e) => return Err(e).context("reading dash identity key"),
     };
-    if let Some(is_sealed) = sealed {
-        // Never overwrite an existing sealed identity key when locked (key is
-        // None) or unreadable — doing so would destroy the node id and leave a
-        // plaintext key on disk while the app is locked.
-        if is_sealed && key.is_none() {
-            bail!("dash identity key is encrypted and app is locked");
-        }
-        let raw = read_private(&path, key).context("reading dash identity key")?;
+    if let Some(raw) = raw {
         let b = HEXLOWER
             .decode(String::from_utf8_lossy(&raw).trim().as_bytes())
             .context("decoding dash identity key")?;
         let b: [u8; 32] = b
             .try_into()
             .map_err(|_| anyhow::anyhow!("dash identity key must be 32 bytes"))?;
-        if key.is_some() && !is_sealed {
+        if key.is_some() && !sealed {
             write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
         }
         return Ok(SecretKey::from_bytes(&b));

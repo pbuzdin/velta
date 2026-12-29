@@ -583,9 +583,15 @@ pub fn is_encrypted(path: &Path) -> Result<bool> {
     // be16, chunk-len be32 high bytes) — layout constants `encrypt_dyn`
     // writes before any random file-id bytes, independent of plaintext
     // size. A plaintext file starting "VLTA..." can't match 12 layout
-    // bytes; short files are plain.
+    // bytes; short files are plain. A missing file is not encrypted;
+    // other open/read failures (permissions, I/O, directory) are errors
+    // so callers never skip a sealed file they merely failed to read.
     const HEADER_LAYOUT_PREFIX: [u8; 12] = *b"VLTA\x01\x00\x00\x80\x00\x01\x00\x00";
-    let mut file = File::open(path)?;
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
     let mut prefix = [0u8; 12];
     match file.read_exact(&mut prefix) {
         Ok(()) => Ok(prefix == HEADER_LAYOUT_PREFIX),
@@ -1046,14 +1052,10 @@ mod tests {
     }
 
     #[test]
-    fn is_encrypted_propagates_open_and_read_errors() {
+    fn is_encrypted_maps_missing_to_false_and_propagates_other_errors() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("does-not-exist.bin");
-        let err = is_encrypted(&missing).unwrap_err();
-        assert_eq!(
-            err.downcast_ref::<std::io::Error>().unwrap().kind(),
-            std::io::ErrorKind::NotFound
-        );
+        assert!(!is_encrypted(&missing).unwrap());
 
         // A directory cannot be read as a regular file and must not be reported as plaintext.
         assert!(is_encrypted(dir.path()).is_err());
