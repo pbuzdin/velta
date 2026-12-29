@@ -312,7 +312,14 @@ export function showActionBar({ items, reactions = [], selected = null, selected
   // The popover light-dismiss, when it fires, must also reach close().
   bar.addEventListener("toggle", (e) => { if (e.newState === "closed") close(); });
   openLightDismiss(bar);
+  // Measure the untransformed size, not menuIn's scale(.94) first frame:
+  // reading getBoundingClientRect() mid-animation undercounts width/height
+  // (~6%), then the settled bar overflows the right edge of the window.
+  const prevAnim = bar.style.animation;
+  bar.style.animation = "none";
   const r = bar.getBoundingClientRect();
+  bar.style.animation = prevAnim;
+  const z = uiZoom();
   const vw = globalThis.innerWidth || 1024;
   const vh = globalThis.innerHeight || 800;
   // Own (.out) bubbles right-align the bar to their edge; received bubbles
@@ -339,8 +346,8 @@ export function showActionBar({ items, reactions = [], selected = null, selected
     if (top > maxTop) top = minTop; // bubble fills the screen: ride its visible top
   }
   top = Math.max(minTop, Math.min(top, maxTop));
-  bar.style.left = Math.round(left) + "px";
-  bar.style.top = Math.round(top) + "px";
+  bar.style.left = Math.round(left) / z + "px";
+  bar.style.top = Math.round(top) / z + "px";
   return close;
 }
 

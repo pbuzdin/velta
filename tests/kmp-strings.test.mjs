@@ -64,3 +64,15 @@ test("a literal that is a pack key ships even without a literal L.t call", () =>
     assert.ok(keys.includes(k), `${k} missing from the generated packs`);
   }
 });
+
+test("DOWNLOAD_LIMIT_HINT (L.t(CONST) variable call) ships in both generated packs", () => {
+  const src = readFileSync(join(ROOT, "velta-kmp/composeApp/src/commonMain/kotlin/org/velta/kmp/ui/MediaGateRules.kt"), "utf8");
+  const m = src.match(/const val DOWNLOAD_LIMIT_HINT =\s*("(?:[^"\\]|\\.)*"(?:\s*\+\s*"(?:[^"\\]|\\.)*")*)/);
+  assert.ok(m, "DOWNLOAD_LIMIT_HINT literal found");
+  const value = [...m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => JSON.parse('"' + x[1] + '"')).join("");
+  assert.ok(keys.includes(value), "DOWNLOAD_LIMIT_HINT missing from generated LangFr/LangRu maps");
+  for (const lang of ["ru", "fr"]) {
+    const web = JSON.parse(readFileSync(join(ROOT, "app/locales", `${lang}.json`), "utf8"));
+    assert.ok(web[value]?.trim(), `app/locales/${lang}.json lacks DOWNLOAD_LIMIT_HINT`);
+  }
+});

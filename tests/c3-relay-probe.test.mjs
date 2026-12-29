@@ -188,4 +188,35 @@ test("worker mints Chatmail credentials over the full-path WebSocket proxy", () 
   );
   assert.equal(api.vettedChatmailWsUrl("wss://user:pass@proxy.example.org/cm-new/mail.example.org"), "");
   assert.equal(api.vettedChatmailWsUrl("https://proxy.example.org/cm-new/mail.example.org"), "");
+
+  // #795 local IPv6 loopback proxy: brackets must survive in the WebSocket host.
+  const v6Url = "ws://[::1]:8641/cm-new/mail.example.org";
+  assert.equal(api.vettedChatmailWsUrl(v6Url), v6Url);
+  assert.equal(api.vettedChatmailWsUrl("ws://[::1]:8641/cm-new/mail.example.org?x=1"), v6Url + "?x=1");
+  const v6Pending = api.chatmailNewFetch(v6Url);
+  const v6ws = FakeWS.instances.at(-1);
+  assert.equal(v6ws.url, v6Url);
+  v6ws.serve(JSON.stringify({ email: "v6@mail.example.org", password: "pw" }));
+  assert.equal((await v6Pending).status, 200);
+}));
+
+test("probeC3Relay on a local proxy URL queries an allowlisted domain, not loopback", () => withFakeWS(async () => {
+  const savedLs = globalThis.localStorage;
+  const savedWin = globalThis.window;
+  const m = new Map([
+    ["velta-ws-relays", JSON.stringify(["ws://127.0.0.1:8641", "mail.example.org"])],
+    ["velta-ws-relay", "ws://127.0.0.1:8641"],
+  ]);
+  globalThis.localStorage = { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+  globalThis.window = {};
+  try {
+    const p = probeC3Relay("ws://127.0.0.1:8641");
+    const ws = FakeWS.instances.at(-1);
+    assert.equal(ws.url, "ws://127.0.0.1:8641/dns/mail.example.org");
+    ws.serve('["203.0.113.10"]');
+    assert.equal(await p, true);
+  } finally {
+    if (savedLs === undefined) delete globalThis.localStorage; else globalThis.localStorage = savedLs;
+    if (savedWin === undefined) delete globalThis.window; else globalThis.window = savedWin;
+  }
 }));

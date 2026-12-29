@@ -12,6 +12,7 @@ const {
   bytesFromBase64, normalizeMirror, mirrorList, addMirror, removeMirror, rememberMirror,
   recordApp, recentApps, parseCatalog, loadCatalog,
   DEFAULT_MIRROR, DEFAULT_MIRRORS, APPS_KEY, MIRRORS_KEY, MIRROR_OK_KEY, MAX_MIRRORS,
+  shellDownload,
 } = await import("../app/js/app-browser.js");
 
 test("bytesFromBase64 accepts standard base64 without padding", () => {
@@ -120,4 +121,27 @@ test("attach menu and catalog fetch are wired", () => {
   assert.match(browser, /"Commands"/);
   const rpc = readFileSync(new URL("../app/js/rpc-core.js", import.meta.url), "utf8");
   assert.match(rpc, /get_http_response/);
+});
+
+test("#1012 shellDownload: raw bytes on Tauri, null (core fallback) off Tauri or proxy unknown", async () => {
+  const calls = [];
+  const invoke = async (cmd, args) => { calls.push([cmd, args]); return new Uint8Array([1, 2, 3]).buffer; };
+  assert.equal(await shellDownload("https://m/a.xdc", 1000, null, async () => null), null);
+  assert.deepEqual([...(await shellDownload("https://m/a.xdc", 1000, invoke, async () => null))], [1, 2, 3]);
+  assert.deepEqual(calls[0], ["download_xdc_bytes", { url: "https://m/a.xdc", timeoutMs: 1000, proxy: null }]);
+  await shellDownload("https://m/i.json", 8000, invoke, async () => "socks5://127.0.0.1:9050");
+  assert.equal(calls[1][1].proxy, "socks5://127.0.0.1:9050");
+  // Proxy setting unknown: use the core path, never a direct shell fetch.
+  assert.equal(await shellDownload("https://m/a.xdc", 1000, invoke, async () => { throw new Error("unknown"); }), null);
+  assert.equal(calls.length, 2);
+  // Older shell without the command.
+  assert.equal(await shellDownload("https://m/a.xdc", 1000, async () => { throw new Error("Command download_xdc_bytes not found"); }, async () => null), null);
+  // A real download failure is reported, not retried through base64 JSON.
+  await assert.rejects(shellDownload("https://m/a.xdc", 1000, async () => { throw new Error("download too large"); }, async () => null), /too large/);
+});
+
+test("#1012 app browser uses the shell download before getBytes", () => {
+  const browser = readFileSync(new URL("../app/js/app-browser.js", import.meta.url), "utf8");
+  assert.match(browser, /\(await shellDownload\(url, ms\)\) \?\? getBytes\(url, ms\)/);
+  assert.doesNotMatch(browser, /await getBytes\(/);
 });

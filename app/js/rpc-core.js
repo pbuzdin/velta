@@ -2414,9 +2414,10 @@ export class JsonRpcCore extends EventTarget {
   async getChatMembers(chatId) {
     const { accountId } = this;
     const full = await this._call("get_full_chat_by_id", this.accountId, chatId);
-    // Keep self (ContactId::SELF = 1) so the member count and list include
-    // this account; only skip the other reserved ids (info, archived link, …).
-    const ids = (full.contactIds || []).filter(id => id > 9 || id === 1);
+    // Keep self (ContactId::SELF = 1) in groups so the member count and list
+    // include this account; owned channels (OutBroadcast) list only subscribers,
+    // and other reserved ids (info, archived link, …) are always skipped.
+    const ids = (full.contactIds || []).filter(id => id > 9 || (id === 1 && full.chatType !== "OutBroadcast"));
     if (!ids.length) return [];
     const byId = await this._call("get_contacts_by_ids", accountId, ids);
     return ids.map(id => byId[String(id)]).filter(Boolean).map(c => this._mapContact(c));

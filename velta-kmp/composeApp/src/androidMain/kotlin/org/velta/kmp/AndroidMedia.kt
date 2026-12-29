@@ -10,7 +10,7 @@ import org.velta.kmp.ui.VoiceRecorder
 import java.io.File
 
 /** MediaPlayer behind the chat's audio/voice bar: one file at a time. */
-class AndroidAudioEngine : AudioEngine {
+class AndroidAudioEngine(private val scratchDir: java.io.File? = null) : AudioEngine {
     private var player: MediaPlayer? = null
     private var path: String? = null
 
@@ -19,9 +19,12 @@ class AndroidAudioEngine : AudioEngine {
             val mp = if (this.path == path && player != null) {
                 player!!
             } else {
+                // Core blobs are VLTA-sealed at rest: MediaPlayer needs unsealed bytes on disk.
+                val plain = org.velta.kmp.ui.BlobUnseal.cachedFile(path, scratchDir) ?: return false
+                val playPath = plain.absolutePath
                 release()
                 MediaPlayer().apply {
-                    setDataSource(path)
+                    setDataSource(playPath)
                     prepare()
                 }.also { player = it; this.path = path }
             }

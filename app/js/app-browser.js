@@ -5,12 +5,15 @@
 //
 // Catalogs are xdcget indexes: GET {mirror}/xdcget-lock.json (a JSON array).
 // The page CSP blocks https fetch, so the caller passes getBytes backed by
-// core get_http_response. The built-in mirror is always listed. Extra mirrors
+// core get_http_response (PWA). On Tauri, shellDownload below fetches in the
+// shell and returns raw bytes (#1012). The built-in mirror is always listed. Extra mirrors
 // (≤8) live in "velta-xdc-mirrors". "velta-xdc-mirror-ok" is tried first;
 // a throw or an empty index skips to the next. Downloads use that mirror's
 // cache_relname, not the entry's absolute url (often a different host).
 
 import { isValidXdc } from "./builtin-xdc.js";
+import { tauriInvoke } from "./tauri.js";
+import { shellProxy } from "./shell-proxy.js";
 import { t } from "./i18n.js";
 
 export const APPS_KEY = "velta-recent-apps";
@@ -42,6 +45,29 @@ function writeJson(key, val) {
 function readMap(key) {
   const v = readJson(key);
   return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+}
+
+// #1012: on Tauri the catalog index and the .xdc download come from the
+// shell command download_xdc_bytes as raw bytes, instead of core
+// get_http_response (base64 JSON, ~43 MB for a 32 MiB app). The PWA keeps
+// get_http_response: its CSP leaves no other GET path. Falls back to the
+// caller's getBytes when the proxy setting is not known yet (fail closed,
+// never a direct fetch around a proxy) or an older shell lacks the command.
+export async function shellDownload(url, timeoutMs, invoke = tauriInvoke(), proxyOf = shellProxy) {
+  if (!invoke) return null;
+  let proxy;
+  try { proxy = await proxyOf(); } catch { return null; }
+  let raw;
+  try {
+    raw = await invoke("download_xdc_bytes", { url: String(url), timeoutMs, proxy: proxy || null });
+  } catch (e) {
+    if (/not found|not allowed/i.test(String(e?.message || e)) && /download_xdc_bytes/i.test(String(e?.message || e))) return null;
+    throw e;
+  }
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (Array.isArray(raw)) return new Uint8Array(raw);
+  throw new Error("bad download response");
 }
 
 export function bytesFromBase64(b64) {
@@ -245,6 +271,7 @@ export function appendAttachLists(menu, { apps = [], commands = [], onApp, onCom
 }
 
 export function openAppBrowser({ showModal, toast, alive, getBytes, sendApp }) {
+  const fetchBytes = async (url, ms) => (await shellDownload(url, ms)) ?? getBytes(url, ms);
   const body = document.createElement("div");
   body.className = "app-browser";
   const search = document.createElement("input");
@@ -337,7 +364,7 @@ export function openAppBrowser({ showModal, toast, alive, getBytes, sendApp }) {
     paintMirrors();
     try {
       const { base, apps } = await loadCatalog(mirrorList(), async (url) => {
-        const bytes = await getBytes(url, INDEX_TIMEOUT_MS);
+        const bytes = await fetchBytes(url, INDEX_TIMEOUT_MS);
         return new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array());
       });
       if (g !== gen) return;
@@ -359,8 +386,8 @@ export function openAppBrowser({ showModal, toast, alive, getBytes, sendApp }) {
     busy = true;
     status.textContent = t("Downloading…");
     try {
-      // ponytail: the whole .xdc returns as base64. Stream to a file if catalogs ship huge apps.
-      const bytes = await getBytes(app.fileUrl, APP_TIMEOUT_MS);
+      // Tauri: raw bytes from download_xdc_bytes. PWA: base64 via get_http_response.
+      const bytes = await fetchBytes(app.fileUrl, APP_TIMEOUT_MS);
       if (!alive()) { close(); return; }
       if (!(bytes instanceof Uint8Array) || bytes.length > MAX_APP_BYTES || !isValidXdc(bytes)) {
         throw new Error(t("That download is not a webxdc app"));

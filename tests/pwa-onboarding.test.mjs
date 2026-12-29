@@ -228,12 +228,17 @@ test("relay selection uses only registry entries and picks the fastest responsiv
 
 test("boot creates the selected Chatmail profile without core autopick or a nickname step", () => {
   const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
-  const start = app.indexOf("async function finishPwaOnboarding()");
+  const start = app.indexOf("async function createPwaProfile(");
   const body = app.slice(start, app.indexOf("/* ---------------- deeplinks", start));
+  const finish = body.slice(body.indexOf("async function finishPwaOnboarding()"));
   assert.match(body, /selectOnboardingRelay\(pwaOnboardingBoot\.registry, pending\.relay\)/);
   assert.match(body, /core\.configureWithQr\(link\)/);
   assert.match(body, /core\.addAccountWithQr\(link\)/);
-  assert.ok(body.indexOf("configureWithQr(link)") < body.indexOf("removeItem(PWA_ONBOARDING_KEY)"), "a failed signup keeps the invite for the next load");
+  assert.ok(finish.indexOf("await createPwaProfile(pending);\n  } finally") < finish.indexOf("if (state.account?.configured) clearPendingOnboarding()"), "a failed signup keeps the invite for the next load");
+  // #796: a browser that already has a profile never gets an automatic extra one.
+  assert.doesNotMatch(finish, /await core\.addAccountWithQr/);
+  assert.match(finish, /choice === "new"/, "an extra profile is only an explicit choice");
+  assert.match(finish, /planPwaOnboarding\(/);
   assert.doesNotMatch(body, /initTransports|askNickname|ensureMailTunnelForLink/);
   assert.ok(app.indexOf("await preparePwaOnboarding()") < app.indexOf("coreStartupPromise = createCore"), "proxy is installed before the worker starts");
 });

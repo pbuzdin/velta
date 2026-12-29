@@ -117,7 +117,7 @@ core patches by their **GitHub tracker issue** (e.g. `#250 (quilt #29)`), never
 by bare quilt op number (collides with old issues); closed tracker issues can
 still own live quilt ops (#178 → quilt #20/#22-attachment, #189 → #24).
 Machine source of truth for ops is `tools/apply-core-patches.py`. Full per-op
-table (all 398 ops / 55 files at last count), migration-169 downgrade warning,
+table (all 399 ops / 55 files at last count), migration-169 downgrade warning,
 #10/#11 relay details and upstream-status posture:
 [docs/agents/quilt-ops.md](docs/agents/quilt-ops.md) · re-vendor steps `COREUPDATE.md` §0.
 
@@ -626,7 +626,7 @@ Scanner triage policy: [docs/agents/security-triage.md](docs/agents/security-tri
 - **DEK & storage at rest:** native keyed shells (Tauri desktop/Android, KMP
   Android) share one 256-bit DEK per install; desktop sidecar `--db-key-stdin`
   (first stdin line DEK or empty=keyless; strips env `VELTA_DB_KEY`; refuses EOF
-  before line). Single live mode `VeltaEncrypted` — plaintext `standard` retired,
+  before line; core key held in memory via `set_velta_db_key`, never `set_var`). Single live mode `VeltaEncrypted` — plaintext `standard` retired,
   leftover markers upgrade in place before core opens DBs (`dc.db` never open
   during migration; `sync_file` `write(true)` on Windows). NEVER roll back verified
   encrypted DB to `plain.bak`; rollback/quarantine moves `-wal`/`-shm`/`-journal`.

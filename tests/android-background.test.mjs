@@ -272,7 +272,7 @@ test("SOCKS5 / WS proxies are applied before IO, with WS health checks", () => {
   const reapply = init.indexOf("proxy::reapply_proxy().await");
   const publish = init.indexOf("*tx_holder.lock().unwrap() = Some(tx)");
   const io = init.indexOf("start_io().await");
-  assert.ok(boot > 0 && ws > boot && reapply > ws && publish > reapply && io > publish, "proxies, then tx, then IO");
+  assert.ok(ws > 0 && boot > ws && reapply > boot && publish > reapply && io > publish, "ws listener, proxy keeper, then tx, then IO");
   const proxy = rs("proxy.rs");
   assert.match(proxy, /fn start_applier[\s\S]*Duration::from_secs\(60\)[\s\S]*apply_proxy\(\)\.await/);
   const wst = rs("ws_transport.rs");
