@@ -27,13 +27,17 @@ test("Issue #889: core replaces upstream misleading encrypted-DB warning with Ve
 test("Issue #889: Tauri backend registers storage mode and non-destructive migration commands", () => {
   for (const cmd of [
     "get_storage_status",
-    "set_storage_mode_encrypted",
     "convert_to_standard_storage",
     "cancel_storage_migration",
     "delete_legacy_encrypted_profiles",
   ]) {
     assert.ok(libRs.includes(cmd), `missing Tauri command ${cmd}`);
   }
+  // Retired with #916 single-mode: set_storage_mode_encrypted ignored the locked
+  // flag, respawned keyless and showed a lock screen until restart. Command and
+  // opt-in button removed; direct invoke can no longer reach it either.
+  assert.ok(!libRs.includes("set_storage_mode_encrypted"), "set_storage_mode_encrypted must be removed from lib.rs");
+  assert.ok(!app.includes("set_storage_mode_encrypted") && !app.includes("data-storage-opt-in"), "opt-in button and invoke must be removed");
 });
 
 test("Issue #889: UI exposes storage mode, conversion, separate legacy delete, and backup confidentiality", () => {
@@ -41,7 +45,6 @@ test("Issue #889: UI exposes storage mode, conversion, separate legacy delete, a
     "Standard upstream-compatible storage",
     "Velta-only encrypted storage",
     "Convert to upstream-compatible storage",
-    "Switch to Velta-only encrypted storage",
     "Previous encrypted profiles",
     "Delete old encrypted profiles",
     "Backup confidentiality: a passphrase encrypts the exported database, while attachments inside the TAR remain plaintext. For confidential backup storage, encrypt the whole archive externally (for example with age or GPG) or store it on encrypted media.",

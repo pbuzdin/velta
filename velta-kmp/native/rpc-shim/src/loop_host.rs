@@ -38,11 +38,11 @@ impl Drop for LoopGuard {
 }
 
 pub fn start_loop(dir: String) -> i32 {
-    // The engine's attachment key (#450/#465): read VELTA_DB_KEY per use —
-    // the env is cleared between shim sessions, so a captured key would go
-    // stale. Registered once; later starts keep the first registration.
+    // The engine's attachment key (#450/#465): read the in-memory session
+    // key per use — it is cleared between shim sessions, so a captured key
+    // would go stale. Registered once; later starts keep the first registration.
     velta_p2p::set_attachment_key_provider(Box::new(|| {
-        let raw = std::env::var("VELTA_DB_KEY").ok()?;
+        let raw = crate::session_db_key()?;
         velta_attachment::AttachmentKey::from_db_key(&raw)
             .map_err(|err| {
                 eprintln!("[p2p] attachment key rejected: {err}");

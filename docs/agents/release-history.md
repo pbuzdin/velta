@@ -2,6 +2,35 @@
 
 Extracted from AGENTS.md (top-of-file "Shipped in" block). Engineering summaries per release; user-facing notes live in `.github/release-notes/` and the website news posts.
 
+## Unreleased since v1.5.17
+
+Master at sync `e9d5ddd0` (2026-12-28), counted from `40b0fc65` (the #994
+post-release "shipped" docs merge right after `v1.5.17`). Version numbers have
+NOT moved: Tauri `1.5.17`, KMP `versionName` `1.1.2-preview` / desktop package
+`1.1.2`, CLI `version` `1.0.3`, core `2.73.0` with quilt 398 ops across 55 files
+(`core/` and `tools/apply-core-patches.py` untouched in this window). No new
+GitHub release, `kmp-*` tag or `cli-v*` tag was published after `v1.5.17` /
+`kmp-1.1.2-preview` / `cli-v1.0.3`. Anything below is `master`-only until tagged.
+
+| Area | PRs / issues | Landed change and constraint to preserve |
+|---|---|---|
+| Release notes thanks | #996 | `.github/release-notes/v1.5.17.md` thanks @mrgluek (docs-only; released notes file edited after tag without moving tag). |
+| KMP UnifiedPush wake survival and bg-off gate | #998 | `VeltaPushService.onMessage` no longer launches `catchUpFetch` on the model scope and returns: it schedules one-shot `core/PushFetchJob` (`velta-kmp/.../core/PushFetchJob.kt`, job id `0x564E`, non-exported `BIND_JOB_SERVICE` in manifest, expedited API 31+ with immediate-deadline fallback, `NETWORK_TYPE_ANY`). JobScheduler keeps process unfrozen without a background FGS start (connector wake lock ends on `onMessage` return and unbinds after 5 s). Runs `model.catchUpFetch("push", push = true)` so `catchUpDecision` `SkipOff` (Use background connection off) no longer drops push wakes; periodic wakes still skip `SkipOff`, and wake still skips when `uiVisible` or `SkipLocked`. Per-pass `BackgroundPolicy.JOB_MAX_MS` `withTimeoutOrNull`, coalesced `rerunRequested` passes up to `MAX_PASSES` (3), `FETCH_NOTIFY_GRACE_MS` (1.5 s) linger after `done`, `jobFinished(params, false)` in `finally` while `running.remove(key, self)`. `BackgroundRulesTest` updated; `velta-kmp/AGENTS.md` push bullet updated. |
+| Tauri Android push wake job, wake lock and stamp-after | #999 | Replaces `onMessage` pre-stamping `last_push_ms` + `CoreService.sync` + fire-and-forget `pushWakeup` JNI. `UnifiedPushService` → `PushFetchJob` (`org.velta.PushFetchJob`, job id `0x564E`, same id number as KMP's separate class in a different app) → worker thread `velta-push-wake` under partial wake lock via `UnifiedPushBridge.beginWake`/`endWake` (try/finally so count/lock never leak on throw) → JNI `pushFetchBlocking` in `push.rs` blocking on `background_fetch_once(true)` (ignores `use_bg_connection` off). `last_push_ms` commits only after a completed fetch in `endWake` → `pushHealthy` (6 h window) reflects real fetches, so endpoint receipt or failed/frozen wake no longer stops `CoreService` or cancels `BackgroundFetchJob` prematurely. Healthy push still cancels periodic job and stops `CoreService` once no push wake is in flight; 6 h one-shot health job restores fallbacks. `BackgroundFetchJob` calls JNI `fetchBlocking` (`background_fetch_once(false)` in `lib.rs`) instead of `pushWakeup`; `onStopJob` calls `stopFetch` (`Accounts::stop_background_fetch`), interrupts worker and reschedules. Coalesces pushes during a run (≤3 passes); Tauri `finally` reschedules a post-check rerun (`passes < MAX_PASSES`). `docs/agents/web-push.md`, `frontend-map.md`, `tests/android-background.test.mjs` updated. |
+| Termux arm64 APT install docs | #1001, #1007, #1009 (plus website news #1002/#1004) | `packages/velta-cli/README.md` Termux block (and velta.cc CLI news post on `website` branch) now targets only `aarch64` apt-based Termux in its own shell: `dpkg --print-architecture` check, `mkdir -p .../etc/apt/sources.list.d` (missing dir on fresh installs caused `No such file or directory`), source in `sources.list.d/` not `sources.list` (which `pkg` mirror picker rewrites), single-line `apt update && apt install -y velta-cli` avoiding `pkg update`'s `select_mirror` `set -e` precheck aborting on main-mirror outages. Warns off `pacman` Termux, `adb shell`, `su`, `proot-distro` (`$PREFIX` wrong) and main-mirror `pkg` precheck. |
+| LAN 6-digit profile copy sender card and receiver prompts | #1005 | Tauri sender (`app/js/lan-transfer-send.js`, `app.js`, `fr.json`/`ru.json`): always-visible **Send to a nearby device with a 6-digit code** section + `lanNearbySummary` hint + **Rescan** (restarts scanner cleanly, disabled during active flow); poll timer always starts once so initial `transfer_lan_scan_start` failure recovers. Persistent flow card per device tap: `role="status" aria-live="polite"` banner via pure `lanBannerModel(phase, ...)` (`connecting`/`confirm`/`waiting-peer`/`sending`/`done`/`error`), text + token border color only; 6-digit code node stays mounted and visible through `confirm`/`waiting-peer`; `done` never auto-closes (completion banner + **Done** button); `error` shows reason + **Try again**. CLI `receive.rs` and TUI `tui.rs` replace hardcoded `phone` with `tap.sender_name` (PC→tablet etc.); framed 6-digit block, direction-neutral startup text (keeps `LAN discovery is disabled.` literal), explicit keep-open/Done lines; TUI `confirmed_tap` keeps PIN visible after local approval (`Confirmed here — waiting for …`), overlay title `Transfer profile from another device`. Tests in `tests/lan-transfer-send.test.mjs`. |
+| RPC screen tracer and #799 contract measurements | #1013, #1014 | New `tools/rpc-screen-trace.mjs` (`runScenario`, `makeChatWorld`, `makeMessageWorld`, `measureParseMs` exports; drives real `JsonRpcCore` over scripted fake transport in `new`/`old` paging modes, counting failed `-32601` probe in `old`; UTF-8 byte lengths + median of 20 `JSON.parse` passes) + `tests/rpc-screen-trace.test.mjs` (11 tests pinning method sequences/round trips). `docs/json-rpc-contract.md` section "Round trips, payload size and binary data (#799)": chat-list full load 1 RPC with paging ops vs 3 without; binary-data audit and decision not to adopt binary encoding; remaining full-list calls. Follow-up #1015 (simplifying tracer/test) is OPEN, not on master. #1014 normalizes Kotlin source paths to `/` in `rpc-methods-exist` so Windows passes. |
+| Icon consolidation 104 → 90 and Biticon QR | #1027, #1028, #1032, #1035, #1039 | `P` and generated `VeltaIcons.kt` (regenerate via `node tools/gen-kmp-icons.mjs`, never hand-edit) now hold **90** glyphs. Pruned names (pinned absent in `tests/icons.test.mjs`): `dash`, `loop`, `check` (→ `tick1`), `playDiag`, `videoPlay` (→ `playFilled`), `downloadTray`, `downloadBar`, `bell` (→ `notifications`), `markRead` (→ `tick2` on web and KMP `ChatMenu.kt` while keeping model key `"markRead"`; `"bell"` model key kept too → `VeltaIcons.notifications`), `otherRelay` (→ `wsTransport`), `dotsVertical` (→ `dotsVerticalLg`), `openExternal` (→ `openLink`), `imageQuality` (→ pure-outline `photo` with stroked `M9 10h.01` sun dot), `relaySend` (→ `send` paper plane for sending-relay badge, still health-tinted via `currentColor`). `hydrateIcons` maps `data-icon="dash"`/`"loop"` directly to `DASH_SVG`/`LOOP_SVG` (filled brand marks outside `P`). Drawer metaphors after #1028: Push notifications → `notifications`, Auto-download limit → `download`, reaction-preview row → `smileyOutline` (all pure outline; drawer fill ban still test-enforced). `qr`/`invite` (`P.invite === P.qr` kept) now `QR_GLYPH` from Biticon Outlined Icons by bitcoindesign (MIT, github.com/bitcoindesign/bitcoin-icons svgrepo #470531, 16 `<rect>` pre-scaled ×18/13 about (12,12), 2-unit margin, no `<g transform>` so KMP emits exact paths). MIT text recorded in `velta-kmp/THIRD_PARTY.md`. |
+
+**Out-of-band `website` branch merges (do not appear in `master` log):** icon-sheet
+setup and refreshes #1026 (live `/design/icons/` review sheet with feedback export),
+#1029, #1031, #1034, #1037, #1040 (sheet refreshes after glyph merges) and trial/picker
+pages #1033 (`relaySend` candidates), #1036 + #1038 (QR candidates + Biticon tight-fit
+trials) — replaced by final state after #1035/#1039/#1040; Termux/PIN CLI news post
+updates #1002, #1003, #1004, #1006, #1008. `main` PR #1041 (`ci/auto-update-prs`) and
+other open PRs (#1016/#1017/#1018/#1019/#1023/#1025/#1030/#1010/#1015/#1000/#1024) are
+still OPEN at this sync and intentionally NOT documented as landed.
+
 ## Shipped in v1.5.17
 
 `v1.5.17` was tagged on 2026-12-27 from master at merge commit `1ad54215`
@@ -296,3 +325,49 @@ User-facing notes are `.github/release-notes/v1.5.12.md`.
 
 ---
 
+---
+
+## Historical test-suite version tally (from root AGENTS §7.2)
+
+Moved on 2026-12-28 during AGENTS restructure. Historical tally of what test suites
+grew with each 1.4.x release — history, not current test counts. Root AGENTS no
+longer hardcodes exact file/test counts.
+
+Includes SOCKS5 proxy, relay pause/autorelay, native attachment encryption,
+Android lock-screen contracts, and logging opt-in from the 2026-11-02
+PR stack. 1.4.86: diagnostics bar
+leaves with the chat, history stays on screen after a send, row height is
+read after replace.
+1.4.82: languages #129,
+app catalog #137, chats in common #171, invite-card swipes #87; New channel #155,
+click-to-copy `` `code` `` spans #156, pin-tray permissions #157; 1.4.80: +link actions
+(#161: menu Copy/Open, touch-only Share, mobile Show-links list), bubble
+action bar with reaction row + tray, known-contacts filter; post-1.4.76: +reply threads / thread panel + live counts, Unread chip, Velta device messages, @mentions, msg-id cache race; 1.4.76: +group calls, call permissions,
+network resume, contrast/token guards, webxdc tokens; 1.4.75: narrow-viewport CSS guards, device info,
+chat appearance, hyphenation, settings export/apply, reactions scale):
+
+```bash
+node --test tests/**/*.test.mjs
+```
+
+Verified count snapshot at restructure (2026-12-28): 294 test files, 1978 tests; local Windows run without `python3`+websockets and without built sidecar was 1971 pass / 0 fail / 7 skipped; full suite also passed in CI Linux.
+
+Obsolete note removed from current docs and kept only here as history:
+
+> Known-broken (pre-existing, re-checked 2026-09-26 on v1.4.38): the DOM
+> stubs now implement `addEventListener`, so the chat/app suites run, but
+> `app-account-isolation` fails cases 10–14 (late getChat completion/rejection,
+> account-listener refresh) and `chat-account-isolation` fails 17 (attachment
+> send retarget) and 23 (close cancels settling). Compare against master
+> before blaming a change; every other suite, `read-tracking` included, is
+> green.
+>
+> Re-checked 2026-12-28: obsolete — full suite had 0 failures (`app-account-isolation` and `chat-account-isolation` both pass).
+
+---
+
+## Root AGENTS header release notes (verbatim snapshot before 2026-12-28 slimming)
+
+**Shipped in v1.5.17** (2026-12-27). It is everything on master after `v1.5.16` (2026-12-18), on core 2.73.0 (quilt 398 ops across 55 files). User-facing notes are `.github/release-notes/v1.5.17.md`; the engineering summary is [docs/agents/release-history.md](release-history.md). The Kotlin preview at the same commit is prerelease `kmp-1.1.2-preview` (`versionName` 1.1.2-preview, desktop package version `1.1.2`, package `org.velta.kmp` installed beside the Tauri app): a GitHub prerelease carrying the minified arm64 APK plus Windows x64, Linux x64 and macOS Apple Silicon app zips (`--prerelease --latest=false`, so `/releases/latest` stays the Tauri release).
+
+**Unreleased on master:** master sits at the released Tauri 1.5.17, KMP 1.1.2-preview / desktop 1.1.2 and CLI 1.0.3 versions on core 2.73.0 (quilt 398 ops / 55 files — no version bump, no new release or `cli-v*` tag since 2026-12-27). Landed since v1.5.17: UnifiedPush wake jobs (`PushFetchJob`) on both Android shells with blocking fetch + post-fetch `last_push_ms` stamping on Tauri (Tauri #999, KMP #998); Tauri always-visible Nearby sender card keeping the 6-digit code visible plus sender-name-aware CLI/TUI receive prompts (#1005); `P`/`VeltaIcons.kt` icon consolidation 104 → 90 and Biticon MIT `qr`/`invite` glyph (#1027–#1039); `tools/rpc-screen-trace.mjs` + #799 measurement/audit docs (#1013) and Windows `rpc-methods-exist` path fix (#1014); Termux arm64 APT install doc hardening (#1001/#1007/#1009). Table in [docs/agents/release-history.md](release-history.md) ("Unreleased since v1.5.17"), dated rules in [docs/agents/agent-notes.md](agent-notes.md). The Velta CLI/TUI (`packages/velta-cli`) ships on its own `cli-v*` tags with self-update (`velta update`, `--rollback`) and package managers — details in `packages/velta-cli/README.md`.

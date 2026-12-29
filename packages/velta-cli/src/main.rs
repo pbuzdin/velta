@@ -53,6 +53,7 @@ fn real_main(cli: &Cli) -> Result<()> {
         &data_dir,
         &UnlockOptions {
             db_key_stdin: cli.db_key_stdin,
+            db_key_file: cli.db_key_file.clone(),
             interactive: !cli.no_prompt,
             desktop_profile: cli.desktop_profile,
         },
