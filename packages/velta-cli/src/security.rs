@@ -379,6 +379,219 @@ pub fn has_account_db(root: &Path) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Database key files
+// ---------------------------------------------------------------------------
+
+/// Longest key file we read: a key is 64 hex characters, optionally wrapped
+/// as `x'...'`, plus whitespace.
+const MAX_KEY_FILE: u64 = 4096;
+
+/// Per-user key file used when no OS keyring is available:
+/// `$XDG_CONFIG_HOME/velta/db.key` or `~/.config/velta/db.key` on Linux and
+/// the other Unixes, `~/Library/Application Support/velta/db.key` on macOS,
+/// `%APPDATA%\velta\db.key` on Windows. It lives in the config directory,
+/// not in the data dir, so copying or backing up a profile does not bundle
+/// the key with its databases. `None` when the directory cannot be located.
+pub fn default_keyfile_path() -> Option<PathBuf> {
+    #[cfg(not(target_os = "windows"))]
+    let home = || {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|h| h.is_absolute())
+    };
+    #[cfg(target_os = "windows")]
+    let dir = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    #[cfg(target_os = "macos")]
+    let dir = home().map(|h| h.join("Library/Application Support"));
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home().map(|h| h.join(".config")));
+    dir.map(|d| d.join("velta").join("db.key"))
+}
+
+/// How strictly a key file is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyFileCheck {
+    /// The per-user default `db.key`: a regular file, not a symlink, and on
+    /// Unix not readable or writable by group or others.
+    Private,
+    /// An explicit `--db-key-file`: systemd credentials, Docker secrets and
+    /// Kubernetes projected volumes may be symlinks and group-readable, so
+    /// only require that it can be read and holds a key.
+    Explicit,
+}
+
+// O_NOFOLLOW / O_NONBLOCK values, so no `libc` dependency is needed.
+#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
+const O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const O_NONBLOCK: i32 = 0x0004;
+
+#[cfg(unix)]
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-~".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Read a database key from a file.
+pub fn key_from_file(path: &Path, check: KeyFileCheck) -> Result<DbKey> {
+    #[cfg(not(unix))]
+    let _ = check;
+    let shown = sanitize_line(&path.display().to_string());
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NONBLOCK: never hang opening a FIFO named like a key file.
+        // O_NOFOLLOW: a private key file must not be a symlink.
+        let nofollow = if check == KeyFileCheck::Private {
+            O_NOFOLLOW
+        } else {
+            0
+        };
+        opts.custom_flags(nofollow | O_NONBLOCK);
+    }
+    let mut file = opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if check == KeyFileCheck::Private
+            && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return anyhow!("the database key file {shown} is a symlink; refusing to use it");
+        }
+        anyhow::Error::new(e).context(format!("reading the database key file {shown}"))
+    })?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("checking the database key file {shown}"))?;
+    if !meta.is_file() {
+        bail!("the database key file {shown} is not a regular file");
+    }
+    #[cfg(unix)]
+    if check == KeyFileCheck::Private {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            bail!(
+                "the database key file {shown} is readable by other users (mode {mode:04o}); \
+                 refusing to use it. Run: chmod 600 {}",
+                shell_quote(&shown)
+            );
+        }
+    }
+    let mut buf = Zeroizing::new(Vec::new());
+    (&mut file)
+        .take(MAX_KEY_FILE)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("reading the database key file {shown}"))?;
+    std::str::from_utf8(&buf)
+        .ok()
+        .and_then(DbKey::parse)
+        .ok_or_else(|| {
+            anyhow!("the database key file {shown} does not contain a 256-bit hex database key")
+        })
+}
+
+/// Does `path` exist? A symlink counts, even a dangling one.
+pub fn keyfile_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Save `key` to the per-user key file: a newly created parent directory gets
+/// mode 0700, the file mode 0600 on Unix. Never replaces an existing file,
+/// unless it already holds the same key.
+pub fn save_key_to_file(path: &Path, key: &DbKey) -> Result<()> {
+    use std::io::Write;
+    let shown = sanitize_line(&path.display().to_string());
+    if keyfile_exists(path) {
+        return existing_keyfile_matches(path, key);
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let shown_parent = sanitize_line(&parent.display().to_string());
+        let existed = parent.is_dir();
+        std::fs::create_dir_all(parent).with_context(|| format!("creating {shown_parent}"))?;
+        #[cfg(unix)]
+        if !existed {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("securing {shown_parent}"))?;
+        }
+        #[cfg(not(unix))]
+        let _ = existed;
+    }
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(O_NOFOLLOW);
+    }
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return existing_keyfile_matches(path, key);
+        }
+        Err(e) => return Err(e).with_context(|| format!("creating the database key file {shown}")),
+    };
+    let line = Zeroizing::new(format!("{}\n", key.hex()));
+    let written = file
+        .write_all(line.as_bytes())
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("writing the database key file {shown}"));
+    if written.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+fn existing_keyfile_matches(path: &Path, key: &DbKey) -> Result<()> {
+    let shown = sanitize_line(&path.display().to_string());
+    match key_from_file(path, KeyFileCheck::Private) {
+        Ok(existing) if existing.hex() == key.hex() => Ok(()),
+        _ => bail!("the database key file {shown} already exists; not overwriting it"),
+    }
+}
+
+/// A visible (not masked) line from the terminal, for yes/no questions.
+/// `Ok(None)` when no terminal is available.
+pub fn read_plain_line(prompt: &str) -> Result<Option<String>> {
+    use std::io::Write;
+    eprint!("{prompt}");
+    let _ = io::stderr().flush();
+    let mut line = String::new();
+    if io::stdin().is_terminal() {
+        io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .context("reading the answer")?;
+        return Ok(Some(line));
+    }
+    #[cfg(unix)]
+    if let Ok(tty) = File::open("/dev/tty") {
+        io::BufReader::new(tty)
+            .read_line(&mut line)
+            .context("reading the answer")?;
+        return Ok(Some(line));
+    }
+    Ok(None)
+}
+
+// ---------------------------------------------------------------------------
 // Profile lock probe
 // ---------------------------------------------------------------------------
 
@@ -578,5 +791,110 @@ mod tests {
         probe_profile_lock(dir.path()).unwrap();
         let f = File::open(dir.path().join(LOCKFILE_NAME)).unwrap();
         f.try_lock().expect("probe must release the lock");
+    }
+
+    #[test]
+    fn key_file_round_trip_and_private_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config/velta/db.key");
+        let key = DbKey::parse(&"AB".repeat(32)).unwrap();
+        assert!(!keyfile_exists(&path));
+        save_key_to_file(&path, &key).unwrap();
+        assert!(keyfile_exists(&path));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{}\n", key.hex())
+        );
+        let got = key_from_file(&path, KeyFileCheck::Private).unwrap();
+        assert_eq!(got.hex(), key.hex());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(path.parent().unwrap()), 0o700);
+        }
+        // Saving the same key again is fine; a different key never replaces it.
+        save_key_to_file(&path, &key).unwrap();
+        let other = DbKey::parse(&"cd".repeat(32)).unwrap();
+        let err = save_key_to_file(&path, &other).unwrap_err().to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(
+            key_from_file(&path, KeyFileCheck::Private).unwrap().hex(),
+            key.hex()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_key_file_refuses_loose_permissions_and_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.key");
+        let key = DbKey::parse(&"ab".repeat(32)).unwrap();
+        std::fs::write(&path, format!("{}\n", key.hex())).unwrap();
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = key_from_file(&path, KeyFileCheck::Private)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("chmod 600"), "{err}");
+        assert!(err.contains("0644"), "{err}");
+        // An explicit --db-key-file may be group-readable (Docker secrets, ...).
+        assert_eq!(
+            key_from_file(&path, KeyFileCheck::Explicit).unwrap().hex(),
+            key.hex()
+        );
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join("link.key");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let err = key_from_file(&link, KeyFileCheck::Private)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("symlink"), "{err}");
+        assert_eq!(
+            key_from_file(&link, KeyFileCheck::Explicit).unwrap().hex(),
+            key.hex()
+        );
+        // Saving never writes through an existing symlink.
+        let err = save_key_to_file(&link, &key).unwrap_err().to_string();
+        assert!(err.contains("already exists"), "{err}");
+
+        // Not a regular file.
+        let err = key_from_file(dir.path(), KeyFileCheck::Private)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn key_file_must_hold_a_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.key");
+        std::fs::write(&path, "hunter2\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let err = key_from_file(&path, KeyFileCheck::Explicit)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("256-bit hex"), "{err}");
+        assert!(!err.contains("hunter2"), "{err}");
+        let err = key_from_file(&dir.path().join("absent"), KeyFileCheck::Explicit)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("absent"), "{err}");
+    }
+
+    #[test]
+    fn default_keyfile_lives_in_the_config_dir_not_the_data_dir() {
+        if let Some(path) = default_keyfile_path() {
+            assert!(path.ends_with("velta/db.key"), "{}", path.display());
+            assert!(path.is_absolute(), "{}", path.display());
+            assert!(!path.to_string_lossy().contains("org.velta.cli"));
+        }
     }
 }
