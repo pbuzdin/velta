@@ -156,8 +156,8 @@ trips, so a change that adds one fails.
 
 | Path | Where | Size | Verdict |
 |---|---|---|---|
-| `get_webxdc_blob` | Tauri protocol handler, for every file a webxdc app loads (`webxdc_serve.rs`); KMP WebView (`WebxdcScreen.android.kt`); PWA for icons only, app files go through `readCoreFile` | whole archive files, base64, no cap | move off JSON on Tauri and KMP (#1012) |
-| `get_http_response` | app browser, downloading an `.xdc` (`app-browser.js`) | up to 32 MiB, base64 | move off JSON on Tauri; the PWA has no other path under its CSP (#1012) |
+| `get_webxdc_blob` | Tauri protocol handler, for every file a webxdc app loads (`webxdc_serve.rs`); KMP WebView (`WebxdcScreen.android.kt`); PWA for icons only, app files go through `readCoreFile` | whole archive files, base64, no cap | moved off JSON on Tauri and KMP (#1012): the shell reads the entry from the `.xdc` blob (`get_message` gives the path, a small JSON reply). Both fall back to the RPC for encrypted zip entries, unsupported compression and a missing blob path, and for `icon.png` / `icon.jpg` and the default icon, whose format and size checks stay in the core (Tauri also serves the default icon locally). PWA unchanged |
+| `get_http_response` | app browser, downloading an `.xdc` (`app-browser.js`) | up to 32 MiB, base64 (about 43 MB of JSON) | moved off JSON on Tauri (#1012): the `download_xdc_bytes` command returns raw bytes (`tauri::ipc::Response`), capped at 32 MiB, through the account proxy when one is set. **Known limit:** the PWA has no non-JSON GET path under its CSP, so it keeps `get_http_response` and still pays the base64 round trip |
 | `send_webxdc_realtime_data`, `WebxdcRealtimeData` | webxdc realtime | at most 128 KB as a byte array | keep: the core has no binary API for it |
 | `parse_vcard`, `make_vcard` | vCard cards, identity export | KB-scale | keep |
 | `fetch_link_preview` (Tauri command) | link previews | at most 512 KB as a data URL | keep, capped |
