@@ -1,6 +1,23 @@
 // app.js — Velta bootstrap: chat list, navigation, modals, PWA
 import { initListCollapse, WIDE_QUERY } from "./list-collapse.js";
 import { sendFailover, createFailoverLog, isStrictOn, SEND_STRICT_KEY } from "./relay-failover.js";
+import {
+  createRelayPoolState,
+  parseRelayPoolState,
+  serializeRelayPoolState,
+  recordKarmaSignal,
+  reconcilePool,
+  manualPromote,
+  manualToggle,
+  manualUnpin,
+  resetPoolKarma,
+  selectStatusBarSegments,
+  normAddr as normRelayPoolAddr,
+  domainOf as relayPoolDomainOf,
+  RELAY_POOL_STORAGE_PREFIX,
+  DRAIN_WINDOW_MS,
+  KEEPALIVE_WINDOW_MS,
+} from "./relay-pool.js";
 import { normalizeRelayProbe } from "./relay-probe.js";
 import { createCore } from "./transport.js";
 import { createNetWatch, NET_DEFAULTS } from "./net-watch.js";
@@ -1093,6 +1110,111 @@ let relayUpgradeTimer = null;
 let relaySegments = [];        // per-relay [{ domain, text, state }] — [] falls back to the combined view
 let relaySmtpState = null;     // "ok"/"connecting"/"down" from the HTML's Outgoing-messages dot (account-global)
 let relaySmtpVia = null;       // #79: addr the SMTP loop is bound to (core patch) — the real sending relay
+// #1056: local per-device smart relay pool (2 active + up to 8 standby).
+let relayPoolAccountId = null;
+let relayPoolState = null;
+let relayPoolLastResult = null;
+let relayPoolTimer = null;
+let relayPoolBusy = false;
+
+function relayPoolStorageKey(accountId) {
+  return `${RELAY_POOL_STORAGE_PREFIX}${accountId ?? "default"}`;
+}
+
+function loadRelayPoolState() {
+  const id = core.accountId ?? "default";
+  if (relayPoolState && relayPoolAccountId === id) return relayPoolState;
+  relayPoolAccountId = id;
+  relayPoolLastResult = null;
+  try {
+    const raw = localStorage.getItem(relayPoolStorageKey(id));
+    relayPoolState = raw ? parseRelayPoolState(raw) : createRelayPoolState(Date.now());
+  } catch {
+    relayPoolState = createRelayPoolState(Date.now());
+  }
+  return relayPoolState;
+}
+
+function saveRelayPoolState(st) {
+  relayPoolState = st;
+  const id = core.accountId ?? "default";
+  relayPoolAccountId = id;
+  try { localStorage.setItem(relayPoolStorageKey(id), serializeRelayPoolState(st)); } catch { /* quota/private mode */ }
+}
+
+async function applyRelayPoolActions(actions) {
+  if (!core.setTransportEnabled || !Array.isArray(actions) || !actions.length) return;
+  for (const act of actions) {
+    try {
+      await core.setTransportEnabled(act.addr, act.type === "enable");
+    } catch { /* best effort */ }
+  }
+}
+
+async function syncRelayPool(parsedSegs = null) {
+  if (relayPoolBusy || core.backend?.kind === "mock") return;
+  if (!core.listTransports || !core.listTransportStates || !core.setTransportEnabled) return;
+  const epoch = core.accountEpoch;
+  relayPoolBusy = true;
+  try {
+    const [transports, states] = await Promise.all([
+      core.listTransports(),
+      core.listTransportStates().catch(() => []),
+    ]);
+    if (!accountIsCurrent(epoch) || !Array.isArray(transports) || !transports.length) return;
+    const enabledByAddr = new Map();
+    for (const s of states || []) enabledByAddr.set(normRelayPoolAddr(s.addr), s.enabled !== false);
+    const segList = parsedSegs || relaySegments || [];
+    const segByDomain = new Map(segList.map(s => [relayPoolDomainOf(s.domain), s]));
+    const sendAddr = normRelayPoolAddr(state.account?.addr);
+    const now = Date.now();
+    const online = typeof navigator !== "undefined" ? navigator.onLine !== false : true;
+
+    const observations = transports.map(tr => {
+      const key = normRelayPoolAddr(tr.addr);
+      const dom = relayPoolDomainOf(tr.addr);
+      const seg = segByDomain.get(dom);
+      const probe = dom ? relayProbeCache.get(dom) : null;
+      const effState = seg ? relaySegmentDisplayState(seg.state, probe, now) : undefined;
+      return {
+        addr: tr.addr,
+        enabled: enabledByAddr.has(key) ? enabledByAddr.get(key) : true,
+        state: effState,
+        probeOk: probe && !probe.pending ? probe.ok : undefined,
+        sending: key === sendAddr,
+      };
+    });
+
+    let poolSt = loadRelayPoolState();
+    // Apply live health signals to active relays (respecting offline gating).
+    const activeSet = new Set(poolSt.activeAddrs);
+    const activeObs = observations.filter(o => activeSet.has(normRelayPoolAddr(o.addr)));
+    const allActiveFailing = activeObs.length >= 2 && activeObs.every(o => o.state === "down" || o.state === "offline" || o.state === "unreachable" || o.probeOk === false);
+    for (const o of activeObs) {
+      if (o.state === "ok" && o.probeOk !== false) {
+        poolSt = recordKarmaSignal(poolSt, o.addr, "uptime", now, { online, allActiveFailing });
+      } else if (o.state === "degraded" || o.state === "unreachable" || o.state === "offline" || o.state === "down" || o.state === "delayed") {
+        poolSt = recordKarmaSignal(poolSt, o.addr, o.state, now, { online, allActiveFailing });
+      }
+    }
+
+    const res = reconcilePool(poolSt, observations, now, { online });
+    saveRelayPoolState(res.state);
+    relayPoolLastResult = res;
+    if (res.swapped) {
+      diagnosticsSink.append("info", `relay-pool: swapped ${res.swapped.outAddr} -> ${res.swapped.inAddr} (${res.swapped.reason}${res.swapped.draining ? ", draining" : ""})`);
+    }
+    if (res.actions.length) {
+      await applyRelayPoolActions(res.actions);
+    }
+    clearTimeout(relayPoolTimer);
+    if (res.drainingAddrs.length || res.keepaliveAddrs.length) {
+      relayPoolTimer = setTimeout(() => syncRelayPool(), Math.min(DRAIN_WINDOW_MS, KEEPALIVE_WINDOW_MS) + 500);
+    }
+  } catch { /* best effort */ } finally {
+    relayPoolBusy = false;
+  }
+}
 // New-connection reachability per relay domain. The core's dot only reflects
 // the LAST session state: while an established IMAP session survives, the
 // dot stays green even when the relay refuses new connections (seen live:
@@ -1297,6 +1419,7 @@ async function refreshRelayStatusInner() {
       relaySmtpState = parsed.smtpState;
       relaySmtpVia = parsed.smtpVia;
       scheduleRelayProbes(relaySegments);
+      await syncRelayPool(relaySegments);
       renderRelayLine();
     }
   } catch { /* per-relay view unavailable */ }
@@ -1395,7 +1518,13 @@ function renderRelayLine() {
     if (failover && isSendRelay(s)) return `${base} — ${t("Sending via {via} — {failed} failed", failover)}`;
     return base;
   };
-  el.replaceChildren(...segs.map((s, i) => {
+  // #1056: cap status bar to the 2 active relays; standby relays ride the +N badge.
+  const barSlice = selectStatusBarSegments(segs, relayState === "local" ? null : relayPoolLastResult);
+  const barSegs = barSlice.segments.length ? barSlice.segments : segs.slice(0, 2);
+  const standbyCount = relayState === "local" ? 0 : barSlice.standbyCount;
+  const standbyLabel = standbyCount > 0 ? t("+{count} standby", { count: standbyCount }) : "";
+
+  el.replaceChildren(...barSegs.map((s) => {
     const seg = document.createElement("span");
     seg.className = "relay-seg";
     seg.dataset.state = s.state;
@@ -1406,18 +1535,29 @@ function renderRelayLine() {
   el.dataset.state = relayState;
   if (relaySending && relayState !== "local") el.setAttribute("data-sending", "");
   else el.removeAttribute("data-sending");
-  el.title = title;
-  el.setAttribute("aria-label", title);
+  const fullTitle = standbyLabel ? `${title} (${standbyLabel})` : title;
+  el.title = fullTitle;
+  el.setAttribute("aria-label", fullTitle);
 
-  // Detail chips (hover / pull-down reveal): one chip per relay-line segment,
+  const standbyEl = document.getElementById("relay-standby");
+  if (standbyEl) {
+    if (standbyCount > 0) {
+      standbyEl.hidden = false;
+      standbyEl.textContent = `+${standbyCount}`;
+      standbyEl.title = standbyLabel;
+      standbyEl.setAttribute("aria-label", standbyLabel);
+    } else {
+      standbyEl.hidden = true;
+    }
+  }
+
+  // Detail chips (hover / pull-down reveal): one chip per active relay-line segment,
   // equal widths so each chip sits above its own segment — masked domain plus
-  // the quota percent ("cha*.uk · 55%"). The send relay carries an envelope
-  // colored by SMTP-loop health (green ok, amber retrying, red broken, grey
-  // = old core without the #79 patch). The unmasked domain, status and full
-  // quota line ride the title tooltip.
+  // the quota percent ("cha*.uk · 55%"), plus a compact +N standby pill when
+  // standby relays exist.
   const detail = document.getElementById("relay-detail");
   if (detail) {
-    detail.replaceChildren(...segs.map(s => {
+    const chips = barSegs.map(s => {
       const chip = document.createElement("span");
       chip.className = "relay-detail-chip";
       chip.dataset.state = s.state;
@@ -1450,7 +1590,15 @@ function renderRelayLine() {
       chip.append(label);
       chip.title = `${segTitle(s)}${s.quota ? ` · ${s.quota}` : ""}${isSendRelay(s) && relaySendErrorState.active ? " · " + t("sending delayed, retrying") : ""}`;
       return chip;
-    }));
+    });
+    if (standbyCount > 0) {
+      const sb = document.createElement("span");
+      sb.className = "relay-detail-chip relay-standby-chip";
+      sb.textContent = `+${standbyCount}`;
+      sb.title = standbyLabel;
+      chips.push(sb);
+    }
+    detail.replaceChildren(...chips);
   }
 }
 
@@ -1524,9 +1672,15 @@ core.addEventListener?.("send-activity", e => {
   relaySending = !!e.detail?.sending;
   renderRelayLine();
 });
+document.getElementById("relay-standby")?.addEventListener("click", () => openRelaysModal());
 core.addEventListener?.("smtp-message-sent", () => {
   // #102: a send got through — the delayed state did its job.
   if (relaySendErrorState.clear()) renderRelayLine();
+  // #1056: reward the sending relay's local pool karma on clean send.
+  const sentAddr = relaySmtpVia || state.account?.addr;
+  if (sentAddr && core.backend?.kind !== "mock") {
+    saveRelayPoolState(recordKarmaSignal(loadRelayPoolState(), sentAddr, "send_ok", Date.now()));
+  }
 });
 renderRelayLine();
 // #682: the boot relay refresh (get_connectivity + get_connectivity_html)
@@ -8209,6 +8363,7 @@ async function openRelaysModal() {
   body.innerHTML = `
     <div data-list><div class="p2p-hint" style="opacity:.6">${escapeHtml(t("Loading…"))}</div></div>
     <div style="margin-top:10px"><button type="button" class="btn-text" data-add>${escapeHtml(t("Add relay…"))}</button></div>
+    <div class="relay-auto"><label><input type="checkbox" data-smart-pool aria-describedby="relay-pool-hint"><span>${escapeHtml(t("Smart relay pool (2 active)"))}</span></label><p id="relay-pool-hint" class="relay-auto-hint">${escapeHtml(t("Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device."))}</p></div>
     <div class="relay-auto"><label><input type="checkbox" data-send-strict aria-describedby="relay-strict-hint"><span>${escapeHtml(t("Only send via the pinned relay"))}</span></label><p id="relay-strict-hint" class="relay-auto-hint">${escapeHtml(t("No fallback: if the pinned relay fails, messages wait for it. Receiving still uses every relay. Applies to this device."))}</p></div>
     <div class="relay-auto"><label><input type="checkbox" data-auto-add><span>${escapeHtml(t("Add relays automatically"))}</span></label><p class="relay-auto-hint">${escapeHtml(t("Velta may onboard extra relays by itself so mail keeps flowing. Off — you pick the relays."))}</p></div>
     <div class="relay-legend" aria-hidden="true"><span class="relay-pair"><span class="relay-flag">C</span><span>${escapeHtml(t("calls (TURN)"))}</span></span><span class="relay-pair"><span class="relay-flag">I</span><span>${escapeHtml(t("iroh transfers"))}</span></span><span class="relay-pair"><span class="relay-flag">P</span><span>${escapeHtml(t("push notifications"))}</span></span><span class="relay-pair"><span class="relay-flag">D</span><span>${escapeHtml(t("instant delivery"))}</span></span><span class="relay-pair"><span class="relay-flag">W</span><span>${escapeHtml(t("web endpoints"))}</span></span><span class="relay-pair"><span class="relay-dot"></span><span>${escapeHtml(t("offered by the relay"))}</span></span></div>`;
@@ -8218,6 +8373,17 @@ async function openRelaysModal() {
   // VENDORISSUES #23: automatic relay onboarding is opt-in — upstream core
   // enables it in init_transports, the Velta quilt flip defaults it off.
   // The checkbox mirrors core Config::Autorelay ("1" = on, null/"0" = off).
+  const poolEl = body.querySelector("[data-smart-pool]");
+  if (poolEl) {
+    poolEl.checked = loadRelayPoolState().enabled !== false;
+    poolEl.addEventListener("change", async () => {
+      const nextSt = { ...loadRelayPoolState(), enabled: poolEl.checked };
+      saveRelayPoolState(nextSt);
+      await syncRelayPool();
+      renderRelayLine();
+      refresh();
+    });
+  }
   const autoEl = body.querySelector("[data-auto-add]");
   core.getConfig("autorelay").then(v => {
     if (accountIsCurrent(epoch)) autoEl.checked = String(v) === "1";
@@ -8346,7 +8512,39 @@ async function openRelaysModal() {
       empty.textContent = t("No relays configured.");
       listEl.appendChild(empty);
     }
-    for (const tr of transports) {
+    const poolSt = loadRelayPoolState();
+    const activePoolSet = new Set(poolSt.activeAddrs);
+    const nowPool = Date.now();
+    const showPoolGroups = poolSt.enabled && transports.length > 2;
+    const orderedTransports = showPoolGroups
+      ? [
+          ...transports.filter(tr => activePoolSet.has(normRelayPoolAddr(tr.addr))),
+          ...transports.filter(tr => !activePoolSet.has(normRelayPoolAddr(tr.addr))),
+        ]
+      : transports;
+    let renderedActiveHdr = false;
+    let renderedStandbyHdr = false;
+    for (const tr of orderedTransports) {
+      const trKey = normRelayPoolAddr(tr.addr);
+      const poolEntry = poolSt.relays[trKey] || null;
+      const isPoolActive = activePoolSet.has(trKey);
+      const isPoolDraining = !isPoolActive && poolEntry?.drainingUntil != null && nowPool < poolEntry.drainingUntil;
+      const isPoolKeepalive = !isPoolActive && poolEntry?.keepaliveUntil != null && nowPool < poolEntry.keepaliveUntil;
+      if (showPoolGroups) {
+        if (isPoolActive && !renderedActiveHdr) {
+          renderedActiveHdr = true;
+          const hdr = document.createElement("div");
+          hdr.className = "relay-section-hdr";
+          hdr.textContent = t("Active relays");
+          listEl.appendChild(hdr);
+        } else if (!isPoolActive && !renderedStandbyHdr) {
+          renderedStandbyHdr = true;
+          const hdr = document.createElement("div");
+          hdr.className = "relay-section-hdr";
+          hdr.textContent = t("Standby relays");
+          listEl.appendChild(hdr);
+        }
+      }
       const row = document.createElement("div");
       const primary = state.account && tr.addr === state.account.addr;
       // Velta #24 (#189): paused relay — dimmed card, off chip, toggle.
@@ -8369,9 +8567,17 @@ async function openRelaysModal() {
         : isVia && failedOver
           ? ` <span class="relay-sending">${escapeHtml(t("· sending (failover)"))}</span>`
           : "";
-      const karma = karmaByAddr.get((tr.addr || "").toLowerCase());
+      const coreKarma = karmaByAddr.get((tr.addr || "").toLowerCase());
+      const localKarma = poolEntry && poolEntry.karma !== 0 ? Math.round(poolEntry.karma) : null;
+      const karma = coreKarma ?? localKarma;
       const karmaText = karma == null ? "" : karma > 0 ? "+" + karma : String(karma);
       const karmaMark = karma == null ? "" : ` <span class="relay-karma" aria-label="${escapeHtml(t("Relay score {score} over the last 10 hours on this network", { score: karmaText }))}">${escapeHtml(karmaText)}</span>`;
+      const poolRoleText = !showPoolGroups ? ""
+        : isPoolDraining ? t("draining")
+        : isPoolKeepalive ? t("keepalive")
+        : isPoolActive ? (poolEntry?.pinned ? t("active · pinned") : t("active"))
+        : t("standby");
+      const poolRoleMark = poolRoleText ? ` <span class="relay-pool-chip" data-role="${isPoolActive ? "active" : "standby"}">${escapeHtml(poolRoleText)}</span>` : "";
       const offMark = relayOn ? "" : ` <span class="relay-off-chip">${escapeHtml(t("off"))}</span>`;
       const lastErr = lastErrByAddr.get((tr.addr || "").toLowerCase());
       const lastErrHtml = lastErr ? `<div class="relay-row-status">${escapeHtml(lastErr)}</div>` : "";
@@ -8379,12 +8585,12 @@ async function openRelaysModal() {
       if (!relayOn) row.classList.add("relay-off");
       row.innerHTML = `
         <div class="relay-line">
-          <span class="relay-addr">${escapeHtml(tr.addr)}${sendMark}${karmaMark}${offMark}${hint}</span>
+          <span class="relay-addr">${escapeHtml(tr.addr)}${sendMark}${karmaMark}${poolRoleMark}${offMark}${hint}</span>
           <span class="relay-flags">${relayFlagsHtml(tr.addr, metaByAddr?.[tr.addr] || null)}</span>
         </div>
         ${lastErrHtml}
         ${relayDetailsHtml(metaByAddr?.[tr.addr] || null, st?.quota)}
-        <div class="relay-actions">${primary ? demote : `<button type="button" class="btn-text" data-sendvia>${escapeHtml(t("Use for sending"))}</button>`}${core.setTransportEnabled ? `<button type="button" class="btn-text" data-toggle>${escapeHtml(relayOn ? t("Disable") : t("Enable"))}</button>` : ""}<button type="button" class="btn-text" data-remove style="color:var(--danger)">${escapeHtml(t("Remove"))}</button></div>`;
+        <div class="relay-actions">${primary ? demote : `<button type="button" class="btn-text" data-sendvia>${escapeHtml(t("Use for sending"))}</button>`}${showPoolGroups && !isPoolActive ? `<button type="button" class="btn-text" data-promote>${escapeHtml(t("Promote"))}</button>` : (showPoolGroups && poolEntry?.pinned ? `<button type="button" class="btn-text" data-unpin>${escapeHtml(t("Unpin"))}</button>` : "")}${core.setTransportEnabled ? `<button type="button" class="btn-text" data-toggle>${escapeHtml(relayOn ? t("Disable") : t("Enable"))}</button>` : ""}<button type="button" class="btn-text" data-remove style="color:var(--danger)">${escapeHtml(t("Remove"))}</button></div>`;
       // W flag: probe the relay's C3 endpoints (probeC3Relay). In the Tauri
       // shells the probe runs in Rust without a browser Origin (relays gate
       // browser origins); in the PWA it is the browser's own WebSocket, i.e.
@@ -8454,12 +8660,38 @@ async function openRelaysModal() {
       });
       // Velta #24 (#189): pause/resume. Sends exclude a paused relay
       // immediately; fetch skips it at the next IO start.
+      row.querySelector("[data-promote]")?.addEventListener("click", async () => {
+        try {
+          const obs = transports.map(x => ({ addr: x.addr, enabled: stateByAddr.get(x.addr) !== false }));
+          const res = manualPromote(loadRelayPoolState(), tr.addr, obs, Date.now());
+          saveRelayPoolState(res.state);
+          relayPoolLastResult = res;
+          await applyRelayPoolActions(res.actions);
+          toast(t("Relay promoted to active"));
+          renderRelayLine();
+        } catch (err) {
+          toast(String(err?.message || err));
+        }
+        refresh();
+      });
+      row.querySelector("[data-unpin]")?.addEventListener("click", async () => {
+        saveRelayPoolState(manualUnpin(loadRelayPoolState(), tr.addr));
+        await syncRelayPool();
+        renderRelayLine();
+        refresh();
+      });
       row.querySelector("[data-toggle]")?.addEventListener("click", async () => {
         try {
           await core.setTransportEnabled(tr.addr, !relayOn);
+          const obs = transports.map(x => ({ addr: x.addr, enabled: x.addr === tr.addr ? !relayOn : stateByAddr.get(x.addr) !== false }));
+          const res = manualToggle(loadRelayPoolState(), tr.addr, !relayOn, obs, Date.now());
+          saveRelayPoolState(res.state);
+          relayPoolLastResult = res;
+          await applyRelayPoolActions(res.actions);
           toast(relayOn
             ? t("Relay paused — it stops sending and fetching (fetch stops at the next reconnect)")
             : t("Relay resumed"));
+          renderRelayLine();
         } catch (err) {
           toast(String(err?.message || err));
         }
@@ -8481,6 +8713,7 @@ async function openRelaysModal() {
       reset.addEventListener("click", async () => {
         try {
           await core.resetRelayKarma();
+          saveRelayPoolState(resetPoolKarma(loadRelayPoolState(), Date.now()));
           toast(t("Relay scores cleared"));
           refresh();
         } catch (err) {
