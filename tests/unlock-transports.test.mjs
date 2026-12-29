@@ -17,12 +17,18 @@ const body = (src, head) => {
   return src.slice(from, src.indexOf("\n}\n", from));
 };
 
-test("boot_transports uses the app handle and boots proxy, then WebSocket", () => {
+test("boot_transports boots WebSocket transport before proxy so saved velta-ws URL is never cleared and started direct", () => {
   const boots = body(sidecar, "async fn boot_transports(app: &tauri::AppHandle)");
   const host = boots.indexOf("Host::from_app(app)");
   const proxy = boots.indexOf("crate::proxy::boot_now(&host)");
   const ws = boots.indexOf("crate::ws_transport::boot_now(&host)");
-  assert.ok(host > 0 && proxy > host && ws > proxy);
+  assert.ok(host > 0 && ws > host && proxy > ws, "ws_transport::boot_now must run before proxy::boot_now");
+  assert.equal(
+    boots.split("crate::proxy::boot_now(&host)").length - 1,
+    1,
+    "one proxy::boot_now after ws_transport::boot_now, not a pre-WS pass that clears proxy and restarts IO direct"
+  );
+  assert.doesNotMatch(boots, /#\[cfg\(windows\)\]\s*crate::proxy::boot_now/);
   assert.match(boots, /timeout\(TRANSPORT_BOOT_TIMEOUT, boots\)/);
 });
 

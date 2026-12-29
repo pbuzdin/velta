@@ -146,11 +146,15 @@ fn send_db_key(stdin: &mut impl std::io::Write, key: Option<&str>) -> std::io::R
 pub(crate) async fn boot_transports(app: &tauri::AppHandle) {
     let host = Host::from_app(app);
     let boots = async {
-        crate::proxy::boot_now(&host).await;
+        // WebSocket transport first: it sets WS_PROXY_URL synchronously before
+        // publishing its local proxy. Running proxy::boot_now first saw
+        // desired=None with ours==true for the saved velta-ws proxy_url, so it
+        // cleared proxy_url/proxy_enabled and called restart_io (stop_io then
+        // start_io on every configured account): a direct connection to the
+        // mail relay on every Windows launch before the WS proxy was applied.
         crate::ws_transport::boot_now(&host).await;
-        // The WebSocket transport publishes its local proxy while it boots;
-        // write it into the profiles too.
-        #[cfg(windows)]
+        // Now write the published WS proxy (or selected SOCKS5 proxy, or clear
+        // a stale own proxy only when both are off) into the profiles and wait.
         crate::proxy::boot_now(&host).await;
     };
     if tokio::time::timeout(TRANSPORT_BOOT_TIMEOUT, boots).await.is_err() {
