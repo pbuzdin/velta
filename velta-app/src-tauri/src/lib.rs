@@ -2457,7 +2457,13 @@ fn scoped_accounts_path(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, S
     // SIBLING of accounts/ and holds picked attachments pre-send, so
     // read_media_bytes must reach it. Canonical on both sides: Windows paths
     // carry a \\?\ prefix the base dirs don't (path_contained strips it).
-    if !path_contained(&media_roots(app)?, &canon) {
+    let local = canonical_dir(
+        app.path()
+            .resolve(".", tauri::path::BaseDirectory::AppLocalData)
+            .map_err(|e| e.to_string())?,
+    );
+    let accounts = canonical_dir(accounts_dir(app));
+    if !path_in_media_scope(&local, &accounts, &canon) {
         return Err("path outside the media directories".into());
     }
     // Strip the \\?\ prefix before returning: paths handed to the frontend
