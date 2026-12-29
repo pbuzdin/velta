@@ -412,11 +412,19 @@ fn require_space(dir: &std::path::Path, bytes: u64) -> Result<()> {
     Ok(())
 }
 
-/// Removes `partial-*` files left in the blobs tree by a crash (a kill while
-/// a transfer was mid-flight; an in-transfer abandon removes its own partial
-/// via [`FileRx::discard`], but that never runs after a hard exit). At
-/// startup no transfer can be live, so every partial on disk is trash.
-/// Finished blobs are named `<id>_<name>` and are never touched.
+/// Partial staging files are `partial-<id>` / `partial-<node>-<id>`; transfer
+/// ids pass `is_safe_transfer_id`, which never allows a `.` (dot). Finished
+/// files carry a dot extension or an `f-` prefix and never match this.
+fn is_partial_file_name(name: &str) -> bool {
+    name.starts_with("partial-") && !name.contains('.')
+}
+
+/// Removes orphaned partial files left in the blobs tree by a crash (a kill
+/// while a transfer was mid-flight; an in-transfer abandon removes its own
+/// partial via [`FileRx::discard`], but that never runs after a hard exit).
+/// At startup no transfer can be live, so partials on disk are trash. A
+/// finished blob whose user file name started with `partial-` (received from
+/// a peer) must never be swept: sweep only dot-free partial names.
 fn sweep_orphan_partials(blobs_dir: &std::path::Path) {
     fn sweep(dir: &std::path::Path) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -424,7 +432,7 @@ fn sweep_orphan_partials(blobs_dir: &std::path::Path) {
             if path.is_file()
                 && path
                     .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("partial-"))
+                    .is_some_and(|n| is_partial_file_name(&n.to_string_lossy()))
             {
                 let _ = std::fs::remove_file(&path);
             }
@@ -2830,10 +2838,12 @@ impl P2p {
             }
         };
         // unique_path + rename under one lock: two seals finishing at once
-        // must not pick the same free name.
+        // must not pick the same free name. Disk names start with `f-` so a
+        // peer-chosen file name starting with `partial-` can never make a
+        // finished blob look like a staging partial at startup sweep.
         let final_path = {
             let _naming = self.rx_naming.lock().unwrap();
-            let final_path = unique_path(&t.dir, &t.name);
+            let final_path = unique_path(&t.dir, &format!("f-{id}_{}", t.name));
             if std::fs::rename(&t.partial, &final_path).is_err() {
                 drop(_naming);
                 self.rx_finishing.lock().unwrap().remove(&(node_id, id.clone()));
@@ -2843,10 +2853,8 @@ impl P2p {
             }
             final_path
         };
-        let display = final_path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| t.name.clone());
+        // UI sees the clean peer file name, not the on-disk `f-<id>_` prefix.
+        let display = t.name.clone();
         {
             let mut inner = self.inner.lock().unwrap();
             if let Some(peer) = inner.peers.get_mut(&node_id) {
@@ -5406,15 +5414,12 @@ impl P2p {
                     }));
                     return;
                 }
-                let final_path = unique_path(&t.dir, &t.name);
+                let final_path = unique_path(&t.dir, &format!("f-{id}_{}", t.name));
                 if std::fs::rename(&t.partial, &final_path).is_err() {
                     let _ = std::fs::remove_file(&t.partial);
                     return;
                 }
-                let display = final_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| t.name.clone());
+                let display = t.name.clone();
                 let (ts_eff, name) = {
                     let mut guard = self.inner.lock().unwrap();
                     let inner = &mut *guard;
@@ -6283,7 +6288,15 @@ mod tests {
         assert!(matches!(frames.try_recv(), Ok(Frame::Ack { .. })));
         assert!(matches!(frames2.try_recv(), Ok(Frame::Ack { .. })));
         assert!(!engine.rx_finishing(&a, "s1"));
-        assert_eq!(std::fs::read(engine.blobs_dir.join(a.to_string()).join("s.txt")).unwrap(), b"abcd");
+        let stored_bytes = |peer: NodeId| {
+            let dir = engine.blobs_dir.join(peer.to_string());
+            let files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file()).collect();
+            assert_eq!(files.len(), 1, "one finished file in the peer blob dir");
+            let p = files[0].path();
+            assert!(p.file_name().unwrap().to_string_lossy().starts_with("f-"), "on-disk name carries non-partial prefix");
+            std::fs::read(p).unwrap()
+        };
+        assert_eq!(stored_bytes(a), b"abcd");
 
         // The live path: spawn, then the Ack arrives once the seal is done.
         let b = fake_node_id();
@@ -6295,7 +6308,7 @@ mod tests {
         engine.spawn_file_end(b, "s2".into(), &tx);
         let ack = tokio::time::timeout(Duration::from_secs(10), frames.recv()).await.unwrap();
         assert!(matches!(ack, Some(Frame::Ack { ref id }) if id == "s2"));
-        assert_eq!(std::fs::read(engine.blobs_dir.join(b.to_string()).join("t.txt")).unwrap(), b"xyz");
+        assert_eq!(stored_bytes(b), b"xyz");
 
         // A short file still fails and leaves nothing behind.
         engine.handle_frame(b, Frame::FileBegin {
@@ -6339,7 +6352,12 @@ mod tests {
         engine.handle_frame(b, end(), &tx);
         assert!(engine.rx_files.lock().unwrap().is_empty());
 
-        let read = |n: NodeId| std::fs::read(engine.blobs_dir.join(n.to_string()).join("f.txt")).unwrap();
+        let read = |n: NodeId| {
+            let dir = engine.blobs_dir.join(n.to_string());
+            let files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file()).collect();
+            assert_eq!(files.len(), 1);
+            std::fs::read(files[0].path()).unwrap()
+        };
         assert_eq!(read(a), b"AAAAA");
         assert_eq!(read(b), b"BBB");
 
@@ -8524,6 +8542,49 @@ mod tests {
         assert!(err.contains("not enough free space"), "{err}");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn received_file_with_partial_prefix_name_survives_restart() {
+        let (alice, alice_rx) = start("partial-name-a").await;
+        let tag = "partial-name-b";
+        let dir_b = temp_dir(tag);
+        let blobs_b = temp_dir(&format!("{tag}-blobs"));
+        let (btx, bob_rx) = std_mpsc::channel();
+        let bob = P2p::start(dir_b.clone(), blobs_b.clone(), Sink::Test(btx)).await.unwrap();
+        bob.set_name("bob".into()).unwrap();
+        pair(&alice, &alice_rx, &bob).await;
+        let aid = alice.node_id().to_string();
+        let bid = bob.node_id().to_string();
+        let (ap, adata) = write_blob(&alice, "src.bin", 40_000);
+        alice.send_file(&bid, &ap, "partial-report.txt", "").unwrap();
+        let on_bob = wait_for(&bob_rx, 30, |e| e["kind"] == "message" && e["file"]["name"] == "partial-report.txt");
+        assert_eq!(on_bob["file"]["name"], "partial-report.txt", "clean display name, no on-disk prefix");
+        wait_for(&alice_rx, 10, |e| e["kind"] == "file-progress" && e["done"] == true);
+
+        bob.close().await;
+        drop(bob);
+        drop(bob_rx);
+
+        let (btx2, _bob_rx2) = std_mpsc::channel();
+        let bob2 = P2p::start(dir_b.clone(), blobs_b.clone(), Sink::Test(btx2)).await.unwrap();
+        let view = bob2.messages(&aid, 50).unwrap();
+        assert_eq!(view.len(), 1, "message row still present");
+        assert_eq!(view[0]["file"]["name"], "partial-report.txt");
+        let path = view[0]["file"]["path"].as_str().unwrap();
+        assert!(std::path::Path::new(path).is_file(), "finished blob file still on disk after restart");
+        assert_eq!(std::fs::read(path).unwrap(), adata);
+        bob2.close().await;
+    }
+
+    #[test]
+    fn partial_file_name_filter_only_matches_dot_free_staging_names() {
+        assert!(is_partial_file_name("partial-abc123"));
+        assert!(is_partial_file_name("partial-a1b2-abc-DEF_9"));
+        assert!(!is_partial_file_name("partial-report.txt"));
+        assert!(!is_partial_file_name("partial-.hidden"));
+        assert!(!is_partial_file_name("partial-archive.tar.gz"));
+        assert!(!is_partial_file_name("f-partial-report.txt"));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_crash_orphaned_partial_is_swept_at_start() {
         // #606: only an in-transfer abandon removes a partial
@@ -8538,12 +8599,18 @@ mod tests {
         std::fs::write(peer_dir.join("partial-deadbeef-crash"), b"junk").unwrap();
         std::fs::write(blobs.join("partial-root"), b"junk").unwrap();
         std::fs::write(peer_dir.join("1234_kept.bin"), b"keep").unwrap();
+        std::fs::write(peer_dir.join("partial-report.txt"), b"legacy finished").unwrap();
         let (tx, _rx) = std_mpsc::channel();
         let a = P2p::start(temp_dir(tag), blobs.clone(), Sink::Test(tx)).await.unwrap();
         assert!(!peer_dir.join("partial-crash").exists(), "1:1 orphan partial swept");
         assert!(!peer_dir.join("partial-deadbeef-crash").exists(), "group orphan partial swept");
         assert!(!blobs.join("partial-root").exists(), "root-level stray swept");
         assert_eq!(std::fs::read(peer_dir.join("1234_kept.bin")).unwrap(), b"keep", "finished blob survives");
+        assert_eq!(
+            std::fs::read(peer_dir.join("partial-report.txt")).unwrap(),
+            b"legacy finished",
+            "a dot-bearing file name starting with partial- is never swept"
+        );
         a.close().await;
     }
 
