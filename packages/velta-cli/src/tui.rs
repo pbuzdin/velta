@@ -20,7 +20,9 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Widget, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Widget, Wrap,
+};
 use ratatui::Terminal;
 use std::path::{Path, PathBuf};
 
@@ -299,7 +301,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
     };
 
     install_panic_hook();
-    let mouse_on = !cli.no_mouse;
+    let mouse_on = !cli.no_mouse();
     let (guard, mut term) = TerminalGuard::enter(mouse_on)?;
     client.accounts.start_io().await;
 
@@ -329,7 +331,7 @@ pub async fn run(cli: &Cli, client: &mut Client) -> Result<()> {
         quit: false,
         pending_send: None,
         layout: match cli.command {
-            crate::cli::Command::Tui { layout } => layout,
+            crate::cli::Command::Tui { layout, .. } => layout,
             _ => LayoutMode::Auto,
         },
         width: term.size().map(|s| s.width).unwrap_or(SPLIT_MIN_WIDTH),
@@ -598,6 +600,7 @@ fn draw_onboard(f: &mut ratatui::Frame, ob: &Onboard) {
     f.render_widget(Block::default().style(theme_base()), f.area());
     let block = Block::default()
         .borders(Borders::ALL)
+        .padding(Padding::horizontal(1))
         .title(Span::styled(" Velta · new account ", theme_focus_border()))
         .style(theme_base())
         .border_style(theme_dim());
@@ -2549,6 +2552,7 @@ fn draw_receive_overlay(f: &mut ratatui::Frame, ui: &ReceiveUi) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
+        .padding(Padding::horizontal(1))
         .title(title)
         .style(theme_base())
         .border_style(theme_focus_border());
@@ -2794,7 +2798,10 @@ fn tui_areas(area: Rect, shown_lines: usize, layout: PaneLayout, focus: Focus) -
 
 /// Geometry for the layout `app` is showing right now.
 fn app_areas(app: &App, area: Rect) -> TuiAreas {
-    let composer_width = area.width.saturating_sub(2);
+    let composer_width = tui_areas(area, 0, app.pane_layout(), app.focus)
+        .composer
+        .width
+        .saturating_sub(4);
     let shown_lines = composer_rows(&app.composer, composer_width.max(1)).min(COMPOSER_LINES);
     tui_areas(area, shown_lines, app.pane_layout(), app.focus)
 }
@@ -3059,6 +3066,7 @@ fn draw_invite_qr(f: &mut ratatui::Frame, qr_blocks: &str, qr_text: &str) {
     f.render_widget(Block::default().style(theme_base()), area);
     let block = Block::default()
         .borders(Borders::ALL)
+        .padding(Padding::horizontal(1))
         .title(" Invite QR (Esc/Enter closes) ")
         .style(theme_base())
         .border_style(theme_focus_border());
@@ -3112,24 +3120,33 @@ fn about_lines() -> Vec<Line<'static>> {
     ]
 }
 
-async fn about_overlay(term: &mut Term) -> Result<bool> {
-    wait_modal_close(term, |f| {
-        let area = f.area();
-        let lines = about_lines();
-        let rect = popup_rect(area, 62, lines.len() as u16 + 2);
-        Clear.render(rect, f.buffer_mut());
-        f.render_widget(
-            Paragraph::new(lines).style(theme_base()).block(
+fn draw_about(f: &mut ratatui::Frame) {
+    let area = f.area();
+    let lines = about_lines();
+    let inner_w = area.width.min(64).saturating_sub(4).max(1);
+    let needed = Paragraph::new(lines.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(inner_w);
+    let rect = popup_rect(area, 64, (needed as u16).saturating_add(2));
+    Clear.render(rect, f.buffer_mut());
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(theme_base())
+            .wrap(Wrap { trim: false })
+            .block(
                 Block::default()
                     .borders(Borders::ALL)
+                    .padding(Padding::horizontal(1))
                     .title(" Velta · Welcome ")
                     .style(theme_base())
                     .border_style(theme_focus_border()),
             ),
-            rect,
-        );
-    })
-    .await
+        rect,
+    );
+}
+
+async fn about_overlay(term: &mut Term) -> Result<bool> {
+    wait_modal_close(term, draw_about).await
 }
 
 /// Bottom hotkey bar: ALWAYS shows keys for the current focus — `app.status`
@@ -3142,11 +3159,14 @@ fn hotkey_line(app: &App, width: u16) -> String {
             "Esc / p close preview  ? help  q quit".into()
         };
     }
+    let read_only = selected_chat(app).is_some_and(|c| !c.can_send);
     if width < 40 {
         return match app.focus {
             Focus::Compose => "Enter send  Esc back".into(),
             Focus::Chats => "Enter open  ? help  q quit".into(),
+            Focus::Timeline if app.single_pane() && read_only => "Esc chats  ? help".into(),
             Focus::Timeline if app.single_pane() => "Esc chats  i write  ? help".into(),
+            Focus::Timeline if read_only => "? help  q quit".into(),
             Focus::Timeline => "i write  ? help  q quit".into(),
         };
     }
@@ -3154,16 +3174,27 @@ fn hotkey_line(app: &App, width: u16) -> String {
         return match app.focus {
             Focus::Compose => "Enter send  Esc back  Ctrl+C quit".into(),
             Focus::Chats => "\u{2191}\u{2193} select  Enter open  P receive  ? help  q quit".into(),
+            Focus::Timeline if app.single_pane() && read_only => "Esc chats  ? help".into(),
             Focus::Timeline if app.single_pane() => "Esc chats  i write  R reply  ? help".into(),
+            Focus::Timeline if read_only => "? help  q quit".into(),
             Focus::Timeline => "i write  R reply  ? help".into(),
         };
     }
     match app.focus {
         Focus::Compose => "Enter send  Esc back  @ mention  / commands  Ctrl+C quit".into(),
+        Focus::Chats if read_only => {
+            "j/k move  / cmds  L layout  P receive  ? help  q quit".into()
+        }
         Focus::Chats => "j/k move  / cmds  i write  L layout  P receive  ? help  q quit".into(),
+        Focus::Timeline if app.single_pane() && read_only => {
+            "Esc chats  \u{2191}\u{2193} select  Ctrl+\u{2191} older  ? help  q quit".into()
+        }
         Focus::Timeline if app.single_pane() => {
             "Esc chats  \u{2191}\u{2193} select  i write  R reply  Ctrl+\u{2191} older  ? help  q quit"
                 .into()
+        }
+        Focus::Timeline if read_only => {
+            "\u{2191}\u{2193} select  Ctrl+\u{2191} older  Tab pane  ? help  q quit".into()
         }
         Focus::Timeline => {
             "\u{2191}\u{2193} select  i write  R reply  Ctrl+\u{2191} older  Tab pane  ? help  q quit".into()
@@ -3218,15 +3249,15 @@ const HELP_LINES: &[&str] = &[
 
 fn draw_help(f: &mut ratatui::Frame) {
     let area = f.area();
-    // Size the popup to the wrapped text, so narrow screens lose no lines.
-    let inner_w = area.width.saturating_sub(4).clamp(1, 62);
+    // Size the popup to the wrapped text, accounting for borders + horizontal padding.
+    let inner_w = area.width.saturating_sub(6).clamp(1, 62);
     let lines: Vec<Line> = HELP_LINES.iter().map(|l| Line::from(*l)).collect();
     let needed = Paragraph::new(lines.clone())
         .wrap(Wrap { trim: false })
         .line_count(inner_w);
     let rect = popup_rect(
         area,
-        64,
+        66,
         (needed.min(u16::MAX as usize) as u16).saturating_add(2),
     );
     Clear.render(rect, f.buffer_mut());
@@ -3236,6 +3267,7 @@ fn draw_help(f: &mut ratatui::Frame) {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
+                    .padding(Padding::horizontal(1))
                     .title(" Help ")
                     .style(theme_base())
                     .border_style(theme_focus_border()),
@@ -3334,7 +3366,10 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     }
     let single = app.pane_layout() == PaneLayout::Single;
     // A paste can hold several lines; show the last ones.
-    let composer_width = area.width.saturating_sub(2);
+    let composer_width = tui_areas(area, 0, app.pane_layout(), app.focus)
+        .composer
+        .width
+        .saturating_sub(4);
     let composer_lines = composer_rows(&app.composer, composer_width.max(1));
     let shown_lines = composer_lines.min(COMPOSER_LINES);
     let areas = tui_areas(area, shown_lines, app.pane_layout(), app.focus);
@@ -3511,6 +3546,7 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
+                    .padding(Padding::horizontal(1))
                     .title(composer_title)
                     .style(theme_base())
                     .border_style(if app.focus == Focus::Compose {
@@ -3522,7 +3558,10 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         let hidden = (composer_lines - shown_lines).min(u16::MAX as usize) as u16;
         f.render_widget(composer.scroll((hidden, 0)), areas.composer);
         if app.focus == Focus::Compose {
-            let composer_inner = Block::default().borders(Borders::ALL).inner(areas.composer);
+            let composer_inner = Block::default()
+                .borders(Borders::ALL)
+                .padding(Padding::horizontal(1))
+                .inner(areas.composer);
             if composer_inner.width > 0 && composer_inner.height > 0 {
                 let (col, row) = composer_cursor_pos(&app.composer, composer_inner.width);
                 let vis_row = row
@@ -3613,6 +3652,7 @@ fn draw_update_modal(f: &mut ratatui::Frame, app: &mut App) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
+        .padding(Padding::horizontal(1))
         .title(format!(" Update available: {} ", u.version))
         .title_bottom(Line::from(format!(" {actions} ")))
         .style(theme_base())
@@ -5916,7 +5956,10 @@ sys.exit(p.wait())
 
         // Empty composer -> top-left of composer inner area.
         let areas = app_areas(&app, Rect::new(0, 0, 40, 16));
-        let inner = Block::default().borders(Borders::ALL).inner(areas.composer);
+        let inner = Block::default()
+            .borders(Borders::ALL)
+            .padding(Padding::horizontal(1))
+            .inner(areas.composer);
         let pos = draw_and_cursor(&mut term, &mut app);
         assert_eq!((pos.x, pos.y), (inner.x, inner.y));
 
@@ -5928,16 +5971,35 @@ sys.exit(p.wait())
         // Multi-line draft.
         app.composer = "first\nhi".into();
         let areas = app_areas(&app, Rect::new(0, 0, 40, 16));
-        let inner = Block::default().borders(Borders::ALL).inner(areas.composer);
+        let inner = Block::default()
+            .borders(Borders::ALL)
+            .padding(Padding::horizontal(1))
+            .inner(areas.composer);
         let pos = draw_and_cursor(&mut term, &mut app);
         assert_eq!((pos.x, pos.y), (inner.x + 2, inner.y + 1));
 
-        // Wrapped line exceeding composer inner width (38 cols).
+        // Wrapped line exceeding composer inner width (36 cols after padding).
         app.composer = "a".repeat(40);
         let areas = app_areas(&app, Rect::new(0, 0, 40, 16));
-        let inner = Block::default().borders(Borders::ALL).inner(areas.composer);
+        let inner = Block::default()
+            .borders(Borders::ALL)
+            .padding(Padding::horizontal(1))
+            .inner(areas.composer);
         let pos = draw_and_cursor(&mut term, &mut app);
-        assert_eq!((pos.x, pos.y), (inner.x + 2, inner.y + 1));
+        assert_eq!((pos.x, pos.y), (inner.x + 40 - inner.width, inner.y + 1));
+        assert_eq!(term.backend().buffer()[(pos.x - 1, pos.y)].symbol(), "a");
+
+        // Split pane: cursor tracks composer inner width, not terminal width.
+        app.layout = LayoutMode::Split;
+        app.composer = "hi".into();
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        let pos = draw_and_cursor(&mut term, &mut app);
+        let areas = app_areas(&app, Rect::new(0, 0, 100, 24));
+        let inner = Block::default()
+            .borders(Borders::ALL)
+            .padding(Padding::horizontal(1))
+            .inner(areas.composer);
+        assert_eq!((pos.x, pos.y), (inner.x + 2, inner.y));
     }
 
     #[test]
@@ -6421,6 +6483,91 @@ sys.exit(p.wait())
                 .any(|r| r.contains('█') && r.contains("On the sending device")),
             "expected side-by-side receive QR + instructions on same row: {joined}"
         );
+    }
+
+    #[test]
+    fn modals_and_composer_have_horizontal_padding() {
+        // Help modal
+        let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+        term.draw(draw_help).unwrap();
+        let buf = term.backend().buffer();
+        let help_row = (0..30)
+            .find(|&y| {
+                (0..90)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("select chat or message row")
+            })
+            .expect("help row");
+        let left_border = (0..90)
+            .find(|&x| buf[(x, help_row)].symbol() == "│")
+            .unwrap();
+        assert_eq!(buf[(left_border + 1, help_row)].symbol(), " ");
+
+        // About modal
+        let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        term.draw(draw_about).unwrap();
+        let buf = term.backend().buffer();
+        let about_row = (0..24)
+            .find(|&y| {
+                (0..90)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("Minimal terminal messenger")
+            })
+            .expect("about row");
+        let left_border = (0..90)
+            .find(|&x| buf[(x, about_row)].symbol() == "│")
+            .unwrap();
+        assert_eq!(buf[(left_border + 1, about_row)].symbol(), " ");
+
+        // Onboarding
+        let ob = Onboard {
+            custom: false,
+            relay: String::new(),
+            name: String::new(),
+            field: ObField::Choice,
+            status: String::new(),
+            busy: false,
+        };
+        let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        term.draw(|f| draw_onboard(f, &ob)).unwrap();
+        let buf = term.backend().buffer();
+        assert_eq!(buf[(0, 1)].symbol(), "│");
+        assert_eq!(buf[(1, 1)].symbol(), " ");
+
+        // Composer
+        let mut app = sample_app();
+        app.focus = Focus::Compose;
+        app.composer = "hello".into();
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let areas = app_areas(&app, Rect::new(0, 0, 80, 20));
+        let cy = areas.composer.y + 1;
+        assert_eq!(buf[(areas.composer.x, cy)].symbol(), "│");
+        assert_eq!(buf[(areas.composer.x + 1, cy)].symbol(), " ");
+        assert_eq!(buf[(areas.composer.x + 2, cy)].symbol(), "h");
+    }
+
+    #[test]
+    fn read_only_chat_hides_write_and_reply_hotkeys() {
+        let mut app = sample_app();
+        app.chats[0].can_send = false;
+        for focus in [Focus::Timeline, Focus::Chats] {
+            app.focus = focus;
+            for width in [32u16, 64, 100] {
+                let line = hotkey_line(&app, width);
+                assert!(
+                    !line.contains("i write"),
+                    "focus={focus:?} w={width}: {line}"
+                );
+                assert!(
+                    !line.contains("R reply"),
+                    "focus={focus:?} w={width}: {line}"
+                );
+            }
+        }
     }
 }
 
