@@ -7,6 +7,7 @@
 import { CLOSE_SVG, toast, confirmModal } from "./ui.js";
 import { LruCache } from "./lru.js";
 import { wantsPanel } from "./webxdc-panel.js";
+import { clearWidgets } from "./webxdc-widget.js";
 import { tauriInvoke } from "./tauri.js";
 import { currentGroupCall, routeRealtime, routeStatusUpdate, joinGroupCall, leaveGroupCall, setGroupCallMuted, onGroupCallChange } from "./group-call-host.js";
 import { trustedAppName } from "./xdc-trust.js";
@@ -76,6 +77,7 @@ export function initWebxdc(coreInstance) {
     post({ type: "velta-webxdc-realtime", data: Uint8Array.from(d.data || []) });
   });
   core.addEventListener("account-changing", () => {
+    clearWidgets();
     closeWebxdc();
     serials.clear();
     infoCache.clear(); // msg ids are per-account

@@ -188,6 +188,45 @@ unit: tests/webxdc-pwa.test.mjs.
   on forwarded copies). Also KEEP: `iconImg.style.display = "block"` beats
   the CSS `display: none` default — `style.display = ""` cannot.
 
+## Inline widget (#1020)
+
+- An app may set `payload.veltaWidget` on a status update. The newest valid
+  one is drawn on the app card (`webxdc-widget.js`). Kinds: `poll`,
+  `checklist`, `score`, `total`. Anything else leaves the card as it was.
+- A poll vote or a checklist tick sends the next widget with
+  `send_webxdc_status_update` (no `info` line) plus a delta marker at
+  `veltaWidget.action` (`{ aid, op: "vote", from, to }` or
+  `{ aid, op: "toggle", id, done }`). Folding updates in serial order applies
+  deltas onto current state (concurrent votes/different-item ticks merge
+  instead of clobbering whole snapshots) and falls back to the full snapshot
+  for updates without a valid action or on kind mismatch. Optimistic local
+  `pending` actions are overlaid on confirmed `cache` and each action is
+  removed only once its `aid` is read back in a stored update, so acks never
+  double-count; a failed send drops only its own unacknowledged `aid`.
+- Sends are serialized per account+message and spaced by `sendUpdateInterval`
+  (`core` global ratelimit interval): rapid taps queue and wait instead of
+  being dropped. Bodies over `sendUpdateMaxSize` (UTF-8 bytes) are refused
+  before touching state. Score and total are display only.
+- `mine` is device-local (`localStorage` `velta-webxdc-votes`, capped 200
+  entries, survives reload so retracting after reload decrements rather than
+  voting twice), is never sent on the wire, and is NOT marked across devices
+  (core status-update rows carry no sender address).
+- Text from the payload is a text node. Caps: 6 options, 8 checks, 6 score
+  rows, 80-character title, 40-character labels. The first load reads every
+  stored update once per account and message (in-memory `cache` is an
+  `LruCache` 100 items / 2 MB; `clearWidgets()` runs on `account-changing`).
+  One `webxdc-status-update` listener per core holds only `WeakRef`s to widget
+  hosts: it never aborts on row detach, updates cache/DOM while detached, and
+  `ChatView._renderItem` repaints cached rows on reattach via `_wxPaint()`.
+  Repaints preserve keyboard focus on an option button.
+- Widget text uses tokens verified on the `--bg-hover` card surface
+  (`--text` / `--lp-out-title` and `--lp-in-desc` / `--lp-out-desc` for meta,
+  never opacity on inherited bubble text); `.is-mine` gets a 2px inset
+  accent ring (transparent fill, so yellow custom accents cannot tint the
+  text background below 4.5:1). Options are 44px tall. `widget-gallery` in
+  `scripts/e2e-contrast.mjs` audits all four kinds on incoming and outgoing
+  bubbles in every theme and accent. No inline WebView in this slice.
+
 ## Info line sender (#265, 11-04)
 
 - A webxdc info line (`systemMessageType === "WebxdcInfoMessage"`) shows its
