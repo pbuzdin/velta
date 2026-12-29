@@ -1,6 +1,24 @@
 // app.js — Velta bootstrap: chat list, navigation, modals, PWA
 import { initListCollapse, WIDE_QUERY } from "./list-collapse.js";
 import { sendFailover, createFailoverLog, isStrictOn, SEND_STRICT_KEY } from "./relay-failover.js";
+import {
+  createRelayPoolState,
+  parseRelayPoolState,
+  serializeRelayPoolState,
+  recordKarmaSignal,
+  reconcilePool,
+  manualPromote,
+  manualToggle,
+  manualUnpin,
+  resetPoolKarma,
+  selectStatusBarSegments,
+  normAddr as normRelayPoolAddr,
+  domainOf as relayPoolDomainOf,
+  RELAY_POOL_STORAGE_PREFIX,
+  DRAIN_WINDOW_MS,
+  KEEPALIVE_WINDOW_MS,
+} from "./relay-pool.js";
+import { normalizeRelayProbe } from "./relay-probe.js";
 import { createCore } from "./transport.js";
 import { createNetWatch, NET_DEFAULTS } from "./net-watch.js";
 import "./components.js";
@@ -31,11 +49,12 @@ import { parseInviteLink, inviteLabel, bindInviteInterception, showInviteDomains
 import { activeWsRelay, addWsRelay, listWsRelays, normalizeHost, probeC3Relay, probeDnsVia, useWsRelay } from "./ws-relays.js";
 import { getChoice as getMdChoice, recordChoice as recordMdChoice, markNotified as markMdNotified, classify as classifyMultiDevice, mdLabel, retryDelay as mdRetryDelay, offConfirmText as mdOffConfirmText, forgetAccount as forgetMdAccount, MD_REENABLED_NOTE } from "./multidevice.js";
 import { openImageLightbox, openVideoLightbox, bindMenuToggle, buildDrawer, showModal, footButtons, showContextMenu, toast, closeAllPopups, confirmModal, showInvite, showEditProfile, notifyIncoming, notifyThrottled, setCoreVersionDisplay, checkForUpdate, popoverSupported, fillSplashVersion, uiZoom, applyUiScale } from "./ui.js";
+import { applyIconStrokeVars } from "./icon-stroke.js";
 import { installGlassComposer } from "./glass-composer.js";
 import { createNotifyQueue } from "./notify-queue.js";
 import { p2pAvailable, p2pEnabled, setP2pEnabled, applyP2pSeal, p2pSealOn, pairNearbyFlow, showInviteModal, addContact, showCreateGroupModal, showAddMembersModal } from "./p2p.js";
 import { withLocalChat, hubModel, renameDevice, removePeer, dismissLocalGroup, groupRename, groupRemoveMember, peerGroupImpact, groupActionsModel, groupMemberHint, removePeerImpactText, lcQueueItems, retryQueuedItem, cancelQueuedItem } from "./local-chat.js";
-import { timeAgo, formatBytes, timeTag } from "./format.js";
+import { timeAgo, formatBytes, timeTag, afterTouchHold } from "./format.js";
 import { openInAppBrowser } from "./inapp-browser.js";
 import { dontKillMyAppUrl, makerLabel, shouldAskBattery, rememberBatteryAnswer } from "./battery-prompt.js";
 // Fix 5 (startup): rarely used features load on first use via import().
@@ -124,7 +143,7 @@ function mountScanner(opts) {
   };
 }
 import { saveWsLink, joinWithWsLink } from "./ws-transport.js";
-import { preparePwaOnboarding, readPendingOnboarding, selectOnboardingRelay, PWA_ONBOARDING_KEY } from "./pwa-onboarding.js";
+import { preparePwaOnboarding, readPendingOnboarding, selectOnboardingRelay, planPwaOnboarding, clearPendingOnboarding, PWA_ONBOARDING_KEY } from "./pwa-onboarding.js";
 import { bindInviteCards, parseRelayInviteInput, relayClaimResult } from "./invite-cards.js";
 import { extractWsLink, acceptWsLink, openWsTransportSettings, refreshWsTransportStatus, wsTransportStatus, wsDrawerLabel, testHostFor } from "./ws-transport.js";
 import { scanTabAvailable, canShareLink, copyLink, shareLink, classifyScannedCode } from "./qr-actions.js";
@@ -1092,6 +1111,111 @@ let relayUpgradeTimer = null;
 let relaySegments = [];        // per-relay [{ domain, text, state }] — [] falls back to the combined view
 let relaySmtpState = null;     // "ok"/"connecting"/"down" from the HTML's Outgoing-messages dot (account-global)
 let relaySmtpVia = null;       // #79: addr the SMTP loop is bound to (core patch) — the real sending relay
+// #1056: local per-device smart relay pool (2 active + up to 8 standby).
+let relayPoolAccountId = null;
+let relayPoolState = null;
+let relayPoolLastResult = null;
+let relayPoolTimer = null;
+let relayPoolBusy = false;
+
+function relayPoolStorageKey(accountId) {
+  return `${RELAY_POOL_STORAGE_PREFIX}${accountId ?? "default"}`;
+}
+
+function loadRelayPoolState() {
+  const id = core.accountId ?? "default";
+  if (relayPoolState && relayPoolAccountId === id) return relayPoolState;
+  relayPoolAccountId = id;
+  relayPoolLastResult = null;
+  try {
+    const raw = localStorage.getItem(relayPoolStorageKey(id));
+    relayPoolState = raw ? parseRelayPoolState(raw) : createRelayPoolState(Date.now());
+  } catch {
+    relayPoolState = createRelayPoolState(Date.now());
+  }
+  return relayPoolState;
+}
+
+function saveRelayPoolState(st) {
+  relayPoolState = st;
+  const id = core.accountId ?? "default";
+  relayPoolAccountId = id;
+  try { localStorage.setItem(relayPoolStorageKey(id), serializeRelayPoolState(st)); } catch { /* quota/private mode */ }
+}
+
+async function applyRelayPoolActions(actions) {
+  if (!core.setTransportEnabled || !Array.isArray(actions) || !actions.length) return;
+  for (const act of actions) {
+    try {
+      await core.setTransportEnabled(act.addr, act.type === "enable");
+    } catch { /* best effort */ }
+  }
+}
+
+async function syncRelayPool(parsedSegs = null) {
+  if (relayPoolBusy || core.backend?.kind === "mock") return;
+  if (!core.listTransports || !core.listTransportStates || !core.setTransportEnabled) return;
+  const epoch = core.accountEpoch;
+  relayPoolBusy = true;
+  try {
+    const [transports, states] = await Promise.all([
+      core.listTransports(),
+      core.listTransportStates().catch(() => []),
+    ]);
+    if (!accountIsCurrent(epoch) || !Array.isArray(transports) || !transports.length) return;
+    const enabledByAddr = new Map();
+    for (const s of states || []) enabledByAddr.set(normRelayPoolAddr(s.addr), s.enabled !== false);
+    const segList = parsedSegs || relaySegments || [];
+    const segByDomain = new Map(segList.map(s => [relayPoolDomainOf(s.domain), s]));
+    const sendAddr = normRelayPoolAddr(state.account?.addr);
+    const now = Date.now();
+    const online = typeof navigator !== "undefined" ? navigator.onLine !== false : true;
+
+    const observations = transports.map(tr => {
+      const key = normRelayPoolAddr(tr.addr);
+      const dom = relayPoolDomainOf(tr.addr);
+      const seg = segByDomain.get(dom);
+      const probe = dom ? relayProbeCache.get(dom) : null;
+      const effState = seg ? relaySegmentDisplayState(seg.state, probe, now) : undefined;
+      return {
+        addr: tr.addr,
+        enabled: enabledByAddr.has(key) ? enabledByAddr.get(key) : true,
+        state: effState,
+        probeOk: probe && !probe.pending ? probe.ok : undefined,
+        sending: key === sendAddr,
+      };
+    });
+
+    let poolSt = loadRelayPoolState();
+    // Apply live health signals to active relays (respecting offline gating).
+    const activeSet = new Set(poolSt.activeAddrs);
+    const activeObs = observations.filter(o => activeSet.has(normRelayPoolAddr(o.addr)));
+    const allActiveFailing = activeObs.length >= 2 && activeObs.every(o => o.state === "down" || o.state === "offline" || o.state === "unreachable" || o.probeOk === false);
+    for (const o of activeObs) {
+      if (o.state === "ok" && o.probeOk !== false) {
+        poolSt = recordKarmaSignal(poolSt, o.addr, "uptime", now, { online, allActiveFailing });
+      } else if (o.state === "degraded" || o.state === "unreachable" || o.state === "offline" || o.state === "down" || o.state === "delayed") {
+        poolSt = recordKarmaSignal(poolSt, o.addr, o.state, now, { online, allActiveFailing });
+      }
+    }
+
+    const res = reconcilePool(poolSt, observations, now, { online });
+    saveRelayPoolState(res.state);
+    relayPoolLastResult = res;
+    if (res.swapped) {
+      diagnosticsSink.append("info", `relay-pool: swapped ${res.swapped.outAddr} -> ${res.swapped.inAddr} (${res.swapped.reason}${res.swapped.draining ? ", draining" : ""})`);
+    }
+    if (res.actions.length) {
+      await applyRelayPoolActions(res.actions);
+    }
+    clearTimeout(relayPoolTimer);
+    if (res.drainingAddrs.length || res.keepaliveAddrs.length) {
+      relayPoolTimer = setTimeout(() => syncRelayPool(), Math.min(DRAIN_WINDOW_MS, KEEPALIVE_WINDOW_MS) + 500);
+    }
+  } catch { /* best effort */ } finally {
+    relayPoolBusy = false;
+  }
+}
 // New-connection reachability per relay domain. The core's dot only reflects
 // the LAST session state: while an established IMAP session survives, the
 // dot stays green even when the relay refuses new connections (seen live:
@@ -1099,7 +1223,7 @@ let relaySmtpVia = null;       // #79: addr the SMTP loop is bound to (core patc
 // probe_relay does a real TLS request shell-side — what fails exactly when a
 // NEW connection can't be established, which is what the core's dot can't
 // tell us. #76
-const relayProbeCache = new Map(); // domain(lowercase) -> { ts, ok, pending? }
+const relayProbeCache = new Map(); // domain(lowercase) -> { ts, ok, health?, updatedAt?, failedSince?, pending? }
 const RELAY_PROBE_MIN_GAP_MS = 60000;
 
 async function probeRelayReachable(domain) {
@@ -1107,16 +1231,18 @@ async function probeRelayReachable(domain) {
   // TCP connect lies behind a fake-IP VPN. Without the shell (dev rigs) there
   // is no signal — assume reachable rather than paint false alarms.
   const invoke = tauriInvoke();
-  if (!invoke) return true;
+  if (!invoke) return { ok: true, health: null, updatedAt: null };
   try {
     // Through the configured proxy; no signal (not a failure) when the proxy
     // setting is unknown or can't be applied — the probe is skipped, never
     // sent direct.
     const proxy = await shellProxy();
-    return !!(await invoke("probe_relay", { domain, proxy }));
+    return normalizeRelayProbe(await invoke("probe_relay", { domain, proxy }));
   } catch (e) {
-    if (/skipped|proxy setting not known|core not ready/.test(String(e?.message || e))) return true;
-    return false;
+    if (/skipped|proxy setting not known|core not ready/.test(String(e?.message || e))) {
+      return { ok: true, health: null, updatedAt: null };
+    }
+    return { ok: false, health: null, updatedAt: null };
   }
 }
 
@@ -1127,13 +1253,20 @@ function scheduleRelayProbes(segs) {
     if (!d) continue;
     const c = relayProbeCache.get(d);
     if (c?.pending || (c && Date.now() - c.ts < RELAY_PROBE_MIN_GAP_MS)) continue;
-    const entry = { pending: true, failedSince: c?.ok === false ? (c.failedSince || c.ts) : undefined };
+    const entry = {
+      pending: true,
+      health: c?.health ?? null,
+      updatedAt: c?.updatedAt ?? null,
+      failedSince: c?.ok === false ? (c.failedSince || c.ts) : undefined,
+    };
     relayProbeCache.set(d, entry);
-    probeRelayReachable(d).catch(() => false).then(ok => {
-      entry.ok = ok;
+    probeRelayReachable(d).catch(() => ({ ok: false, health: null, updatedAt: null })).then(res => {
+      entry.ok = res.ok;
+      entry.health = res.health;
+      entry.updatedAt = res.updatedAt;
       entry.ts = Date.now();
       entry.pending = false;
-      if (ok) delete entry.failedSince;
+      if (res.ok) delete entry.failedSince;
       else if (entry.failedSince == null) entry.failedSince = entry.ts;
       if (core.backend?.kind !== "mock") renderRelayLine();
     });
@@ -1147,10 +1280,15 @@ const RELAY_DOWN_AFTER_MS = 45000;
 // period keeps short blips amber and only then drops to the calmer grey.
 const RELAY_OFFLINE_AFTER_MS = 10 * 60 * 1000;
 function relaySegmentDisplayState(state, probe, now = Date.now()) {
-  if (probe?.ok !== false) return state;
-  const since = probe.failedSince || probe.ts;
-  if (since && now - since >= RELAY_OFFLINE_AFTER_MS) return "offline";
-  return state === "ok" ? "unreachable" : state;
+  if (probe?.ok === false) {
+    const since = probe.failedSince || probe.ts;
+    if (since && now - since >= RELAY_OFFLINE_AFTER_MS) return "offline";
+    return state === "ok" ? "unreachable" : state;
+  }
+  if (probe?.health === "degraded") {
+    return state === "ok" ? "degraded" : state;
+  }
+  return state;
 }
 
 // The core exposes per-transport status only inside its connectivity HTML
@@ -1282,6 +1420,7 @@ async function refreshRelayStatusInner() {
       relaySmtpState = parsed.smtpState;
       relaySmtpVia = parsed.smtpVia;
       scheduleRelayProbes(relaySegments);
+      await syncRelayPool(relaySegments);
       renderRelayLine();
     }
   } catch { /* per-relay view unavailable */ }
@@ -1334,7 +1473,7 @@ function renderRelayLine() {
   // established session can keep the core's dot green for hours), and the
   // sending relay also inherits the account-global SMTP dot (the core renders
   // SMTP outside the per-transport sections it parses).
-  const SEVERITY = { ok: 0, connecting: 1, unreachable: 2, offline: 2, down: 3 };
+  const SEVERITY = { ok: 0, connecting: 1, degraded: 2, unreachable: 2, offline: 2, down: 3 };
   // #79: the SMTP loop's ACTUALLY bound transport (core patch reports it in
   // the connectivity HTML) outranks the pinned sending addr for the envelope/dashes —
   // on failover the marker follows the messages. Old cores report nothing
@@ -1348,7 +1487,8 @@ function renderRelayLine() {
     // couldn't be matched against the account address.
     (rawSegs.length === 1 && !effectiveSendDomain));
   const segs = rawSegs.map(s => {
-    const probe = s.domain ? relayProbeCache.get(String(s.domain).toLowerCase()) : null;
+    const domKey = s.domain ? String(s.domain).toLowerCase() : "";
+    const probe = domKey ? relayProbeCache.get(domKey) : null;
     let segState = relaySegmentDisplayState(s.state, probe);
     if (isSendRelay(s) && relaySmtpState && (SEVERITY[relaySmtpState] ?? 0) > (SEVERITY[segState] ?? 0)) {
       segState = relaySmtpState;
@@ -1371,12 +1511,21 @@ function renderRelayLine() {
   }
   const segTitle = s => {
     const base = s.domain ? `${s.domain}: ${s.text}` : (s.text || title);
+    if (s.state === "degraded") {
+      return t("{relay}: relay reports degraded health", { relay: base });
+    }
     if (s.state === "unreachable") return t("{relay}: not accepting new connections (web check failed)", { relay: base });
     if (s.state === "offline") return t("{relay}: offline (not accepting connections for a while)", { relay: base });
     if (failover && isSendRelay(s)) return `${base} — ${t("Sending via {via} — {failed} failed", failover)}`;
     return base;
   };
-  el.replaceChildren(...segs.map((s, i) => {
+  // #1056: cap status bar to the 2 active relays; standby relays ride the +N badge.
+  const barSlice = selectStatusBarSegments(segs, relayState === "local" ? null : relayPoolLastResult);
+  const barSegs = barSlice.segments.length ? barSlice.segments : segs.slice(0, 2);
+  const standbyCount = relayState === "local" ? 0 : barSlice.standbyCount;
+  const standbyLabel = standbyCount > 0 ? t("+{count} standby", { count: standbyCount }) : "";
+
+  el.replaceChildren(...barSegs.map((s) => {
     const seg = document.createElement("span");
     seg.className = "relay-seg";
     seg.dataset.state = s.state;
@@ -1387,18 +1536,29 @@ function renderRelayLine() {
   el.dataset.state = relayState;
   if (relaySending && relayState !== "local") el.setAttribute("data-sending", "");
   else el.removeAttribute("data-sending");
-  el.title = title;
-  el.setAttribute("aria-label", title);
+  const fullTitle = standbyLabel ? `${title} (${standbyLabel})` : title;
+  el.title = fullTitle;
+  el.setAttribute("aria-label", fullTitle);
 
-  // Detail chips (hover / pull-down reveal): one chip per relay-line segment,
+  const standbyEl = document.getElementById("relay-standby");
+  if (standbyEl) {
+    if (standbyCount > 0) {
+      standbyEl.hidden = false;
+      standbyEl.textContent = `+${standbyCount}`;
+      standbyEl.title = standbyLabel;
+      standbyEl.setAttribute("aria-label", standbyLabel);
+    } else {
+      standbyEl.hidden = true;
+    }
+  }
+
+  // Detail chips (hover / pull-down reveal): one chip per active relay-line segment,
   // equal widths so each chip sits above its own segment — masked domain plus
-  // the quota percent ("cha*.uk · 55%"). The send relay carries an envelope
-  // colored by SMTP-loop health (green ok, amber retrying, red broken, grey
-  // = old core without the #79 patch). The unmasked domain, status and full
-  // quota line ride the title tooltip.
+  // the quota percent ("cha*.uk · 55%"), plus a compact +N standby pill when
+  // standby relays exist.
   const detail = document.getElementById("relay-detail");
   if (detail) {
-    detail.replaceChildren(...segs.map(s => {
+    const chips = barSegs.map(s => {
       const chip = document.createElement("span");
       chip.className = "relay-detail-chip";
       chip.dataset.state = s.state;
@@ -1431,7 +1591,15 @@ function renderRelayLine() {
       chip.append(label);
       chip.title = `${segTitle(s)}${s.quota ? ` · ${s.quota}` : ""}${isSendRelay(s) && relaySendErrorState.active ? " · " + t("sending delayed, retrying") : ""}`;
       return chip;
-    }));
+    });
+    if (standbyCount > 0) {
+      const sb = document.createElement("span");
+      sb.className = "relay-detail-chip relay-standby-chip";
+      sb.textContent = `+${standbyCount}`;
+      sb.title = standbyLabel;
+      chips.push(sb);
+    }
+    detail.replaceChildren(...chips);
   }
 }
 
@@ -1505,9 +1673,15 @@ core.addEventListener?.("send-activity", e => {
   relaySending = !!e.detail?.sending;
   renderRelayLine();
 });
+document.getElementById("relay-standby")?.addEventListener("click", () => openRelaysModal());
 core.addEventListener?.("smtp-message-sent", () => {
   // #102: a send got through — the delayed state did its job.
   if (relaySendErrorState.clear()) renderRelayLine();
+  // #1056: reward the sending relay's local pool karma on clean send.
+  const sentAddr = relaySmtpVia || state.account?.addr;
+  if (sentAddr && core.backend?.kind !== "mock") {
+    saveRelayPoolState(recordKarmaSignal(loadRelayPoolState(), sentAddr, "send_ok", Date.now()));
+  }
 });
 renderRelayLine();
 // #682: the boot relay refresh (get_connectivity + get_connectivity_html)
@@ -1518,6 +1692,9 @@ deferIdle(() => refreshRelayStatus());
 // theme: "auto" (follow the system, default) | "dark" | "light".
 const themeQuery = matchMedia("(prefers-color-scheme: light)");
 applyTheme();
+// resize also fires on applyUiScale(), browser zoom and cross-monitor DPR moves.
+applyIconStrokeVars();
+window.addEventListener("resize", applyIconStrokeVars);
 themeQuery.addEventListener?.("change", () => {
   if (state.theme === "auto") applyTheme();
 });
@@ -3005,6 +3182,9 @@ function hydrateChatItems(ids) {
 function wireChatListDelegation(list) {
   if (!list?.addEventListener) return;
   const rowOf = e => e.target?.closest?.("velta-chat-item");
+  // On touch the menu opens when the long-pressing finger lifts (see
+  // afterTouchHold): shown mid-gesture, the popover was closed by the lift.
+  const whenReleased = afterTouchHold(list);
   list.addEventListener("click", e => {
     const item = rowOf(e);
     if (item) openChat(Number(item.getAttribute("chat-id")));
@@ -3017,7 +3197,8 @@ function wireChatListDelegation(list) {
     const current = state.chats.find(c => c.id === Number(item.getAttribute("chat-id")));
     // #682: a stub in state.chats carries no flags — the mounted row's own
     // data is the fresh one then.
-    chatContextMenu(current && !current.ghost ? current : item.chat, e.clientX, e.clientY);
+    const chat = current && !current.ghost ? current : item.chat;
+    whenReleased(e, () => chatContextMenu(chat, e.clientX, e.clientY));
   });
 }
 wireChatListDelegation($("chat-list"));
@@ -3440,15 +3621,17 @@ async function openChat(chatId) {
     if (chat.kind === "channel" && core.canSend) {
       core.canSend(chatId).then(can => {
         if (!current() || state.activeChatId !== chatId) return;
+        chat.canSend = !!can;
         $("main-composer").hidden = !can;
         syncChatViewState();
         chatView.readOnly = !can;
+        replaceChatHead(chat);
       }).catch(() => {});
     }
     refreshChatHeadPresence(chatId);
     // Real member count for groups (the chatlist item doesn't carry it)
     // (local P2P groups carry memberCount/onlineCount on the chat itself)
-    if ((chat.kind === "group" || chat.kind === "channel") && !chat.isP2pGroup && core.getChatMembers) {
+    if ((chat.kind === "group" || (chat.kind === "channel" && chat.chatType !== "InBroadcast")) && !chat.isP2pGroup && core.getChatMembers) {
       core.getChatMembers(chatId).then(members => {
         if (!current() || state.activeChatId !== chatId) return;
         chat.memberCount = members.length;
@@ -3822,6 +4005,7 @@ async function removeGroupMemberFlow(chat, m, epoch) {
 async function showChatInfo(chat) {
   if (state.accountChanging) return;
   const epoch = core.accountEpoch;
+  const navAtOpen = chatNavigation;
   // #177: admin groups — who administers it decides which controls show.
   if (chat.kind === "group" && !chat.isP2p && core.getGroupAdminId) {
     try { chat.groupAdminId = await core.getGroupAdminId(chat.id); } catch { /* keep */ }
@@ -3848,6 +4032,10 @@ async function showChatInfo(chat) {
     ${chat.contactId ? `<div class="info-row"><span class="k">${escapeHtml(t("Profile key"))}</span><span class="v"><span class="avatar-profile-fpr" data-profile-key>…</span></span></div>` : ""}
     ${chat.contact && (chat.contact.online || chat.contact.lastSeen) ? `<div class="info-row"><span class="k">${escapeHtml(t("Last seen"))}</span><span class="v">${chat.contact.online ? escapeHtml(t("online")) : timeTag(chat.contact.lastSeen, timeAgo(chat.contact.lastSeen))}</span></div>` : ""}` : "";
   const isGroup = chat.kind === "group" || chat.kind === "channel";
+  // Owned channels (OutBroadcast) expose subscribers; subscribed channels
+  // (InBroadcast) only know the author contact, not a subscriber roster.
+  const showRoster = chat.kind === "group" || (chat.kind === "channel" && chat.chatType !== "InBroadcast" && !chat.readOnly && chat.canSend !== false);
+  const rosterLabel = chat.kind === "channel" ? t("Subscribers") : t("Members");
   const isSelf = chat.contactId === 1;
   const isContactProfile = !isGroup && chat.contactId && !isSelf;
   // "Remove from group" — the profile was opened from a relay group's member
@@ -3903,8 +4091,8 @@ async function showChatInfo(chat) {
       ${memberOfGroup ? `<button type="button" class="btn-text" data-pa="remove-group" style="color:var(--danger)">${escapeHtml(t("Remove from group"))}</button>` : ""}
       <button type="button" class="btn-text" data-pa="block" style="color:var(--danger)">${escapeHtml(t("Block"))}</button>
     </div>` : ""}
-    ${isGroup ? `<details class="info-details" data-members-details${chat.isP2pGroup ? " open" : ""}>
-      <summary class="info-row"><span class="k">${escapeHtml(t("Members"))}</span><span class="v" data-member-count>…</span></summary>
+    ${showRoster ? `<details class="info-details" data-members-details${chat.isP2pGroup ? " open" : ""}>
+      <summary class="info-row"><span class="k">${escapeHtml(rosterLabel)}</span><span class="v" data-member-count>…</span></summary>
       <div class="modal-list member-list" data-member-list></div>
     </details>` : ""}
     ${!chat.isP2p && (chat.kind === "group" || chat.kind === "channel" || chat.kind === "single") ? mediaSectionsHtml() : ""}
@@ -4398,11 +4586,17 @@ async function showChatInfo(chat) {
   // #177: the admin removes a member from the profile sheet or the member-row
   // context menu (removeGroupMemberFlow) — no inline row button anymore.
 
-  if (isGroup && core.getChatMembers) {
+  if (showRoster && core.getChatMembers) {
     core.getChatMembers(chat.id).then(members => {
       const count = body.querySelector("[data-member-count]");
       const list = body.querySelector("[data-member-list]");
       if (count) count.textContent = members.length.toLocaleString();
+      const headChat = state.activeChatHead?.chat;
+      if (accountIsCurrent(epoch) && chatNavigation === navAtOpen && state.activeChatId === chat.id && headChat?.id === chat.id && headChat.memberCount !== members.length) {
+        chat.memberCount = members.length;
+        headChat.memberCount = members.length;
+        replaceChatHead(headChat);
+      }
       const adminText = body.querySelector("[data-admin-info-text]");
       if (adminText) {
         const admin = members.find(m => m.id === chat.groupAdminId);
@@ -4953,7 +5147,7 @@ function openProfileManagement() {
   body.innerHTML = `
     <div class="pm-tabs" data-tabs>
       <button type="button" class="pm-tab active" data-tab="add">${escapeHtml(t("Add profile"))}</button>
-      <button type="button" class="pm-tab" data-tab="device">${escapeHtml(t("Second device"))}</button>
+      ${tauriInvoke() ? `<button type="button" class="pm-tab" data-tab="device">${escapeHtml(t("Second device"))}</button>` : ""}
       <button type="button" class="pm-tab" data-tab="export">${escapeHtml(t("Export backup"))}</button>
       ${canImport ? `<button type="button" class="pm-tab" data-tab="import">${escapeHtml(t("Import backup"))}</button>` : ""}
       <button type="button" class="pm-tab" data-tab="delete" style="color:var(--danger)">${escapeHtml(t("Delete profile"))}</button>
@@ -5025,9 +5219,10 @@ function openProfileManagement() {
       <p class="p2p-hint">${escapeHtml(t("Move this profile to a new device, or receive a profile from another one. Both devices must be on the same network."))}</p>
       <div class="pm-actions pm-col">
         <button type="button" class="btn-text btn-primary" data-old>${escapeHtml(t("Show QR on this device"))}</button>
-        <button type="button" class="btn-text" data-recv>${escapeHtml(t("Show a QR to receive a profile"))}</button>
+        ${tauriInvoke() ? `<button type="button" class="btn-text" data-recv>${escapeHtml(t("Show a QR to receive a profile"))}</button>` : ""}
         <button type="button" class="btn-text" data-new>${escapeHtml(t("Receive a profile on this device…"))}</button>
       </div>
+      ${tauriInvoke() ? `
       <div data-lan-box style="margin-top:12px;border-top:1px solid var(--hairline);padding-top:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">
           <span class="pm-hint" style="font-weight:600;margin:0">${escapeHtml(t("Send to a nearby device with a 6-digit code"))}</span>
@@ -5036,6 +5231,7 @@ function openProfileManagement() {
         <p class="pm-hint" data-lan-hint style="margin:0 0 8px"></p>
         <div data-lan-devices></div>
       </div>
+      ` : ""}
       <div data-transfer-pane></div>
     </div>
     <div class="pm-pane" data-pane="export" hidden>
@@ -5394,7 +5590,7 @@ function openProfileManagement() {
   };
   // Poll timer always runs once started, so a failed initial start still recovers.
   const ensureLanPoll = () => {
-    if (lanTimer) return;
+    if (lanTimer || !tauriInvoke()) return;
     lanTimer = setInterval(async () => {
       if (modalClosed || panes.device.hidden || lanBusy) return;
       const inv = tauriInvoke();
@@ -5409,18 +5605,19 @@ function openProfileManagement() {
     }, 1200);
   };
   const startLanScan = async () => {
+    const inv = tauriInvoke();
+    if (!inv) return;
     ensureLanPoll();
     renderLanDevices();
-    const inv = tauriInvoke();
-    if (!inv || !state.account?.configured || !core.sendBackup) return;
+    if (!state.account?.configured || !core.sendBackup) return;
     try { lanDevices = await inv("transfer_lan_scan_start") || []; } catch {}
     if (modalClosed) return;
     renderLanDevices();
   };
   lanBox?.querySelector("[data-lan-rescan]")?.addEventListener("click", async () => {
-    if (lanBusy) return;
     const inv = tauriInvoke();
-    if (inv) await inv("transfer_lan_scan_stop").catch(() => {});
+    if (lanBusy || !inv) return;
+    await inv("transfer_lan_scan_stop").catch(() => {});
     lanDevices = [];
     if (lanTimer) { clearInterval(lanTimer); lanTimer = null; }
     renderLanDevices();
@@ -5554,7 +5751,7 @@ function openProfileManagement() {
       });
     });
   }
-  panes.device.querySelector("[data-recv]").addEventListener("click", () => {
+  panes.device.querySelector("[data-recv]")?.addEventListener("click", () => {
     if (!accountIsCurrent(epoch)) return;
     // Own sheet. Account switch inside beginAcceptBackup closes this modal.
     showReceiveQr(epoch);
@@ -6121,21 +6318,228 @@ async function createAccountFromRelayInvite(host, token) {
 // proxy or confirmation screen: opening the private link was the user's tap.
 // Keep the pending invite until the account exists so a failed probe or
 // signup runs again on the next load.
-async function finishPwaOnboarding() {
-  const pending = readPendingOnboarding();
-  if (!pending) return false;
+// The browser "already has an account" when the current profile is
+// configured, or when another profile in this browser is (then switch to it).
+async function pwaBrowserAccount() {
+  if (state.account?.configured) return true;
+  if (!core.getAllAccounts) return false;
+  let accounts = [];
+  try { accounts = await core.getAllAccounts(); } catch { return false; }
+  const other = accounts.find(a => a.configured);
+  if (!other) return false;
+  if (core.switchAccount && !other.isCurrent) {
+    await core.switchAccount(other.id);
+    state.account = await core.getAccount();
+    await accountRefreshPromise;
+  }
+  return !!state.account?.configured;
+}
+
+async function createPwaProfile(pending) {
   if (!pwaOnboardingBoot.registry) throw new Error(pwaOnboardingBoot.error || t("PWA onboarding is unavailable"));
   toast(t("Finding your relay…"));
   const host = await selectOnboardingRelay(pwaOnboardingBoot.registry, pending.relay);
-  const link = `dcaccount:https://${host}/new`;
+  const link = "dcaccount:https://" + host + "/new";
   toast(t("Creating your profile on {host}…", { host }));
   if (state.account?.configured && core.addAccountWithQr) await core.addAccountWithQr(link);
   else await core.configureWithQr(link);
-  sessionStorage.removeItem(PWA_ONBOARDING_KEY);
   state.account = await core.getAccount();
   await accountRefreshPromise;
   splashSession?.hide();
   toast(t("Account ready: {addr}", { addr: state.account?.addr || host }), 3500);
+}
+
+// Join (or reopen) the group carried by a v3 invite with the current profile.
+// secure_join returns at once; an existing member gets the chat straight
+// away, otherwise the handshake waits for the group owner (bot) to answer.
+async function joinPwaGroup(pending) {
+  if (!core.secureJoin) {
+    toast(t("Joining chats needs the background core — not available in demo mode"), 4500);
+    return false;
+  }
+  const epoch = core.accountEpoch;
+  const name = pending.groupName || "";
+  let chatId;
+  try {
+    chatId = await core.secureJoin(pending.group);
+  } catch (err) {
+    errToast(t("Could not join the group: {error}", { error: err?.message || String(err) }), 6000);
+    return false;
+  }
+  if (!accountIsCurrent(epoch)) return false;
+  // Keep the pending invite until secure_join accepts it so a failure can retry.
+  clearPendingOnboarding();
+  let member = false;
+  try {
+    member = !!core.getChatContactIds && (await core.getChatContactIds(chatId)).includes(1);
+  } catch { /* membership unknown: treat as still joining */ }
+  if (!accountIsCurrent(epoch)) return true;
+  await refreshChatList();
+  if (!accountIsCurrent(epoch)) return true;
+  openChat(chatId);
+  if (member) toast(name ? t("You are in the group \"{group}\"", { group: name }) : t("You are in the group"), 3500);
+  else toast(t("Waiting for the group owner to confirm the join…"), 6000);
+  return true;
+}
+
+function pwaChoiceModal(title, text, choices) {
+  return new Promise(resolve => {
+    const body = document.createElement("div");
+    const p = document.createElement("p");
+    p.className = "pwa-invite-text";
+    p.textContent = text;
+    body.appendChild(p);
+    const list = document.createElement("div");
+    list.className = "pwa-invite-choices";
+    body.appendChild(list);
+    let picked = null;
+    const { close } = showModal({ title, body, compact: true, onClose: () => resolve(picked) });
+    for (const choice of choices) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = choice.primary ? "btn-primary pwa-invite-choice" : "btn-text pwa-invite-choice";
+      b.textContent = choice.label;
+      b.addEventListener("click", () => { picked = choice.id; close(); });
+      list.appendChild(b);
+    }
+  });
+}
+
+function pwaGroupText(pending, base) {
+  let text = base;
+  if (pending.groupName) text = t("Group: \"{group}\".", { group: pending.groupName }) + " " + text;
+  if (pending.uses) text += " " + t("This invite can be used up to {n} times.", { n: pending.uses });
+  return text;
+}
+
+// First use of a v3 group link: create the profile, unless the user already
+// has Velta elsewhere and wants to bring that profile here instead.
+async function firstUseGroupInvite(pending) {
+  const choice = await pwaChoiceModal(
+    "Join a group",
+    pwaGroupText(pending, t("Velta will create a profile for you and join this group.")),
+    [
+      { id: "create", label: t("Create a profile and join"), primary: true },
+      { id: "have", label: t("I already have Velta") },
+      { id: "later", label: t("Not now") },
+    ],
+  );
+  if (choice === "create") {
+    await createPwaProfile(pending);
+    if (pending.group) await joinPwaGroup(pending);
+    else clearPendingOnboarding();
+    return true;
+  }
+  if (choice === "have") {
+    const how = await pwaChoiceModal(
+      "I already have Velta",
+      t("Bring your existing profile to this browser, then Velta joins the group. No new profile is created."),
+      [
+        { id: "backup", label: t("Restore from a backup…"), primary: true },
+        { id: "second", label: t("Add as a second device…") },
+        { id: "back", label: t("Cancel") },
+      ],
+    );
+    if (how === "backup") await restoreBackupForPwaGroup();
+    else if (how === "second") await secondDeviceForPwaGroup(pending);
+    return false;
+  }
+  // Dismissed: do not create anything, and do not ask again on every reload.
+  clearPendingOnboarding();
+  splashSession?.showActions();
+  return false;
+}
+
+// The pending group invite stays in sessionStorage, so after the restore
+// reloads the page, finishPwaOnboarding joins the group with that profile.
+async function restoreBackupForPwaGroup() {
+  if (!core.importBackup) { toast(t("Restore is not available on this backend")); return; }
+  const invoke = tauriInvoke();
+  const pwaImport = core.backend?.kind === "worker-wasm" && !!core.transport?.writeCoreFile;
+  if (!invoke && !pwaImport) { toast(t("Restore from a backup file needs the Velta app — use \"Add as a second device\" instead")); return; }
+  let picked;
+  try { picked = await pickBackupTar(invoke); }
+  catch (err) { errToast(t("Couldn't read the backup file: ") + (err?.message || err)); return; }
+  if (!picked) return;
+  toast(t("Restoring profile…"));
+  let seenProgress = false;
+  const onProg = (e) => {
+    const p = e.detail?.progress || 0;
+    if (p >= 1000) {
+      core.removeEventListener("imex-progress", onProg);
+      localStorage.setItem("velta-ask-notifications", "1");
+      reloadAfterPersist();
+    } else if (p > 0) {
+      seenProgress = true;
+    } else if (seenProgress) {
+      core.removeEventListener("imex-progress", onProg);
+      errToast(t("Restore failed"), 6000);
+    }
+  };
+  core.addEventListener("imex-progress", onProg);
+  core.importBackup(picked).catch(() => {
+    if (seenProgress) return;
+    core.removeEventListener("imex-progress", onProg);
+    errToast(t("Restore failed: couldn't import the backup"), 6000);
+  });
+}
+
+async function secondDeviceForPwaGroup(pending) {
+  const epoch = core.accountEpoch;
+  let seenProgress = false;
+  const onProg = async (e) => {
+    const p = e.detail?.progress || 0;
+    if (p > 0 && p < 1000) { seenProgress = true; return; }
+    if (p === 0 && seenProgress) { core.removeEventListener("imex-progress", onProg); return; }
+    if (p < 1000) return;
+    core.removeEventListener("imex-progress", onProg);
+    if (!accountIsCurrent(epoch)) return;
+    state.account = await core.getAccount();
+    if (accountIsCurrent(epoch) && state.account?.configured && readPendingOnboarding()?.group) {
+      await joinPwaGroup(pending);
+    }
+  };
+  core.addEventListener("imex-progress", onProg);
+  const started = await receiveSecondDeviceProfile(epoch);
+  if (!started) core.removeEventListener("imex-progress", onProg);
+}
+
+async function finishPwaOnboarding() {
+  const pending = readPendingOnboarding();
+  if (!pending) return false;
+  if (!pwaOnboardingBoot.registry) throw new Error(pwaOnboardingBoot.error || t("PWA onboarding is unavailable"));
+  const configured = await pwaBrowserAccount();
+  const plan = planPwaOnboarding({ configured, group: pending.group });
+  if (plan === "join") {
+    // Never create another profile for a browser that already has one.
+    // joinPwaGroup clears the pending invite once secure_join accepts it.
+    splashSession?.hide();
+    await joinPwaGroup(pending);
+    return true;
+  }
+  if (plan === "already-configured") {
+    clearPendingOnboarding();
+    const choice = await pwaChoiceModal(
+      "You already have a profile",
+      t("This browser already has a Velta profile, so this invite did not create another one."),
+      [
+        { id: "ok", label: t("OK"), primary: true },
+        ...(core.addAccountWithQr ? [{ id: "new", label: t("Create a new profile anyway") }] : []),
+      ],
+    );
+    if (choice === "new") {
+      await createPwaProfile(pending);
+      return true;
+    }
+    return false;
+  }
+  if (plan === "create-and-join") return firstUseGroupInvite(pending);
+  try {
+    await createPwaProfile(pending);
+  } finally {
+    // A failed probe or signup keeps the invite so the next load retries.
+    if (state.account?.configured) clearPendingOnboarding();
+  }
   return true;
 }
 
@@ -6944,6 +7348,8 @@ function rebuildDrawer() {
   // silently dropping them, and unhook the old drawer's document listeners.
   const wasOpen = !!drawer?.el?.classList.contains("open");
   const switcherWasOpen = !!drawer?.acctSwitch?.open;
+  // Same for the open settings category (<details name="drawer-cat">).
+  const openDrawerCat = drawer?.el?.querySelector("details[data-drawer-cat][open]")?.dataset.drawerCat || null;
   drawer?.destroy?.();
   drawer?.el.remove();
   drawer?.overlayEl?.remove();
@@ -7115,6 +7521,11 @@ function rebuildDrawer() {
     void drawer.el.offsetWidth;
     drawer.el.style.transition = "";
   }
+  // Restore even when the drawer is closed: reopening it shows the same category.
+  if (openDrawerCat) {
+    const cat = drawer.el.querySelector(`details[data-drawer-cat="${CSS.escape(openDrawerCat)}"]`);
+    if (cat) cat.open = true;
+  }
   ensureMultiDevice();
 }
 
@@ -7132,7 +7543,6 @@ function openPrivacySecurity() {
       <div class="pm-actions">
         <button type="button" class="btn-primary" data-storage-convert hidden>${escapeHtml(t("Convert to upstream-compatible storage"))}</button>
         <button type="button" class="btn-text" data-storage-cancel hidden>${escapeHtml(t("Cancel"))}</button>
-        <button type="button" class="btn-text" data-storage-opt-in hidden>${escapeHtml(t("Switch to Velta-only encrypted storage"))}</button>
       </div>
     </div>
     <div class="ps-storage-card" data-legacy-box hidden>
@@ -7187,7 +7597,6 @@ function openPrivacySecurity() {
     const progEl = storageBox.querySelector("[data-storage-progress]");
     const convertBtn = storageBox.querySelector("[data-storage-convert]");
     const cancelBtn = storageBox.querySelector("[data-storage-cancel]");
-    const optInBtn = storageBox.querySelector("[data-storage-opt-in]");
     const legacyDesc = legacyBox.querySelector("[data-legacy-desc]");
     const legacyDelBtn = legacyBox.querySelector("[data-legacy-delete]");
     const fmtBytes = (n) => {
@@ -7210,7 +7619,6 @@ function openPrivacySecurity() {
           : t("Velta-only encrypted storage — moving this profile to another client requires backup/restore migration. Velta still supports and opens this profile.");
         // Plaintext storage destination is retired (#916); backend refuses it too.
         convertBtn.hidden = true;
-        optInBtn.hidden = !isStd;
         if (applockBoxEl) applockBoxEl.hidden = isStd;
         if (st.legacy && st.legacy.exists) {
           legacyBox.hidden = false;
@@ -7249,20 +7657,6 @@ function openPrivacySecurity() {
     cancelBtn.addEventListener("click", () => {
       storageShell("cancel_storage_migration").catch(() => {});
       progEl.textContent = t("Cancelling… original profiles will remain untouched.");
-    });
-    optInBtn.addEventListener("click", async () => {
-      if (!window.confirm(t("Switch to Velta-only encrypted storage? Moving an encrypted profile to another client requires backup/restore migration."))) return;
-      optInBtn.disabled = true;
-      try {
-        await storageShell("set_storage_mode_encrypted");
-        toast(t("Switched to Velta-only encrypted storage."), 5000);
-        await refreshStorage();
-        setTimeout(() => location.reload(), 600);
-      } catch (err) {
-        errToast(String(err?.message || err), 8000);
-      } finally {
-        optInBtn.disabled = false;
-      }
     });
     legacyDelBtn.addEventListener("click", async () => {
       if (!window.confirm(t("Permanently delete the old Velta-only encrypted profiles? Only do this after verifying your messages, attachments, and keys in standard storage."))) return;
@@ -7767,7 +8161,7 @@ function showSplash() {
       <p class="splash-tag">${escapeHtml(t("End-to-end encrypted messaging built on Delta Chat — no phone number, no central server. Pick how to set up your profile:"))}</p>
       <div class="splash-actions" data-actions>
         <button class="btn-primary splash-btn" data-create type="button">${escapeHtml(t("Create an account"))}</button>
-        <button class="btn-text splash-btn" data-recv type="button">${escapeHtml(t("Show a QR to receive a profile"))}</button>
+        ${tauriInvoke() ? `<button class="btn-text splash-btn" data-recv type="button">${escapeHtml(t("Show a QR to receive a profile"))}</button>` : ""}
         <button class="btn-text splash-btn" data-second type="button">${escapeHtml(t("Add as a second device…"))}</button>
         ${tauriInvoke() || (!window.__TAURI__ && !window.VeltaBridge && (window.VELTA_PWA?.wasmCore || localStorage.getItem("velta-wasm") === "1")) ? `<button class="btn-text splash-btn" data-restore type="button">${escapeHtml(t("Restore from a backup…"))}</button>` : ""}
         ${identityBackupAvailable() ? `<button class="btn-text splash-btn" data-identity-restore type="button">${escapeHtml(t("Restore an identity backup…"))}</button>` : ""}
@@ -8187,6 +8581,7 @@ async function openRelaysModal() {
   body.innerHTML = `
     <div data-list><div class="p2p-hint" style="opacity:.6">${escapeHtml(t("Loading…"))}</div></div>
     <div style="margin-top:10px"><button type="button" class="btn-text" data-add>${escapeHtml(t("Add relay…"))}</button></div>
+    <div class="relay-auto"><label><input type="checkbox" data-smart-pool aria-describedby="relay-pool-hint"><span>${escapeHtml(t("Smart relay pool (2 active)"))}</span></label><p id="relay-pool-hint" class="relay-auto-hint">${escapeHtml(t("Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device."))}</p></div>
     <div class="relay-auto"><label><input type="checkbox" data-send-strict aria-describedby="relay-strict-hint"><span>${escapeHtml(t("Only send via the pinned relay"))}</span></label><p id="relay-strict-hint" class="relay-auto-hint">${escapeHtml(t("No fallback: if the pinned relay fails, messages wait for it. Receiving still uses every relay. Applies to this device."))}</p></div>
     <div class="relay-auto"><label><input type="checkbox" data-auto-add><span>${escapeHtml(t("Add relays automatically"))}</span></label><p class="relay-auto-hint">${escapeHtml(t("Velta may onboard extra relays by itself so mail keeps flowing. Off — you pick the relays."))}</p></div>
     <div class="relay-legend" aria-hidden="true"><span class="relay-pair"><span class="relay-flag">C</span><span>${escapeHtml(t("calls (TURN)"))}</span></span><span class="relay-pair"><span class="relay-flag">I</span><span>${escapeHtml(t("iroh transfers"))}</span></span><span class="relay-pair"><span class="relay-flag">P</span><span>${escapeHtml(t("push notifications"))}</span></span><span class="relay-pair"><span class="relay-flag">D</span><span>${escapeHtml(t("instant delivery"))}</span></span><span class="relay-pair"><span class="relay-flag">W</span><span>${escapeHtml(t("web endpoints"))}</span></span><span class="relay-pair"><span class="relay-dot"></span><span>${escapeHtml(t("offered by the relay"))}</span></span></div>`;
@@ -8196,6 +8591,17 @@ async function openRelaysModal() {
   // VENDORISSUES #23: automatic relay onboarding is opt-in — upstream core
   // enables it in init_transports, the Velta quilt flip defaults it off.
   // The checkbox mirrors core Config::Autorelay ("1" = on, null/"0" = off).
+  const poolEl = body.querySelector("[data-smart-pool]");
+  if (poolEl) {
+    poolEl.checked = loadRelayPoolState().enabled !== false;
+    poolEl.addEventListener("change", async () => {
+      const nextSt = { ...loadRelayPoolState(), enabled: poolEl.checked };
+      saveRelayPoolState(nextSt);
+      await syncRelayPool();
+      renderRelayLine();
+      refresh();
+    });
+  }
   const autoEl = body.querySelector("[data-auto-add]");
   core.getConfig("autorelay").then(v => {
     if (accountIsCurrent(epoch)) autoEl.checked = String(v) === "1";
@@ -8324,7 +8730,39 @@ async function openRelaysModal() {
       empty.textContent = t("No relays configured.");
       listEl.appendChild(empty);
     }
-    for (const tr of transports) {
+    const poolSt = loadRelayPoolState();
+    const activePoolSet = new Set(poolSt.activeAddrs);
+    const nowPool = Date.now();
+    const showPoolGroups = poolSt.enabled && transports.length > 2;
+    const orderedTransports = showPoolGroups
+      ? [
+          ...transports.filter(tr => activePoolSet.has(normRelayPoolAddr(tr.addr))),
+          ...transports.filter(tr => !activePoolSet.has(normRelayPoolAddr(tr.addr))),
+        ]
+      : transports;
+    let renderedActiveHdr = false;
+    let renderedStandbyHdr = false;
+    for (const tr of orderedTransports) {
+      const trKey = normRelayPoolAddr(tr.addr);
+      const poolEntry = poolSt.relays[trKey] || null;
+      const isPoolActive = activePoolSet.has(trKey);
+      const isPoolDraining = !isPoolActive && poolEntry?.drainingUntil != null && nowPool < poolEntry.drainingUntil;
+      const isPoolKeepalive = !isPoolActive && poolEntry?.keepaliveUntil != null && nowPool < poolEntry.keepaliveUntil;
+      if (showPoolGroups) {
+        if (isPoolActive && !renderedActiveHdr) {
+          renderedActiveHdr = true;
+          const hdr = document.createElement("div");
+          hdr.className = "relay-section-hdr";
+          hdr.textContent = t("Active relays");
+          listEl.appendChild(hdr);
+        } else if (!isPoolActive && !renderedStandbyHdr) {
+          renderedStandbyHdr = true;
+          const hdr = document.createElement("div");
+          hdr.className = "relay-section-hdr";
+          hdr.textContent = t("Standby relays");
+          listEl.appendChild(hdr);
+        }
+      }
       const row = document.createElement("div");
       const primary = state.account && tr.addr === state.account.addr;
       // Velta #24 (#189): paused relay — dimmed card, off chip, toggle.
@@ -8347,9 +8785,17 @@ async function openRelaysModal() {
         : isVia && failedOver
           ? ` <span class="relay-sending">${escapeHtml(t("· sending (failover)"))}</span>`
           : "";
-      const karma = karmaByAddr.get((tr.addr || "").toLowerCase());
+      const coreKarma = karmaByAddr.get((tr.addr || "").toLowerCase());
+      const localKarma = poolEntry && poolEntry.karma !== 0 ? Math.round(poolEntry.karma) : null;
+      const karma = coreKarma ?? localKarma;
       const karmaText = karma == null ? "" : karma > 0 ? "+" + karma : String(karma);
       const karmaMark = karma == null ? "" : ` <span class="relay-karma" aria-label="${escapeHtml(t("Relay score {score} over the last 10 hours on this network", { score: karmaText }))}">${escapeHtml(karmaText)}</span>`;
+      const poolRoleText = !showPoolGroups ? ""
+        : isPoolDraining ? t("draining")
+        : isPoolKeepalive ? t("keepalive")
+        : isPoolActive ? (poolEntry?.pinned ? t("active · pinned") : t("active"))
+        : t("standby");
+      const poolRoleMark = poolRoleText ? ` <span class="relay-pool-chip" data-role="${isPoolActive ? "active" : "standby"}">${escapeHtml(poolRoleText)}</span>` : "";
       const offMark = relayOn ? "" : ` <span class="relay-off-chip">${escapeHtml(t("off"))}</span>`;
       const lastErr = lastErrByAddr.get((tr.addr || "").toLowerCase());
       const lastErrHtml = lastErr ? `<div class="relay-row-status">${escapeHtml(lastErr)}</div>` : "";
@@ -8357,12 +8803,12 @@ async function openRelaysModal() {
       if (!relayOn) row.classList.add("relay-off");
       row.innerHTML = `
         <div class="relay-line">
-          <span class="relay-addr">${escapeHtml(tr.addr)}${sendMark}${karmaMark}${offMark}${hint}</span>
+          <span class="relay-addr">${escapeHtml(tr.addr)}${sendMark}${karmaMark}${poolRoleMark}${offMark}${hint}</span>
           <span class="relay-flags">${relayFlagsHtml(tr.addr, metaByAddr?.[tr.addr] || null)}</span>
         </div>
         ${lastErrHtml}
         ${relayDetailsHtml(metaByAddr?.[tr.addr] || null, st?.quota)}
-        <div class="relay-actions">${primary ? demote : `<button type="button" class="btn-text" data-sendvia>${escapeHtml(t("Use for sending"))}</button>`}${core.setTransportEnabled ? `<button type="button" class="btn-text" data-toggle>${escapeHtml(relayOn ? t("Disable") : t("Enable"))}</button>` : ""}<button type="button" class="btn-text" data-remove style="color:var(--danger)">${escapeHtml(t("Remove"))}</button></div>`;
+        <div class="relay-actions">${primary ? demote : `<button type="button" class="btn-text" data-sendvia>${escapeHtml(t("Use for sending"))}</button>`}${showPoolGroups && !isPoolActive ? `<button type="button" class="btn-text" data-promote>${escapeHtml(t("Promote"))}</button>` : (showPoolGroups && poolEntry?.pinned ? `<button type="button" class="btn-text" data-unpin>${escapeHtml(t("Unpin"))}</button>` : "")}${core.setTransportEnabled ? `<button type="button" class="btn-text" data-toggle>${escapeHtml(relayOn ? t("Disable") : t("Enable"))}</button>` : ""}<button type="button" class="btn-text" data-remove style="color:var(--danger)">${escapeHtml(t("Remove"))}</button></div>`;
       // W flag: probe the relay's C3 endpoints (probeC3Relay). In the Tauri
       // shells the probe runs in Rust without a browser Origin (relays gate
       // browser origins); in the PWA it is the browser's own WebSocket, i.e.
@@ -8432,12 +8878,38 @@ async function openRelaysModal() {
       });
       // Velta #24 (#189): pause/resume. Sends exclude a paused relay
       // immediately; fetch skips it at the next IO start.
+      row.querySelector("[data-promote]")?.addEventListener("click", async () => {
+        try {
+          const obs = transports.map(x => ({ addr: x.addr, enabled: stateByAddr.get(x.addr) !== false }));
+          const res = manualPromote(loadRelayPoolState(), tr.addr, obs, Date.now());
+          saveRelayPoolState(res.state);
+          relayPoolLastResult = res;
+          await applyRelayPoolActions(res.actions);
+          toast(t("Relay promoted to active"));
+          renderRelayLine();
+        } catch (err) {
+          toast(String(err?.message || err));
+        }
+        refresh();
+      });
+      row.querySelector("[data-unpin]")?.addEventListener("click", async () => {
+        saveRelayPoolState(manualUnpin(loadRelayPoolState(), tr.addr));
+        await syncRelayPool();
+        renderRelayLine();
+        refresh();
+      });
       row.querySelector("[data-toggle]")?.addEventListener("click", async () => {
         try {
           await core.setTransportEnabled(tr.addr, !relayOn);
+          const obs = transports.map(x => ({ addr: x.addr, enabled: x.addr === tr.addr ? !relayOn : stateByAddr.get(x.addr) !== false }));
+          const res = manualToggle(loadRelayPoolState(), tr.addr, !relayOn, obs, Date.now());
+          saveRelayPoolState(res.state);
+          relayPoolLastResult = res;
+          await applyRelayPoolActions(res.actions);
           toast(relayOn
             ? t("Relay paused — it stops sending and fetching (fetch stops at the next reconnect)")
             : t("Relay resumed"));
+          renderRelayLine();
         } catch (err) {
           toast(String(err?.message || err));
         }
@@ -8459,6 +8931,7 @@ async function openRelaysModal() {
       reset.addEventListener("click", async () => {
         try {
           await core.resetRelayKarma();
+          saveRelayPoolState(resetPoolKarma(loadRelayPoolState(), Date.now()));
           toast(t("Relay scores cleared"));
           refresh();
         } catch (err) {
@@ -8788,7 +9261,10 @@ async function callPeerInfo(chatId) {
 // An unresolvable chat is allowed (the offer rings); see callAllowedForChatId.
 function callAllowed(chatId) {
   return callAllowedForChatId(chatId, {
-    loaded: id => state.chats.find(item => item.id === id),
+    loaded: id => {
+      const item = state.chats.find(item => item.id === id);
+      return item && !item.ghost ? item : undefined;
+    },
     lookup: id => core.getChat?.(id),
   });
 }
@@ -8801,7 +9277,7 @@ async function boot() {
     calls = initCalls(core, { notify: (msg) => toast(msg, 4500), peerInfo: callPeerInfo, canCall: callAllowed });
     window.addEventListener("velta-call-policy-changed", () => {
       if (state.activeChatId != null) {
-        const chat = state.chats.find(item => item.id === state.activeChatId);
+        const chat = activeChat();
         if (chat) {
           const allowed = callAllowedForChat(chat);
           $("btn-call").hidden = !allowed;

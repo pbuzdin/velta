@@ -13,9 +13,11 @@
 //!
 //! Env, mirroring the JNI `startCore` arguments:
 //! - `VELTA_ACCOUNTS_DIR` — accounts root (required)
-//! - `VELTA_DB_KEY` — 64-hex DEK; empty/absent = keyless (upstream behavior)
+//! - `VELTA_DB_KEY` — 64-hex DEK; empty/absent = keyless (upstream behavior).
+//!   Read once at startup and removed from env before the core opens.
 //! - `--db-key-stdin` — read the DEK from the first stdin line instead of
-//!   `VELTA_DB_KEY` (#916, used by the Tauri desktop shell)
+//!   `VELTA_DB_KEY` (#916, used by the Tauri desktop shell). Held in memory
+//!   for the whole session (`set_velta_db_key`), never re-exported to env.
 
 use std::io::{BufRead, Read};
 

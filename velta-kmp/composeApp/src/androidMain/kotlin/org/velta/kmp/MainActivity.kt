@@ -116,12 +116,14 @@ class MainActivity : FragmentActivity() {
         val (path, done) = pendingSave ?: return@registerForActivityResult
         pendingSave = null
         if (uri == null) { done.complete("cancelled"); return@registerForActivityResult }
-        done.complete(
-            runCatching {
-                contentResolver.openOutputStream(uri)?.use { out -> File(path).inputStream().use { it.copyTo(out) } }
-                null
-            }.getOrElse { it.message ?: it.toString() },
-        )
+        val appContext = applicationContext
+        Thread {
+            val err = runCatching {
+                val out = appContext.contentResolver.openOutputStream(uri) ?: error("cannot write")
+                out.use { stream -> org.velta.kmp.ui.BlobUnseal.writeToStream(path, stream) }
+            }.getOrElse { it.message ?: it.toString() }
+            done.complete(err)
+        }.start()
     }
 
     /** Copy a core blob into Downloads (#334 step 5 "Download"). */
@@ -136,8 +138,11 @@ class MainActivity : FragmentActivity() {
                 val dayAgo = System.currentTimeMillis() - 24 * 3600_000L
                 dir.listFiles()?.forEach { f -> if (f.lastModified() < dayAgo) f.deleteRecursively() }
                 val copy = File(File(dir, System.currentTimeMillis().toString()).apply { mkdirs() }, org.velta.kmp.ui.safeOpenName(name))
-                val plain = org.velta.kmp.ui.unsealedBytes(path)
-                if (plain != null) copy.writeBytes(plain) else File(path).copyTo(copy, overwrite = true)
+                val unsealed = org.velta.kmp.ui.BlobUnseal.unsealToFile(path, copy)
+                if (!unsealed) {
+                    runCatching { copy.delete() }
+                    return@withContext "cannot read attachment"
+                }
                 val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", copy)
                 val ext = copy.name.substringAfterLast('.', "").lowercase()
                 val byExt = if (ext.isEmpty()) null else android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
@@ -177,8 +182,9 @@ class MainActivity : FragmentActivity() {
                 val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: error("no Downloads entry")
                 try {
-                    resolver.openOutputStream(uri)?.use { out -> File(path).inputStream().use { it.copyTo(out) } }
-                        ?: error("cannot write")
+                    val out = resolver.openOutputStream(uri) ?: error("cannot write")
+                    val writeErr = out.use { stream -> org.velta.kmp.ui.BlobUnseal.writeToStream(path, stream) }
+                    if (writeErr != null) throw java.io.IOException(writeErr)
                     values.clear()
                     values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
                     resolver.update(uri, values, null, null)
@@ -350,7 +356,7 @@ class MainActivity : FragmentActivity() {
         model.videoInApp = true
         // The model outlives the activity (AppHolder): keep one engine and
         // one recorder so a rotation never orphans playback or a recording.
-        if (model.audioEngine == null) model.audioEngine = AndroidAudioEngine()
+        if (model.audioEngine == null) model.audioEngine = AndroidAudioEngine(java.io.File(cacheDir, "unsealed-blobs"))
         val mic: suspend () -> Boolean = { askMic() }
         (model.voiceRecorder as? AndroidVoiceRecorder)?.let { it.askMic = mic }
             ?: run { model.voiceRecorder = AndroidVoiceRecorder(applicationContext, mic) }

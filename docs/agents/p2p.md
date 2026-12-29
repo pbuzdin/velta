@@ -616,6 +616,10 @@ default), `sec` (random per-ticket secret).
   (the media server decrypts them). Core has no RPC to attach a file to an
   existing message, so they are not core blobs and are not in backups.
 - `identity.key` is sealed under the at-rest key, or 0600 without one.
+  Sealed `identity.key`/`offers.json` are never overwritten keyless: while
+  session-locked (`store_seal::set_app_locked` syncs `velta_xfer::set_app_locked`)
+  endpoint start/fetch/offer/writes refuse, and read/decode/parse errors on
+  `identity.key`/`offers.json` fail closed instead of regenerating or resetting.
 - Tauri commands: `xfer_offer`, `xfer_fetch`, `xfer_withdraw`,
   `xfer_status`, `xfer_health`, `xfer_file_size`. Progress arrives as the `xfer-progress` event.
 

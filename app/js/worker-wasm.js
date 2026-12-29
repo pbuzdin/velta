@@ -72,7 +72,8 @@ function vettedChatmailWsUrl(url) {
     if (u.protocol === "wss:") scheme = "wss://";
     else if (u.protocol === "ws:") scheme = "ws://";
     if (!scheme || u.username || u.password) return "";
-    if (!/^[a-z0-9.-]+$/.test(u.hostname)) return "";
+    const ipv6 = /^\[[0-9a-f:]+\]$/i.test(u.hostname);
+    if (!/^[a-z0-9.-]+$/.test(u.hostname) && !ipv6) return "";
     const parts = u.pathname.split("/").filter((seg) => seg !== "");
     const mailHost = parts.pop() || "";
     if (parts.pop() !== "cm-new" || !/^[A-Za-z0-9.-]+$/.test(mailHost)) return "";
@@ -82,7 +83,8 @@ function vettedChatmailWsUrl(url) {
       path += "/" + encodeURIComponent(seg);
     }
     const port = u.port ? ":" + encodeURIComponent(u.port) : "";
-    const base = scheme + encodeURIComponent(u.hostname) + port + path + "/cm-new/" + encodeURIComponent(mailHost);
+    const hostOut = ipv6 ? u.hostname.toLowerCase() : encodeURIComponent(u.hostname);
+    const base = scheme + hostOut + port + path + "/cm-new/" + encodeURIComponent(mailHost);
     if (!u.search) return base;
     return base + "?" + u.search.slice(1);
   } catch {

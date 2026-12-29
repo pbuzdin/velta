@@ -6,7 +6,9 @@ import org.velta.kmp.ui.canRemoveMember
 import org.velta.kmp.ui.canRename
 import org.velta.kmp.ui.contactsToAdd
 import org.velta.kmp.ui.groupName
+import org.velta.kmp.ui.chatMemberCountLabel
 import org.velta.kmp.ui.offersChannelInvite
+import org.velta.kmp.ui.showsSubscribers
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -51,5 +53,23 @@ class GroupManageRulesTest {
             Contact(id = 3, displayName = "bob"),
         )
         assertEquals(listOf(3L), contactsToAdd(contacts, setOf(2)).map { it.id })
+    }
+
+    @Test
+    fun channelSubscribersShownOnlyForOwnedChannelsWithSingularAndPlural() {
+        assertTrue(showsSubscribers("OutBroadcast"))
+        assertFalse(showsSubscribers("InBroadcast"))
+        assertFalse(showsSubscribers("Group"))
+        assertFalse(showsSubscribers(null))
+
+        assertEquals("0 subscribers", chatMemberCountLabel("channel", 0, canPost = true))
+        assertEquals("1 subscriber", chatMemberCountLabel("channel", 1, canPost = true))
+        assertEquals("42 subscribers", chatMemberCountLabel("channel", 42, canPost = true))
+        assertNull(chatMemberCountLabel("channel", 1, canPost = false))
+        assertNull(chatMemberCountLabel("channel", 10, canPost = false))
+
+        assertEquals("1 member", chatMemberCountLabel("group", 1, canPost = true))
+        assertEquals("5 members", chatMemberCountLabel("group", 5, canPost = true))
+        assertNull(chatMemberCountLabel("single", 2, canPost = true))
     }
 }

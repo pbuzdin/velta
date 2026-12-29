@@ -30,7 +30,7 @@ test("--selection-bg owns the chat-list selection, separate from --bg-active", (
   // The custom-accent derivation emits the alias for dark and light.
   assert.match(APP, /selectionBg: "--selection-bg"/);
   assert.match(APP, /out\.selectionBg = bubble;/);
-  assert.match(APP, /out\.selectionBg = accent;/);
+  assert.match(APP, /out\.selectionBg = mix\(accent, s\.sidebar, 0\.87\);/);
 });
 
 test("--accent-tint is derived per theme and matches each theme's accent", () => {

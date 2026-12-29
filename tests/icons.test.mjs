@@ -108,7 +108,7 @@ test("pruned glyphs absent from P and loop/dash placeholders hydrate brand marks
   }
 });
 
-test("drawer icons are pure outline (no filled shapes); QR/invite share one outline glyph", () => {
+test("drawer icons are pure outline (no filled shapes); invite has its own 20px-legible outline QR glyph", () => {
   const ui = src("app/js/ui.js");
   const start = ui.indexOf('<div class="drawer-items">');
   const aboutIdx = ui.indexOf('data-act="about"', start);
@@ -116,7 +116,9 @@ test("drawer icons are pure outline (no filled shapes); QR/invite share one outl
   const used = new Set([...ui.slice(start, end).matchAll(/ICON\.(\w+)/g)].map(m => m[1]));
   assert.ok(used.has("invite") && used.has("photo"));
   for (const k of used) assert.doesNotMatch(P[k], /fill="currentColor"/, k);
-  assert.equal(P.invite, P.qr);
+  assert.notEqual(P.invite, P.qr);
+  assert.equal((P.invite.match(/width="7" height="7"/g) || []).length, 3, "invite keeps 3 QR finder squares");
+  assert.doesNotMatch(P.invite, /width="0\.|height="0\./, "invite avoids subpixel QR modules");
   assert.equal((P.qr.match(/<rect /g) || []).length, 16, "Biticon QR keeps 3 finders + 13 modules");
   // only Invite friends shows a QR: no other drawer glyph reuses the finder squares
   for (const k of used) if (k !== "invite") assert.ok(!P[k].includes('width="7" height="7"'), k);
