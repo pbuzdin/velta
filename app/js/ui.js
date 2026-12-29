@@ -1136,7 +1136,7 @@ export function confirmDeleteMessagesModal(count, canForAll) {
   });
 }
 
-/* ---------- Version info (drawer footer + About) ---------- */
+/* ---------- Version info (About) ---------- */
 // Fallback only: the live core version is fetched via get_system_info in
 // app.js boot and pushed here with setCoreVersionDisplay (the running
 // sidecar/in-process core is the source of truth, not this constant).
@@ -1191,14 +1191,14 @@ export async function checkForUpdate() {
   renderUpdateBanner();
 }
 
-// Inserted before the drawer foot so it stays pinned at the drawer's bottom
-// (drawer-items scrolls, foot and banner do not). Re-runs on rebuildDrawer.
+// Appended to #drawer after .drawer-items so it stays pinned at the bottom of
+// the drawer flex column (drawer-items scrolls, the banner does not).
+// Re-runs on rebuildDrawer.
 function renderUpdateBanner() {
   if (!updateInfo) return;
   document.getElementById("bar-menu")?.classList.add("update");
   const drawer = document.getElementById("drawer");
-  const foot = drawer?.querySelector(".drawer-foot");
-  if (!foot || drawer.querySelector(".update-banner")) return;
+  if (!drawer || drawer.querySelector(".update-banner")) return;
   const banner = document.createElement("div");
   banner.className = "update-banner";
   const text = document.createElement("span");
@@ -1233,7 +1233,7 @@ function renderUpdateBanner() {
     }
   });
   banner.append(text, btn, prog);
-  foot.before(banner);
+  drawer.appendChild(banner);
 }
 
 // #60: stream the APK through the shell (download_update emits
@@ -1757,12 +1757,6 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
         </div>
       </details>
       <button type="button" class="ctx-item" data-act="about">${ICON.info}<span>${t("About Velta")}</span></button>
-    </div>
-    <div class="drawer-foot" data-versions>
-      <div class="drawer-ver"><span>Velta</span><span data-v="app">…</span></div>
-      <div class="drawer-ver"><span>${t("Chatmail core")}</span><span data-v="core">${CORE_VERSION}</span></div>
-      ${inTauri ? `<div class="drawer-ver"><span>Tauri</span><span data-v="tauri">…</span></div>` : ""}
-      ${inTauri ? "" : `<div class="drawer-ver"><span>${t("Service worker")}</span><span data-v="sw">…</span></div>`}
     </div>`;
   // Fingerprint header: rotate the classic header gradient to the active
   // profile's hue pair (from its color, else the name fingerprint).
@@ -1785,33 +1779,8 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
   const webPushSec = drawer.querySelector("[data-webpush-section]");
   if (webPushSec) onWebPushSection?.(webPushSec);
 
-  // Update banner lives at the drawer's bottom, above the version foot.
+  // Update banner lives at the drawer's bottom, only while an update is available.
   renderUpdateBanner();
-
-  // Fill the async parts of the footer once the drawer exists.
-  (async () => {
-    const box = drawer.querySelector("[data-versions]");
-    if (!box) return;
-    box.querySelector('[data-v="app"]').textContent = await getAppVersion();
-    const tv = await getTauriVersion();
-    if (tv) box.querySelector('[data-v="tauri"]').textContent = tv;
-    else box.querySelector('[data-v="tauri"]')?.closest(".drawer-ver")?.remove();
-    if (!inTauri) {
-      const el = box.querySelector('[data-v="sw"]');
-      const paint = async () => {
-        const sw = await getSwVersion();
-        if (sw) el.textContent = sw;
-        else if (el.textContent === "…") el.textContent = t("not registered");
-      };
-      await paint();
-      // Drawer is built during boot. The PWA worker is registered on window
-      // load and its cache appears only after install, so the first read is
-      // often empty. Paint again once that worker is active.
-      if (!/^(?:v\d+|pwa-[0-9a-f]{12})$/.test(el.textContent)) {
-        navigator.serviceWorker?.ready.then(() => paint()).catch(() => {});
-      }
-    }
-  })();
 
   const overlay = document.createElement("div");
   overlay.className = "pop-overlay transparent drawer-overlay";
@@ -2363,10 +2332,13 @@ async function showAbout({ onDiagnostics = null, backendKind = null } = {}) {
     foot,
     body: `
       <div class="info-row"><span class="k">${escapeHtml(t("App"))}</span><span class="v">Velta ${escapeHtml(version)}</span></div>
-      <div class="info-row"><span class="k">${escapeHtml(t("Core"))}</span><span class="v">deltachat-core-rust ${CORE_VERSION}</span></div>
+      <div class="info-row"><span class="k">${escapeHtml(t("Core"))}</span><span class="v">Velta Core <span data-v="core">${CORE_VERSION}</span></span></div>
+      ${tauri
+        ? `<div class="info-row" data-about-tauri hidden><span class="k">Tauri</span><span class="v" data-about-tauri-ver></span></div>`
+        : `<div class="info-row" data-about-sw><span class="k">${escapeHtml(t("Service worker"))}</span><span class="v" data-about-sw-ver>…</span></div>`}
       <div class="info-row"><span class="k">${escapeHtml(t("Transport"))}</span><span class="v">${escapeHtml(t("chatmail relays (IMAP/SMTP)"))}</span></div>
       <div class="info-row"><span class="k">${escapeHtml(t("Encryption"))}</span><span class="v">${escapeHtml(t("OpenPGP, end-to-end"))}</span></div>
-      <div class="info-row"><span class="k">${escapeHtml(t("UI stack"))}</span><span class="v">${escapeHtml(t("Progressive web components"))}</span></div>
+      <div class="info-row"><span class="k">${escapeHtml(t("UI stack"))}</span><span class="v">${escapeHtml(t("Vanilla Web Components"))}</span></div>
       ${tauri ? `<label class="info-row" data-file-logging>
         <span class="k">${escapeHtml(t("File logging"))}</span>
         <span class="v"><input type="checkbox" data-file-logging-sw></span>
@@ -2384,6 +2356,33 @@ async function showAbout({ onDiagnostics = null, backendKind = null } = {}) {
         </div>
       </details>`,
   });
+  // Runtime rows moved here from the removed drawer version footer: the Tauri
+  // framework version in the shells, the service worker version in the PWA.
+  if (tauri) {
+    const row = about.modal.querySelector("[data-about-tauri]");
+    getTauriVersion().then((v) => {
+      if (!row) return;
+      if (!v) { row.remove(); return; }
+      row.querySelector("[data-about-tauri-ver]").textContent = v;
+      row.hidden = false;
+    }, () => row?.remove());
+  } else {
+    const el = about.modal.querySelector("[data-about-sw-ver]");
+    const paint = async () => {
+      const sw = await getSwVersion();
+      if (!el) return;
+      if (sw) el.textContent = sw;
+      else if (el.textContent === "…") el.textContent = t("not registered");
+    };
+    paint().then(() => {
+      // The PWA worker is registered on window load and its cache appears
+      // only after install, so the first read can be empty. Paint again
+      // once that worker is active.
+      if (el && !/^(?:v\d+|pwa-[0-9a-f]{12})$/.test(el.textContent)) {
+        navigator.serviceWorker?.ready.then(() => paint()).catch(() => {});
+      }
+    }, () => {});
+  }
   // Device info for bug reports — collected when opened (viewport, orientation
   // and insets are live values), no personal identifiers (device-info.js).
   const det = about.modal.querySelector("[data-device-info]");
