@@ -1046,13 +1046,28 @@ pub async fn housekeeping(context: &Context) -> Result<()> {
 /// Removes pending reactions that weren't applied for 90 days.
 async fn remove_old_pending_reactions(context: &Context) -> Result<usize> {
     let three_months_ago = time().saturating_sub(60 * 60 * 24 * 90);
-    context
+    let removed = context
         .sql
         .execute(
             "DELETE FROM pending_reactions WHERE timestamp < ?",
             (three_months_ago,),
         )
-        .await
+        .await?;
+    // Velta patch (#852): also drop pending reaction notes whose pending
+    // reaction expired above or was removed with its contact.
+    context
+        .sql
+        .execute(
+            "DELETE FROM velta_pending_reaction_notes
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM pending_reactions
+                 WHERE pending_reactions.rfc724_mid=velta_pending_reaction_notes.rfc724_mid
+                 AND pending_reactions.contact_id=velta_pending_reaction_notes.contact_id
+             )",
+            (),
+        )
+        .await?;
+    Ok(removed)
 }
 
 /// Updates the transport's `last_rcvd_timestamp` with the current time.

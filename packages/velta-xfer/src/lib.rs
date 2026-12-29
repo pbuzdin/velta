@@ -69,9 +69,14 @@ pub const DEFAULT_TTL: Duration = Duration::from_secs(24 * 3600);
 pub const READ_IDLE: Duration = Duration::from_secs(30);
 pub const PART_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 3600);
 const MAX_PROVIDER_CONNECTIONS: usize = 8;
-/// A provider connection that sends this many requests for offers we do not
-/// have (unknown hash or wrong secret) is closed, so a stranger cannot sit on
-/// one of the [`MAX_PROVIDER_CONNECTIONS`] slots by probing forever.
+/// At most this many provider slots one remote node may occupy at once. Extra
+/// connections from the same node wait for a per-node permit before taking
+/// one of the [`MAX_PROVIDER_CONNECTIONS`] global slots.
+const MAX_PROVIDER_CONNECTIONS_PER_NODE: usize = 2;
+/// A provider connection that gets this many non-ok replies (unknown hash or
+/// wrong secret, expired offer, or out-of-range offset) is closed, so a
+/// stranger cannot sit on one of the [`MAX_PROVIDER_CONNECTIONS`] slots by
+/// probing forever.
 const MAX_BAD_REQUESTS: u32 = 3;
 /// Finished fetches remembered so a retry reuses the output (oldest dropped).
 const MAX_COMPLETED_FETCHES: usize = 128;
@@ -680,8 +685,11 @@ impl<'a> FetchSlot<'a> {
             .entry(hash.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone();
-        let guard = lock.clone().lock_owned().await;
-        FetchSlot { locks, hash: hash.to_string(), lock, guard: Some(guard) }
+        // Build `FetchSlot` before awaiting so dropping this future while
+        // still queued also runs `Drop` and cleans `fetch_locks`.
+        let mut slot = FetchSlot { locks, hash: hash.to_string(), lock, guard: None };
+        slot.guard = Some(Arc::clone(&slot.lock).lock_owned().await);
+        slot
     }
 }
 
@@ -709,6 +717,7 @@ pub struct Xfer {
     key: Option<AttachmentKey>,
     offers: Mutex<HashMap<String, Offer>>,
     fetch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    provider_peer_sems: Mutex<HashMap<NodeId, Arc<tokio::sync::Semaphore>>>,
     completed_fetches: Mutex<VecDeque<(String, PathBuf, PathBuf)>>,
     /// Bytes streamed out by the provider (tests check resume with it).
     pub served: AtomicU64,
@@ -739,7 +748,14 @@ impl Xfer {
             .await
             .context("binding transfer endpoint")?;
         std::fs::create_dir_all(&dir)?;
-        let offers = match read_private(&dir.join("offers.json"), key.as_ref()) {
+        let offers_file = dir.join("offers.json");
+        if key.is_none() && velta_attachment::is_encrypted(&offers_file).unwrap_or(false) {
+            bail!("transfer offers are sealed and no key is available");
+        }
+        if app_locked() {
+            bail!("transfer storage is locked");
+        }
+        let offers = match read_private(&offers_file, key.as_ref()) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
             Err(_) => HashMap::new(),
         };
@@ -751,6 +767,7 @@ impl Xfer {
             key,
             offers: Mutex::new(offers),
             fetch_locks: Mutex::new(HashMap::new()),
+            provider_peer_sems: Mutex::new(HashMap::new()),
             completed_fetches: Mutex::new(VecDeque::new()),
             served: AtomicU64::new(0),
             connect_timeout_ms: AtomicU64::new(20_000),
@@ -799,11 +816,17 @@ impl Xfer {
     }
 
     fn persist(&self) {
+        let offers_path = self.dir.join("offers.json");
+        if app_locked()
+            || (self.key.is_none() && velta_attachment::is_encrypted(&offers_path).unwrap_or(false))
+        {
+            return;
+        }
         let bytes = {
             let o = self.offers.lock().unwrap();
             serde_json::to_vec(&*o).unwrap_or_default()
         };
-        if let Err(e) = write_private(&self.dir.join("offers.json"), &bytes, self.key.as_ref()) {
+        if let Err(e) = write_private(&offers_path, &bytes, self.key.as_ref()) {
             eprintln!("xfer: saving offers failed: {e:#}");
         }
     }
@@ -811,10 +834,19 @@ impl Xfer {
     /// Stores a copy of `path` and offers it; returns its ticket (valid for
     /// `ttl`). `name` is the file name the receiver sees.
     pub async fn offer(&self, path: &Path, name: Option<&str>, ttl: Duration) -> Result<Ticket> {
+        if app_locked() {
+            bail!("transfer storage is locked");
+        }
         let src = path.to_path_buf();
         let out_dir = self.dir.join("out");
         let key = self.key.clone();
-        let (hash, size, stored) = tokio::task::spawn_blocking(move || store_copy(&src, &out_dir, key.as_ref())).await??;
+        let (hash, size, stored) = tokio::task::spawn_blocking(move || {
+            if app_locked() {
+                bail!("transfer storage is locked");
+            }
+            store_copy(&src, &out_dir, key.as_ref())
+        })
+        .await??;
         let name = name
             .map(str::to_string)
             .or_else(|| path.file_name().and_then(|n| n.to_str()).map(str::to_string))
@@ -852,6 +884,9 @@ impl Xfer {
     /// Stops offering a file (delivered, mailed, or expired) and deletes the
     /// stored copy.
     pub fn withdraw(&self, hash: &str) {
+        if app_locked() {
+            return;
+        }
         let gone = self.offers.lock().unwrap().remove(hash);
         if let Some(o) = gone {
             let _ = std::fs::remove_file(&o.path);
@@ -868,6 +903,9 @@ impl Xfer {
     /// fresh expiries: it mails undelivered files, then withdraws them).
     /// Returns how many went.
     pub fn sweep(&self) -> usize {
+        if app_locked() {
+            return 0;
+        }
         let t = now();
         let dropped: Vec<Offer> = {
             let mut o = self.offers.lock().unwrap();
@@ -884,25 +922,53 @@ impl Xfer {
     }
 
     async fn accept_loop(self: Arc<Self>, slots: Arc<tokio::sync::Semaphore>) {
+        // Bounds concurrent handshakes (and pre-slot tasks before per-node
+        // queueing), released as soon as each handshake finishes.
+        let handshakes = Arc::new(tokio::sync::Semaphore::new(MAX_PROVIDER_CONNECTIONS));
         while let Some(incoming) = self.endpoint.accept().await {
-            let Ok(permit) = slots.clone().acquire_owned().await else { break };
+            let Ok(hs_permit) = handshakes.clone().acquire_owned().await else { break };
             let me = self.clone();
+            let slots = slots.clone();
             tokio::spawn(async move {
-                let _permit = permit;
                 let Ok(connecting) = incoming.accept() else { return };
-                if let Ok(conn) = connecting.await {
-                    #[cfg(test)]
-                    let active = {
-                        let active = me.active_provider_connections.fetch_add(1, Ordering::Relaxed) + 1;
-                        me.max_provider_connections.fetch_max(active, Ordering::Relaxed);
-                        active
-                    };
-                    let _ = me.serve(conn).await;
-                    #[cfg(test)]
-                    {
-                        let _ = active;
-                        me.active_provider_connections.fetch_sub(1, Ordering::Relaxed);
-                    }
+                // Bound the QUIC handshake too: a peer that starts one and
+                // never finishes must not hold the handshake permit forever.
+                let Ok(Ok(conn)) = tokio::time::timeout(me.read_idle(), connecting).await else { return };
+                drop(hs_permit);
+                let Ok(node) = conn.remote_node_id() else { return };
+
+                // Per-node permit before global slot: extra connections from
+                // one node queue here without holding any provider slot.
+                let peer_sem = {
+                    let mut m = me.provider_peer_sems.lock().unwrap();
+                    m.entry(node)
+                        .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(MAX_PROVIDER_CONNECTIONS_PER_NODE)))
+                        .clone()
+                };
+                let Ok(peer_permit) = peer_sem.clone().acquire_owned().await else { return };
+                let Ok(permit) = slots.acquire_owned().await else { return };
+
+                #[cfg(test)]
+                let active = {
+                    let active = me.active_provider_connections.fetch_add(1, Ordering::Relaxed) + 1;
+                    me.max_provider_connections.fetch_max(active, Ordering::Relaxed);
+                    active
+                };
+                let _ = me.serve(conn).await;
+                #[cfg(test)]
+                {
+                    let _ = active;
+                    me.active_provider_connections.fetch_sub(1, Ordering::Relaxed);
+                }
+
+                drop(permit);
+                drop(peer_permit);
+                // Forget idle per-node semaphores so random peers do not grow
+                // the map forever. Count is map + local `peer_sem` once both
+                // permits are dropped; more means a holder or waiter exists.
+                let mut m = me.provider_peer_sems.lock().unwrap();
+                if Arc::strong_count(&peer_sem) <= 2 && m.get(&node).is_some_and(|s| Arc::ptr_eq(s, &peer_sem)) {
+                    m.remove(&node);
                 }
             });
         }
@@ -932,18 +998,17 @@ impl Xfer {
                 Some(o) if req.offset > o.size => Response { ok: false, err: "range".into(), size: o.size },
                 Some(o) => Response { ok: true, err: String::new(), size: o.size },
             };
-            let unknown = offer.is_none();
             match tokio::time::timeout(self.read_idle(), write_frame(&mut send, &serde_json::to_vec(&resp)?)).await {
                 Ok(result) => result?,
                 Err(_) => return Ok(()),
             }
-            if unknown {
+            if !resp.ok {
                 bad_requests += 1;
                 if bad_requests >= MAX_BAD_REQUESTS {
                     // Answer sent; drop the connection so the slot frees up.
                     let _ = send.finish();
                     let _ = tokio::time::timeout(Duration::from_secs(1), send.stopped()).await;
-                    conn.close(0u32.into(), b"too many unknown requests");
+                    conn.close(0u32.into(), b"too many bad requests");
                     return Ok(());
                 }
             }
@@ -1003,6 +1068,9 @@ impl Xfer {
         peers: &[String],
         mut progress: impl FnMut(u64, u64),
     ) -> std::result::Result<PathBuf, FetchError> {
+        if app_locked() {
+            return Err(FetchError::Io("transfer storage is locked".into()));
+        }
         if ticket.proto != IROH_PROTO {
             return Err(FetchError::OtherProto(ticket.proto.clone()));
         }
@@ -1234,10 +1302,14 @@ pub struct XferState {
 
 /// The endpoint's secret key: sealed under the attachment key when the
 /// profile has one (older plaintext keys are re-sealed), otherwise a
-/// plaintext file readable only by this user.
+/// plaintext file readable only by this user. A sealed key file is never
+/// replaced by a new keyless file when no key is available.
 fn load_or_create_key(dir: &Path, key: Option<&AttachmentKey>) -> Result<SecretKey> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join("identity.key");
+    if key.is_none() && velta_attachment::is_encrypted(&path).unwrap_or(false) {
+        bail!("transfer identity is sealed and no key is available");
+    }
     if let Ok(raw) = read_private(&path, key) {
         if let Ok(b) = HEXLOWER.decode(String::from_utf8_lossy(&raw).trim().as_bytes()) {
             if let Ok(b) = <[u8; 32]>::try_from(b) {
@@ -1254,6 +1326,18 @@ fn load_or_create_key(dir: &Path, key: Option<&AttachmentKey>) -> Result<SecretK
     let b: [u8; 32] = random_bytes();
     write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
     Ok(SecretKey::from_bytes(&b))
+}
+
+/// Host session lock flag: while set, no endpoint (re)starts, no offers are
+/// written and no stored copies are created. Synced by the host's lock flag.
+static APP_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_app_locked(locked: bool) {
+    APP_LOCKED.store(locked, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn app_locked() -> bool {
+    APP_LOCKED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Hosts register this once. The shim reads `VELTA_DB_KEY` on each use
@@ -1296,7 +1380,13 @@ impl XferState {
 
     /// The running endpoint for `relay`, (re)bound with its state in `dir`.
     pub async fn ensure_at(&self, relay: Option<String>, dir: PathBuf) -> Result<Arc<Xfer>, String> {
+        if app_locked() {
+            return Err("transfer storage is locked".into());
+        }
         let mut g = self.inner.lock().await;
+        if app_locked() {
+            return Err("transfer storage is locked".into());
+        }
         if let Some(x) = g.as_ref() {
             // No relay known this call (metadata not loaded yet): keep the
             // running endpoint rather than restarting it relay-less, which
@@ -1320,6 +1410,9 @@ impl XferState {
     /// The running endpoint whatever its relay, or a new one (status and
     /// withdraw only read the offer list).
     pub async fn running_or_start(&self, relay: Option<String>, dir: PathBuf) -> Result<Arc<Xfer>, String> {
+        if app_locked() {
+            return Err("transfer storage is locked".into());
+        }
         match self.running().await {
             Some(x) => Ok(x),
             None => self.ensure_at(relay, dir).await,
@@ -1938,6 +2031,130 @@ mod tests {
         assert_eq!(std::fs::read(out).unwrap(), data(200_000, 5));
         a.close().await;
         b.close().await;
+    }
+
+    async fn send_raw_request(conn: &Connection, req: &Request) -> Result<Response> {
+        let (mut send, mut recv) = conn.open_bi().await?;
+        write_frame(&mut send, &serde_json::to_vec(req)?).await?;
+        let _ = send.finish();
+        Ok(serde_json::from_slice(&read_frame(&mut recv).await?)?)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn provider_drops_connection_after_repeated_expired_and_range_requests() {
+        let (a, b) = pair("t-provider-nonok").await;
+        let src = tmp("src-provider-nonok");
+        std::fs::write(src.join("exp.bin"), data(100, 1)).unwrap();
+        std::fs::write(src.join("rng.bin"), data(200, 2)).unwrap();
+        let t_exp = a.offer(&src.join("exp.bin"), None, DEFAULT_TTL).await.unwrap();
+        let t_rng = a.offer(&src.join("rng.bin"), None, DEFAULT_TTL).await.unwrap();
+        a.offers.lock().unwrap().get_mut(&t_exp.hash).unwrap().exp = 1;
+
+        let addr = a.endpoint.node_addr().await.unwrap();
+        let conn = b.endpoint.connect(addr, ALPN).await.unwrap();
+        for i in 0..MAX_BAD_REQUESTS {
+            let req = if i % 2 == 0 {
+                Request { hash: t_exp.hash.clone(), offset: 0, sec: t_exp.sec.clone() }
+            } else {
+                Request { hash: t_rng.hash.clone(), offset: t_rng.size + 1, sec: t_rng.sec.clone() }
+            };
+            let want_err = if i % 2 == 0 { "expired" } else { "range" };
+            let r = send_raw_request(&conn, &req).await.unwrap();
+            assert!(!r.ok && r.err == want_err, "expected {want_err}, got {r:?}");
+            if i + 1 < MAX_BAD_REQUESTS {
+                assert!(conn.close_reason().is_none(), "still open below the limit");
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(5), conn.closed())
+            .await
+            .expect("provider closes connection after repeated non-ok requests");
+        a.close().await;
+        b.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_node_cannot_hold_every_provider_slot() {
+        let (a, b) = pair("t-provider-per-node").await;
+        let c = node("t-provider-per-node-c", None).await;
+        let src = tmp("src-provider-per-node");
+        std::fs::write(src.join("real.bin"), data(64 * 1024, 9)).unwrap();
+        let t = a.offer(&src.join("real.bin"), None, DEFAULT_TTL).await.unwrap();
+
+        let addr = a.endpoint.node_addr().await.unwrap();
+        let mut conns = Vec::new();
+        for _ in 0..MAX_PROVIDER_CONNECTIONS {
+            conns.push(b.endpoint.connect(addr.clone(), ALPN).await.unwrap());
+        }
+        // Give the provider a bounded window to admit as many of these idle
+        // connections into `serve` as it allows (all 8 on an uncapped provider,
+        // at most 2 per node when capped). Never block the test on reaching 8.
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(2) {
+            if a.active_provider_connections.load(Ordering::Relaxed) >= MAX_PROVIDER_CONNECTIONS {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let b_active = a.active_provider_connections.load(Ordering::Relaxed);
+        assert!(b_active >= 2, "provider serving idle connections from b, got {b_active}");
+        assert!(b_active <= 2, "one node held {b_active} of 8 provider slots");
+
+        let dst = tmp("dst-provider-per-node");
+        let out = tokio::time::timeout(Duration::from_secs(10), c.fetch(&t, &dst, |_, _| {}))
+            .await
+            .expect("a second node still fetches while b holds idle connections")
+            .unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), data(64 * 1024, 9));
+        assert!(
+            a.max_provider_connections() < MAX_PROVIDER_CONNECTIONS,
+            "b plus one more node still filled all {} provider slots",
+            MAX_PROVIDER_CONNECTIONS
+        );
+
+        for conn in conns {
+            conn.close(0u32.into(), b"test done");
+        }
+        // Per-node semaphores are forgotten once idle so the map cannot grow.
+        let cleanup_start = std::time::Instant::now();
+        while !a.provider_peer_sems.lock().unwrap().is_empty() && cleanup_start.elapsed() < Duration::from_secs(3) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(a.provider_peer_sems.lock().unwrap().is_empty(), "idle per-node semaphores removed from map");
+
+        a.close().await;
+        b.close().await;
+        c.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fetch_slot_cancelled_waiter_leaves_no_map_entry() {
+        let locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> = Mutex::new(HashMap::new());
+        let holder = FetchSlot::acquire(&locks, "h").await;
+        for _ in 0..4 {
+            {
+                let waiter = FetchSlot::acquire(&locks, "h");
+                tokio::pin!(waiter);
+                tokio::select! {
+                    _ = &mut waiter => panic!("second waiter cannot hold lock while first holds it"),
+                    _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                }
+            }
+        }
+        drop(holder);
+        assert!(locks.lock().unwrap().is_empty(), "map entry outlived last holder after waiter cancellations");
+
+        // Same when holders and waiters are all cancelled while contended.
+        {
+            let h1 = FetchSlot::acquire(&locks, "h").await;
+            let w = FetchSlot::acquire(&locks, "h");
+            tokio::pin!(w);
+            tokio::select! {
+                _ = &mut w => panic!("w must wait"),
+                _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+            }
+            drop(h1);
+        }
+        assert!(locks.lock().unwrap().is_empty(), "entry cleaned after holder drop");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

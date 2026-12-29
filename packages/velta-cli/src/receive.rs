@@ -37,6 +37,9 @@ pub struct ReceiveSession {
     pub acceptor: Option<BackupAcceptor>,
     pub lan_host: Option<ReceiverHost>,
     pub tap_rx: Option<mpsc::Receiver<IncomingTap>>,
+    /// Turns true if the LAN receiver stops itself after too many handshakes
+    /// that saw the 6-digit code without finishing (code grinding).
+    pub lan_stopped: Option<tokio::sync::watch::Receiver<bool>>,
     pub events: EventEmitter,
 }
 
@@ -82,8 +85,8 @@ impl ReceiveSession {
             .map(velta_transfer::sanitize_device_name)
             .unwrap_or_else(velta_transfer::default_device_name);
 
-        let (lan_host, tap_rx, lan_active) = if no_lan {
-            (None, None, false)
+        let (lan_host, tap_rx, lan_active, lan_stopped) = if no_lan {
+            (None, None, false, None)
         } else {
             match ReceiverHost::start(label.clone(), qr_text.clone()).await {
                 // LAN is only "active" when the discovery beacons are really
@@ -92,9 +95,10 @@ impl ReceiveSession {
                 // instruct the user to do something impossible (#966).
                 Ok((host, rx)) => {
                     let live = host.beacons_live();
-                    (Some(host), Some(rx), live)
+                    let stopped = host.lan_stopped_watch();
+                    (Some(host), Some(rx), live, Some(stopped))
                 }
-                Err(_) => (None, None, false),
+                Err(_) => (None, None, false, None),
             }
         };
 
@@ -108,6 +112,7 @@ impl ReceiveSession {
             acceptor: Some(acceptor),
             lan_host,
             tap_rx,
+            lan_stopped,
             events,
         })
     }
@@ -227,6 +232,7 @@ async fn run_cli_with_stdin(
     let mut pending_sender = String::new();
     // Once stdin reaches EOF nobody can answer a LAN confirmation any more.
     let mut stdin_closed = false;
+    let mut lan_stop_reported = false;
     let outcome: Result<()> = loop {
         let has_tap = pending_tap.is_some();
         let remote_cancel_fut = async {
@@ -255,12 +261,40 @@ async fn run_cli_with_stdin(
             }
         };
 
+        let lan_stopped_fut = async {
+            match session.lan_stopped.as_mut() {
+                Some(rx) if !lan_stop_reported => {
+                    if *rx.borrow() {
+                        return;
+                    }
+                    while rx.changed().await.is_ok() {
+                        if *rx.borrow() {
+                            return;
+                        }
+                    }
+                    std::future::pending::<()>().await;
+                }
+                _ => std::future::pending::<()>().await,
+            }
+        };
         tokio::select! {
             res = &mut acceptor => {
                 break res;
             }
             _ = tokio::signal::ctrl_c() => {
                 break Err(anyhow!("transfer cancelled"));
+            }
+            _ = lan_stopped_fut => {
+                // The LAN receiver stopped itself after several unfinished
+                // handshakes. Warn, and keep waiting for the QR scan.
+                lan_stop_reported = true;
+                session.lan_active = false;
+                let warning = velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED;
+                if cli.json {
+                    println!("{}", json!({"status": "lan_stopped", "reason": warning}));
+                } else {
+                    eprintln!("\nWarning: {warning}");
+                }
             }
             ev = session.events.recv() => {
                 if let Some(ev) = ev {

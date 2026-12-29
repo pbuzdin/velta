@@ -60,6 +60,10 @@ jobs:
         with:
           fetch-depth: 0
           ref: master
+          # Do not leave the write token in .git/config, where generator
+          # scripts run from a PR worktree could read it. The script
+          # authenticates fetch/push per command from GH_TOKEN instead.
+          persist-credentials: false
           token: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
 
       - name: Auto-update conflicting PRs

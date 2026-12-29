@@ -474,7 +474,10 @@ A panic hook restores the terminal.
   QUIC with mutual TLS, and both devices show a 6-digit code derived from both
   keys and one fresh nonce from each side. The phone commits to a hash of its
   nonce before the CLI sends its own, so nobody relaying between the two can
-  pick a nonce until the codes match. The CLI hands over the QR accept code only
+  pick a nonce for that connection. A device on the LAN could still try again
+  on new connections, dropping each one whose code does not match, so the CLI
+  stops LAN receive and warns you after 3 handshakes that ended without the
+  other device finishing; the QR code keeps working. The CLI hands over the QR accept code only
   after the code was confirmed on both devices, and drops the waiting account
   when the transfer is cancelled or fails.
 - **Images (`graphics`).** Decoding is pure Rust, in memory, with no temp files:
