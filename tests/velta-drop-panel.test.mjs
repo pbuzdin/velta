@@ -29,7 +29,7 @@ test("panel wiring: no reload, no history entry, accessible controls", () => {
   assert.match(mgr, /document\.querySelector\("#chat-view > \.chat-head"\)/);
   assert.match(mgr, /if \(chatHead\) chatHead\.after\(wrap\);/);
   const cv = src("app/js/chat-view.js");
-  assert.match(cv, /openWebxdc\(msg\.id, "Velta Beam", \{ panel: true \}\)/);
+  assert.match(cv, /openWebxdc\(msg\.id, "Velta Beam", \{ panel: true/);
   assert.match(cv, /panel: \/\^send-direct/);
 });
 
