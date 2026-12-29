@@ -39,7 +39,7 @@ test("checked-in design snapshot carries the generated cross-theme token fixes",
   const snapshot = readFileSync(new URL("../design/velta-design-system.html", import.meta.url), "utf8");
   for (const [id, value] of [
     ["--selection-bg", "#2b5278"],
-    ["--selection-bg-light", "#5aa2e6"],
+    ["--selection-bg-light", "#dbe7f3"],
     ["--selection-bg-brutal", "#e0b52f"],
     ["--focus-ring", "var(--accent)"],
     ["--focus-ring-light", "#1a68b8"],

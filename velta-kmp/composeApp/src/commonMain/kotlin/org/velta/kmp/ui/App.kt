@@ -1880,7 +1880,7 @@ private fun PickContactsScreen(model: AppModel) {
                             }
                         }
                         if (picked) {
-                            Icon(VeltaIcons.tick1, contentDescription = null, modifier = Modifier.size(18.dp), tint = Velta.tokens.accent)
+                            Icon(VeltaIcons.tick1, contentDescription = null, modifier = Modifier.size(18.dp), tint = if (Velta.tokens.isDark) Velta.tokens.accent else Velta.tokens.text)
                         }
                     }
                 }
