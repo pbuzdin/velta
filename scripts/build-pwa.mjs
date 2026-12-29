@@ -180,6 +180,8 @@ cpSync(shimSrc, join(outDir, 'webxdc-shim.js'))
 //     transform() never bundles and keeps each file's module/script shape;
 //     top-level names stay as they are, so classic scripts that publish
 //     globals (ui-scale, chat-appearance, boot-net) keep working.
+//     pwa-config.js is also skipped: pwa-web.yml and e2e-pwa-onboarding.mjs
+//     match its exact formatting (and self-hosters edit it by hand).
 //     vendor/ is left byte-identical: those bundles are already minified and
 //     carry license headers (sjcl, Mediabunny) that must ship unchanged.
 async function loadEsbuild() {
@@ -208,7 +210,7 @@ async function loadEsbuild() {
   const esbuild = await loadEsbuild()
   const targets = [...walk(outDir)]
     .map((p) => relative(outDir, p).replaceAll('\\', '/'))
-    .filter((f) => (f.endsWith('.js') || f.endsWith('.css')) && !f.startsWith('wasm/') && !f.startsWith('vendor/'))
+    .filter((f) => (f.endsWith('.js') || f.endsWith('.css')) && !f.startsWith('wasm/') && !f.startsWith('vendor/') && f !== 'pwa-config.js')
     .sort()
   let before = 0
   let after = 0

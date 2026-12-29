@@ -7,8 +7,9 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import vm from "node:vm";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("..", import.meta.url).pathname;
+const root = fileURLToPath(new URL("..", import.meta.url));
 const appRoot = join(root, "app");
 const script = join(root, "scripts", "build-pwa.mjs");
 
@@ -104,9 +105,13 @@ test("PWA dist drops source-only icons and ships minified, valid JS/CSS", () => 
       assert.deepEqual(readFileSync(join(out, "vendor", f)), readFileSync(join(appRoot, "vendor", f)), "vendor/" + f + " changed");
     }
 
-    // Generated config still defines window.VELTA_PWA after minification.
+    // Generated config keeps exact formatting for pwa-web.yml / e2e-pwa-onboarding
+    // and still defines window.VELTA_PWA.
+    const cfgText = readFileSync(join(out, "pwa-config.js"), "utf8");
+    assert.ok(cfgText.includes('wsProxyUrl: "",'), "pwa-web.yml wsProxyUrl grep must still match");
+    assert.match(cfgText, /  onboardingKeys: [^,\n]+,/, "e2e-pwa-onboarding onboardingKeys regex must still match");
     const ctx = { window: {}, navigator: {} };
-    vm.runInNewContext(readFileSync(join(out, "pwa-config.js"), "utf8"), ctx);
+    vm.runInNewContext(cfgText, ctx);
     assert.equal(ctx.window.VELTA_PWA.wasmCore, true);
 
     // app/ sources are untouched.
