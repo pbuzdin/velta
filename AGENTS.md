@@ -12,13 +12,13 @@ Full annotated tree: [docs/agents/repo-map.md](docs/agents/repo-map.md).
 
 **Releases / versions:** latest GitHub releases are Tauri `v1.5.17` (2026-12-27)
 and KMP prerelease `kmp-1.1.2-preview` (`org.velta.kmp`, installs beside
-`org.velta`); CLI ships on its own `cli-v*` tags (`cli-v1.0.3`; KMP/CLI never take
-repo `/releases/latest`). Master after `v1.5.17` has no version bump yet.
-Shipped/unreleased engineering tables:
-[docs/agents/release-history.md](docs/agents/release-history.md) ("Unreleased
-since v1.5.17"); user summary in `README.md`. Exact versions come from
-`tauri.conf.json`, `Cargo.toml`s, `velta-kmp/composeApp/build.gradle.kts` (mirrors
-bumped only by `node tools/bump.mjs` — never hand-edit).
+`org.velta`); CLI latest release is `cli-v1.0.3` (`cli-v*` tags never take
+`/releases/latest`). **Master is bumped, NOT tagged/released:** Tauri/PWA `1.5.18`,
+KMP `1.1.3` (desktop `1.1.3`), CLI `1.0.4` (no tags pushed). Prepared tables:
+[docs/agents/release-history.md](docs/agents/release-history.md); draft notes in
+`.github/release-notes/` (`v1.5.18.md`, `kmp-1.1.3.md`, `cli-v1.0.4.md`); user
+summary in `README.md`. Exact versions come from `tauri.conf.json`, `Cargo.toml`s
+and KMP `composeApp/build.gradle.kts` (Tauri/PWA bumps via `node tools/bump.mjs`).
 
 ## 1. Project overview
 
@@ -30,9 +30,9 @@ speaks JSON-RPC or falls back to `app/js/mock-core.js` (demo mode).
   and desktop shell. WebView UI; core in-process on Android (`deltachat-jsonrpc`
   library), `deltachat-rpc-server` sidecar on desktop.
 - **`velta-kmp/`** — WIP native Kotlin Multiplatform + Compose client (#192;
-  Android `org.velta.kmp` beside `org.velta`; desktop experimental package `1.1.2`).
+  Android `org.velta.kmp` beside `org.velta`; desktop experimental package `1.1.3`).
   Core in-process via `rpc-shim` cdylib (Android) or `velta-rpc-server` (desktop).
-  `versionName` `1.1.2-preview`. N1–N3, `#321` shell, #334 step 11, #358 slices in;
+  `versionName` `1.1.3` (untagged bump). N1–N3, `#321` shell, #334 step 11, #358 slices in;
   **#323–#328 CLOSED** (verified 2026-12-28; older notes saying open are stale).
   Open: N4 release signing, desktop webxdc, relay-side UnifiedPush delivery,
   ktlint/detekt. Desktop has no PIN and no webxdc apps. Ledger
@@ -725,7 +725,7 @@ Full dated log in [docs/agents/agent-notes.md](docs/agents/agent-notes.md); alwa
 - **Quilt & generated files:** `core/` edits only via quilt ops. Never hand-edit
   generated `VeltaTokens.kt`, `VeltaIcons.kt`, `LangRu.kt`, `LangFr.kt`,
   `velta-tokens.css`, `app/builtin/*.xdc`, `version.gen.js`, `docs/design-*.html`
-  (use `tools/` generators). `node tools/bump.mjs` is the version bump command — it does not cover the velta-app README pin (test-enforced) or the `design/` token restamp (`gen-design-tokens.mjs`). Releases: `release.yml` is the single tag→release path (`v*` tag → assets); release notes go in `.github/release-notes/`, never README version sections. Error toasts surface in Diagnostics (1.4.30+). Rebuild
+  (use `tools/` generators). Tauri/PWA bump = `node tools/bump.mjs` (also update the test-pinned `velta-app/README.md` pin and run `gen-design-tokens.mjs`/`gen-design-components.mjs`); KMP/CLI bump their manifests + lockfiles. Releases: `release.yml` is the single tag→release path (`v*` tag → assets); release notes go in `.github/release-notes/`, never README version sections. Error toasts surface in Diagnostics (1.4.30+). Rebuild
   built-in `.xdc` and append Circle hashes after source edits.
 - **Environment:** core cargo in WSL (`nextest`); Tauri desktop cargo native
   Windows; KMP Gradle only WSL + Linux SDK. PowerShell 5.1 `Set-Content -Encoding UTF8`

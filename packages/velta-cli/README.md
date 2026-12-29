@@ -1,18 +1,19 @@
 # velta-cli
 
 A minimal, secure command-line and terminal UI for Velta (#928). It links the
-vendored Delta Chat core (`deltachat`) in-process together with
-`packages/db-key-core`, so there is no sidecar, no JSON-RPC hop and no quilt
-patch: `core/` is untouched.
+vendored, quilt-patched Delta Chat core (`deltachat`) in-process together with
+`packages/db-key-core`, so there is no sidecar and no JSON-RPC hop.
 
 The binary is called `velta`.
 
 ## Install (prebuilt)
 
 Velta CLI releases are GitHub Releases tagged `cli-vMAJOR.MINOR.PATCH`
-(e.g. `cli-v1.0.1`). Each release carries raw `velta` and `velta-graphics`
+(e.g. `cli-v1.0.4`). Each release carries raw `velta` and `velta-graphics`
 binaries for self-update (`velta update`) plus package archives and `.deb`
-packages.
+packages. Latest published release is `cli-v1.0.3`; on master the crate
+version is `1.0.4` (untagged — draft notes at
+`.github/release-notes/cli-v1.0.4.md`).
 
 ### macOS and Linux: Homebrew formula
 

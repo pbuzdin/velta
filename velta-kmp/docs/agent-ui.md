@@ -50,7 +50,7 @@ A mail bubble clamps at 12 visual lines (`READ_MORE_LINES` in
 separate and only when `hasHtml`. A picture or video leaves 5dp under
 itself before the caption. Tapping a group or contact invite you already
 joined opens that chat (`secure_join` returns the existing id).
-`versionName` is 1.1.2-preview (Android). The desktop installer `packageVersion` stays 1.1.2. Slice ledger: docs/PHASES.md.
+`versionName` is 1.1.3 (Android, untagged on master; latest published prerelease is `kmp-1.1.2-preview`). The desktop installer `packageVersion` is 1.1.3. Slice ledger: docs/PHASES.md.
 
 ---
 
@@ -515,7 +515,7 @@ joined opens that chat (`secure_join` returns the existing id).
   Velta Dash offers a file over 6 MB to a proven 1:1 contact and can fetch a received card. Open unseals the blob. Android only, and only when the bundled shim includes Dash.
     Two-pane chat layout from 721dp on tablets and desktop windows, like the web (#805, web #801).
 Desktop has no PIN.
-  `versionName` is 1.1.2-preview. Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
+  `versionName` is 1.1.3 (untagged on master). Ledger: `velta-kmp/docs/PHASES.md`. GPLv3 code
   from deltachat-android or ArcaneChat Android may be reused: keep
   copyright headers, add an upstream path and a commit comment, and list
   each source in `velta-kmp/THIRD_PARTY.md`. Next is N4 (release signing;

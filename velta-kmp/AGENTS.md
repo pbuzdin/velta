@@ -7,13 +7,14 @@ table at the bottom to read the topic slices for your task (`velta-kmp/docs/`).
 Root repo rules also apply (`../AGENTS.md` — quilt, §6.6 privacy, generated
 files, PR flow).
 
-**Status (master after v1.5.17):** KMP is WIP; **Tauri (`org.velta`) remains the
+**Status (master, 1.1.3 bump untagged):** KMP is WIP; **Tauri (`org.velta`) remains the
 shipping Android app** (`org.velta.kmp` installs beside it; rust-ui preview is a
 separate experiment #314). N1–N3 and #321 visual shell shipped; N4 release signing
 open. `#334` step 11 and `#358` slices are in; **#323–#328 are CLOSED** (verified
 2026-12-28). Still open: desktop webxdc, relay-side UnifiedPush delivery, ktlint/detekt.
-Android `versionName` `1.1.2-preview`, desktop `packageVersion` `1.1.2` (version
-numbers in `composeApp/build.gradle.kts` are source). Full dated feature ledger
+Android `versionName` `1.1.3`, desktop `packageVersion` `1.1.3` (source:
+`composeApp/build.gradle.kts`; untagged on master — latest published prerelease is
+still `kmp-1.1.2-preview`). Full dated feature ledger
 moved verbatim to [agent-ui.md](docs/agent-ui.md). Desktop has no PIN and does not
 run webxdc apps (this is not the Tauri webxdc sandbox).
 

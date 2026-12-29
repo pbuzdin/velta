@@ -4,8 +4,9 @@ Native client for **Android + Desktop (Windows/macOS/Linux)** built with
 Kotlin Multiplatform + Compose Multiplatform.
 
 **Status (2026-11-21):** work in progress (#192); the Tauri app remains
-Velta's shipping Android app. This client's Android `versionName` is
-**1.1.2-preview**. It installs beside the Tauri app (`org.velta.kmp`),
+Velta's shipping Android app. On master this client's Android `versionName` is
+**1.1.3** (untagged — the latest published prerelease is `kmp-1.1.2-preview`).
+It installs beside the Tauri app (`org.velta.kmp`),
 not over it. N1–N3 and the **#321 visual shell** are complete, and the
 0.9.0 / #358 wave is in: pin tray, read position, disappearing timer,
 own-profile editor, auto-download / text-only settings, background
