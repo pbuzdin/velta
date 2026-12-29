@@ -643,8 +643,9 @@ error). Unset key and env keeps upstream behavior byte-for-byte, so the wasm
 build and stock rpc-server users are unaffected. The velta-app desktop shell
 generates the DEK into the OS keychain and migrates plaintext databases
 BEFORE the core opens anything (`velta-app/src-tauri/src/db_key.rs`:
-desktop passes the key to the sidecar's env, Android sets it in-process
-with the DEK from AndroidKeyStore via org.velta.VeltaKeystore); the
+desktop passes the key over sidecar stdin `--db-key-stdin`, which the shim
+hands to `start_core` → `set_velta_db_key` in memory; Tauri Android sets it
+in-process via env with the DEK from AndroidKeyStore / org.velta.VeltaKeystore); the
 guard test `test_velta_keyed_open_roundtrip` rides the quilt and fails to
 compile if a core bump removes `Context::open`. Plan and phases (Android
 Keystore, PWA snapshot encryption): docs/security/db-encryption-plan.md.
