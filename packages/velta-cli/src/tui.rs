@@ -1672,7 +1672,14 @@ async fn handle_key(
         return Ok(());
     }
     if app.preview.is_some() {
-        app.preview = None;
+        match key.code {
+            KeyCode::Char('q') => app.quit = true,
+            KeyCode::Char('?') => {
+                app.preview = None;
+                app.show_help = true;
+            }
+            _ => app.preview = None,
+        }
         return Ok(());
     }
     if app.show_help {
@@ -1945,12 +1952,21 @@ async fn handle_key(
 /// Preview the newest image in the open chat. Always explicit (`p`):
 /// nothing is decoded or shown automatically, so contact-request and
 /// unverified chats never auto-preview.
+/// Pick the message to preview on `p`: the selected message if it is an image,
+/// otherwise the newest image in the loaded timeline.
+fn select_preview_message(app: &App) -> Option<&MsgRow> {
+    app.msg_selected
+        .and_then(|idx| app.msgs.get(idx))
+        .filter(|m| m.is_image)
+        .or_else(|| app.msgs.iter().rev().find(|m| m.is_image))
+}
+
 async fn preview(
     app: &mut App,
     client: &Client,
     #[cfg(feature = "graphics")] gfx: Option<&crate::graphics::Graphics>,
 ) {
-    let Some(msg) = app.msgs.iter().rev().find(|m| m.is_image) else {
+    let Some(msg) = select_preview_message(app) else {
         app.status = "no image in view".into();
         return;
     };
@@ -2166,7 +2182,26 @@ fn msg_lines(m: &MsgRow, width: u16) -> Vec<Line<'static>> {
         ));
     }
     if let Some(a) = &m.attachment {
-        lines.extend(wrap_prefixed(a, "  ", width, None));
+        let mut att = wrap_prefixed(a, "  ", width, None);
+        let mut placed = false;
+        if m.is_image {
+            const CUE: &str = " (p to preview)";
+            let cue_w = Span::raw(CUE).width();
+            if let Some(last) = att.last_mut() {
+                let used: usize = last.spans.iter().map(|s| s.width()).sum();
+                if used + cue_w <= width as usize {
+                    last.spans.push(Span::styled(CUE, theme_dim()));
+                    placed = true;
+                }
+            }
+            if !placed {
+                att.push(Line::from(Span::styled(
+                    "  (p to preview)".to_string(),
+                    theme_dim(),
+                )));
+            }
+        }
+        lines.extend(att);
     }
     for l in m.text.lines() {
         lines.extend(wrap_prefixed(l, "  ", width, None));
@@ -3107,6 +3142,13 @@ async fn about_overlay(term: &mut Term) -> Result<bool> {
 /// Bottom hotkey bar: ALWAYS shows keys for the current focus — `app.status`
 /// lives on its own line above and never replaces these hints.
 fn hotkey_line(app: &App, width: u16) -> String {
+    if app.preview.is_some() {
+        return if width < 40 {
+            "Esc / p close preview".into()
+        } else {
+            "Esc / p close preview  ? help  q quit".into()
+        };
+    }
     if width < 40 {
         return match app.focus {
             Focus::Compose => "Enter send  Esc back".into(),
@@ -3171,7 +3213,7 @@ const HELP_LINES: &[&str] = &[
     "@...  mention member (Tab/Enter insert)",
     "Esc, b  back to chats (single pane)",
     "g/G top/bot  Ctrl+\u{2191}/PgUp older  Ctrl+\u{2193} newer",
-    "p  preview newest image",
+    "p  preview selected/newest image",
     "P  receive a profile from another device",
     "L  layout: auto -> single -> split",
     "?  help    q, Ctrl+C  quit",
@@ -3284,15 +3326,24 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     }
 
     if areas.show_chat {
-        let title = match selected_chat(app) {
-            Some(c) if !c.can_send && single => {
-                format!(" {} (read-only) \u{b7} Esc: chats ", c.name)
+        let title = if app.preview.is_some() {
+            match selected_chat(app) {
+                Some(c) if areas.chat_outer.width >= 44 => {
+                    format!(" {} \u{b7} Image preview (Esc / p close) ", c.name)
+                }
+                _ => " Image preview (Esc / p close) ".into(),
             }
-            Some(c) if !c.can_send => format!(" {} (read-only) ", c.name),
-            Some(c) if single => format!(" {} \u{b7} Esc: chats ", c.name),
-            Some(c) => format!(" {} ", c.name),
-            None if single => " Messages \u{b7} Esc: chats ".into(),
-            None => " Messages ".into(),
+        } else {
+            match selected_chat(app) {
+                Some(c) if !c.can_send && single => {
+                    format!(" {} (read-only) \u{b7} Esc: chats ", c.name)
+                }
+                Some(c) if !c.can_send => format!(" {} (read-only) ", c.name),
+                Some(c) if single => format!(" {} \u{b7} Esc: chats ", c.name),
+                Some(c) => format!(" {} ", c.name),
+                None if single => " Messages \u{b7} Esc: chats ".into(),
+                None => " Messages ".into(),
+            }
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -6002,6 +6053,171 @@ sys.exit(p.wait())
         assert_eq!(wrap_text("a  b", 20), vec!["a  b".to_string()]);
         let lines = wrap_prefixed("  indented", "  ", 40, None);
         assert_eq!(lines[0].to_string(), "    indented");
+    }
+
+    #[test]
+    fn image_rows_show_dim_preview_cue_and_non_images_do_not() {
+        let mut img_msg = sample_app().msgs.remove(0);
+        img_msg.is_image = true;
+        img_msg.attachment = Some("[image: cat.png, 12 KB]".into());
+        let lines = msg_lines(&img_msg, 80);
+        let att_line = lines
+            .iter()
+            .find(|l| l.to_string().contains("[image: cat.png, 12 KB]"))
+            .expect("image attachment line");
+        assert!(att_line.to_string().contains("(p to preview)"));
+        let cue_span = att_line
+            .spans
+            .iter()
+            .find(|s| s.content.contains("(p to preview)"))
+            .expect("cue span");
+        assert_eq!(cue_span.style.fg, Some(TEXT_DIM));
+
+        let mut file_msg = img_msg;
+        file_msg.is_image = false;
+        file_msg.attachment = Some("[file: report.pdf, 40 KB]".into());
+        let file_lines = msg_lines(&file_msg, 80);
+        assert!(file_lines
+            .iter()
+            .all(|l| !l.to_string().contains("(p to preview)")));
+    }
+
+    #[test]
+    fn select_preview_message_prefers_selected_image_and_falls_back_to_newest() {
+        let mut app = sample_app();
+        let older_img = MsgRow {
+            id: 1,
+            chat_id: 10,
+            from: "Alice".into(),
+            outgoing: false,
+            timestamp: 1_700_000_000,
+            text: String::new(),
+            attachment: Some("[image: old.png]".into()),
+            image_path: None,
+            is_image: true,
+            mention: None,
+            quote: None,
+        };
+        let text_only = MsgRow {
+            id: 2,
+            chat_id: 10,
+            from: "Bob".into(),
+            outgoing: false,
+            timestamp: 1_700_000_010,
+            text: "hi".into(),
+            attachment: None,
+            image_path: None,
+            is_image: false,
+            mention: None,
+            quote: None,
+        };
+        let newer_img = MsgRow {
+            id: 3,
+            chat_id: 10,
+            from: "Alice".into(),
+            outgoing: false,
+            timestamp: 1_700_000_020,
+            text: String::new(),
+            attachment: Some("[image: new.png]".into()),
+            image_path: None,
+            is_image: true,
+            mention: None,
+            quote: None,
+        };
+        app.msgs = vec![older_img, text_only, newer_img];
+
+        // Selected image wins over newer image.
+        app.msg_selected = Some(0);
+        assert_eq!(select_preview_message(&app).map(|m| m.id), Some(1));
+
+        // Selected non-image falls back to newest image.
+        app.msg_selected = Some(1);
+        assert_eq!(select_preview_message(&app).map(|m| m.id), Some(3));
+
+        // No selection falls back to newest image.
+        app.msg_selected = None;
+        assert_eq!(select_preview_message(&app).map(|m| m.id), Some(3));
+    }
+
+    #[test]
+    fn image_preview_updates_timeline_title_and_hotkey_bar() {
+        let mut app = sample_app();
+        app.focus = Focus::Timeline;
+        app.preview = Some(Preview::Text("[image: a.png, 2 KB]".into()));
+        let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("Image preview (Esc / p close)"),
+            "missing preview title: {text}"
+        );
+        assert!(
+            text.contains("Esc / p close preview"),
+            "missing preview hotkey hint: {text}"
+        );
+        assert!(hotkey_line(&app, 32).contains("Esc / p close preview"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn preview_hotkeys_match_hints() {
+        let d = tempfile::tempdir().unwrap();
+        let client = core_client::Client::open(d.path()).await.unwrap();
+        let mut app = sample_app();
+        app.focus = Focus::Timeline;
+
+        app.preview = Some(Preview::Text("img".into()));
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            app.preview.is_none() && app.show_help,
+            "? opens help from preview"
+        );
+
+        app.show_help = false;
+        app.preview = Some(Preview::Text("img".into()));
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            app.preview.is_none() && !app.quit,
+            "p closes preview without quitting"
+        );
+
+        app.preview = Some(Preview::Text("img".into()));
+        handle_key(
+            &mut app,
+            &client,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            &tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(feature = "graphics")]
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(app.quit, "q quits from preview as hinted");
     }
 }
 
