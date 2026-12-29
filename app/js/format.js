@@ -29,6 +29,55 @@ export function pageBounds(ids, { beforeId = null, afterId = null, aroundId = nu
   return { start: Math.max(0, end - limit), end };
 }
 
+// Runs `open()` now — unless a finger is still down. A touch long-press
+// fires contextmenu while the pointer is down, and whatever the gesture's
+// release still dispatches (the popover light dismiss on the pointerup, a
+// synthetic click) can close a menu shown mid-gesture: on Android the
+// chat-list menu vanished the instant the finger lifted. So for touch and
+// pen the menu opens once the gesture is over — on the lift, or on the
+// pointercancel with which the browser takes the gesture over (the long
+// press started a native word selection) — at the long-press position. A
+// mouse right-click is never delayed: it is released already on Windows and
+// Linux, and opens on press on macOS by design.
+export function afterTouchHold(el) {
+  const held = new Set(); // pointerIds of the non-mouse pointers down in el
+  const pending = new Map(); // pointerId -> token of its awaiting contextmenu
+  el.addEventListener("pointerdown", e => {
+    if (e.pointerType === "mouse") return;
+    held.add(e.pointerId);
+    // A new press of this finger invalidates an older contextmenu whose
+    // release never arrived, without recording every past press per id.
+    pending.delete(e.pointerId);
+  });
+  const lift = e => held.delete(e.pointerId);
+  el.addEventListener("pointerup", lift);
+  el.addEventListener("pointercancel", lift);
+  return (e, open) => {
+    if (e.pointerType === "mouse" || e.pointerId === -1 || held.size === 0) { open(); return; }
+    // contextmenu is a PointerEvent: match its own finger. Without a
+    // pointerId (synthetic event) fall back to a held finger.
+    const id = held.has(e.pointerId) ? e.pointerId : held.values().next().value;
+    const token = {};
+    pending.set(id, token);
+    const off = () => {
+      el.removeEventListener("pointerup", onEnd);
+      el.removeEventListener("pointercancel", onEnd);
+    };
+    const onEnd = ev => {
+      if (ev.pointerId !== id) return;
+      off();
+      // That release never arrived and this pointerId was pressed again (or
+      // a newer contextmenu replaced this one): not this gesture's lift.
+      if (pending.get(id) !== token) return;
+      pending.delete(id);
+      // After the rest of this gesture's dispatch.
+      setTimeout(open, 0);
+    };
+    el.addEventListener("pointerup", onEnd);
+    el.addEventListener("pointercancel", onEnd);
+  };
+}
+
 // HTML text / attribute escaping for template strings. Null-safe (null and
 // undefined render as ""). Single source; components.js re-exports both.
 // AVIF: the core sends .avif as Viewtype::File, image/avif (its image crate
