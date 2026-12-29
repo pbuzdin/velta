@@ -4953,7 +4953,7 @@ function openProfileManagement() {
   body.innerHTML = `
     <div class="pm-tabs" data-tabs>
       <button type="button" class="pm-tab active" data-tab="add">${escapeHtml(t("Add profile"))}</button>
-      <button type="button" class="pm-tab" data-tab="device">${escapeHtml(t("Second device"))}</button>
+      ${tauriInvoke() ? `<button type="button" class="pm-tab" data-tab="device">${escapeHtml(t("Second device"))}</button>` : ""}
       <button type="button" class="pm-tab" data-tab="export">${escapeHtml(t("Export backup"))}</button>
       ${canImport ? `<button type="button" class="pm-tab" data-tab="import">${escapeHtml(t("Import backup"))}</button>` : ""}
       <button type="button" class="pm-tab" data-tab="delete" style="color:var(--danger)">${escapeHtml(t("Delete profile"))}</button>

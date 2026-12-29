@@ -65,6 +65,7 @@ async function withProfile(native, fn) {
       identityBackupAvailable: () => false,
       localStorage: { getItem: () => null },
       state: { account: { configured: true } },
+      canImport: false,
       core: { sendBackup() {} },
       panes: { device },
       tabsBox: Object.assign(tabs, {
@@ -82,6 +83,7 @@ async function withProfile(native, fn) {
     const render = (code) => vm.runInContext("\x60" + code + "\x60", context);
     const welcome = pane(render(slice('<div class="splash-actions" data-actions>', '<form class="splash-form" data-form')));
     device.html = render(slice('<div class="pm-pane" data-pane="device"', '<div class="pm-pane" data-pane="export"'));
+    tabs.html = render(slice('<div class="pm-tabs" data-tabs>', '<label class="scale-opt"'));
     context.el = welcome;
     context.transferPane = device.querySelector("[data-transfer-pane]");
 
@@ -92,7 +94,7 @@ async function withProfile(native, fn) {
     const openTab = (name) => context.tabsBox.listeners.click({
       target: { closest: () => ({ dataset: { tab: name }, classList: { toggle() {} } }) },
     });
-    await fn({ welcome, device, calls, timers, received, lan, openTab });
+    await fn({ tabs, welcome, device, calls, timers, received, lan, openTab });
   } finally {
     if (previous) Object.defineProperty(globalThis, "window", previous);
     else delete globalThis.window;
@@ -102,7 +104,9 @@ async function withProfile(native, fn) {
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 test("PWA hides Tauri-only profile transfer controls and keeps the remaining setup actions", async () => {
-  await withProfile(false, async ({ welcome, device, calls, timers, received, lan, openTab }) => {
+  await withProfile(false, async ({ tabs, welcome, device, calls, timers, received, lan, openTab }) => {
+    assert.doesNotMatch(tabs.html, /data-tab="device"/, "Second device tab hidden when iroh transfer cannot run");
+    assert.match(device.html, /^<div class="pm-pane" data-pane="device" hidden>/, "device pane stays hidden");
     for (const view of [welcome, device]) {
       assert.equal(view.querySelector("[data-recv]"), null);
       assert.doesNotMatch(view.html, /Show a QR to receive a profile/);
@@ -131,7 +135,8 @@ test("PWA hides Tauri-only profile transfer controls and keeps the remaining set
 });
 
 test("Tauri renders both receive QR buttons and starts and polls nearby LAN discovery", async () => {
-  await withProfile(true, async ({ welcome, device, calls, timers, received, lan, openTab }) => {
+  await withProfile(true, async ({ tabs, welcome, device, calls, timers, received, lan, openTab }) => {
+    assert.match(tabs.html, /data-tab="device"/, "Second device tab present in Tauri");
     for (const view of [welcome, device]) {
       const button = view.querySelector("[data-recv]");
       assert.ok(button);
