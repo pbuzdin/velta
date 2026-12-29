@@ -1417,6 +1417,23 @@ html .invite-card.invite-pending .invite-sub { color: color-mix(in srgb, var(--t
 .msg-row.out .msg-thread-btn::before { border-end-start-radius: 16px; border-end-end-radius: 0; }
 .msg-thread-btn { place-items: end center; }
 .msg-thread-btn svg { grid-area: 1 / 1; position: relative; width: 16px; height: 16px; margin-bottom: 8px; }
+/* Hug the bubble. The 32px disc used to be centered in the 44px hit box,
+   leaving (44 - 32) / 2 + 2px margin = 8px of dead space to its own bubble,
+   more than the gap to the unrelated bubble below. Padding on the far side
+   shrinks the grid area against the bubble-facing edge, so the disc AND the
+   16px icon (both centered in that area) move together and the icon stays
+   centered in the disc. justify-items: start/end would have pushed the icon
+   flush to the edge instead. The disc is content-box, so its 1px border
+   makes it 34px outside; 10px padding leaves exactly 34px. The hit box and
+   its 2px margins are unchanged, so the gap to the bubble is the 2px margin.
+   Logical padding follows RTL, like the disc's logical corners. */
+.msg-row:not(.out) .msg-thread-btn { padding-inline-end: 10px; }
+.msg-row.out .msg-thread-btn { padding-inline-start: 10px; }
+/* The bubble's bottom corner facing the disc goes sharp too, matching the
+   disc's own sharp corner so the pair reads as attached. Stickers have no
+   bubble fill, so they keep their shape. */
+.msg-row.has-thread:not(.out) .bubble:not(.sticker) { border-end-end-radius: 0; }
+.msg-row.has-thread.out .bubble:not(.sticker) { border-end-start-radius: 0; }
 .msg-thread-btn:focus-visible { outline: none; }
 .msg-thread-btn:focus-visible::before { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
