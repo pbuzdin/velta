@@ -18323,6 +18323,108 @@ async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
 
 """,
     ),
+    # #1095: display truncation puts the shortened preview in truncated_text
+    # while msg.text (DB txt) keeps full text; has_html() covers both, so only
+    # mime_modified belongs in the HTML-edit refusal.
+    dict(
+        id="#1095 edit truncated plain text (chat.rs send_edit_request)",
+        file="core/src/chat.rs",
+        applied='ensure!(!original_msg.mime_modified, "Cannot edit HTML messages");',
+        anchor='    ensure!(!original_msg.has_html(), "Cannot edit HTML messages");\n',
+        where="replace",
+        text=(
+            "    // Velta #1095: display truncation (truncated_text) leaves full text in\n"
+            "    // original_msg.text; block only HTML-modified mail (mime_modified).\n"
+            '    ensure!(!original_msg.mime_modified, "Cannot edit HTML messages");\n'
+        ),
+    ),
+    dict(
+        id="#1095 untruncated_plain_text getter (html.rs)",
+        file="core/src/html.rs",
+        applied="pub fn untruncated_plain_text(&self) -> Option<&str> {",
+        anchor="    /// Set HTML part of a message that is about to be sent.\n",
+        where="before",
+        text=(
+            "    /// Velta #1095: full DB text of a display-truncated plain-text message,\n"
+            "    /// for editing prefill. `None` when text is not truncated or is\n"
+            "    /// HTML-modified (`mime_modified`).\n"
+            "    pub fn untruncated_plain_text(&self) -> Option<&str> {\n"
+            "        if !self.mime_modified && self.truncated_text.is_some() {\n"
+            "            Some(self.text.as_str())\n"
+            "        } else {\n"
+            "            None\n"
+            "        }\n"
+            "    }\n"
+            "\n"
+        ),
+    ),
+    dict(
+        id="#1095 MessageObject full_text field (message.rs)",
+        file="core/deltachat-jsonrpc/src/api/types/message.rs",
+        applied="    full_text: Option<String>,",
+        anchor="    has_html: bool,\n",
+        where="after",
+        text=(
+            "    /// Velta #1095: full plain text for editing when display-truncated.\n"
+            "    full_text: Option<String>,\n"
+        ),
+    ),
+    dict(
+        id="#1095 MessageObject full_text init (message.rs)",
+        file="core/deltachat-jsonrpc/src/api/types/message.rs",
+        applied="            full_text: message.untruncated_plain_text().map(str::to_owned),",
+        anchor="            has_html: message.has_html(),\n",
+        where="after",
+        text="            full_text: message.untruncated_plain_text().map(str::to_owned),\n",
+    ),
+    dict(
+        id="#1095 test first edit of truncated plain text (html.rs tests)",
+        file="core/src/html.rs",
+        applied="async fn test_velta_edit_truncated_plain_text",
+        anchor='    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]\n    async fn test_cp1252_html() -> Result<()> {\n',
+        where="before",
+        text=r'''    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_edit_truncated_plain_text() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = &tcm.alice().await;
+        let bob = &tcm.bob().await;
+        let chat = alice.create_chat(bob).await;
+
+        let long_txt = "word ".repeat(6000);
+        let sent1 = alice.send_text(chat.id, &long_txt).await;
+        let m0 = Message::load_from_db(alice, sent1.sender_msg_id).await?;
+        assert!(m0.truncated_text.is_some());
+        assert!(m0.has_html());
+        assert_eq!(m0.text, long_txt);
+        assert_eq!(m0.untruncated_plain_text(), Some(m0.text.as_str()));
+
+        let new_txt = format!("edited: {long_txt}");
+        chat::send_edit_request(alice, m0.id, new_txt.clone()).await?;
+        let m1 = Message::load_from_db(alice, m0.id).await?;
+        assert_eq!(m1.text, new_txt);
+        assert!(m1.is_edited());
+        assert!(!m1.has_html());
+        assert!(m1.untruncated_plain_text().is_none());
+
+        let sent2 = alice.pop_sent_msg().await;
+        let bob_m0 = bob.recv_msg(&sent1).await;
+        bob.recv_msg_opt(&sent2).await;
+        let bm = Message::load_from_db(bob, bob_m0.id).await?;
+        assert_eq!(bm.text, new_txt);
+        assert!(bm.is_edited());
+
+        chat::send_edit_request(alice, m0.id, "short again".to_string()).await?;
+        let m2 = Message::load_from_db(alice, m0.id).await?;
+        assert_eq!(m2.text, "short again");
+
+        let mut html_msg = Message::new_text("plain".to_string());
+        html_msg.set_html(Some("<b>html</b>".to_string()));
+        assert!(html_msg.untruncated_plain_text().is_none());
+        Ok(())
+    }
+
+''',
+    ),
 
 
     # ---- #1011: remaining round trips (KMP jump index, chat storage sum) ----

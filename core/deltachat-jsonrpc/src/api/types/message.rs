@@ -47,6 +47,8 @@ pub struct MessageObject {
     /// The UI may decide to display a special icon beside such messages.
     has_location: bool,
     has_html: bool,
+    /// Velta #1095: full plain text for editing when display-truncated.
+    full_text: Option<String>,
     view_type: MessageViewtype,
     state: u32,
 
@@ -218,6 +220,7 @@ impl MessageObject {
             is_edited: message.is_edited(),
             has_location: message.has_location(),
             has_html: message.has_html(),
+            full_text: message.untruncated_plain_text().map(str::to_owned),
             view_type: message.get_viewtype().into(),
             state: message
                 .get_state()

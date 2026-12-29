@@ -1,5 +1,5 @@
 // chat-view.js — virtualized message history (virtual-scroller) + composer
-import { canEditMsg } from "./msg-edit.js";
+import { canEditMsg, editPrefillText } from "./msg-edit.js";
 import { otherRelayChoices, stuckOutgoing } from "./relay-retry.js";
 import { prepareBuiltinXdc } from "./builtin-xdc.js";
 import { formatTime, formatDay, formatDateTime, formatServerUrl, messageInfoState, messageInfoReactions, formatBytes, timeTag, stampTime, formatDuration, serviceChipsHtml, isAvifAttachment } from "./format.js";
@@ -4885,7 +4885,7 @@ export class ChatView {
     this.editingMsg = item.msg;
     this._renderReplyPreview();
     const input = document.getElementById("composer-input");
-    input.value = item.msg.text;
+    input.value = editPrefillText(item.msg);
     input.dispatchEvent(new Event("input", { bubbles: true })); // regrow textarea
     input.focus();
   }

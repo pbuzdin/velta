@@ -289,9 +289,13 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   `item.msg.text !== m.text` — without it, edits arriving from the other
   device never re-render (only downloadState/viewtype/state were compared).
   Menu guards live in `app/js/msg-edit.js` `canEditMsg` and mirror the
-  core's `send_edit_request` (own, not info, not hasHtml, not call, non-empty
+  core's `send_edit_request` (own, not info, not `mime_modified` HTML mail, not call, non-empty
   original text; not P2P — `local-chat`'s proxy would fall through to the
-  wrong id space). Caption edits: own image/gif/video/audio/voice/file/vcard
+  wrong id space). Display-truncated plain text (`hasHtml` true via
+  `truncated_text`, #1095) IS editable: core `mime_modified` guard lets it
+  through, `MessageObject.fullText` carries full DB text and `_setEdit` prefills
+  `editPrefillText(m)` (`fullText` else `text`) — never the `[...]` preview.
+  HTML-modified mail (`mime_modified`) stays uneditable. Caption edits: own image/gif/video/audio/voice/file/vcard
   messages WITH a caption are editable (text only; the attachment is kept,
   "edited" marker + in-place re-render as for text). Core refuses
   "Cannot add text", so media sent without a caption cannot gain one — no
