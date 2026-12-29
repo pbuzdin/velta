@@ -39,6 +39,8 @@ function requiredKeys() {
   for (const file of ["chat-view.js", "local-chat.js", "chat-media.js"]) {
     for (const k of quoted(readFileSync(new URL("../app/js/" + file, import.meta.url), "utf8"), labelRe)) keys.add(k);
   }
+  const vSkip = readFileSync(new URL("../app/js/chat-view.js", import.meta.url), "utf8").match(/const VIDEO_SKIP_NOTE = \{([\s\S]*?)\}/);
+  if (vSkip) for (const k of quoted(vSkip[1], /:\s*"((?:\\.|[^"\\])*)"/g)) keys.add(k);
   for (const line of readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8").split("\n")) {
     if (line.includes("backend")) continue;
     for (const k of quoted(line, /label:\s*"((?:\\.|[^"\\])*)"/g)) keys.add(k);

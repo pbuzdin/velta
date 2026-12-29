@@ -1606,19 +1606,19 @@ pub struct JsonrpcTransportServerMetadata {
     # Accounts::new/load_accounts and add_account opened every database with
     # an empty passphrase, so a SQLCipher-encrypted dc.db stayed closed and a
     # fresh one was created plaintext. When the embedding app provides a raw
-    # key (VELTA_DB_KEY, format x'<64 hex>'), open with it instead: existing
-    # encrypted databases unlock, fresh ones are encrypted at creation. A
-    # plaintext database + nonempty key returns Ok(false) (account stays
-    # closed) -- the app must migrate plaintext files BEFORE handing the key
-    # over (velta-app db_key::startup does, pre-spawn). Empty/unset env keeps
-    # upstream behavior byte-for-byte.
+    # key (in-memory set_velta_db_key or VELTA_DB_KEY, format x'<64 hex>'),
+    # open with it instead: existing encrypted databases unlock, fresh ones
+    # are encrypted at creation. A plaintext database + nonempty key returns
+    # Ok(false) (account stays closed) -- the app must migrate plaintext files
+    # BEFORE handing the key over (velta-app db_key::startup does, pre-spawn).
+    # Unset key and env keeps upstream behavior byte-for-byte.
     dict(
         id="#20 keyed open at startup (accounts.rs, load_accounts)",
         file="core/src/accounts.rs",
         applied="open with the app-provided raw key when",
         anchor="            // Try to open without a passphrase,\n            // but do not return an error if account is passphare-protected.\n            ctx.open(\"\".to_string()).await?;\n",
         where="replace",
-        text="            // Try to open without a passphrase,\n            // but do not return an error if account is passphare-protected.\n            // Velta patch #20 (#178): open with the app-provided raw key when\n            // one is set (empty = upstream plaintext behavior).\n            let velta_db_key = std::env::var(\"VELTA_DB_KEY\").unwrap_or_default();\n            ctx.open(velta_db_key).await?;\n",
+        text="            // Try to open without a passphrase,\n            // but do not return an error if account is passphare-protected.\n            // Velta patch #20 (#178): open with the app-provided raw key when\n            // one is set (empty = upstream plaintext behavior).\n            let velta_db_key = velta_open_passphrase();\n            ctx.open(velta_db_key).await?;\n",
     ),
     dict(
         id="#20 keyed creation (accounts.rs, add_account)",
@@ -1626,7 +1626,55 @@ pub struct JsonrpcTransportServerMetadata {
         applied="encrypted at creation",
         anchor="        // Try to open without a passphrase,\n        // but do not return an error if account is passphare-protected.\n        ctx.open(\"\".to_string()).await?;\n",
         where="replace",
-        text="        // Try to open without a passphrase,\n        // but do not return an error if account is passphare-protected.\n        // Velta patch #20 (#178): a fresh database is encrypted at creation\n        // when the app provides a raw key (empty = upstream behavior).\n        let velta_db_key = std::env::var(\"VELTA_DB_KEY\").unwrap_or_default();\n        ctx.open(velta_db_key).await?;\n",
+        text="        // Try to open without a passphrase,\n        // but do not return an error if account is passphare-protected.\n        // Velta patch #20 (#178): a fresh database is encrypted at creation\n        // when the app provides a raw key (empty = upstream behavior).\n        let velta_db_key = velta_open_passphrase();\n        ctx.open(velta_db_key).await?;\n",
+    ),
+    dict(
+        id="#20 in-memory DEK handoff (accounts.rs)",
+        file="core/src/accounts.rs",
+        applied="pub fn set_velta_db_key(key: Option<String>)",
+        anchor="impl Accounts {\n",
+        where="before",
+        text='''/// Velta #20 (#178): raw SQLCipher passphrase installed in memory by an
+/// in-process host (`set_velta_db_key`) so the DEK never enters `VELTA_DB_KEY`
+/// in the process environment. OnceLock unset = never called (env fallback);
+/// inner `None` = explicitly keyless session; `Some(k)` = `x'<64 hex>'` key.
+static VELTA_DB_KEY: std::sync::OnceLock<std::sync::RwLock<Option<String>>> =
+    std::sync::OnceLock::new();
+
+/// Sets (or clears with `None`, meaning a keyless session) the in-memory raw
+/// database key used by `load_accounts` and `add_account`. Hosts that call
+/// this no longer need to write the key into `VELTA_DB_KEY` in the environment.
+pub fn set_velta_db_key(key: Option<String>) {
+    let cell = VELTA_DB_KEY.get_or_init(|| std::sync::RwLock::new(None));
+    *cell.write().unwrap_or_else(|e| e.into_inner()) = key;
+}
+
+/// Raw passphrase for opening an account database: the in-memory key once
+/// `set_velta_db_key` has been called, else legacy `VELTA_DB_KEY` env (empty
+/// when unset, keeping upstream behavior byte-for-byte).
+fn velta_open_passphrase() -> String {
+    if let Some(cell) = VELTA_DB_KEY.get() {
+        return cell
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default();
+    }
+    std::env::var("VELTA_DB_KEY").unwrap_or_default()
+}
+
+#[cfg(test)]
+mod velta_in_memory_key_tests {
+    #[test]
+    fn test_velta_in_memory_key_overrides_and_clears() {
+        super::set_velta_db_key(Some("x'0011'".to_string()));
+        assert_eq!(super::velta_open_passphrase(), "x'0011'");
+        super::set_velta_db_key(None);
+        assert_eq!(super::velta_open_passphrase(), "");
+    }
+}
+
+''',
     ),
 
     dict(
@@ -15237,6 +15285,14 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
 """,
     ),
     dict(
+        id="#852 pending reaction note cleanup (sql.rs)",
+        file="core/src/sql.rs",
+        applied="// Velta patch (#852): also drop pending reaction notes whose pending",
+        anchor='/// Removes pending reactions that weren\'t applied for 90 days.\nasync fn remove_old_pending_reactions(context: &Context) -> Result<usize> {\n    let three_months_ago = time().saturating_sub(60 * 60 * 24 * 90);\n    context\n        .sql\n        .execute(\n            "DELETE FROM pending_reactions WHERE timestamp < ?",\n            (three_months_ago,),\n        )\n        .await\n}\n',
+        where="replace",
+        text='/// Removes pending reactions that weren\'t applied for 90 days.\nasync fn remove_old_pending_reactions(context: &Context) -> Result<usize> {\n    let three_months_ago = time().saturating_sub(60 * 60 * 24 * 90);\n    let removed = context\n        .sql\n        .execute(\n            "DELETE FROM pending_reactions WHERE timestamp < ?",\n            (three_months_ago,),\n        )\n        .await?;\n    // Velta patch (#852): also drop pending reaction notes whose pending\n    // reaction expired above or was removed with its contact.\n    context\n        .sql\n        .execute(\n            "DELETE FROM velta_pending_reaction_notes\n             WHERE NOT EXISTS (\n                 SELECT 1 FROM pending_reactions\n                 WHERE pending_reactions.rfc724_mid=velta_pending_reaction_notes.rfc724_mid\n                 AND pending_reactions.contact_id=velta_pending_reaction_notes.contact_id\n             )",\n            (),\n        )\n        .await?;\n    Ok(removed)\n}\n',
+    ),
+    dict(
         id="#852 reaction note tables (migrations.rs)",
         file="core/src/sql/migrations.rs",
         applied="CREATE TABLE IF NOT EXISTS velta_reaction_notes (",
@@ -15246,26 +15302,103 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
     // and not on use: CREATE TABLE takes the write connection even if the
     // table exists, so loading a message would wait for any running write.
     // Like the index above, no dbversion step.
+    // Velta patch (#852): notes are deleted with their message (trashing and
+    // expiring rewrite the `msgs` row with INSERT OR REPLACE, which deletes
+    // the old row) and with their contact, like `reactions`.
     sql.execute(
         "CREATE TABLE IF NOT EXISTS velta_reaction_notes (
             msg_id INTEGER NOT NULL,
             contact_id INTEGER NOT NULL,
             note TEXT NOT NULL,
-            PRIMARY KEY (msg_id, contact_id)
+            PRIMARY KEY (msg_id, contact_id),
+            FOREIGN KEY(msg_id) REFERENCES msgs(id) ON DELETE CASCADE,
+            FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE CASCADE
         )",
         (),
     )
     .await?;
+    // Velta patch (#852): pending notes are deleted with their contact.
     sql.execute(
         "CREATE TABLE IF NOT EXISTS velta_pending_reaction_notes (
             rfc724_mid TEXT NOT NULL,
             contact_id INTEGER NOT NULL,
             note TEXT NOT NULL,
-            PRIMARY KEY (rfc724_mid, contact_id)
+            PRIMARY KEY (rfc724_mid, contact_id),
+            FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE CASCADE
         )",
         (),
     )
     .await?;
+
+    // Velta patch (#852): databases that created the note tables without
+    // foreign keys are rebuilt once, on open or import. Notes whose message
+    // or contact is gone, and notes of trashed messages, are dropped; the
+    // other notes are kept. No dbversion step, like the tables above.
+    let notes_have_fk: Option<bool> = sql
+        .query_get_value(
+            "SELECT instr(sql, 'ON DELETE CASCADE') > 0 FROM sqlite_master
+             WHERE type='table' AND name='velta_reaction_notes'",
+            (),
+        )
+        .await?;
+    if notes_have_fk == Some(false) {
+        sql.transaction(|transaction| {
+            transaction.execute_batch(
+                "CREATE TABLE velta_reaction_notes_new (
+                    msg_id INTEGER NOT NULL,
+                    contact_id INTEGER NOT NULL,
+                    note TEXT NOT NULL,
+                    PRIMARY KEY (msg_id, contact_id),
+                    FOREIGN KEY(msg_id) REFERENCES msgs(id) ON DELETE CASCADE,
+                    FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE CASCADE
+                );
+                INSERT INTO velta_reaction_notes_new (msg_id, contact_id, note)
+                SELECT n.msg_id, n.contact_id, n.note
+                FROM velta_reaction_notes AS n
+                WHERE EXISTS (
+                    SELECT 1 FROM msgs WHERE msgs.id=n.msg_id AND msgs.chat_id!=3 -- ChatId::TRASH
+                )
+                AND EXISTS (
+                    SELECT 1 FROM contacts WHERE contacts.id=n.contact_id
+                );
+                DROP TABLE velta_reaction_notes;
+                ALTER TABLE velta_reaction_notes_new RENAME TO velta_reaction_notes;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    }
+    let pending_notes_have_fk: Option<bool> = sql
+        .query_get_value(
+            "SELECT instr(sql, 'ON DELETE CASCADE') > 0 FROM sqlite_master
+             WHERE type='table' AND name='velta_pending_reaction_notes'",
+            (),
+        )
+        .await?;
+    if pending_notes_have_fk == Some(false) {
+        sql.transaction(|transaction| {
+            transaction.execute_batch(
+                "CREATE TABLE velta_pending_reaction_notes_new (
+                    rfc724_mid TEXT NOT NULL,
+                    contact_id INTEGER NOT NULL,
+                    note TEXT NOT NULL,
+                    PRIMARY KEY (rfc724_mid, contact_id),
+                    FOREIGN KEY(contact_id) REFERENCES contacts(id) ON DELETE CASCADE
+                );
+                INSERT INTO velta_pending_reaction_notes_new (rfc724_mid, contact_id, note)
+                SELECT n.rfc724_mid, n.contact_id, n.note
+                FROM velta_pending_reaction_notes AS n
+                WHERE EXISTS (
+                    SELECT 1 FROM pending_reactions AS p
+                    WHERE p.rfc724_mid=n.rfc724_mid AND p.contact_id=n.contact_id
+                );
+                DROP TABLE velta_pending_reaction_notes;
+                ALTER TABLE velta_pending_reaction_notes_new RENAME TO velta_pending_reaction_notes;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    }
 
 """,
     ),
@@ -16445,6 +16578,290 @@ pub(crate) async fn set_msg_reaction_if_present(
                 .as_deref(),
             Some("Nice")
         );
+        Ok(())
+    }
+
+    /// Velta patch (#852): counts stored notes of `msg_id`.
+    async fn count_velta_reaction_notes(context: &Context, msg_id: MsgId) -> Result<i64> {
+        let count: Option<i64> = context
+            .sql
+            .query_get_value(
+                "SELECT COUNT(*) FROM velta_reaction_notes WHERE msg_id=?",
+                (msg_id,),
+            )
+            .await?;
+        Ok(count.unwrap_or_default())
+    }
+
+    /// Velta patch (#852): deleting a message removes its reaction notes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_reaction_notes_removed_on_message_delete() -> Result<()> {
+        let alice = TestContext::new_alice().await;
+        let chat = alice.get_self_chat().await;
+        let msg_id = alice.send_text(chat.id, "Hello").await.sender_msg_id;
+        set_msg_id_reaction(
+            &alice,
+            msg_id,
+            chat.id,
+            ContactId::SELF,
+            crate::tools::time(),
+            &Reaction::new("👍"),
+            Some("Nice"),
+        )
+        .await?;
+        assert_eq!(count_velta_reaction_notes(&alice, msg_id).await?, 1);
+
+        delete_msgs(&alice, &[msg_id]).await?;
+        assert_eq!(count_velta_reaction_notes(&alice, msg_id).await?, 0);
+        Ok(())
+    }
+
+    /// Velta patch (#852): an expired disappearing message removes its reaction notes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_reaction_notes_removed_on_message_expiry() -> Result<()> {
+        let alice = TestContext::new_alice().await;
+        let chat = alice.get_self_chat().await;
+        chat.id
+            .set_ephemeral_timer(
+                &alice,
+                crate::ephemeral::Timer::Enabled {
+                    duration: std::num::NonZeroU32::new(60).unwrap(),
+                },
+            )
+            .await?;
+        let msg_id = alice.send_text(chat.id, "Hello").await.sender_msg_id;
+        set_msg_id_reaction(
+            &alice,
+            msg_id,
+            chat.id,
+            ContactId::SELF,
+            crate::tools::time(),
+            &Reaction::new("👍"),
+            Some("Nice"),
+        )
+        .await?;
+        assert_eq!(count_velta_reaction_notes(&alice, msg_id).await?, 1);
+
+        SystemTime::shift(Duration::from_secs(61));
+        crate::ephemeral::delete_expired_messages(&alice, crate::tools::time()).await?;
+        let chat_id: Option<ChatId> = alice
+            .sql
+            .query_get_value("SELECT chat_id FROM msgs WHERE id=?", (msg_id,))
+            .await?;
+        assert!(chat_id.is_none_or(|c| c == ChatId::TRASH));
+        assert_eq!(count_velta_reaction_notes(&alice, msg_id).await?, 0);
+        Ok(())
+    }
+
+    /// Velta patch (#852): deleting a contact removes its reaction notes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_reaction_notes_removed_on_contact_delete() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = tcm.alice().await;
+        let bob = tcm.bob().await;
+        let chat_id = alice.create_chat_id(&bob).await;
+        let msg_id = alice.send_text(chat_id, "Hello").await.sender_msg_id;
+        let bob_id = alice.add_or_lookup_contact_id(&bob).await;
+        set_msg_id_reaction(
+            &alice,
+            msg_id,
+            chat_id,
+            bob_id,
+            crate::tools::time(),
+            &Reaction::new("👍"),
+            Some("Nice"),
+        )
+        .await?;
+        assert_eq!(count_velta_reaction_notes(&alice, msg_id).await?, 1);
+
+        // Removing the contact row, as `Contact::delete` does once the
+        // contact is not in any chat.
+        alice
+            .sql
+            .execute("DELETE FROM contacts WHERE id=?", (bob_id,))
+            .await?;
+        let notes = count_velta_reaction_notes(&alice, msg_id).await?;
+        // Put the contact row back so the test context can print its chats.
+        alice
+            .sql
+            .execute(
+                "INSERT INTO contacts (id, name, addr) VALUES (?, 'Bob', 'bob@example.net')",
+                (bob_id,),
+            )
+            .await?;
+        assert_eq!(notes, 0);
+        Ok(())
+    }
+
+    /// Velta patch (#852): the 90-day pending-reaction cleanup removes
+    /// pending notes whose pending reaction is gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_pending_reaction_notes_removed_by_cleanup() -> Result<()> {
+        let alice = TestContext::new_alice().await;
+        let now = crate::tools::time();
+        for (mid, timestamp) in [
+            ("old@example.org", now - 60 * 60 * 24 * 91),
+            ("recent@example.org", now),
+        ] {
+            alice
+                .sql
+                .execute(
+                    "INSERT INTO pending_reactions (rfc724_mid, contact_id, reaction, timestamp)
+                     VALUES (?, ?, '👍', ?)",
+                    (mid, ContactId::SELF, timestamp),
+                )
+                .await?;
+            alice
+                .sql
+                .execute(
+                    "INSERT INTO velta_pending_reaction_notes (rfc724_mid, contact_id, note)
+                     VALUES (?, ?, 'Nice')",
+                    (mid, ContactId::SELF),
+                )
+                .await?;
+        }
+        // A note left behind by an earlier cleanup.
+        alice
+            .sql
+            .execute(
+                "INSERT INTO velta_pending_reaction_notes (rfc724_mid, contact_id, note)
+                 VALUES ('orphan@example.org', ?, 'Gone')",
+                (ContactId::SELF,),
+            )
+            .await?;
+
+        housekeeping(&alice).await?;
+
+        let mids: Vec<String> = alice
+            .sql
+            .query_map_collect(
+                "SELECT rfc724_mid FROM velta_pending_reaction_notes ORDER BY rfc724_mid",
+                (),
+                |row| Ok(row.get::<_, String>(0)?),
+            )
+            .await?;
+        assert_eq!(mids, vec!["recent@example.org".to_string()]);
+        Ok(())
+    }
+
+    /// Velta patch (#852): migrating note tables created without foreign keys
+    /// keeps valid notes and drops notes of deleted messages and contacts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_reaction_note_fk_migration() -> Result<()> {
+        let alice = TestContext::new_alice().await;
+        let chat = alice.get_self_chat().await;
+        let kept_id = alice.send_text(chat.id, "Keep").await.sender_msg_id;
+        let trashed_id = alice.send_text(chat.id, "Delete").await.sender_msg_id;
+
+        for table in ["velta_reaction_notes", "velta_pending_reaction_notes"] {
+            alice
+                .sql
+                .execute(&format!("DROP TABLE IF EXISTS {table}"), ())
+                .await?;
+        }
+        alice
+            .sql
+            .execute(
+                "CREATE TABLE velta_reaction_notes (
+                    msg_id INTEGER NOT NULL,
+                    contact_id INTEGER NOT NULL,
+                    note TEXT NOT NULL,
+                    PRIMARY KEY (msg_id, contact_id)
+                )",
+                (),
+            )
+            .await?;
+        alice
+            .sql
+            .execute(
+                "CREATE TABLE velta_pending_reaction_notes (
+                    rfc724_mid TEXT NOT NULL,
+                    contact_id INTEGER NOT NULL,
+                    note TEXT NOT NULL,
+                    PRIMARY KEY (rfc724_mid, contact_id)
+                )",
+                (),
+            )
+            .await?;
+        delete_msgs(&alice, &[trashed_id]).await?;
+        for (msg_id, contact_id, note) in [
+            (kept_id.to_u32(), ContactId::SELF.to_u32(), "Kept"),
+            (trashed_id.to_u32(), ContactId::SELF.to_u32(), "Trashed"),
+            (999_999, ContactId::SELF.to_u32(), "No message"),
+            (kept_id.to_u32(), 999_999, "No contact"),
+        ] {
+            alice
+                .sql
+                .execute(
+                    "INSERT INTO velta_reaction_notes (msg_id, contact_id, note) VALUES (?, ?, ?)",
+                    (msg_id, contact_id, note),
+                )
+                .await?;
+        }
+        alice
+            .sql
+            .execute(
+                "INSERT INTO pending_reactions (rfc724_mid, contact_id, reaction, timestamp)
+                 VALUES ('pending@example.org', ?, '👍', ?)",
+                (ContactId::SELF, crate::tools::time()),
+            )
+            .await?;
+        for (mid, note) in [
+            ("pending@example.org", "Pending"),
+            ("gone@example.org", "Gone"),
+        ] {
+            alice
+                .sql
+                .execute(
+                    "INSERT INTO velta_pending_reaction_notes (rfc724_mid, contact_id, note)
+                     VALUES (?, ?, ?)",
+                    (mid, ContactId::SELF, note),
+                )
+                .await?;
+        }
+
+        alice.sql.run_migrations(&alice).await?;
+
+        let notes: Vec<(u32, String)> = alice
+            .sql
+            .query_map_collect(
+                "SELECT msg_id, note FROM velta_reaction_notes ORDER BY msg_id, contact_id",
+                (),
+                |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)),
+            )
+            .await?;
+        assert_eq!(notes, vec![(kept_id.to_u32(), "Kept".to_string())]);
+        let pending: Vec<String> = alice
+            .sql
+            .query_map_collect("SELECT note FROM velta_pending_reaction_notes", (), |row| {
+                Ok(row.get::<_, String>(0)?)
+            })
+            .await?;
+        assert_eq!(pending, vec!["Pending".to_string()]);
+        for table in ["velta_reaction_notes", "velta_pending_reaction_notes"] {
+            let schema: Option<String> = alice
+                .sql
+                .query_get_value(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+                    (table,),
+                )
+                .await?;
+            assert!(
+                schema.is_some_and(|s| s.contains("ON DELETE CASCADE")),
+                "{table} has no foreign keys"
+            );
+        }
+
+        // The migrated table cascades too, and running migrations again keeps the note.
+        alice.sql.run_migrations(&alice).await?;
+        assert_eq!(
+            get_msg_reaction_note(&alice, kept_id, ContactId::SELF)
+                .await?
+                .as_deref(),
+            Some("Kept")
+        );
+        delete_msgs(&alice, &[kept_id]).await?;
+        assert_eq!(count_velta_reaction_notes(&alice, kept_id).await?, 0);
         Ok(())
     }
 }

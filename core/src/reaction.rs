@@ -1904,4 +1904,288 @@ Content-Transfer-Encoding: 7bit\r
         );
         Ok(())
     }
+
+    /// Velta patch (#852): counts stored notes of `msg_id`.
+    async fn count_velta_reaction_notes(context: &Context, msg_id: MsgId) -> Result<i64> {
+        let count: Option<i64> = context
+            .sql
+            .query_get_value(
+                "SELECT COUNT(*) FROM velta_reaction_notes WHERE msg_id=?",
+                (msg_id,),
+            )
+            .await?;
+        Ok(count.unwrap_or_default())
+    }
+
+    /// Velta patch (#852): deleting a message removes its reaction notes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_reaction_notes_removed_on_message_delete() -> Result<()> {
+        let alice = TestContext::new_alice().await;
+        let chat = alice.get_self_chat().await;
+        let msg_id = alice.send_text(chat.id, "Hello").await.sender_msg_id;
+        set_msg_id_reaction(
+            &alice,
+            msg_id,
+            chat.id,
+            ContactId::SELF,
+            crate::tools::time(),
+            &Reaction::new("👍"),
+            Some("Nice"),
+        )
+        .await?;
+        assert_eq!(count_velta_reaction_notes(&alice, msg_id).await?, 1);
+
+        delete_msgs(&alice, &[msg_id]).await?;
+        assert_eq!(count_velta_reaction_notes(&alice, msg_id).await?, 0);
+        Ok(())
+    }
+
+    /// Velta patch (#852): an expired disappearing message removes its reaction notes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_reaction_notes_removed_on_message_expiry() -> Result<()> {
+        let alice = TestContext::new_alice().await;
+        let chat = alice.get_self_chat().await;
+        chat.id
+            .set_ephemeral_timer(
+                &alice,
+                crate::ephemeral::Timer::Enabled {
+                    duration: std::num::NonZeroU32::new(60).unwrap(),
+                },
+            )
+            .await?;
+        let msg_id = alice.send_text(chat.id, "Hello").await.sender_msg_id;
+        set_msg_id_reaction(
+            &alice,
+            msg_id,
+            chat.id,
+            ContactId::SELF,
+            crate::tools::time(),
+            &Reaction::new("👍"),
+            Some("Nice"),
+        )
+        .await?;
+        assert_eq!(count_velta_reaction_notes(&alice, msg_id).await?, 1);
+
+        SystemTime::shift(Duration::from_secs(61));
+        crate::ephemeral::delete_expired_messages(&alice, crate::tools::time()).await?;
+        let chat_id: Option<ChatId> = alice
+            .sql
+            .query_get_value("SELECT chat_id FROM msgs WHERE id=?", (msg_id,))
+            .await?;
+        assert!(chat_id.is_none_or(|c| c == ChatId::TRASH));
+        assert_eq!(count_velta_reaction_notes(&alice, msg_id).await?, 0);
+        Ok(())
+    }
+
+    /// Velta patch (#852): deleting a contact removes its reaction notes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_reaction_notes_removed_on_contact_delete() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = tcm.alice().await;
+        let bob = tcm.bob().await;
+        let chat_id = alice.create_chat_id(&bob).await;
+        let msg_id = alice.send_text(chat_id, "Hello").await.sender_msg_id;
+        let bob_id = alice.add_or_lookup_contact_id(&bob).await;
+        set_msg_id_reaction(
+            &alice,
+            msg_id,
+            chat_id,
+            bob_id,
+            crate::tools::time(),
+            &Reaction::new("👍"),
+            Some("Nice"),
+        )
+        .await?;
+        assert_eq!(count_velta_reaction_notes(&alice, msg_id).await?, 1);
+
+        // Removing the contact row, as `Contact::delete` does once the
+        // contact is not in any chat.
+        alice
+            .sql
+            .execute("DELETE FROM contacts WHERE id=?", (bob_id,))
+            .await?;
+        let notes = count_velta_reaction_notes(&alice, msg_id).await?;
+        // Put the contact row back so the test context can print its chats.
+        alice
+            .sql
+            .execute(
+                "INSERT INTO contacts (id, name, addr) VALUES (?, 'Bob', 'bob@example.net')",
+                (bob_id,),
+            )
+            .await?;
+        assert_eq!(notes, 0);
+        Ok(())
+    }
+
+    /// Velta patch (#852): the 90-day pending-reaction cleanup removes
+    /// pending notes whose pending reaction is gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_pending_reaction_notes_removed_by_cleanup() -> Result<()> {
+        let alice = TestContext::new_alice().await;
+        let now = crate::tools::time();
+        for (mid, timestamp) in [
+            ("old@example.org", now - 60 * 60 * 24 * 91),
+            ("recent@example.org", now),
+        ] {
+            alice
+                .sql
+                .execute(
+                    "INSERT INTO pending_reactions (rfc724_mid, contact_id, reaction, timestamp)
+                     VALUES (?, ?, '👍', ?)",
+                    (mid, ContactId::SELF, timestamp),
+                )
+                .await?;
+            alice
+                .sql
+                .execute(
+                    "INSERT INTO velta_pending_reaction_notes (rfc724_mid, contact_id, note)
+                     VALUES (?, ?, 'Nice')",
+                    (mid, ContactId::SELF),
+                )
+                .await?;
+        }
+        // A note left behind by an earlier cleanup.
+        alice
+            .sql
+            .execute(
+                "INSERT INTO velta_pending_reaction_notes (rfc724_mid, contact_id, note)
+                 VALUES ('orphan@example.org', ?, 'Gone')",
+                (ContactId::SELF,),
+            )
+            .await?;
+
+        housekeeping(&alice).await?;
+
+        let mids: Vec<String> = alice
+            .sql
+            .query_map_collect(
+                "SELECT rfc724_mid FROM velta_pending_reaction_notes ORDER BY rfc724_mid",
+                (),
+                |row| Ok(row.get::<_, String>(0)?),
+            )
+            .await?;
+        assert_eq!(mids, vec!["recent@example.org".to_string()]);
+        Ok(())
+    }
+
+    /// Velta patch (#852): migrating note tables created without foreign keys
+    /// keeps valid notes and drops notes of deleted messages and contacts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_reaction_note_fk_migration() -> Result<()> {
+        let alice = TestContext::new_alice().await;
+        let chat = alice.get_self_chat().await;
+        let kept_id = alice.send_text(chat.id, "Keep").await.sender_msg_id;
+        let trashed_id = alice.send_text(chat.id, "Delete").await.sender_msg_id;
+
+        for table in ["velta_reaction_notes", "velta_pending_reaction_notes"] {
+            alice
+                .sql
+                .execute(&format!("DROP TABLE IF EXISTS {table}"), ())
+                .await?;
+        }
+        alice
+            .sql
+            .execute(
+                "CREATE TABLE velta_reaction_notes (
+                    msg_id INTEGER NOT NULL,
+                    contact_id INTEGER NOT NULL,
+                    note TEXT NOT NULL,
+                    PRIMARY KEY (msg_id, contact_id)
+                )",
+                (),
+            )
+            .await?;
+        alice
+            .sql
+            .execute(
+                "CREATE TABLE velta_pending_reaction_notes (
+                    rfc724_mid TEXT NOT NULL,
+                    contact_id INTEGER NOT NULL,
+                    note TEXT NOT NULL,
+                    PRIMARY KEY (rfc724_mid, contact_id)
+                )",
+                (),
+            )
+            .await?;
+        delete_msgs(&alice, &[trashed_id]).await?;
+        for (msg_id, contact_id, note) in [
+            (kept_id.to_u32(), ContactId::SELF.to_u32(), "Kept"),
+            (trashed_id.to_u32(), ContactId::SELF.to_u32(), "Trashed"),
+            (999_999, ContactId::SELF.to_u32(), "No message"),
+            (kept_id.to_u32(), 999_999, "No contact"),
+        ] {
+            alice
+                .sql
+                .execute(
+                    "INSERT INTO velta_reaction_notes (msg_id, contact_id, note) VALUES (?, ?, ?)",
+                    (msg_id, contact_id, note),
+                )
+                .await?;
+        }
+        alice
+            .sql
+            .execute(
+                "INSERT INTO pending_reactions (rfc724_mid, contact_id, reaction, timestamp)
+                 VALUES ('pending@example.org', ?, '👍', ?)",
+                (ContactId::SELF, crate::tools::time()),
+            )
+            .await?;
+        for (mid, note) in [
+            ("pending@example.org", "Pending"),
+            ("gone@example.org", "Gone"),
+        ] {
+            alice
+                .sql
+                .execute(
+                    "INSERT INTO velta_pending_reaction_notes (rfc724_mid, contact_id, note)
+                     VALUES (?, ?, ?)",
+                    (mid, ContactId::SELF, note),
+                )
+                .await?;
+        }
+
+        alice.sql.run_migrations(&alice).await?;
+
+        let notes: Vec<(u32, String)> = alice
+            .sql
+            .query_map_collect(
+                "SELECT msg_id, note FROM velta_reaction_notes ORDER BY msg_id, contact_id",
+                (),
+                |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)),
+            )
+            .await?;
+        assert_eq!(notes, vec![(kept_id.to_u32(), "Kept".to_string())]);
+        let pending: Vec<String> = alice
+            .sql
+            .query_map_collect("SELECT note FROM velta_pending_reaction_notes", (), |row| {
+                Ok(row.get::<_, String>(0)?)
+            })
+            .await?;
+        assert_eq!(pending, vec!["Pending".to_string()]);
+        for table in ["velta_reaction_notes", "velta_pending_reaction_notes"] {
+            let schema: Option<String> = alice
+                .sql
+                .query_get_value(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+                    (table,),
+                )
+                .await?;
+            assert!(
+                schema.is_some_and(|s| s.contains("ON DELETE CASCADE")),
+                "{table} has no foreign keys"
+            );
+        }
+
+        // The migrated table cascades too, and running migrations again keeps the note.
+        alice.sql.run_migrations(&alice).await?;
+        assert_eq!(
+            get_msg_reaction_note(&alice, kept_id, ContactId::SELF)
+                .await?
+                .as_deref(),
+            Some("Kept")
+        );
+        delete_msgs(&alice, &[kept_id]).await?;
+        assert_eq!(count_velta_reaction_notes(&alice, kept_id).await?, 0);
+        Ok(())
+    }
 }
