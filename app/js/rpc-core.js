@@ -1100,9 +1100,12 @@ export class JsonRpcCore extends EventTarget {
       fileSize: m.fileBytes ?? null,
       fileMime: m.fileMime || null,
       downloadState: m.downloadState || "Done",
-      // Core's mime_modified: a stored original body exists for Read more.
-      // False on forwarded copies — the raw mime is not copied on forward.
+      // Core has_html(): mime_modified (HTML/original stored) or display-truncated
+      // plain text (truncated_text preview). False on forwarded copies.
       hasHtml: !!m.hasHtml,
+      // #1095: full plain text only when plain text was display-truncated (edit
+      // prefill); null otherwise so normal messages never duplicate text.
+      fullText: typeof m.fullText === "string" ? m.fullText : null,
       // Core-reported pixel size of images (0 when unknown) — the chat view
       // uses these to reserve the exact image box before the file decodes.
       dimensionsWidth: m.dimensionsWidth > 0 ? m.dimensionsWidth : null,

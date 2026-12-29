@@ -36,6 +36,17 @@ impl Message {
         self.mime_modified || self.truncated_text.is_some()
     }
 
+    /// Velta #1095: full DB text of a display-truncated plain-text message,
+    /// for editing prefill. `None` when text is not truncated or is
+    /// HTML-modified (`mime_modified`).
+    pub fn untruncated_plain_text(&self) -> Option<&str> {
+        if !self.mime_modified && self.truncated_text.is_some() {
+            Some(self.text.as_str())
+        } else {
+            None
+        }
+    }
+
     /// Set HTML part of a message that is about to be sent.
     /// The HTML-part is written to the database before sending and
     /// used as the `text/html` part in the MIME-structure.
@@ -677,6 +688,46 @@ test some special html-characters as &lt; &gt; and &amp; but also &quot; and &#x
         assert!(msg.mime_modified);
         let html = msg.get_id().get_html(bob).await.unwrap().unwrap();
         assert!(html.contains("<b>html</b> text"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_edit_truncated_plain_text() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = &tcm.alice().await;
+        let bob = &tcm.bob().await;
+        let chat = alice.create_chat(bob).await;
+
+        let long_txt = "word ".repeat(6000);
+        let sent1 = alice.send_text(chat.id, &long_txt).await;
+        let m0 = Message::load_from_db(alice, sent1.sender_msg_id).await?;
+        assert!(m0.truncated_text.is_some());
+        assert!(m0.has_html());
+        assert_eq!(m0.text, long_txt);
+        assert_eq!(m0.untruncated_plain_text(), Some(m0.text.as_str()));
+
+        let new_txt = format!("edited: {long_txt}");
+        chat::send_edit_request(alice, m0.id, new_txt.clone()).await?;
+        let m1 = Message::load_from_db(alice, m0.id).await?;
+        assert_eq!(m1.text, new_txt);
+        assert!(m1.is_edited());
+        assert!(!m1.has_html());
+        assert!(m1.untruncated_plain_text().is_none());
+
+        let sent2 = alice.pop_sent_msg().await;
+        let bob_m0 = bob.recv_msg(&sent1).await;
+        bob.recv_msg_opt(&sent2).await;
+        let bm = Message::load_from_db(bob, bob_m0.id).await?;
+        assert_eq!(bm.text, new_txt);
+        assert!(bm.is_edited());
+
+        chat::send_edit_request(alice, m0.id, "short again".to_string()).await?;
+        let m2 = Message::load_from_db(alice, m0.id).await?;
+        assert_eq!(m2.text, "short again");
+
+        let mut html_msg = Message::new_text("plain".to_string());
+        html_msg.set_html(Some("<b>html</b>".to_string()));
+        assert!(html_msg.untruncated_plain_text().is_none());
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
