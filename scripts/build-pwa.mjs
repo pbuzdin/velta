@@ -85,7 +85,7 @@ for (const f of ['velta_wasm.js', 'velta_wasm_bg.wasm']) {
 }
 if (wasmOpt) {
   const bin = wasmOpt === true ? 'wasm-opt' : wasmOpt
-  execFileSync(bin, ['-Os', join(outDir, 'wasm', 'velta_wasm_bg.wasm'), '-o', join(outDir, 'wasm', 'velta_wasm_bg.wasm')], { stdio: 'inherit' })
+  execFileSync(bin, ['-Oz', join(outDir, 'wasm', 'velta_wasm_bg.wasm'), '-o', join(outDir, 'wasm', 'velta_wasm_bg.wasm')], { stdio: 'inherit' })
 }
 // #123: a wasm core without the sqlite_* bindings saves accounts.toml but
 // never the databases, so every reload comes back unconfigured.
