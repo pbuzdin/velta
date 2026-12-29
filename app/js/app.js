@@ -8771,7 +8771,10 @@ async function callPeerInfo(chatId) {
 // An unresolvable chat is allowed (the offer rings); see callAllowedForChatId.
 function callAllowed(chatId) {
   return callAllowedForChatId(chatId, {
-    loaded: id => state.chats.find(item => item.id === id),
+    loaded: id => {
+      const item = state.chats.find(item => item.id === id);
+      return item && !item.ghost ? item : undefined;
+    },
     lookup: id => core.getChat?.(id),
   });
 }
@@ -8784,7 +8787,7 @@ async function boot() {
     calls = initCalls(core, { notify: (msg) => toast(msg, 4500), peerInfo: callPeerInfo, canCall: callAllowed });
     window.addEventListener("velta-call-policy-changed", () => {
       if (state.activeChatId != null) {
-        const chat = state.chats.find(item => item.id === state.activeChatId);
+        const chat = activeChat();
         if (chat) {
           const allowed = callAllowedForChat(chat);
           $("btn-call").hidden = !allowed;
