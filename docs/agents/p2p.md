@@ -616,6 +616,14 @@ default), `sec` (random per-ticket secret).
   (the media server decrypts them). Core has no RPC to attach a file to an
   existing message, so they are not core blobs and are not in backups.
 - `identity.key` is sealed under the at-rest key, or 0600 without one.
+  Sealed `identity.key`/`offers.json` are never overwritten or opened without
+  their key. On desktop `lock_now` sets `XferState.locked` before closing the
+  endpoint and `ensure_at`/`running_or_start` refuse while locked (including the
+  5-min `xfer_status` sweep); desktop unlock clears the flag and restarts the
+  endpoint with the restored key (`xfer::app_unlocked`).
+- Loop inbound partials stage in `blobs_dir/.partials/` and only that dir is
+  swept at startup; received files land in peer/group dirs so a received
+  `partial-*` name is never deleted.
 - Tauri commands: `xfer_offer`, `xfer_fetch`, `xfer_withdraw`,
   `xfer_status`, `xfer_health`, `xfer_file_size`. Progress arrives as the `xfer-progress` event.
 

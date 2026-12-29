@@ -466,6 +466,7 @@ async fn unlock_with_pin(app: tauri::AppHandle, pin: String) -> Result<(), Strin
     sidecar::spawn_sidecar(&app, Some(raw), false);
     store_seal::set_app_locked(false);
     p2p::app_unlocked(&app);
+    xfer::app_unlocked(&app);
     *DB_LOCK_STATUS.lock().unwrap() = None;
     // #621: transports booted keyless behind the lock screen; apply the
     // saved SOCKS5 proxy / WebSocket transport now that they can be read,
@@ -513,6 +514,7 @@ async fn lock_now(app: tauri::AppHandle) -> Result<(), String> {
     // #621: the sealed JSON stores refuse access once the key is gone.
     store_seal::set_app_locked(true);
     if let Some(state) = app.try_state::<xfer::XferState>() {
+        state.set_locked(true);
         state.close().await;
     }
     sidecar::spawn_sidecar(&app, None, false);
@@ -597,6 +599,7 @@ async fn unlock_with_hello(app: tauri::AppHandle) -> Result<(), String> {
         sidecar::spawn_sidecar(&app, Some(raw), false);
         store_seal::set_app_locked(false);
         p2p::app_unlocked(&app);
+        xfer::app_unlocked(&app);
         *DB_LOCK_STATUS.lock().unwrap() = None;
         sidecar::boot_transports(&app).await;
         probe_db_lock(app.clone()).await;

@@ -1236,6 +1236,9 @@ fn clean_parts(dir: &Path, max_age: Duration) {
 #[derive(Default)]
 pub struct XferState {
     inner: tokio::sync::Mutex<Option<Arc<Xfer>>>,
+    /// App lock: set before closing the endpoint so no command (incl. the
+    /// 5-minute `xfer_status` sweep) can restart it keyless while locked.
+    locked: std::sync::atomic::AtomicBool,
 }
 
 /// The endpoint's secret key: sealed under the attachment key when the
@@ -1291,6 +1294,9 @@ fn attachment_key() -> Option<AttachmentKey> {
 /// reports Velta Dash unavailable instead of hanging the UI.
 pub const ENSURE_MAX: Duration = Duration::from_secs(15);
 
+/// Returned while the app lock holds Dash closed.
+const LOCKED_ERR: &str = "Velta Dash is unavailable while the app is locked";
+
 impl XferState {
     /// The running endpoint, if any; the lock is released before this
     /// returns. xfer_status and xfer_withdraw used to match on the guard
@@ -1304,6 +1310,15 @@ impl XferState {
         g.clone()
     }
 
+    /// Sets or clears the app-lock flag synchronously (before any close/restart).
+    pub fn set_locked(&self, locked: bool) {
+        self.locked.store(locked, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn is_locked(&self) -> bool {
+        self.locked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub async fn close(&self) {
         let old = self.inner.lock().await.take();
         if let Some(x) = old {
@@ -1313,7 +1328,13 @@ impl XferState {
 
     /// The running endpoint for `relay`, (re)bound with its state in `dir`.
     pub async fn ensure_at(&self, relay: Option<String>, dir: PathBuf) -> Result<Arc<Xfer>, String> {
+        if self.is_locked() {
+            return Err(LOCKED_ERR.to_string());
+        }
         let mut g = self.inner.lock().await;
+        if self.is_locked() {
+            return Err(LOCKED_ERR.to_string());
+        }
         if let Some(x) = g.as_ref() {
             // No relay known this call (metadata not loaded yet): keep the
             // running endpoint rather than restarting it relay-less, which
@@ -1337,6 +1358,9 @@ impl XferState {
     /// The running endpoint whatever its relay, or a new one (status and
     /// withdraw only read the offer list).
     pub async fn running_or_start(&self, relay: Option<String>, dir: PathBuf) -> Result<Arc<Xfer>, String> {
+        if self.is_locked() {
+            return Err(LOCKED_ERR.to_string());
+        }
         match self.running().await {
             Some(x) => Ok(x),
             None => self.ensure_at(relay, dir).await,
@@ -2332,5 +2356,55 @@ mod tests {
         assert_eq!(std::fs::read(out).unwrap(), bytes);
         r.close().await;
         a.close().await;
+    }
+
+    #[tokio::test]
+    async fn xfer_state_app_lock_blocks_restart_and_preserves_sealed_files() {
+        let dir = tmp("xfer-app-lock");
+        let k = akey(0x44);
+        load_or_create_key(&dir, Some(&k)).unwrap();
+        write_private(&dir.join("offers.json"), b"{}", Some(&k)).unwrap();
+        let id_before = std::fs::read(dir.join("identity.key")).unwrap();
+        let offers_before = std::fs::read(dir.join("offers.json")).unwrap();
+
+        let st = XferState::default();
+        st.set_locked(true);
+        let e1 = st.ensure_at(None, dir.clone()).await.err().expect("locked ensure_at must fail");
+        assert!(e1.contains("locked"), "{e1}");
+        let e2 = st.running_or_start(None, dir.clone()).await.err().expect("locked running_or_start must fail");
+        assert!(e2.contains("locked"), "{e2}");
+        assert!(st.running().await.is_none());
+
+        assert_eq!(std::fs::read(dir.join("identity.key")).unwrap(), id_before);
+        assert_eq!(std::fs::read(dir.join("offers.json")).unwrap(), offers_before);
+        assert!(velta_attachment::is_encrypted(&dir.join("identity.key")).unwrap());
+        assert!(velta_attachment::is_encrypted(&dir.join("offers.json")).unwrap());
+
+        // Even without the flag, sealed identity + no key available refuses (second line of defence).
+        let unflagged = XferState::default();
+        let e3 = unflagged.ensure_at(None, dir.clone()).await.err().expect("sealed identity without key must fail");
+        assert!(e3.contains("locked"), "{e3}");
+        assert_eq!(std::fs::read(dir.join("identity.key")).unwrap(), id_before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn xfer_state_lock_closes_running_and_unlock_allows_restart() {
+        let dir = tmp("xfer-lock-cycle");
+        let st = XferState::default();
+        // Keyless test process (no KEY_PROVIDER registered in tests): starts keyless.
+        st.ensure_at(None, dir.clone()).await.unwrap();
+        assert!(st.running().await.is_some());
+
+        st.set_locked(true);
+        st.close().await;
+        assert!(st.running().await.is_none());
+        assert!(st.ensure_at(None, dir.clone()).await.err().is_some_and(|e| e.contains("locked")));
+
+        st.set_locked(false);
+        st.ensure_at(None, dir.clone()).await.unwrap();
+        assert!(st.running().await.is_some());
+        st.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

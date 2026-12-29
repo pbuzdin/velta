@@ -27,6 +27,25 @@ fn state_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("xfer"))
 }
 
+/// After unlock (`spawn_sidecar` already set `ATTACHMENT_KEY`): clear the lock
+/// flag synchronously, then rebind the Dash endpoint with the session key so
+/// sealed offers load and new offers/stored copies stay sealed. Mirrors Loop's
+/// `p2p::app_unlocked`.
+pub fn app_unlocked(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<XferState>() else { return };
+    state.set_locked(false);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(state) = app.try_state::<XferState>() {
+            if let Ok(dir) = state_dir(&app) {
+                if let Err(e) = state.ensure_at(None, dir).await {
+                    crate::log(&format!("dash: endpoint restart after unlock failed: {e}"));
+                }
+            }
+        }
+    });
+}
+
 /// Offers a file for an iroh transfer; returns the ticket string to mail.
 /// `relay` is the chatmail relay's advertised iroh relay (get_server_metadata),
 /// or null for direct paths only. `name` is the name the receiver sees.
