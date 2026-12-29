@@ -17,7 +17,7 @@ use crossterm::terminal::{
 };
 use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Widget, Wrap};
@@ -2649,6 +2649,67 @@ fn qr_block_size(qr_blocks: &str) -> (u16, usize) {
     (w.min(u16::MAX as usize) as u16, qr_blocks.lines().count())
 }
 
+/// Render a QR code alongside or above instructions. Prefers side-by-side
+/// `[QR | Instructions]` when `inner.width >= qr_w + 32` so 80x24 terminals
+/// fit cleanly without falling back to "too small".
+fn draw_qr_with_text(
+    f: &mut ratatui::Frame,
+    qr_blocks: &str,
+    text: Vec<Line<'static>>,
+    inner: ratatui::layout::Rect,
+) -> bool {
+    let (qr_w, qr_h) = qr_block_size(qr_blocks);
+    let qr_style = Style::default().fg(TEXT).bg(BG_CHAT);
+    let qr_lines: Vec<Line> = qr_blocks
+        .lines()
+        .map(|l| Line::from(Span::styled(l.to_string(), qr_style)))
+        .collect();
+
+    if inner.width >= qr_w.saturating_add(32) {
+        let parts = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Length(qr_w.saturating_add(2)),
+                Constraint::Min(0),
+            ])
+            .split(inner);
+        let text_h = Paragraph::new(text.clone())
+            .wrap(Wrap { trim: false })
+            .line_count(parts[1].width.max(1));
+        if qr_h <= inner.height as usize && text_h <= inner.height as usize {
+            // Never wrap QR rows: wrapping a row of blocks tears the modules apart.
+            f.render_widget(Paragraph::new(qr_lines).style(qr_style), parts[0]);
+            f.render_widget(
+                Paragraph::new(text)
+                    .style(theme_base())
+                    .wrap(Wrap { trim: false }),
+                parts[1],
+            );
+            return true;
+        }
+    }
+
+    let text_h = Paragraph::new(text.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(inner.width.max(1));
+    if (qr_w as usize) <= inner.width as usize && qr_h + 1 + text_h <= inner.height as usize {
+        let parts = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(qr_h as u16 + 1), Constraint::Min(0)])
+            .split(inner);
+        f.render_widget(Paragraph::new(qr_lines).style(qr_style), parts[0]);
+        f.render_widget(
+            Paragraph::new(text)
+                .style(theme_base())
+                .wrap(Wrap { trim: false }),
+            parts[1],
+        );
+        return true;
+    }
+
+    false
+}
+
 fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layout::Rect) {
     if inner.width == 0 || inner.height == 0 {
         return;
@@ -2668,29 +2729,7 @@ fn draw_receive_qr(f: &mut ratatui::Frame, ui: &ReceiveUi, inner: ratatui::layou
     if !ui.note.is_empty() {
         text.push(Line::from(Span::styled(ui.note.clone(), theme_dim())));
     }
-    let text_h = Paragraph::new(text.clone())
-        .wrap(Wrap { trim: false })
-        .line_count(inner.width.max(1));
-
-    if (qr_w as usize) <= inner.width as usize && qr_h + 1 + text_h <= inner.height as usize {
-        let qr_style = Style::default().fg(TEXT).bg(BG_CHAT);
-        let qr_lines: Vec<Line> = ui
-            .qr_blocks
-            .lines()
-            .map(|l| Line::from(Span::styled(l.to_string(), qr_style)))
-            .collect();
-        let parts = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(qr_h as u16 + 1), Constraint::Min(0)])
-            .split(inner);
-        // Never wrap QR rows: wrapping a row of blocks tears the modules apart.
-        f.render_widget(Paragraph::new(qr_lines).style(qr_style), parts[0]);
-        f.render_widget(
-            Paragraph::new(text)
-                .style(theme_base())
-                .wrap(Wrap { trim: false }),
-            parts[1],
-        );
+    if draw_qr_with_text(f, &ui.qr_blocks, text, inner) {
         return;
     }
 
@@ -3061,27 +3100,7 @@ fn draw_invite_qr(f: &mut ratatui::Frame, qr_blocks: &str, qr_text: &str) {
     )];
     text.push(Line::from(safe_text.clone()));
     text.push(Line::from("Esc / Enter / q closes"));
-    let text_h = Paragraph::new(text.clone())
-        .wrap(Wrap { trim: false })
-        .line_count(inner.width.max(1));
-
-    if (qr_w as usize) <= inner.width as usize && qr_h + 1 + text_h <= inner.height as usize {
-        let qr_style = Style::default().fg(TEXT).bg(BG_CHAT);
-        let qr_lines: Vec<Line> = qr_blocks
-            .lines()
-            .map(|l| Line::from(Span::styled(l.to_string(), qr_style)))
-            .collect();
-        let parts = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(qr_h as u16 + 1), Constraint::Min(0)])
-            .split(inner);
-        f.render_widget(Paragraph::new(qr_lines).style(qr_style), parts[0]);
-        f.render_widget(
-            Paragraph::new(text)
-                .style(theme_base())
-                .wrap(Wrap { trim: false }),
-            parts[1],
-        );
+    if draw_qr_with_text(f, qr_blocks, text, inner) {
         return;
     }
 
@@ -3265,6 +3284,72 @@ fn too_small(area: Rect) -> bool {
     area.width < MIN_WIDTH || area.height < MIN_HEIGHT
 }
 
+fn draw_empty_state(f: &mut ratatui::Frame, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    const KEY_W: usize = 7;
+    let rows = [
+        ("n", "Start a new chat"),
+        ("/group", "Create a group chat"),
+        ("I", "Show your invite QR code"),
+        ("P", "Receive profile from another device"),
+        ("?", "Show all hotkeys"),
+    ];
+    let desc_w: usize = rows.iter().map(|(_, d)| d.len()).max().unwrap_or(1);
+    let table_w = (KEY_W + 2 + desc_w) as u16;
+    let needed = rows.len() as u16 + 3;
+    let top = area.y + area.height.saturating_sub(needed.min(area.height)) / 2;
+
+    let header = Paragraph::new(vec![
+        Line::from(Span::styled(
+            "No chats yet",
+            theme_base().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            "Start a conversation or bring your profile over:",
+            theme_dim(),
+        )),
+    ])
+    .style(theme_base())
+    .alignment(Alignment::Center)
+    .wrap(Wrap { trim: false });
+    f.render_widget(
+        header,
+        Rect {
+            x: area.x,
+            y: top,
+            width: area.width,
+            height: 2u16.min(area.bottom().saturating_sub(top)),
+        },
+    );
+
+    let body_y = top.saturating_add(3).min(area.bottom());
+    let body_h = area.bottom().saturating_sub(body_y);
+    if body_h == 0 {
+        return;
+    }
+    let key_style = theme_focus_border();
+    let body_lines: Vec<Line> = rows
+        .iter()
+        .map(|(k, d)| {
+            Line::from(vec![
+                Span::styled(format!("{:<width$}", k, width = KEY_W), key_style),
+                Span::styled(format!("  {d}"), theme_base()),
+            ])
+        })
+        .collect();
+    f.render_widget(
+        Paragraph::new(body_lines).style(theme_base()),
+        Rect {
+            x: area.x + area.width.saturating_sub(table_w.min(area.width)) / 2,
+            y: body_y,
+            width: table_w.min(area.width),
+            height: body_h,
+        },
+    );
+}
+
 fn draw(f: &mut ratatui::Frame, app: &mut App) {
     let area = f.area();
     app.width = area.width;
@@ -3323,6 +3408,9 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
             )
             .highlight_style(theme_selected());
         f.render_stateful_widget(list, areas.list_outer, &mut app.chat_state);
+        if single && app.chats.is_empty() {
+            draw_empty_state(f, areas.list_inner);
+        }
     }
 
     if areas.show_chat {
@@ -3368,6 +3456,8 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
                     inner,
                 ),
             }
+        } else if app.chats.is_empty() {
+            draw_empty_state(f, inner);
         } else {
             let groups: Vec<Vec<Line>> = app
                 .msgs
@@ -6218,6 +6308,163 @@ sys.exit(p.wait())
         .await
         .unwrap();
         assert!(app.quit, "q quits from preview as hinted");
+    }
+
+    #[test]
+    fn side_by_side_qr_rejects_text_that_overflows_height() {
+        let qr = (0..4)
+            .map(|_| "█".repeat(10))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text: Vec<Line<'static>> = (0..10)
+            .map(|i| Line::from(format!("line {i} with plenty of words to wrap")))
+            .collect();
+        let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        let mut ok = true;
+        term.draw(|f| {
+            ok = draw_qr_with_text(f, &qr, text, Rect::new(0, 0, 45, 6));
+        })
+        .unwrap();
+        assert!(
+            !ok,
+            "overflowing side-by-side text must fall back instead of clipping"
+        );
+    }
+
+    #[test]
+    fn empty_profile_renders_quick_start_guide_in_split_and_single_pane() {
+        for (w, h, mode) in [(90, 24, LayoutMode::Split), (64, 24, LayoutMode::Single)] {
+            let mut app = sample_app();
+            app.chats.clear();
+            app.msgs.clear();
+            app.chat_state.select(None);
+            app.layout = mode;
+            app.focus = Focus::Chats;
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| draw(f, &mut app)).unwrap();
+            let buf = term.backend().buffer();
+            let text: String = (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("No chats yet"), "{mode:?}: {text}");
+            assert!(text.contains("Start a new chat"), "{mode:?}: {text}");
+            assert!(text.contains("/group"), "{mode:?}: {text}");
+            assert!(text.contains("invite QR"), "{mode:?}: {text}");
+            assert!(text.contains("Receive profile"), "{mode:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn empty_quickstart_columns_align() {
+        let mut app = sample_app();
+        app.chats.clear();
+        app.msgs.clear();
+        app.chat_state.select(None);
+        app.layout = LayoutMode::Split;
+        app.focus = Focus::Chats;
+        let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let row_str = |y: u16| (0..90u16).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        let pairs = [
+            ("n", "Start a new chat"),
+            ("/group", "Create a group chat"),
+            ("I", "Show your invite QR code"),
+            ("P", "Receive profile from another device"),
+            ("?", "Show all hotkeys"),
+        ];
+        let mut key_xs = Vec::new();
+        let mut desc_xs = Vec::new();
+        for (k, d) in pairs {
+            let y = (0..24u16).find(|&y| row_str(y).contains(d)).unwrap();
+            let line = row_str(y);
+            let d_idx = line.find(d).unwrap();
+            desc_xs.push(d_idx);
+            key_xs.push(line[..d_idx].rfind(k).unwrap());
+        }
+        assert!(
+            key_xs.windows(2).all(|w| w[0] == w[1]),
+            "key xs: {key_xs:?}"
+        );
+        assert!(
+            desc_xs.windows(2).all(|w| w[0] == w[1]),
+            "desc xs: {desc_xs:?}"
+        );
+    }
+
+    #[test]
+    fn invite_and_receive_qr_render_side_by_side_on_80x24() {
+        let payload = "OPENPGP4FPR:0123456789ABCDEF0123456789ABCDEF01234567#a=u%40example.org&n=Pavel&i=12345&s=67890";
+        let qr_blocks = crate::qr::render_half_blocks(payload).unwrap();
+        let (qr_w, qr_h) = qr_block_size(&qr_blocks);
+        assert!(
+            qr_w + 32 <= 78,
+            "test payload qr_w={qr_w} should fit side-by-side in 80x24"
+        );
+        assert!(
+            qr_h <= 22,
+            "test payload qr_h={qr_h} should fit height in 80x24"
+        );
+
+        // Invite QR on 80x24
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| draw_invite_qr(f, &qr_blocks, payload))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let joined = rows.join("\n");
+        assert!(
+            !joined.contains("Terminal too small"),
+            "invite QR fell back: {joined}"
+        );
+        assert!(
+            joined.contains("Scan in Velta"),
+            "invite instructions missing: {joined}"
+        );
+        // Side-by-side: instruction text appears on a row that also has QR blocks.
+        assert!(
+            rows.iter()
+                .any(|r| r.contains('█') && r.contains("Scan in Velta")),
+            "expected side-by-side invite QR + instructions on same row: {joined}"
+        );
+
+        // Receive QR on 80x24
+        let ui = ReceiveUi {
+            qr_blocks,
+            device_name: "Linux Box".into(),
+            lan_active: true,
+            pending_tap: None,
+            confirmed_tap: None,
+            progress_permille: None,
+            note: String::new(),
+        };
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| draw_receive_overlay(f, &ui)).unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let joined = rows.join("\n");
+        assert!(
+            !joined.contains("Terminal too small"),
+            "receive QR fell back: {joined}"
+        );
+        assert!(
+            joined.contains("Linux Box"),
+            "receive device name missing: {joined}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.contains('█') && r.contains("On the sending device")),
+            "expected side-by-side receive QR + instructions on same row: {joined}"
+        );
     }
 }
 
