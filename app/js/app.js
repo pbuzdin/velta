@@ -142,7 +142,7 @@ function mountScanner(opts) {
   };
 }
 import { saveWsLink, joinWithWsLink } from "./ws-transport.js";
-import { preparePwaOnboarding, readPendingOnboarding, selectOnboardingRelay, PWA_ONBOARDING_KEY } from "./pwa-onboarding.js";
+import { preparePwaOnboarding, readPendingOnboarding, selectOnboardingRelay, planPwaOnboarding, clearPendingOnboarding, PWA_ONBOARDING_KEY } from "./pwa-onboarding.js";
 import { bindInviteCards, parseRelayInviteInput, relayClaimResult } from "./invite-cards.js";
 import { extractWsLink, acceptWsLink, openWsTransportSettings, refreshWsTransportStatus, wsTransportStatus, wsDrawerLabel, testHostFor } from "./ws-transport.js";
 import { scanTabAvailable, canShareLink, copyLink, shareLink, classifyScannedCode } from "./qr-actions.js";
@@ -6314,21 +6314,228 @@ async function createAccountFromRelayInvite(host, token) {
 // proxy or confirmation screen: opening the private link was the user's tap.
 // Keep the pending invite until the account exists so a failed probe or
 // signup runs again on the next load.
-async function finishPwaOnboarding() {
-  const pending = readPendingOnboarding();
-  if (!pending) return false;
+// The browser "already has an account" when the current profile is
+// configured, or when another profile in this browser is (then switch to it).
+async function pwaBrowserAccount() {
+  if (state.account?.configured) return true;
+  if (!core.getAllAccounts) return false;
+  let accounts = [];
+  try { accounts = await core.getAllAccounts(); } catch { return false; }
+  const other = accounts.find(a => a.configured);
+  if (!other) return false;
+  if (core.switchAccount && !other.isCurrent) {
+    await core.switchAccount(other.id);
+    state.account = await core.getAccount();
+    await accountRefreshPromise;
+  }
+  return !!state.account?.configured;
+}
+
+async function createPwaProfile(pending) {
   if (!pwaOnboardingBoot.registry) throw new Error(pwaOnboardingBoot.error || t("PWA onboarding is unavailable"));
   toast(t("Finding your relay…"));
   const host = await selectOnboardingRelay(pwaOnboardingBoot.registry, pending.relay);
-  const link = `dcaccount:https://${host}/new`;
+  const link = "dcaccount:https://" + host + "/new";
   toast(t("Creating your profile on {host}…", { host }));
   if (state.account?.configured && core.addAccountWithQr) await core.addAccountWithQr(link);
   else await core.configureWithQr(link);
-  sessionStorage.removeItem(PWA_ONBOARDING_KEY);
   state.account = await core.getAccount();
   await accountRefreshPromise;
   splashSession?.hide();
   toast(t("Account ready: {addr}", { addr: state.account?.addr || host }), 3500);
+}
+
+// Join (or reopen) the group carried by a v3 invite with the current profile.
+// secure_join returns at once; an existing member gets the chat straight
+// away, otherwise the handshake waits for the group owner (bot) to answer.
+async function joinPwaGroup(pending) {
+  if (!core.secureJoin) {
+    toast(t("Joining chats needs the background core — not available in demo mode"), 4500);
+    return false;
+  }
+  const epoch = core.accountEpoch;
+  const name = pending.groupName || "";
+  let chatId;
+  try {
+    chatId = await core.secureJoin(pending.group);
+  } catch (err) {
+    errToast(t("Could not join the group: {error}", { error: err?.message || String(err) }), 6000);
+    return false;
+  }
+  if (!accountIsCurrent(epoch)) return false;
+  // Keep the pending invite until secure_join accepts it so a failure can retry.
+  clearPendingOnboarding();
+  let member = false;
+  try {
+    member = !!core.getChatContactIds && (await core.getChatContactIds(chatId)).includes(1);
+  } catch { /* membership unknown: treat as still joining */ }
+  if (!accountIsCurrent(epoch)) return true;
+  await refreshChatList();
+  if (!accountIsCurrent(epoch)) return true;
+  openChat(chatId);
+  if (member) toast(name ? t("You are in the group \"{group}\"", { group: name }) : t("You are in the group"), 3500);
+  else toast(t("Waiting for the group owner to confirm the join…"), 6000);
+  return true;
+}
+
+function pwaChoiceModal(title, text, choices) {
+  return new Promise(resolve => {
+    const body = document.createElement("div");
+    const p = document.createElement("p");
+    p.className = "pwa-invite-text";
+    p.textContent = text;
+    body.appendChild(p);
+    const list = document.createElement("div");
+    list.className = "pwa-invite-choices";
+    body.appendChild(list);
+    let picked = null;
+    const { close } = showModal({ title, body, compact: true, onClose: () => resolve(picked) });
+    for (const choice of choices) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = choice.primary ? "btn-primary pwa-invite-choice" : "btn-text pwa-invite-choice";
+      b.textContent = choice.label;
+      b.addEventListener("click", () => { picked = choice.id; close(); });
+      list.appendChild(b);
+    }
+  });
+}
+
+function pwaGroupText(pending, base) {
+  let text = base;
+  if (pending.groupName) text = t("Group: \"{group}\".", { group: pending.groupName }) + " " + text;
+  if (pending.uses) text += " " + t("This invite can be used up to {n} times.", { n: pending.uses });
+  return text;
+}
+
+// First use of a v3 group link: create the profile, unless the user already
+// has Velta elsewhere and wants to bring that profile here instead.
+async function firstUseGroupInvite(pending) {
+  const choice = await pwaChoiceModal(
+    "Join a group",
+    pwaGroupText(pending, t("Velta will create a profile for you and join this group.")),
+    [
+      { id: "create", label: t("Create a profile and join"), primary: true },
+      { id: "have", label: t("I already have Velta") },
+      { id: "later", label: t("Not now") },
+    ],
+  );
+  if (choice === "create") {
+    await createPwaProfile(pending);
+    if (pending.group) await joinPwaGroup(pending);
+    else clearPendingOnboarding();
+    return true;
+  }
+  if (choice === "have") {
+    const how = await pwaChoiceModal(
+      "I already have Velta",
+      t("Bring your existing profile to this browser, then Velta joins the group. No new profile is created."),
+      [
+        { id: "backup", label: t("Restore from a backup…"), primary: true },
+        { id: "second", label: t("Add as a second device…") },
+        { id: "back", label: t("Cancel") },
+      ],
+    );
+    if (how === "backup") await restoreBackupForPwaGroup();
+    else if (how === "second") await secondDeviceForPwaGroup(pending);
+    return false;
+  }
+  // Dismissed: do not create anything, and do not ask again on every reload.
+  clearPendingOnboarding();
+  splashSession?.showActions();
+  return false;
+}
+
+// The pending group invite stays in sessionStorage, so after the restore
+// reloads the page, finishPwaOnboarding joins the group with that profile.
+async function restoreBackupForPwaGroup() {
+  if (!core.importBackup) { toast(t("Restore is not available on this backend")); return; }
+  const invoke = tauriInvoke();
+  const pwaImport = core.backend?.kind === "worker-wasm" && !!core.transport?.writeCoreFile;
+  if (!invoke && !pwaImport) { toast(t("Restore from a backup file needs the Velta app — use \"Add as a second device\" instead")); return; }
+  let picked;
+  try { picked = await pickBackupTar(invoke); }
+  catch (err) { errToast(t("Couldn't read the backup file: ") + (err?.message || err)); return; }
+  if (!picked) return;
+  toast(t("Restoring profile…"));
+  let seenProgress = false;
+  const onProg = (e) => {
+    const p = e.detail?.progress || 0;
+    if (p >= 1000) {
+      core.removeEventListener("imex-progress", onProg);
+      localStorage.setItem("velta-ask-notifications", "1");
+      reloadAfterPersist();
+    } else if (p > 0) {
+      seenProgress = true;
+    } else if (seenProgress) {
+      core.removeEventListener("imex-progress", onProg);
+      errToast(t("Restore failed"), 6000);
+    }
+  };
+  core.addEventListener("imex-progress", onProg);
+  core.importBackup(picked).catch(() => {
+    if (seenProgress) return;
+    core.removeEventListener("imex-progress", onProg);
+    errToast(t("Restore failed: couldn't import the backup"), 6000);
+  });
+}
+
+async function secondDeviceForPwaGroup(pending) {
+  const epoch = core.accountEpoch;
+  let seenProgress = false;
+  const onProg = async (e) => {
+    const p = e.detail?.progress || 0;
+    if (p > 0 && p < 1000) { seenProgress = true; return; }
+    if (p === 0 && seenProgress) { core.removeEventListener("imex-progress", onProg); return; }
+    if (p < 1000) return;
+    core.removeEventListener("imex-progress", onProg);
+    if (!accountIsCurrent(epoch)) return;
+    state.account = await core.getAccount();
+    if (accountIsCurrent(epoch) && state.account?.configured && readPendingOnboarding()?.group) {
+      await joinPwaGroup(pending);
+    }
+  };
+  core.addEventListener("imex-progress", onProg);
+  const started = await receiveSecondDeviceProfile(epoch);
+  if (!started) core.removeEventListener("imex-progress", onProg);
+}
+
+async function finishPwaOnboarding() {
+  const pending = readPendingOnboarding();
+  if (!pending) return false;
+  if (!pwaOnboardingBoot.registry) throw new Error(pwaOnboardingBoot.error || t("PWA onboarding is unavailable"));
+  const configured = await pwaBrowserAccount();
+  const plan = planPwaOnboarding({ configured, group: pending.group });
+  if (plan === "join") {
+    // Never create another profile for a browser that already has one.
+    // joinPwaGroup clears the pending invite once secure_join accepts it.
+    splashSession?.hide();
+    await joinPwaGroup(pending);
+    return true;
+  }
+  if (plan === "already-configured") {
+    clearPendingOnboarding();
+    const choice = await pwaChoiceModal(
+      "You already have a profile",
+      t("This browser already has a Velta profile, so this invite did not create another one."),
+      [
+        { id: "ok", label: t("OK"), primary: true },
+        ...(core.addAccountWithQr ? [{ id: "new", label: t("Create a new profile anyway") }] : []),
+      ],
+    );
+    if (choice === "new") {
+      await createPwaProfile(pending);
+      return true;
+    }
+    return false;
+  }
+  if (plan === "create-and-join") return firstUseGroupInvite(pending);
+  try {
+    await createPwaProfile(pending);
+  } finally {
+    // A failed probe or signup keeps the invite so the next load retries.
+    if (state.account?.configured) clearPendingOnboarding();
+  }
   return true;
 }
 
