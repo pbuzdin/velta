@@ -97,6 +97,30 @@ pub fn parse_relay(raw: &str) -> Result<RelayChoice> {
     }
 }
 
+/// Display form of a relay link being typed: hides the query string (where
+/// `dclogin:` carries `p=` / `password=`) and any `user:pass@` password.
+pub fn mask_relay_display(raw: &str) -> String {
+    let (head, has_query) = match raw.split_once('?') {
+        Some((h, _)) => (h, true),
+        None => (raw, false),
+    };
+    let head = match head.split_once(':') {
+        Some((scheme, rest)) => match rest.rsplit_once('@') {
+            Some((userinfo, host)) => match userinfo.split_once(':') {
+                Some((user, _)) => format!("{scheme}:{user}:***@{host}"),
+                None => format!("{scheme}:{userinfo}@{host}"),
+            },
+            None => format!("{scheme}:{rest}"),
+        },
+        None => head.to_string(),
+    };
+    if has_query {
+        format!("{head}?…")
+    } else {
+        head
+    }
+}
+
 /// Host part of a normalized link, for display. Never shows `dclogin:`
 /// credentials: only the domain after `@` (or the dcaccount host).
 pub fn relay_label(link: &str) -> String {
@@ -182,6 +206,27 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(!err.contains("secret"), "{err}");
+    }
+
+    #[test]
+    fn mask_relay_display_hides_query_and_password() {
+        assert_eq!(
+            mask_relay_display("dclogin:example.org?email=a%40b.example&password=TOPSECRETPW"),
+            "dclogin:example.org?…"
+        );
+        assert_eq!(
+            mask_relay_display("dclogin:me@example.org/?p=secret"),
+            "dclogin:me@example.org/?…"
+        );
+        assert_eq!(
+            mask_relay_display("dclogin:user:secretpw@example.org"),
+            "dclogin:user:***@example.org"
+        );
+        assert_eq!(
+            mask_relay_display("dclogin:me@example.org"),
+            "dclogin:me@example.org"
+        );
+        assert_eq!(mask_relay_display("nine.testrun.org"), "nine.testrun.org");
     }
 
     #[test]

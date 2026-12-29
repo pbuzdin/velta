@@ -342,3 +342,192 @@ Auto-lock verifies in place via `VeltaCore.verifyAppLockPin` (no DEK
 handover; shared backoff with the cold-start wrap) and never
 `hideLock()`s. Pinned by `tests/android-lock-screen-design.test.mjs` and
 `tests/privacy-security.test.mjs`.
+
+---
+
+## Notifications and share-in detail (from root AGENTS §4.4)
+
+Moved verbatim from root AGENTS.md on 2026-12-28 during the AGENTS budget restructure (relative links adjusted for docs/agents/). Stale 'no Web Push yet' sentence updated to shipped Web Push (marked).
+
+### 4.4 Notifications and share-in
+
+**Incoming-message notifications** have platform parity: Windows
+`notify_incoming` renders a three-line toast (chat name / sender / text +
+circular sender avatar) via `tauri-winrt-notification` directly — AUMID is
+the config identifier, so toasts only resolve after one installer install
+(`examples/win-toast.rs` is the manual visual check). The page requests a
+toast when the window is minimized or unfocused, not only when
+`document.hidden` is set — WebView2 leaves the page visible while the
+window is minimized (`shouldNotifyIncoming` in `app/js/notify-policy.js`).
+Android: see below.
+**Incoming-message notifications (Android)** are posted only by
+`bg_notify_incoming` (lib.rs) over JNI into
+`gen/android/.../org/velta/Notifications.kt`: MessagingStyle conversation per
+chat (group name title / sender line / plain text — never a "Group:" prefix),
+sender avatar as the Person icon, chat avatar as largeIcon, follow-up
+messages append to the same conversation. KEEP: the JNI signature there must
+match `Notifications.show`; optional avatar paths pass as null JStrings
+(`opt_jstring`); the fallback when the Kotlin side is unreachable is a plain
+title/body notification. Receiver-type confusion against
+`android.app.Notification.Builder` means the compat inner class did not
+resolve — import `androidx.core.app.NotificationCompat.MessagingStyle`
+explicitly.
+**Notification taps open the chat (issue #20):** the contract is the link
+`velta://chat?account=<id>&chat=<id>&t=<token>` (account 0/absent = current
+profile). The token is a persistent 128-bit hex value in app-local data
+(`chat-link-token`), returned by `chat_link_token`. Android:
+`Notifications.show` takes that token as its last String argument (the JNI
+signature must keep matching) and sets an explicit `ACTION_VIEW` content
+intent with the link on `MainActivity`; tao turns VIEW data into
+`RunEvent::Opened` on cold start (onCreate) and warm start (singleTask →
+onNewIntent). `run()` appends every opened URL to `OPENED_URLS` and emits
+`deeplink` as a wake-up only. Windows: `notify_incoming` takes `accountId`/`chatId`, appends
+the same token, and the toast's `on_activated` focuses the main window,
+queues that link, and emits `deeplink` (in-process only — a toast clicked
+after the app quit just launches it). Frontend: load `chat_link_token`
+before handling any link, listen for `deeplink`, then drain with
+`take_opened_urls`. The `deeplink` payload is not the URL.
+`deep-link://new-url` is the exception: the desktop plugin does not queue,
+and the page routes that payload. Then `handleDeeplinkFromUrl` →
+`extractChatLink` → `openChatFromLink`
+(switch account if needed, `getChat` check, `openChat`). A `velta://chat`
+whose `t` does not match is ignored (issue #23), so a web page that fires
+the scheme cannot switch account or open a chat. Pinned by
+`tests/notification-deeplink.test.mjs`. macOS plugin notifications do not
+carry the link. `chat_link_with_token` is `#[cfg(target_os = "windows")]`
+because that is its only caller. The macOS and Windows release builds set
+`RUSTFLAGS=-D warnings`, so an ungated helper is dead code on macOS and
+fails the job (v1.4.44 never published). Gate a new helper with the same
+`cfg` as the code that calls it. See docs/agents/release-ci.md.
+
+**Incoming-message notifications (PWA, since 10-09):** `notifyIncoming`
+splits into `notifyIncomingTauri` (unchanged shell paths) and
+`notifyIncomingWeb` — the installed PWA/browser gets OS notifications
+through the service worker (`registration.showNotification`), per-chat
+`tag` so repeats replace instead of stacking. The drawer + privacy gates
+(master/system/mentions/text redaction) are shared via `notifyGateBody`
+and now apply to the web path too. The generated SW (§4.2.1) handles
+`notificationclick`: focus an in-scope client and postMessage
+`velta-notification-click {accountId, chatId}`; with no client it
+`openWindow`s and stashes the click until that page sends
+`velta-pending-notification` (app.js listener → `openChatFromLink`,
+fail-safe on unknown chat). Web permission is asked at the same point as
+the shells (after a working account, `askNotificationPermission`); a
+prompt fired without user activation is silently dropped by browsers, so
+it piggybacks on the next `pointerdown` via `navigator.userActivation`.
+Web Push for browser PWA IS shipped on master (`app/js/web-push.js`, `VAPID_KEY`, README "Web Push (browser PWA)", `web-push.md` — corrected 2026-12-28; stale "no Web Push yet" sentence replaced). Android push wake background architecture: `web-push.md`.
+
+**Share into Velta (#97)** uses that same queue. KEEP: `MainActivity`
+registers `ACTION_SEND` and `ACTION_SEND_MULTIPLE` (separate filters,
+`DEFAULT`, mime types OR). Shares wait in `createShareInbox` until boot
+calls `shareInbox.ready()` (after the chat list and the first drain); the
+page always shows "Share to…" (`buildSharePicker`: search, profile chips
+when several, skip `deaddrop`, `device`, and `readOnly`; p2p included),
+opens the picked chat and hands over to `ChatView.receiveShare` (text and
+one photo/video are staged in the composer, documents and several files
+are sent). Invite and chat links are not shares: `handleDeeplinkFromUrl`
+returns true when it consumed one, including a rejected token, and only
+unconsumed https or non-app schemes become text. Listen for `deeplink`,
+then drain; drain again on `visibilitychange`/`velta-foreground`. Windows has no share-sheet entry
+(the 11 flyout is packaged-only): setup writes
+`%APPDATA%\Microsoft\Windows\SendTo\Velta.lnk` and recreates it only when
+the UTF-16LE target is not this exe. Do not add other files there. Outbound
+QR "Share a link" is still #37 (`share_text`). Pinned by
+`tests/share-in.test.mjs`, `tests/share-flow.test.mjs`,
+`tests/share-receive.test.mjs` and `cargo test --lib opened_args_tests`. Detail:
+docs/agents/android-shell.md.
+
+---
+
+## Tauri RPC bridge and background sync runtime (verbatim from root AGENTS §9.2)
+
+### 9.2 Tauri desktop/Android app
+
+- The Tauri Rust layer embeds `deltachat-jsonrpc` as a library and exposes two
+  paths: `invoke("rpc", { request })` and `emit("velta-rpc")`. Since #49 the
+  desktop `rpc` command RETURNS the response line: it parks the request's
+  JSON-RPC id in `RpcState.web_pending`, the sidecar reader thread resolves
+  the parked waiter instead of emitting (`resolve_web_line`), and
+  `tauriTransport.send` feeds the invoke resolution into the same receiver —
+  rpc-core keeps its single-stream design. The broadcast now carries only
+  what the core PUSHES (id-less event notifications); a response for an id
+  no one waits on anymore (frontend timeout) still falls through to the
+  emit path. Android uses the same park-and-return (#357). The in-process
+  forwarder completes `web_pending` and does not emit that line. `bg-`
+  batches and `wxdc-` fetches keep their own routing. The 180s Rust wait
+  is only a leak guard — rpc-core's per-call timeouts fire first.
+- Account data lives in the platform app-data directory:
+  - Windows: `%LOCALAPPDATA%/org.velta/accounts` (identifier `org.velta`;
+    pre-rebrand desktop builds left `%LOCALAPPDATA%/chat.delta.desktop.tauri`
+    and `%LOCALAPPDATA%/deltachat-tauri` behind — dead, do not use)
+  - Android: app-private storage.
+- **Background sync (since 1.3.30, Android main APK).** `CoreService.kt` is a
+  `remoteMessaging` foreground service started from `MainActivity.onCreate`;
+  it keeps the process — and the in-process core — alive after the app is
+  backgrounded. While the UI is hidden, Rust's `start_bg_event_poller`
+  (lib.rs) drains `get_next_event_batch` itself (ids prefixed `bg-`, routed
+  via `RpcState.bg_pending` like the `wxdc-` round-trips) and posts native
+  notifications for IncomingMsg events. The frontend reports page visibility
+  via `set_ui_visible`. `MainActivity.onStart`/`onStop` sets a second flag:
+  Home often leaves `document.hidden` false and freezes the WebView, which
+  kept the poller asleep while the page's parked poll held IncomingMsg until
+  the next open. The page does not post its own Android
+  notification — that second card doubled once the WebView kept running
+  after Home. `onStart` cancels any push/job `background_fetch` still running
+  from the hidden interval, then calls `maybe_network` and emits
+  `velta-foreground` so the page refetches without queueing behind that fetch.
+  `CoreService` holds the default-network callback and NO wake lock (a
+  permanent PARTIAL_WAKE_LOCK kept the CPU up all day; the IDLE socket wakes
+  the CPU on incoming data, as in upstream's KeepAliveService).
+  A `maybe_network` kick every 10 min (`bg_events::BG_KICK_INTERVAL_SECS`,
+  was 90 s) while the activity is stopped interrupts a half-open IDLE; all
+  non-forced reconnect kicks share the same health gate and are skipped
+  while UnifiedPush delivers (registered endpoint and last completed push
+  fetch `last_push_ms` within 6 h — endpoint receipt alone never counts).
+  The page asks for the battery-optimization exemption ONCE
+  (`app/js/battery-prompt.js`, localStorage `velta-battery-opt-dismissed`
+  remembers any answer), with a link to the dontkillmyapp.com page for the
+  phone's maker (`device_maker` → `Battery.maker()` = Build.MANUFACTURER);
+  the drawer keeps the same link under "Force background connection".
+  Event-batch requests (ids `bg-ev-`, `src/bg_events.rs`) are never timed
+  out: a parked request cannot be cancelled in the core, and the old 60 s
+  timeout left it parked, so its next batch went to a caller that was gone
+  and was dropped silently (#21/#22/#25). `PendingGuard` clears the
+  `bg_pending` entry however a `bg_rpc` ends; a batch that arrives while
+  the UI is visible, or with no waiter left, is emitted to the WebView as a
+  `velta_core_events` JSON-RPC notification, which rpc-core dispatches like
+  its own poll result. Unit tests: `cargo test --lib bg_events` in
+  `velta-app/src-tauri` (desktop build; needs webkit2gtk-4.1 dev headers and
+  a placeholder `binaries/deltachat-rpc-server-x86_64-pc-windows-msvc.exe`).
+  **Single reader (#40/#52):** the page's rpc-core asks
+  `get_event_reader_mode()` once at poll start; on Android it answers
+  `"rust"`, the page skips its own long-poll entirely and fires the
+  `events_listener_ready { visible }` handshake, and the Rust poller becomes
+  the ONLY reader — it no longer pauses while the UI is up, it routes every
+  batch by visibility (forwarded as `velta_core_events` while visible,
+  notified natively while hidden). The handshake exists so no batch is
+  forwarded before the page's `listen()` is installed and so the first
+  polls cannot notify while the app is foreground; the handshake is
+  idempotent and re-runs on reconnects. Any probe failure falls back to the
+  old dual-reader behavior. `bg_notify_incoming` skips muted chats via
+  `is_chat_muted` (#52 L1) — a lookup failure still notifies.
+  Notification titles: `bg_notify_incoming` defaults the title to "Velta" and
+  replaces it with the chat name via `get_basic_chat_info` — the RPC surface
+  has NO `get_chat` method, and a wrong method name here fails silently
+  (`if let Ok`), leaving every push titled "Velta" (1.4.2 regression, fixed
+  1.4.3 after a user report).
+
+---
+
+## In-app browser (verbatim from root AGENTS §5.5, moved 2026-12-28)
+
+### 5.5 In-app browser (Android)
+
+Message links open without leaving the app: Custom Tab (the user's default
+browser first, then any visible CustomTabsService provider) → native
+second-WebView overlay → system browser
+(opener plugin, then `window.open`). The PWA (no `__TAURI__`, Android Chrome
+included) opens http(s) links in a new window; the JS iframe overlay is
+removed (unreleased v1.5.15, Refs #830). The full chain, its JNI and
+launch-context gotchas and the `<queries>` requirements are documented in
+docs/agents/android-shell.md.

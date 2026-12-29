@@ -948,6 +948,17 @@ pub async fn boot_now(app: &crate::Host) {
 #[cfg(not(any(target_os = "android", windows)))]
 pub async fn boot_now(_app: &crate::Host) {}
 
+/// A WebSocket transport is saved as active in the store (false on platforms
+/// without the transport, and while the store is locked/unreadable).
+#[cfg(any(target_os = "android", windows))]
+pub fn saved_active(app: &crate::Host) -> bool {
+    store::active_id(&app::load(app)).is_some()
+}
+#[cfg(not(any(target_os = "android", windows)))]
+pub fn saved_active(_app: &crate::Host) -> bool {
+    false
+}
+
 #[cfg(any(target_os = "android", windows))]
 #[tauri::command]
 pub fn ws_transport_status(app: tauri::AppHandle) -> Value {

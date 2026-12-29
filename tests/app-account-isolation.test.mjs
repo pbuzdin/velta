@@ -6,6 +6,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import * as icons from "../app/js/icons.js";
 import { loadErrorBanner } from "../app/js/load-retry.js";
 import { callAllowedForChat } from "../app/js/call-policy.js";
+import { afterTouchHold } from "../app/js/format.js";
 
 const source = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
 
@@ -140,6 +141,10 @@ function setup(t) {
     ...icons,
     callAllowedForChat,
     loadErrorBanner,
+    // format.js import: the chat-list context menu waits for the long-press
+    // gesture to end (wireChatListDelegation); itself covered in
+    // chatlist-delegation.test.mjs.
+    afterTouchHold,
     // #470 Velta Dash header badge (iroh-xfer.js / tauri.js imports): no
     // shell here, so the badge stays hidden.
     dashState: () => null, dashExplainer: () => "", irohXferEnabled: () => true,

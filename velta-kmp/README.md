@@ -190,7 +190,9 @@ not part of this client.
   off); an Application class restarts it after boot and after a process
   kill (headless, `am crash` verified). A 15-minute catch-up job fills
   gaps. Settings has **Use background connection** (off skips the
-  service, boot start, and wake-ups) and a UnifiedPush distributor
+  service, boot start, and periodic wake-ups — UnifiedPush push wake-ups
+  still fetch via one-shot `core/PushFetchJob` on master after #998, not in
+  the `kmp-1.1.2-preview` APK) and a UnifiedPush distributor
   picker (or Off). Battery-allowance is asked once. Relay-side push
   delivery is still pending.
 - **Profile** — the contact sheet: fingerprint identity matrix (or Prism
@@ -271,7 +273,8 @@ composeApp/src/
                  ChatCategory.kt (#57 buckets) + QrEncode.kt (Nayuki port)
   jvmCommon/     shared JVM: process transport, java.time formatters
   androidMain/   MainActivity (FragmentActivity), AppHolder, foreground service,
-                 push receiver, VeltaKeystore/VeltaLock, scan/ (QR camera),
+                 push receiver, core/PushFetchJob (UnifiedPush wake job, #998),
+                 VeltaKeystore/VeltaLock, scan/ (QR camera),
                  SAF picker, JNI shim
   desktopMain/   sidecar spawn, window entry, AWT file picker
   desktopTest/   all tests (scripted transports + real-binary IT)

@@ -2175,10 +2175,10 @@ private fun RelayDetailChip(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (isSend) {
-                // The sending relay: static envelope (web .relay-detail-send),
+                // The sending relay: static plane mark (web .relay-detail-send),
                 // colored by the segment's own state.
                 Icon(
-                    VeltaIcons.relaySend,
+                    VeltaIcons.send,
                     contentDescription = null,
                     modifier = Modifier.size(14.dp),
                     tint = relayColorFor(state),
@@ -3921,11 +3921,13 @@ private fun ChatScreen(
         val added = model.pendingPrependCount
         if (added > 0) {
             // The item the user was reading moved down by `added` — restore it.
+            // Consume before scrollToItem suspends so a concurrent prepend
+            // (or effect restart) cannot have its added count wiped.
+            model.pendingPrependCount = 0
             listState.scrollToItem(
                 (listState.firstVisibleItemIndex + added).coerceAtMost(rows.size - 1),
                 listState.firstVisibleItemScrollOffset,
             )
-            model.pendingPrependCount = 0
         } else {
             // Follow only the newest message when the user is already at the
             // bottom — reading history must not be yanked.
@@ -4255,7 +4257,7 @@ private fun ChatScreen(
                     modifier = Modifier.onGloballyPositioned { menuBtn = it.boundsInWindow() },
                 ) {
                     Icon(
-                        if (headOpen) VeltaIcons.close else VeltaIcons.dotsVertical,
+                        if (headOpen) VeltaIcons.close else VeltaIcons.dotsVerticalLg,
                         contentDescription = if (headOpen) L.t("Close menu") else L.t("Chat menu"),
                         modifier = Modifier.size(22.dp),
                         tint = Velta.tokens.text,
@@ -4468,7 +4470,7 @@ private fun ChannelBottomBar(model: AppModel) {
                 BarAction(VeltaIcons.contacts, L.t("Contact the channel author"), Modifier.weight(1f)) { model.openChannelAuthorChat() }
             }
             BarAction(
-                if (bar.muted) VeltaIcons.bell else VeltaIcons.mute,
+                if (bar.muted) VeltaIcons.notifications else VeltaIcons.mute,
                 if (bar.muted) L.t("Unmute channel") else L.t("Mute channel"),
                 Modifier.weight(1f),
             ) { model.toggleChannelMute() }

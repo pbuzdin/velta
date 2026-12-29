@@ -42,7 +42,10 @@ export function renderMarkdown(rawText, opts = {}) {
   let quote = null; // inner lines of a "> " blockquote group
   const flushQuote = () => {
     if (!quote) return;
-    blocks.push("<blockquote>" + quote.map(inline).join("\n") + "</blockquote>");
+    // Blank "> " lines at either edge only stretch the quote bar.
+    while (quote.length && !quote[0].trim()) quote.shift();
+    while (quote.length && !quote.at(-1).trim()) quote.pop();
+    if (quote.length) blocks.push("<blockquote>" + quote.map(inline).join("\n") + "</blockquote>");
     quote = null;
   };
   const flushList = () => {
@@ -80,6 +83,13 @@ export function renderMarkdown(rawText, opts = {}) {
   // elements, where it doubles into an empty line (block break + text break).
   // Newlines belong only between two text blocks; <ul>/<ol>/<blockquote>
   // provide their own line breaks on both sides.
+  // A fragment reply travels as "> quote\n\nreply"; that one blank
+  // separator line would otherwise survive as a pre-wrap "\n" right after
+  // </blockquote> and render as an empty line. Drop just that separator;
+  // further blank lines the sender typed stay.
+  for (let i = blocks.length - 1; i > 0; i--) {
+    if (blocks[i] === "" && /^<blockquote/.test(blocks[i - 1])) blocks.splice(i, 1);
+  }
   let out = "";
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];

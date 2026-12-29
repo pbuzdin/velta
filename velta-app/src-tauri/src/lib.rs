@@ -185,39 +185,6 @@ fn get_storage_status(app: tauri::AppHandle) -> serde_json::Value {
     })
 }
 
-/// Explicitly opt into Velta-only encrypted storage (SQLCipher + VLTA).
-/// Not the upstream-compatible default (#889).
-#[tauri::command]
-async fn set_storage_mode_encrypted(app: tauri::AppHandle) -> Result<(), String> {
-    let dir = accounts_dir(&app);
-    db_key::write_storage_mode(&dir, db_key::StorageMode::VeltaEncrypted)?;
-    #[cfg(not(target_os = "android"))]
-    {
-        sidecar::stop_sidecar();
-        // Same interrupted-cutover sweep as the boot path (#889 review): the
-        // mode switch must read a filesystem the cutover left consistent.
-        match standard_migration::sweep_interrupted_cutover(&dir) {
-            Ok(outcome) if outcome != standard_migration::CutoverSweep::Clean => {
-                log(&format!("interrupted-cutover sweep: {outcome:?}"));
-            }
-            Err(e) => log(&format!("interrupted-cutover sweep failed: {e}")),
-            _ => {}
-        }
-        let identifier = app.config().identifier.clone();
-        let dir_clone = dir.clone();
-        let (key, issue, _locked) = tauri::async_runtime::spawn_blocking(move || {
-            db_key::startup_with_progress(&dir_clone, identifier.as_str(), &|_, _| {})
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        set_db_key_issue(issue);
-        sidecar::spawn_sidecar(&app, key, false);
-        *DB_LOCK_STATUS.lock().unwrap() = None;
-        probe_db_lock(app.clone()).await;
-    }
-    Ok(())
-}
-
 const PLAINTEXT_STORAGE_RETIRED: bool = true;
 
 #[tauri::command]
@@ -455,6 +422,9 @@ async fn unlock_with_pin(app: tauri::AppHandle, pin: String) -> Result<(), Strin
     }
     #[cfg(not(target_os = "android"))]
     {
+    // Await the boot spawn + lock publication: a fast PIN entry must never
+    // respawn keyed before the boot's keyless spawn / velta-db-locked emit.
+    wait_desktop_boot_done().await;
     let data_dir = accounts_dir(&app);
     let raw = {
         let data_dir = data_dir.clone();
@@ -498,7 +468,6 @@ async fn lock_now(app: tauri::AppHandle) -> Result<(), String> {
     if hello && db_key::pin_locked(&dir) {
         status["pin"] = serde_json::json!(true);
     }
-    *DB_LOCK_STATUS.lock().unwrap() = Some(status.clone());
     // #178 phase 5: the thumbnail cache is a flat gallery of derived
     // plaintext images — it must not sit at rest while the session is
     // locked; it regenerates on demand after the unlock reload.
@@ -516,6 +485,7 @@ async fn lock_now(app: tauri::AppHandle) -> Result<(), String> {
         state.close().await;
     }
     sidecar::spawn_sidecar(&app, None, false);
+    *DB_LOCK_STATUS.lock().unwrap() = Some(status.clone());
     app.emit("velta-db-locked", status).ok();
     Ok(())
     }
@@ -586,6 +556,8 @@ async fn clear_db_hello(app: tauri::AppHandle) -> Result<(), String> {
 async fn unlock_with_hello(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(windows)]
     {
+        // Same boot-spawn race as unlock_with_pin: never respawn before boot.
+        wait_desktop_boot_done().await;
         let data_dir = accounts_dir(&app);
         let identity = app.config().identifier.clone();
         let raw = tauri::async_runtime::spawn_blocking(move || {
@@ -1511,16 +1483,6 @@ fn allow_picked_path(app: tauri::AppHandle, path: String) -> Result<(), String> 
         .map_err(|e| e.to_string())
 }
 
-/// #609: the app-data subtrees the renderer's media/xfer commands may reach
-/// without a user pick: `accounts/` (core blobs), `uploads/` (staged
-/// attachments), `xfer/out/` (sender copies held for Dash retries) and
-/// `accounts/xfer-in/` (received xfer files).
-/// Everything else under the app data dir (Loop identity, key wraps outside
-/// accounts/, p2p state, logs) is out of scope.
-pub(crate) fn media_scope_roots(local_data: &Path, accounts: &Path) -> Vec<PathBuf> {
-    vec![accounts.to_path_buf(), local_data.join("uploads"), local_data.join("xfer/out"), accounts.join("xfer-in")]
-}
-
 /// #609 (pure): true when the canonical path `p` equals or sits under one of
 /// `roots`. Compared without the Windows `\\?\` prefix on both sides.
 pub(crate) fn path_contained(roots: &[PathBuf], p: &Path) -> bool {
@@ -1528,19 +1490,28 @@ pub(crate) fn path_contained(roots: &[PathBuf], p: &Path) -> bool {
     roots.iter().any(|r| p.starts_with(without_verbatim(r)))
 }
 
+/// #609 (pure): true when `canon` is inside the media-only subtrees of
+/// AppLocalData (`media_rel_allowed`: uploads/, xfer/out/, accounts/xfer-in/,
+/// and *-blobs dirs under accounts/). Never the loose accounts/ root that
+/// holds key wraps, accounts.toml and databases.
+pub(crate) fn path_in_media_scope(local_data: &Path, canon: &Path) -> bool {
+    let local = without_verbatim(local_data);
+    let p = without_verbatim(canon);
+    p.strip_prefix(&local).map(media_rel_allowed).unwrap_or(false)
+}
+
 /// #609 (pure): may `canon` go through xfer_offer / xfer_file_size?
-/// Yes when it is inside the media scope (accounts/, uploads/, xfer-in/);
-/// no when it is anywhere else in Velta's own data dirs (the fs plugin scope
-/// covers all of AppLocalData, so "the dialog scope allows it" is no evidence
-/// there); otherwise only when `is_pick` has Rust-side evidence that the user
+/// Yes when it is inside the media scope; no when it is anywhere else in
+/// Velta's own data dirs (even if fs scope/dialog flags say allowed);
+/// otherwise only when `is_pick` has Rust-side evidence that the user
 /// picked it (dialog scope or an OS "open with").
 pub(crate) fn xfer_path_allowed(
     canon: &Path,
-    scope: &[PathBuf],
+    local_data: &Path,
     own_data: &[PathBuf],
     is_pick: impl Fn(&Path) -> bool,
 ) -> bool {
-    if path_contained(scope, canon) {
+    if path_in_media_scope(local_data, canon) {
         return true;
     }
     if path_contained(own_data, canon) {
@@ -1551,18 +1522,6 @@ pub(crate) fn xfer_path_allowed(
 
 fn canonical_dir(p: PathBuf) -> PathBuf {
     std::fs::canonicalize(&p).unwrap_or(p)
-}
-
-/// The accounts/, uploads/, xfer/out/ and xfer-in/ roots, canonicalized.
-fn media_roots(app: &tauri::AppHandle) -> Result<Vec<PathBuf>, String> {
-    let local = app
-        .path()
-        .resolve(".", tauri::path::BaseDirectory::AppLocalData)
-        .map_err(|e| e.to_string())?;
-    Ok(media_scope_roots(&canonical_dir(local.clone()), &canonical_dir(accounts_dir(app)))
-        .into_iter()
-        .map(|r| if r.exists() { canonical_dir(r) } else { r })
-        .collect())
 }
 
 /// Resolve a caller path: a relative one is a core path, relative to the
@@ -1576,20 +1535,34 @@ fn absolute_core_path(app: &tauri::AppHandle, path: &str) -> PathBuf {
     }
 }
 
-/// #609: canonicalize a caller-supplied xfer path and require it to be inside
-/// the media scope or a user pick (see `xfer_path_allowed`). Rejects
-/// non-existent paths, ".." traversal and symlink escapes — the canonical form
-/// is checked, not the lexical one. Errors are generic (no path echo).
+/// #609: canonicalize a caller-supplied xfer path and require a regular file
+/// inside the media scope or a user pick outside Velta's own dirs (see
+/// `xfer_path_allowed`). Rejects directories, non-existent paths, ".." traversal
+/// and symlink escapes — the canonical form is checked, not the lexical one.
+/// Errors are generic (no path echo).
 pub(crate) fn canonical_user_path(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, String> {
     let canon = std::fs::canonicalize(absolute_core_path(app, path)).map_err(|e| format!("path not usable: {e}"))?;
-    let scope = media_roots(app)?;
-    let mut own: Vec<PathBuf> = Vec::new();
-    for base in [tauri::path::BaseDirectory::AppLocalData, tauri::path::BaseDirectory::AppData] {
+    if !canon.is_file() {
+        return Err("path outside allowed scope".to_string());
+    }
+    let local = canonical_dir(
+        app.path()
+            .resolve(".", tauri::path::BaseDirectory::AppLocalData)
+            .map_err(|e| e.to_string())?,
+    );
+    let accounts = canonical_dir(accounts_dir(app));
+    let mut own: Vec<PathBuf> = vec![local.clone(), accounts.clone()];
+    for base in [
+        tauri::path::BaseDirectory::AppData,
+        tauri::path::BaseDirectory::AppConfig,
+        tauri::path::BaseDirectory::AppCache,
+        tauri::path::BaseDirectory::AppLog,
+    ] {
         if let Ok(d) = app.path().resolve(".", base) {
             own.push(canonical_dir(d));
         }
     }
-    if xfer_path_allowed(&canon, &scope, &own, |p| picked::user_pick(app, p)) {
+    if xfer_path_allowed(&canon, &local, &own, |p| picked::user_pick(app, p)) {
         Ok(canon)
     } else {
         Err("path outside allowed scope".to_string())
@@ -1608,21 +1581,32 @@ mod path_contained_tests {
     }
 
     #[test]
-    fn media_scope_is_accounts_uploads_and_xfer_dirs_only() {
+    fn media_scope_is_media_subtrees_only() {
         let local = PathBuf::from("/data/app");
-        let accounts = local.join("accounts");
-        let roots = media_scope_roots(&local, &accounts);
-        assert!(path_contained(&roots, Path::new("/data/app/accounts/accounts/u1/dc.db-blobs/a.jpg")));
-        assert!(path_contained(&roots, Path::new("/data/app/uploads/x.png")));
-        assert!(path_contained(&roots, Path::new("/data/app/xfer/out/abc")));
-        assert!(path_contained(&roots, Path::new("/data/app/accounts/xfer-in/r.bin")));
-        // the rest of the app data dir is not media
-        assert!(!path_contained(&roots, Path::new("/data/app/loop/identity.key")));
-        assert!(!path_contained(&roots, Path::new("/data/app/p2p/state")));
-        assert!(!path_contained(&roots, Path::new("/data/app/velta.log")));
-        // component-wise: a name prefix is not containment
-        assert!(!path_contained(&roots, Path::new("/data/app/uploads2/x")));
-        assert!(!path_contained(&roots, Path::new("/data/app/accounts-old/x")));
+        assert!(path_in_media_scope(&local, Path::new("/data/app/accounts/accounts/u1/dc.db-blobs/a.jpg")));
+        assert!(path_in_media_scope(&local, Path::new("/data/app/accounts/p2p-blobs/peer1/a.bin")));
+        assert!(path_in_media_scope(&local, Path::new("/data/app/uploads/x.png")));
+        assert!(path_in_media_scope(&local, Path::new("/data/app/xfer/out/abc")));
+        assert!(path_in_media_scope(&local, Path::new("/data/app/accounts/xfer-in/r.bin")));
+
+        for bad in [
+            "/data/app/accounts",
+            "/data/app/accounts/accounts.toml",
+            "/data/app/accounts/dbkey.wrap",
+            "/data/app/accounts/accounts/dbkey.wrap",
+            "/data/app/accounts/accounts/u1/dc.db",
+            "/data/app/accounts/accounts/u1/dc.db-wal",
+            "/data/app/accounts/p2p/identity.key",
+            "/data/app/accounts/xfer/identity.key",
+            "/data/app/loop/identity.key",
+            "/data/app/p2p/state",
+            "/data/app/velta.log",
+            "/data/app/xfer/identity.key",
+            "/data/app/uploads2/x",
+            "/data/app/accounts-old/x",
+        ] {
+            assert!(!path_in_media_scope(&local, Path::new(bad)), "not media: {bad}");
+        }
     }
 
     #[test]
@@ -1639,17 +1623,13 @@ mod path_contained_tests {
         let unpicked = docs.join("secret.txt");
         std::fs::write(&picked, b"x").unwrap();
         std::fs::write(&unpicked, b"x").unwrap();
-        let scope = media_scope_roots(&local, &accounts);
-        let own = vec![local.clone()];
-        let pick_set = vec![std::fs::canonicalize(&picked).unwrap()];
+        let own = vec![local.clone(), accounts.clone()];
+        let pick_set = [std::fs::canonicalize(&picked).unwrap()];
         let is_pick = |p: &Path| pick_set.iter().any(|x| x == p);
-        // a pick from Desktop/USB works
-        assert!(xfer_path_allowed(&std::fs::canonicalize(&picked).unwrap(), &scope, &own, is_pick));
-        // a file in ~/Documents the user never picked does not
-        assert!(!xfer_path_allowed(&std::fs::canonicalize(&unpicked).unwrap(), &scope, &own, is_pick));
-        // a ".." detour to it canonicalizes to the same unpicked file
+        assert!(xfer_path_allowed(&std::fs::canonicalize(&picked).unwrap(), &local, &own, is_pick));
+        assert!(!xfer_path_allowed(&std::fs::canonicalize(&unpicked).unwrap(), &local, &own, is_pick));
         let detour = desk.join("..").join("Documents").join("secret.txt");
-        assert!(!xfer_path_allowed(&std::fs::canonicalize(&detour).unwrap(), &scope, &own, is_pick));
+        assert!(!xfer_path_allowed(&std::fs::canonicalize(&detour).unwrap(), &local, &own, is_pick));
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1657,13 +1637,18 @@ mod path_contained_tests {
     fn app_data_outside_the_scope_is_never_a_pick() {
         let local = PathBuf::from("/data/app");
         let accounts = local.join("accounts");
-        let scope = media_scope_roots(&local, &accounts);
-        let own = vec![local.clone()];
-        // even when the fs scope says "allowed" (it covers all of AppLocalData)
+        let own = vec![local.clone(), accounts.clone()];
         let always = |_: &Path| true;
-        assert!(!xfer_path_allowed(Path::new("/data/app/loop/identity.key"), &scope, &own, always));
-        assert!(xfer_path_allowed(Path::new("/data/app/uploads/a.bin"), &scope, &own, |_| false));
-        assert!(xfer_path_allowed(Path::new("/usb/x.bin"), &scope, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/loop/identity.key"), &local, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/accounts.toml"), &local, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/dbkey.wrap"), &local, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/dbkey.wrap.hello"), &local, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/accounts/dbkey.wrap"), &local, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/accounts/u1/dc.db"), &local, &own, always));
+        assert!(!xfer_path_allowed(Path::new("/data/app/accounts/p2p/identity.key"), &local, &own, always));
+        assert!(xfer_path_allowed(Path::new("/data/app/accounts/accounts/u1/dc.db-blobs/a.jpg"), &local, &own, |_| false));
+        assert!(xfer_path_allowed(Path::new("/data/app/uploads/a.bin"), &local, &own, |_| false));
+        assert!(xfer_path_allowed(Path::new("/usb/x.bin"), &local, &own, always));
     }
 
     #[cfg(unix)]
@@ -1671,15 +1656,22 @@ mod path_contained_tests {
     fn symlink_escape_is_judged_by_its_target() {
         let home = tmp("sym");
         let local = home.join("appdata");
+        let accounts = local.join("accounts");
         let uploads = local.join("uploads");
         std::fs::create_dir_all(&uploads).unwrap();
         std::fs::create_dir_all(local.join("loop")).unwrap();
+        std::fs::create_dir_all(accounts.join("1")).unwrap();
         let key = local.join("loop").join("identity.key");
+        let db = accounts.join("1").join("dc.db");
         std::fs::write(&key, b"k").unwrap();
+        std::fs::write(&db, b"db").unwrap();
         std::os::unix::fs::symlink(&key, uploads.join("link.bin")).unwrap();
-        let scope = media_scope_roots(&local, &local.join("accounts"));
-        let canon = std::fs::canonicalize(uploads.join("link.bin")).unwrap();
-        assert!(!xfer_path_allowed(&canon, &scope, &[local.clone()], |_| true));
+        std::os::unix::fs::symlink(&db, uploads.join("db-link.bin")).unwrap();
+        let canon_key = std::fs::canonicalize(uploads.join("link.bin")).unwrap();
+        let canon_db = std::fs::canonicalize(uploads.join("db-link.bin")).unwrap();
+        let own = vec![local.clone(), accounts.clone()];
+        assert!(!xfer_path_allowed(&canon_key, &local, &own, |_| true));
+        assert!(!xfer_path_allowed(&canon_db, &local, &own, |_| true));
         let _ = std::fs::remove_dir_all(&home);
     }
 }
@@ -1891,7 +1883,7 @@ fn media_serve_allowed(canon: &Path, local_data: &Path, is_pick: &dyn Fn(&Path) 
 }
 
 /// `rel` is relative to the app-local data root.
-fn media_rel_allowed(rel: &Path) -> bool {
+pub(crate) fn media_rel_allowed(rel: &Path) -> bool {
     use std::path::Component;
     let mut names: Vec<&str> = Vec::new();
     for c in rel.components() {
@@ -2370,7 +2362,7 @@ fn media_base_url() -> String {
 
 /// `canonicalize` on Windows keeps the `\\?\` prefix. Compare both sides
 /// without it: a stripped path does not `starts_with` a verbatim one.
-fn without_verbatim(path: &std::path::Path) -> PathBuf {
+pub(crate) fn without_verbatim(path: &std::path::Path) -> PathBuf {
     let s = path.to_string_lossy();
     PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(s.as_ref()))
 }
@@ -2388,12 +2380,22 @@ fn scoped_accounts_path(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, S
     // os error 3. The core nests uuid dirs under a literal 'accounts' subdir
     // of accounts_dir on some profiles, so resolve against the real root.
     let canon = std::fs::canonicalize(absolute_core_path(app, path)).map_err(|e| e.to_string())?;
-    // #609: scope = accounts/ + uploads/ + xfer-in/, not the whole AppLocalData
-    // root (which also holds the Loop identity, p2p state, logs). uploads/ is a
-    // SIBLING of accounts/ and holds picked attachments pre-send, so
-    // read_media_bytes must reach it. Canonical on both sides: Windows paths
-    // carry a \\?\ prefix the base dirs don't (path_contained strips it).
-    if !path_contained(&media_roots(app)?, &canon) {
+    // Same media-only gate as the loopback media server (`media_rel_allowed`):
+    // uploads/, xfer/out/, accounts/*-blobs/, accounts/xfer-in/. NOT the whole
+    // accounts/ root: dbkey.wrap and dbkey.wrap.hello key wraps, accounts.toml
+    // and dc.db also live directly in accounts_dir and must never be readable
+    // (or unsealed) through media commands. Canonical on both sides.
+    let local = canonical_dir(
+        app.path()
+            .resolve(".", tauri::path::BaseDirectory::AppLocalData)
+            .map_err(|e| e.to_string())?,
+    );
+    let local = without_verbatim(&local);
+    let canon_no_verbatim = without_verbatim(&canon);
+    let rel = canon_no_verbatim
+        .strip_prefix(&local)
+        .map_err(|_| "path outside the media directories".to_string())?;
+    if !media_rel_allowed(rel) {
         return Err("path outside the media directories".into());
     }
     // Strip the \\?\ prefix before returning: paths handed to the frontend
@@ -5146,6 +5148,29 @@ enum DesktopBoot {
     Failed,
 }
 
+/// Desktop boot thread finished its sidecar spawn AND published
+/// `DB_LOCK_STATUS` / emitted `velta-db-locked` (or exited early via
+/// `BootGuard`). Distinct from `DesktopBoot::Ready`, which is set inside
+/// `spawn_sidecar` before the lock status is published: an unlock command that
+/// waited only on `Ready` could still finish before the lock publication.
+#[cfg(not(target_os = "android"))]
+fn desktop_boot_done_tx() -> &'static tokio::sync::watch::Sender<bool> {
+    static TX: std::sync::OnceLock<tokio::sync::watch::Sender<bool>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| tokio::sync::watch::channel(false).0)
+}
+
+#[cfg(not(target_os = "android"))]
+fn mark_desktop_boot_done() {
+    // send_replace stores even with zero subscribers (never send).
+    let _ = desktop_boot_done_tx().send_replace(true);
+}
+
+#[cfg(not(target_os = "android"))]
+async fn wait_desktop_boot_done() {
+    let mut rx = desktop_boot_done_tx().subscribe();
+    let _ = rx.wait_for(|done| *done).await;
+}
+
 /// Held by the desktop boot thread. However that thread ends (return, panic
 /// in `db_key::startup`, ...), the page's `rpc()` must not wait on a state
 /// nobody will advance: `Starting` -> `Failed` (no sidecar was ever spawned),
@@ -5167,6 +5192,22 @@ impl Drop for BootGuard {
             }
             _ => false,
         });
+        mark_desktop_boot_done();
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod desktop_boot_done_tests {
+    use super::{desktop_boot_done_tx, mark_desktop_boot_done, wait_desktop_boot_done};
+
+    #[tokio::test]
+    async fn mark_done_stores_with_zero_subscribers_and_releases_late_waiters() {
+        assert_eq!(desktop_boot_done_tx().receiver_count(), 0, "no receivers before mark: send would drop it");
+        mark_desktop_boot_done();
+        assert!(*desktop_boot_done_tx().subscribe().borrow());
+        tokio::time::timeout(std::time::Duration::from_millis(200), wait_desktop_boot_done())
+            .await
+            .expect("late wait_desktop_boot_done must not block");
     }
 }
 
@@ -5582,12 +5623,13 @@ fn ensure_android_core(accounts_dir: PathBuf) -> &'static RpcState {
                 Ok(tx) => {
                     log("android core RPC session ready");
                     log("boot: rpc session ready");
-                    // Proxies first (audit item 5): every profile points at
-                    // the selected SOCKS5 / WS proxy BEFORE anything can start
-                    // IO — the page cannot call start_io until tx is published
+                    // WS listener before the proxy keeper (audit item 5): WS
+                    // publishes WS_PROXY_URL first, then the keeper points
+                    // every profile at the proxy BEFORE anything can start IO
+                    // — the page cannot call start_io until tx is published
                     // below, and the headless start_io comes last.
-                    proxy::boot(&Host::current());
                     ws_transport::boot_now(&Host::current()).await;
+                    proxy::boot(&Host::current());
                     proxy::reapply_proxy().await;
                     log("boot: transports booted");
                     start_bg_event_poller(tx.clone());
@@ -7132,7 +7174,6 @@ pub fn run() {
                         if hello && db_key::pin_locked(&accounts) {
                             status["pin"] = serde_json::json!(true);
                         }
-                        *DB_LOCK_STATUS.lock().unwrap() = Some(status.clone());
                         lock_event = Some(status);
                     }
                     if db_key.is_some() {
@@ -7142,10 +7183,12 @@ pub fn run() {
                     }
                     crate::store_seal::set_app_locked(app_locked);
                     sidecar::spawn_sidecar(&app_handle, db_key, true);
-                    // The lock screen goes up only after the boot spawn: a PIN /
-                    // Hello unlock tapped before it would respawn the sidecar
-                    // while the boot spawn was still running.
+                    // Publish and emit the lock screen only after the boot spawn:
+                    // an early DB_LOCK_STATUS let a PIN unlock race and then get
+                    // overwritten by this spawn / velta-db-locked. mark_desktop_boot_done
+                    // runs after this in BootGuard::drop, which unlock awaits.
                     if let Some(status) = lock_event {
+                        *DB_LOCK_STATUS.lock().unwrap() = Some(status.clone());
                         app_handle.emit("velta-db-locked", status).ok();
                     }
                     // Start Loop AFTER spawn_sidecar sets ATTACHMENT_KEY so its
@@ -7195,7 +7238,7 @@ pub fn run() {
                 responder.respond(response);
             });
         })
-        .invoke_handler(tauri::generate_handler![js_log, rpc, wait_for_boot, transfer::transfer_lan_scan_start, transfer::transfer_lan_scan_poll, transfer::transfer_lan_scan_stop, transfer::transfer_lan_connect, transfer::transfer_lan_confirm, transfer::transfer_lan_cancel, transfer_notify, set_ui_visible, get_event_reader_mode, events_listener_ready, battery_optimization_exempt, request_battery_exemption, device_maker, get_latest_version, download_update, fetch_page_title, expand_invite_link, fetch_link_preview, relay_invite_claim, probe_relay, c3_probe::probe_c3_relay, lufi::lufi_open_file, lufi::lufi_read_slice, lufi::lufi_close_file, lufi::lufi_config, lufi::lufi_ws_open, lufi::lufi_ws_send, lufi::lufi_ws_close, lufi::lufi_delete, cryptex::cryptex_new_password, cryptex::cryptex_create, cryptex::cryptex_progress, cryptex::cryptex_cancel, cryptex::cryptex_open, cryptex::cryptex_destroy, cryptex::cryptex_fetch, allow_picked_path, list_folder_files, extract_zip_file, extract_zip_to_tree, saf_pick_tree, webxdc_begin, webxdc_end, webxdc_serve::download_xdc_bytes, set_notify_prefs, set_logging_enabled, read_log_file, open_in_app_browser, open_webview_browser, take_opened_urls, chat_link_token, get_sidecar_status, get_db_lock_status, get_db_key_issue, get_db_pin_state, set_db_pin, clear_db_pin, unlock_with_pin, lock_now, get_db_hello_state, hello_supported, set_db_hello, clear_db_hello, unlock_with_hello, biometric_state, biometric_set, set_autolock_mins, volume_encryption_status, get_accounts_dir, resolve_upload_path, stage_upload, encrypt_upload, prepare_builtin_xdc, resolve_content_uri, convert_heic_photo, prep_backup, backup_scratch_dir, publish_backup, save_attachment, save_to_collection, share_file, open_document, media_base_url, read_media_bytes, copy_image_to_clipboard, notify_incoming, install_update, get_battery_status, is_network_roaming, push::push_status, push::push_select, push::push_off, call_audio_start, call_audio_speaker, call_audio_stop, call_permission, share_text,proxy::proxy_install, proxy::proxy_list, proxy::proxy_select, proxy::proxy_rename, proxy::proxy_delete, proxy::proxy_link, proxy::proxy_status, proxy::proxy_backup_begin, proxy::proxy_backup_end, proxy::proxy_reapply, ws_transport::ws_transport_status, ws_transport::ws_transport_add, ws_transport::ws_transport_select, ws_transport::ws_transport_delete, ws_transport::ws_transport_test, p2p::p2p_status, p2p::p2p_set_enabled, p2p::p2p_set_seal, p2p::p2p_set_name, p2p::p2p_create_invite, p2p::p2p_accept_invite, p2p::p2p_send, p2p::p2p_send_file, p2p::p2p_send_folder, p2p::p2p_send_tree, p2p::p2p_send_content_uri, p2p::p2p_cancel_file, p2p::p2p_resume_file, p2p::p2p_remove_peer, p2p::p2p_messages, p2p::p2p_pair_nearby, p2p::p2p_approve_pair, p2p::p2p_group_create, p2p::p2p_group_add, p2p::p2p_group_remove, p2p::p2p_group_rename, p2p::p2p_group_disband, p2p::p2p_group_leave, p2p::p2p_group_delete, p2p::p2p_peer_groups, p2p::p2p_typing, p2p::p2p_group_send, p2p::p2p_group_send_file, p2p::p2p_group_file_retry, p2p::p2p_group_messages, xfer::xfer_offer, xfer::xfer_fetch, xfer::xfer_withdraw, xfer::xfer_status, xfer::xfer_file_size, xfer::xfer_health, scheduled::scheduled_op, scheduled::scheduled_run_due, scheduled::scheduled_exact_status, scheduled::scheduled_exact_request, get_storage_status, set_storage_mode_encrypted, convert_to_standard_storage, cancel_storage_migration, delete_legacy_encrypted_profiles]);
+        .invoke_handler(tauri::generate_handler![js_log, rpc, wait_for_boot, transfer::transfer_lan_scan_start, transfer::transfer_lan_scan_poll, transfer::transfer_lan_scan_stop, transfer::transfer_lan_connect, transfer::transfer_lan_confirm, transfer::transfer_lan_cancel, transfer_notify, set_ui_visible, get_event_reader_mode, events_listener_ready, battery_optimization_exempt, request_battery_exemption, device_maker, get_latest_version, download_update, fetch_page_title, expand_invite_link, fetch_link_preview, relay_invite_claim, probe_relay, c3_probe::probe_c3_relay, lufi::lufi_open_file, lufi::lufi_read_slice, lufi::lufi_close_file, lufi::lufi_config, lufi::lufi_ws_open, lufi::lufi_ws_send, lufi::lufi_ws_close, lufi::lufi_delete, cryptex::cryptex_new_password, cryptex::cryptex_create, cryptex::cryptex_progress, cryptex::cryptex_cancel, cryptex::cryptex_open, cryptex::cryptex_destroy, cryptex::cryptex_fetch, allow_picked_path, list_folder_files, extract_zip_file, extract_zip_to_tree, saf_pick_tree, webxdc_begin, webxdc_end, webxdc_serve::download_xdc_bytes, set_notify_prefs, set_logging_enabled, read_log_file, open_in_app_browser, open_webview_browser, take_opened_urls, chat_link_token, get_sidecar_status, get_db_lock_status, get_db_key_issue, get_db_pin_state, set_db_pin, clear_db_pin, unlock_with_pin, lock_now, get_db_hello_state, hello_supported, set_db_hello, clear_db_hello, unlock_with_hello, biometric_state, biometric_set, set_autolock_mins, volume_encryption_status, get_accounts_dir, resolve_upload_path, stage_upload, encrypt_upload, prepare_builtin_xdc, resolve_content_uri, convert_heic_photo, prep_backup, backup_scratch_dir, publish_backup, save_attachment, save_to_collection, share_file, open_document, media_base_url, read_media_bytes, copy_image_to_clipboard, notify_incoming, install_update, get_battery_status, is_network_roaming, push::push_status, push::push_select, push::push_off, call_audio_start, call_audio_speaker, call_audio_stop, call_permission, share_text,proxy::proxy_install, proxy::proxy_list, proxy::proxy_select, proxy::proxy_rename, proxy::proxy_delete, proxy::proxy_link, proxy::proxy_status, proxy::proxy_backup_begin, proxy::proxy_backup_end, proxy::proxy_reapply, ws_transport::ws_transport_status, ws_transport::ws_transport_add, ws_transport::ws_transport_select, ws_transport::ws_transport_delete, ws_transport::ws_transport_test, p2p::p2p_status, p2p::p2p_set_enabled, p2p::p2p_set_seal, p2p::p2p_set_name, p2p::p2p_create_invite, p2p::p2p_accept_invite, p2p::p2p_send, p2p::p2p_send_file, p2p::p2p_send_folder, p2p::p2p_send_tree, p2p::p2p_send_content_uri, p2p::p2p_cancel_file, p2p::p2p_resume_file, p2p::p2p_remove_peer, p2p::p2p_messages, p2p::p2p_pair_nearby, p2p::p2p_approve_pair, p2p::p2p_group_create, p2p::p2p_group_add, p2p::p2p_group_remove, p2p::p2p_group_rename, p2p::p2p_group_disband, p2p::p2p_group_leave, p2p::p2p_group_delete, p2p::p2p_peer_groups, p2p::p2p_typing, p2p::p2p_group_send, p2p::p2p_group_send_file, p2p::p2p_group_file_retry, p2p::p2p_group_messages, xfer::xfer_offer, xfer::xfer_fetch, xfer::xfer_withdraw, xfer::xfer_status, xfer::xfer_file_size, xfer::xfer_health, scheduled::scheduled_op, scheduled::scheduled_run_due, scheduled::scheduled_exact_status, scheduled::scheduled_exact_request, get_storage_status, convert_to_standard_storage, cancel_storage_migration, delete_legacy_encrypted_profiles]);
 
     builder = builder.plugin(tauri_plugin_notification::init());
 

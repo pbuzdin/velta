@@ -376,13 +376,45 @@ pub(crate) enum CutoverSweep {
 ///    back, the mode marker returns to velta-encrypted, and the archive dir
 ///    is removed only after every archived piece was restored (never
 ///    before — it may be the only copy).
+/// Accounts root for cutover recovery. With a live `accounts.toml` present,
+/// `accounts_root_from` resolves it. Without one — States 2 and 3 — it falls
+/// back to `data_dir`, which is wrong for a nested profile (`<data_dir>/accounts`
+/// holds the core root): staged profiles would land beside `accounts/` and
+/// already-installed staged uuids inside `accounts/` would look missing.
+/// Prefer staged uuid locations when they disagree, then the leftover nested
+/// root dir (`swap` moves children out of it, never the dir itself; a shallow
+/// layout never has `<data_dir>/accounts`).
+#[cfg(not(target_os = "android"))]
+fn cutover_accounts_root(data_dir: &Path, staged_dirs: Option<&[String]>) -> PathBuf {
+    let from_toml = crate::accounts_root_from(data_dir.to_path_buf());
+    if from_toml.join("accounts.toml").is_file() {
+        return from_toml;
+    }
+    let nested = data_dir.join("accounts");
+    if let Some(dirs) = staged_dirs {
+        let in_nested = dirs.iter().any(|d| nested.join(d).is_dir());
+        let in_shallow = dirs.iter().any(|d| data_dir.join(d).is_dir());
+        if in_nested != in_shallow {
+            return if in_nested { nested } else { data_dir.to_path_buf() };
+        }
+    }
+    if nested.is_dir() { nested } else { data_dir.to_path_buf() }
+}
+
 #[cfg(not(target_os = "android"))]
 pub(crate) fn sweep_interrupted_cutover(data_dir: &Path) -> Result<CutoverSweep, String> {
     let legacy_dir = db_key::legacy_encrypted_dir(data_dir);
     if !legacy_dir.is_dir() {
         return Ok(CutoverSweep::Clean);
     }
-    let accounts_root = crate::accounts_root_from(data_dir.to_path_buf());
+    let staging_accounts = data_dir.join("standard-migration-staging").join("accounts");
+    let staging_toml = staging_accounts.join("accounts.toml");
+    let staged_dirs = if staging_toml.is_file() {
+        Some(parse_toml_account_dirs(&staging_toml)?)
+    } else {
+        None
+    };
+    let accounts_root = cutover_accounts_root(data_dir, staged_dirs.as_deref());
     let live_toml = accounts_root.join("accounts.toml");
 
     if live_toml.is_file() {
@@ -409,15 +441,12 @@ pub(crate) fn sweep_interrupted_cutover(data_dir: &Path) -> Result<CutoverSweep,
         return Ok(CutoverSweep::Healed);
     }
 
-    let staging_accounts = data_dir.join("standard-migration-staging").join("accounts");
-    let staging_toml = staging_accounts.join("accounts.toml");
-    if staging_toml.is_file() {
+    if let Some(dirs) = staged_dirs.as_ref() {
         // State 2: complete the interrupted cutover from the staging tree.
-        let dirs = parse_toml_account_dirs(&staging_toml)?;
         if dirs.is_empty() {
             return Err("interrupted cutover: staging accounts.toml lists no profiles".into());
         }
-        for d in &dirs {
+        for d in dirs {
             let staged = staging_accounts.join(d);
             let installed = accounts_root.join(d);
             if staged.is_dir() {
@@ -1449,6 +1478,98 @@ mod tests {
             b"new-standard"
         );
         assert!(legacy.join("old-uuid/dc.db").is_file(), "archive untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B6 nested layout: live `accounts.toml` missing on `<data_dir>/accounts/`.
+    /// The sweep must place staged profiles and the toml INSIDE the nested
+    /// root, never in the outer wrap dir, so the post-sweep boot resolves the
+    /// same core root.
+    #[test]
+    fn sweep_nested_completes_before_install() {
+        let dir = tmpdir("sweep-nested-pre");
+        let nested_root = dir.join("accounts");
+        std::fs::create_dir_all(&nested_root).unwrap();
+        let legacy = db_key::legacy_encrypted_dir(&dir);
+        std::fs::create_dir_all(legacy.join("old-uuid")).unwrap();
+        std::fs::write(legacy.join("old-uuid/dc.db"), b"old-encrypted").unwrap();
+        std::fs::write(legacy.join("accounts.toml"), OLD_TOML).unwrap();
+        std::fs::write(dir.join("dbkey.wrap"), b"wrap").unwrap();
+        plant_staging(&dir);
+
+        let outcome = sweep_interrupted_cutover(&dir).unwrap();
+        assert_eq!(outcome, CutoverSweep::Completed);
+
+        assert_eq!(
+            std::fs::read(nested_root.join("new-uuid/dc.db")).unwrap(),
+            b"new-standard"
+        );
+        assert_eq!(std::fs::read(nested_root.join("accounts.toml")).unwrap(), NEW_TOML.as_bytes());
+        assert!(!dir.join("new-uuid").exists(), "staged profile not placed in outer wrap dir");
+        assert!(!dir.join("accounts.toml").exists(), "no shallow accounts.toml shadowing nested root");
+        assert_eq!(crate::accounts_root_from(dir.clone()), nested_root);
+        assert!(!dir.join("dbkey.wrap").exists());
+        assert!(legacy.join("dbkey.wrap").is_file());
+        assert_eq!(velta_dbkey::read_storage_mode(&dir), Some(db_key::StorageMode::Standard));
+        assert!(!dir.join("standard-migration-staging").exists());
+        assert_eq!(std::fs::read(legacy.join("old-uuid/dc.db")).unwrap(), b"old-encrypted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B6 nested layout, mid-install: one staged uuid already inside the
+    /// nested root, one still staged, no live toml — previously errored with
+    /// "staged profile ... is neither in staging nor installed".
+    #[test]
+    fn sweep_nested_completes_mid_install() {
+        let dir = tmpdir("sweep-nested-mid");
+        let nested_root = dir.join("accounts");
+        let legacy = db_key::legacy_encrypted_dir(&dir);
+        std::fs::create_dir_all(&nested_root).unwrap();
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("accounts.toml"), OLD_TOML).unwrap();
+        let staging_accounts = plant_staging(&dir);
+        std::fs::create_dir_all(staging_accounts.join("new-two")).unwrap();
+        std::fs::write(staging_accounts.join("new-two/dc.db"), b"new-two-standard").unwrap();
+        std::fs::write(
+            staging_accounts.join("accounts.toml"),
+            "[[accounts]]\nid = 1\ndir = \"new-uuid\"\n[[accounts]]\nid = 2\ndir = \"new-two\"\n",
+        )
+        .unwrap();
+        std::fs::rename(staging_accounts.join("new-uuid"), nested_root.join("new-uuid")).unwrap();
+
+        let outcome = sweep_interrupted_cutover(&dir).unwrap();
+        assert_eq!(outcome, CutoverSweep::Completed);
+        assert_eq!(std::fs::read(nested_root.join("new-uuid/dc.db")).unwrap(), b"new-standard");
+        assert_eq!(std::fs::read(nested_root.join("new-two/dc.db")).unwrap(), b"new-two-standard");
+        assert!(!dir.join("new-uuid").exists() && !dir.join("new-two").exists());
+        assert!(nested_root.join("accounts.toml").is_file());
+        assert_eq!(crate::accounts_root_from(dir.clone()), nested_root);
+        assert!(!dir.join("standard-migration-staging/accounts/accounts.toml").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B6 nested layout, State 3 rollback (staging gone): archived uuids and
+    /// toml go back into the nested root, wraps back to the shallow data dir.
+    #[test]
+    fn sweep_nested_rolls_back_when_staging_gone() {
+        let dir = tmpdir("sweep-nested-rollback");
+        let nested_root = dir.join("accounts");
+        std::fs::create_dir_all(&nested_root).unwrap();
+        let legacy = db_key::legacy_encrypted_dir(&dir);
+        std::fs::create_dir_all(legacy.join("old-uuid")).unwrap();
+        std::fs::write(legacy.join("old-uuid/dc.db"), b"old-encrypted").unwrap();
+        std::fs::write(legacy.join("accounts.toml"), OLD_TOML).unwrap();
+        std::fs::write(legacy.join("dbkey.wrap"), b"wrap").unwrap();
+
+        let outcome = sweep_interrupted_cutover(&dir).unwrap();
+        assert_eq!(outcome, CutoverSweep::RolledBack);
+
+        assert_eq!(std::fs::read(nested_root.join("old-uuid/dc.db")).unwrap(), b"old-encrypted");
+        assert_eq!(std::fs::read(nested_root.join("accounts.toml")).unwrap(), OLD_TOML.as_bytes());
+        assert!(!dir.join("old-uuid").exists() && !dir.join("accounts.toml").exists());
+        assert_eq!(crate::accounts_root_from(dir.clone()), nested_root);
+        assert!(db_key::pin_locked(&dir), "wrap restored to the shallow data dir");
+        assert!(!legacy.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
