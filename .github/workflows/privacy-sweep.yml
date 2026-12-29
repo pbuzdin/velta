@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Sweep PR added lines for private relay identifiers
         env:
@@ -30,4 +31,7 @@ jobs:
         run: |
           if [ -z "$BASE_REF" ]; then BASE_REF=master; fi
           git fetch --quiet origin "$BASE_REF"
-          BASE_REF="$BASE_REF" node tools/privacy-sweep.mjs
+          # Run the base branch's sweep script, never the PR's own copy: a PR
+          # editing tools/privacy-sweep.mjs must not be able to neuter the guard.
+          git show "origin/$BASE_REF:tools/privacy-sweep.mjs" > "$RUNNER_TEMP/privacy-sweep.mjs"
+          BASE_REF="$BASE_REF" node "$RUNNER_TEMP/privacy-sweep.mjs"

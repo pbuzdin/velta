@@ -2068,14 +2068,24 @@ private fun RelayZone(model: AppModel, detailShown: Boolean) {
     val accountColor = relayColorFor(relayBarState(model.relayConnectivity))
     val relayStatusLabel = L.t("Relay status")
     val segments = model.relaySegments
+    val standbyCount = model.relayStandbyCount
+    val standbyLabel = if (standbyCount > 0) L.t("+{count} standby").replace("{count}", standbyCount.toString()) else ""
     Box(Modifier.fillMaxWidth().height(26.dp)) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(6.dp)
                 .align(Alignment.Center)
                 .clickable { model.openRelays() }
-                .semantics { contentDescription = relayStatusLabel },
+                .semantics {
+                    contentDescription = if (standbyLabel.isNotEmpty()) "$relayStatusLabel ($standbyLabel)" else relayStatusLabel
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+        Row(
+            Modifier
+                .weight(1f)
+                .height(6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (segments.isEmpty()) {
@@ -2113,6 +2123,25 @@ private fun RelayZone(model: AppModel, detailShown: Boolean) {
                 }
             }
         }
+        if (standbyCount > 0) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Velta.tokens.bgHover)
+                    .border(1.dp, Velta.tokens.border, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                    .semantics { contentDescription = standbyLabel },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "+$standbyCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Velta.tokens.textDim,
+                    maxLines = 1,
+                )
+            }
+        }
+        }
         if (detailShown) {
             RelayDetailRow(model, Modifier.matchParentSize())
         }
@@ -2144,6 +2173,26 @@ private fun RelayDetailRow(model: AppModel, modifier: Modifier) {
             segments.forEach { seg ->
                 RelayDetailChip(seg.domain, seg.title, seg.state, seg.isSendRelay, Modifier.weight(1f))
             }
+            if (model.relayStandbyCount > 0) {
+                val sbLabel = L.t("+{count} standby").replace("{count}", model.relayStandbyCount.toString())
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Velta.tokens.bgSidebar)
+                        .border(1.dp, Velta.tokens.border, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 8.dp)
+                        .semantics { contentDescription = sbLabel },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "+${model.relayStandbyCount}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Velta.tokens.textDim,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
@@ -2165,7 +2214,7 @@ private fun RelayDetailChip(
                 1.dp,
                 when (state) {
                     "down" -> RELAY_DOWN
-                    "unreachable", "offline" -> RELAY_WAIT
+                    "degraded", "unreachable", "offline" -> RELAY_WAIT
                     else -> Velta.tokens.border
                 },
                 RoundedCornerShape(999.dp),
@@ -3562,6 +3611,28 @@ private fun SettingsSection(text: String) {
 }
 
 @Composable
+private fun SmartRelayPoolRow(model: AppModel) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(
+                checked = model.relayPoolState.enabled,
+                onCheckedChange = { model.updateSmartRelayPool(it) },
+            )
+            Text(
+                L.t("Smart relay pool (2 active)"),
+                modifier = Modifier.weight(1f).clickable { model.updateSmartRelayPool(!model.relayPoolState.enabled) },
+            )
+        }
+        Text(
+            L.t("Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device."),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 48.dp),
+        )
+    }
+}
+
+@Composable
 private fun StrictSendRow(model: AppModel) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3600,6 +3671,7 @@ private fun RelaysScreen(model: AppModel) {
         },
     ) { inner ->
         Column(Modifier.padding(inner)) {
+            SmartRelayPoolRow(model)
             StrictSendRow(model)
             model.relaysNotice?.let { notice ->
                 Text(
@@ -3617,17 +3689,70 @@ private fun RelaysScreen(model: AppModel) {
                     )
                 }
             } else {
+                val poolSt = model.relayPoolState
+                val activeSet = poolSt.activeAddrs.toSet()
+                val showPoolGroups = poolSt.enabled && model.relays.size > MAX_ACTIVE_RELAYS
+                val activeCards = if (showPoolGroups) model.relays.filter { normRelayAddr(it.addr) in activeSet } else model.relays
+                val standbyCards = if (showPoolGroups) model.relays.filter { normRelayAddr(it.addr) !in activeSet } else emptyList()
+                val nowMs = model.wallClockMillis()
                 LazyColumn {
-                    items(model.relays, key = { it.addr }) { card ->
+                    if (showPoolGroups && activeCards.isNotEmpty()) {
+                        item(key = "hdr-active") {
+                            Text(
+                                L.t("Active relays"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Velta.tokens.textDim,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    items(activeCards, key = { it.addr }) { card ->
                         val other = model.relays.firstOrNull { !it.addr.equals(card.addr, ignoreCase = true) }?.addr
+                        val entry = poolSt.relays[normRelayAddr(card.addr)]
+                        val roleBadge = if (!showPoolGroups) null else if (entry?.pinned == true) L.t("active · pinned") else L.t("active")
                         RelayCardItem(
                             card,
+                            poolRole = roleBadge,
+                            localKarma = entry?.karma?.takeIf { it != 0.0 }?.toInt(),
+                            onPromote = null,
+                            onUnpin = if (showPoolGroups && entry?.pinned == true) ({ model.unpinRelay(card.addr) }) else null,
                             onSend = { model.useRelayForSending(card.addr) },
                             onDemote = other?.let { addr -> { model.stopUsingRelayForSending(card.addr, addr) } },
                             onToggle = { model.setRelayEnabled(card.addr, !card.enabled) },
                             onRemove = { model.removeRelay(card.addr) },
                         )
                         HorizontalDivider()
+                    }
+                    if (showPoolGroups && standbyCards.isNotEmpty()) {
+                        item(key = "hdr-standby") {
+                            Text(
+                                L.t("Standby relays"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Velta.tokens.textDim,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                        }
+                        items(standbyCards, key = { it.addr }) { card ->
+                            val other = model.relays.firstOrNull { !it.addr.equals(card.addr, ignoreCase = true) }?.addr
+                            val entry = poolSt.relays[normRelayAddr(card.addr)]
+                            val roleBadge = when {
+                                entry?.drainingUntil != null && nowMs < entry.drainingUntil -> L.t("draining")
+                                entry?.keepaliveUntil != null && nowMs < entry.keepaliveUntil -> L.t("keepalive")
+                                else -> L.t("standby")
+                            }
+                            RelayCardItem(
+                                card,
+                                poolRole = roleBadge,
+                                localKarma = entry?.karma?.takeIf { it != 0.0 }?.toInt(),
+                                onPromote = { model.promoteRelay(card.addr) },
+                                onUnpin = null,
+                                onSend = { model.useRelayForSending(card.addr) },
+                                onDemote = other?.let { addr -> { model.stopUsingRelayForSending(card.addr, addr) } },
+                                onToggle = { model.setRelayEnabled(card.addr, !card.enabled) },
+                                onRemove = { model.removeRelay(card.addr) },
+                            )
+                            HorizontalDivider()
+                        }
                     }
                     if (model.relays.all { !it.enabled }) {
                         item {
@@ -3663,22 +3788,28 @@ private fun RelaysScreen(model: AppModel) {
 @Composable
 private fun RelayCardItem(
     card: org.velta.kmp.core.RelayCard,
+    poolRole: String? = null,
+    localKarma: Int? = null,
+    onPromote: (() -> Unit)? = null,
+    onUnpin: (() -> Unit)? = null,
     onSend: () -> Unit,
     onDemote: (() -> Unit)?,
     onToggle: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val meta = card.metadata
+    val effectiveKarma = card.karma ?: localKarma
     // #393: the bare score is only a number to TalkBack. The address line
     // then gets the web's aria-label for it (app.js openRelaysModal,
     // .relay-karma).
-    val scoreLabel = card.karma?.let {
+    val scoreLabel = effectiveKarma?.let {
         relayKarmaLabel(it, L.t("Relay score {score} over the last 10 hours on this network"))
     }
     val marks = buildList {
         if (card.sending) add(L.t("· sending"))
+        poolRole?.let { add("[$it]") }
         if (!card.enabled) add(L.t("off"))
-        card.karma?.let { add(relayKarmaText(it)) }
+        effectiveKarma?.let { add(relayKarmaText(it)) }
     }
     val scoreSemantics = scoreLabel?.let { label ->
         Modifier.semantics {
@@ -3720,6 +3851,12 @@ private fun RelayCardItem(
                 }
             } else {
                 TextButton(onClick = onSend) { Text(L.t("Use for sending")) }
+            }
+            if (onPromote != null) {
+                TextButton(onClick = onPromote) { Text(L.t("Promote")) }
+            }
+            if (onUnpin != null) {
+                TextButton(onClick = onUnpin) { Text(L.t("Unpin")) }
             }
             TextButton(onClick = onToggle) { Text(L.t(if (card.enabled) "Disable" else "Enable")) }
             TextButton(onClick = onRemove) { Text(L.t("Remove"), color = MaterialTheme.colorScheme.error) }
@@ -3921,11 +4058,13 @@ private fun ChatScreen(
         val added = model.pendingPrependCount
         if (added > 0) {
             // The item the user was reading moved down by `added` — restore it.
+            // Consume before scrollToItem suspends so a concurrent prepend
+            // (or effect restart) cannot have its added count wiped.
+            model.pendingPrependCount = 0
             listState.scrollToItem(
                 (listState.firstVisibleItemIndex + added).coerceAtMost(rows.size - 1),
                 listState.firstVisibleItemScrollOffset,
             )
-            model.pendingPrependCount = 0
         } else {
             // Follow only the newest message when the user is already at the
             // bottom — reading history must not be yanked.
@@ -4661,8 +4800,7 @@ private fun chatHeadStatus(head: AppModel.ChatHead?): String? {
     return when (head.kind) {
         "saved" -> L.t("your personal space")
         "device" -> L.t("local device messages")
-        "group" -> head.memberCount?.let { n -> L.t("{n} members").replace("{n}", n.toString()) }
-        "channel" -> if (head.canPost) head.memberCount?.let { n -> L.t("{n} subscribers").replace("{n}", n.toString()) } else null
+        "group", "channel" -> head.memberCount?.let { n -> chatMemberCountLabel(head.kind, n, head.canPost) }
         else -> when {
             head.isBot -> L.t("bot")
             (head.lastSeen ?: 0L) > 0L ->
@@ -4912,14 +5050,26 @@ private fun GroupManageBlock(model: AppModel, p: AppModel.ProfileData) {
                 Text(L.t("Invite via link/QR"))
             }
         }
-        if (kind == "group") {
-            Text(
-                L.t("Members"),
-                style = MaterialTheme.typography.labelMedium,
-                color = Velta.tokens.textDim,
-                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp).align(Alignment.Start),
-            )
+        if (kind == "group" || showsSubscribers(p.chatType)) {
             val members = model.chatMembers[p.chatId].orEmpty()
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (kind == "channel") L.t("Subscribers") else L.t("Members"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Velta.tokens.textDim,
+                    modifier = Modifier.weight(1f),
+                )
+                if (kind == "channel" && model.chatMembers[p.chatId] != null && !model.chatMembersLoading) {
+                    Text(
+                        members.size.toString(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Velta.tokens.textDim,
+                    )
+                }
+            }
             members.forEach { m ->
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -4940,7 +5090,7 @@ private fun GroupManageBlock(model: AppModel, p: AppModel.ProfileData) {
                     }
                 }
             }
-            if (canAddMembers(menu)) {
+            if (kind == "group" && canAddMembers(menu)) {
                 TextButton(onClick = { model.startAddMembers() }) { Text(L.t("Add members")) }
             }
         }

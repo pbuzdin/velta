@@ -2,6 +2,7 @@
 // contain the exact patterns the sweep bans.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { findLeaksInDiff } from "../tools/privacy-sweep.mjs";
 
 test("flags the exact #1019 escaped-regex host leak as an added line", () => {
@@ -61,4 +62,30 @@ test("context and removed lines never flag; rule files are exempt from self-matc
     "+const LEAK_RE = /aeza|\\ba7\\b/;",
   ].join("\n");
   assert.deepEqual(findLeaksInDiff(diff), []);
+});
+
+test("AGENTS.md and sweep source prose lines are not blanket-exempt", () => {
+  const diff = [
+    "--- a/AGENTS.md",
+    "+++ b/AGENTS.md",
+    "@@ -100 +100,3 @@",
+    "+The private host is on 95.181.162.170 and a7 label.",
+    "+git grep -nE \"aeza|95\\.181\\.162\\.170|\\ba7\\b\"",
+    "--- a/tools/privacy-sweep.mjs",
+    "+++ b/tools/privacy-sweep.mjs",
+    "@@ -1 +1,2 @@",
+    "+const EXTRA_HOST = '95.181.162.170';",
+    "+const LEAK_RE = /aeza|\\ba7\\b/;",
+  ].join("\n");
+  assert.deepEqual(
+    findLeaksInDiff(diff).map((h) => [h.file, h.line]),
+    [["AGENTS.md", 100], ["tools/privacy-sweep.mjs", 1]],
+  );
+});
+
+test("workflow runs the trusted base sweep script without persisted credentials", () => {
+  const yml = readFileSync(new URL("../.github/workflows/privacy-sweep.yml", import.meta.url), "utf8");
+  assert.match(yml, /persist-credentials:\s*false/);
+  assert.match(yml, /git show "origin\/\$BASE_REF:tools\/privacy-sweep\.mjs"/);
+  assert.doesNotMatch(yml, /node tools\/privacy-sweep\.mjs/);
 });

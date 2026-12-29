@@ -8,12 +8,17 @@ import { pathToFileURL } from "node:url";
 
 const LEAK_RE = /aeza|95\.181\.162\.170|\ba7\b|buro\\?\.dev/;
 
-// The policy doc and this rule/test pair quote the patterns by design.
-const RULE_FILES = new Set([
-  "AGENTS.md",
-  "tools/privacy-sweep.mjs",
-  "tests/privacy-sweep.test.mjs",
-]);
+// Only the exact lines that quote the rule by design are exempt — not whole
+// files, so arbitrary identifiers in AGENTS.md prose or sweep source code
+// are still caught.
+const POLICY_GREP_LINE = `git grep -nE "${LEAK_RE.source.slice(0, LEAK_RE.source.indexOf("|buro"))}"`;
+
+export function isAllowedRuleLine(file, text) {
+  if (file === "tests/privacy-sweep.test.mjs") return true;
+  if (file === "tools/privacy-sweep.mjs" && text.includes("LEAK_RE =")) return true;
+  if (file === "AGENTS.md" && text.trim().startsWith(POLICY_GREP_LINE)) return true;
+  return false;
+}
 
 export function findLeaksInDiff(diff) {
   const hits = [];
@@ -33,7 +38,7 @@ export function findLeaksInDiff(diff) {
     if (!file) continue;
     if (line.startsWith("+")) {
       const text = line.slice(1);
-      if (!RULE_FILES.has(file) && LEAK_RE.test(text)) hits.push({ file, line: newLine, text });
+      if (!isAllowedRuleLine(file, text) && LEAK_RE.test(text)) hits.push({ file, line: newLine, text });
       newLine++;
     } else if (line.startsWith(" ") || line === "") {
       newLine++;
