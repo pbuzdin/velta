@@ -2581,10 +2581,10 @@ export class ChatView {
       return sorted;
     }
     const newItems = this._annotateMessages(sorted, null);
-    const merged = [...this.items, ...newItems].sort((a, b) => {
-      if (a.type !== "msg" || b.type !== "msg") return 0;
-      return cmpMsgChrono(a.msg, b.msg);
-    });
+    const merged = [...this.items, ...newItems];
+    const msgItems = merged.filter(i => i.type === "msg").sort((a, b) => cmpMsgChrono(a.msg, b.msg));
+    let mi = 0;
+    for (let i = 0; i < merged.length; i++) if (merged[i].type === "msg") merged[i] = msgItems[mi++];
     let lastDay = null;
     for (const it of merged) {
       if (it.type !== "msg") continue;

@@ -321,10 +321,14 @@ test("with the real scroller, a page overlapping by two rows keeps the list and 
   let s = h.synced();
   assert.equal(s.dom, s.shown, "arrivals keep the list in sync");
 
+  // Stale cached id list (core pages a cached get_message_ids list): it places
+  // 201 and 202 right before the seam 161, so a beforeId-bounded page overlaps
+  // the window by those two already-loaded rows.
+  const staleIds = [...range(1, 160), 201, 202, ...range(161, 200)];
+  const byId = new Map([...range(1, 200).map(i => [i, message(i, 7)]), ...LATE.map(m => [m.id, m])]);
   h.serve(async (id, opts = {}) => {
-    // Simulate an overlapping older page that includes the two already-loaded
-    // tail rows right before the seam.
-    return { messages: [...range(123, 160).map(i => message(i, id)), ...LATE.map(m => ({ ...m }))], hasMore: true, hasNewer: false };
+    const { start, end } = pageBounds(staleIds, opts);
+    return { messages: staleIds.slice(start, end).map(i => ({ ...byId.get(i), chatId: id })), hasMore: start > 0, hasNewer: false };
   });
   await h.pageUp();
 
@@ -334,6 +338,35 @@ test("with the real scroller, a page overlapping by two rows keeps the list and 
   assert.equal(toastCount(), 0, "no error toast");
   await h.healthy("after paging up");
   assert.equal(new Set(itemKeys(h.view)).size, h.view.items.length, "scroller item keys stay unique after paging on");
+  assert.deepEqual(h.errors, [], "no scroller error");
+});
+
+test("with the real scroller, backfilled rows older than the window hold until beforeId paging brings them in order", async t => {
+  const h = await setupReal(t);
+  const backfill = [
+    message(201, 7, { ts: 1700000000000 + 160 * 1000 + 300 }),
+    message(202, 7, { ts: 1700000000000 + 160 * 1000 + 600 }),
+  ];
+  for (const m of backfill) await h.view.onIncoming(7, m);
+  await h.settled();
+  assert.deepEqual(loadedIds(h.view), range(161, 200), "older-than-window rows are not glued below newer messages");
+
+  const all = [...range(1, 200).map(i => message(i, 7)), ...backfill].sort((a, b) => a.ts - b.ts || a.id - b.id);
+  const allIds = all.map(m => m.id);
+  const beforeIds = [];
+  h.serve(async (id, opts = {}) => {
+    beforeIds.push(opts.beforeId);
+    const { start, end } = pageBounds(allIds, opts);
+    return { messages: all.slice(start, end).map(m => ({ ...m, chatId: id })), hasMore: start > 0, hasNewer: end < allIds.length };
+  });
+  await h.pageUp();
+
+  assert.deepEqual(beforeIds, [161], "pages before the window seam via beforeId");
+  const got = loadedIds(h.view);
+  assert.equal(new Set(got).size, got.length, "each id appears once");
+  assert.deepEqual(got.slice(0, 40), [...range(123, 160), 201, 202], "held backfill rows land before the seam in (ts, id) order");
+  assert.equal(toastCount(), 0, "no error toast");
+  await h.healthy("after backfill page lands");
   assert.deepEqual(h.errors, [], "no scroller error");
 });
 
