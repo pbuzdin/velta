@@ -115,6 +115,7 @@ test("drawer icons are pure outline (no filled shapes); QR/invite share one outl
   assert.ok(used.has("invite") && used.has("photo"));
   for (const k of used) assert.doesNotMatch(P[k], /fill="currentColor"/, k);
   assert.equal(P.invite, P.qr);
+  assert.equal((P.qr.match(/<rect /g) || []).length, 16, "Biticon QR keeps 3 finders + 13 modules");
   // only Invite friends shows a QR: no other drawer glyph reuses the finder squares
   for (const k of used) if (k !== "invite") assert.ok(!P[k].includes('width="7" height="7"'), k);
 });

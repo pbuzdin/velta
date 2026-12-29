@@ -19,7 +19,8 @@ import org.velta.kmp.ui.AppModel
 
 /**
  * P3a webxdc runtime: the archive is served per-file from the core
- * (`get_webxdc_blob`, base64) over a per-instance virtual host `https://a<account>m<msgId>.xdc.local/`
+ * (read from the .xdc blob in the shell, #1012; `get_webxdc_blob` base64 as
+ * fallback) over a per-instance virtual host `https://a<account>m<msgId>.xdc.local/`
  * (own origin, own storage; only that host is served, see WebxdcRules.kt),
  * and the app's `window.webxdc` is injected at document start backed by a
  * blocking JS bridge (`WebxdcBridge.request`) — apps that ship the official
@@ -156,13 +157,25 @@ private fun configureWebxdc(web: WebView, model: AppModel, msgId: Long, host: St
             if (!webxdcRequestAllowed(url.scheme, url.host, host)) return blocked()
             if (!url.scheme.equals("https", ignoreCase = true)) return null
             val path = webxdcArchivePath(url.pathSegments)
-            val b64 = runBlocking {
-                runCatching { model.callWebxdcBlob(msgId, path) }.getOrNull()
-            } ?: return notFound()
-            val bytes = try {
-                android.util.Base64.decode(b64, android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
-            } catch (_: IllegalArgumentException) {
-                return notFound()
+            // #1012: read the entry from the instance's .xdc blob through
+            // RpcShim.readBlob (unseals encrypted blobs). get_webxdc_blob
+            // (base64 JSON) stays as the fallback for the core's special
+            // answers and archives the local reader cannot handle.
+            // Entry.Unsupported from localWebxdcBlob means "let the core answer".
+            val local = runBlocking { runCatching { localWebxdcBlob(model, msgId, path) }.getOrDefault(WebxdcArchive.Entry.Unsupported) }
+            val bytes = when (local) {
+                is WebxdcArchive.Entry.Found -> local.bytes
+                WebxdcArchive.Entry.Missing -> return notFound()
+                WebxdcArchive.Entry.Unsupported -> {
+                    val b64 = runBlocking {
+                        runCatching { model.callWebxdcBlob(msgId, path) }.getOrNull()
+                    } ?: return notFound()
+                    try {
+                        android.util.Base64.decode(b64, android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
+                    } catch (_: IllegalArgumentException) {
+                        return notFound()
+                    }
+                }
             }
             if (path.endsWith(".html")) {
                 val html = String(bytes, Charsets.UTF_8)
@@ -270,4 +283,63 @@ private class WebxdcBridge(private val model: AppModel, private val msgId: Long)
             }
         }
     }
+}
+
+/** Decrypted archive of the open instance. */
+private class CachedArchive(val account: Long, val msgId: Long, val path: String, val mtime: Long, val size: Long, val bytes: ByteArray)
+
+@Volatile
+private var cachedArchive: CachedArchive? = null
+
+private fun coreBlobBytes(path: String): ByteArray? {
+    val f = java.io.File(path)
+    val head = ByteArray(4)
+    val n = runCatching { f.inputStream().use { it.read(head) } }.getOrDefault(0)
+    if (n == 4 && head.contentEquals("VLTA".toByteArray())) {
+        if (!org.velta.kmp.core.RpcShim.available) return null
+        return try {
+            org.velta.kmp.core.RpcShim.readBlob(path)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+    }
+    if (!f.isFile || f.length() > WebxdcArchive.MAX_ENTRY_BYTES) return null
+    return runCatching { f.readBytes() }.getOrNull()
+}
+
+/** Mirrors core Message::get_webxdc_blob where it can; Unsupported = let the core answer. */
+private suspend fun localWebxdcBlob(model: AppModel, msgId: Long, path: String): WebxdcArchive.Entry {
+    val name = WebxdcArchive.normalize(path)
+    // Icons keep the core's format/size checks; skip local read entirely for them.
+    if (name == "__webxdc__/default-icon.png" || name == "icon.png" || name == "icon.jpg") {
+        return WebxdcArchive.Entry.Unsupported
+    }
+    val core = model.callCore() ?: return WebxdcArchive.Entry.Unsupported
+    val acc = model.callAccountId() ?: return WebxdcArchive.Entry.Unsupported
+    var archive = cachedArchive?.takeIf { it.account == acc && it.msgId == msgId }
+    val msg = runCatching { core.messages(acc, listOf(msgId)).firstOrNull() }.getOrNull() ?: return WebxdcArchive.Entry.Unsupported
+    if (msg.viewType != "Webxdc") return WebxdcArchive.Entry.Unsupported
+    var file = msg.file ?: return WebxdcArchive.Entry.Unsupported
+    if (!file.startsWith("/")) file = model.callAccountsDir().trimEnd('/') + "/" + file
+    val f = java.io.File(file)
+    if (archive == null || archive.path != file || archive.mtime != f.lastModified() || archive.size != f.length()) {
+        val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { coreBlobBytes(file) }
+            ?: return WebxdcArchive.Entry.Unsupported
+        archive = CachedArchive(acc, msgId, file, f.lastModified(), f.length(), bytes)
+        cachedArchive = archive
+    }
+    if (name == "index.html") {
+        val manifest = WebxdcArchive.readEntry(archive.bytes, "manifest.toml")
+        if (manifest is WebxdcArchive.Entry.Found && manifestMinApi(manifest.bytes) > 1) {
+            return WebxdcArchive.Entry.Found("<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.".toByteArray())
+        }
+    }
+    return WebxdcArchive.readEntry(archive.bytes, name)
+}
+
+private fun manifestMinApi(bytes: ByteArray): Long {
+    val line = String(bytes, Charsets.UTF_8).lineSequence().map(String::trim).firstOrNull {
+        it.startsWith("min_api") && it.removePrefix("min_api").trimStart().startsWith("=")
+    } ?: return 0L
+    return line.substringAfter('=').substringBefore('#').trim().toLongOrNull() ?: 0L
 }

@@ -286,12 +286,14 @@ svg { width: 24px; height: 24px; display: block; }
 #relay-line .relay-seg[data-state="ok"]         { color: var(--status-ok); }
 #relay-line .relay-seg[data-state="connecting"] { color: var(--status-warn); }
 #relay-line .relay-seg[data-state="unreachable"] { color: var(--status-warn); }
+#relay-line .relay-seg[data-state="degraded"]    { color: var(--status-warn); }
 /* #108 sustained offline (probe failing > 10 min): calm grey, not amber —
    a relay down for days is a fact, not an active problem. */
 #relay-line .relay-seg[data-state="offline"]     { color: var(--status-off); }
 /* #102 sending delayed: relay up, SMTP retrying — amber like connecting;
    the difference lives in the line title and the detail chip text. */
 #relay-line .relay-seg[data-state="delayed"]    { color: var(--status-warn); }
+#relay-line .relay-seg[data-state="degraded"]   { color: var(--status-warn); }
 #relay-line .relay-seg[data-state="down"]       { color: var(--status-down); }
 #relay-line .relay-seg[data-state="local"]      { color: var(--status-local); }
 /* Sending dashes on the sending relay's segment only (marked per-segment
@@ -314,12 +316,20 @@ svg { width: 24px; height: 24px; display: block; }
    app.js); it hides itself again after a few seconds. */
 .relay-zone {
   position: relative; flex: none; z-index: 6;
-  height: 26px; display: flex;
-  /* Equal 10px gaps above and below the 6px line (measured: the header
-     contributes no extra gap, so symmetric padding is symmetric). The zone
-     height is fixed at 26px — 10 + 6 + 10 fills it exactly. */
-  padding: 10px 0;
+  height: 26px; display: flex; align-items: center; gap: 6px;
+  /* Equal 10px gaps above and below the 6px line via align-items: center
+     inside the fixed 26px zone so an optional +N standby badge fits cleanly. */
+  padding: 0;
 }
+.relay-standby-badge {
+  flex: none;
+  padding: 1px 6px;
+  font-size: 10.5px; font-weight: 600; line-height: 1.25;
+  color: var(--text-dim); background: var(--bg-hover);
+  border: 1px solid var(--border); border-radius: 999px;
+  cursor: pointer; white-space: nowrap;
+}
+.relay-standby-badge:hover { color: var(--text); border-color: var(--accent); }
 .relay-detail {
   position: absolute; inset: 0; z-index: 7;
   display: none; gap: 4px;
@@ -345,6 +355,10 @@ svg { width: 24px; height: 24px; display: block; }
 }
 .relay-detail-chip[data-state="down"] { border-color: var(--status-down); }
 .relay-detail-chip[data-state="unreachable"] { border-color: var(--status-warn); }
+.relay-detail-chip[data-state="degraded"] { border-color: var(--status-warn); }
+.relay-detail-chip.relay-standby-chip {
+  flex: 0 0 auto; padding: 4px 8px; font-weight: 600; color: var(--text-dim);
+}
 .relay-detail-chip[data-state="offline"] { border-color: var(--status-off); }
 /* Frosted variant where supported: the relay line's state colors ghost
    through each chip (62% bg keeps the 11px labels readable). Without
@@ -1417,6 +1431,23 @@ html .invite-card.invite-pending .invite-sub { color: color-mix(in srgb, var(--t
 .msg-row.out .msg-thread-btn::before { border-end-start-radius: 16px; border-end-end-radius: 0; }
 .msg-thread-btn { place-items: end center; }
 .msg-thread-btn svg { grid-area: 1 / 1; position: relative; width: 16px; height: 16px; margin-bottom: 8px; }
+/* Hug the bubble. The 32px disc used to be centered in the 44px hit box,
+   leaving (44 - 32) / 2 + 2px margin = 8px of dead space to its own bubble,
+   more than the gap to the unrelated bubble below. Padding on the far side
+   shrinks the grid area against the bubble-facing edge, so the disc AND the
+   16px icon (both centered in that area) move together and the icon stays
+   centered in the disc. justify-items: start/end would have pushed the icon
+   flush to the edge instead. The disc is content-box, so its 1px border
+   makes it 34px outside; 10px padding leaves exactly 34px. The hit box and
+   its 2px margins are unchanged, so the gap to the bubble is the 2px margin.
+   Logical padding follows RTL, like the disc's logical corners. */
+.msg-row:not(.out) .msg-thread-btn { padding-inline-end: 10px; }
+.msg-row.out .msg-thread-btn { padding-inline-start: 10px; }
+/* The bubble's bottom corner facing the disc goes sharp too, matching the
+   disc's own sharp corner so the pair reads as attached. Stickers have no
+   bubble fill, so they keep their shape. */
+.msg-row.has-thread:not(.out) .bubble:not(.sticker) { border-end-end-radius: 0; }
+.msg-row.has-thread.out .bubble:not(.sticker) { border-end-start-radius: 0; }
 .msg-thread-btn:focus-visible { outline: none; }
 .msg-thread-btn:focus-visible::before { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
@@ -1811,7 +1842,7 @@ html[data-theme="brutal"] .msg-row.out .reaction-chip-note { color: var(--nb-mai
 .msg-react-note {
   width: 100%; box-sizing: border-box;
   font: inherit; font-size: 13px; color: var(--text);
-  background: var(--bg-input); border: 1px solid var(--border);
+  background: var(--bg-hover); border: 1px solid var(--border);
   border-radius: 8px; padding: 6px 10px; outline: none;
 }
 .msg-react-note:focus { border-color: var(--accent); }
@@ -2022,7 +2053,7 @@ html[data-theme="brutal"] .msg-row.out .reaction-chip-note { color: var(--nb-mai
 .media-preview .icon-btn { margin-left: auto; }
 /* Velta Dash pre-send route (#470): which way the attachment will go.
    Same tokens as .media-preview-name / .xfer-state (AA on the composer). */
-.media-route { font-size: var(--fs-2); color: var(--text-dim); max-width: 100%; }
+.media-route { font-size: 12.5px; color: var(--text-dim); max-width: 100%; }
 .media-route[data-route="blocked"] { color: var(--text); font-weight: 600; }
 /* Busy ring for every Dash wait (#470): the route check and the offer in the
    composer, waiting for the sender / fetching on a received card, and Send
@@ -2468,7 +2499,7 @@ velta-chat-head.prism-head .cht-status.online { color: #f4f4f4; }
   box-shadow: 0 0 0 2px var(--bg-sidebar), 0 0 0 4px var(--text);
 }
 .ca-swatch input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 5px; }
-.ca-custom { background: var(--ca-rainbow); } /* set from PRESETS in ui.js */
+.ca-custom { background: var(--ca-rainbow, var(--accent)); } /* set from PRESETS in ui.js */
 .ca-custom input[type="color"] {
   -webkit-appearance: none; appearance: none; position: absolute; inset: 4px;
   width: calc(100% - 8px); height: calc(100% - 8px); padding: 0; margin: 0;
@@ -4299,8 +4330,23 @@ html[data-theme="brutal"] .bar-btn.bar-accent {
 .relay-off-chip {
   display: inline-block; margin-inline-start: 4px; padding: 1px 8px;
   border-radius: 999px; border: 1px solid var(--border);
-  color: var(--muted); font-size: 11px; vertical-align: middle;
+  color: var(--text-dim); font-size: 11px; vertical-align: middle;
 }
+.relay-pool-chip {
+  display: inline-block; margin-inline-start: 4px; padding: 1px 8px;
+  border-radius: 999px; border: 1px solid var(--border);
+  background: var(--bg-hover); color: var(--text-dim);
+  font-size: 11px; font-weight: 500; vertical-align: middle;
+}
+.relay-pool-chip[data-role="active"] {
+  border-color: var(--status-ok); color: var(--text);
+}
+.relay-section-hdr {
+  margin: 10px 0 4px; font-size: 11.5px; font-weight: 600;
+  letter-spacing: .02em; text-transform: uppercase;
+  color: var(--text-dim);
+}
+.relay-section-hdr:first-child { margin-top: 0; }
 .relay-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .relay-addr { font-weight: 600; overflow-wrap: anywhere; }
 .relay-sending { font-weight: 400; opacity: .75; }
@@ -4367,7 +4413,7 @@ html[data-theme="brutal"] .bar-btn.bar-accent {
 .member-search .text-field { flex: 1; min-width: 0; }
 .member-scroll { position: relative; }
 .member-row { display: flex; align-items: center; gap: 10px; padding: 0 6px; box-sizing: border-box; cursor: pointer; border-radius: 8px; }
-.member-row:hover { background: var(--hover); }
+.member-row:hover { background: var(--bg-hover); }
 .member-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .member-row velta-avatar { flex: 0 0 auto; }
 .member-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }

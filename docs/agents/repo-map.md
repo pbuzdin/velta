@@ -24,8 +24,9 @@ The full annotated tree from AGENTS.md §2, per-file notes included (AGENTS.md k
 │   │   ├── diagnostics.js    # diagnostics chat store, level filter, velta://diagnostics share link, shared console-style row renderer
 │   │   ├── invites.js        # invite-link registry (mirror domains), parsing, short-link expansion, invite cards, settings modal
 │   │   ├── invite-cards.js   # in-chat invite cards (chat/group/relay/WS-proxy/SOCKS5 links) + native relay-invite signup in Add account — docs/invite-cards.md
-│   │   ├── icons.js          # shared inline SVG icon set (outline, stroke 2, round caps, aria-hidden); every UI icon comes from here; drawer icons have no fills (dots = zero-length round-cap strokes, `h.01`), invite = qr glyph; only the Velta Loop brand mark (LOOP_SVG) is filled — tests/icons.test.mjs
+│   │   ├── icons.js          # shared inline SVG set P/ICON (90 canonical glyphs after #1027–#1035; outline default, aria-hidden; drawer icons pure outline); invite = qr (shared Biticon MIT 16-rect glyph); LOOP_SVG/DASH_SVG filled brand marks outside P, data-icon="loop"/"dash" hydrate to them; pruned aliases test-banned — tests/icons.test.mjs
 │   │   ├── qr-encode.js      # QR encoder with optimal numeric/alphanumeric/byte segmentation (smaller codes for every QR shown)
+│   │   ├── lan-transfer-send.js # LAN 6-digit profile copy sender pure models: lanBannerModel (connecting/confirm/waiting-peer/sending/done/error), lanNearbySummary; persistent card keeps code mounted, explicit Done/Try again (#1005)
 │   │   ├── local-chat.js     # local chat core adapter: Proxy interceptor for p2p:<peerId> chats, media transfers/progress, offline queue + auto-flush (see 5.4 / conventions)
 │   │   ├── iroh-xfer.js      # #470 Velta Dash ("Dash", internal name xfer) — automatic iroh file transfer policy: >6 MB 1:1 attachments to contacts that announced Chat-Velta-Xfer (core #31) → ticket card (VXFER1:), own or the sender's chatmail relay (never n0), 22 MiB email cap, pre-send route (planRoute), persisted pending offers + sweep (expired → email), resend-by-email rules; engine is src-tauri/src/xfer.rs
 │   │   ├── iroh-xfer-ui.js   # #470 Velta Dash glue (header badge + explainer live in app.js): composer route + pre-send planSend/xfer_health, capability echo (empty reaction), file card render/state (waiting/progress/retry/too-large), core-event handling, PWA auto-ask, own-device ask via Saved Messages
@@ -110,7 +111,7 @@ The full annotated tree from AGENTS.md §2, per-file notes included (AGENTS.md k
 │       ├── src/
 │       │   ├── lib.rs        # Tauri commands + Android in-process core (Windows sidecar lives in sidecar.rs)
 │       │   ├── sidecar.rs    # Windows/macOS rpc-server spawn + stdout JSON-RPC routing (#201/#205)
-│       │   ├── push.rs       # UnifiedPush JNI: endpoint, wakeup, registrationFailed in status() (#204/#205)
+│       │   ├── push.rs       # UnifiedPush JNI: endpoint, PushFetchJob pushFetchBlocking/stopFetch, registrationFailed in status() (#204/#205, #999)
 │       │   ├── db_key.rs     # DEK custody, startup prepare (converts plaintext DBs pre-sidecar), legacy standard marker upgrade (#178/#916)
 │       │   ├── standard_migration.rs # legacy cutover sweep & recovery (#889); convert-to-standard retired at command level (#916)
 │       │   ├── win_hello.rs  # Windows Hello KeyCredentialManager DEK wrap (Windows only)
@@ -172,6 +173,7 @@ The full annotated tree from AGENTS.md §2, per-file notes included (AGENTS.md k
 ├── scripts/verify-pwa-dist.mjs   # PWA dist rig: 10 checks (boot, OPFS persist incl. sqlite/, SW, identity-backup surface)
 └── tools/                    # build-builtin-xdc.mjs (app/builtin/*.xdc from app/webxdc/*), icon generation, WSL APK build/sign helpers,
                               serve-dev.py (no-cache static server for app/)
+                              rpc-screen-trace.mjs (round-trip/byte/parse-ms tracer, #799 results in docs/json-rpc-contract.md, #1013)
                               bump.mjs (the one version bump), deploy-ws-proxy.sh (one-command server deploy:
                               docs/deploy-pwa-websocket-proxy.md; has `invite NAME --uses N`, revoke)
 ```
@@ -179,3 +181,11 @@ The full annotated tree from AGENTS.md §2, per-file notes included (AGENTS.md k
 Not tracked (local runtime/build artifacts): `accounts/` (local core account
 databases), `*.apk` builds, `signing/*.keystore`.
 
+## Root AGENTS §2 package tree lines (verbatim)
+
+```
+├── packages/db-key-core/     # velta-dbkey: plaintext↔SQLCipher prepare/convert/rollback, raw storage-mode marker (#178; one VeltaEncrypted mode since #916)
+├── packages/velta-cli/       # velta: CLI + TUI linking the vendored core and db-key-core in-process (#928); optional --features graphics; own Cargo.lock; default profile dir org.velta.cli (own CLI keyring service; desktop profile only via --desktop-profile/--data-dir, never by default); QR/LAN 6-digit PIN transfer from the phone; update check reads versions.txt first (releases API fallback), `velta update --rollback` restores `<exe>.prev`; CI velta-cli.yml (PR tests + packager smoke test; master/tag builds; cli-v* tag GitHub Releases + package archives/.debs — flags pinned per tag class with a post-publish gate, never claim the repo Latest); README = install, usage and security
+```
+
+New agent topic files from 2026-12-28 AGENTS restructure: `docs/agents/quilt-ops.md` (per-op quilt table + core Rust rules/module map), `docs/agents/security-model.md` (DEK/custody/CSP/webxdc full security text), `docs/agents/design-rules.md` (full §6.4 visual rules), `velta-kmp/docs/agent-ui.md`, `velta-kmp/docs/agent-protocol.md`, `velta-kmp/docs/agent-layout.md` (KMP UI/protocol/layout prose moved from `velta-kmp/AGENTS.md`).

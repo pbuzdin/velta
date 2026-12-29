@@ -385,3 +385,198 @@ has no provides or conflicts entries. Windows, macOS and Android are unchanged.
 **AppImage on Ubuntu 22.04 (#797, unreleased v1.5.15):** the AppImage bundles Debian 12's Pango 1.50.12, which needs HarfBuzz 4 or newer, but linuxdeploy's excludelist leaves `libharfbuzz.so.0` to the host and Ubuntu 22.04 ships 2.7.4, so the app exited with `undefined symbol: hb_ot_layout_get_horizontal_baseline_tag_for_script` before any window. `tauri.linux.conf.json` now adds Debian 12's `libharfbuzz.so.0` to the AppImage through `bundle.linux.appimage.files` (the .deb is unchanged), the workflow checks the library is inside, and an `appimage-smoke` job on `ubuntu-22.04` launches the AppImage offline (`unshare -rn`) under Xvfb and requires a visible "Velta" window within 30 s (`tools/appimage-smoke.sh`). The smoke job is skipped on master warm runs.
 
 <!-- ASTRYX:START -->
+
+---
+
+## Velta PWA section (from root AGENTS §4.2)
+
+Moved verbatim from root AGENTS.md on 2026-12-28 during the AGENTS budget restructure (relative links adjusted for docs/agents/).
+
+### 4.2 Velta PWA (`app/`)
+
+```bash
+node --test tests/**/*.test.mjs  # complete JS suite; required by tests.yml
+node scripts/e2e-smoke.mjs     # real Chromium: demo boot/open/send/no JS errors
+```
+
+**PR auto-update bot (`.github/workflows/auto-update-prs.yml`, `tools/pr-auto-update.mjs`).**
+When master changes `main.css`, `icons.js`, `app/locales/**` or `gen-*` tools, it merges
+`origin/master` into open non-draft PRs authored by `app/veltarus` or labelled
+`auto-update` (label is repo-managed; human PRs can also be updated via Actions →
+auto-update-prs → Run workflow with a PR number). It pushes only when conflicts are
+limited to the six generated outputs (`docs/design-*.html`, `VeltaTokens.kt`,
+`VeltaIcons.kt`, `LangRu.kt`, `LangFr.kt`) and `app/locales/*.json`: locales are
+3-way merged per key (conflicting edits on the same key abort), all five generators
+re-run, and a merge commit is pushed with the Veltarus app token (so CI runs).
+Never force-pushes, never resolves source conflicts or modify/delete conflicts,
+never touches clean merges or fork branches. Tests: `tests/pr-auto-update.test.mjs`.
+
+For the browser smoke, run `npm ci` in `scripts/` and
+`npx --prefix scripts playwright install chromium` once. CI also runs both
+commands on every PR and on master. Keep source-text guards for native/quilt
+contracts, but prefer behavioral coverage for concurrency and security logic.
+
+There is **no build step** for the PWA. Open `app/index.html` directly in a
+browser, or serve `app/` from any static web server. The app will use the mock
+core unless a real backend is reachable. That also makes it the fastest
+renderer smoke test: serve `app/` over plain http, and full UI flows are
+drivable in demo mode (no Tauri build needed). The wasm mail dist is
+§4.2.1; self-hosting it is `docs/pwa-self-host.md`. Demo mode here is
+only the UI smoke test. **KEEP:** every new
+`rpc-core.js` method needs a `mock-core.js` counterpart or demo mode throws
+"not a function" the moment the UI touches it. Demo honesty (1.4.52, #53; demo image attachments are SVG data URIs pinned by `tests/mock-images.test.mjs` — #74;
+MDN arrival added 1.4.53, #59): MockCore never *invents* read receipts —
+own messages rest at `delivered` (1:1 fixture history reads as `read`), the
+double tick needs an MDN, and a 1:1 peer returns one a few seconds after a
+send (groups never do) — and `sendMessage`/`resendMessage` emit
+`send-activity` like the real core so the relay line dashes and detail-chip
+envelope work in the demo (demo *mode* itself still suppresses both marks:
+no relay configured, nothing sends through one).
+
+The service worker was dead by design for the plain `app/` tree and stays
+dead there: boot unregisters every registration (app.js, near the PWA
+comment — cache-first SWs kept serving stale JS across upgrades), and
+`app/sw.js` shipped dead weight for years before deletion (#48). The C4 PWA
+**dist** is the exception: it generates its own versioned precache SW
+(`scripts/build-pwa.mjs`), and boot's unregister sweep skips the dist
+(`window.VELTA_PWA` gate) — there the SW is the update mechanism, not a
+staleness hazard. Don't re-introduce a SW into `app/` itself.
+Startup script loads (#48): `ui-scale.js` and
+`boot-net.js` stay parser-blocking on purpose (pre-paint scale, early error
+banner); `vendor/virtual-scroller.js` is `defer` — module scripts run after
+deferred scripts, so the global class exists before `new VirtualScroller`.
+`mock-core.js` must stay out of the prod import graph: transport dynamic-
+imports the demo core, and prod modules take the shared helpers from
+`format.js` (mock-core re-exports them for demo mode and tests).
+
+Deep build recipes (PWA dist build+verify 4.2.1, Windows sidecar rebuild 4.3.1, macOS test build 4.3.2, local Android APK in WSL 4.3.3, Linux .deb #291) moved verbatim to [docs/agents/build-recipes.md](build-recipes.md).
+
+---
+
+## Tauri build, ACL and Material exclusions (from root AGENTS §4.3 / §4.3.4)
+
+Moved verbatim from root AGENTS.md on 2026-12-28 during the AGENTS budget restructure (relative links adjusted for docs/agents/). One stale Cargo git-pin note corrected inline (marked).
+
+### 4.3 Tauri desktop/Android app (`velta-app/`)
+
+```bash
+cd velta-app
+
+# Desktop dev run
+cargo tauri dev
+
+# Build Windows installer
+cargo tauri build
+
+# Android (requires Android SDK/NDK)
+cargo tauri android init
+cargo tauri android dev
+cargo tauri android build
+```
+
+KEEP (asset staleness trap): the debug exe embeds `app/` at compile time via
+`generate_context!`, and neither `touch tauri.conf.json` nor
+`touch src/lib.rs` reliably re-embeds changed renderer assets — after
+editing `app/`, force the rebuild with `cargo clean -p velta-app` before
+`cargo tauri build --debug --no-bundle`, then relaunch. Verify from the
+running app with `fetch('js/mock-core.js', {cache:'reload'})` (paths are
+relative to the `tauri.localhost` root — `fetch('mock-core.js')` 404s and
+fakes a "stale build" verdict). The running exe serves `http://tauri.localhost`
+embedded assets only — a leftover static dev server on the devUrl port
+(1430) is NEVER consulted by current binaries; a stale module + fresh bytes
+confusion means the page is loading embedded assets, not your server.
+
+Desktop `cargo check`/`build` of this crate runs **natively on Windows only** —
+the WSL sandbox lacks the GTK/gobject dev libraries (pkg-config `gobject-2.0`
+failure); see §11 "Build environment".
+
+**Never build the Android APK with `velta-app/src-tauri/binaries/` present.**
+That directory holds the Windows sidecar staged for the desktop installer
+(README "Build locally"); `tauri.conf.json` lists it under `bundle.resources`,
+and Tauri packages resources verbatim into every target — including the APK's
+`assets/` (+22 MB of useless Windows PE; 68 MB APK instead of ~45 MB). The
+`tools/wsl-android-build*.sh` scripts delete the directory as a guard; if you
+build by hand, remove it first.
+
+**Capabilities need explicit `platforms` scoping.** A capabilities file
+without a `platforms` field applies to ALL platforms, and tauri-build
+validates each capability's permissions against the plugin manifests of the
+target being built — `updater:default`/`process:allow-restart` live in
+desktop-only dependency crates, so the Android build died with
+"Permission updater:default not found" (cost the first v1.4.20 release run).
+**fs plugin access is scope-gated (V-07/#65, narrowed in #745):**
+the capability files carry `fs:deny-default` + `fs:allow-read-file` (no
+static scope) + `fs:allow-write-file` scoped to `$APPLOCALDATA/uploads/*` —
+NO `fs:default` (it grants recursive reads of every app dir), NO
+`fs:scope-applocaldata-recursive`, NO `fs:read-all`/`fs:write-all`. Page
+script can never read the account DBs or key wraps through the fs plugin. The
+only reads are user picks: the renderer calls `allow_picked_path` (lib.rs)
+right after a pick, which adds that path to the plugin's runtime scope
+(`tauri_plugin_fs::FsExt`) only with `picked::user_pick` evidence (dialog
+pick, drop, or OS "Open with") — never just because it sits in app data.
+Writes go exclusively to
+`resolve_upload_path` targets under `AppLocalData/uploads/`, whose filename
+argument is reduced to its final component (traversal guard). New file
+flows must follow this pattern — do not re-add `*-all` permissions or a
+recursive app-data scope; `tests/fs-scope-capabilities.test.mjs` pins it.
+`withGlobalTauri` stays on: ~50 call sites use `window.__TAURI__` (event,
+notification, app), and `__TAURI_INTERNALS__.invoke` exists regardless, so
+turning it off would not shrink what injected script can call.
+Rule: desktop-only permissions stay in a file pinned to
+`"platforms": ["linux", "macOS", "windows"]` (`capabilities/default.json`),
+mobile-only ones in `mobile.json` (`android`/`iOS`); shared ones may repeat
+in both.
+
+**Every capability also needs `windows` targeting.** The runtime matches a
+capability against a webview label; a file without `windows` matches NONE.
+Mobile rode on `default.json`'s implicit-everywhere `windows: ["main"]` until
+the platforms pinning above removed it from Android — `mobile.json` then
+matched no webview, every plugin command was denied ("Command
+plugin:event|listen not allowed by ACL"), core init failed and the app fell
+back to demo mode with no accounts (broke 1.4.21–1.4.22, fixed 67d2e0e /
+v1.4.23). `mobile.json` now carries `"windows": ["main"]`. Diagnose runtime
+ACL denials from the BUILD output, not the sources: read the resolved
+`capabilities.json` under `target/<target>/release/build/velta-app-*/out/`
+and check identifier + platforms + windows for the platform you build.
+
+Related dead code (1.4.23 audit): `transport.js` probes
+`window.VeltaBridge` for an "android-webview" transport that nothing
+injects — Android has always bootstrapped through the `tauri` transport
+(`event.listen` in its `setReceiver` is the first thing an ACL break
+kills). Remove or wire the probe deliberately before trusting it.
+
+**A stale desktop debug app blocks local builds.** `velta-app.exe` left
+running (with its `deltachat-rpc-server.exe` sidecar) makes tauri-build fail
+with "os error 32 ... used by another process" — kill both before
+`cargo check`/`tauri build`.
+
+Note (corrected 2026-12-28 — old git-pin note was stale): `velta-app/src-tauri/Cargo.toml` uses local `path` deps (`deltachat-jsonrpc = { path = "../../core/deltachat-jsonrpc" }` for Android target and `deltachat = { path = "../../core" }`), not a git pin.
+
+### 4.3.4 No Material Components in the APK (`veltaKeepMaterial`)
+
+The Tauri APK ships without `com.google.android.material` (merged from the
+tested `test/no-material` branch). In `gen/android/app/`:
+
+- `build.gradle.kts` no longer declares `material`, and a
+  `configurations.all { exclude(group = "com.google.android.material") }`
+  rule strips the copy that `tauri-android`, `tauri-plugin-fs`,
+  `-dialog`, `-deep-link`, `-notification` pull in transitively (library
+  modules still compile against it; only the app APK drops it).
+- `themes.xml` (day + night) parent `Theme.AppCompat.DayNight.NoActionBar`.
+- `activity_main.xml` (unused template) is a `FrameLayout`, not
+  ConstraintLayout (that came in via Material).
+- Caveat: `tauri-plugin-dialog`'s `showMessageDialog`
+  (`MaterialAlertDialogBuilder`) would crash. JS only uses
+  `plugin:dialog|open`/`save` and capabilities grant only those; do not
+  call `message`/`ask`/`confirm` from the dialog plugin on Android.
+- Opt-out: `-PveltaKeepMaterial=true` keeps Material in the APK
+  (e.g. to bisect a regression).
+- `-PveltaAppIdSuffix=.foo` gives a local side-by-side `org.velta.foo`
+  build; the default is empty, so default/release builds stay `org.velta`
+  with label "Velta". CI side-by-side builds (PR #133) patch
+  `applicationId`/`strings.xml` in the workflow instead: `build-android.yml`
+  `workflow_dispatch` input `side_by_side` (default true for manual runs)
+  builds `org.velta.test` / "Velta Test" (artifact `velta-android-test`);
+  tag/release builds always stay `org.velta`. On master since PR #133.
+- These files are `cargo tauri android init` output: re-running init
+  reverts all of this — re-apply after any re-init.

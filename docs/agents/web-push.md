@@ -114,6 +114,22 @@ talks to Google.
   before the lock is released. If the system stops the job early,
   `onStopJob` calls JNI `stopFetch` (`Accounts::stop_background_fetch`),
   interrupts the worker and asks for a reschedule.
+- **KMP UnifiedPush push wake-up (`velta-kmp`, separate code path since
+  #998)** — same concept, DIFFERENT `PushFetchJob` class: KMP's is
+  `org.velta.kmp.core.PushFetchJob` (`velta-kmp/.../androidMain/kotlin/org/velta/kmp/core/PushFetchJob.kt`,
+  also job id `0x564E`, in package `org.velta.kmp` rather than `org.velta`).
+  `push/VeltaPushService.onMessage` schedules it instead of launching
+  `AppModel.catchUpFetch` on the model scope and returning. Each pass runs
+  `model.catchUpFetch("push", push = true)` — `push = true` bypasses
+  `catchUpDecision` `SkipOff`, so "Use background connection" off no longer
+  drops KMP push fetches (periodic wakes still skip `SkipOff`; wakes still
+  skip while `uiVisible` or locked). Passes are bounded per pass by
+  `BackgroundPolicy.JOB_MAX_MS` (`withTimeoutOrNull`), coalesce `rerunRequested`
+  into up to `MAX_PASSES` (3) passes, linger `FETCH_NOTIFY_GRACE_MS` (1.5 s)
+  after a successful fetch so notifications post, and finish with
+  `jobFinished(params, false)`; `onStopJob` cancels and returns `true` for
+  reschedule. Details and settings mapping in `velta-kmp/AGENTS.md`
+  ("Use background connection" paragraph).
 - **Core surface** — the vendored core already exposed everything needed
   (`set_push_device_token`, `background_fetch`/`stop_background_fetch` in
   core + JSON-RPC); the shell calls the accounts Arc directly via the

@@ -1,0 +1,227 @@
+# KMP agent protocol, RPC and storage facts (moved from velka-kmp/AGENTS.md)
+
+Moved verbatim on 2026-12-28 during AGENTS budget restructure. Originally
+verified against vendored core 2.69.0; repo core is now 2.73.0 — re-check
+version-sensitive entries against `core/` before relying on them.
+
+## Protocol facts (verified against vendored core 2.69.0)
+
+- Chat-list wire extras decoded since #329: `ChatListItem.chat_type`
+  (PascalCase "Single"/"Group"/"Mailinglist"/"OutBroadcast"/"InBroadcast"),
+  `summary_status` (18-28 = outgoing), `last_message_type` (media preview
+  prefixes), `dm_chat_contact` (known-contacts + bots). `ContactObject`
+  carries camelCase `isBot`. `get_chatlist_entries` listFlags=1 is
+  DC_GCL_ARCHIVED_ONLY (constants.rs:53 — the web passes 1 for its
+  Archived tab). `get_chat_securejoin_qr_code_svg(acct, chatId|null)`
+  returns `[code, svg]` — the code IS the canonical invite link.
+- Creation RPCs (web rpc-core createChat): single = `create_chat_by_contact_id`,
+  group = `create_group_chat(acct, name, false)` + `add_contact_to_chat`
+  loop, admin group = `create_group_with_admin` (#177), channel
+  = `create_broadcast(acct, name)`. The core's `CallEnded{msg_id, chat_id}`
+  event feeds the local call log.
+- `get_system_info` → map; version key is **`deltachat_core_version`**.
+- Responses carry `"jsonrpc":"2.0"`; errors are `{"id","error":{"code","message"}}`.
+- Events = **long-poll `get_next_event_batch`** (#357). One response is
+  every event already queued, oldest first; each is forwarded in order.
+  An empty batch waits 250 ms and is not a failure. The poll carries a
+  30 s budget (#259 step 7 — a wedged core that keeps the socket open
+  must not hang the loop behind a live FGS); five consecutive failures
+  stop the loop and fire `onStopped` → the model's `onCoreDead`
+  self-heal reconnect, the same path a dead transport takes.
+- Persistence = the accounts dir (`DC_ACCOUNTS_PATH`): `get_all_account_ids`,
+  `get_account_info` kind `"Configured"` / `"Unconfigured"` (no `isConfigured`
+  on the wire; that field is fixture-only). The core's selected account
+  persists across restarts. Resume of a configured account calls
+  `select_account` and then mail IO (`start_io_for_all_accounts`, or
+  `start_io` when `velta-sync-only-active` is `"1"`). An unconfigured-only
+  account stays on Login and does not select or start IO. `get_all_accounts` returns every Account in one call;
+  `add_account` auto-selects the new account.
+- `RpcClient.call` bounds ordinary RPCs at 30s by default
+  (`RpcException(method, code -2)` names the METHOD, not `id=N`);
+  long-running calls opt out with `timeoutMs = null`:
+  `add_transport_from_qr`, `add_transport`, `secure_join`,
+  `background_fetch` (long-poll with its own timeout parameter),
+  `provide_backup`, `get_backup_qr`, `get_backup`, `import_backup`,
+  `export_backup`. `delete_transport` uses the default budget.
+  `pending` is a `ConcurrentHashMap`: `failAll` snapshots it from
+  `close()` without the registration mutex (the audit's race), and a
+  call completing concurrently cannot corrupt the snapshot.
+  The shim IS restartable in-process (`startCoreOnce`/`stopCoreOnce`):
+  on a dead client the model drops to "core connection lost" and
+  reconnects. A second `startCore` while the session is serving is
+  refused (one Accounts on the dir). `transport.close()` does not stop
+  the core; `stopCore` does. The next start joins the previous worker.
+- Modern write path is draft-based:
+  `misc_set_draft(accountId, chatId, text?, file?, filename?, quotedMessageId?, viewType?)`
+  → `misc_send_draft(accountId, chatId)`; `get_draft`/`remove_draft` alongside.
+  The core dedups attachment files into its blobdir itself
+  (`set_file_and_deduplicate`) — never copy blobs client-side.
+- `send_reaction(accountId, messageId, [emoji])` (re-send toggles off).
+- Connection lifecycle (N2): a transport exit makes `RpcClient` fail all
+  in-flight calls, mark itself dead (post-death `call()` throws instantly)
+  and fire `onDead` — but a deliberate `close()` never counts as death.
+  `AppModel.onCoreDead` drops the UI to "core connection lost" and retries
+  once after 2 s. `RpcShim.startCoreOnce` reuses the running session:
+  each JNI `startCore` would spawn a second core on the same accounts dir.
+  The client talks through `JniRpcTransport` (`sendLine` /
+  `onNativeLine`). Velta Loop is a second JNI channel on the same shim
+  (`startLoop` / `sendLoopLine` / `onLoopLine`); it binds only when
+  `velta-p2p` is `"1"`. Desktop `loopAvailable()` is false, so the
+  switch does not turn on there. There is no listening port and no auth token (#357) —
+  a second process has no socket to open. Pinned by the shim's
+  `cargo test` (`session_answers_get_system_info_without_a_socket`,
+  `send_line_without_a_session_fails`). Unexpected exit calls
+  `onNativeExit`, which clears `running` so the retry starts a new
+  session. A deliberate `close()` only detaches the listener.
+- Message-event bursts are coalesced: `MsgsChanged`/`IncomingMsg`/
+  `MsgsNoticed`/`MsgDelivered` mark chats dirty and flush ONE list/chat
+  reload 200 ms after the burst started (the model scope is
+  Dispatchers.Default → the dirty set is lock-guarded).
+- `add_transport_from_qr` on a domain that ALREADY has a transport: the
+  join flow SKIPS entirely (no delete, no add — straight to the chat
+  list; the strip re-colors as confirmation). The earlier delete-then-
+  re-add design could kill a working account's only transport if the
+  add failed. The core caps transports per account; a "maximum number
+  of relays (5)" error routes to the Relays screen (`relaysNotice`).
+- Invites: `check_qr(accountId, qr)` parses OFFLINE — kind-tagged oneOf
+  ("text" for garbage, "account"+domain for `DCACCOUNT:` invites,
+  "askVerifyContact/Group/Broadcast" for secure-join); `secure_join` needs io;
+  `add_transport_from_qr` onboards relays. In-message invite LINKS go
+  through `parseInviteLink` first (invites.js port): it returns the
+  CANONICAL `https://i.delta.chat/#<fp><payload>` — the core only parses
+  that scheme, so mirror hosts (velta.cc, i.gluek.info) MUST be
+  normalized before check/secure-join, and both forms require the final
+  40-hex fingerprint. Percent-decoding is percent-ONLY ('+' stays
+  literal; java.net.URLDecoder is both crashy on `%zz` and wrong).
+  md-link `[label](invite)` renders a plain anchor (secure-join cards are
+  bare-URL-only, web markdown.js); the bubble tap handler intercepts
+  invite hrefs (bindInviteInterception parity). A strict relay invite
+  (`https://<host>/i/<token>`, not `claim`) and a `velta://proxy` link
+  become chips with a card under the text (`ui/InviteCards.kt`,
+  `app/js/invite-cards.js`). Nothing is applied until the confirm.
+  A relay confirm creates an account (claim, then configure) and does
+  not skip the failure path back to the previous account. A proxy
+  confirm calls the existing `applyProxyLink` (one URL on every
+  account). `velta://ws` stays plain text — this client has no
+  WebSocket transport. `http://` and a short token stay ordinary links.
+- Relays: `list_transports` → Vec<EnteredLoginParam> (sending transport
+  first, #164), `get_server_metadata` → map addr→metadata (#168),
+  `delete_transport(addr)`, `list_transport_states`, and
+  `set_transport_enabled` (#189). The Relays screen marks `· sending`
+  and `off`. Use for sending writes `ui.velta.send_transport` (and
+  `configured_addr` when the core still accepts that key). Stop using for
+  sending moves the pin to another relay. Enable and Disable need no
+  confirm. Remove clears the pin when it names that address. A missing
+  state list treats every relay as enabled. Every relay paused shows a
+  banner. The one relay that is already sending offers only Disable and
+  Remove. The chat-list strip still owns the failover line and the C3 `W`
+  probe; the card does not.
+- Push: `set_push_device_token` is on the JSON-RPC surface (#225 — the
+  pre-dispatch shim intercept is gone, the desktop sidecar answers it too).
+  Token = `webpush:<url>|<pubKey>|<auth>`; `background_fetch(timeout_s)`
+  IS on JSON-RPC. End-to-end push still needs the relay side
+  (PLAN-UNIFIEDPUSH.MD items 1–3).
+- Invites/QR: `check_qr(accountId, qr)` parses OFFLINE — kind oneOf
+  ("text" for garbage, "account"+domain for `DCACCOUNT:`,
+  "askVerifyContact/Group/Broadcast" for secure-join). The KMP scan flow
+  hands the decoded payload straight to the model (no ActivityResult).
+- App lock (phase-4 port): the gate is the `dbkey.bio` FILE itself —
+  `VeltaLock.on()` is `bioFile.exists()` (the pref flag is a mirror,
+  flipped before the plain wrap is removed; #259 step 3) → cold start
+  refuses the core (`getOrCreateDek` returns null); the DEK lives in an
+  auth-window wrap (`dbkey.bio`, 30 s Keystore validity after a prompt);
+  unlock = prompt → `unlockDek` inside the window →
+  `spawnRpcServerWithKey(dir, dek)`.
+  Android also wraps that same running DEK under an app-lock PIN
+  (`dbkey.pin.wrap`, `PinWrap`, the Tauri `db_key.rs` VLTDW file:
+  Argon2id 64 MiB, t=3, p=1, then AES-256-GCM). Six or more characters.
+  A wrong PIN bumps the clear-text counter (not in the AAD) and the
+  backoff is 1s, 2s, 4s, … capped at 30s. Changing the PIN needs the
+  current one. Clearing it writes the plain wrap back only when the
+  biometric lock is off; when that lock is on, the bio wrap stays the
+  other root. `getOrCreateDek` returns null while the PIN file exists
+  and must not mint a key. Set PIN only from the key the running core
+  already uses (`liveDek`); a keyless core returns `no-key`. Desktop
+  `appPinSupported()` is false — do not encrypt `~/.velta-kmp/accounts`.
+  No Windows Hello. Do not "fix" `VeltaKeystore.hex()`: both nibbles
+  use the high nibble, and databases already open with that string.
+  The PIN unwrap must return that same string. #334 step 4: the prompt's authenticators
+  come from `LockPolicy.authenticators(sdk)` and never accept less than the
+  key (STRONG | DEVICE_CREDENTIAL; API 28-29 STRONG + Cancel button) — the
+  old BIOMETRIC_WEAK prompt passed face unlock that the key then refused.
+  Failures go to `AppModel.lockError` (lock screen + lock row). Auto-lock =
+  stable's "Lock when hidden" (`velta-autolock-mins`, 0/1/5/15, default
+  off), wall-clock timestamp on stop, compared on start; `lockNow` saves
+  the draft, stops the core and clears list/message state. The sync
+  service is `remoteMessaging` like stable's CoreService (dataSync has the
+  Android 15 6 h/day cap); `onTimeout` stops it cleanly as a guard.
+- Database encryption + migration (#259 step 2): the DEK reaches the core
+  as `VELTA_DB_KEY` (core patch #178 opens with it and never falls back). Before
+  that, `start_core` runs `db_key::prepare` — a port of the shell's
+  `db_key.rs`: each `<account>/dc.db` is classified (plain / ours /
+  foreign), plaintext ones convert (`wal_checkpoint` → `sqlcipher_export`
+  → integrity + user_version + row-count verify → swap, then the new
+  encrypted copy is re-opened and verified (quick_check + row counts +
+  identity) on the same boot and `dc.db.plain.bak` is deleted right away,
+  #916; `dc.db.verifying` marks a swap not yet verified for crash recovery),
+  interrupted swaps restore the backup, and a failed migration with
+  nothing already encrypted runs the session KEYLESS instead of
+  stranding the tree (retry next boot). No OS/cloud backup:
+  `allowBackup=false` + `fullBackupContent=false` +
+  `dataExtractionRules` (Tauri parity) — plaintext blobdir media must
+  not ride a backup, and a restored DB without its wrap would brick.
+- Storage mode (#916): **Android has one live storage mode — `VeltaEncrypted` (SQLCipher + VLTA)**; `standard` plaintext storage is retired as a destination and never booted keyless on a keyed platform. The menu row "Privacy & security…" opens `Screen.Storage`. Android keeps `velta-storage-mode` in `filesDir`, beside `accounts/` (`storageConvertSupported()` is `false` and `showStorageConvert` is `false`, and `AppModel.convertToStandardStorage` refuses, so Convert-to-standard cannot run). A leftover `standard` marker on a complete tree resolves to `StorageBoot.Keyed` and `CorePlatform.ensureEncryptedStorageModeForBoot()` rewrites it to `velta-encrypted` before key selection; `getOrCreateDek` supplies/creates the DEK and the shim's existing pre-open `db_key::prepare` (`velta-kmp/native/rpc-shim/src/lib.rs` `start_core`) converts every plaintext DB via `sqlcipher_export` before `Accounts::new` runs — proven in place by `tests/plaintext_upgrade.rs`. `isAppLocked` no longer has a `standard` bypass, so leftover PIN/bio wraps still lock until unlock and `spawnRpcServerWithKey` passes their DEK (shim `prepare` converts any plaintext DBs with it). `showStorageOptIn` allows a leftover `standard` marker manually (`platformCan && mode == Standard`). Interrupted OLD cutover states still run their original recovery actions first (`RestoreConverting`, `ArchiveConverting`, `RestoreLegacy`); if `accounts.converting` could not be archived, the `standard` marker stays (`upgradesStorageMarker`) so the next boot retries instead of restoring the parked tree over the live one — keep those rules and `StorageRulesTest` cases intact. `velta-encrypted-legacy` archives from earlier converts are still listed on this screen and deleted only by explicit user action. Desktop KMP has no database key (`platform.storeSealing()` is `false`) and stays keyless; the screen opens without convert or opt-in. Back on this screen does not finish the activity. Rules: `core/StorageRules.kt`.
+- IncomingMsg events carry `chatId`/`msgId` (camelCase on current core;
+  AppModel also accepts `chat_id`/`msg_id`). Message cards use the tag
+  `velta:<accountId>:<chatId>` and an id in 40000..47999 (the old shared
+  id 1000 is still cancelled). A card is skipped for the on-screen chat,
+  for muted chats, and when that chat was opened or marked noticed while
+  the lookup was in flight. A headless service start marks the app
+  backgrounded before connect, so a resumed chat does not swallow the
+  card. Tap deep-opens via the MainActivity `accountId` + `chatId` extras.
+- Message timestamps on the RPC surface are unix SECONDS, not millis —
+formatTimestamp/formatDateHeader must use Instant.ofEpochSecond (reading
+them as millis rendered every day header as Jan 1970; TimestampTest
+guards it). ⚠️ THE ONE EXCEPTION: `ChatListItem.lastUpdated` is
+MILLISECONDS on the wire (web rpc-core.js:855 maps `lastTs` with that
+exact comment) — reading it as seconds rendered every chat-list stamp
+as "Feb 3, +58838" (FormatTimeTest guards the formatter side).
+- The chatlist summary `summaryText2` ALREADY embeds the media emoji
+(core summary.rs get_summary_text_ext, add_type_emoji — "📷 help",
+"📷 Image", "🎥 Video", "📎 file – text"; Gif/Sticker get none) —
+client previews must pass it through for media types, never re-prefix
+(one received photo rendered as "📷 📷 caption"; web rpc-core.js
+carries the same no-re-prefix rule).
+- Per-transport strip (web parseConnectivityHtml port, `ui/RelayStates.kt`):
+`get_connectivity_html` is the ONLY live per-transport source (🐴 ceiling
+noted on the web too — no per-transport JSON-RPC) — one `<li class="transport">`
+per relay with colored dots, worst dot wins, the SMTP dot OUTSIDE the list,
+the #79 `smtp-via` span. The #76 shell-side probe is `probeRelayReachable`
+expect/actual (jvmCommon: HTTPS GET 6 s — cast to **javax.net.ssl**, android.jar
+has no java.net.HttpsURLConnection), 60 s min gap, failing ≥10 min = offline
+grey, failing-while-green = unreachable amber. `ScriptedRpcTransport` answers
+`get_connectivity_html` with "" by default so scripted tests never hang the
+strip (an unscripted call would leave refreshRelayLine suspended forever).
+`get_config` defaults to JSON `null`: Accounts calls it for `proxy_url`,
+and an unscripted call hangs the same way. `get_reply_counts` defaults to
+`{}` and `get_reply_ids` to `[]`: every chat load asks, and a missing
+entry would sit until the 30 s timeout. `getConfig` returns null for
+JSON null — do not read `.content` first (`JsonNull.content` throws).
+- Invite-domain keys ride the web's localStorage names via CorePlatform.pref:
+`velta-invite-domain` (selected QR domain; "velta.cc" stores by REMOVING the
+key), builtin hosts = velta.cc / i.delta.chat / i.deltachat.id / i.gluek.info
+(web BUILTIN_HOSTS, invites.js:15). Extra hosts live in `ui/InviteSurface.kt`
+(`velta-invite-hosts`, Settings → Invite link domains; an empty list
+stores by removing the key). `recognizedExtraHosts` is what
+`parseInviteLink` consults. `deltachat.id/<name>` short links are fetched
+once (memory cache) and the first invite URL in the page is the card.
+Relay chips on the QR screen remain unported.
+- Message state numbers (core/src/message.rs): 10=InFresh, 13=InNoticed,
+  16=InSeen, 19=OutDraft, 20=OutPending, 24=OutFailed, 26=OutDelivered,
+  28=OutMdnRcvd. Wire casing: `MessageLoadResult` kind is **"message"**
+  (enum-level camelCase) — a PascalCase filter silently drops every real
+  message; `ChatListItemFetchResult` kinds ARE PascalCase ("ChatListItem").
+- The server exits when stdin reaches EOF (sidecar); the in-process shim has
+  no such trap. Probe a real binary with `(printf '...'; sleep 3) | binary` —
+  instant EOF skips the answer.
+- `--openrpc` prints the whole method spec — ground truth for signatures.
