@@ -68,6 +68,47 @@ try {
       } else {
         console.log('OK: memfs side channel roundtrip')
       }
+      // #1077: iroh-backed backup-transfer and WebXDC realtime RPCs are
+      // compile-gated out on wasm32 and must fail fast instead of hanging.
+      const gateResult = await page.evaluate(async () => {
+        const accountId = await window.rpc.request('add_account')
+        const results = []
+        const expectUnsupported = [
+          ['provide_backup', [accountId]],
+          ['get_backup_qr', [accountId]],
+          ['accept_backup', [accountId]],
+          ['get_accept_backup_qr', [accountId]],
+          ['get_accept_backup_qr_svg', [accountId]],
+          ['send_webxdc_realtime_advertisement', [accountId, 1]],
+          ['send_webxdc_realtime_data', [accountId, 1, [1, 2, 3]]],
+        ]
+        try {
+          for (const [method, params] of expectUnsupported) {
+            const t0 = performance.now()
+            try {
+              await window.rpc.request(method, params)
+              results.push({ method, ok: false, reason: 'unexpectedly succeeded' })
+            } catch (e) {
+              const ms = Math.round(performance.now() - t0)
+              const msg = String(e?.message ?? e)
+              const ok = /not supported in PWA/i.test(msg) && ms < 5000
+              results.push({ method, ok, ms, msg })
+            }
+          }
+          await window.rpc.request('leave_webxdc_realtime', [accountId, 1])
+          results.push({ method: 'leave_webxdc_realtime', ok: true, msg: 'no-op' })
+        } finally {
+          await window.rpc.request('remove_account', [accountId]).catch(() => {})
+        }
+        return results
+      })
+      const bad = gateResult.filter((r) => !r.ok)
+      if (bad.length) {
+        console.error('FAIL: wasm32 compile-gate RPC checks failed:', JSON.stringify(bad))
+        failed = true
+      } else {
+        console.log(`OK: ${gateResult.length} wasm32-gated iroh RPCs failed fast / no-op'd`)
+      }
     }
   }
 } catch (e) {
