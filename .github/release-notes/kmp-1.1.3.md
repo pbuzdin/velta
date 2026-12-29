@@ -1,0 +1,25 @@
+# Velta KMP 1.1.3
+
+Preview build of the Kotlin Multiplatform + Compose client at the same commit as Velta 1.5.18. Pre-release — for testing beside the main Velta app (`org.velta.kmp` installs beside `org.velta`, never over it). Prerelease flag keeps GitHub's `/releases/latest` slot on the Tauri release.
+
+Android `versionName` is **1.1.3**; desktop `packageVersion` is **1.1.3** (previous preview was `1.1.2-preview` / `1.1.2`).
+
+### Highlights since 1.1.2-preview
+
+- **Saved files, video and voice playback decrypt properly on Android.** Saving attachments to Downloads, opening them and playing in-app video or voice messages now unseal VLTA-encrypted blobs instead of handing you ciphertext (#1087).
+- **Push wake-ups are reliable and race-free.** UnifiedPush wake-ups run in a JobScheduler job that survives connector unbind and run even with background connection off (#998), with the push-fetch rerun race closed (#1000).
+- **Correct message chronology and paging.** Live backfill messages stay in canonical `(timestamp, id)` order instead of jumping below newer messages (#1081); stale core-death reports are ignored and overlapping older pages are kept (#1023); fewer RPC round trips on paging, search and session resume paths (#1017).
+- **Channels and group management.** Subscriber counts on owned channels (#1051).
+- **Relays.** Smart relay pool with two active relays plus standby, karma failover and keepalive (#1058); relay probes also check `/.well-known/velta-relay-health` (#1059).
+- **Webxdc on Android.** Archive reads and `.xdc` downloads moved off JSON-RPC (#1018, #1012).
+- **Look and language.** Canonical icon set (104 → 90 glyphs, shared Biticon QR) applied across KMP screens (#1027, #1032, #1035, #1039); light-theme accent/selection harmonized (#1065); missed video-send and KMP download/storage strings translated into French and Russian (#1063).
+
+### Core and hardening
+
+- Shared core quilt is **408 operations across 56 files** on core **2.73.0**, including full-text fields and untruncated plain-text edit support (#1095, #1097), chat message-index endpoints (#1011, #1017) and reaction-note cleanup (#1048).
+- Shim DB-key/storage handling tightened: in-memory DEK handoff, db-key rollback/use-key guards and store read errors propagated (#1086); Dash `xfer_offer` validates offer paths and Dash identity/offer loads fail closed on read/decode errors (#1104). `velta-xfer` also bounds provider slots/handshakes (#1094) and gates storage on the session lock flag where set (#1101, #1104).
+
+### Assets (when published from tag `kmp-1.1.3`)
+
+- Minified arm64 release APK (`Velta-KMP-1.1.3-arm64.apk` on the release; CI artifact `velta-kmp-arm64-release-apk`), fallback-signed with the shared `debug.keystore` so it installs over older KMP previews.
+- Desktop app zips from the same `build-kmp.yml` manual run: `velta-kmp-windows-x64.zip`, `velta-kmp-linux-x64.zip`, `velta-kmp-macos-arm64.zip` and `SHA256SUMS.txt` (desktop builds remain experimental and unsigned/not notarized).

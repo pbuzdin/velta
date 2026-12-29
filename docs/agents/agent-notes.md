@@ -324,6 +324,27 @@ do-not-regress rules; dates mark when the lesson was learned.
   never rename those.
   After the release, job `website-version` copies `version.txt` to the
   `website` branch and rewrites velta.cc's "Latest release: vX.Y.Z" text.
+- **Version prep without tagging (2026-12-29)** — `bump.mjs` covers Tauri/PWA
+  only; KMP bumps `versionName`/`packageVersion` in
+  `velta-kmp/composeApp/build.gradle.kts` (plus `velta-kmp/AGENTS.md`,
+  `velta-kmp/README.md`, `velta-kmp/docs/agent-ui.md` current-version lines)
+  and CLI bumps `version` in `packages/velta-cli/Cargo.toml` + its `velta-cli`
+  block in `packages/velta-cli/Cargo.lock`. Keep `velta-app/README.md`
+  `Current stable version` and regenerated `docs/design-tokens.html` /
+  `docs/design-components.html` stamps in sync (test-enforced). Draft notes
+  for `<tag>` live at `.github/release-notes/<tag>.md` (`v1.5.18.md` is
+  consumed by `release.yml` once a `v*` tag exists; `kmp-1.1.3.md` and
+  `cli-v1.0.4.md` are manual body sources — KMP needs
+  `--prerelease --latest=false`, CLI needs `--latest=false`; `velta-cli.yml`
+  tag pushes default to `--generate-notes`). Never run `release.yml`
+  `workflow_dispatch` just to test: it **creates and pushes the tag**. For
+  non-tag test builds use `workflow_dispatch` on `build-android.yml`
+  (`side_by_side=true` → `org.velta.test` "Velta Test", artifact
+  `velta-android-test` / `Velta-Test-<ver>-arm64.apk`, persistent release
+  keystore), `build-windows.yml` (`warm_only=false` → NSIS/MSI artifact
+  `velta-windows`) and `build-kmp.yml` (APK artifacts
+  `velta-kmp-arm64-apk` debug and `velta-kmp-arm64-release-apk` minified
+  debug-key-signed, plus dispatch-only desktop zips).
 - **README convention** — every `##` section below "Screenshots" is wrapped
   in `<details><summary>…</summary>` with a blank line after `</summary>`,
   so the front page stays short.
