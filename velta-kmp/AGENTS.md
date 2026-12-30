@@ -136,6 +136,9 @@ Full emulator/adb and Android lifecycle commands moved verbatim to
 - `VeltaForegroundService.onDestroy` fires on EVERY return to foreground
   (`MainActivity.onStart` stops service for battery) — **never tear down core
   there** (`shutdownCore` only for explicit teardown).
+- Lock/unlock vs `connect` races: `connectGen` + `coreGate` own core attach,
+  handshake publish and `shutdownCore` stop; `lockSeq` + `lockGate` give only
+  the newest `lockNow` job teardown ownership (`agent-protocol.md`, #1138).
 - `MainActivity.onStop` must NOT start FGS when `isChangingConfigurations` is true
   (#378 rotation crash). "Use background connection" defaults ON (`raw != "0"`).
 - Fresh emulator/install POST_NOTIFICATIONS prompt blocks startup: grant via

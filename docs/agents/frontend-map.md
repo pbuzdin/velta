@@ -383,9 +383,12 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   it — `m.quote` stays null and the fragment stays in `m.text` instead of
   native quote metadata. Native
   send paths covered: text, preview caption, media/Dash caption, voice,
-  multi-image and attachment sends. Legacy `"> "` strings remain only for
-  Send later (`scheduled` store has no `quotedText` field) and local P2P
-  `content://` caption. Pinned by `tests/fragment-reply-send.test.mjs`. The desktop menu does not offer Select text.
+  multi-image and attachment sends. Legacy `"> "` strings remain for
+  Send later (`scheduled` store has no `quotedText` field), local P2P
+  `content://` captions, and Loop / local group chats (`local-chat.js`
+  `withLocalChat` converts `quotedText` to `"> "` lines there, forwards
+  native `quotedText` on email chats — #1132). Pinned by
+  `tests/fragment-reply-send.test.mjs` and `tests/fragment-reply-local-chat.test.mjs`. The desktop menu does not offer Select text.
   A coarse pointer gets a bottom sheet (`showMessageSheet`) instead of the
   menu: two rows of reactions, the last cell opening a searchable emoji
   tray, then actions in two columns of related pairs (Reply/Forward,
