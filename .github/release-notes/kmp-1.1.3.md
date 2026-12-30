@@ -10,14 +10,16 @@ Android `versionName` is **1.1.3**; desktop `packageVersion` is **1.1.3** (previ
 - **Push wake-ups are reliable and race-free.** UnifiedPush wake-ups run in a JobScheduler job that survives connector unbind and run even with background connection off (#998), with the push-fetch rerun race closed (#1000).
 - **Correct message chronology and paging.** Live backfill messages stay in canonical `(timestamp, id)` order instead of jumping below newer messages (#1081); stale core-death reports are ignored and overlapping older pages are kept (#1023); fewer RPC round trips on paging, search and session resume paths (#1017).
 - **Channels and group management.** Subscriber counts on owned channels (#1051).
-- **Relays.** Smart relay pool with two active relays plus standby, karma failover and keepalive (#1058); relay probes also check `/.well-known/velta-relay-health` (#1059).
+- **Relays.** Smart relay pool with two active relays plus standby, karma failover and keepalive (#1058); relay probes also check `/.well-known/velta-relay-health` (#1059). Pool no longer force-promotes an unhealthy send pin or lets re-enabling a standby evict a healthy active relay, and sending attribution skips paused relays (#1110).
+- **App lock on Privacy & security.** Biometric lock, PIN and auto-lock controls moved from Profiles to Privacy & security beside storage and encryption state, matching web (#1113).
+- **Unseal and lock plaintext fixes.** Saving, opening and playing attachments unseal with the in-memory session key again (a regression read the removed `VELTA_DB_KEY` env, #1118). Locking or stopping core wipes plaintext unseal, opened-document and edit scratch directories after core stop and discards unseals still finishing (#1120).
 - **Webxdc on Android.** Archive reads and `.xdc` downloads moved off JSON-RPC (#1018, #1012).
 - **Look and language.** Canonical icon set (104 → 90 glyphs, shared Biticon QR) applied across KMP screens (#1027, #1032, #1035, #1039); light-theme accent/selection harmonized (#1065); missed video-send and KMP download/storage strings translated into French and Russian (#1063).
 
 ### Core and hardening
 
 - Shared core quilt is **408 operations across 56 files** on core **2.73.0**, including full-text fields and untruncated plain-text edit support (#1095, #1097), chat message-index endpoints (#1011, #1017) and reaction-note cleanup (#1048).
-- Shim DB-key/storage handling tightened: in-memory DEK handoff, db-key rollback/use-key guards and store read errors propagated (#1086); Dash `xfer_offer` validates offer paths and Dash identity/offer loads fail closed on read/decode errors (#1104). `velta-xfer` also bounds provider slots/handshakes (#1094) and gates storage on the session lock flag where set (#1101, #1104).
+- Shim DB-key/storage handling tightened: in-memory DEK handoff, db-key rollback/use-key guards and store read errors propagated (#1086); Dash `xfer_offer` validates offer paths and Dash identity/offer loads fail closed on read/decode errors (#1104). `velta-xfer` also bounds provider slots/handshakes (#1094), caps and immediately rejects excess queued connections per peer (#1119) and gates storage on the session lock flag where set (#1101, #1104).
 
 ### Assets (when published from tag `kmp-1.1.3`)
 

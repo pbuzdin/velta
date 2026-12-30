@@ -251,8 +251,16 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
   bound transport, while the core's self-contact address becomes the oldest
   transport (`get_primary_self_addr` = first transport by id).
 - **Displayed sending address** (`state.account.addr`, `rpc-core
-  _sendAddr`): the pin when it names a configured transport, else
-  `configured_addr` (cores before #8711), else the first transport.
+  _sendAddr`): with `validate: true` (`getAccount`) an enabled pin that names
+  a configured transport, else an enabled `configured_addr` (cores before
+  #8711), else the first enabled transport (skips disabled candidates via
+  `list_transport_states`; falls back to `configured_addr` / first transport
+  when all are paused, and fails open when `list_transport_states` is missing
+  or fails). With `validate: false` (drawer list) it returns the pin directly
+  without RPC validation. KMP twin: `relaySendAddr(..., enabledByAddr)` +
+  `liveSendPin` in `core/RpcModels.kt` (`relayCards` in `VeltaCore.kt`). Core
+  refuses to dial a paused pin (`velta_pinned_transport` checks the disabled
+  set), which is why disabled candidates are skipped (#1110).
 - **Migration (once per account, flag `ui.velta.send_transport_migrated`):**
   before the re-key the pin WAS `configured_addr`. If the new key is unset
   and `configured_addr` names a non-first transport, it is adopted as the
@@ -307,12 +315,59 @@ Each SMTP attempt on a relay leaves a weight in `velta_smtp_karma`. The last
   published.
 - **Limits:** the pin still goes first unless it is inside the 300 s backoff,
   and strict pin is unchanged. The table and both keys are dropped from
-  backups. "Retry on another relay" (#394) takes its next relay in this
-  order too: it reads `upstream_sorted_transports`.
+  backups. "Retry on another relay" (`velta_other_relay`, #394) currently reads
+  `velta_send_candidates` — `upstream_sorted_transports` + pin order without
+  `velta_karma_sort` or the `velta_smtp_cooldown` filter — so retry picks do
+  **not** apply this karma order or cooldown yet (open #1106 follow-up, tracked
+  in #1122). `errno-101` (`Network is unreachable` / `NetworkUnreachable`)
+  connect failures also match no `velta_karma_weight_*` pattern yet and record
+  no karma/cooldown.
 - **Screens:** web shows the score after the address once `n >= 3`, with
   "Relay score {score} over the last 10 hours on this network" as the
   mark's aria-label. KMP shows the same mark and reads the same sentence to
   TalkBack.
+
+## Smart relay pool (#1056, health gates #1110)
+
+Twins: `app/js/relay-pool.js` and KMP `ui/RelayPool.kt` (pure state machine,
+kept behaviorally identical). Pool state is per device/account (`velta-relay-pool:`),
+not synced; core `ui.velta.karma` is separate (SMTP dial order, above) from pool's
+local `[-100, +100]` karma with 12 h half-life decay toward 0 (`decayKarma`).
+
+- **Enabled set vs active set:** pool's lever is `set_transport_enabled`.
+  `reconcilePool` step 8 enables only active relays (`activeAddrs`, default max 2)
+  plus relays inside `drainingUntil` or `keepaliveUntil` windows; every other
+  non-`manualDisabled` standby is **paused in core as a cold standby** between
+  3–6 day keepalive sweeps (one at a time, `keepaliveIntervalFor`). UI relay
+  `Enable`/`Disable` button and `off` chip bind core `enabled` (`app.js` `relayOn`,
+  KMP `card.enabled`), while pool opt-out is `manualDisabled`.
+- **Manual overrides:**
+  - `manualToggle(disable)` sets `manualDisabled = true`, clears `pinned`,
+    drain and keepalive timers and removes from active; pool never auto-enables it.
+  - `manualToggle(enable)` clears `manualDisabled = false` and opens a warm
+    `keepaliveUntil = now + keepaliveWindowMs` window. It does **not**
+    `manualPromote` or evict a healthy active relay. Without the keepalive window
+    a re-enabled non-active standby would have no `shouldEnable` reason in step 8
+    and get re-paused on the next sync (and `lastKeepaliveAt = now` blocks step 7
+    keepalive for 3–6 days) (#1110 review fix). After the window ends, pool parks
+    it with `disable` reason `keepalive_end` unless it landed in a free active slot.
+    Keeping a specific standby permanently active in core is explicit **Promote**
+    (`manualPromote`, sets `pinned = true` — user override, even for an unhealthy relay).
+- **Pin is attribution, not health (#1110):** `reconcilePool` only fast-inserts
+  `sendingKey` into a free active slot (and only gives it trim priority) when
+  `sendingHealthy`: not `manualDisabled`, `enabled !== false` (JS) / `enabled` (KMP),
+  `state` non-null and not in `UNHEALTHY_STATES` (`down`, `offline`, `unreachable`,
+  `degraded`, `error`), and `probeOk !== false`. Unknown/unprobed or paused sending
+  relays go through the normal fill instead. Step 3 fill sorts `pinned` → core
+  `enabled` → reachable (`dead` = unhealthy state or `probeOk === false`) → pool
+  `karma` → config order: reachable beats dead **regardless of karma** (comments
+  must not claim "equal karma only").
+- **Penalty freeze gates:** `recordKarmaSignal` skips negative deltas when
+  `opts.online === false` or `allActiveFailing === true` — not via `isDeviceOffline`
+  (which gates swaps inside `reconcilePool`). Both `syncRelayPool` callers compute
+  `allActiveFailing` with `>= 2` active relays. Known gap (tracked in #1122, not
+  fixed yet): KMP `AppModel.syncRelayPool` passes `online = true` hardcoded to
+  `recordKarmaSignal` and single-active (`<2`) local loss is not `allActiveFailing`.
 
 ## Do-not-regress
 
