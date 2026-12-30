@@ -175,6 +175,18 @@ check("two collapse", collapseIncludes(two).trim() === "<!-- include:downloads -
 const mixed = expandIncludes("<!-- include:cta -->\nstuff\n<!-- /include:downloads -->", blocks);
 check("backreference pairing", mixed.includes("cta") && mixed.includes("/include:downloads"));
 
+const adminJs = read("./admin.js");
+const adminHtml = read("./index.html");
+const buttonsWithoutType = [...adminJs.matchAll(/<button\b[^>]*>/g)].map((m) => m[0]).filter((t) => !/\btype="(?:button|submit)"/.test(t));
+
+check("admin forms submit through onSubmit, not double click handlers", /addEventListener\("submit", \(e\) => this\.onSubmit\(e\)\)/.test(adminJs) && /e\.preventDefault\(\)/.test(adminJs) && /el\.type === "submit" && el\.closest\("form"\)\) return/.test(adminJs));
+check("every admin button declares an explicit type", buttonsWithoutType.length === 0);
+check("admin has login, create, and create-post forms with labels", /data-form="login"/.test(adminJs) && /data-form="create"/.test(adminJs) && /data-form="create-post"/.test(adminJs));
+check("admin separates polite status from assertive error alerts", /class="ok" role="status"/.test(adminJs) && /class="err" role="alert"/.test(adminJs) && !/busy-note[^>]*role=/.test(adminJs));
+check("admin manages focus on open/back and invalid fields", /this\.focusTarget = \{ kind: "editor" \}/.test(adminJs) && /this\.focusTarget = \{ kind: "path", path \}/.test(adminJs) && /this\.focusTarget = \{ kind: "field", id \}/.test(adminJs) && /id="editor-title" tabindex="-1"/.test(adminJs));
+check("admin inputs use high-contrast --border-control in light and dark", (adminHtml.match(/--border-control:/g) || []).length >= 2 && /input, select, textarea \{[^}]*border: 1px solid var\(--border-control\)/.test(adminHtml));
+check("admin script cache-buster bumped past v62", !/admin\.js\?v=62/.test(adminHtml));
+
 let fail = 0;
 for (const [name, ok] of cases) {
   console.log((ok ? "PASS" : "FAIL") + "  " + name);
