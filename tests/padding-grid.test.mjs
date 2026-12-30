@@ -28,7 +28,6 @@ const GRANDFATHERED = new Set([
   ".msg-links a { padding: 9px 12px }",
   ".pin-tray > summary { padding: 7px 14px }",
   ".pinned-bar { padding: 7px 14px }",
-  ".relay-flag { padding: 3px 5px }",
   ".reply-preview { padding: 7px 14px }",
   ".selection-bar { padding: calc(5px + env(safe-area-inset-top)) 10px 5px 6px }",
   ".share-account { padding: 5px 12px }",

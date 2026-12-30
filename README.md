@@ -737,7 +737,7 @@ Delta Chat desktop 2.47+ calls "Relays". Messages are received on all of them;
 sending goes through the **primary** relay — and if that relay stops working,
 the core automatically sends through another configured one. Pick which one
 is primary under
-**Relays of this profile…** → **"Use for sending"** on any relay (messages
+**Relays of this profile…** → **"Set as sender"** on any relay (messages
 currently waiting to be sent are dropped, since they carry the old sender
 address; the change syncs to your other devices). The chat list **+** menu's
 **Add a relay to this account** adds another relay to the profile you are
@@ -748,37 +748,42 @@ A relay marked **(U)** confirmed UnifiedPush push notifications: the core
 registered this device's push token there (Android with a UnifiedPush
 distributor). No mark means "not confirmed", never a guess.
 
-Each relay row also carries five small **capability flags** — **C** calls
-(TURN credentials), **I** iroh transfers, **P** push notifications, **D**
-instant delivery (IMAP IDLE; "not known yet" until that relay has connected),
-**W** web
-endpoints (the browser app can connect through this relay). A green corner
-dot marks capabilities the relay advertises (W is probed live); a flag
-without a dot means "not offered", or for D before the first connection
-"not known yet" — never a guess. A legend at the bottom of
-the modal repeats the letters and the dot. Under the address the row shows
-the relay's comment and admin contact as plain text, a storage bar when the
-relay reports a quota, and, when the core knows them, the recipient limit
-and whether the connection is compressed.
+Each relay card shows a domain (or relay comment) title with a pool chip
+(`Active`, `Kept active`, `Standby`, `draining`, `keepalive`) next to one
+status pill (`Sending now`, `Default sender`, `Send issue`, `Unreachable`,
+`connecting…`, `Receiving OK`, or `Paused`), then the full address with a
+copy button, an optional compact quota bar (`<meter>` with rounded
+MiB/GiB figures and percent) and a native **Details** disclosure. **Details**
+holds relay capabilities as localized text chips for what the relay actually
+advertises (calls, iroh transfers, push, instant delivery, plus **Web
+tunnel** once its C3 probe answers) and the relay's comment, admin contact
+(`mailto:` stripped), recipient limit (when below the 1000 default),
+compression and relay score — never letter keycaps or green status-like
+capability dots. If SMTP/connect failed, a short plain-language **Last
+error** line appears with the raw server reply inside **Error details** and
+a `Send issue` status pill even when IMAP is green.
 
-- **Add relay** — paste a `dcaccount:`/`dclogin:` invite code or just the relay's domain (`nine.testrun.org`); the core
+- **Add relay…** — top of the modal; paste a `dcaccount:`/`dclogin:` invite code or just the relay's domain (`nine.testrun.org`); the core
   configures it as a second transport (progress modal during setup).
-- **Use for sending** — makes that relay the primary (sending) transport.
-- **Disable / Enable** — pause a relay without deleting it. Sends skip it
-  immediately; fetch skips it at the next reconnect. Mail already stored
-  there stays. Pausing every relay takes the profile offline on purpose.
-- **Add relays automatically** — off by default. When on, the core may
-  onboard extra transports from its candidate list until the profile has
-  three. Velta flips legacy profiles off once at upgrade.
+- **Set as sender** — inline primary button on non-sender, non-paused
+  relays: makes that relay the primary (sending) transport after confirm.
+- **Pause / Resume / Wake for now** — inline secondary button. Pausing
+  stops sending and fetching on that relay without deleting it (`Paused`
+  pill, resume with `Resume`). Pool-managed cold standbys are disabled in
+  core by the pool, not user-paused: they show `Standby` and offer
+  `Wake for now` (a warm window), never a misleading `off` chip.
+- **Keep active in pool / Let pool manage** — inside each card's `⋯`
+  overflow menu alongside `Remove` when smart-pool grouping is shown
+  (with pool grouping off, `Remove` sits inline at the right end).
+- **More relay settings** — collapsed disclosure at the bottom holding
+  **Only send via the pinned relay**, **Add relays automatically** (off by
+  default) and **Reset relay scores**.
+- **Smart relay pool** checkbox — visible above the card list.
 - **Remove relay** — immediate removal (core 2.60.0): the relay stops being
   used right away and your contacts are informed automatically, but messages
   still on their way to the old address may arrive for a short while. Your
   last relay cannot be removed — the core re-elects a sending relay if
   needed.
-- **Stop using for sending** — on the sending relay's own row: moves sending
-  to another configured relay in one tap, e.g. when the current sending
-  relay is slow. The modal also shows each relay's live state — a relay
-  that's down is marked *unreachable — messages queue until it's back*.
 
 The thin status line above the chat list reflects the relay connection:
 green connected, yellow connecting/retrying, amber when a relay is not

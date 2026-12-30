@@ -166,6 +166,7 @@ import org.velta.kmp.core.MessageObject
 import org.velta.kmp.core.StorageMode
 import org.velta.kmp.core.formatStorageBytes
 import org.velta.kmp.core.storageNoticeOffersScreen
+import org.velta.kmp.core.coreScoreToPoolScale
 import org.velta.kmp.core.relayKarmaLabel
 import org.velta.kmp.core.relayKarmaText
 import androidx.compose.runtime.Composable
@@ -3814,7 +3815,7 @@ private fun RelayCardItem(
     onRemove: () -> Unit,
 ) {
     val meta = card.metadata
-    val effectiveKarma = card.karma ?: localKarma
+    val effectiveKarma = card.karma?.let(::coreScoreToPoolScale) ?: localKarma
     // #393: the bare score is only a number to TalkBack. The address line
     // then gets the web's aria-label for it (app.js openRelaysModal,
     // .relay-karma).

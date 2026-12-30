@@ -21,15 +21,17 @@ test("rpc-core exposes #24 RPCs; mock twin keeps demo mode honest", () => {
   assert.match(mock, /enabled: !this\.pausedRelays\.includes\(d\)/);
 });
 
-test("Relays modal: toggle, dimmed card, off chip, all-paused hint", () => {
+test("Relays modal: toggle, Paused pill only on user pause, all-paused hint", () => {
   const app = read("app/js/app.js");
-  assert.match(app, /data-toggle>\$\{escapeHtml\(relayOn \? t\("Disable"\) : t\("Enable"\)\)\}/);
-  assert.match(app, /relay-off-chip/);
-  assert.match(app, /row\.classList\.add\("relay-off"\)/);
+  assert.match(app, /data-toggle>\$\{escapeHtml\(toggleLabel\)\}/);
+  assert.match(app, /pause: t\("Pause"\), resume: t\("Resume"\), wake: t\("Wake for now"\)/);
+  // relay-off dimming applies ONLY to userPaused — pool cold standbys never get it (#1129).
+  assert.match(app, /if \(vm\.userPaused\) row\.classList\.add\("relay-off"\)/);
   assert.match(app, /All relays are paused — the profile is offline until one is enabled\./);
   assert.match(app, /await core\.setTransportEnabled\(tr\.addr, !relayOn\)/);
   const css = read("app/css/main.css");
-  assert.match(css, /\.relay-card\.relay-off \.relay-addr \{ opacity: \.55; \}/);
+  assert.match(css, /\.relay-card\.relay-off \.relay-domain \{ color: var\(--text-dim\); \}/);
+  assert.doesNotMatch(css, /\.relay-card\.relay-off[^{]*\{[^}]*opacity:/, "no opacity dimming on text (WCAG AA)");
 });
 
 test("core patch: paused transports ride the quilt as #24 and are excluded in all three paths", () => {

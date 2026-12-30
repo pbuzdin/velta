@@ -4415,78 +4415,97 @@ html[data-theme="brutal"] .bar-btn.bar-accent {
 /* #110: relay confirmed UnifiedPush support (Relays modal). */
 .relay-push-mark { font-size: .85em; opacity: .7; margin-left: 4px; }
 
-/* Relays modal (#15): each relay is a two-line card — address + capability
-   flags on the first line, action buttons on the second. Flags are silver
-   (not offered / not known yet) and turn green when the relay advertised
-   the capability. C calls/TURN, I iroh, P push, D instant delivery (IDLE), W web/C3 endpoints. */
-.relay-card { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+/* Relays modal (#15, #1129): domain + status pill header, full address + copy,
+   compact pool/error/quota lines, at most 2 inline actions + overflow menu.
+   Status color lives only on the pill dot; pill and chip text use --text on
+   --bg-hover so WCAG AA holds in every theme. */
+.relay-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .relay-card:last-child { border-bottom: 0; }
-/* VENDORISSUES #23: opt-in automatic relay onboarding — profile-level
-   switch under the relay list, above the flag legend. */
-.relay-auto { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
-.relay-auto label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13.5px; }
-.relay-auto input { width: 15px; height: 15px; accent-color: var(--accent); flex: none; margin: 0; }
-.relay-auto-hint { margin: 4px 0 0 23px; font-size: 12.5px; line-height: 1.35; color: var(--text-dim); }
-/* Paused relay (Velta #24, #189): dimmed card + off chip. */
-.relay-card.relay-off .relay-addr { opacity: .55; }
-.relay-off-chip {
-  display: inline-block; margin-inline-start: 4px; padding: 1px 8px;
-  border-radius: 999px; border: 1px solid var(--border);
-  color: var(--text-dim); font-size: 11px; vertical-align: middle;
+.relay-topbar { margin: 0 0 8px; }
+.relay-add-btn { width: 100%; padding: 10px 12px; }
+.relay-pool-bar { margin: 10px 0 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; }
+.relay-pool-bar label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13.5px; color: var(--text); }
+.relay-pool-bar input { width: 16px; height: 16px; accent-color: var(--accent); flex: none; margin: 0; }
+.relay-more-settings { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.relay-more-settings > summary { cursor: pointer; font-size: 13px; font-weight: 600; padding: 4px 0; color: var(--accent-text); }
+.relay-auto label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13.5px; color: var(--text); }
+.relay-auto input { width: 16px; height: 16px; accent-color: var(--accent); flex: none; margin: 0; }
+.relay-auto-hint { margin: 4px 0 8px 24px; font-size: 12px; line-height: 1.35; color: var(--text-dim); }
+.relay-auto > label { margin-top: 6px; }
+.relay-reset-row { margin-top: 8px; }
+.relay-card.relay-off .relay-domain { color: var(--text-dim); }
+.relay-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; }
+.relay-title-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.relay-domain { font-weight: 600; font-size: 15px; color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+.relay-status-pill {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  padding: 2px 8px; border-radius: 999px; background: var(--bg-hover);
+  color: var(--text); font-size: 12px; font-weight: 600;
 }
+.relay-status-pill::before {
+  content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--status-off); flex: none;
+}
+.relay-status-pill[data-tone="ok"]::before { background: var(--status-ok); }
+.relay-status-pill[data-tone="warn"]::before { background: var(--status-warn); }
+.relay-status-pill[data-tone="danger"]::before { background: var(--status-down); }
+.relay-subaddr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.relay-full-addr { font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; min-width: 0; }
+.relay-copy-btn { width: 30px; height: 30px; }
+.relay-copy-btn svg { width: 15px; height: 15px; }
+.relay-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .relay-pool-chip {
-  display: inline-block; margin-inline-start: 4px; padding: 1px 8px;
+  display: inline-block; padding: 2px 8px;
   border-radius: 999px; border: 1px solid var(--border);
-  background: var(--bg-hover); color: var(--text-dim);
-  font-size: 11px; font-weight: 500; vertical-align: middle;
+  background: var(--bg-hover); color: var(--text);
+  font-size: 11px; font-weight: 600;
 }
-.relay-pool-chip[data-role="active"] {
-  border-color: var(--status-ok); color: var(--text);
-}
+.relay-pool-chip[data-role="active"] { border-color: var(--status-ok); }
 .relay-section-hdr {
   margin: 10px 0 4px; font-size: 11.5px; font-weight: 600;
   letter-spacing: .02em; text-transform: uppercase;
   color: var(--text-dim);
 }
 .relay-section-hdr:first-child { margin-top: 0; }
-.relay-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.relay-addr { font-weight: 600; overflow-wrap: anywhere; }
-.relay-sending { font-weight: 400; opacity: .75; }
-.relay-karma { font-weight: 400; opacity: .75; }
-.relay-flags { display: inline-flex; gap: 4px; flex: none; }
-/* Neutral key-caps: the letter never carries color, and a green dot pinned
-   to the corner marks capabilities the relay advertises — presence/absence
-   of the dot is the state, so no green/grey pairs to tune per theme. */
-.relay-flag {
-  position: relative;
-  font-size: 10.5px; font-weight: 700; line-height: 1;
-  padding: 3px 5px; border-radius: 5px;
-  color: var(--text-dim); background: var(--bg-hover);
-  cursor: default; user-select: none;
-}
-.relay-flag.on::before {
-  content: ""; position: absolute; top: -2px; left: -2px;
-  width: 6px; height: 6px; border-radius: 50%;
-  background: var(--green);
-}
-/* Relay details (admin/comment METADATA, quota): dim small text; the quota
-   bar fill is --text-dim on --bg-hover (same pair as the key-caps, AA as
-   text), --danger from 80% — the % is always printed too, so color is
-   never the only signal. */
+.relay-err { display: flex; flex-direction: column; gap: 2px; font-size: 12px; border-inline-start: 3px solid var(--status-warn); padding-inline-start: 8px; }
+.relay-err[data-severity="high"] { border-inline-start-color: var(--status-down); }
+.relay-err-reason { color: var(--text); overflow-wrap: anywhere; }
+.relay-err-more summary { cursor: pointer; font-size: 12px; color: var(--accent-text); padding: 2px 0; }
+.relay-err-raw { color: var(--text-dim); overflow-wrap: anywhere; padding: 2px 0 4px; }
 .relay-meta { font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
-.relay-quota { display: flex; align-items: center; gap: 6px; }
-.relay-quota-bar { flex: none; width: 56px; height: 6px; border-radius: 3px; background: var(--bg-hover); overflow: hidden; }
-.relay-quota-bar > span { display: block; height: 100%; background: var(--text-dim); }
-.relay-quota-bar > span.high { background: var(--danger); }
-.relay-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-/* Flag key: the letters mean the same on every relay, say so once. Chip and
-   label travel as a pair (tight); the legend gap separates the pairs. */
-.relay-legend {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
-  margin-top: 12px; font-size: 12px; color: var(--text-dim);
+.relay-karma { font-weight: 600; color: var(--text); }
+.relay-quota { display: flex; align-items: center; gap: 8px; }
+.relay-quota-meter { width: 64px; height: 8px; flex: none; accent-color: var(--text-dim); }
+.relay-quota-meter::-webkit-meter-bar { background: var(--bg-hover); border: none; border-radius: 4px; }
+.relay-quota-meter::-webkit-meter-optimum-value { background: var(--text-dim); border-radius: 4px; }
+.relay-quota-meter::-moz-meter-bar { background: var(--text-dim); }
+.relay-info > summary { cursor: pointer; font-size: 12px; color: var(--accent-text); padding: 2px 0; }
+.relay-info-body { display: flex; flex-direction: column; gap: 4px; padding-top: 4px; }
+.relay-caps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12px; color: var(--text-dim); }
+.relay-caps[hidden] { display: none; }
+.relay-cap-chip {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--text); background: var(--bg-hover);
 }
-.relay-pair { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
-.relay-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
+.relay-cap-chip[hidden] { display: none; }
+.relay-actions { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; }
+.relay-actions .btn-text { flex: none; width: auto; padding: 8px 10px; font-size: 13px; }
+.relay-actions .btn-text.btn-primary { flex: none; width: auto; padding: 8px 12px; font-size: 13px; }
+.relay-act-more { position: static; flex: none; }
+.relay-act-summary {
+  list-style: none; min-width: 36px; min-height: 36px; display: inline-flex;
+  align-items: center; justify-content: center; border-radius: 8px;
+  cursor: pointer; color: var(--accent-text); font-weight: 700; font-size: 16px;
+}
+.relay-act-summary::-webkit-details-marker { display: none; }
+.relay-act-menu {
+  position: absolute; bottom: calc(100% + 4px); left: 0; right: 0; z-index: 6;
+  display: flex; flex-direction: column; gap: 2px; padding: 4px;
+  background: var(--bg-sidebar); border: 1px solid var(--border);
+  border-radius: 10px; box-shadow: var(--shadow);
+}
+.relay-menu-item { width: 100%; text-align: start; justify-content: flex-start; white-space: normal; padding: 10px 12px; }
+.relay-danger { color: var(--danger); }
+.relay-remove-end { margin-inline-start: auto; }
 
 /* #138: Velta Beam opens as a panel in the chat view's flow, directly below
    the chat header: the history shrinks between it and the composer, which
