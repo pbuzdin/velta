@@ -13,11 +13,39 @@ created yet:** Tauri/PWA `1.5.18` (`bump.mjs` + `velta-app/README.md` pin +
 (`packages/velta-cli/Cargo.toml` + `Cargo.lock`), core `2.73.0` with quilt **416 ops
 across 56 files**. Latest published GitHub releases remain `v1.5.17`,
 `kmp-1.1.2-preview` and `cli-v1.0.3` (tags `v1.5.18`, `kmp-1.1.3`, `cli-v1.0.4` NOT
-pushed). Draft release notes files: `.github/release-notes/v1.5.18.md` (used
-verbatim by `release.yml` above its commit list), `kmp-1.1.3.md` (body source for
-the manual `gh release create kmp-1.1.3 --prerelease --latest=false` step),
-`cli-v1.0.4.md` (body source for `cli-v1.0.4` — `velta-cli.yml` otherwise publishes
-`--generate-notes`). Earlier sync base was `e9d5ddd0` (2026-12-28).
+pushed). Draft release notes files and what CI actually reads:
+
+- **Tauri `v1.5.18.md`:** `release.yml` (tag `v*`) reads
+  `.github/release-notes/v1.5.18.md` verbatim above its generated commit list
+  (`extra_notes()`); keep it user-facing only. Push `v1.5.18` on the release
+  commit after all release PRs and master checks are green — `release.yml`
+  publishes the GitHub release and `latest.json` itself.
+- **KMP `kmp-1.1.3.md`:** body source for a **manual** prerelease — **no workflow
+  triggers on `kmp-*` tag pushes**. Publish only after the release commit is on
+  `master` with green master `Build KMP` (`build-kmp.yml`):
+  1. From that commit's master `Build KMP` run download artifact
+     `velta-kmp-arm64-release-apk` (minified release APK, debug-key fallback
+     signing), unzip `composeApp-arm64-v8a-release.apk` and rename it
+     `Velta-KMP-1.1.3-arm64.apk`.
+  2. Dispatch `Build KMP` manually (`gh workflow run build-kmp.yml --ref master`
+     once `master` is at the release commit, or `workflow_dispatch` for that
+     commit's branch/sha) for the three desktop zips — desktop jobs run **only**
+     on `workflow_dispatch` (`if: github.event_name == 'workflow_dispatch'`).
+     Download raw artifact zips (`gh api repos/pbuzdin/velta/actions/artifacts/<id>/zip`)
+     as `velta-kmp-windows-x64.zip`, `velta-kmp-linux-x64.zip`,
+     `velta-kmp-macos-arm64.zip` (artifact names match, so downloaded zips already
+     have the release names).
+  3. `sha256sum Velta-KMP-1.1.3-arm64.apk velta-kmp-windows-x64.zip velta-kmp-linux-x64.zip velta-kmp-macos-arm64.zip > SHA256SUMS.txt`
+     and create tag + prerelease in one step:
+     `gh release create kmp-1.1.3 --repo pbuzdin/velta --target <release-commit-sha> --title "Velta KMP 1.1.3" --prerelease --latest=false --notes-file .github/release-notes/kmp-1.1.3.md Velta-KMP-1.1.3-arm64.apk velta-kmp-windows-x64.zip velta-kmp-linux-x64.zip velta-kmp-macos-arm64.zip SHA256SUMS.txt`.
+     (Asset set matches published `kmp-1.1.2-preview`.)
+- **CLI `cli-v1.0.4.md`:** reference only — `velta-cli.yml` on `cli-v*` tags runs
+  `gh release create --generate-notes` and **never reads this file**. To use the
+  curated text instead, run `gh release edit cli-v1.0.4 --repo pbuzdin/velta --notes-file .github/release-notes/cli-v1.0.4.md`
+  after the tag build publishes (`gh release edit --notes-file` updates only the
+  body; the published release's prerelease/latest flags stay unchanged).
+
+Earlier sync base was `e9d5ddd0` (2026-12-28).
 
 | Area | PRs / issues | Landed change and constraint to preserve |
 |---|---|---|
