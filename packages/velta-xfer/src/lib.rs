@@ -1446,9 +1446,10 @@ pub fn app_locked() -> bool {
     APP_LOCKED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Hosts register this once. The shim reads `VELTA_DB_KEY` on each use
-/// (the env is cleared between sessions). The Tauri shell reads the key
-/// it already holds for uploads. Unset means a keyless profile.
+/// Hosts register this once. The shim's closure returns the in-memory
+/// session key (`SESSION_DB_KEY`, never `VELTA_DB_KEY` in the environment).
+/// The Tauri shell reads the key it already holds for uploads. Unset means
+/// a keyless profile.
 static KEY_PROVIDER: std::sync::OnceLock<Box<dyn Fn() -> Option<AttachmentKey> + Send + Sync>> =
     std::sync::OnceLock::new();
 

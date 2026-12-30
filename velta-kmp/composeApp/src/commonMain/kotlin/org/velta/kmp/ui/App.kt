@@ -4168,7 +4168,7 @@ private fun ChatScreen(
     // press anywhere else in the history ends the session (web exit).
     var selectBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var listWindow by remember { mutableStateOf(Offset.Zero) }
-    LaunchedEffect(model.selectTextFor) { if (model.selectTextFor == null) selectBounds = null }
+    LaunchedEffect(model.selectTextFor) { selectBounds = null }
     val lens = model.glassComposer && glassComposerAvailable() &&
         model.replyTo == null && model.editingMsg == null && model.pendingAttachment == null
     GlassHost(
@@ -5927,24 +5927,6 @@ private fun MessageBubble(
             ),
         )
     }
-    // The session's no-exit region: the bar and the selectable text (web
-    // _pointerInTextSelect). Reported to the history container as one box.
-    var selectBarRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    var selectTextRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    LaunchedEffect(selectBarRect, selectTextRect) {
-        val a = selectBarRect
-        val b = selectTextRect
-        onSelectBounds?.invoke(
-            when {
-                a == null -> b
-                b == null -> a
-                else -> androidx.compose.ui.geometry.Rect(
-                    minOf(a.left, b.left), minOf(a.top, b.top),
-                    maxOf(a.right, b.right), maxOf(a.bottom, b.bottom),
-                )
-            },
-        )
-    }
     // #334 step 5 — stable row gestures (chat-view.js:3053-3130): a 500 ms
     // long-press opens the message sheet (the link under the finger rides
     // along); a rightward drag is swipe-to-reply; in selection mode a tap
@@ -5958,6 +5940,31 @@ private fun MessageBubble(
     // the selection, not the message sheet.
     val selectSession = model.selectTextFor?.id == message.id
     val liveSelectSession by rememberUpdatedState(selectSession)
+    // The session's no-exit region: the bar and the selectable text (web
+    // _pointerInTextSelect). Reported to the history container as one box.
+    // Only the owning session reports; inactive rows never write stale bounds
+    // over a newer session's box (audit F4).
+    var selectBarRect by remember(message.id) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var selectTextRect by remember(message.id) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    LaunchedEffect(selectSession, selectBarRect, selectTextRect) {
+        if (!selectSession) {
+            selectBarRect = null
+            selectTextRect = null
+            return@LaunchedEffect
+        }
+        val a = selectBarRect
+        val b = selectTextRect
+        onSelectBounds?.invoke(
+            when {
+                a == null -> b
+                b == null -> a
+                else -> androidx.compose.ui.geometry.Rect(
+                    minOf(a.left, b.left), minOf(a.top, b.top),
+                    maxOf(a.right, b.right), maxOf(a.bottom, b.bottom),
+                )
+            },
+        )
+    }
     var selRange by remember(message.id) { mutableStateOf<TextRange?>(null) }
     LaunchedEffect(selectSession, message.id) { if (selectSession) selRange = null }
     val pressHref = remember(message.id) { arrayOf("") }

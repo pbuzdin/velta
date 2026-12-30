@@ -57,3 +57,15 @@ test("KMP staging and Downloads names go through UTF-8 byte-budget safeOpenName"
   assert.match(save, /safeOpenName\(name, maxBytes = 240\)/);
   assert.doesNotMatch(save, /createDocument\.launch\(name\)/);
 });
+
+test("KMP selectBounds reports only for owning selectSession and clears on target change (verify.md F4)", () => {
+  const app = kmp("commonMain/kotlin/org/velta/kmp/ui/App.kt");
+  const effect = fnBody(app, "LaunchedEffect(selectSession, selectBarRect, selectTextRect)");
+  const guard = effect.indexOf("if (!selectSession)");
+  const report = effect.indexOf("onSelectBounds?.invoke(");
+  assert.ok(guard >= 0 && report > guard, "effect returns before reporting bounds when session is inactive");
+  assert.match(effect.slice(guard, report), /return@LaunchedEffect/);
+  const reset = fnBody(app, "LaunchedEffect(model.selectTextFor)");
+  assert.match(reset, /selectBounds = null/);
+  assert.doesNotMatch(reset, /if \(model\.selectTextFor == null\)/, "target switch A→B must also clear previous box");
+});
