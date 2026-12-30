@@ -1,8 +1,16 @@
 package org.velta.kmp
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.velta.kmp.ui.WEBXDC_CSP
+import org.velta.kmp.ui.WEBXDC_DEFAULT_ICON_PATH
+import org.velta.kmp.ui.dataUrlBytes
+import org.velta.kmp.ui.parseWebxdcAppName
+import org.velta.kmp.ui.webxdcAppTitle
 import org.velta.kmp.ui.webxdcArchivePath
 import org.velta.kmp.ui.webxdcHost
+import org.velta.kmp.ui.webxdcIconDataUrl
+import org.velta.kmp.ui.webxdcIconPath
 import org.velta.kmp.ui.webxdcLinkLeaves
 import org.velta.kmp.ui.webxdcOrigin
 import org.velta.kmp.ui.webxdcRequestAllowed
@@ -10,6 +18,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** KMP webxdc: per-instance origin, request filter, link rules. */
@@ -64,5 +74,40 @@ class WebxdcRulesTest {
         assertTrue(WEBXDC_CSP.contains("connect-src 'self' data: blob:"))
         assertTrue(WEBXDC_CSP.contains("form-action 'none'"))
         assertFalse(WEBXDC_CSP.contains("http:") || WEBXDC_CSP.contains("https:") || WEBXDC_CSP.contains("*"))
+    }
+
+    @Test
+    fun appTitlePrefersManifestNameThenStrippedFileName() {
+        assertEquals("Draw", webxdcAppTitle("Draw", "file.xdc", "FALLBACK"))
+        assertEquals("Draw", webxdcAppTitle("  Draw.xdc  ", null, "FALLBACK"))
+        assertEquals("Draw", webxdcAppTitle("", "Draw.XDC", "FALLBACK"))
+        assertEquals("Draw", webxdcAppTitle(null, "Draw.xdc", "FALLBACK"))
+        assertEquals("FALLBACK", webxdcAppTitle("   ", ".xdc", "FALLBACK"))
+        assertEquals("FALLBACK", webxdcAppTitle(null, null, "FALLBACK"))
+    }
+
+    @Test
+    fun infoParsesNameAndIconWithDefaults() {
+        val full = Json.parseToJsonElement("""{"name":" Draw ","icon":"icons/app.png"}""").jsonObject
+        assertEquals("Draw", parseWebxdcAppName(full))
+        assertEquals("icons/app.png", webxdcIconPath(full))
+
+        val bare = Json.parseToJsonElement("""{"name":null,"icon":""}""").jsonObject
+        assertEquals("", parseWebxdcAppName(bare))
+        assertEquals(WEBXDC_DEFAULT_ICON_PATH, webxdcIconPath(bare))
+        assertEquals(WEBXDC_DEFAULT_ICON_PATH, webxdcIconPath(null))
+        assertEquals("", parseWebxdcAppName(null))
+    }
+
+    @Test
+    fun iconDataUrlAcceptsUnpaddedCoreBase64AndRejectsGarbage() {
+        val pngB64NoPad =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg"
+        val url = webxdcIconDataUrl(pngB64NoPad)
+        assertNotNull(url)
+        assertNotNull(dataUrlBytes(url))
+        assertNull(webxdcIconDataUrl(null))
+        assertNull(webxdcIconDataUrl(""))
+        assertNull(webxdcIconDataUrl("not base64 !!!"))
     }
 }

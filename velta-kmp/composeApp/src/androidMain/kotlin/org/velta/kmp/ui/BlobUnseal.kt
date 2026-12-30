@@ -89,6 +89,16 @@ internal object BlobUnseal {
         return true
     }
 
+    /** Unsealed UTF-8 text of [srcPath]; null on failure — never falls back to raw [srcPath] bytes. */
+    fun readText(
+        srcPath: String,
+        cacheDir: File? = UnsealScratch.dir,
+        unseal: (String, String) -> Boolean = { s, d -> RpcShim.unsealFile(s, d) },
+    ): String? {
+        val plain = cachedFile(srcPath, cacheDir, unseal) ?: return null
+        return runCatching { plain.readText(Charsets.UTF_8) }.getOrNull()
+    }
+
     /** Delete all plaintext files and subdirectories inside each given cache directory. */
     fun wipeDirs(dirs: Iterable<File?>) {
         for (dir in dirs) {
@@ -103,6 +113,15 @@ internal object BlobUnseal {
                 if (!deleted && child.exists()) println("velta-kmp: scratch wipe left $child behind")
             }
         }
+    }
+
+    /**
+     * Drop decrypted message copies after message deletion without touching
+     * composer `edits` or invalidating unrelated in-flight unseals (no
+     * generation bump — deleted-message files only re-unseal on later open).
+     */
+    fun wipeMediaCaches() {
+        wipeDirs(listOf(UnsealScratch.dir, UnsealScratch.openDir))
     }
 
     /** Invalidate in-flight unseals and wipe unsealed-blob, open-docs and edit scratch directories. */

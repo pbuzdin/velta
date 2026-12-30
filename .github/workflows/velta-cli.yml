@@ -32,11 +32,13 @@ on:
       - 'core/**'
       - '.github/workflows/velta-cli.yml'
 
-# Cancel superseded PR runs only. Push and workflow_dispatch keep a
-# unique group per run so they are never cancelled (same as build-kmp.yml).
+# Cancel superseded PR runs. Tag publishes share one queue with
+# cancel-in-progress: false so two tag pushes never race the
+# read-modify-write upload to cli-latest versions.txt. Other pushes and
+# manual dispatches keep a unique group per run so they are never cancelled.
 concurrency:
-  group: velta-cli-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  group: velta-cli-${{ github.event.pull_request.number || (startsWith(github.ref, 'refs/tags/') && 'tag-publish' || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

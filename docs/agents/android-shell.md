@@ -372,6 +372,10 @@ title/body notification. Receiver-type confusion against
 `android.app.Notification.Builder` means the compat inner class did not
 resolve — import `androidx.core.app.NotificationCompat.MessagingStyle`
 explicitly.
+Grouping: message cards set group `velta-msg.<accountId>` with no summary of
+their own; `CoreService`'s ongoing sync card uses its own group `velta-sync`
+and `setGroupSummary(true)` so the message bundle never adopts the sync card
+into/onto the chat bundle (KMP #905 parity).
 **Notification taps open the chat (issue #20):** the contract is the link
 `velta://chat?account=<id>&chat=<id>&t=<token>` (account 0/absent = current
 profile). The token is a persistent 128-bit hex value in app-local data

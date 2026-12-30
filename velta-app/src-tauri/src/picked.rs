@@ -10,8 +10,9 @@
 //      RunEvent::Opened) are recorded here by `record` in queue_opened;
 //   3. Velta's own media copies under AppLocalData (media_rel_allowed:
 //      uploads/, xfer/out/, accounts/*-blobs/, accounts/xfer-in/), plus the
-//      cache dir and temp-backup dir. Other AppLocalData files (key wraps in
-//      accounts/ root, DBs, p2p vault, logs) are never implied by their dir.
+//      cache dir and temp-backup dir OUTSIDE AppLocalData. Other AppLocalData
+//      files (key wraps in accounts/ root, DBs, p2p vault, logs) are never
+//      implied by their dir, cache or pick overlap.
 // lufi_open_file and prep_backup accept only these; allow_picked_path (which
 // widens the renderer's fs scope) accepts only 1 and 2.
 
@@ -76,22 +77,42 @@ pub fn check<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: &Path) -> Resul
     if path.as_os_str().is_empty() {
         return Err("empty path".into());
     }
-    // Plain (non-app-data) copies only: backup scratch and cache dir. The
-    // AppLocalData root itself holds key wraps, vaults and DBs — never pass it
-    // wholesale to is_within.
     let mut plain_bases = vec![std::env::temp_dir().join("velta-backup")];
     if let Ok(d) = app.path().app_cache_dir() {
         plain_bases.push(d);
     }
-    if is_within(path, &plain_bases) || user_pick(app, path) {
-        return Ok(());
+    let local = app.path().app_local_data_dir().ok();
+    let outside = outside_app_data(path, local.as_deref());
+    let picked = outside && user_pick(app, path);
+    if path_allowed_without_pick(path, local.as_deref(), &plain_bases, picked) {
+        Ok(())
+    } else {
+        Err("path was not picked by the user".into())
     }
-    if let Ok(local) = app.path().app_local_data_dir() {
-        if local_media_allowed(path, &local) {
-            return Ok(());
-        }
+}
+
+/// AppLocalData containment check matching `local_media_allowed` normalization.
+fn outside_app_data(path: &Path, local_data: Option<&Path>) -> bool {
+    let Some(local) = local_data else { return true };
+    let p = crate::without_verbatim(&normalize(path));
+    let base = crate::without_verbatim(&normalize(local));
+    base.as_os_str().is_empty() || !p.starts_with(&base)
+}
+
+/// Pure `check` decision: under AppLocalData ONLY `local_media_allowed`
+/// decides (Windows `app_cache_dir()` equals `app_local_data_dir()`, so the
+/// cache base must never admit the rest of AppLocalData). Outside it, plain
+/// bases and explicit user-pick evidence apply.
+fn path_allowed_without_pick(
+    path: &Path,
+    local_data: Option<&Path>,
+    plain_bases: &[PathBuf],
+    picked: bool,
+) -> bool {
+    if !outside_app_data(path, local_data) {
+        return local_data.is_some_and(|l| local_media_allowed(path, l));
     }
-    Err("path was not picked by the user".into())
+    is_within(path, plain_bases) || picked
 }
 
 /// Velta's own AppLocalData file that the renderer may pass without a pick:
@@ -206,5 +227,53 @@ mod tests {
             assert!(!local_media_allowed(&link, &dir), "symlink escape from uploads refused");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlapping_cache_and_local_data_uses_only_media_rule() {
+        let root = std::env::temp_dir().join(format!("velta-picked-overlap-{}", std::process::id()));
+        let local = root.join("data");
+        let _ = std::fs::remove_dir_all(&root);
+        for rel in [
+            "accounts/dbkey.wrap",
+            "accounts/dbkey.wrap.hello",
+            "accounts/uuid/dc.db",
+            "uploads/picked-looking.jpg",
+        ] {
+            let p = local.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let outside_cache = root.join("cache/velta");
+        std::fs::create_dir_all(&outside_cache).unwrap();
+        let cached = outside_cache.join("upload.tmp");
+        std::fs::write(&cached, b"x").unwrap();
+
+        // Windows: app_cache_dir() == app_local_data_dir().
+        let plain_bases = vec![local.clone(), std::env::temp_dir().join("velta-backup")];
+        for rel in ["accounts/dbkey.wrap", "accounts/dbkey.wrap.hello", "accounts/uuid/dc.db"] {
+            let p = local.join(rel);
+            assert!(!path_allowed_without_pick(&p, Some(&local), &plain_bases, false), "cache admits {rel}");
+            assert!(
+                !path_allowed_without_pick(&p, Some(&local), &plain_bases, true),
+                "pick evidence inside app data admits {rel}"
+            );
+            assert!(!outside_app_data(&p, Some(&local)));
+        }
+        assert!(path_allowed_without_pick(
+            &local.join("uploads/picked-looking.jpg"),
+            Some(&local),
+            &plain_bases,
+            false
+        ));
+
+        // Distinct cache dir: cache file outside AppLocalData still admitted, and pick evidence works outside.
+        let distinct = vec![outside_cache.clone()];
+        assert!(path_allowed_without_pick(&cached, Some(&local), &distinct, false));
+        assert!(!path_allowed_without_pick(&cached, Some(&local), &[], false));
+        assert!(outside_app_data(&cached, Some(&local)));
+        assert!(path_allowed_without_pick(&root.join("elsewhere.bin"), Some(&local), &[], true));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
