@@ -33,6 +33,11 @@ pub const PLAIN_BAK: &str = "plain.bak";
 /// start rolls back only when it has that same key.
 pub const VERIFYING: &str = "verifying";
 
+/// Non-fingerprint payload in [`VERIFYING`]: the live encrypted db may be used
+/// (never rolled back), but `plain.bak` failed verification and must never be
+/// auto-pruned by the unmarked `Kind::Ours` branch. Never equals a key hash.
+const KEEP_BAK_MARK: &str = "keep-backup";
+
 /// Stable, non-reversible fingerprint of a DEK for the [`VERIFYING`] marker
 /// (two salted FNV-1a 64 lanes; only used to recognise the same key).
 fn key_fingerprint(key_hex: &str) -> String {
@@ -74,6 +79,27 @@ fn clear_markers(db: &Path) {
         }
     }
     sync_dir(db.parent().unwrap_or(Path::new(".")));
+}
+
+fn keep_bak_marked(db: &Path) -> bool {
+    fs::read_to_string(sibling(db, VERIFYING))
+        .map(|s| s.trim() == KEEP_BAK_MARK)
+        .unwrap_or(false)
+}
+
+/// Replaces rollback-capable markers with the non-rollback [`KEEP_BAK_MARK`].
+/// Writes existing marker files in place where possible, so a read-only
+/// directory still updates them (`migrating` removal/truncate leaves it empty,
+/// which `unfinished_swap` also treats as absent).
+fn mark_keep_bak(db: &Path) -> bool {
+    let m = sibling(db, VERIFYING);
+    let wrote = fs::write(&m, KEEP_BAK_MARK.as_bytes()).and_then(|()| sync_file(&m)).is_ok();
+    let mig = sibling(db, "migrating");
+    if mig.exists() && fs::remove_file(&mig).is_err() {
+        let _ = fs::write(&mig, b"").and_then(|()| sync_file(&mig));
+    }
+    sync_dir(db.parent().unwrap_or(Path::new(".")));
+    wrote && keep_bak_marked(db)
 }
 
 /// A db we can classify.
@@ -372,9 +398,17 @@ pub fn finish_plaintext_upgrade(db: &Path, key_hex: &str, log: &dyn Fn(&str)) ->
             String::new()
         };
         // Not rolled back. If the encrypted db opens, the core may write to
-        // it this session; only one that does not open may still be replaced.
+        // it this session: it must never be rolled back later, and the
+        // unverified `plain.bak` must survive so it is not pruned on identity
+        // alone. Keep a non-rollback marker that blocks backup pruning.
         if opens(db, Some(key_hex)) {
-            clear_markers(db);
+            if bak.exists() {
+                if !mark_keep_bak(db) {
+                    clear_markers(db);
+                }
+            } else {
+                clear_markers(db);
+            }
         }
         return Err(format!("verification failed ({e}){rollback}"));
     }
@@ -623,6 +657,13 @@ pub fn prepare_dbs_with_progress(
                                 false
                             }
                         }
+                    } else if keep_bak_marked(db) {
+                        state.already += 1;
+                        log(&format!(
+                            "keeping unverified plaintext backup {} (live db never verified)",
+                            bak.display()
+                        ));
+                        false
                     } else {
                         state.already += 1;
                         // It opens, so the core uses it from now on, whatever the
@@ -1593,6 +1634,36 @@ mod tests {
         }
         assert!(finished.unwrap_err().contains("rollback failed"));
         assert_live_db_is_not_rolled_back(&dir, &db);
+    }
+
+    /// A2 residual: verify fails on data integrity (same identity, extra row),
+    /// rollback fails, and the live db opens with the key. Later starts with a
+    /// writable dir must neither roll back nor prune `plain.bak`.
+    #[cfg(unix)]
+    #[test]
+    fn failed_verify_and_rollback_keeps_unverified_backup_across_starts() {
+        let dir = tmpdir("verify-rollback-fail-bak");
+        let acc = dir.join("acc1");
+        let db = plant_plain_db(&acc, 3);
+        swap_unverified(&db);
+        keyed_exec(&db, "INSERT INTO msgs (txt) VALUES ('extra row')");
+        chmod(&acc, 0o555);
+        let finished = finish_plaintext_upgrade(&db, KEY, &log_noop);
+        chmod(&acc, 0o755);
+        let err = finished.unwrap_err();
+        if !err.contains("rollback failed") {
+            return; // root ignores the mode bits
+        }
+        assert!(opens(&db, Some(KEY)), "live encrypted db opens");
+
+        for _ in 0..2 {
+            let p = prepare_dbs(account_dbs(&dir, &[PLAIN_BAK], &log_noop), Some(KEY), &log_noop);
+            assert_eq!((p.already, p.migrated, p.use_key), (1, 0, true), "{p:?}");
+            let bak = sibling(&db, PLAIN_BAK);
+            assert!(bak.exists(), "unverified plain.bak must survive later starts");
+            assert_eq!(count(&Connection::open(&bak).unwrap(), "msgs").unwrap(), 3);
+            assert_eq!(keyed_count(&db, KEY, "SELECT count(*) FROM msgs"), 4, "live db not rolled back");
+        }
     }
 
     /// The final fsync fails: not verified, so the account goes back to
