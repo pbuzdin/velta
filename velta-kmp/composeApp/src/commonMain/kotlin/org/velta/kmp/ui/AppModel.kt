@@ -6712,27 +6712,35 @@ class AppModel(
         imexKind = "send"
         startLanTransferScan()
         scope.launch {
+            var transferred = false
             try {
                 veltaCore.provideBackup(id)
+                transferred = true
                 if (transferGen == gen) showToast(L.t("Profile transferred to the second device"))
             } catch (t: Throwable) {
                 if (transferGen == gen) secondDeviceError = t.message ?: t.toString()
             } finally {
-                if (transferGen == gen && secondDeviceError == null) {
-                    // The sheet is going: the scanner is a bound UDP socket.
+                if (transferred && transferGen == gen) {
+                    // Backup succeeded (e.g. over LAN) even if a QR fetch error
+                    // was recorded meanwhile. Clear fields BEFORE publishing
+                    // secondDeviceOpen = false so observers never see a closed
+                    // sheet with the stale QR error still attached.
+                    secondDeviceQr = null
+                    secondDeviceError = null
+                    if (imexKind == "send") imexKind = null
                     stopLanTransferScan()
                     secondDeviceOpen = false
-                    secondDeviceQr = null
-                    if (imexKind == "send") imexKind = null
                 }
             }
         }
         scope.launch {
             try {
                 val qr = veltaCore.getBackupQr(id)
-                if (transferGen == gen) secondDeviceQr = qr
+                if (transferGen == gen && secondDeviceOpen) secondDeviceQr = qr
             } catch (t: Throwable) {
-                if (transferGen == gen && secondDeviceQr == null) secondDeviceError = t.message ?: t.toString()
+                if (transferGen == gen && secondDeviceOpen && secondDeviceQr == null) {
+                    secondDeviceError = t.message ?: t.toString()
+                }
             }
         }
     }
@@ -8534,8 +8542,13 @@ class AppModel(
             // Single-message events refetch just the named message (#507);
             // msgId 0/absent means "many" → full reload.
             "MsgsChanged", "MsgDelivered", "MsgFailed", "MsgRead", "MsgReadCountChanged",
-            "MsgDeleted",
             -> if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())
+            "MsgDeleted" -> {
+                // Decrypted copies live outside core's blobdir: drop them even
+                // for background chats (disappearing timers delete there too).
+                platform.wipeUnsealedMediaCache()
+                if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())
+            }
             // #851: reactions also diff the notice store (self skipped there).
             "ReactionsChanged", "IncomingReaction",
             -> if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())

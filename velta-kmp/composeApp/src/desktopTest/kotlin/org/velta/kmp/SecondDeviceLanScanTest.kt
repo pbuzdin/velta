@@ -76,6 +76,66 @@ class SecondDeviceLanScanTest {
         }
     }
 
+    @Test
+    fun successfulBackupClosesSheetAndStopsScannerEvenIfQrFetchFailed() = runBlocking {
+        val gate = CountDownLatch(1)
+        val transport = object : ScriptedRpcTransport(
+            mapOf(
+                "get_system_info" to """{"deltachat_core_version":"v2.66.0"}""",
+                "get_all_account_ids" to "[1]",
+                "get_selected_account_id" to "1",
+                "get_account_info" to """{"id":1,"addr":"a@example.org","isConfigured":true}""",
+                "get_all_accounts" to """[{"id":1,"addr":"a@example.org","isConfigured":true}]""",
+                "select_account" to "null",
+                "start_io_for_all_accounts" to "null",
+                "get_chatlist_entries" to "[]",
+                "provide_backup" to "null",
+                "get_backup_qr" to "ERROR:qr unavailable",
+            ),
+        ) {
+            override fun reshape(method: String, request: kotlinx.serialization.json.JsonObject, scripted: String): String {
+                if (method == "provide_backup") gate.await(5, TimeUnit.SECONDS)
+                return super.reshape(method, request, scripted)
+            }
+        }
+        val scanStops = AtomicInteger()
+        val platform = object : CorePlatform {
+            override fun accountsDir(): String = "/tmp/velta-kmp-second-device-qr-err"
+            override fun spawnRpcServer(accountsDir: String): RpcTransport = transport
+            override fun lanTransferAvailable(): Boolean = true
+            override fun transferLanScanStart(): String = "[]"
+            override fun transferLanScanPoll(): String = "[]"
+            override fun transferLanScanStop() {
+                scanStops.incrementAndGet()
+            }
+            override fun transferLanConnect(receiverJson: String, senderName: String): String =
+                """{"error":"not used in this test"}"""
+            override fun transferLanConfirm(): String = """{"error":"not used in this test"}"""
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(platform, scope)
+        try {
+            model.connect()
+            withTimeout(10_000) { while (model.screen != AppModel.Screen.ChatList) yield() }
+
+            model.startSecondDevice()
+            // QR fetch failed and set secondDeviceError while backup still runs.
+            withTimeout(10_000) { while (model.secondDeviceError == null) yield() }
+            assertTrue(model.secondDeviceOpen)
+
+            gate.countDown()
+            // Backup itself succeeded (e.g. LAN delivered): sheet and scanner must close.
+            withTimeout(10_000) { while (model.secondDeviceOpen) yield() }
+            withTimeout(10_000) { while (scanStops.get() == 0) yield() }
+            assertEquals(null, model.secondDeviceError)
+            assertEquals(null, model.secondDeviceQr)
+            assertEquals(1, scanStops.get())
+        } finally {
+            gate.countDown()
+            scope.cancel()
+        }
+    }
+
     private fun lanScript() = mapOf(
         "get_system_info" to """{"deltachat_core_version":"v2.66.0"}""",
         "get_all_account_ids" to "[1]",
