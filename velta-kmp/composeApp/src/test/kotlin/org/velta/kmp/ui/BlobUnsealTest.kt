@@ -170,6 +170,39 @@ class BlobUnsealTest {
     }
 
     @Test
+    fun wipeMediaCachesClearsDecryptedCopiesKeepsEditsAndLeavesUnsealsWorking() = withTempDir { dir ->
+        val prevDir = UnsealScratch.dir
+        val prevOpen = UnsealScratch.openDir
+        val prevEdits = EditScratch.dir
+        try {
+            val unsealed = File(dir, "unsealed-blobs").apply { mkdirs() }
+            val openDocs = File(dir, "open-docs").apply { mkdirs() }
+            val edits = File(dir, "edits").apply { mkdirs() }
+            File(unsealed, "cached1").writeBytes(byteArrayOf(1, 2))
+            File(openDocs, "copy.pdf").writeBytes(byteArrayOf(3, 4))
+            val composerEdit = File(edits, "draft-edit.jpg").apply { writeBytes(byteArrayOf(5, 6, 7)) }
+            UnsealScratch.dir = unsealed
+            UnsealScratch.openDir = openDocs
+            EditScratch.dir = edits
+
+            BlobUnseal.wipeMediaCaches()
+
+            assertTrue("unsealed cache emptied", unsealed.listFiles().orEmpty().isEmpty())
+            assertTrue("open-docs emptied", openDocs.listFiles().orEmpty().isEmpty())
+            assertTrue("staged composer edit is not a message cache and survives", composerEdit.exists())
+
+            val src = File(dir, "other-blob.bin").apply { writeBytes(byteArrayOf(8)) }
+            val fresh = BlobUnseal.cachedFile(src.absolutePath, unsealed, { _, d -> File(d).writeBytes(byteArrayOf(9)); true })
+            assertNotNull("wipe did not bump generation: later unseals are not discarded", fresh)
+            assertTrue(fresh!!.readBytes().contentEquals(byteArrayOf(9)))
+        } finally {
+            UnsealScratch.dir = prevDir
+            UnsealScratch.openDir = prevOpen
+            EditScratch.dir = prevEdits
+        }
+    }
+
+    @Test
     fun unsealFinishingAfterWipeIsDiscarded() = withTempDir { dir ->
         val prevDir = UnsealScratch.dir
         val prevOpen = UnsealScratch.openDir
