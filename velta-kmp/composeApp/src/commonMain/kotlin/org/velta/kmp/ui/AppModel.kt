@@ -6712,17 +6712,22 @@ class AppModel(
         imexKind = "send"
         startLanTransferScan()
         scope.launch {
+            var transferred = false
             try {
                 veltaCore.provideBackup(id)
+                transferred = true
                 if (transferGen == gen) showToast(L.t("Profile transferred to the second device"))
             } catch (t: Throwable) {
                 if (transferGen == gen) secondDeviceError = t.message ?: t.toString()
             } finally {
-                if (transferGen == gen && secondDeviceError == null) {
-                    // The sheet is going: the scanner is a bound UDP socket.
+                if (transferred && transferGen == gen) {
+                    // Backup succeeded (e.g. over LAN) even if a QR fetch error
+                    // was recorded meanwhile. The sheet is going: the scanner
+                    // is a bound UDP socket.
                     stopLanTransferScan()
                     secondDeviceOpen = false
                     secondDeviceQr = null
+                    secondDeviceError = null
                     if (imexKind == "send") imexKind = null
                 }
             }
@@ -6730,9 +6735,11 @@ class AppModel(
         scope.launch {
             try {
                 val qr = veltaCore.getBackupQr(id)
-                if (transferGen == gen) secondDeviceQr = qr
+                if (transferGen == gen && secondDeviceOpen) secondDeviceQr = qr
             } catch (t: Throwable) {
-                if (transferGen == gen && secondDeviceQr == null) secondDeviceError = t.message ?: t.toString()
+                if (transferGen == gen && secondDeviceOpen && secondDeviceQr == null) {
+                    secondDeviceError = t.message ?: t.toString()
+                }
             }
         }
     }
