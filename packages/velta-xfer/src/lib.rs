@@ -73,6 +73,10 @@ const MAX_PROVIDER_CONNECTIONS: usize = 8;
 /// connections from the same node wait for a per-node permit before taking
 /// one of the [`MAX_PROVIDER_CONNECTIONS`] global slots.
 const MAX_PROVIDER_CONNECTIONS_PER_NODE: usize = 2;
+/// At most this many connections from one remote node may be active or waiting
+/// for a per-node permit at once; further connections are closed immediately
+/// so a peer cannot spawn unbounded tasks waiting on its per-node semaphore.
+const MAX_PROVIDER_PENDING_PER_NODE: usize = MAX_PROVIDER_CONNECTIONS * 2;
 /// A provider connection that gets this many non-ok replies (unknown hash or
 /// wrong secret, expired offer, or out-of-range offset) is closed, so a
 /// stranger cannot sit on one of the [`MAX_PROVIDER_CONNECTIONS`] slots by
@@ -709,6 +713,20 @@ impl Drop for FetchSlot<'_> {
     }
 }
 
+struct PeerLimit {
+    active: Arc<tokio::sync::Semaphore>,
+    pending: Arc<tokio::sync::Semaphore>,
+}
+
+impl PeerLimit {
+    fn new() -> Self {
+        Self {
+            active: Arc::new(tokio::sync::Semaphore::new(MAX_PROVIDER_CONNECTIONS_PER_NODE)),
+            pending: Arc::new(tokio::sync::Semaphore::new(MAX_PROVIDER_PENDING_PER_NODE)),
+        }
+    }
+}
+
 pub struct Xfer {
     endpoint: Endpoint,
     relay: Option<String>,
@@ -717,7 +735,7 @@ pub struct Xfer {
     key: Option<AttachmentKey>,
     offers: Mutex<HashMap<String, Offer>>,
     fetch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    provider_peer_sems: Mutex<HashMap<NodeId, Arc<tokio::sync::Semaphore>>>,
+    provider_peer_sems: Mutex<HashMap<NodeId, Arc<PeerLimit>>>,
     completed_fetches: Mutex<VecDeque<(String, PathBuf, PathBuf)>>,
     /// Bytes streamed out by the provider (tests check resume with it).
     pub served: AtomicU64,
@@ -939,16 +957,39 @@ impl Xfer {
                 drop(hs_permit);
                 let Ok(node) = conn.remote_node_id() else { return };
 
-                // Per-node permit before global slot: extra connections from
-                // one node queue here without holding any provider slot.
-                let peer_sem = {
+                // Per-node queue cap before waiting on active slots: reject
+                // excess connections immediately so a peer holding its slots
+                // cannot spawn unbounded tasks / open QUIC connections here.
+                let peer = {
                     let mut m = me.provider_peer_sems.lock().unwrap();
                     m.entry(node)
-                        .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(MAX_PROVIDER_CONNECTIONS_PER_NODE)))
+                        .or_insert_with(|| Arc::new(PeerLimit::new()))
                         .clone()
                 };
-                let Ok(peer_permit) = peer_sem.clone().acquire_owned().await else { return };
-                let Ok(permit) = slots.acquire_owned().await else { return };
+                let cleanup_peer = |peer: &Arc<PeerLimit>| {
+                    let mut m = me.provider_peer_sems.lock().unwrap();
+                    if Arc::strong_count(peer) <= 2 && m.get(&node).is_some_and(|s| Arc::ptr_eq(s, peer)) {
+                        m.remove(&node);
+                    }
+                };
+                let Ok(pending_permit) = peer.pending.clone().try_acquire_owned() else {
+                    conn.close(0u32.into(), b"peer limit");
+                    cleanup_peer(&peer);
+                    return;
+                };
+                let Ok(peer_permit) = peer.active.clone().acquire_owned().await else {
+                    conn.close(0u32.into(), b"provider closed");
+                    drop(pending_permit);
+                    cleanup_peer(&peer);
+                    return;
+                };
+                let Ok(permit) = slots.acquire_owned().await else {
+                    conn.close(0u32.into(), b"provider closed");
+                    drop(peer_permit);
+                    drop(pending_permit);
+                    cleanup_peer(&peer);
+                    return;
+                };
 
                 #[cfg(test)]
                 let active = {
@@ -965,13 +1006,11 @@ impl Xfer {
 
                 drop(permit);
                 drop(peer_permit);
-                // Forget idle per-node semaphores so random peers do not grow
-                // the map forever. Count is map + local `peer_sem` once both
-                // permits are dropped; more means a holder or waiter exists.
-                let mut m = me.provider_peer_sems.lock().unwrap();
-                if Arc::strong_count(&peer_sem) <= 2 && m.get(&node).is_some_and(|s| Arc::ptr_eq(s, &peer_sem)) {
-                    m.remove(&node);
-                }
+                drop(pending_permit);
+                // Forget idle per-node limits so random peers do not grow the
+                // map forever. Count is map + local `peer` once all tasks for
+                // this node have exited; more means another holder/waiter exists.
+                cleanup_peer(&peer);
             });
         }
     }
@@ -2140,6 +2179,66 @@ mod tests {
         a.close().await;
         b.close().await;
         c.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn excess_per_node_connections_are_rejected_immediately() {
+        let (a, b) = pair("t-provider-reject-excess").await;
+        let addr = a.endpoint.node_addr().await.unwrap();
+
+        // Fill all active + queued per-node permits from b.
+        let mut held = Vec::new();
+        for _ in 0..MAX_PROVIDER_PENDING_PER_NODE {
+            held.push(b.endpoint.connect(addr.clone(), ALPN).await.unwrap());
+        }
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(3) {
+            let active = a.active_provider_connections.load(Ordering::Relaxed);
+            let avail = a
+                .provider_peer_sems
+                .lock()
+                .unwrap()
+                .get(&b.endpoint.node_id())
+                .map(|p| p.pending.available_permits())
+                .unwrap_or(MAX_PROVIDER_PENDING_PER_NODE);
+            if active == MAX_PROVIDER_CONNECTIONS_PER_NODE && avail == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            a.active_provider_connections.load(Ordering::Relaxed),
+            MAX_PROVIDER_CONNECTIONS_PER_NODE,
+            "provider admitted only the per-node active max"
+        );
+
+        // Connections beyond the per-node pending cap must be rejected promptly.
+        let mut excess = Vec::new();
+        for _ in 0..6 {
+            excess.push(b.endpoint.connect(addr.clone(), ALPN).await.unwrap());
+        }
+        for (i, conn) in excess.iter().enumerate() {
+            tokio::time::timeout(Duration::from_secs(3), conn.closed())
+                .await
+                .unwrap_or_else(|_| panic!("excess connection {i} was queued instead of rejected"));
+        }
+        assert_eq!(
+            a.active_provider_connections.load(Ordering::Relaxed),
+            MAX_PROVIDER_CONNECTIONS_PER_NODE,
+            "excess connections did not exceed per-node active limit"
+        );
+
+        for conn in held {
+            conn.close(0u32.into(), b"test done");
+        }
+        let cleanup_start = std::time::Instant::now();
+        while !a.provider_peer_sems.lock().unwrap().is_empty() && cleanup_start.elapsed() < Duration::from_secs(3) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(a.provider_peer_sems.lock().unwrap().is_empty(), "idle per-node limit cleaned up");
+
+        a.close().await;
+        b.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
