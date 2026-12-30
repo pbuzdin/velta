@@ -49,6 +49,8 @@ don't — run `assembleRelease` locally before shipping build-file changes.
   **positional params** (`#[rpc(all_positional)]`), one yerpc session per
   connection. Never introduce a second API surface.
 - The PWA (`/app`) stays build-less and untouched — different client, same core.
+- App lock (`AppLockRow` + PIN dialog) lives on Privacy & security (`Screen.Storage`), not Profiles; `PinDialog` stays outside the scrollable `Column` (#1109, [docs/agent-protocol.md](docs/agent-protocol.md)).
+- Shim VLTA blob readers (`readBlob`, `unsealBlobToFile`, Dash, Loop) use `session_db_key()`, never `env::var("VELTA_DB_KEY")` (#1114). `stopCoreOnce()` wipes unsealed scratch (`unsealed-blobs`, `open-docs`, `edits`) after `stopCore()` and bumps the `BlobUnseal` wipe generation so late in-flight unseals discard output (#1116, [docs/agent-protocol.md](docs/agent-protocol.md)).
 - `.so` files are NEVER committed (`jniLibs/**` gitignored; same rule as the
   Tauri `binaries/`). Build per machine/CI.
 - Repo-wide: no private relay hostnames/IPs in tracked files or issues.

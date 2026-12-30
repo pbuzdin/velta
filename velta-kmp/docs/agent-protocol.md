@@ -152,11 +152,27 @@ version-sensitive entries against `core/` before relying on them.
   Failures go to `AppModel.lockError` (lock screen + lock row). Auto-lock =
   stable's "Lock when hidden" (`velta-autolock-mins`, 0/1/5/15, default
   off), wall-clock timestamp on stop, compared on start; `lockNow` saves
-  the draft, stops the core and clears list/message state. The sync
+  the draft, stops the core and clears list/message state. Controls
+  (`AppLockRow` + PIN dialog) live on Privacy & security (`Screen.Storage`),
+  not Profiles (`AppLockRow` moved in #1113, #1109; `PinDialog` outside the
+  scrollable `Column` — `PinDialogLayoutTest` targets `Screen.Storage`).
+  `RpcShim.stopCoreOnce()` runs native `stopCore()` then wipes plaintext
+  scratch once (`BlobUnseal.wipeScratch`: `unsealed-blobs`, `open-docs`,
+  `edits` via `EditScratch.dir`); `wipeScratch()` bumps an `AtomicLong` wipe
+  generation that `BlobUnseal.cachedFile` and `unsealToFile` check after
+  unsealing, deleting `dst` and failing if a wipe ran mid-unseal so a late
+  atomic rename cannot recreate plaintext after lock (#1116, #1120). Wipe
+  failures are logged (`println`), not swallowed silently. The sync
   service is `remoteMessaging` like stable's CoreService (dataSync has the
   Android 15 6 h/day cap); `onTimeout` stops it cleanly as a guard.
-- Database encryption + migration (#259 step 2): the DEK reaches the core
-  as `VELTA_DB_KEY` (core patch #178 opens with it and never falls back). Before
+- Database encryption + migration (#259 step 2): since #1086 the DEK reaches
+  the core in memory via `deltachat::accounts::set_velta_db_key` in `x'<hex>'`
+  form (core patch #178 key format — env `VELTA_DB_KEY` is removed, never
+  `set_var`). The shim's own VLTA attachment readers read the same in-memory
+  value from `SESSION_DB_KEY` via `session_db_key()` (`readBlob`,
+  `unsealBlobToFile`, Dash, Loop; `unsealBlobToFile` was switched off env in
+  #1118 — `tests/dek-install-env.test.mjs` forbids production `env::var("VELTA_DB_KEY")`).
+  Before
   that, `start_core` runs `db_key::prepare` — a port of the shell's
   `db_key.rs`: each `<account>/dc.db` is classified (plain / ours /
   foreign), plaintext ones convert (`wal_checkpoint` → `sqlcipher_export`

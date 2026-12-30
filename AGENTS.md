@@ -639,7 +639,7 @@ Scanner triage policy: [docs/agents/security-triage.md](docs/agents/security-tri
   & respawns); lock UI uses both `mode` and `pin` from `probe_db_lock`; auto-lock
   "Use PIN" over running core verifies via `verifyAppPin` (no DEK handover, shared
   backoff, never `hideLock()`). App-locked cold starts (push/job) stay down.
-  Privacy & security / Storage screen only. VLTA on blobs/uploads/thumbs when DEK
+  App lock controls on Privacy & security / Storage screen only (web + KMP). VLTA on blobs/uploads/thumbs when DEK
   present (fail closed on wrong key; dedup plaintext, backups plaintext); `#621`
   sealed shell stores never read/written while locked; KMP desktop keyless +
   `VELTA_ACCOUNTS_DIR` required. i18n test checks all Kotlin `R.string.*` in ALL locales.
