@@ -33,19 +33,34 @@ const val KEEPALIVE_WINDOW_MS = 20L * 1000
 
 const val RELAY_POOL_PREF_PREFIX = "velta-relay-pool:"
 
+// Discrete event impulses; continuous states accrue per hour (mirror relay-pool.js).
 val KARMA_DELTAS: Map<String, Double> = mapOf(
-    "uptime" to 2.0,
     "send_ok" to 5.0,
-    "probe_ok" to 3.0,
-    "canary_ok" to 4.0,
-    "delayed" to -6.0,
-    "degraded" to -10.0,
-    "imap_error" to -12.0,
-    "smtp_error" to -12.0,
-    "unreachable" to -15.0,
-    "canary_fail" to -18.0,
-    "offline" to -20.0,
-    "down" to -20.0,
+)
+
+val KARMA_RATES_PER_HOUR: Map<String, Double> = mapOf(
+    "uptime" to 4.0,
+    "delayed" to -10.0,
+    "degraded" to -20.0,
+    "unreachable" to -30.0,
+    "offline" to -40.0,
+    "down" to -40.0,
+)
+
+const val KARMA_MAX_ACCRUAL_MS = 15L * 60 * 1000
+const val PROBATION_CLEAN_REQUIRED = 2
+const val CLEAN_STREAK_MIN_GAP_MS = 30L * 1000
+const val NET_TRANSITION_FREEZE_MS = 15L * 1000
+const val CORE_KARMA_SCALE = 10.0
+const val CORE_KARMA_MIN_SAMPLES = 3
+
+private val LEVEL_SIGNAL_BY_STATE: Map<String, String> = mapOf(
+    "ok" to "uptime",
+    "delayed" to "delayed",
+    "degraded" to "degraded",
+    "unreachable" to "unreachable",
+    "offline" to "offline",
+    "down" to "down",
 )
 
 private val UNHEALTHY_STATES = setOf("down", "offline", "unreachable", "degraded", "error")
@@ -93,6 +108,8 @@ data class RelayPoolEntry(
     val manualDisabled: Boolean = false,
     val drainingUntil: Long? = null,
     val keepaliveUntil: Long? = null,
+    val cleanStreak: Int = 0,
+    val lastCleanAt: Long = 0L,
 )
 
 @Serializable
@@ -111,6 +128,8 @@ data class RelayObservation(
     val state: String? = null,
     val probeOk: Boolean? = null,
     val sending: Boolean = false,
+    /** Core `ui.velta.karma` score s (-1000..1000) once n >= 3, else null. */
+    val coreKarma: Double? = null,
 )
 
 data class RelayPoolAction(
@@ -167,6 +186,8 @@ fun parseRelayPoolState(raw: String?): RelayPoolState {
                 } else {
                     keepaliveIntervalFor(key)
                 },
+                cleanStreak = v.cleanStreak.coerceIn(0, PROBATION_CLEAN_REQUIRED),
+                lastCleanAt = maxOf(0L, v.lastCleanAt),
             )
         }.toMap()
         parsed.copy(
@@ -189,6 +210,61 @@ fun isDeviceOffline(activeObservations: List<RelayObservation>, onlineHint: Bool
     return activeObservations.all { (it.state in HARD_FAIL_STATES) || it.probeOk == false }
 }
 
+fun poolOnlineHint(online: Boolean, lastTransitionAt: Long = 0L, nowMs: Long = 0L): Boolean {
+    if (!online) return false
+    if (lastTransitionAt > 0L) {
+        val dt = nowMs - lastTransitionAt
+        if (dt in 0L until NET_TRANSITION_FREEZE_MS) return false
+    }
+    return true
+}
+
+fun isCleanObservation(obs: RelayObservation?): Boolean {
+    if (obs == null || obs.state != "ok" || obs.probeOk == false) return false
+    return !(obs.coreKarma != null && obs.coreKarma < 0.0)
+}
+
+fun effectiveKarma(entry: RelayPoolEntry, obs: RelayObservation?): Double {
+    val core = obs?.coreKarma
+    if (core != null && core.isFinite()) {
+        return clampKarma((entry.karma + clampKarma(core / CORE_KARMA_SCALE)) / 2.0)
+    }
+    return entry.karma
+}
+
+private fun promotionTier(obs: RelayObservation, entry: RelayPoolEntry): Int {
+    if (isCleanObservation(obs)) {
+        return if (entry.cleanStreak >= PROBATION_CLEAN_REQUIRED) 0 else 1
+    }
+    val dead = obs.state in UNHEALTHY_STATES || obs.probeOk == false
+    return if (dead) 3 else 2
+}
+
+private fun applyKarmaSignalToEntry(
+    entry: RelayPoolEntry,
+    signal: String?,
+    nowMs: Long,
+    online: Boolean,
+    allActiveFailing: Boolean,
+): RelayPoolEntry {
+    val elapsed = if (entry.lastUpdatedAt > 0L) maxOf(0L, nowMs - entry.lastUpdatedAt) else 0L
+    var karma = decayKarma(entry.karma, elapsed)
+    val suppressPenalty = !online || allActiveFailing
+
+    val eventDelta = signal?.let { KARMA_DELTAS[it] }
+    if (eventDelta != null && !(eventDelta < 0.0 && suppressPenalty)) {
+        karma = clampKarma(karma + eventDelta)
+    }
+
+    val levelRate = signal?.let { KARMA_RATES_PER_HOUR[it] }
+    if (levelRate != null && !(levelRate < 0.0 && suppressPenalty) && elapsed > 0L) {
+        val accrualMs = minOf(elapsed, KARMA_MAX_ACCRUAL_MS)
+        karma = clampKarma(karma + levelRate * (accrualMs.toDouble() / 3_600_000.0))
+    }
+
+    return entry.copy(karma = karma, lastUpdatedAt = maxOf(entry.lastUpdatedAt, nowMs))
+}
+
 fun recordKarmaSignal(
     state: RelayPoolState,
     addr: String,
@@ -198,17 +274,10 @@ fun recordKarmaSignal(
     allActiveFailing: Boolean = false,
 ): RelayPoolState {
     val key = normRelayAddr(addr)
-    val delta = KARMA_DELTAS[signal] ?: return state
-    if (key.isEmpty()) return state
+    if (key.isEmpty() || (KARMA_DELTAS[signal] == null && KARMA_RATES_PER_HOUR[signal] == null)) return state
 
     val entry = state.relays[key] ?: createRelayEntry(key, nowMs)
-    val elapsed = if (entry.lastUpdatedAt > 0L) maxOf(0L, nowMs - entry.lastUpdatedAt) else 0L
-    val decayed = decayKarma(entry.karma, elapsed)
-    val updated = if (delta < 0.0 && (!online || allActiveFailing)) {
-        entry.copy(karma = decayed, lastUpdatedAt = nowMs)
-    } else {
-        entry.copy(karma = clampKarma(decayed + delta), lastUpdatedAt = nowMs)
-    }
+    val updated = applyKarmaSignalToEntry(entry, signal, nowMs, online, allActiveFailing)
     return state.copy(relays = state.relays + (key to updated))
 }
 
@@ -341,18 +410,35 @@ fun reconcilePool(
     val order = byKey.keys.toList()
     val map = state.relays.toMutableMap()
 
+    val priorActiveObs = state.activeAddrs
+        .filter { it in byKey && map[it]?.manualDisabled == false }
+        .mapNotNull { byKey[it] }
+    val allActiveFailing = priorActiveObs.size >= 2 && priorActiveObs.all {
+        (it.state in HARD_FAIL_STATES) || it.probeOk == false
+    }
+
     for (k in order) {
-        val existing = map[k]
-        if (existing == null) {
-            map[k] = createRelayEntry(k, nowMs)
-        } else {
-            val elapsed = if (existing.lastUpdatedAt > 0L) maxOf(0L, nowMs - existing.lastUpdatedAt) else 0L
-            map[k] = existing.copy(
-                karma = decayKarma(existing.karma, elapsed),
-                lastUpdatedAt = nowMs,
-                lastKeepaliveAt = if (existing.lastKeepaliveAt == 0L) nowMs else existing.lastKeepaliveAt,
-            )
+        val existing = map[k] ?: createRelayEntry(k, nowMs)
+        val r = byKey[k]!!
+        val levelSignal = LEVEL_SIGNAL_BY_STATE[r.state] ?: if (r.probeOk == false) "unreachable" else null
+        val updated = applyKarmaSignalToEntry(existing, levelSignal, nowMs, online, allActiveFailing)
+
+        var cleanStreak = 0
+        var lastCleanAt = 0L
+        if (isCleanObservation(r)) {
+            cleanStreak = existing.cleanStreak
+            lastCleanAt = existing.lastCleanAt
+            val sinceLastClean = nowMs - lastCleanAt
+            if (!(lastCleanAt > 0L && sinceLastClean in 0L until CLEAN_STREAK_MIN_GAP_MS)) {
+                cleanStreak = minOf(PROBATION_CLEAN_REQUIRED, cleanStreak + 1)
+                lastCleanAt = nowMs
+            }
         }
+        map[k] = updated.copy(
+            lastKeepaliveAt = if (existing.lastKeepaliveAt == 0L) nowMs else existing.lastKeepaliveAt,
+            cleanStreak = cleanStreak,
+            lastCleanAt = lastCleanAt,
+        )
     }
 
     val active = state.activeAddrs.filter { it in byKey }.toMutableList()
@@ -394,11 +480,10 @@ fun reconcilePool(
             .sortedWith(
                 compareByDescending<String> { map[it]!!.pinned }
                     .thenByDescending { byKey[it]!!.enabled }
-                    // Reachable relays fill ahead of dead ones regardless of
-                    // karma, so a dead standby cannot step over a reachable
-                    // relay into a free slot.
-                    .thenBy { byKey[it]!!.state in UNHEALTHY_STATES || byKey[it]!!.probeOk == false }
-                    .thenByDescending { map[it]!!.karma }
+                    // Probation tiers: proven-clean > probation-clean >
+                    // unknown/non-clean > unhealthy (never leaves a slot empty).
+                    .thenBy { promotionTier(byKey[it]!!, map[it]!!) }
+                    .thenByDescending { effectiveKarma(map[it]!!, byKey[it]) }
                     .thenBy { order.indexOf(it) },
             )
         for (k in eligible) {
@@ -411,7 +496,7 @@ fun reconcilePool(
         val ranked = active.sortedWith(
             compareByDescending<String> { map[it]!!.pinned }
                 .thenByDescending { it == sendingKey && sendingHealthy }
-                .thenByDescending { map[it]!!.karma }
+                .thenByDescending { effectiveKarma(map[it]!!, byKey[it]) }
                 .thenBy { active.indexOf(it) },
         )
         active.clear()
@@ -439,9 +524,10 @@ fun reconcilePool(
                 .filter { k ->
                     val r = byKey[k]!!
                     val e = map[k]!!
-                    (r.state in UNHEALTHY_STATES) || r.probeOk == false || e.karma <= FAILOVER_KARMA_THRESHOLD
+                    (r.state in UNHEALTHY_STATES) || r.probeOk == false ||
+                        effectiveKarma(e, r) <= FAILOVER_KARMA_THRESHOLD
                 }
-                .sortedBy { map[it]!!.karma }
+                .sortedBy { effectiveKarma(map[it]!!, byKey[it]) }
 
             if (unhealthyActives.isNotEmpty()) {
                 val outKey = unhealthyActives.first()
@@ -451,15 +537,19 @@ fun reconcilePool(
                 val healthyStandbys = standbyPool
                     .filter { k ->
                         val r = byKey[k]!!
-                        (r.state !in UNHEALTHY_STATES) && r.probeOk != false
+                        r.state != null && (r.state !in UNHEALTHY_STATES) && r.probeOk != false &&
+                            map[k]!!.cleanStreak >= PROBATION_CLEAN_REQUIRED
                     }
                     .sortedWith(
-                        compareByDescending<String> { map[it]!!.karma }
+                        compareByDescending<String> { effectiveKarma(map[it]!!, byKey[it]) }
                             .thenBy { order.indexOf(it) },
                     )
 
                 val inKey = healthyStandbys.firstOrNull()
-                if (inKey != null && map[inKey]!!.karma >= outEntry.karma + hysteresisMargin) {
+                if (inKey != null &&
+                    effectiveKarma(map[inKey]!!, byKey[inKey]) >=
+                    effectiveKarma(outEntry, outRelay) + hysteresisMargin
+                ) {
                     val idx = active.indexOf(outKey)
                     active[idx] = inKey
                     lastSwapAt = nowMs

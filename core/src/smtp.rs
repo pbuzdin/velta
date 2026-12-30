@@ -179,6 +179,20 @@ fn velta_pin_backed_off(
         .is_some_and(|failed_at| time_elapsed(failed_at) < VELTA_PIN_BACKOFF)
 }
 
+/// Velta #1122: whether a live connection on `bound` should be dropped now to
+/// switch to `pin`. Only a pin with no failure entry since its last success
+/// (e.g. the user just pinned it) forces a reconnect off a live connection.
+/// A pin that failed before — in or past VELTA_PIN_BACKOFF — is retried on the
+/// next fresh connect (velta_pin_first puts it first once backoff expires),
+/// not by dropping a healthy live session mid-wake every 5 minutes.
+fn velta_reconnect_for_pin(
+    pin: u32,
+    bound: u32,
+    connect_failed: &std::collections::BTreeMap<u32, tools::Time>,
+) -> bool {
+    pin != bound && !connect_failed.contains_key(&pin)
+}
+
 /// Velta patch (#11, core 2.64+): the server rejected a send on this
 /// transport. Upstream records an `smtp_failure` row and disconnects so the
 /// next connect falls back to another transport; back the pin off for
@@ -970,6 +984,11 @@ fn velta_karma_weight_connect(err: &Error) -> Option<i32> {
             return match io.kind() {
                 std::io::ErrorKind::TimedOut => Some(VELTA_KARMA_MED),
                 std::io::ErrorKind::ConnectionRefused => Some(VELTA_KARMA_HEAVY),
+                // Velta #1122: errno-101 class by ErrorKind, not string. Local
+                // outages still drop the note via velta_karma_flush_connect.
+                std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::HostUnreachable => {
+                    Some(VELTA_KARMA_MED)
+                }
                 _ => velta_karma_weight_text(&io.to_string()),
             };
         }
@@ -1070,7 +1089,8 @@ pub(crate) async fn velta_send_candidates(
 
 /// Velta patch (#394): the next relay after `failed_addr`, in send order.
 /// Strict pin has no other relay. With no failed address, skip the relay a
-/// normal retry would use first.
+/// normal retry would use first. Skips cooled relays while an uncooled
+/// candidate remains (#1122).
 pub(crate) async fn velta_other_relay(
     context: &Context,
     failed_addr: Option<&str>,
@@ -1088,6 +1108,23 @@ pub(crate) async fn velta_other_relay(
         transports.retain(|(_, lp)| !lp.addr.eq_ignore_ascii_case(&failed));
     } else if transports.len() > 1 {
         transports.remove(0);
+    }
+    // Velta #1122: skip cooled relays while another candidate remains (the
+    // rule connect_configured applies to unbound sends). Done here, not in
+    // velta_send_candidates: velta_prepare_bind treats a relay missing from
+    // velta_send_candidates as unavailable and fails the bound message for
+    // good, which must never happen for a cooldown that expires on its own.
+    if let Ok(cooled) = velta_cooled_ids(context).await
+        && !cooled.is_empty()
+    {
+        let kept: Vec<_> = transports
+            .iter()
+            .filter(|(id, _)| !cooled.contains(id))
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            transports = kept;
+        }
     }
     transports
         .first()
@@ -1465,8 +1502,7 @@ impl Smtp {
         velta_seed_send_failure(context, velta_pin, &mut self.velta_connect_failed).await?;
         let bound = self.connection.as_ref().map(|c| c.transport_id);
         if let (Some(pin), Some(bound)) = (velta_pin, bound)
-            && pin != bound
-            && !velta_pin_backed_off(&self.velta_connect_failed, pin)
+            && velta_reconnect_for_pin(pin, bound, &self.velta_connect_failed)
         {
             info!(
                 context,

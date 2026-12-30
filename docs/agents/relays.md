@@ -202,7 +202,8 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
 - **Retry on another relay (#394):** a failed bubble can re-queue that one
   message on a chosen address (`Param::VeltaSmtpBind`). An empty choice
   picks the next relay in this send order, skipping the address in Sent via,
-  paused relays, and refusing when strict pin is on. While the bind is set
+  paused relays, and (while an uncooled candidate remains) cooled relays
+  (#1122), and refusing when strict pin is on. While the bind is set
   the wake dials only that relay. The bind lasts for that one send: it goes
   when the message is sent and when the send fails for good, and a plain
   retry drops it. If the bound relay does not connect, the row waits for
@@ -232,14 +233,22 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
   bind, so the button would leave the sending relay unchanged. The live
   SMTP attempt is aborted and that same row dials the bound relay. The
   chosen address is also stored as the send pin, so new messages try that
-  relay first. The order is this
-  send order (pin first, or last during the 300s backoff), not the
-  reputation table from #393. The always-on composer tray is not built.
-- **Return to the pin:** when a connection is live on another transport
-  (failover, or the user just pinned a different relay) and the pin is not
-  backing off, the next send drops that connection and reconnects with the
-  pin first. Sending moves back to the pinned relay at the first send after
-  the backoff window once it works again.
+  relay first. The order starts from `velta_send_candidates` (`upstream_sorted_transports`
+  with `velta_karma_sort` applied, then pin first — or last during the 300s
+  backoff — and paused/strict filters); the automatic ("Next relay") pick in
+  `velta_other_relay` then skips cooled relays while an uncooled candidate
+  remains (#1122). Filtering cooled rows happens in `velta_other_relay`, not
+  `velta_send_candidates`, so a cooled bound relay stays "available" to
+  `velta_prepare_bind` and waits out its cooldown instead of failing the
+  message for good. The always-on composer tray is not built.
+- **Return to the pin (#1122):** when a connection is live on another
+  transport, `velta_reconnect_for_pin` drops it and reconnects with the pin
+  first only if the pin has no `velta_connect_failed` entry since its last
+  success (e.g. the user just pinned it). A pin that failed before — in or
+  past its 5-min backoff — is tried first again on the next fresh connect
+  once `VELTA_PIN_BACKOFF` expires (`velta_pin_first` unchanged), but backoff
+  expiry alone no longer drops a healthy live connection to redial a
+  repeatedly failing pin every 5 minutes.
 - **From:** in 2.63 the SMTP envelope AND the rendered From header use the
   addr of the transport the loop is bound to (`smtp.from`, set in
   `Smtp::connect`), so From follows the pin (and a failover). On 2.63
@@ -287,16 +296,23 @@ Each SMTP attempt on a relay leaves a weight in `velta_smtp_karma`. The last
 10 hours reorder the relays that come after the pin.
 
 - **Keys:** `ui.velta.karma` is the score blob the screens read, an object
-  of `{addr: {s: score, n: samples}}`. `ui.velta.karma_salt` is the salt of
-  the network key. Both are ui config: per device, not synced. The table is
-  `velta_smtp_karma` (`transport_id`, `network_key`, `at`, `weight`), made
-  the first time a score is stored or read.
+  of `{addr: {s: score, n: samples}}` (`s` in `[-1000, 1000]` milli-units).
+  `ui.velta.karma_salt` is the salt of the network key. Both are ui config:
+  per device, not synced. The table is `velta_smtp_karma` (`transport_id`,
+  `network_key`, `at`, `weight`), made the first time a score is stored or
+  read. `velta_karma_publish` only writes `ui.velta.karma` when the blob
+  changed.
 - **Weights:** success +1; 4xx and the fake-permanent 5.5.0 −2; timeout −4;
-  connection refused, TLS and other 5xx −8. Recipient 5.1.x / 5.2.x and a
-  plain network drop with no SMTP reply are not stored. A name that does not
-  resolve weighs like a timeout: the resolver keeps its own reason in the
-  log only, so a relay whose domain is gone and a resolver that is down look
-  alike.
+  connection refused, TLS and other 5xx −8. `NetworkUnreachable` and
+  `HostUnreachable` (`io.kind()`, matched since #1122 — covers errno 101)
+  weigh −4 (timeout class). Recipient 5.1.x / 5.2.x and a plain network drop
+  with no SMTP reply are not stored. A name that does not resolve weighs
+  like a timeout: the resolver keeps its own reason in the log only, so a
+  relay whose domain is gone and a resolver that is down look alike.
+  Connect-failure weights are held per wake and only stored by
+  `velta_karma_flush_connect` if another relay connected in that wake or
+  core connectivity is `Working`/`Connected`; stored negative weights also
+  set a `velta_smtp_cooldown` entry.
 - **Samples:** a relay moves only with 3 samples or more on this network.
   Under that it ranks 0 and keeps upstream's order.
 - **Window:** 10 hours; a row ages out at 10 h. Since #896 the score is a
@@ -313,26 +329,29 @@ Each SMTP attempt on a relay leaves a weight in `velta_smtp_karma`. The last
 - **Off for one relay:** with fewer than two relays that may send there is
   nothing to reorder, so no key is made, nothing is stored and nothing is
   published.
-- **Limits:** the pin still goes first unless it is inside the 300 s backoff,
-  and strict pin is unchanged. The table and both keys are dropped from
-  backups. "Retry on another relay" (`velta_other_relay`, #394) currently reads
-  `velta_send_candidates` — `upstream_sorted_transports` + pin order without
-  `velta_karma_sort` or the `velta_smtp_cooldown` filter — so retry picks do
-  **not** apply this karma order or cooldown yet (open #1106 follow-up, tracked
-  in #1122). `errno-101` (`Network is unreachable` / `NetworkUnreachable`)
-  connect failures also match no `velta_karma_weight_*` pattern yet and record
-  no karma/cooldown.
+- **Limits:** on a fresh connect the pin goes first unless it is inside the
+  300 s backoff, and strict pin is unchanged. The table and both keys are
+  dropped from backups. "Retry on another relay" (`velta_other_relay`, #394)
+  reads `velta_send_candidates` (`upstream_sorted_transports` **includes**
+  `velta_karma_sort`, then pin/paused/strict rules) and since #1122 also
+  skips cooled relays while an uncooled candidate remains. Explicit picks in
+  the retry dialog still list cooled relays (user override) and
+  `connect_configured` still leaves a bound `velta_only` row undialed with
+  `NoRelayAvailable` while its relay is cooled.
 - **Screens:** web shows the score after the address once `n >= 3`, with
   "Relay score {score} over the last 10 hours on this network" as the
   mark's aria-label. KMP shows the same mark and reads the same sentence to
   TalkBack.
 
-## Smart relay pool (#1056, health gates #1110)
+## Smart relay pool (#1056, health gates #1110, karma/probation #1122)
 
 Twins: `app/js/relay-pool.js` and KMP `ui/RelayPool.kt` (pure state machine,
-kept behaviorally identical). Pool state is per device/account (`velta-relay-pool:`),
-not synced; core `ui.velta.karma` is separate (SMTP dial order, above) from pool's
-local `[-100, +100]` karma with 12 h half-life decay toward 0 (`decayKarma`).
+kept behaviorally identical; tests `tests/relay-pool.test.mjs` and KMP
+`RelayPoolTest.kt`). Pool state is per device/account (`velta-relay-pool:`),
+not synced. Pool owns **which transports are warm/enabled**
+(`set_transport_enabled`); core owns **SMTP dial order and cooldowns**
+(`velta_karma_sort`, `velta_smtp_cooldown`). Scores are not merged into one
+model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
 
 - **Enabled set vs active set:** pool's lever is `set_transport_enabled`.
   `reconcilePool` step 8 enables only active relays (`activeAddrs`, default max 2)
@@ -359,15 +378,76 @@ local `[-100, +100]` karma with 12 h half-life decay toward 0 (`decayKarma`).
   `state` non-null and not in `UNHEALTHY_STATES` (`down`, `offline`, `unreachable`,
   `degraded`, `error`), and `probeOk !== false`. Unknown/unprobed or paused sending
   relays go through the normal fill instead. Step 3 fill sorts `pinned` → core
-  `enabled` → reachable (`dead` = unhealthy state or `probeOk === false`) → pool
-  `karma` → config order: reachable beats dead **regardless of karma** (comments
-  must not claim "equal karma only").
-- **Penalty freeze gates:** `recordKarmaSignal` skips negative deltas when
-  `opts.online === false` or `allActiveFailing === true` — not via `isDeviceOffline`
-  (which gates swaps inside `reconcilePool`). Both `syncRelayPool` callers compute
-  `allActiveFailing` with `>= 2` active relays. Known gap (tracked in #1122, not
-  fixed yet): KMP `AppModel.syncRelayPool` passes `online = true` hardcoded to
-  `recordKarmaSignal` and single-active (`<2`) local loss is not `allActiveFailing`.
+  `enabled` → promotion tier → `effectiveKarma` → config order. Promotion
+  tiers (`promotionTier`, #1122): 0 = proven-clean (`isCleanObservation` and
+  `cleanStreak >= PROBATION_CLEAN_REQUIRED`), 1 = probation-clean (clean now,
+  `cleanStreak` still < 2), 2 = unknown/unprobed or known non-clean reachable
+  state (`delayed`, `connecting`, `state == null`), 3 = unhealthy or
+  `probeOk === false`. Tier beats karma, so an unprobed or dead high-karma
+  relay cannot take a free slot ahead of a clean one, and tiers never leave
+  a free slot empty while any candidate exists.
+- **Pool karma signals (#1122):**
+  - Continuous states accrue `KARMA_RATES_PER_HOUR` inside `reconcilePool`
+    step 1 over elapsed time (`min(elapsed, KARMA_MAX_ACCRUAL_MS)` with
+    `KARMA_MAX_ACCRUAL_MS` = 15 min, so a long background/sleep gap never
+    dumps hours of penalty at once) after 12 h half-life decay toward 0:
+    `uptime` +4/h (`state === "ok"` and `probeOk !== false`), `delayed` −10/h,
+    `degraded` −20/h, `unreachable` −30/h, `offline` −40/h, `down` −40/h
+    (`probeOk === false` with another state maps to `unreachable`). Polling
+    more often does not change the score; repeated calls at the same `now`
+    accrue 0. Callers no longer run their own `recordKarmaSignal` loops.
+  - `send_ok` (`KARMA_DELTAS`, +5) is a discrete event impulse: web's
+    `smtp-message-sent` listener (`app.js`) and KMP's `SmtpMessageSent`
+    handler (`AppModel.notePoolSendOk`, targeting `smtpVia` else `sending`
+    card) call `recordKarmaSignal`. Retired never-emitted keys (`probe_ok`,
+    `canary_ok`, `canary_fail`, `imap_error`, `smtp_error`) were removed from
+    `KARMA_DELTAS` and are no-ops.
+- **Core SMTP blend (`coreKarma`):** observations carry `coreKarma` = core
+  `ui.velta.karma` `s` (`-1000..1000`) only for entries with `n >= 3`
+  (`CORE_KARMA_MIN_SAMPLES`; web `parseCoreKarmaScores`, KMP `relayKarma`
+  fetched fresh in `syncRelayPool`). `effectiveKarma` returns
+  `clampKarma((local + clampKarma(s / CORE_KARMA_SCALE)) / 2)` (`CORE_KARMA_SCALE`
+  = 10 → `s/10` is `[-100, 100]`) when `coreKarma` is finite, else local
+  `karma`. `effectiveKarma` drives free-slot fill, active cap, `unhealthyActives`
+  sort and `<= FAILOVER_KARMA_THRESHOLD` (−15) karma trigger, `healthyStandbys`
+  sort and the `SWAP_HYSTERESIS_MARGIN` check. Core's `s` already filters
+  recipient-only 5xx and offline connect misses, so pool does **not** parse
+  `ui.velta.smtp_last_error` text (which includes recipient typos).
+- **Penalty freeze & offline gates:** `reconcilePool` suppresses negative
+  level accrual when `options.online === false` or `allActiveFailing`
+  (`>= 2` prior active relays in `HARD_FAIL_STATES` or with `probeOk === false`).
+  `online` is `poolOnlineHint(rawOnline, lastTransitionAt, now)`:
+  `rawOnline` is `navigator.onLine !== false` on web, `networkAvailable` on
+  KMP (default `true` for desktop; on Android updated by
+  `VeltaApplication.registerNetworkCallback` `onAvailable` → `true`, `onLost` →
+  `cm.activeNetwork != null` (handoff-safe: `onLost(old)` can follow
+  `onAvailable(new)`), plus an initial `cm.activeNetwork != null` call into
+  `AppModel.onNetworkAvailable`).
+  `lastTransitionAt` updates on web `online`/`offline`/`navigator.connection`
+  `change`/native `velta-network` and on every KMP network callback; for
+  `NET_TRANSITION_FREEZE_MS` (15 s) after a local network transition the
+  hint is `false`, freezing penalties and swaps. `reconcilePool` also passes
+  `online` into `isDeviceOffline` (which gates auto-swap and keepalive start)
+  on both clients — KMP no longer hardcodes `online = true`. Keeping
+  `allActiveFailing` at `>= 2` is deliberate: with 1 active relay on a live
+  network (`online: true`), a failure is treated as that relay's fault and
+  still accrues karma penalties; single-active local loss is covered by the
+  OS `online` signal and the 15 s transition window.
+- **Probation (`cleanStreak`, #1122):** `isCleanObservation` requires
+  `state === "ok"`, `probeOk !== false` and `coreKarma` not `< 0` (when
+  present). In `reconcilePool` step 1 a clean observation increments
+  `cleanStreak` (capped at `PROBATION_CLEAN_REQUIRED` = 2) and sets
+  `lastCleanAt = now` only if `lastCleanAt == 0` or at least
+  `CLEAN_STREAK_MIN_GAP_MS` (30 s) has passed since `lastCleanAt`; any
+  non-clean observation resets both to 0. Auto-swap (`healthyStandbys`)
+  requires `state != null`, not in `UNHEALTHY_STATES`, `probeOk !== false`
+  **and** `cleanStreak >= 2` — unprobed/unknown or post-fail standbys never
+  auto-swap in (a keepalive window's clean `ok` observations count across
+  sweeps since `cleanStreak` persists). Manual **Promote** bypasses probation
+  (`pinned` first in fill, `allowAutoSwap: false`). Persistence: JS
+  `parseRelayPoolState` must whitelist `cleanStreak` (clamped `0..2`) and
+  `lastCleanAt` (`>= 0`); KMP `RelayPoolEntry` has defaults `0`/`0L` with
+  `coerceIn`/`maxOf` in `parseRelayPoolState`. Round-trip tests cover both.
 
 ## Do-not-regress
 

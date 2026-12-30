@@ -1781,3 +1781,88 @@ async fn test_smtp_candidates() -> Result<()> {
 
     Ok(())
 }
+
+/// Velta #1122: errno-101 class connect errors weigh by io::ErrorKind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_karma_weight_network_unreachable() -> Result<()> {
+    for kind in [
+        std::io::ErrorKind::NetworkUnreachable,
+        std::io::ErrorKind::HostUnreachable,
+    ] {
+        let err = anyhow::Error::from(std::io::Error::new(kind, "os error 101"));
+        assert_eq!(
+            super::velta_karma_weight_connect(&err),
+            Some(super::VELTA_KARMA_MED),
+            "{kind:?} must weigh like a timeout"
+        );
+    }
+    Ok(())
+}
+
+/// Velta #1122: other-relay retry skips cooled relays with fallback, and a
+/// cooled relay stays in velta_send_candidates so bound rows never fail early.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_other_relay_skips_cooled() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let t = &tcm.unconfigured().await;
+    transport::add_pseudo_transport(t, "foo@example.net").await?;
+    transport::add_pseudo_transport(t, "bar@example.net").await?;
+    transport::add_pseudo_transport(t, "baz@example.net").await?;
+
+    let cands = super::velta_send_candidates(t).await?;
+    let id_of = |addr: &str| {
+        cands
+            .iter()
+            .find(|(_, lp)| lp.addr == addr)
+            .map(|(id, _)| *id)
+            .unwrap()
+    };
+    assert_eq!(
+        super::velta_other_relay(t, Some("foo@example.net")).await?,
+        "bar@example.net"
+    );
+
+    super::velta_karma_cool(t, id_of("bar@example.net")).await?;
+    assert_eq!(
+        super::velta_other_relay(t, Some("foo@example.net")).await?,
+        "baz@example.net"
+    );
+    assert_eq!(
+        super::velta_other_relay(t, None).await?,
+        "baz@example.net",
+        "None skips first candidate foo, then cooled bar is skipped"
+    );
+    assert!(
+        super::velta_send_candidates(t)
+            .await?
+            .iter()
+            .any(|(_, lp)| lp.addr == "bar@example.net"),
+        "cooled relay stays in velta_send_candidates for bound availability"
+    );
+
+    super::velta_karma_cool(t, id_of("baz@example.net")).await?;
+    assert_eq!(
+        super::velta_other_relay(t, Some("foo@example.net")).await?,
+        "bar@example.net",
+        "when every remaining candidate is cooled, fall back to non-empty list"
+    );
+    Ok(())
+}
+
+/// Velta #1122: backoff expiry never drops a healthy live bound connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_reconnect_for_pin_keeps_live_bound() -> Result<()> {
+    let now = crate::tools::Time::now();
+    let long_ago = now - super::VELTA_PIN_BACKOFF - std::time::Duration::from_secs(1);
+    let mut failed = std::collections::BTreeMap::new();
+
+    assert!(super::velta_reconnect_for_pin(2, 1, &failed));
+    assert!(!super::velta_reconnect_for_pin(2, 2, &failed));
+
+    failed.insert(2, now);
+    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
+
+    failed.insert(2, long_ago);
+    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
+    Ok(())
+}

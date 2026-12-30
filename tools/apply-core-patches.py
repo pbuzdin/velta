@@ -18557,6 +18557,275 @@ pub struct ChatMessageIndex {
 """,
     ),
 
+    # ---- #1122: relay health/karma follow-ups (Refs #1122). ----
+    dict(
+        id="#1122 network-unreachable karma weight (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::HostUnreachable",
+        anchor="""fn velta_karma_weight_connect(err: &Error) -> Option<i32> {
+    for cause in err.chain() {
+        if let Some(smtp) = cause.downcast_ref::<async_smtp::error::Error>() {
+            return velta_karma_weight_smtp(smtp);
+        }
+    }
+    for cause in err.chain() {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            return match io.kind() {
+                std::io::ErrorKind::TimedOut => Some(VELTA_KARMA_MED),
+                std::io::ErrorKind::ConnectionRefused => Some(VELTA_KARMA_HEAVY),
+                _ => velta_karma_weight_text(&io.to_string()),
+            };
+        }
+    }
+    velta_karma_weight_text(&format!("{err:#}"))
+}
+""",
+        where="replace",
+        text="""fn velta_karma_weight_connect(err: &Error) -> Option<i32> {
+    for cause in err.chain() {
+        if let Some(smtp) = cause.downcast_ref::<async_smtp::error::Error>() {
+            return velta_karma_weight_smtp(smtp);
+        }
+    }
+    for cause in err.chain() {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            return match io.kind() {
+                std::io::ErrorKind::TimedOut => Some(VELTA_KARMA_MED),
+                std::io::ErrorKind::ConnectionRefused => Some(VELTA_KARMA_HEAVY),
+                // Velta #1122: errno-101 class by ErrorKind, not string. Local
+                // outages still drop the note via velta_karma_flush_connect.
+                std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::HostUnreachable => {
+                    Some(VELTA_KARMA_MED)
+                }
+                _ => velta_karma_weight_text(&io.to_string()),
+            };
+        }
+    }
+    velta_karma_weight_text(&format!("{err:#}"))
+}
+""",
+    ),
+    dict(
+        id="#1122 reconnect-for-pin helper (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="fn velta_reconnect_for_pin(",
+        anchor="""fn velta_pin_backed_off(
+    connect_failed: &std::collections::BTreeMap<u32, tools::Time>,
+    pin: u32,
+) -> bool {
+    connect_failed
+        .get(&pin)
+        .is_some_and(|failed_at| time_elapsed(failed_at) < VELTA_PIN_BACKOFF)
+}
+""",
+        where="after",
+        text="""
+/// Velta #1122: whether a live connection on `bound` should be dropped now to
+/// switch to `pin`. Only a pin with no failure entry since its last success
+/// (e.g. the user just pinned it) forces a reconnect off a live connection.
+/// A pin that failed before — in or past VELTA_PIN_BACKOFF — is retried on the
+/// next fresh connect (velta_pin_first puts it first once backoff expires),
+/// not by dropping a healthy live session mid-wake every 5 minutes.
+fn velta_reconnect_for_pin(
+    pin: u32,
+    bound: u32,
+    connect_failed: &std::collections::BTreeMap<u32, tools::Time>,
+) -> bool {
+    pin != bound && !connect_failed.contains_key(&pin)
+}
+""",
+    ),
+    dict(
+        id="#1122 pin reconnect skips prior-failed pin (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="&& velta_reconnect_for_pin(pin, bound, &self.velta_connect_failed)",
+        anchor="""        if let (Some(pin), Some(bound)) = (velta_pin, bound)
+            && pin != bound
+            && !velta_pin_backed_off(&self.velta_connect_failed, pin)
+        {
+""",
+        where="replace",
+        text="""        if let (Some(pin), Some(bound)) = (velta_pin, bound)
+            && velta_reconnect_for_pin(pin, bound, &self.velta_connect_failed)
+        {
+""",
+    ),
+    dict(
+        id="#1122 other-relay skips cooled (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied="Velta #1122: skip cooled relays while another candidate remains",
+        anchor="""/// Velta patch (#394): the next relay after `failed_addr`, in send order.
+/// Strict pin has no other relay. With no failed address, skip the relay a
+/// normal retry would use first.
+pub(crate) async fn velta_other_relay(
+    context: &Context,
+    failed_addr: Option<&str>,
+) -> Result<String> {
+    if context
+        .get_ui_config(VELTA_SEND_STRICT_KEY)
+        .await?
+        .is_some_and(|v| v.trim() == "1")
+    {
+        bail!("Only the pinned relay can send.");
+    }
+    let mut transports = velta_send_candidates(context).await?;
+    let failed = failed_addr.unwrap_or("").trim().to_lowercase();
+    if !failed.is_empty() {
+        transports.retain(|(_, lp)| !lp.addr.eq_ignore_ascii_case(&failed));
+    } else if transports.len() > 1 {
+        transports.remove(0);
+    }
+    transports
+        .first()
+        .map(|(_, lp)| lp.addr.clone())
+        .context("No other relay is available.")
+}
+""",
+        where="replace",
+        text="""/// Velta patch (#394): the next relay after `failed_addr`, in send order.
+/// Strict pin has no other relay. With no failed address, skip the relay a
+/// normal retry would use first. Skips cooled relays while an uncooled
+/// candidate remains (#1122).
+pub(crate) async fn velta_other_relay(
+    context: &Context,
+    failed_addr: Option<&str>,
+) -> Result<String> {
+    if context
+        .get_ui_config(VELTA_SEND_STRICT_KEY)
+        .await?
+        .is_some_and(|v| v.trim() == "1")
+    {
+        bail!("Only the pinned relay can send.");
+    }
+    let mut transports = velta_send_candidates(context).await?;
+    let failed = failed_addr.unwrap_or("").trim().to_lowercase();
+    if !failed.is_empty() {
+        transports.retain(|(_, lp)| !lp.addr.eq_ignore_ascii_case(&failed));
+    } else if transports.len() > 1 {
+        transports.remove(0);
+    }
+    // Velta #1122: skip cooled relays while another candidate remains (the
+    // rule connect_configured applies to unbound sends). Done here, not in
+    // velta_send_candidates: velta_prepare_bind treats a relay missing from
+    // velta_send_candidates as unavailable and fails the bound message for
+    // good, which must never happen for a cooldown that expires on its own.
+    if let Ok(cooled) = velta_cooled_ids(context).await
+        && !cooled.is_empty()
+    {
+        let kept: Vec<_> = transports
+            .iter()
+            .filter(|(id, _)| !cooled.contains(id))
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            transports = kept;
+        }
+    }
+    transports
+        .first()
+        .map(|(_, lp)| lp.addr.clone())
+        .context("No other relay is available.")
+}
+""",
+    ),
+    dict(
+        id="#1122 karma/cooldown/pin tests (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied="async fn test_velta_karma_weight_network_unreachable()",
+        anchor="""    super::record_failure(t, 2).await?;
+    assert_eq!(sorted_transport_ids(t).await?, [1, 4, 3, 2]);
+
+    Ok(())
+}
+""",
+        where="after",
+        text="""
+/// Velta #1122: errno-101 class connect errors weigh by io::ErrorKind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_karma_weight_network_unreachable() -> Result<()> {
+    for kind in [
+        std::io::ErrorKind::NetworkUnreachable,
+        std::io::ErrorKind::HostUnreachable,
+    ] {
+        let err = anyhow::Error::from(std::io::Error::new(kind, "os error 101"));
+        assert_eq!(
+            super::velta_karma_weight_connect(&err),
+            Some(super::VELTA_KARMA_MED),
+            "{kind:?} must weigh like a timeout"
+        );
+    }
+    Ok(())
+}
+
+/// Velta #1122: other-relay retry skips cooled relays with fallback, and a
+/// cooled relay stays in velta_send_candidates so bound rows never fail early.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_other_relay_skips_cooled() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let t = &tcm.unconfigured().await;
+    transport::add_pseudo_transport(t, "foo@example.net").await?;
+    transport::add_pseudo_transport(t, "bar@example.net").await?;
+    transport::add_pseudo_transport(t, "baz@example.net").await?;
+
+    let cands = super::velta_send_candidates(t).await?;
+    let id_of = |addr: &str| {
+        cands
+            .iter()
+            .find(|(_, lp)| lp.addr == addr)
+            .map(|(id, _)| *id)
+            .unwrap()
+    };
+    assert_eq!(
+        super::velta_other_relay(t, Some("foo@example.net")).await?,
+        "bar@example.net"
+    );
+
+    super::velta_karma_cool(t, id_of("bar@example.net")).await?;
+    assert_eq!(
+        super::velta_other_relay(t, Some("foo@example.net")).await?,
+        "baz@example.net"
+    );
+    assert_eq!(
+        super::velta_other_relay(t, None).await?,
+        "baz@example.net",
+        "None skips first candidate foo, then cooled bar is skipped"
+    );
+    assert!(
+        super::velta_send_candidates(t)
+            .await?
+            .iter()
+            .any(|(_, lp)| lp.addr == "bar@example.net"),
+        "cooled relay stays in velta_send_candidates for bound availability"
+    );
+
+    super::velta_karma_cool(t, id_of("baz@example.net")).await?;
+    assert_eq!(
+        super::velta_other_relay(t, Some("foo@example.net")).await?,
+        "bar@example.net",
+        "when every remaining candidate is cooled, fall back to non-empty list"
+    );
+    Ok(())
+}
+
+/// Velta #1122: backoff expiry never drops a healthy live bound connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_reconnect_for_pin_keeps_live_bound() -> Result<()> {
+    let now = crate::tools::Time::now();
+    let long_ago = now - super::VELTA_PIN_BACKOFF - std::time::Duration::from_secs(1);
+    let mut failed = std::collections::BTreeMap::new();
+
+    assert!(super::velta_reconnect_for_pin(2, 1, &failed));
+    assert!(!super::velta_reconnect_for_pin(2, 2, &failed));
+
+    failed.insert(2, now);
+    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
+
+    failed.insert(2, long_ago);
+    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
+    Ok(())
+}
+""",
+    ),
 ]
 
 

@@ -31,9 +31,17 @@ class VeltaApplication : Application() {
     private fun registerNetworkCallback() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         try {
+            AppHolder.obtain(this).onNetworkAvailable(cm.activeNetwork != null)
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     AppHolder.obtain(this@VeltaApplication).onNetworkAvailable(true)
+                }
+
+                override fun onLost(network: Network) {
+                    // Default-network callbacks can deliver onLost(old) after onAvailable(new)
+                    // during a Wi-Fi -> LTE handoff; check current activeNetwork rather than
+                    // assuming the device went offline.
+                    AppHolder.obtain(this@VeltaApplication).onNetworkAvailable(cm.activeNetwork != null)
                 }
             })
         } catch (t: RuntimeException) {
