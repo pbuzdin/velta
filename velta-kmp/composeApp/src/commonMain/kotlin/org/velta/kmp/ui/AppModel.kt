@@ -1438,8 +1438,11 @@ class AppModel(
     private fun lockRootOn() = platform.isAppLockOn() || platform.pinLockOn()
 
     fun lockNow() {
-        if (locked || !lockRootOn()) return
-        locked = true
+        synchronized(lockGate) {
+            if (locked || !lockRootOn()) return
+            locked = true
+            unlockDuringLock = false
+        }
         status = "locked"
         val chat = screen as? Screen.Chat
         val veltaCore = core
@@ -1447,28 +1450,63 @@ class AppModel(
         val text = composerText
         val quote = replyTo?.id
         val attachment = pendingAttachment
-        scope.launch {
+        // Published before the coroutine can run, so an unlock that lands
+        // before the teardown starts can wait for it (see onAppUnlocked).
+        lockTeardown = scope.launch(start = CoroutineStart.LAZY) {
             if (chat != null && veltaCore != null && id != null && (text.isNotBlank() || attachment != null)) {
                 runCatching {
                     veltaCore.setDraft(id, chat.chatId, text, quote, file = attachment?.first, filename = attachment?.second)
                 }
             }
-            shutdownCore()
-            // No plaintext left on screen state behind the lock.
-            chats = emptyList()
-            chatMessages = emptyList()
-            archivedChats = emptyList()
-            composerText = ""
-            replyTo = null
-            pendingAttachment = null
-            resetChatActions()
-            profile = null
-            endProfileWalk()
-            screen = Screen.ChatList
-            locked = true
-            status = "locked"
+            // An unlock that arrived while this teardown was still pending
+            // already owns the session: stopping the core now would kill the
+            // core that unlock just reconnected (or is about to). The draft
+            // above is still saved either way.
+            val unlockedMeanwhile = synchronized(lockGate) {
+                if (!locked) true else { lockTearingDown = true; false }
+            }
+            if (unlockedMeanwhile) return@launch
+            try {
+                shutdownCore()
+                // No plaintext left on screen state behind the lock.
+                chats = emptyList()
+                chatMessages = emptyList()
+                archivedChats = emptyList()
+                composerText = ""
+                replyTo = null
+                pendingAttachment = null
+                resetChatActions()
+                profile = null
+                endProfileWalk()
+                screen = Screen.ChatList
+                // An unlock that arrived after this teardown committed is
+                // waiting for it and reconnects next; don't re-lock it.
+                synchronized(lockGate) {
+                    if (!unlockDuringLock) {
+                        locked = true
+                        status = "locked"
+                    }
+                }
+            } finally {
+                synchronized(lockGate) { lockTearingDown = false }
+            }
         }
+        lockTeardown?.start()
     }
+
+    /** The latest lockNow() teardown coroutine (draft save + core stop + wipe). */
+    @Volatile
+    private var lockTeardown: Job? = null
+
+    /** Guards [locked] transitions against a pending lockNow() teardown. */
+    private val lockGate = Any()
+
+    /** True once a lockNow() teardown committed to stopping the core and
+     * until it finished wiping the locked state. */
+    private var lockTearingDown = false
+
+    /** Set by onAppUnlocked() after the current lockNow(); cleared by the next lockNow(). */
+    private var unlockDuringLock = false
 
     /** Platform-injected: run the biometric/credential prompt; on success hand over. */
     var requestUnlock: (() -> Unit)? = null
@@ -1867,14 +1905,17 @@ class AppModel(
      * locked — no core, no plaintext.
      */
     fun connect(keyOverride: String? = null) {
-        if (storageSwap || connected || connecting) return
         if (keyOverride == null && platform.isAppLocked()) {
             locked = true
             status = "locked"
             return
         }
-        connecting = true
-        val gen = ++connectGen
+        val gen: Long
+        synchronized(coreGate) {
+            if (storageSwap || connected || connecting) return
+            connecting = true
+            gen = ++connectGen
+        }
         bootFailed = false
         scope.launch {
             status = "spawning core"
@@ -1894,7 +1935,14 @@ class AppModel(
                 bootFailed = true
                 return@launch
             }
-            val veltaCore = attachCore(spawned)
+            // Re-check right before attaching: a shutdownCore() (or newer
+            // connect) between the post-spawn check and here must not let this
+            // superseded attempt overwrite the newer core/transport slots.
+            val veltaCore = attachCoreIfCurrent(spawned, gen)
+            if (veltaCore == null) {
+                spawned.close()
+                return@launch
+            }
 
             try {
                 status = "handshake"
@@ -1935,8 +1983,16 @@ class AppModel(
         }
     }
 
-    private fun attachCore(spawned: RpcTransport): VeltaCore {
-        transport = spawned
+    /** Serializes connectGen/connecting updates with publishing a core in
+     * attachCore() and clearing it in shutdownCore(). */
+    private val coreGate = Any()
+
+    /** Like [attachCore], but publishes the core only while [expectedGen] is
+     * still the current connect generation; otherwise nothing is published and
+     * null is returned (the caller closes [spawned]). */
+    private fun attachCore(spawned: RpcTransport): VeltaCore = attachCoreIfCurrent(spawned, null)!!
+
+    private fun attachCoreIfCurrent(spawned: RpcTransport, expectedGen: Long?): VeltaCore? {
         val client = RpcClient(
             spawned,
             log = { line -> println("velta-kmp: $line") },
@@ -1946,7 +2002,11 @@ class AppModel(
             onDead = { onCoreDead(expectedTransport = spawned) },
         )
         val veltaCore = VeltaCore(client)
-        core = veltaCore
+        synchronized(coreGate) {
+            if (expectedGen != null && expectedGen != connectGen) return null
+            transport = spawned
+            core = veltaCore
+        }
         veltaCore.startEventLoop(
             scope,
             onEvent = { event -> handleEvent(event) },
@@ -1981,13 +2041,17 @@ class AppModel(
         // Release connect()'s guard and invalidate any in-flight connect coroutine
         // BEFORE stopRpcServer()/status writes: an unlock right after lock teardown
         // must not be dropped by a stale `connecting` flag or clobbered by its finally.
-        connectGen++
-        connecting = false
+        // Bump the generation and drop the core in one critical section, so a
+        // superseded connect() can never publish its core after this clear.
+        synchronized(coreGate) {
+            connectGen++
+            connecting = false
+            core?.raw?.close()
+            core = null
+            transport = null
+        }
         stopLoopQuiet()
         stopDashQuiet()
-        core?.raw?.close()
-        core = null
-        transport = null
         connected = false
         status = "core stopped"
         platform.stopRpcServer()
@@ -4800,9 +4864,29 @@ class AppModel(
 
     /** Unlock button pressed: the platform runs the prompt, then hands the DEK. */
     fun onAppUnlocked(dekHex: String) {
-        locked = false
         lockError = null
-        connect(dekHex)
+        // Fast lock -> unlock: lockNow() stops the core asynchronously (after
+        // an optional draft save). If that teardown has not committed yet,
+        // cancel it by unlocking first — it then skips shutdownCore() and the
+        // wipe, and the still-running core is reused. If it already committed,
+        // wait for it to finish before connecting, or connect() would see the
+        // old `connected` and return, and the teardown would then stop the core.
+        val pending = synchronized(lockGate) {
+            locked = false
+            unlockDuringLock = true
+            if (lockTearingDown) lockTeardown else null
+        }
+        if (pending == null) {
+            // Either the lock teardown already finished, or it has not
+            // committed yet and will now skip the stop: the core is still up.
+            if (connected && status == "locked") status = "connected"
+            connect(dekHex)
+            return
+        }
+        scope.launch {
+            pending.join()
+            if (!locked) connect(dekHex)
+        }
     }
 
     val pinSupported: Boolean = platform.appPinSupported()
