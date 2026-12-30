@@ -305,3 +305,41 @@ test("2-relay status bar slicing caps segments to 2 active relays and reports st
   assert.deepEqual(fallback.segments.map(s => s.domain), ["r1.example", "r2.example"]);
   assert.equal(fallback.standbyCount, 2);
 });
+
+// The core's send pin is attribution (the failed-message retry writes it with
+// no reachability check): a dead pinned relay must not be force-promoted into
+// the active set over healthy relays, and re-enabling a standby relay must
+// not evict a healthy active one (device report 2026-12-30: a -100-karma
+// relay became active and replaced a +985 one).
+test("unhealthy sending relay is not force-promoted into a free active slot", () => {
+  const relays = makeRelays(3, {
+    "u@r1.example": { state: "unreachable", probeOk: false },
+  });
+  const res = reconcilePool(createRelayPoolState(BASE_NOW), relays, BASE_NOW);
+  assert.ok(!res.activeAddrs.includes("u@r1.example"));
+  assert.deepEqual(res.activeAddrs, ["u@r2.example", "u@r3.example"]);
+  assert.ok(res.standbyAddrs.includes("u@r1.example"));
+});
+
+test("healthy sending relay still takes the active slot", () => {
+  const relays = makeRelays(2);
+  const res = reconcilePool(createRelayPoolState(BASE_NOW), relays, BASE_NOW);
+  assert.ok(res.activeAddrs.includes("u@r1.example"));
+});
+
+test("re-enabling a standby relay keeps it in standby instead of evicting a healthy active", () => {
+  const relays = makeRelays(3, {
+    "u@r3.example": { enabled: false, state: "unreachable", probeOk: false },
+  });
+  const st = reconcilePool(createRelayPoolState(BASE_NOW), relays, BASE_NOW).state;
+  assert.ok(st.activeAddrs.includes("u@r1.example"));
+  assert.ok(st.activeAddrs.includes("u@r2.example"));
+
+  const res = manualToggle(st, "u@r3.example", true, relays, BASE_NOW + 1000);
+  assert.equal(res.state.relays["u@r3.example"].manualDisabled, false);
+  assert.equal(res.state.relays["u@r3.example"].pinned, false);
+  assert.ok(!res.activeAddrs.includes("u@r3.example"));
+  assert.ok(res.activeAddrs.includes("u@r1.example"));
+  assert.ok(res.activeAddrs.includes("u@r2.example"));
+  assert.ok(res.standbyAddrs.includes("u@r3.example"));
+});

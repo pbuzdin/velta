@@ -226,6 +226,19 @@ internal fun relaySendAddr(addrs: List<String>, pin: String?, configured: String
     return match(pin) ?: match(configured) ?: addrs.firstOrNull()
 }
 
+/**
+ * The send pin is only a live sending candidate while its relay is enabled —
+ * core refuses to dial a paused pin (velta_pinned_transport checks the
+ * disabled set), so a disabled pinned relay must not be marked "· sending"
+ * and the attribution falls through to `configured_addr` / first transport.
+ */
+internal fun liveSendPin(pin: String?, enabledByAddr: Map<String, Boolean>): String? =
+    pin?.trim()?.takeIf { p ->
+        p.isNotEmpty() && enabledByAddr.entries
+            .firstOrNull { it.key.equals(p, ignoreCase = true) }
+            ?.value != false
+    }
+
 /** `ui.velta.karma` from core (#393). Scores with fewer than 3 samples are dropped. */
 internal const val RELAY_KARMA_MIN = 3
 

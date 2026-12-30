@@ -274,13 +274,15 @@ export function manualToggle(state, addr, enabled, relays, now, maxActive = MAX_
     return reconcilePool(next, relays, now, { maxActive, allowAutoSwap: false });
   }
 
+  // Enable only re-enables: promotion stays with the karma-sorted fill (and
+  // the explicit Promote button). Re-enabling a relay must not evict a
+  // healthy active relay just because the relay was in standby.
   entry.manualDisabled = false;
-  entry.pinned = true;
   entry.drainingUntil = null;
   entry.keepaliveUntil = null;
   entry.lastKeepaliveAt = now;
   next.relays[key] = entry;
-  return manualPromote(next, addr, relays, now, maxActive);
+  return reconcilePool(next, relays, now, { maxActive, allowAutoSwap: false });
 }
 
 export function manualUnpin(state, addr) {
@@ -360,8 +362,15 @@ export function reconcilePool(state, relays, now, options = {}) {
   next.activeAddrs = next.activeAddrs.filter(k => !next.relays[k].manualDisabled);
 
   // 3. Initial fill & cap to maxActive (2), keeping existing active set stable.
+  // The core's send pin is attribution, not health ("retry via another relay"
+  // writes it with no reachability check), so the auto-insert must not trust
+  // it blindly: an unhealthy sending relay stays in standby and can only
+  // enter the active set through the karma-sorted fill below.
   const sendingKey = order.find(k => byKey.get(k).sending && !next.relays[k].manualDisabled);
-  if (sendingKey && !next.activeAddrs.includes(sendingKey) && next.activeAddrs.length < maxActive) {
+  const sendingObs = sendingKey ? byKey.get(sendingKey) : null;
+  const sendingHealthy = !!sendingObs
+    && !UNHEALTHY_STATES.has(sendingObs.state) && sendingObs.probeOk !== false;
+  if (sendingKey && sendingHealthy && !next.activeAddrs.includes(sendingKey) && next.activeAddrs.length < maxActive) {
     next.activeAddrs.unshift(sendingKey);
   }
 
@@ -374,6 +383,11 @@ export function reconcilePool(state, relays, now, options = {}) {
         const onA = byKey.get(a).enabled !== false ? 1 : 0;
         const onB = byKey.get(b).enabled !== false ? 1 : 0;
         if (onA !== onB) return onB - onA;
+        // Reachable relays fill first: at equal karma a dead standby must not
+        // step over a healthy one just because it was added earlier.
+        const deadA = UNHEALTHY_STATES.has(byKey.get(a).state) || byKey.get(a).probeOk === false;
+        const deadB = UNHEALTHY_STATES.has(byKey.get(b).state) || byKey.get(b).probeOk === false;
+        if (deadA !== deadB) return deadA ? 1 : -1;
         if (ea.karma !== eb.karma) return eb.karma - ea.karma;
         return order.indexOf(a) - order.indexOf(b);
       });

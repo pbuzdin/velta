@@ -294,14 +294,22 @@ fun manualToggle(
         )
     }
 
+    // Enable only re-enables: promotion stays with the karma-sorted fill (and
+    // the explicit Promote button). Re-enabling a relay must not evict a
+    // healthy active relay just because the relay was in standby.
     map[key] = existing.copy(
         manualDisabled = false,
-        pinned = true,
         drainingUntil = null,
         keepaliveUntil = null,
         lastKeepaliveAt = nowMs,
     )
-    return manualPromote(state.copy(relays = map), addr, relays, nowMs, maxActive)
+    return reconcilePool(
+        state.copy(relays = map),
+        relays,
+        nowMs,
+        maxActive = maxActive,
+        allowAutoSwap = false,
+    )
 }
 
 fun manualUnpin(state: RelayPoolState, addr: String): RelayPoolState {
@@ -364,8 +372,15 @@ fun reconcilePool(
 
     active.removeAll { map[it]!!.manualDisabled }
 
+    // The core's send pin is attribution, not health ("retry via another
+    // relay" writes it with no reachability check), so the auto-insert must
+    // not trust it blindly: an unhealthy sending relay stays in standby and
+    // can only enter the active set through the karma-sorted fill below.
     val sendingKey = order.firstOrNull { byKey[it]!!.sending && !map[it]!!.manualDisabled }
-    if (sendingKey != null && sendingKey !in active && active.size < maxActive) {
+    val sendingHealthy = sendingKey != null &&
+        byKey[sendingKey]!!.state !in UNHEALTHY_STATES &&
+        byKey[sendingKey]!!.probeOk != false
+    if (sendingKey != null && sendingHealthy && sendingKey !in active && active.size < maxActive) {
         active.add(0, sendingKey)
     }
 
@@ -375,6 +390,10 @@ fun reconcilePool(
             .sortedWith(
                 compareByDescending<String> { map[it]!!.pinned }
                     .thenByDescending { byKey[it]!!.enabled }
+                    // Reachable relays fill first: at equal karma a dead
+                    // standby must not step over a healthy one just because
+                    // it was added earlier.
+                    .thenBy { byKey[it]!!.state in UNHEALTHY_STATES || byKey[it]!!.probeOk == false }
                     .thenByDescending { map[it]!!.karma }
                     .thenBy { order.indexOf(it) },
             )
