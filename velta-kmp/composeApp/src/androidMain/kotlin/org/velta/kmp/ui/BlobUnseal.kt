@@ -8,6 +8,7 @@ import java.security.MessageDigest
 /** App-private scratch dir for streamed unsealed blobs; set by VeltaApplication. */
 internal object UnsealScratch {
     @Volatile var dir: File? = null
+    @Volatile var openDir: File? = null
 }
 
 /**
@@ -78,5 +79,22 @@ internal object BlobUnseal {
             return false
         }
         return true
+    }
+
+    /** Delete all plaintext files and subdirectories inside each given cache directory. */
+    fun wipeDirs(dirs: Iterable<File?>) {
+        for (dir in dirs) {
+            if (dir == null || !dir.exists()) continue
+            runCatching {
+                dir.listFiles()?.forEach { child ->
+                    runCatching { child.deleteRecursively() }
+                }
+            }
+        }
+    }
+
+    /** Wipe all plaintext unsealed-blob and open-docs scratch directories. */
+    fun wipeScratch() {
+        wipeDirs(listOf(UnsealScratch.dir, UnsealScratch.openDir))
     }
 }

@@ -103,6 +103,7 @@ object RpcShim {
 
     /** Stops the shim and forgets it so the next start is a new session. */
     fun stopCoreOnce(): Int {
+        org.velta.kmp.ui.BlobUnseal.wipeScratch()
         synchronized(this) {
             if (!running) return 0
             running = false

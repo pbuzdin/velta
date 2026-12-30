@@ -17,6 +17,7 @@ class VeltaApplication : Application() {
         super.onCreate()
         org.velta.kmp.ui.EditScratch.dir = java.io.File(cacheDir, "edits")
         org.velta.kmp.ui.UnsealScratch.dir = java.io.File(cacheDir, "unsealed-blobs")
+        org.velta.kmp.ui.UnsealScratch.openDir = java.io.File(cacheDir, "open-docs")
         org.velta.kmp.ui.LinkPreviewScratch.dir = java.io.File(cacheDir, "link-preview")
         if (!RpcShim.available) println("velta-kmp: core shim not loaded at process start")
         AppHolder.obtain(this)

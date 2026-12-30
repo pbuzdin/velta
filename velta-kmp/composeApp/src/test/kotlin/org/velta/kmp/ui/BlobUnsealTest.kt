@@ -97,4 +97,48 @@ class BlobUnsealTest {
         assertNotNull(file)
         assertFalse("stale scratch file swept", old.exists())
     }
+
+    @Test
+    fun wipeDirsClearsPlaintextFilesAndNestedSubdirsAndIgnoresMissing() = withTempDir { dir ->
+        val unsealed = File(dir, "unsealed-blobs").apply { mkdirs() }
+        val openDocs = File(dir, "open-docs").apply { mkdirs() }
+        val missing = File(dir, "does-not-exist")
+        val empty = File(dir, "empty").apply { mkdirs() }
+
+        val cachedMedia = File(unsealed, "abcdef0123456789").apply { writeBytes("plaintext video".toByteArray()) }
+        val nestedOpen = File(File(openDocs, "1735500000000").apply { mkdirs() }, "report.pdf")
+            .apply { writeBytes("plaintext pdf".toByteArray()) }
+
+        BlobUnseal.wipeDirs(listOf(unsealed, openDocs, missing, empty, null))
+
+        assertFalse("unsealed media wiped", cachedMedia.exists())
+        assertTrue("unsealed dir is empty", unsealed.listFiles().orEmpty().isEmpty())
+        assertFalse("open-docs copy wiped", nestedOpen.exists())
+        assertTrue("open-docs dir is empty", openDocs.listFiles().orEmpty().isEmpty())
+        assertFalse("missing dir stays absent", missing.exists())
+    }
+
+    @Test
+    fun wipeScratchClearsBothRegisteredScratchDirs() = withTempDir { dir ->
+        val prevDir = UnsealScratch.dir
+        val prevOpen = UnsealScratch.openDir
+        try {
+            val unsealed = File(dir, "unsealed-blobs").apply { mkdirs() }
+            val openDocs = File(dir, "open-docs").apply { mkdirs() }
+            val f1 = File(unsealed, "blob1").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val f2 = File(File(openDocs, "ts1").apply { mkdirs() }, "doc.txt").apply { writeBytes(byteArrayOf(4, 5)) }
+            UnsealScratch.dir = unsealed
+            UnsealScratch.openDir = openDocs
+
+            BlobUnseal.wipeScratch()
+
+            assertFalse(f1.exists())
+            assertFalse(f2.exists())
+            assertTrue(unsealed.listFiles().orEmpty().isEmpty())
+            assertTrue(openDocs.listFiles().orEmpty().isEmpty())
+        } finally {
+            UnsealScratch.dir = prevDir
+            UnsealScratch.openDir = prevOpen
+        }
+    }
 }
