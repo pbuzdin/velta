@@ -6722,13 +6722,14 @@ class AppModel(
             } finally {
                 if (transferred && transferGen == gen) {
                     // Backup succeeded (e.g. over LAN) even if a QR fetch error
-                    // was recorded meanwhile. The sheet is going: the scanner
-                    // is a bound UDP socket.
-                    stopLanTransferScan()
-                    secondDeviceOpen = false
+                    // was recorded meanwhile. Clear fields BEFORE publishing
+                    // secondDeviceOpen = false so observers never see a closed
+                    // sheet with the stale QR error still attached.
                     secondDeviceQr = null
                     secondDeviceError = null
                     if (imexKind == "send") imexKind = null
+                    stopLanTransferScan()
+                    secondDeviceOpen = false
                 }
             }
         }
