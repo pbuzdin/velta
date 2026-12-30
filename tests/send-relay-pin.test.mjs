@@ -10,7 +10,7 @@ const A = 1;
 
 // A fake JSON-RPC backend: `hasConfiguredAddr=false` behaves like a core with
 // #8711 merged (set/get_config("configured_addr") -> unknown key).
-function fixture({ transports = ["a@one.example", "b@two.example"], configured = transports[0], config = {}, hasConfiguredAddr = true } = {}) {
+function fixture({ transports = ["a@one.example", "b@two.example"], configured = transports[0], config = {}, hasConfiguredAddr = true, states = null } = {}) {
   const core = new JsonRpcCore({});
   core.accountId = A;
   const calls = [];
@@ -39,6 +39,7 @@ function fixture({ transports = ["a@one.example", "b@two.example"], configured =
         if (value === null) delete cfg[key]; else cfg[key] = value;
         return;
       case "list_transports": return list;
+      case "list_transport_states": return states ? Object.entries(states).map(([addr, enabled]) => ({ addr, enabled })) : null;
       case "delete_transport": list = list.filter(t => t.addr !== params[1]); return;
       case "get_account_info": return { kind: "Configured" };
       case "get_contact": return { id: 1, color: "#123456", profileImage: null };
@@ -127,4 +128,43 @@ test("getAllAccounts reads the pin per account", async () => {
   const f = fixture({ config: { [SEND_TRANSPORT_KEY]: "b@two.example" } });
   const [row] = await f.core.getAllAccounts();
   assert.equal(row.addr, "b@two.example");
+});
+
+test("getAccount ignores a disabled pin: sending address falls through (#1110 parity with liveSendPin)", async () => {
+  const f = fixture({
+    config: { [SEND_TRANSPORT_KEY]: "b@two.example", [SEND_TRANSPORT_MIGRATED_KEY]: "1" },
+    states: { "a@one.example": true, "b@two.example": false },
+  });
+  const acc = await f.core.getAccount();
+  assert.equal(acc.addr, "a@one.example");
+});
+
+test("getAccount keeps a live enabled pin", async () => {
+  const f = fixture({
+    config: { [SEND_TRANSPORT_KEY]: "b@two.example", [SEND_TRANSPORT_MIGRATED_KEY]: "1" },
+    states: { "a@one.example": false, "b@two.example": true },
+  });
+  const acc = await f.core.getAccount();
+  assert.equal(acc.addr, "b@two.example");
+});
+
+test("getAccount skips disabled configured_addr when pin is disabled (#1110 fallback parity)", async () => {
+  const f = fixture({
+    configured: "b@two.example",
+    config: { [SEND_TRANSPORT_KEY]: "b@two.example", [SEND_TRANSPORT_MIGRATED_KEY]: "1" },
+    states: { "a@one.example": true, "b@two.example": false },
+  });
+  const acc = await f.core.getAccount();
+  assert.equal(acc.addr, "a@one.example");
+});
+
+test("getAccount skips disabled configured_addr and first transport when pin is unconfigured", async () => {
+  const f = fixture({
+    transports: ["b@two.example", "a@one.example"],
+    configured: "b@two.example",
+    config: { [SEND_TRANSPORT_KEY]: "u@missing.example", [SEND_TRANSPORT_MIGRATED_KEY]: "1" },
+    states: { "b@two.example": false, "a@one.example": true },
+  });
+  const acc = await f.core.getAccount();
+  assert.equal(acc.addr, "a@one.example");
 });

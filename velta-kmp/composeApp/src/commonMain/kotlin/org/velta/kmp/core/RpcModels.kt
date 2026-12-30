@@ -213,18 +213,38 @@ internal fun relayLastErrors(json: String?): Map<String, String> {
     return out
 }
 
+private fun relayEntryEnabled(enabledByAddr: Map<String, Boolean>, addr: String): Boolean =
+    enabledByAddr.entries.firstOrNull { it.key.equals(addr, ignoreCase = true) }?.value != false
+
 /**
- * Which address is "sending": a pin that names a configured transport,
- * else `configured_addr`, else the first transport. Comparison is
- * case-insensitive, same as the web `sameAddr`.
+ * Which address is "sending": an enabled pin that names a configured transport,
+ * else an enabled `configured_addr`, else the first enabled transport (falling
+ * back to `configured_addr` / first transport when every relay is paused, or
+ * failing open when `enabledByAddr` is unknown). Case-insensitive, web `sameAddr`.
  */
-internal fun relaySendAddr(addrs: List<String>, pin: String?, configured: String?): String? {
-    fun match(candidate: String?): String? {
+internal fun relaySendAddr(
+    addrs: List<String>,
+    pin: String?,
+    configured: String?,
+    enabledByAddr: Map<String, Boolean> = emptyMap(),
+): String? {
+    fun match(candidate: String?, onlyEnabled: Boolean): String? {
         val c = candidate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return addrs.firstOrNull { it.equals(c, ignoreCase = true) }
+        return addrs.firstOrNull { it.equals(c, ignoreCase = true) && (!onlyEnabled || relayEntryEnabled(enabledByAddr, it)) }
     }
-    return match(pin) ?: match(configured) ?: addrs.firstOrNull()
+    return match(pin, true) ?: match(configured, true)
+        ?: addrs.firstOrNull { relayEntryEnabled(enabledByAddr, it) }
+        ?: match(configured, false) ?: addrs.firstOrNull()
 }
+
+/**
+ * The send pin is only a live sending candidate while its relay is enabled —
+ * core refuses to dial a paused pin (velta_pinned_transport checks the
+ * disabled set), so a disabled pinned relay must not be marked "· sending".
+ * Fail-open when the relay's state is missing from `enabledByAddr`.
+ */
+internal fun liveSendPin(pin: String?, enabledByAddr: Map<String, Boolean>): String? =
+    pin?.trim()?.takeIf { it.isNotEmpty() && relayEntryEnabled(enabledByAddr, it) }
 
 /** `ui.velta.karma` from core (#393). Scores with fewer than 3 samples are dropped. */
 internal const val RELAY_KARMA_MIN = 3

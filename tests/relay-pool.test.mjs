@@ -305,3 +305,90 @@ test("2-relay status bar slicing caps segments to 2 active relays and reports st
   assert.deepEqual(fallback.segments.map(s => s.domain), ["r1.example", "r2.example"]);
   assert.equal(fallback.standbyCount, 2);
 });
+
+// The core's send pin is attribution (the failed-message retry writes it with
+// no reachability check): a dead pinned relay must not be force-promoted into
+// the active set over healthy relays, and re-enabling a standby relay must
+// not evict a healthy active one (device report 2026-12-30: a -100-karma
+// relay became active and replaced a +985 one).
+test("unhealthy sending relay is not force-promoted into a free active slot", () => {
+  const relays = makeRelays(3, {
+    "u@r1.example": { state: "unreachable", probeOk: false },
+  });
+  const res = reconcilePool(createRelayPoolState(BASE_NOW), relays, BASE_NOW);
+  assert.ok(!res.activeAddrs.includes("u@r1.example"));
+  assert.deepEqual(res.activeAddrs, ["u@r2.example", "u@r3.example"]);
+  assert.ok(res.standbyAddrs.includes("u@r1.example"));
+});
+
+test("healthy sending relay still takes the active slot", () => {
+  const relays = makeRelays(2);
+  const res = reconcilePool(createRelayPoolState(BASE_NOW), relays, BASE_NOW);
+  assert.ok(res.activeAddrs.includes("u@r1.example"));
+});
+
+test("re-enabling a standby relay keeps it in standby instead of evicting a healthy active", () => {
+  const relays = makeRelays(3, {
+    "u@r3.example": { enabled: false, state: "unreachable", probeOk: false },
+  });
+  const st = reconcilePool(createRelayPoolState(BASE_NOW), relays, BASE_NOW).state;
+  assert.ok(st.activeAddrs.includes("u@r1.example"));
+  assert.ok(st.activeAddrs.includes("u@r2.example"));
+
+  const res = manualToggle(st, "u@r3.example", true, relays, BASE_NOW + 1000);
+  assert.equal(res.state.relays["u@r3.example"].manualDisabled, false);
+  assert.equal(res.state.relays["u@r3.example"].pinned, false);
+  assert.ok(!res.activeAddrs.includes("u@r3.example"));
+  assert.ok(res.activeAddrs.includes("u@r1.example"));
+  assert.ok(res.activeAddrs.includes("u@r2.example"));
+  assert.ok(res.standbyAddrs.includes("u@r3.example"));
+});
+
+test("re-enabled standby stays enabled through its warm window and parks cleanly after", () => {
+  const disabledObs = makeRelays(3, {
+    "u@r3.example": { enabled: false, state: "ok", probeOk: true, sending: false },
+  });
+  const st = reconcilePool(createRelayPoolState(BASE_NOW), disabledObs, BASE_NOW).state;
+  assert.deepEqual(st.activeAddrs, ["u@r1.example", "u@r2.example"]);
+
+  const resumedObs = makeRelays(3, {
+    "u@r3.example": { enabled: true, state: "ok", probeOk: true, sending: false },
+  });
+  const toggle = manualToggle(st, "u@r3.example", true, resumedObs, BASE_NOW + 1000);
+  assert.equal(toggle.state.relays["u@r3.example"].manualDisabled, false);
+  assert.ok(!toggle.actions.some(a => a.type === "disable" && a.addr === "u@r3.example"));
+
+  // Next sync reads fresh core states (enabled: true): step 8 must not undo Enable.
+  const next = reconcilePool(toggle.state, resumedObs, BASE_NOW + 5000, { allowAutoSwap: false });
+  assert.ok(!next.actions.some(a => a.type === "disable" && a.addr === "u@r3.example"));
+  assert.ok(next.keepaliveAddrs.includes("u@r3.example") || next.activeAddrs.includes("u@r3.example"));
+
+  // Once the warm window ends, pool parks the cold standby with reason keepalive_end.
+  const parked = reconcilePool(next.state, resumedObs, BASE_NOW + 1000 + KEEPALIVE_WINDOW_MS + 1, { allowAutoSwap: false });
+  assert.ok(!parked.activeAddrs.includes("u@r3.example"));
+  assert.ok(parked.actions.some(a => a.type === "disable" && a.addr === "u@r3.example" && a.reason === "keepalive_end"));
+});
+
+test("disabled or unprobed sending relay is not force-inserted into a free active slot", () => {
+  const populated = reconcilePool(createRelayPoolState(BASE_NOW), makeRelays(2), BASE_NOW).state;
+  const st = {
+    ...populated,
+    activeAddrs: [],
+    relays: {
+      ...populated.relays,
+      "u@r2.example": { ...populated.relays["u@r2.example"], karma: 50 },
+    },
+  };
+
+  const disabledPin = makeRelays(2, {
+    "u@r1.example": { enabled: false, state: "ok", probeOk: true, sending: true },
+    "u@r2.example": { enabled: true, state: "ok", probeOk: true, sending: false },
+  });
+  assert.deepEqual(reconcilePool(st, disabledPin, BASE_NOW, { maxActive: 1 }).activeAddrs, ["u@r2.example"]);
+
+  const unknownProbe = makeRelays(2, {
+    "u@r1.example": { enabled: true, state: undefined, probeOk: undefined, sending: true },
+    "u@r2.example": { enabled: true, state: "ok", probeOk: true, sending: false },
+  });
+  assert.deepEqual(reconcilePool(st, unknownProbe, BASE_NOW, { maxActive: 1 }).activeAddrs, ["u@r2.example"]);
+});

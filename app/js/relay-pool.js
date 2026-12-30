@@ -256,9 +256,11 @@ export function manualPromote(state, addr, relays, now, maxActive = MAX_ACTIVE_R
 /**
  * Manual override: toggle a relay on/off in Relay settings.
  * Disabling marks manualDisabled so the pool won't auto-enable it.
- * Enabling clears manualDisabled and promotes it into the active set.
+ * Enabling clears manualDisabled without evicting healthy actives: fill puts
+ * it in a free active slot, else it gets one warm keepalive window (pool parks
+ * cold standbys once that ends). Explicit Promote holds a relay in active.
  */
-export function manualToggle(state, addr, enabled, relays, now, maxActive = MAX_ACTIVE_RELAYS) {
+export function manualToggle(state, addr, enabled, relays, now, maxActive = MAX_ACTIVE_RELAYS, keepaliveWindowMs = KEEPALIVE_WINDOW_MS) {
   const key = normAddr(addr);
   const next = cloneState(state);
   if (!key) return { state: next, actions: [] };
@@ -274,13 +276,15 @@ export function manualToggle(state, addr, enabled, relays, now, maxActive = MAX_
     return reconcilePool(next, relays, now, { maxActive, allowAutoSwap: false });
   }
 
+  // Enable only re-enables (manualDisabled = false), never evicting a healthy
+  // active relay. A standby stays enabled for one warm keepalive window so
+  // step 8 doesn't re-pause it on the very next sync while keeping 2 active.
   entry.manualDisabled = false;
-  entry.pinned = true;
   entry.drainingUntil = null;
-  entry.keepaliveUntil = null;
+  entry.keepaliveUntil = now + keepaliveWindowMs;
   entry.lastKeepaliveAt = now;
   next.relays[key] = entry;
-  return manualPromote(next, addr, relays, now, maxActive);
+  return reconcilePool(next, relays, now, { maxActive, keepaliveWindowMs, allowAutoSwap: false });
 }
 
 export function manualUnpin(state, addr) {
@@ -360,8 +364,18 @@ export function reconcilePool(state, relays, now, options = {}) {
   next.activeAddrs = next.activeAddrs.filter(k => !next.relays[k].manualDisabled);
 
   // 3. Initial fill & cap to maxActive (2), keeping existing active set stable.
+  // The core's send pin is attribution, not health ("retry via another relay"
+  // writes it with no reachability check), so the auto-insert must not trust
+  // it blindly: an unhealthy sending relay stays in standby and can only
+  // enter the active set through the karma-sorted fill below.
   const sendingKey = order.find(k => byKey.get(k).sending && !next.relays[k].manualDisabled);
-  if (sendingKey && !next.activeAddrs.includes(sendingKey) && next.activeAddrs.length < maxActive) {
+  const sendingObs = sendingKey ? byKey.get(sendingKey) : null;
+  const sendingHealthy = !!sendingObs
+    && sendingObs.enabled !== false
+    && sendingObs.state != null
+    && !UNHEALTHY_STATES.has(sendingObs.state)
+    && sendingObs.probeOk !== false;
+  if (sendingKey && sendingHealthy && !next.activeAddrs.includes(sendingKey) && next.activeAddrs.length < maxActive) {
     next.activeAddrs.unshift(sendingKey);
   }
 
@@ -374,6 +388,11 @@ export function reconcilePool(state, relays, now, options = {}) {
         const onA = byKey.get(a).enabled !== false ? 1 : 0;
         const onB = byKey.get(b).enabled !== false ? 1 : 0;
         if (onA !== onB) return onB - onA;
+        // Reachable relays fill ahead of dead ones regardless of karma, so a
+        // dead standby cannot step over a reachable relay into a free slot.
+        const deadA = UNHEALTHY_STATES.has(byKey.get(a).state) || byKey.get(a).probeOk === false;
+        const deadB = UNHEALTHY_STATES.has(byKey.get(b).state) || byKey.get(b).probeOk === false;
+        if (deadA !== deadB) return deadA ? 1 : -1;
         if (ea.karma !== eb.karma) return eb.karma - ea.karma;
         return order.indexOf(a) - order.indexOf(b);
       });
@@ -388,8 +407,8 @@ export function reconcilePool(state, relays, now, options = {}) {
     const ranked = [...next.activeAddrs].sort((a, b) => {
       const ea = next.relays[a], eb = next.relays[b];
       if (ea.pinned !== eb.pinned) return ea.pinned ? -1 : 1;
-      const sa = a === sendingKey ? 1 : 0;
-      const sb = b === sendingKey ? 1 : 0;
+      const sa = a === sendingKey && sendingHealthy ? 1 : 0;
+      const sb = b === sendingKey && sendingHealthy ? 1 : 0;
       if (sa !== sb) return sb - sa;
       if (ea.karma !== eb.karma) return eb.karma - ea.karma;
       return next.activeAddrs.indexOf(a) - next.activeAddrs.indexOf(b);
