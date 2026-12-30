@@ -143,21 +143,33 @@ runs `brew style`, `brew audit --online --strict` and a real install,
 quarantine check and `--zap` uninstall on every push.
 
 Bumps are automatic: `release.yml` job `homebrew` calls
-`homebrew-tap.yml` after the release is published. It downloads the
-release DMG, checks its sha256 against GitHub's asset digest, rewrites
-`version` + `sha256` with `tools/bump-homebrew-cask.sh` (refuses a
-downgrade, no-op when unchanged) and pushes to the tap's `main` with a
-Veltarus app token (`actions/create-github-app-token`, client id in the
-workflow, key in the `VELTARUS_PRIVATE_KEY` secret, scoped to
-`homebrew-velta`), falling back to a `HOMEBREW_TAP_TOKEN` secret
-(fine-grained PAT, Contents read/write on the tap). The Veltarus app must be
-installed on `pbuzdin/homebrew-velta` (GitHub → Settings → Applications →
-Veltarus → Configure → Repository access → add homebrew-velta; we can't add
-it from CI or the box, the API answers 403). With neither token the job
-warns and skips, and the release itself is unaffected. To redo a bump by hand:
-Actions → Homebrew tap → Run workflow → tag `vX.Y.Z` (tick `dry_run` to
-only print the diff). PRs that touch the workflow or script run it as a
-dry run against the latest release.
+`homebrew-tap.yml` with the published tag (`needs.release.outputs.tag`)
+after the release is published. It downloads the release DMG, checks its
+sha256 against GitHub's asset digest, rewrites `version` + `sha256` with
+`tools/bump-homebrew-cask.sh` (refuses a downgrade, no-op when unchanged)
+and pushes to the tap's `main`. Push credential, first match wins:
+
+1. `HOMEBREW_TAP_SSH_KEY` secret on `pbuzdin/velta` — SSH private key for
+   the write-enabled deploy key `velta release cask bump` on
+   `pbuzdin/homebrew-velta` (checkout uses `ssh-key`, remote is
+   `git@github.com:pbuzdin/homebrew-velta.git`).
+2. Veltarus app token (`actions/create-github-app-token`, client id in the
+   workflow, key in `VELTARUS_PRIVATE_KEY`), only when no SSH key is set.
+   Requires the Veltarus app to be installed on `pbuzdin/homebrew-velta`;
+   before 2026-12-30 it was not installed on the tap, token creation 404'd
+   with `continue-on-error: true`, and the push step only warned and exited
+   0 — so the cask stayed at 1.5.8 through v1.5.17 while releases went green.
+3. `HOMEBREW_TAP_TOKEN` secret (fine-grained PAT, Contents read/write on
+   the tap).
+
+A publish run with no working credential or a failed push now **fails the
+`homebrew` job** (`::error::`, exit 1) instead of leaving a green release
+with a stale cask (release assets are already published at that point; fix
+auth and re-run Homebrew tap for the tag). Dry runs and PR checks never push.
+To redo a bump by hand: Actions → Homebrew tap → Run workflow → tag `vX.Y.Z`
+(tick `dry_run` to only print the diff). PRs that touch the workflow or
+script run it as a dry run against the latest release. Pinned by
+`tests/homebrew-cask-workflow.test.mjs`.
 
 ## Windows sidecar rebuild (local, verified on 2026-09-22 for core 2.61.0)
 

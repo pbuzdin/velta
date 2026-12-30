@@ -6,11 +6,12 @@ name: Homebrew tap
 # release is published; also runnable by hand for an existing tag, and as a
 # dry run (no push) on PRs that touch it.
 #
-# Auth: a Veltarus GitHub App token (client id below, private key in the
-# VELTARUS_PRIVATE_KEY secret) scoped to pbuzdin/homebrew-velta, which needs
-# the app installed on that repo. Fallback: the HOMEBREW_TAP_TOKEN secret (a
-# fine-grained PAT with Contents read/write on homebrew-velta). With neither,
-# the job warns and skips; the release itself is never failed.
+# Auth (publish runs, first match wins): the HOMEBREW_TAP_SSH_KEY secret (an
+# SSH deploy key with write access on pbuzdin/homebrew-velta); else a Veltarus
+# GitHub App token (client id below, key in VELTARUS_PRIVATE_KEY; the app must
+# be installed on homebrew-velta); else HOMEBREW_TAP_TOKEN (a fine-grained PAT
+# with Contents read/write on homebrew-velta). A real publish with no working
+# credential or a failed push fails the job — never a silent green release.
 on:
   workflow_call:
     inputs:
@@ -46,6 +47,7 @@ jobs:
     env:
       HAS_KEY: ${{ github.event_name != 'pull_request' && secrets.VELTARUS_PRIVATE_KEY != '' }}
       HAS_PAT: ${{ github.event_name != 'pull_request' && secrets.HOMEBREW_TAP_TOKEN != '' }}
+      HAS_SSH: ${{ github.event_name != 'pull_request' && secrets.HOMEBREW_TAP_SSH_KEY != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -96,7 +98,7 @@ jobs:
 
       - name: Veltarus token for the tap
         id: app
-        if: github.event_name != 'pull_request' && env.HAS_KEY == 'true'
+        if: github.event_name != 'pull_request' && env.HAS_KEY == 'true' && env.HAS_SSH != 'true'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -106,12 +108,13 @@ jobs:
           repositories: homebrew-velta
           permission-contents: write
 
-      - name: Pick the push token
+      - name: Pick the push credential
         id: auth
         env:
           APP_TOKEN: ${{ steps.app.outputs.token }}
         run: |
-          if [ -n "$APP_TOKEN" ]; then echo "via=app" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_SSH" = true ]; then echo "via=ssh" >> "$GITHUB_OUTPUT"
+          elif [ -n "$APP_TOKEN" ]; then echo "via=app" >> "$GITHUB_OUTPUT"
           elif [ "$HAS_PAT" = true ]; then echo "via=pat" >> "$GITHUB_OUTPUT"
           else echo "via=none" >> "$GITHUB_OUTPUT"; fi
 
@@ -123,8 +126,16 @@ jobs:
           path: tap
           persist-credentials: false
 
-      - name: Check out the tap for publishing
-        if: github.event_name != 'pull_request'
+      - name: Check out the tap over SSH
+        if: github.event_name != 'pull_request' && env.HAS_SSH == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: pbuzdin/homebrew-velta
+          path: tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
+
+      - name: Check out the tap with a token
+        if: github.event_name != 'pull_request' && env.HAS_SSH != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: pbuzdin/homebrew-velta
@@ -152,11 +163,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$VIA" = none ]; then
-            echo "::warning::No token for pbuzdin/homebrew-velta (Veltarus app not installed on it, no HOMEBREW_TAP_TOKEN secret) — cask NOT bumped to $VER. Add homebrew-velta to the Veltarus app, then re-run this workflow with tag v$VER."
-            exit 0
+            echo "::error::No write credential for pbuzdin/homebrew-velta — cask NOT bumped to $VER. Check the HOMEBREW_TAP_SSH_KEY deploy key, Veltarus app installation on homebrew-velta, or HOMEBREW_TAP_TOKEN, then re-run Homebrew tap with tag v$VER."
+            exit 1
           fi
-          echo "pushing via $VIA token"
+          echo "pushing via $VIA credential"
           cd tap
+          if [ "$VIA" = ssh ]; then git remote set-url origin git@github.com:pbuzdin/homebrew-velta.git; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -q -am "velta $VER"
@@ -173,8 +185,9 @@ jobs:
           CHANGED: ${{ steps.bump.outputs.changed }}
           DRY: ${{ steps.tag.outputs.dry }}
           VIA: ${{ steps.auth.outputs.via }}
+          EVENT: ${{ github.event_name }}
         run: |
-          echo "Homebrew cask: version=$VER changed=$CHANGED dry_run=$DRY token=$VIA" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$VIA" = none ]; then
-            echo "::warning::No token reaches pbuzdin/homebrew-velta yet — add it to the Veltarus app (or set HOMEBREW_TAP_TOKEN) to enable auto-bumps."
+          echo "Homebrew cask: version=$VER changed=$CHANGED dry_run=$DRY via=$VIA" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$VIA" = none ] && [ "$DRY" = false ] && [ "$EVENT" != pull_request ]; then
+            echo "::warning::No credential reaches pbuzdin/homebrew-velta — configure HOMEBREW_TAP_SSH_KEY (or Veltarus / HOMEBREW_TAP_TOKEN) so auto-bumps can push."
           fi
