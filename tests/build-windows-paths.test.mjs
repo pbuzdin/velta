@@ -17,6 +17,7 @@ const expectedPaths = [
   "packages/db-key-core/**",
   "packages/velta-p2p/**",
   "packages/velta-xfer/**",
+  "packages/velta-transfer/**",
   "scripts/build-tauri-frontend.mjs",
   "velta-app/package.json",
   "velta-app/package-lock.json",
@@ -65,6 +66,7 @@ const examples = [
   ["pure Android-generated", ["velta-app/src-tauri/gen/android/app/build.gradle.kts"], false],
   ["shared Tauri", ["velta-app/src-tauri/src/main.rs"], true],
   ["core", ["core/src/lib.rs"], true],
+  ["velta-transfer", ["packages/velta-transfer/src/lib.rs"], true],
   ["WASM-only", ["packages/velta-wasm/src/lib.rs"], false],
 ];
 
