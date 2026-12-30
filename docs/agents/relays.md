@@ -359,7 +359,16 @@ model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
   non-`manualDisabled` standby is **paused in core as a cold standby** between
   3–6 day keepalive sweeps (one at a time, `keepaliveIntervalFor`). UI relay
   `Enable`/`Disable` button and `off` chip bind core `enabled` (`app.js` `relayOn`,
-  KMP `card.enabled`), while pool opt-out is `manualDisabled`.
+  KMP `card.enabled`), while pool opt-out is `manualDisabled`. Since #1128,
+  `velta_set_transport_enabled` schedules a debounced (500 ms) IO restart via
+  `context.restart_io_if_running()` when the disabled set actually changes (3 new
+  quilt ops under `#1128` in `VENDORISSUES.MD`): generation counter coalesces one
+  batch of `applyRelayPoolActions` toggles into a single IO restart, only while
+  IO is running. Thus a swapped-in cold standby's IMAP loop / `SchedBox` and a
+  keepalive window's inbox loop actually start within ~0.5 s instead of waiting
+  for an unrelated IO restart. Before #1128, `set_transport_enabled` only wrote
+  `ui.velta.disabled_transports` raw config and toggled inbox loops only at the
+  next IO start.
 - **Manual overrides:**
   - `manualToggle(disable)` sets `manualDisabled = true`, clears `pinned`,
     drain and keepalive timers and removes from active; pool never auto-enables it.
@@ -445,13 +454,21 @@ model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
   `cleanStreak` (capped at `PROBATION_CLEAN_REQUIRED` = 2) and sets
   `lastCleanAt = now` only if `lastCleanAt == 0` or at least
   `CLEAN_STREAK_MIN_GAP_MS` (30 s) has passed since `lastCleanAt`; an unknown
-  observation (`state == null` and `probeOk !== false`, e.g. a paused cold
-  standby absent from the connectivity page) keeps both unchanged; any other
-  non-clean observation resets both to 0. Auto-swap (`healthyStandbys`)
-  requires `cleanStreak >= 2` and that the standby is not known-unhealthy
-  (not in `UNHEALTHY_STATES`, `probeOk !== false`) — a graduated paused
-  standby with unknown state can swap in, while ungraduated or post-fail
-  standbys never auto-swap in. When the outgoing active relay is hard-down
+  observation (`state == null` and `probeOk !== false`) keeps both unchanged;
+  any other non-clean observation resets both to 0. Stale probe guard (#1128):
+  at `byKey` construction in `reconcilePool`, a relay with `enabled === false`
+  and `state == null` (paused and absent from the connectivity page) gets its
+  `probeOk` treated as unmeasured (`undefined`/`null`) because
+  `scheduleRelayProbes` only probes `segs` — a cached `probeOk === false` on
+  such a relay is stale from before pausing and would otherwise keep resetting
+  `cleanStreak`, dropping tier to 3, and falsely applying the `unreachable`
+  level penalty (−30/h) to a parked relay. Enabled relays with `probeOk ===
+  false` keep the live failure signal (reset streak, known-unhealthy). Auto-swap
+  (`healthyStandbys`) requires `cleanStreak >= 2` and that the standby is not
+  known-unhealthy (`state` not in `UNHEALTHY_STATES`, `probeOk !== false`) — a
+  graduated paused standby with unknown state (even with a stale failed probe
+  from before pausing) can swap in, while ungraduated or live-failing relays
+  cannot. When the outgoing active relay is hard-down
   (in `HARD_FAIL_STATES` or `probeOk === false`), the swap skips both the
   `SWAP_HYSTERESIS_MARGIN` and the karma comparison so failover happens on
   the first eligible reconcile; soft degradation and ranking swaps keep the

@@ -10,7 +10,7 @@ PRs since tag `v1.5.17` = `kmp-1.1.2-preview` `1ad54215`, plus CLI commits since
 created yet:** Tauri/PWA `1.5.18` (`bump.mjs` + `velta-app/README.md` pin +
 `gen-design-tokens.mjs` / `gen-design-components.mjs` restamp), KMP `versionName`
 `1.1.3` / desktop `packageVersion` `1.1.3` (`build.gradle.kts`), CLI `1.0.4`
-(`packages/velta-cli/Cargo.toml` + `Cargo.lock`), core `2.73.0` with quilt **413 ops
+(`packages/velta-cli/Cargo.toml` + `Cargo.lock`), core `2.73.0` with quilt **416 ops
 across 56 files**. Latest published GitHub releases remain `v1.5.17`,
 `kmp-1.1.2-preview` and `cli-v1.0.3` (tags `v1.5.18`, `kmp-1.1.3`, `cli-v1.0.4` NOT
 pushed). Draft release notes files: `.github/release-notes/v1.5.18.md` (used

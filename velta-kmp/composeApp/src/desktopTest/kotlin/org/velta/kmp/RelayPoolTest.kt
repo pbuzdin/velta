@@ -446,14 +446,14 @@ class RelayPoolTest {
         // Unknown and not graduated: still rejected.
         assertNull(reconcilePool(seed(1), pausedDown, baseNow + 120_000).swapped)
 
-        // Graduated but probe failed: known-unhealthy, rejected.
+        // Enabled relay with failed probe (live failure signal): known-unhealthy, rejected.
         val probeFailed = reconcilePool(
             seed(2),
             makeRelays(
                 3,
                 mapOf(
                     "u@r1.example" to RelayObservation("u@r1.example", true, "down", false, true),
-                    "u@r3.example" to RelayObservation("u@r3.example", false, null, false, false),
+                    "u@r3.example" to RelayObservation("u@r3.example", true, null, false, false),
                 ),
             ),
             baseNow + 120_000,
@@ -529,6 +529,41 @@ class RelayPoolTest {
         )
         // Graduated paused r2 (karma 0) beats brand-new unprobed r1 (karma 50) and probation-clean r3.
         assertEquals(listOf("u@r2.example"), reconcilePool(st, relays, baseNow + 1000, maxActive = 1).activeAddrs)
+    }
+
+    @Test
+    fun pausedColdStandbyIgnoresStaleProbeFailureForStreakTierSwapAndKarma() {
+        val base = graduatedState(makeRelays(3))
+        val st = withKarma(base, "u@r3.example", 20.0)
+        val staleFailed = makeRelays(
+            3,
+            mapOf(
+                "u@r1.example" to RelayObservation("u@r1.example", true, "down", false, true),
+                "u@r3.example" to RelayObservation("u@r3.example", false, null, false, false),
+            ),
+        )
+        val nullProbe = makeRelays(
+            3,
+            mapOf(
+                "u@r1.example" to RelayObservation("u@r1.example", true, "down", false, true),
+                "u@r3.example" to RelayObservation("u@r3.example", false, null, null, false),
+            ),
+        )
+        val t = baseNow + 120_000
+
+        val resStale = reconcilePool(st, staleFailed, t)
+        val resNull = reconcilePool(st, nullProbe, t)
+        assertEquals("u@r3.example", resStale.swapped?.inAddr)
+        assertEquals(2, resStale.state.relays["u@r3.example"]!!.cleanStreak)
+        assertEquals(resNull.state.relays["u@r3.example"]!!.karma, resStale.state.relays["u@r3.example"]!!.karma)
+
+        val enabledProbeFailed = reconcilePool(
+            st,
+            makeRelays(3, mapOf("u@r3.example" to RelayObservation("u@r3.example", true, null, false, false))),
+            t,
+        )
+        assertEquals(0, enabledProbeFailed.state.relays["u@r3.example"]!!.cleanStreak)
+        assertTrue(enabledProbeFailed.state.relays["u@r3.example"]!!.karma < 20.0)
     }
 
     @Test

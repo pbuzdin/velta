@@ -421,7 +421,12 @@ fun reconcilePool(
     val byKey = LinkedHashMap<String, RelayObservation>()
     for (r in relays) {
         val k = normRelayAddr(r.addr)
-        if (k.isNotEmpty() && k !in byKey) byKey[k] = r
+        if (k.isNotEmpty() && k !in byKey) {
+            // Paused cold standby absent from the connectivity page is not
+            // probed while parked: cached probeOk == false is stale. Treat
+            // probe as unmeasured; enabled relays keep probeOk unchanged.
+            byKey[k] = if (!r.enabled && r.state == null) r.copy(probeOk = null) else r
+        }
     }
     val order = byKey.keys.toList()
     val map = state.relays.toMutableMap()

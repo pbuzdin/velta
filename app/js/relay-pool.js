@@ -443,7 +443,11 @@ export function reconcilePool(state, relays, now, options = {}) {
   for (const r of list) {
     const k = normAddr(r.addr);
     if (!byKey.has(k)) {
-      byKey.set(k, r);
+      // Paused cold standby absent from the connectivity page is not probed
+      // while parked: cached probeOk === false is stale from before pausing.
+      // Treat probe as unmeasured so it neither penalizes karma nor blocks
+      // probation / swap-in. Enabled relays keep probeOk unchanged.
+      byKey.set(k, r.enabled === false && r.state == null ? { ...r, probeOk: undefined } : r);
       order.push(k);
     }
   }

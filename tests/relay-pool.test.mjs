@@ -558,10 +558,10 @@ test("auto-swap accepts a graduated unknown-state (paused) standby but not an un
   const probation = reconcilePool(seed(1), pausedDown, BASE_NOW + 120_000);
   assert.equal(probation.swapped, null);
 
-  // Graduated but probe failed: known-unhealthy, rejected.
+  // Enabled relay with failed probe (live failure signal): known-unhealthy, rejected.
   const probeFailed = reconcilePool(seed(2), makeRelays(3, {
     "u@r1.example": { state: "down", probeOk: false },
-    "u@r3.example": { enabled: false, state: null, probeOk: false },
+    "u@r3.example": { enabled: true, state: null, probeOk: false },
   }), BASE_NOW + 120_000);
   assert.notEqual(probeFailed.swapped?.inAddr, "u@r3.example");
 });
@@ -670,6 +670,38 @@ test("hard-down active relay fails over on the first eligible reconcile without 
     "u@r1.example": { state: "down", probeOk: false },
     "u@r3.example": { enabled: false, state: "ok", probeOk: true },
   }), t).swapped, null);
+});
+
+test("paused cold standby ignores stale cached probeOk=false for streak, tier, swap and karma", () => {
+  const base = graduatedState(makeRelays(3));
+  // r3 graduated earlier (cleanStreak 2, lastCleanAt > 0) and has karma 20.
+  const st = withKarma(base, "u@r3.example", 20);
+  const staleFailed = makeRelays(3, {
+    "u@r1.example": { state: "down", probeOk: false },
+    "u@r3.example": { enabled: false, state: null, probeOk: false },
+  });
+  const nullProbe = makeRelays(3, {
+    "u@r1.example": { state: "down", probeOk: false },
+    "u@r3.example": { enabled: false, state: null, probeOk: null },
+  });
+  const t = BASE_NOW + 120_000;
+
+  const resStale = reconcilePool(st, staleFailed, t);
+  const resNull = reconcilePool(st, nullProbe, t);
+  assert.equal(resStale.swapped?.inAddr, "u@r3.example", "stale cached failed probe does not block swap-in");
+  assert.equal(resStale.state.relays["u@r3.example"].cleanStreak, 2);
+  assert.equal(
+    resStale.state.relays["u@r3.example"].karma,
+    resNull.state.relays["u@r3.example"].karma,
+    "stale cached failed probe does not accrue unreachable level penalty"
+  );
+
+  // Same stale probeOk on an ENABLED relay with unknown state is kept (live failure signal).
+  const enabledProbeFailed = reconcilePool(st, makeRelays(3, {
+    "u@r3.example": { enabled: true, state: null, probeOk: false },
+  }), t);
+  assert.equal(enabledProbeFailed.state.relays["u@r3.example"].cleanStreak, 0);
+  assert.ok(enabledProbeFailed.state.relays["u@r3.example"].karma < 20);
 });
 
 test("navigator.connection change only counts as a transition when connection.type changes", () => {

@@ -50,6 +50,8 @@ pub(crate) struct SchedulerState {
     /// `notify_waiters` stores no permit, so a kick during idle does not
     /// cancel the next send.
     velta_smtp_kick: tokio::sync::Notify,
+    /// Velta #1128: generation counter debouncing IO apply on paused-transport set changes.
+    pub(crate) velta_transport_apply_gen: std::sync::atomic::AtomicU64,
 }
 
 impl SchedulerState {
@@ -1113,4 +1115,85 @@ impl ImapConnectionState {
 struct ImapConnectionHandlers {
     connection: Imap,
     stop_token: CancellationToken,
+}
+
+// Velta #1128: debounced apply of paused-transport toggles on running IO.
+#[cfg(test)]
+mod velta_io_apply_tests {
+    use crate::context::Context;
+
+    use super::{InnerSchedulerState, Ordering};
+
+    async fn inbox_present(context: &Context, addr: &str) -> bool {
+        let inner = context.scheduler.inner.read().await;
+        match &*inner {
+            InnerSchedulerState::Started(sched) => {
+                sched.boxes().any(|b| b.addr.eq_ignore_ascii_case(addr))
+            }
+            _ => false,
+        }
+    }
+
+    async fn wait_for_inbox(context: &Context, addr: &str, present: bool) -> bool {
+        for _ in 0..200 {
+            if inbox_present(context, addr).await == present {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_transport_toggle_applies_to_running_io() -> anyhow::Result<()> {
+        use crate::test_utils::TestContext;
+        use crate::transport;
+
+        let t = TestContext::new_alice().await;
+        let addr = transport::ConfiguredLoginParam::load_all(&t)
+            .await?
+            .into_iter()
+            .next()
+            .map(|(_, lp)| lp.addr)
+            .expect("alice has a transport");
+
+        t.start_io().await;
+        assert!(t.scheduler.is_running().await);
+        assert!(wait_for_inbox(&t, &addr, true).await);
+
+        transport::velta_set_transport_enabled(&t, &addr, false).await?;
+        assert!(
+            wait_for_inbox(&t, &addr, false).await,
+            "paused transport removed from inbox loops"
+        );
+        assert!(t.scheduler.is_running().await);
+
+        let apply_gen_before = t.scheduler.velta_transport_apply_gen.load(Ordering::SeqCst);
+        transport::velta_set_transport_enabled(&t, &addr, false).await?;
+        assert_eq!(
+            t.scheduler.velta_transport_apply_gen.load(Ordering::SeqCst),
+            apply_gen_before,
+            "unchanged toggle must not schedule an IO apply"
+        );
+
+        transport::velta_set_transport_enabled(&t, &addr, true).await?;
+        assert!(
+            wait_for_inbox(&t, &addr, true).await,
+            "resumed transport back in inbox loops"
+        );
+
+        t.stop_io().await;
+        transport::velta_set_transport_enabled(&t, &addr, false).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        assert!(
+            !t.scheduler.is_running().await,
+            "stopped IO stays stopped after toggle"
+        );
+        t.assert_warns_or_errors(&[
+            "No IMAP connection candidates provided",
+            "IMAP got rate limited",
+        ])
+        .await;
+        Ok(())
+    }
 }
