@@ -4444,6 +4444,8 @@ class AppModel(
         audioFailed = emptySet()
         videoBox = null
         lightbox = null
+        synchronized(webxdcMetaLock) { webxdcMetaLoading.clear() }
+        webxdcMeta = emptyMap()
         chats = emptyList()
         archivedChats = emptyList()
         contacts = emptyList()
@@ -5452,7 +5454,35 @@ class AppModel(
         }
     }
 
+    internal var webxdcMeta by mutableStateOf<Map<Long, WebxdcAppMeta>>(emptyMap())
+        private set
+    private val webxdcMetaLock = Any()
+    private val webxdcMetaLoading = HashSet<Long>()
+
+    /** Bubble + app-bar icon/name for one webxdc message. Idempotent per
+     *  message and account; a failed info fetch stays uncached so a later
+     *  open (after the archive downloads) retries. */
+    fun loadWebxdcMeta(msgId: Long) {
+        val id = accountId ?: return
+        synchronized(webxdcMetaLock) {
+            if (webxdcMeta.containsKey(msgId) || !webxdcMetaLoading.add(msgId)) return
+        }
+        scope.launch {
+            try {
+                val c = core ?: return@launch
+                val info = runCatching { c.getWebxdcInfo(id, msgId) }.getOrNull() ?: return@launch
+                val b64 = runCatching { c.getWebxdcBlob(id, msgId, webxdcIconPath(info)) }.getOrNull()
+                if (accountId != id) return@launch
+                val meta = WebxdcAppMeta(parseWebxdcAppName(info), webxdcIconDataUrl(b64))
+                webxdcMeta = webxdcMeta + (msgId to meta)
+            } finally {
+                synchronized(webxdcMetaLock) { webxdcMetaLoading.remove(msgId) }
+            }
+        }
+    }
+
     fun openWebxdc(msgId: Long, title: String) {
+        loadWebxdcMeta(msgId)
         val back = screen as? Screen.Chat
         screen = Screen.Webxdc(msgId, title, back)
     }

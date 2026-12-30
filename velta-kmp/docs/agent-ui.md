@@ -417,7 +417,12 @@ joined opens that chat (`secure_join` returns the existing id).
   instance, so storage is not shared) and `window.webxdc` is injected
   (`WebxdcScreen.android.kt`). Only that host is served; other requests
   get 403, navigation stays on it, and a user tap on an http(s) link goes to
-  the system chooser (`WebxdcRules.kt`, `WebxdcRulesTest`). Desktop says apps run in the web app.
+  the system chooser (`WebxdcRules.kt`, `WebxdcRulesTest`). Both platforms
+  wrap the screen in `WebxdcScaffold` (app icon + name from `get_webxdc_info`
+  and `get_webxdc_blob(info.icon)` cached in `model.webxdcMeta`, plus Back and
+  Close buttons); the bubble also draws the app icon and name. `App.kt` keeps
+  `Webxdc` on the `ChatStack` branch in an opaque overlay so closing the app
+  restores the exact chat scroll position. Desktop says apps run in the web app.
   This is not the Tauri `webxdc_begin` / `webxdc_end` sandbox.
   Full HTML (`hasHtml` → `get_message_html`, and `.html` files) is a
   different WebView: JavaScript off, no bridge, network and file access
