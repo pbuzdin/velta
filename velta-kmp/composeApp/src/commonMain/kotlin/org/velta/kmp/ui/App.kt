@@ -355,7 +355,6 @@ private fun LockScreen(model: AppModel) {
 @Composable
 private fun AccountsScreen(model: AppModel) {
     PlatformBackHandler { model.backFromAccounts() }
-    var pinAsk by remember { mutableStateOf<PinAsk?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -432,17 +431,11 @@ private fun AccountsScreen(model: AppModel) {
             item {
                 BatteryRow(model)
             }
-            item {
-                AppLockRow(model, onPinAsk = { pinAsk = it })
-            }
             item { SyncOnlyRow(model) }
             item { BackupRows(model) }
             item { ProxyRow(model) }
         }
     }
-    // Outside the LazyColumn: in an item the dialog gets an unbounded height
-    // and its full-screen layout collapses the body, PIN fields included, to 0dp.
-    pinAsk?.let { which -> PinDialog(model, which) { pinAsk = null } }
 }
 
 /** #101: only the open profile syncs. Sits with the profile actions. */
@@ -3073,6 +3066,7 @@ private fun StorageScreen(model: AppModel) {
     PlatformBackHandler { if (!model.storageBusy) model.backFromStorage() }
     var confirmOptIn by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var pinAsk by remember { mutableStateOf<PinAsk?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -3187,8 +3181,21 @@ private fun StorageScreen(model: AppModel) {
                     }
                 }
             }
+            // App lock rides here, like the web Privacy & security modal (#178
+            // phase 4): the database key's root — the biometric lock and the
+            // app-lock PIN — belongs beside the storage/encryption state, not
+            // on the Profiles screen.
+            Spacer(Modifier.size(20.dp))
+            HorizontalDivider()
+            Spacer(Modifier.size(8.dp))
+            AppLockRow(model, onPinAsk = { pinAsk = it })
         }
     }
+    // Outside the scrollable Column: in it, the dialog gets an unbounded
+    // height and its full-screen layout collapses the body, PIN fields
+    // included, to 0dp (same reason the Profiles dialog sat outside its
+    // LazyColumn).
+    pinAsk?.let { which -> PinDialog(model, which) { pinAsk = null } }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
