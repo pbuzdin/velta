@@ -598,14 +598,16 @@ class AppModel(
             return
         }
         val prevReply = replyTo
-        val quote = quoteAndRelock()
-        val added = scheduledBook.op(SchedOp.Add(id, chat.chatId, text, quote, dueAt))
+        val prevFragment = replyFragment
+        val (quote, prefix) = quoteAndRelock()
+        val added = scheduledBook.op(SchedOp.Add(id, chat.chatId, prefix + text, quote, dueAt))
         if (added is SchedResult.Added) {
             composerText = ""
             schedUi = SchedUi.Closed
             schedTick.trySend(false)
         } else if (added is SchedResult.Rejected) {
             replyTo = prevReply
+            replyFragment = prevFragment
             showToast(
                 if (added.error == "locked") L.t("Send later is locked. Unlock Velta and try again")
                 else added.error ?: "empty or too long",
@@ -1347,11 +1349,12 @@ class AppModel(
         replyTo = null
     }
 
-    /** Quote for this send, then put the bar back on the thread parent. */
-    private fun quoteAndRelock(): Long? {
-        val (quoted, bar) = sendQuotePlan(threadParentId, replyTo?.id)
+    /** Quote id and "> " fragment prefix for this send, then relock or clear the bar (clears fragment). */
+    private fun quoteAndRelock(): Pair<Long?, String> {
+        val prefix = fragmentQuotePrefix(replyFragment)
+        val (quoted, bar) = sendQuotePlan(threadParentId, if (prefix.isEmpty()) replyTo?.id else null)
         replyTo = if (bar == null) null else chatMessages.firstOrNull { it.id == bar } ?: replyTo
-        return quoted
+        return quoted to prefix
     }
 
     private fun relockThreadBar() {
@@ -4917,11 +4920,12 @@ class AppModel(
         val id = accountId ?: return
         scope.launch {
             try {
-                veltaCore.setDraft(id, chatId, resendRequestText(hash))
-                veltaCore.sendDraft(id, chatId)
+                veltaCore.sendMessage(id, chatId, resendRequestText(hash))
                 dashFetches = dashFetches + (hash to DashFetchUi.Asked)
-                val open = screen as? Screen.Chat
-                if (open?.chatId == chatId) loadMessages(chatId, open.isGroup, followBottom = true)
+                if (stillOn(id, chatId)) {
+                    val open = screen as Screen.Chat
+                    loadMessages(chatId, open.isGroup, followBottom = true)
+                }
             } catch (t: kotlinx.coroutines.CancellationException) {
                 throw t
             } catch (t: Throwable) {
@@ -5039,8 +5043,7 @@ class AppModel(
         }
         for ((hash, offer) in plan.mail) {
             val sent = runCatching {
-                veltaCore.setDraft(account, offer.chatId, "", file = offer.path, filename = offer.name)
-                veltaCore.sendDraft(account, offer.chatId)
+                veltaCore.sendMessage(account, offer.chatId, "", file = offer.path, filename = offer.name)
             }.isSuccess
             if (!sent) continue
             dashPending.remove(hash)
@@ -5200,8 +5203,7 @@ class AppModel(
         }
         val target = if (fromPeer) offer.chatId else chatId
         val sent = runCatching {
-            veltaCore.setDraft(account, target, "", file = offer.path, filename = offer.name)
-            veltaCore.sendDraft(account, target)
+            veltaCore.sendMessage(account, target, "", file = offer.path, filename = offer.name)
         }.isSuccess
         if (!sent) return
         if (fromPeer) {
@@ -5236,17 +5238,18 @@ class AppModel(
             if (text.isNotEmpty()) sendEdit(editing, text)
             return
         }
-        val quote = quoteAndRelock()
+        val (quote, prefix) = quoteAndRelock()
+        val sendText = prefix + text
         composerText = ""
         sendError = null
         sending = true
         scope.launch {
             var bakedPath: String? = null
             try {
-                when (val offered = tryDashOffer(veltaCore, id, chat, text, attachment, quote)) {
+                when (val offered = tryDashOffer(veltaCore, id, chat, sendText, attachment, quote)) {
                     DashOffer.Sent -> {
-                        pendingAttachment = null
-                        loadMessages(chat.chatId, chat.isGroup, followBottom = true)
+                        if (pendingAttachment == attachment) pendingAttachment = null
+                        if (stillOn(id, chat.chatId)) loadMessages(chat.chatId, chat.isGroup, followBottom = true)
                         unarchiveAfterSend(veltaCore, id, chat.chatId)
                     }
                     DashOffer.Fallback -> {
@@ -5267,27 +5270,31 @@ class AppModel(
                         veltaCore.setDraft(
                             id,
                             chat.chatId,
-                            text,
+                            sendText,
                             quote,
                             file = file,
                             filename = filename,
                         )
                         veltaCore.sendDraft(id, chat.chatId)
-                        pendingAttachment = null
-                        loadMessages(chat.chatId, chat.isGroup, followBottom = true)
+                        if (pendingAttachment == attachment) pendingAttachment = null
+                        if (stillOn(id, chat.chatId)) loadMessages(chat.chatId, chat.isGroup, followBottom = true)
                         unarchiveAfterSend(veltaCore, id, chat.chatId)
                     }
                     is DashOffer.Blocked -> {
-                        sendError = offered.message
-                        if (composerText.isBlank()) composerText = text
-                        if (pendingAttachment == null) pendingAttachment = attachment
+                        if (stillOn(id, chat.chatId)) {
+                            sendError = offered.message
+                            if (composerText.isBlank()) composerText = text
+                            if (pendingAttachment == null) pendingAttachment = attachment
+                        }
                     }
                 }
             } catch (t: Throwable) {
-                sendError = t.message ?: t.toString()
-                // Restore what the user composed so nothing is lost.
-                if (composerText.isBlank()) composerText = text
-                if (pendingAttachment == null) pendingAttachment = attachment
+                if (stillOn(id, chat.chatId)) {
+                    sendError = t.message ?: t.toString()
+                    // Restore what the user composed so nothing is lost.
+                    if (composerText.isBlank()) composerText = text
+                    if (pendingAttachment == null) pendingAttachment = attachment
+                }
             } finally {
                 bakedPath?.let { p -> withContext(Dispatchers.IO) { deletePreviewJpeg(p) } }
                 sending = false
@@ -5761,10 +5768,10 @@ class AppModel(
             showToast(L.t("Couldn't send voice message: recording was empty"), 4000)
             return
         }
-        val quote = quoteAndRelock()
+        val (quote, prefix) = quoteAndRelock()
         scope.launch {
             try {
-                veltaCore.sendMessage(id, rec.chatId, "", "Voice", path, path.substringAfterLast('/'), quotedMessageId = quote)
+                veltaCore.sendMessage(id, rec.chatId, prefix, "Voice", path, path.substringAfterLast('/'), quotedMessageId = quote)
                 if (accountId != id) return@launch
                 val open = screen as? Screen.Chat
                 if (open?.chatId == rec.chatId) loadMessages(rec.chatId, open.isGroup, followBottom = true)
@@ -7861,10 +7868,10 @@ class AppModel(
         val id = accountId
         val chat = screen as? Screen.Chat ?: return
         if (veltaCore == null || id == null) return
-        val quote = quoteAndRelock()
+        val (quote, prefix) = quoteAndRelock()
         scope.launch {
             try {
-                veltaCore.sendMessage(id, chat.chatId, "", "Sticker", path, quotedMessageId = quote)
+                veltaCore.sendMessage(id, chat.chatId, prefix, "Sticker", path, quotedMessageId = quote)
                 loadMessages(chat.chatId, chat.isGroup, followBottom = true)
                 unarchiveAfterSend(veltaCore, id, chat.chatId)
             } catch (t: Throwable) {
