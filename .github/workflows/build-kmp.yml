@@ -19,6 +19,7 @@ on:
       - "packages/attachment-crypto/**"
       - "packages/velta-p2p/**"
       - "packages/velta-xfer/**"
+      - "packages/velta-transfer/**"
       - "packages/db-key-core/**"
       - ".github/workflows/build-kmp.yml"
   pull_request:
@@ -28,6 +29,7 @@ on:
       - "packages/attachment-crypto/**"
       - "packages/velta-p2p/**"
       - "packages/velta-xfer/**"
+      - "packages/velta-transfer/**"
       - "packages/db-key-core/**"
       - ".github/workflows/build-kmp.yml"
 
@@ -70,6 +72,14 @@ jobs:
           echo "NDK_VERSION=$(basename "$NDK")" >> "$GITHUB_ENV"
           echo "RUSTC_VERSION=$(rustc -vV | sed -n 's/^release: //p')" >> "$GITHUB_ENV"
 
+      # Record once before any build: inline hashFiles in restore and save
+      # is re-evaluated after cargo build fills rpc-shim/target/, so save
+      # hashed a different key than restore looked up (cache never hit).
+      - name: Record shim cache key
+        id: shim-key
+        shell: bash
+        run: echo "hash=${{ hashFiles('velta-kmp/native/rpc-shim/**', '!velta-kmp/native/rpc-shim/target/**', 'core/**', '!core/target/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'packages/velta-xfer/**', 'packages/velta-transfer/**', 'packages/db-key-core/**', '.github/workflows/build-kmp.yml') }}" >> "$GITHUB_OUTPUT"
+
       # Restore-only: the Save step after the build writes it, and only from
       # master (actions/cache has no save-if of its own). A PR save is
       # private to that PR — no other run can read it — so it only takes
@@ -80,11 +90,11 @@ jobs:
         with:
           path: jniLibs
           # crate + vendored core + shim path deps (attachment-crypto,
-          # velta-p2p, velta-xfer, db-key-core) + this workflow (profile, targets,
-          # flags) + NDK + rustc.
+          # velta-p2p, velta-xfer, velta-transfer, db-key-core) + this
+          # workflow (profile, targets, flags) + NDK + rustc.
           # core/ is already the quilt-applied tree; apply-core-patches is
           # not run in this job.
-          key: kmp-shim-android-aarch64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ hashFiles('velta-kmp/native/rpc-shim/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'packages/velta-xfer/**', 'packages/db-key-core/**', '.github/workflows/build-kmp.yml') }}
+          key: kmp-shim-android-aarch64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ steps.shim-key.outputs.hash }}
 
       - name: Rust android targets
         if: steps.shim.outputs.cache-hit != 'true'
@@ -136,7 +146,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: jniLibs
-          key: kmp-shim-android-aarch64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ hashFiles('velta-kmp/native/rpc-shim/**', 'core/**', 'packages/attachment-crypto/**', 'packages/velta-p2p/**', 'packages/velta-xfer/**', 'packages/db-key-core/**', '.github/workflows/build-kmp.yml') }}
+          key: kmp-shim-android-aarch64-release-${{ env.NDK_VERSION }}-rust${{ env.RUSTC_VERSION }}-${{ steps.shim-key.outputs.hash }}
 
       - name: Check staged shim
         run: |
@@ -388,7 +398,7 @@ jobs:
       - name: Record sidecar cache key
         id: sidecar-key
         shell: bash
-        run: echo "hash=${{ hashFiles('core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', 'packages/velta-xfer/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-kmp.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('core/**', 'packages/attachment-crypto/**', 'packages/db-key-core/**', 'packages/velta-p2p/**', 'packages/velta-xfer/**', 'packages/velta-transfer/**', 'velta-kmp/native/rpc-shim/**', '.github/workflows/build-kmp.yml') }}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
