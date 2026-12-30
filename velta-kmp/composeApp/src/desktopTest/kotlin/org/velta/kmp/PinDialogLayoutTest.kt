@@ -75,7 +75,7 @@ class PinDialogLayoutTest {
         }
         try {
             val model = AppModel(platform, scope)
-            model.screen = AppModel.Screen.Accounts
+            model.screen = AppModel.Screen.Storage
             scene.setContent { App(model) }
             nodes().single { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == button } == true }
                 .config[SemanticsActions.OnClick].action!!.invoke()
