@@ -168,7 +168,17 @@ version-sensitive entries against `core/` before relying on them.
   generation that `BlobUnseal.cachedFile` and `unsealToFile` check after
   unsealing, deleting `dst` and failing if a wipe ran mid-unseal so a late
   atomic rename cannot recreate plaintext after lock (#1116, #1120). Wipe
-  failures are logged (`println`), not swallowed silently. The sync
+  failures are logged (`println`), not swallowed silently. `VeltaApplication.onCreate()`
+  also runs `BlobUnseal.wipeScratch()` synchronously before `AppHolder.obtain()`
+  so plaintext left by a crash/OS kill (where `stopCoreOnce` never ran) is
+  dropped at process start too (mirrors desktop `purge_open_docs`). HTML
+  attachment preview (`HtmlScreen.android.kt`) reads blobs via
+  `BlobUnseal.readText(path)` (VLTA-unsealed through `cachedFile`, plain pass-through), never raw
+  `File(path).readText()` — otherwise HTML attachments opened as ciphertext
+  after #1118 (`tests/audit-report-followup-guards.test.mjs`). Open/download
+  filenames go through `safeOpenName` (UTF-8 byte budget, default ≤240 B <
+  255-byte `NAME_MAX`, short extension kept — never `.take(120)` chars which
+  allowed up to 480 bytes for CJK/emoji on Linux and Android). The sync
   service is `remoteMessaging` like stable's CoreService (dataSync has the
   Android 15 6 h/day cap); `onTimeout` stops it cleanly as a guard.
 - Database encryption + migration (#259 step 2): since #1086 the DEK reaches

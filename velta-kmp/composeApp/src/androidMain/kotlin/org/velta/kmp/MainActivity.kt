@@ -95,7 +95,7 @@ class MainActivity : FragmentActivity() {
                         val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         if (idx >= 0 && cursor.moveToFirst()) displayName = cursor.getString(idx) ?: displayName
                     }
-                val safeName = displayName.replace(Regex("[/\\\\]"), "_")
+                val safeName = org.velta.kmp.ui.safeOpenName(displayName, maxBytes = 200)
                 val staged = File(cacheDir, "attach-${System.currentTimeMillis()}-$safeName")
                 contentResolver.openInputStream(uri)?.use { input ->
                     staged.outputStream().use { output -> input.copyTo(output) }
@@ -164,16 +164,17 @@ class MainActivity : FragmentActivity() {
         }
 
     private suspend fun saveToDownloads(path: String, name: String, mime: String?): String? {
+        val safeDisplayName = org.velta.kmp.ui.safeOpenName(name, maxBytes = 240)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             val done = kotlinx.coroutines.CompletableDeferred<String?>()
             pendingSave = path to done
-            runOnUiThread { createDocument.launch(name) }
+            runOnUiThread { createDocument.launch(safeDisplayName) }
             return done.await()
         }
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 val values = android.content.ContentValues().apply {
-                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safeDisplayName)
                     put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime ?: "application/octet-stream")
                     put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
                     put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
@@ -494,7 +495,7 @@ class MainActivity : FragmentActivity() {
                         val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         if (idx >= 0 && cursor.moveToFirst()) displayName = cursor.getString(idx) ?: displayName
                     }
-                    val safeName = displayName.replace(Regex("[/\\\\]"), "_")
+                    val safeName = org.velta.kmp.ui.safeOpenName(displayName, maxBytes = 200)
                     val staged = File(cacheDir, "share-${System.currentTimeMillis()}-$safeName")
                     contentResolver.openInputStream(uri)?.use { input ->
                         staged.outputStream().use { output -> input.copyTo(output) }

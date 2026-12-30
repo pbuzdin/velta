@@ -26,10 +26,38 @@ fun documentOpenPlan(path: String?, name: String?, android: Boolean): OpenPlan {
 fun attachmentName(fileName: String?, path: String): String =
     fileName?.takeIf { it.isNotBlank() } ?: path.substringAfterLast('/')
 
-/** A name safe for the open-docs copy (no path separators or controls). */
-fun safeOpenName(name: String): String {
+/**
+ * A name safe for open/download filenames (no path separators or controls), capped
+ * to [maxBytes] UTF-8 bytes on a code-point boundary (default 240 < ext4/f2fs
+ * 255-byte NAME_MAX). 120 chars alone was not enough: 120 CJK chars are 360
+ * bytes and 120 emoji are 480 bytes. Preserves a short extension when possible.
+ */
+fun safeOpenName(name: String, maxBytes: Int = 240): String {
     val cleaned = name.replace(Regex("[/\\\\:*?\"<>|\\u0000-\\u001f]"), "_").trim().trimStart('.')
-    return cleaned.ifEmpty { "file" }.take(120)
+    if (cleaned.isEmpty()) return "file"
+    val budget = maxBytes.coerceAtLeast(64)
+    if (cleaned.encodeToByteArray().size <= budget) return cleaned
+    val dot = cleaned.lastIndexOf('.')
+    val ext = if (dot > 0 && cleaned.length - dot <= 16) cleaned.substring(dot) else ""
+    val stem = if (ext.isNotEmpty()) cleaned.substring(0, cleaned.length - ext.length) else cleaned
+    val out = truncateUtf8(stem, budget, ext)
+    return out.ifEmpty { "file" }
+}
+
+private fun truncateUtf8(s: String, maxBytes: Int, suffix: String): String {
+    val out = StringBuilder()
+    var used = suffix.encodeToByteArray().size
+    var i = 0
+    while (i < s.length) {
+        val step = if (s[i].isHighSurrogate() && i + 1 < s.length && s[i + 1].isLowSurrogate()) 2 else 1
+        val piece = s.substring(i, i + step)
+        val bytes = piece.encodeToByteArray().size
+        if (used + bytes > maxBytes) break
+        out.append(piece)
+        used += bytes
+        i += step
+    }
+    return out.toString() + suffix
 }
 
 /** Lightbox caption: stable passes the file name, else a plain noun. */
