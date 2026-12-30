@@ -262,6 +262,11 @@ internal fun relayKarma(json: String?): Map<String, Int> {
     return out
 }
 
+/** Core `s` is in milli-units (-1000..1000) while local pool karma is -100..100:
+ *  convert before mixing them so `card.karma ?: localKarma` stays one scale (#1129). */
+internal fun coreScoreToPoolScale(score: Int): Int =
+    kotlin.math.round(score / 10.0).toInt().coerceIn(-100, 100)
+
 /** The score as the relay card shows it (#393; app.js `.relay-karma`): "+1" or "-8". */
 internal fun relayKarmaText(score: Int): String = if (score > 0) "+$score" else score.toString()
 

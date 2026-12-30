@@ -28,9 +28,12 @@ test("mark is accessible and wired into the Relays modal", () => {
   assert.match(pushMarkHtml(), /aria-label="Supports UnifiedPush push notifications"/);
   assert.match(pushMarkHtml(), /title="Supports UnifiedPush push notifications"/);
   const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
-  // #15: the modal's P flag is the push consumer now — the diagnostic cache
-  // is the fallback for cores without get_server_metadata.
-  assert.match(app, /meta\?\.supportsPush \|\| relaySupportsPush\(addr\)/);
+  // #15 / #1129: the modal's push text chip consumes the model, fed by metadata
+  // supportsPush plus the diagnostic cache fallback for cores without the RPC.
+  assert.match(app, /relayDetailsHtml\(meta, vm\.score, relaySupportsPush\(tr\.addr\)\)/);
+  const model = readFileSync(new URL("../app/js/relay-card-model.js", import.meta.url), "utf8");
+  assert.match(model, /m\?\.supportsPush \|\| pushKnown/);
+  assert.match(app, /push: t\("Push notifications"\)/);
   assert.match(app, /notePushDiagnostic\(message\)/);
   const tool = readFileSync(new URL("../tools/apply-core-patches.py", import.meta.url), "utf8");
   assert.match(tool, /Transport \{transport_id\} \(\{addr\}\): push notifications registered/);

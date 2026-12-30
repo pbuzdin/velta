@@ -21,6 +21,7 @@ import {
   KEEPALIVE_WINDOW_MS,
 } from "./relay-pool.js";
 import { normalizeRelayProbe } from "./relay-probe.js";
+import { cleanRelayAdmin, formatRelayQuota, relayCapabilityItems, relayCardState } from "./relay-card-model.js";
 import { createCore } from "./transport.js";
 import { createNetWatch, NET_DEFAULTS } from "./net-watch.js";
 import "./components.js";
@@ -8516,50 +8517,76 @@ function showSplash() {
 // D = instant delivery (IMAP IDLE, core patch #16), W = web/C3 endpoints
 // (probed). Silver = not offered / not known yet,
 // green = the relay advertised it. The letters' titles carry the words.
-const relayFlagsHtml = (addr, meta) => {
-  // on: true / false / null (null = not known yet even with metadata —
-  // IMAP capabilities are only known after the relay's first connection).
-  const flag = (letter, key, on, label = t(key)) =>
-    `<span class="relay-flag${on ? " on" : ""}" title="${escapeAttr(label + (on ? "" : meta && on !== null ? " — " + t("not offered by this relay") : " — " + t("not known yet")))}" aria-label="${escapeAttr(label)}" role="img">${letter}</span>`;
-  return [
-    flag("C", "Calls: the relay hands out TURN credentials", !!meta?.hasTurn),
-    flag("I", "iroh relay: helps Beam and peer-to-peer transfers", !!meta?.irohRelay),
-    flag("P", "Push notifications: the relay accepts device tokens", !!meta?.supportsPush || relaySupportsPush(addr)),
-    // D (core patch #16, IMAP IDLE): new mail arrives instantly instead of
-    // on a polling interval. Older cores / the wasm core without the field
-    // leave it "not known yet".
-    flag("D", "Instant delivery: the relay pushes new mail to the app as it arrives (IMAP IDLE)", typeof meta?.canIdle === "boolean" ? meta.canIdle : null),
-    `<span class="relay-flag" data-flag-w title="${escapeHtml(t("Web app endpoints (C3): this relay offers the WebSocket mail tunnel the browser app uses"))}" aria-label="${escapeHtml(t("Web app endpoints (C3): this relay offers the WebSocket mail tunnel the browser app uses"))}" role="img">W</span>`,
-  ].join("");
+const CAP_LABELS = {
+  calls: t("Calls"),
+  beam: t("Transfers (iroh)"),
+  push: t("Push notifications"),
+  idle: t("Instant delivery"),
+  web: t("Web tunnel"),
+};
+const RELAY_STATUS_LABELS = {
+  paused: t("Paused"),
+  unreachable: t("Unreachable"),
+  send_issue: t("Send issue"),
+  sending_now: t("Sending now"),
+  default_sender: t("Default sender"),
+  connecting: t("connecting…"),
+  receiving_ok: t("Receiving OK"),
+};
+const RELAY_ROLE_LABELS = {
+  active: t("Active"),
+  kept_active: t("Kept active"),
+  standby: t("Standby"),
+  draining: t("draining"),
+  keepalive: t("keepalive"),
+};
+const RELAY_TOGGLE_LABELS = { pause: t("Pause"), resume: t("Resume"), wake: t("Wake for now") };
+const RELAY_ERR_LABELS = {
+  invalid_from: t("Server rejected the sender address"),
+  auth: t("Authentication failed on this relay"),
+  tls: t("Secure connection (TLS) failed"),
+  timeout: t("Connection to the server timed out"),
+  unreachable: t("Server is unreachable"),
+  temp_reject: t("Server temporarily rejected sending"),
+  perm_reject: t("Server refused sending"),
+  other: t("Last reported relay error"),
 };
 
-// Details under a relay's address, from data the client already reads (no
-// core patch): IMAP METADATA /shared/admin and /shared/comment (via
-// get_server_metadata) and the quota the core renders in its connectivity
-// page (quota-list, parsed per transport by parseConnectivityHtml). Quota
-// shows only when the relay reports it; the bar is the highest resource %.
-// Plain escaped text, never links: these strings come from the relay.
-const relayDetailsHtml = (meta, quotaText) => {
+// Capabilities render as localized text chips (never green status-like dots)
+// inside the card's Details disclosure. W stays hidden until its C3 probe
+// confirms endpoints (data-flag-w wiring below). Plain escaped text, never
+// links: metadata strings come from the relay.
+const relayDetailsHtml = (meta, scoreVm, pushKnown = false) => {
   const lines = [];
   const comment = String(meta?.comment || "").trim();
-  const admin = String(meta?.admin || "").trim();
+  const admin = cleanRelayAdmin(meta?.admin);
   if (comment) lines.push(`<div class="relay-meta">${escapeHtml(comment)}</div>`);
   if (admin) lines.push(`<div class="relay-meta">${escapeHtml(t("Admin: {admin}", { admin }))}</div>`);
-  // Core patch #16: recipient limit (maxsmtprecipients) and IMAP compression,
-  // shown only when the core reports them.
+  // Core patch #16: recipient limit (maxsmtprecipients) and IMAP compression.
+  // 1000 recipients is the chatmail default — hide that boilerplate.
   const facts = [];
   const rcpt = Number(meta?.maxSmtpRcptTo);
-  if (Number.isInteger(rcpt) && rcpt > 0) facts.push(t("Up to {rcpt} recipients per message", { rcpt }));
+  if (Number.isInteger(rcpt) && rcpt > 0 && rcpt < 1000) facts.push(t("Up to {rcpt} recipients per message", { rcpt }));
   if (meta?.canCompress === true) facts.push(t("compressed connection"));
   if (facts.length) lines.push(`<div class="relay-meta">${escapeHtml(facts.join(" · "))}</div>`);
-  const q = String(quotaText || "").trim();
-  if (q) {
-    const pcts = [...q.matchAll(/(\d{1,3})\s*%/g)].map(m => Math.min(100, Number(m[1])));
-    const label = q.replace(/\s*\d{1,3}\s*%/g, "").trim();
-    const pct = pcts.length ? Math.max(...pcts) : null;
-    lines.push(`<div class="relay-meta relay-quota">${pct === null ? "" : `<span class="relay-quota-bar" role="img" aria-label="${escapeAttr(t("Storage {n}% used", { n: pct }))}"><span style="width:${pct}%"${pct >= 80 ? ' class="high"' : ""}></span></span>`}<span>${escapeHtml(label)}${pct === null ? "" : ` (${pct}%)`}</span></div>`);
+  if (scoreVm) {
+    const scoreAria = t("Relay score {score} over the last 10 hours on this network", { score: scoreVm.text });
+    lines.push(`<div class="relay-meta"><span class="relay-karma" aria-label="${escapeAttr(scoreAria)}">${escapeHtml(t("Score {score}", { score: scoreVm.text }))}</span></div>`);
   }
-  return lines.join("");
+  const chips = relayCapabilityItems(meta, pushKnown).filter(it => it.on === true)
+    .map(it => `<span class="relay-cap-chip">${escapeHtml(CAP_LABELS[it.key] || it.key)}</span>`).join("");
+  if (chips) {
+    lines.push(`<div class="relay-caps"><span>${escapeHtml(t("Features"))}</span>${chips}<span class="relay-cap-chip" data-flag-w hidden>${escapeHtml(CAP_LABELS.web)}</span></div>`);
+  }
+  if (!lines.length) return "";
+  return `<details class="relay-info"><summary>${escapeHtml(t("Details"))}</summary><div class="relay-info-body">${lines.join("")}</div></details>`;
+};
+
+const relayQuotaHtml = (quotaText) => {
+  const q = formatRelayQuota(quotaText);
+  if (!q || !q.label) return "";
+  const meter = q.pct === null ? "" : `<meter class="relay-quota-meter" min="0" max="100" value="${q.pct}" aria-label="${escapeAttr(t("Storage {n}% used", { n: q.pct }))}"></meter>`;
+  return `<div class="relay-meta relay-quota">${meter}<span>${escapeHtml(q.label)}${q.pct === null ? "" : ` (${q.pct}%)`}</span></div>`;
 };
 
 // One C3 probe per relay domain per app session (the flag cache).
@@ -8579,12 +8606,14 @@ async function openRelaysModal() {
   const epoch = core.accountEpoch;
   const body = document.createElement("div");
   body.innerHTML = `
+    <div class="relay-topbar"><button type="button" class="btn-text btn-primary relay-add-btn" data-add>${escapeHtml(t("Add relay…"))}</button></div>
+    <div class="relay-pool-bar"><label><input type="checkbox" data-smart-pool aria-describedby="relay-pool-hint"><span>${escapeHtml(t("Smart relay pool (2 active)"))}</span></label><p id="relay-pool-hint" class="relay-auto-hint">${escapeHtml(t("Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device."))}</p></div>
     <div data-list><div class="p2p-hint" style="opacity:.6">${escapeHtml(t("Loading…"))}</div></div>
-    <div style="margin-top:10px"><button type="button" class="btn-text" data-add>${escapeHtml(t("Add relay…"))}</button></div>
-    <div class="relay-auto"><label><input type="checkbox" data-smart-pool aria-describedby="relay-pool-hint"><span>${escapeHtml(t("Smart relay pool (2 active)"))}</span></label><p id="relay-pool-hint" class="relay-auto-hint">${escapeHtml(t("Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device."))}</p></div>
-    <div class="relay-auto"><label><input type="checkbox" data-send-strict aria-describedby="relay-strict-hint"><span>${escapeHtml(t("Only send via the pinned relay"))}</span></label><p id="relay-strict-hint" class="relay-auto-hint">${escapeHtml(t("No fallback: if the pinned relay fails, messages wait for it. Receiving still uses every relay. Applies to this device."))}</p></div>
-    <div class="relay-auto"><label><input type="checkbox" data-auto-add><span>${escapeHtml(t("Add relays automatically"))}</span></label><p class="relay-auto-hint">${escapeHtml(t("Velta may onboard extra relays by itself so mail keeps flowing. Off — you pick the relays."))}</p></div>
-    <div class="relay-legend" aria-hidden="true"><span class="relay-pair"><span class="relay-flag">C</span><span>${escapeHtml(t("calls (TURN)"))}</span></span><span class="relay-pair"><span class="relay-flag">I</span><span>${escapeHtml(t("iroh transfers"))}</span></span><span class="relay-pair"><span class="relay-flag">P</span><span>${escapeHtml(t("push notifications"))}</span></span><span class="relay-pair"><span class="relay-flag">D</span><span>${escapeHtml(t("instant delivery"))}</span></span><span class="relay-pair"><span class="relay-flag">W</span><span>${escapeHtml(t("web endpoints"))}</span></span><span class="relay-pair"><span class="relay-dot"></span><span>${escapeHtml(t("offered by the relay"))}</span></span></div>`;
+    <details class="relay-auto relay-more-settings"><summary>${escapeHtml(t("More relay settings"))}</summary>
+      <label><input type="checkbox" data-send-strict aria-describedby="relay-strict-hint"><span>${escapeHtml(t("Only send via the pinned relay"))}</span></label><p id="relay-strict-hint" class="relay-auto-hint">${escapeHtml(t("No fallback: if the pinned relay fails, messages wait for it. Receiving still uses every relay. Applies to this device."))}</p>
+      <label><input type="checkbox" data-auto-add><span>${escapeHtml(t("Add relays automatically"))}</span></label><p class="relay-auto-hint">${escapeHtml(t("Velta may onboard extra relays by itself so mail keeps flowing. Off — you pick the relays."))}</p>
+      ${core.resetRelayKarma ? `<div class="relay-reset-row"><button type="button" class="btn-text" data-reset-scores>${escapeHtml(t("Reset relay scores"))}</button></div>` : ""}
+    </details>`;
   showModal({ title: "Relays", body });
   const listEl = body.querySelector("[data-list]");
 
@@ -8764,96 +8793,102 @@ async function openRelaysModal() {
         }
       }
       const row = document.createElement("div");
-      const primary = state.account && tr.addr === state.account.addr;
-      // Velta #24 (#189): paused relay — dimmed card, off chip, toggle.
+      const primary = !!(state.account && tr.addr === state.account.addr);
+      // Velta #24 (#189): core enabled flag — pool cold standbys are also
+      // disabled in core, which the view model separates from userPaused.
       const relayOn = stateByAddr.get(tr.addr) !== false;
-      const other = transports.find(x => x.addr !== tr.addr);
       const st = statusByDomain?.get((tr.addr || "").split("@").pop());
-      const hint = !st || st.state === "ok" ? "" : ` <span class="relay-row-status">${escapeHtml(st.state === "down" ? t("unreachable — messages queue until it's back") : t("connecting…"))}</span>`;
-      const demote = primary && other ? `<button type="button" class="btn-text" data-demote>${escapeHtml(t("Stop using for sending"))}</button>` : "";
-      // Failover (core patch smtp-via): smtpVia is the transport the SMTP
-      // loop is ACTUALLY bound to. When it is not the pinned one, the pin's
-      // relay failed a send and the core switched away — say so on both
-      // rows instead of silently showing the stale pin.
+      const dom = (tr.addr || "").split("@")[1]?.toLowerCase() || "";
+      const probe = dom ? relayProbeCache.get(dom) : null;
+      const effState = st ? relaySegmentDisplayState(st.state, probe, nowPool) : undefined;
       const domainOf = (a) => String(a || "").split("@")[1]?.toLowerCase() || null;
       const viaDomain = domainOf(smtpVia);
       const pinnedDomain = domainOf(state.account?.addr);
       const isVia = !!viaDomain && domainOf(tr.addr) === viaDomain;
       const failedOver = !!viaDomain && viaDomain !== pinnedDomain;
-      const sendMark = primary
-        ? ` <span class="relay-sending">${escapeHtml(t("· sending"))}${failedOver ? " — " + escapeHtml(t("Sending via {via} — {failed} failed", { via: smtpVia, failed: tr.addr })) : ""}</span>`
-        : isVia && failedOver
-          ? ` <span class="relay-sending">${escapeHtml(t("· sending (failover)"))}</span>`
-          : "";
-      const coreKarma = karmaByAddr.get((tr.addr || "").toLowerCase());
-      const localKarma = poolEntry && poolEntry.karma !== 0 ? Math.round(poolEntry.karma) : null;
-      const karma = coreKarma ?? localKarma;
-      const karmaText = karma == null ? "" : karma > 0 ? "+" + karma : String(karma);
-      const karmaMark = karma == null ? "" : ` <span class="relay-karma" aria-label="${escapeHtml(t("Relay score {score} over the last 10 hours on this network", { score: karmaText }))}">${escapeHtml(karmaText)}</span>`;
-      const poolRoleText = !showPoolGroups ? ""
-        : isPoolDraining ? t("draining")
-        : isPoolKeepalive ? t("keepalive")
-        : isPoolActive ? (poolEntry?.pinned ? t("active · pinned") : t("active"))
-        : t("standby");
-      const poolRoleMark = poolRoleText ? ` <span class="relay-pool-chip" data-role="${isPoolActive ? "active" : "standby"}">${escapeHtml(poolRoleText)}</span>` : "";
-      const offMark = relayOn ? "" : ` <span class="relay-off-chip">${escapeHtml(t("off"))}</span>`;
-      const lastErr = lastErrByAddr.get((tr.addr || "").toLowerCase());
-      const lastErrHtml = lastErr ? `<div class="relay-row-status">${escapeHtml(lastErr)}</div>` : "";
+      const meta = metaByAddr?.[tr.addr] || null;
+      const lastErr = lastErrByAddr.get((tr.addr || "").toLowerCase()) || null;
+      const coreKarma = karmaByAddr.get((tr.addr || "").toLowerCase()) ?? null;
+      const vm = relayCardState({
+        enabled: relayOn,
+        manualDisabled: !!poolEntry?.manualDisabled,
+        poolManaged: showPoolGroups,
+        poolActive: isPoolActive,
+        poolPinned: !!poolEntry?.pinned,
+        poolDraining: isPoolDraining,
+        poolKeepalive: isPoolKeepalive,
+        isSenderPin: primary,
+        isVia,
+        imapState: effState,
+        lastErr,
+        coreScore: coreKarma,
+        localKarma: poolEntry && poolEntry.karma !== 0 ? poolEntry.karma : null,
+      });
+      const titleText = String(meta?.comment || "").trim() || dom || tr.addr;
+      const statusLabel = RELAY_STATUS_LABELS[vm.statusKey] || RELAY_STATUS_LABELS.receiving_ok;
+      const poolChipHtml = vm.role
+        ? `<span class="relay-pool-chip" data-role="${vm.role.dataRole}">${escapeHtml(RELAY_ROLE_LABELS[vm.role.labelKey] || vm.role.labelKey)}</span>`
+        : "";
+      const errReason = vm.error ? (RELAY_ERR_LABELS[vm.error.kind] || RELAY_ERR_LABELS.other) : "";
+      const errHtml = vm.error
+        ? `<div class="relay-err" data-severity="${vm.error.severe ? "high" : "low"}"><div class="relay-err-reason">${escapeHtml(t("Last error: {reason}", { reason: errReason }))}</div><details class="relay-err-more"><summary>${escapeHtml(t("Error details"))}</summary><div class="relay-err-raw">${escapeHtml(vm.error.detail)}</div></details></div>`
+        : "";
+      const poolMenuItem = !showPoolGroups ? ""
+        : !poolEntry?.pinned
+          ? `<button type="button" class="btn-text relay-menu-item" data-promote>${escapeHtml(t("Keep active in pool"))}</button>`
+          : `<button type="button" class="btn-text relay-menu-item" data-unpin>${escapeHtml(t("Let pool manage"))}</button>`;
+      const removeBtn = `<button type="button" class="btn-text relay-menu-item relay-danger" data-remove>${escapeHtml(t("Remove"))}</button>`;
+      const moreControl = poolMenuItem
+        ? `<details class="relay-act-more"><summary class="relay-act-summary" aria-label="${escapeAttr(t("More actions"))}">⋯</summary><div class="relay-act-menu">${poolMenuItem}${removeBtn}</div></details>`
+        : `<button type="button" class="btn-text relay-danger relay-remove-end" data-remove>${escapeHtml(t("Remove"))}</button>`;
+      const setSenderBtn = vm.canSetSender
+        ? `<button type="button" class="btn-text btn-primary" data-sendvia>${escapeHtml(t("Set as sender"))}</button>`
+        : "";
+      const toggleLabel = RELAY_TOGGLE_LABELS[vm.toggleKey];
+      const toggleBtn = core.setTransportEnabled
+        ? `<button type="button" class="btn-text" data-toggle>${escapeHtml(toggleLabel)}</button>`
+        : "";
       row.className = "relay-card";
-      if (!relayOn) row.classList.add("relay-off");
+      if (vm.userPaused) row.classList.add("relay-off");
+      row.dataset.state = vm.statusKey;
       row.innerHTML = `
-        <div class="relay-line">
-          <span class="relay-addr">${escapeHtml(tr.addr)}${sendMark}${karmaMark}${poolRoleMark}${offMark}${hint}</span>
-          <span class="relay-flags">${relayFlagsHtml(tr.addr, metaByAddr?.[tr.addr] || null)}</span>
+        <div class="relay-head">
+          <div class="relay-title-group"><span class="relay-domain">${escapeHtml(titleText)}</span>${poolChipHtml}</div>
+          <span class="relay-status-pill" data-tone="${vm.tone}">${escapeHtml(statusLabel)}</span>
         </div>
-        ${lastErrHtml}
-        ${relayDetailsHtml(metaByAddr?.[tr.addr] || null, st?.quota)}
-        <div class="relay-actions">${primary ? demote : `<button type="button" class="btn-text" data-sendvia>${escapeHtml(t("Use for sending"))}</button>`}${showPoolGroups && !isPoolActive ? `<button type="button" class="btn-text" data-promote>${escapeHtml(t("Promote"))}</button>` : (showPoolGroups && poolEntry?.pinned ? `<button type="button" class="btn-text" data-unpin>${escapeHtml(t("Unpin"))}</button>` : "")}${core.setTransportEnabled ? `<button type="button" class="btn-text" data-toggle>${escapeHtml(relayOn ? t("Disable") : t("Enable"))}</button>` : ""}<button type="button" class="btn-text" data-remove style="color:var(--danger)">${escapeHtml(t("Remove"))}</button></div>`;
-      // W flag: probe the relay's C3 endpoints (probeC3Relay). In the Tauri
-      // shells the probe runs in Rust without a browser Origin (relays gate
-      // browser origins); in the PWA it is the browser's own WebSocket, i.e.
-      // "capable from this origin". Silver until the relay answers; one
-      // probe per relay per app session.
+        <div class="relay-subaddr"><span class="relay-full-addr">${escapeHtml(tr.addr)}</span><button type="button" class="icon-btn relay-copy-btn" data-copy-addr aria-label="${escapeAttr(t("Copy address"))}">${svg(P.copy)}</button></div>
+        ${errHtml}
+        ${relayQuotaHtml(st?.quota)}
+        ${relayDetailsHtml(meta, vm.score, relaySupportsPush(tr.addr))}
+        <div class="relay-actions">${setSenderBtn}${toggleBtn}${moreControl}</div>`;
+      // W flag: C3 endpoint probe per relay domain per session (unhides the
+      // Web text chip inside Details only when endpoints answer).
       const wEl = row.querySelector("[data-flag-w]");
-      const wDomain = (tr.addr || "").split("@").pop();
+      const wDomain = dom;
       if (wEl && wDomain) {
         const cached = relayC3Flags.get(wDomain);
         const probe = cached || probeC3Relay(wDomain).catch(() => false);
         relayC3Flags.set(wDomain, probe);
         probe.then(ok => {
-          if (ok && wEl.isConnected && accountIsCurrent(epoch)) wEl.classList.add("on");
+          if (ok && wEl.isConnected && accountIsCurrent(epoch)) {
+            wEl.hidden = false;
+            wEl.classList.add("on");
+          }
         });
       }
+      row.querySelector("[data-copy-addr]")?.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(tr.addr); toast(t("Address copied")); }
+        catch { /* clipboard permission denied */ }
+      });
       row.querySelector("[data-sendvia]")?.addEventListener("click", async () => {
         const ok = await confirmModal(
           t("Send via {addr}?", { addr: tr.addr }),
           t("New messages go out through this relay first and carry its address. If it is unreachable, Velta falls back to your other relays and retries this one every few minutes. This choice applies to this device."),
-          t("Use for sending"));
+          t("Set as sender"));
         if (!ok || !accountIsCurrent(epoch)) return;
         try {
           await core.setSendRelay(tr.addr);
           toast(t("Sending via {addr}", { addr: tr.addr }));
-          state.account = await core.getAccount();
-          rebuildDrawer();
-          refreshRelayStatus();
-          refresh();
-        } catch (err) {
-          toast(String(err?.message || err));
-        }
-      });
-      // Demotion: sending stays pinned to one relay (the ui.velta.send_transport
-      // pin, VENDORISSUES #11) — failover is automatic but temporary — so
-      // "Stop using for sending" on the sending row is the user-facing way to
-      // move the pin to another configured relay.
-      row.querySelector("[data-demote]")?.addEventListener("click", async () => {
-        const ok = await confirmModal(
-          t("Stop using {addr} for sending?", { addr: tr.addr }),
-          t("Sending moves to {addr}: new messages go out through it first and carry its address. This choice applies to this device.", { addr: other.addr }),
-          t("Stop using for sending"));
-        if (!ok || !accountIsCurrent(epoch)) return;
-        try {
-          await core.setSendRelay(other.addr);
-          toast(t("Sending via {addr}", { addr: other.addr }));
           state.account = await core.getAccount();
           rebuildDrawer();
           refreshRelayStatus();
@@ -8923,29 +8958,29 @@ async function openRelaysModal() {
       off.textContent = t("All relays are paused — the profile is offline until one is enabled.");
       listEl.appendChild(off);
     }
-    if (core.resetRelayKarma) {
-      const reset = document.createElement("button");
-      reset.type = "button";
-      reset.className = "btn-text";
-      reset.textContent = t("Reset relay scores");
-      reset.addEventListener("click", async () => {
-        try {
-          await core.resetRelayKarma();
-          saveRelayPoolState(resetPoolKarma(loadRelayPoolState(), Date.now()));
-          toast(t("Relay scores cleared"));
-          refresh();
-        } catch (err) {
-          toast(String(err?.message || err));
-        }
-      });
-      listEl.appendChild(reset);
-    }
   };
+  body.querySelector("[data-reset-scores]")?.addEventListener("click", async () => {
+    try {
+      await core.resetRelayKarma();
+      saveRelayPoolState(resetPoolKarma(loadRelayPoolState(), Date.now()));
+      toast(t("Relay scores cleared"));
+      refresh();
+    } catch (err) {
+      toast(String(err?.message || err));
+    }
+  });
   // Live refresh when the core reports a transport change (local or synced
   // from another device); the [data-relays-modal] hook is dispatched from
   // the transports-modified listener. Closing the modal detaches the body,
   // which makes further dispatches no-ops.
   body.dataset.relaysModal = "true";
+  listEl.addEventListener("toggle", e => {
+    if (e.target?.classList?.contains("relay-act-more") && e.target.open) {
+      for (const other of listEl.querySelectorAll(".relay-act-more[open]")) {
+        if (other !== e.target) other.open = false;
+      }
+    }
+  }, true);
   body.addEventListener("relays-refresh", refresh);
   await refresh();
   body.querySelector("[data-add]").addEventListener("click", () => addRelayFlow(epoch, refresh));
