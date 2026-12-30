@@ -51,6 +51,10 @@ class RelaysTest {
         assertEquals(-100, coreScoreToPoolScale(-1000))
         assertEquals(100, coreScoreToPoolScale(1000))
         assertEquals(12, coreScoreToPoolScale(124))
+        // Tie rule matches web Math.round (ties toward +inf): -5 -> 0 (hidden), -15 -> -1.
+        assertEquals(0, coreScoreToPoolScale(-5))
+        assertEquals(-1, coreScoreToPoolScale(-15))
+        assertEquals(1, coreScoreToPoolScale(5))
     }
 
     @Test
