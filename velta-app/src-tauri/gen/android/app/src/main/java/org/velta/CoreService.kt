@@ -113,6 +113,11 @@ class CoreService : Service() {
             .setShowWhen(false)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            // Own group + self-summary (#905 in KMP). Message cards group
+            // under "velta-msg.<account>" with no posted summary; without an
+            // own group the shade adopts this ongoing card into the bundle.
+            .setGroup(SYNC_GROUP)
+            .setGroupSummary(true)
             .build()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -164,6 +169,7 @@ class CoreService : Service() {
     companion object {
         const val CHANNEL_ID = "velta-core"
         const val NOTIFICATION_ID = 1
+        private const val SYNC_GROUP = "velta-sync"
         private const val CORE_CHECK_MS = 30_000L
 
         // Static mode entry point: scheduled alarms keep calling start(),
