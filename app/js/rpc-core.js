@@ -2042,7 +2042,7 @@ export class JsonRpcCore extends EventTarget {
 
   // accountId: scheduled messages (scheduled.js) send for the profile they
   // were written in, which need not be the selected one.
-  async sendMessage(chatId, { text = "", quoteId = null, viewtype = "text", file = null, filename = null, accountId: forAccount = null } = {}) {
+  async sendMessage(chatId, { text = "", quoteId = null, quotedText = null, viewtype = "text", file = null, filename = null, accountId: forAccount = null } = {}) {
     const { accountEpoch } = this;
     const accountId = forAccount ?? this.accountId;
     const otherAccount = accountId !== this.accountId;
@@ -2054,6 +2054,12 @@ export class JsonRpcCore extends EventTarget {
     // cores with `rename_all = camelCase` read the camelCase forms and
     // ignore these snake ones. Send both; each build reads its own.
     const data = { text: text || "", quotedMessageId: quoteId ?? null, quoted_message_id: quoteId ?? null };
+    // Native fragment quote (MessageData.quoted_text → set_quote_text, m.quote JustText).
+    // "> " body lines get mimefactory's blank-line guard so they stay in text, never m.quote.
+    if (quotedText) {
+      data.quotedText = quotedText;
+      data.quoted_text = quotedText;
+    }
     if (viewtype && viewtype !== "text") {
       const coreType = this._toCoreViewtype(viewtype);
       data.viewType = coreType;

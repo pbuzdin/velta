@@ -10,6 +10,7 @@ import kotlinx.coroutines.yield
 import org.velta.kmp.core.CorePlatform
 import org.velta.kmp.core.RpcTransport
 import org.velta.kmp.core.relayKarma
+import org.velta.kmp.core.coreScoreToPoolScale
 import org.velta.kmp.core.relayKarmaLabel
 import org.velta.kmp.core.relayKarmaText
 import org.velta.kmp.ui.AppModel
@@ -41,6 +42,19 @@ class RelaysTest {
         assertEquals("-8", relayKarmaText(-8))
         assertEquals("Relay score -8 over the last 10 hours on this network",
             relayKarmaLabel(-8, "Relay score {score} over the last 10 hours on this network"))
+    }
+
+    @Test
+    fun coreScoreToPoolScaleNormalizesMilliUnits() {
+        assertEquals(42, coreScoreToPoolScale(420))
+        assertEquals(-18, coreScoreToPoolScale(-180))
+        assertEquals(-100, coreScoreToPoolScale(-1000))
+        assertEquals(100, coreScoreToPoolScale(1000))
+        assertEquals(12, coreScoreToPoolScale(124))
+        // Tie rule matches web Math.round (ties toward +inf): -5 -> 0 (hidden), -15 -> -1.
+        assertEquals(0, coreScoreToPoolScale(-5))
+        assertEquals(-1, coreScoreToPoolScale(-15))
+        assertEquals(1, coreScoreToPoolScale(5))
     }
 
     @Test

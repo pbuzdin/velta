@@ -4747,6 +4747,9 @@ async fn share_file(_src: String, _name: Option<String>, _mime: Option<String>) 
 const OPEN_DOCS_DIR: &str = "open-docs";
 const OPEN_DOCS_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
+/// Filename safe for a decrypted open-docs copy, capped to 240 UTF-8 bytes
+/// (< ext4/f2fs 255-byte NAME_MAX) on a char boundary with a short extension
+/// preserved when possible. 120 chars alone allowed up to 480 UTF-8 bytes.
 pub(crate) fn safe_open_name(name: Option<&str>, src: &Path) -> String {
     let fallback = src.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let raw = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(fallback);
@@ -4756,11 +4759,58 @@ pub(crate) fn safe_open_name(name: Option<&str>, src: &Path) -> String {
         .map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
         .collect();
     let cleaned = cleaned.trim_matches(|c: char| c == '.' || c == ' ');
-    let mut out: String = cleaned.chars().rev().take(120).collect::<Vec<_>>().into_iter().rev().collect();
-    if out.is_empty() {
-        out = "file".into();
+    if cleaned.is_empty() {
+        return "file".into();
     }
-    out
+    const BUDGET: usize = 240;
+    if cleaned.len() <= BUDGET {
+        return cleaned.to_string();
+    }
+    let ext = cleaned
+        .rfind('.')
+        .filter(|&d| d > 0 && cleaned.len() - d <= 17)
+        .map(|d| &cleaned[d..])
+        .unwrap_or("");
+    let stem = &cleaned[..cleaned.len() - ext.len()];
+    let mut used = ext.len();
+    let mut stem_cut = String::new();
+    for c in stem.chars() {
+        let n = c.len_utf8();
+        if used + n > BUDGET {
+            break;
+        }
+        used += n;
+        stem_cut.push(c);
+    }
+    if stem_cut.is_empty() {
+        format!("file{ext}")
+    } else {
+        format!("{stem_cut}{ext}")
+    }
+}
+
+#[cfg(test)]
+mod safe_open_name_tests {
+    use super::safe_open_name;
+    use std::path::Path;
+
+    #[test]
+    fn caps_utf8_bytes_on_char_boundary_with_extension() {
+        let src = Path::new("/tmp/ab12file");
+        for n in [
+            format!("{}.pdf", "я".repeat(200)),
+            format!("{}.bin", "汉".repeat(150)),
+            format!("{}.jpg", "😀".repeat(100)),
+            "x".repeat(400),
+        ] {
+            let out = safe_open_name(Some(&n), src);
+            assert!(out.len() <= 240, "byte cap exceeded: {}", out.len());
+            assert!(!out.is_empty());
+        }
+        assert!(safe_open_name(Some(&format!("{}.pdf", "я".repeat(200))), src).ends_with(".pdf"));
+        assert_eq!(safe_open_name(Some(" doc.pdf "), src), "doc.pdf");
+        assert_eq!(safe_open_name(Some("..."), src), "file");
+    }
 }
 
 fn sweep_open_docs(dir: &Path) {

@@ -83,10 +83,9 @@ export function renderMarkdown(rawText, opts = {}) {
   // elements, where it doubles into an empty line (block break + text break).
   // Newlines belong only between two text blocks; <ul>/<ol>/<blockquote>
   // provide their own line breaks on both sides.
-  // A fragment reply travels as "> quote\n\nreply"; that one blank
-  // separator line would otherwise survive as a pre-wrap "\n" right after
-  // </blockquote> and render as an empty line. Drop just that separator;
-  // further blank lines the sender typed stay.
+  // Fragment quotes use native quotedText; legacy "> quote\n\nreply" bodies
+  // (older clients, Send later) still get one blank separator line dropped so
+  // it does not survive as a pre-wrap "\n" right after </blockquote>.
   for (let i = blocks.length - 1; i > 0; i--) {
     if (blocks[i] === "" && /^<blockquote/.test(blocks[i - 1])) blocks.splice(i, 1);
   }

@@ -1319,7 +1319,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
     }
     // ---- Webxdc (P3a runtime: WebxdcScreen + the injected window.webxdc) ----
 
-    /** get_webxdc_info -> {name, document, summary, sourceCodeUrl, selfAddr,
+    /** get_webxdc_info -> {name, icon, document, summary, sourceCodeUrl, selfAddr,
      *  selfName, sendUpdateInterval, sendUpdateMaxSize}. */
     suspend fun getWebxdcInfo(accountId: Long, msgId: Long): JsonObject? {
         val result = client.call(

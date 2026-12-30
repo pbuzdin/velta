@@ -598,14 +598,16 @@ class AppModel(
             return
         }
         val prevReply = replyTo
-        val quote = quoteAndRelock()
-        val added = scheduledBook.op(SchedOp.Add(id, chat.chatId, text, quote, dueAt))
+        val prevFragment = replyFragment
+        val (quote, prefix) = quoteAndRelock()
+        val added = scheduledBook.op(SchedOp.Add(id, chat.chatId, prefix + text, quote, dueAt))
         if (added is SchedResult.Added) {
             composerText = ""
             schedUi = SchedUi.Closed
             schedTick.trySend(false)
         } else if (added is SchedResult.Rejected) {
             replyTo = prevReply
+            replyFragment = prevFragment
             showToast(
                 if (added.error == "locked") L.t("Send later is locked. Unlock Velta and try again")
                 else added.error ?: "empty or too long",
@@ -1347,11 +1349,12 @@ class AppModel(
         replyTo = null
     }
 
-    /** Quote for this send, then put the bar back on the thread parent. */
-    private fun quoteAndRelock(): Long? {
-        val (quoted, bar) = sendQuotePlan(threadParentId, replyTo?.id)
+    /** Quote id and "> " fragment prefix for this send, then relock or clear the bar (clears fragment). */
+    private fun quoteAndRelock(): Pair<Long?, String> {
+        val prefix = fragmentQuotePrefix(replyFragment)
+        val (quoted, bar) = sendQuotePlan(threadParentId, if (prefix.isEmpty()) replyTo?.id else null)
         replyTo = if (bar == null) null else chatMessages.firstOrNull { it.id == bar } ?: replyTo
-        return quoted
+        return quoted to prefix
     }
 
     private fun relockThreadBar() {
@@ -1438,37 +1441,81 @@ class AppModel(
     private fun lockRootOn() = platform.isAppLockOn() || platform.pinLockOn()
 
     fun lockNow() {
-        if (locked || !lockRootOn()) return
-        locked = true
-        status = "locked"
-        val chat = screen as? Screen.Chat
-        val veltaCore = core
-        val id = accountId
-        val text = composerText
-        val quote = replyTo?.id
-        val attachment = pendingAttachment
-        scope.launch {
-            if (chat != null && veltaCore != null && id != null && (text.isNotBlank() || attachment != null)) {
-                runCatching {
-                    veltaCore.setDraft(id, chat.chatId, text, quote, file = attachment?.first, filename = attachment?.second)
+        val job: Job
+        synchronized(lockGate) {
+            if (locked || !lockRootOn()) return
+            locked = true
+            unlockDuringLock = false
+            val myLock = ++lockSeq
+            status = "locked"
+            val chat = screen as? Screen.Chat
+            val veltaCore = core
+            val id = accountId
+            val text = composerText
+            val quote = replyTo?.id
+            val attachment = pendingAttachment
+            // Published inside lockGate before start(), so an unlock that
+            // lands before the teardown starts can find it. Only the newest
+            // lockSeq may commit teardown or clear lockTearingDown.
+            job = scope.launch(start = CoroutineStart.LAZY) {
+                if (chat != null && veltaCore != null && id != null && (text.isNotBlank() || attachment != null)) {
+                    runCatching {
+                        veltaCore.setDraft(id, chat.chatId, text, quote, file = attachment?.first, filename = attachment?.second)
+                    }
+                }
+                // An unlock that arrived while this teardown was still pending
+                // (or a newer lock that owns teardown now) takes precedence:
+                // stopping the core here could kill the core unlock reuses.
+                val ownsTeardown = synchronized(lockGate) {
+                    if (locked && myLock == lockSeq) { lockTearingDown = true; true } else false
+                }
+                if (!ownsTeardown) return@launch
+                try {
+                    shutdownCore()
+                    // No plaintext left on screen state behind the lock.
+                    chats = emptyList()
+                    chatMessages = emptyList()
+                    archivedChats = emptyList()
+                    composerText = ""
+                    replyTo = null
+                    pendingAttachment = null
+                    resetChatActions()
+                    profile = null
+                    endProfileWalk()
+                    screen = Screen.ChatList
+                    // An unlock that arrived after this teardown committed is
+                    // waiting for it and reconnects next; don't re-lock it.
+                    synchronized(lockGate) {
+                        if (!unlockDuringLock && myLock == lockSeq) {
+                            locked = true
+                            status = "locked"
+                        }
+                    }
+                } finally {
+                    synchronized(lockGate) { if (myLock == lockSeq) lockTearingDown = false }
                 }
             }
-            shutdownCore()
-            // No plaintext left on screen state behind the lock.
-            chats = emptyList()
-            chatMessages = emptyList()
-            archivedChats = emptyList()
-            composerText = ""
-            replyTo = null
-            pendingAttachment = null
-            resetChatActions()
-            profile = null
-            endProfileWalk()
-            screen = Screen.ChatList
-            locked = true
-            status = "locked"
+            lockTeardown = job
         }
+        job.start()
     }
+
+    /** The latest lockNow() teardown coroutine (draft save + core stop + wipe). */
+    @Volatile
+    private var lockTeardown: Job? = null
+
+    /** Guards [locked] transitions against a pending lockNow() teardown. */
+    private val lockGate = Any()
+
+    /** True once a lockNow() teardown committed to stopping the core and
+     * until it finished wiping the locked state. */
+    private var lockTearingDown = false
+
+    /** Set by onAppUnlocked() after the current lockNow(); cleared by the next lockNow(). */
+    private var unlockDuringLock = false
+
+    /** Increments per lockNow() under lockGate; only the newest job owns teardown. */
+    private var lockSeq = 0L
 
     /** Platform-injected: run the biometric/credential prompt; on success hand over. */
     var requestUnlock: (() -> Unit)? = null
@@ -1842,7 +1889,13 @@ class AppModel(
 
     private var core: VeltaCore? = null
     private var transport: RpcTransport? = null
+    @Volatile
     private var connecting = false
+
+    /** Incremented by connect() and shutdownCore(); stale connect coroutines
+     * check it so a superseded attempt never clears or overwrites a newer one. */
+    @Volatile
+    private var connectGen = 0L
 
     /** The account the UI is currently rooted at (public read for the switcher). */
     var accountId: Long? = null
@@ -1861,13 +1914,17 @@ class AppModel(
      * locked — no core, no plaintext.
      */
     fun connect(keyOverride: String? = null) {
-        if (storageSwap || connected || connecting) return
         if (keyOverride == null && platform.isAppLocked()) {
             locked = true
             status = "locked"
             return
         }
-        connecting = true
+        val gen: Long
+        synchronized(coreGate) {
+            if (storageSwap || connected || connecting) return
+            connecting = true
+            gen = ++connectGen
+        }
         bootFailed = false
         scope.launch {
             status = "spawning core"
@@ -1877,24 +1934,45 @@ class AppModel(
             } else {
                 platform.spawnRpcServer(dir)
             }
+            if (gen != connectGen) {
+                spawned?.close()
+                return@launch
+            }
             if (spawned == null) {
                 status = platform.connectHint()
                 connecting = false
                 bootFailed = true
                 return@launch
             }
-            val veltaCore = attachCore(spawned)
+            // Re-check right before attaching: a shutdownCore() (or newer
+            // connect) between the post-spawn check and here must not let this
+            // superseded attempt overwrite the newer core/transport slots.
+            val veltaCore = attachCoreIfCurrent(spawned, gen)
+            if (veltaCore == null) {
+                spawned.close()
+                return@launch
+            }
 
             try {
                 status = "handshake"
                 val info = veltaCore.systemInfo()
-                coreVersion = (info["deltachat_core_version"]?.toString() ?: "?").trim('"')
-                connected = true
-                locked = false
+                synchronized(coreGate) {
+                    if (gen != connectGen) {
+                        veltaCore.raw.close()
+                        return@launch
+                    }
+                    coreVersion = (info["deltachat_core_version"]?.toString() ?: "?").trim('"')
+                    connected = true
+                    locked = false
+                }
 
                 resumeSession(veltaCore)
                 println("velta-kmp: connect ok — core $coreVersion, ${modelAccountsSummary()}")
             } catch (t: Throwable) {
+                if (gen != connectGen) {
+                    veltaCore.raw.close()
+                    return@launch
+                }
                 status = "connect failed: ${t.message}"
                 // Drop the half-built connection so a retry starts clean. On
                 // Android the in-process session survives a dropped client.
@@ -1911,13 +1989,21 @@ class AppModel(
                 connecting = false
                 bootFailed = true
             } finally {
-                connecting = false
+                if (gen == connectGen) connecting = false
             }
         }
     }
 
-    private fun attachCore(spawned: RpcTransport): VeltaCore {
-        transport = spawned
+    /** Serializes connectGen/connecting updates with publishing a core in
+     * attachCore() and clearing it in shutdownCore(). */
+    private val coreGate = Any()
+
+    /** Like [attachCore], but publishes the core only while [expectedGen] is
+     * still the current connect generation; otherwise nothing is published and
+     * null is returned (the caller closes [spawned]). */
+    private fun attachCore(spawned: RpcTransport): VeltaCore = attachCoreIfCurrent(spawned, null)!!
+
+    private fun attachCoreIfCurrent(spawned: RpcTransport, expectedGen: Long?): VeltaCore? {
         val client = RpcClient(
             spawned,
             log = { line -> println("velta-kmp: $line") },
@@ -1927,7 +2013,11 @@ class AppModel(
             onDead = { onCoreDead(expectedTransport = spawned) },
         )
         val veltaCore = VeltaCore(client)
-        core = veltaCore
+        synchronized(coreGate) {
+            if (expectedGen != null && expectedGen != connectGen) return null
+            transport = spawned
+            core = veltaCore
+        }
         veltaCore.startEventLoop(
             scope,
             onEvent = { event -> handleEvent(event) },
@@ -1959,14 +2049,25 @@ class AppModel(
     /** Deliberate teardown (service destroyed): drop the client and stop the
      * platform core. The next connect() starts fresh. */
     fun shutdownCore() {
+        // Release connect()'s guard and invalidate any in-flight connect coroutine
+        // BEFORE stopRpcServer()/status writes: an unlock right after lock teardown
+        // must not be dropped by a stale `connecting` flag or clobbered by its finally.
+        // Bump generation, drop the core, mark disconnected and stop the platform
+        // server in one critical section: no concurrent connect() can slip in
+        // between clear and stop, see stale `connected`, or lose its new core to
+        // this stopRpcServer().
+        synchronized(coreGate) {
+            connectGen++
+            connecting = false
+            core?.raw?.close()
+            core = null
+            transport = null
+            connected = false
+            status = "core stopped"
+            platform.stopRpcServer()
+        }
         stopLoopQuiet()
         stopDashQuiet()
-        core?.raw?.close()
-        core = null
-        transport = null
-        connected = false
-        status = "core stopped"
-        platform.stopRpcServer()
         platform.dropDek()
         if (platform.isAppLocked()) {
             // A locked process holds no queue text either.
@@ -4441,6 +4542,8 @@ class AppModel(
         audioFailed = emptySet()
         videoBox = null
         lightbox = null
+        synchronized(webxdcMetaLock) { webxdcMetaLoading.clear() }
+        webxdcMeta = emptyMap()
         chats = emptyList()
         archivedChats = emptyList()
         contacts = emptyList()
@@ -4776,9 +4879,29 @@ class AppModel(
 
     /** Unlock button pressed: the platform runs the prompt, then hands the DEK. */
     fun onAppUnlocked(dekHex: String) {
-        locked = false
         lockError = null
-        connect(dekHex)
+        // Fast lock -> unlock: lockNow() stops the core asynchronously (after
+        // an optional draft save). If that teardown has not committed yet,
+        // cancel it by unlocking first — it then skips shutdownCore() and the
+        // wipe, and the still-running core is reused. If it already committed,
+        // wait for it to finish before connecting, or connect() would see the
+        // old `connected` and return, and the teardown would then stop the core.
+        val pending = synchronized(lockGate) {
+            locked = false
+            unlockDuringLock = true
+            if (lockTearingDown) lockTeardown else null
+        }
+        if (pending == null) {
+            // Either the lock teardown already finished, or it has not
+            // committed yet and will now skip the stop: the core is still up.
+            if (connected && status == "locked") status = "connected"
+            connect(dekHex)
+            return
+        }
+        scope.launch {
+            pending.join()
+            if (!locked) connect(dekHex)
+        }
     }
 
     val pinSupported: Boolean = platform.appPinSupported()
@@ -4917,11 +5040,12 @@ class AppModel(
         val id = accountId ?: return
         scope.launch {
             try {
-                veltaCore.setDraft(id, chatId, resendRequestText(hash))
-                veltaCore.sendDraft(id, chatId)
+                veltaCore.sendMessage(id, chatId, resendRequestText(hash))
                 dashFetches = dashFetches + (hash to DashFetchUi.Asked)
-                val open = screen as? Screen.Chat
-                if (open?.chatId == chatId) loadMessages(chatId, open.isGroup, followBottom = true)
+                if (stillOn(id, chatId)) {
+                    val open = screen as Screen.Chat
+                    loadMessages(chatId, open.isGroup, followBottom = true)
+                }
             } catch (t: kotlinx.coroutines.CancellationException) {
                 throw t
             } catch (t: Throwable) {
@@ -5039,8 +5163,7 @@ class AppModel(
         }
         for ((hash, offer) in plan.mail) {
             val sent = runCatching {
-                veltaCore.setDraft(account, offer.chatId, "", file = offer.path, filename = offer.name)
-                veltaCore.sendDraft(account, offer.chatId)
+                veltaCore.sendMessage(account, offer.chatId, "", file = offer.path, filename = offer.name)
             }.isSuccess
             if (!sent) continue
             dashPending.remove(hash)
@@ -5200,8 +5323,7 @@ class AppModel(
         }
         val target = if (fromPeer) offer.chatId else chatId
         val sent = runCatching {
-            veltaCore.setDraft(account, target, "", file = offer.path, filename = offer.name)
-            veltaCore.sendDraft(account, target)
+            veltaCore.sendMessage(account, target, "", file = offer.path, filename = offer.name)
         }.isSuccess
         if (!sent) return
         if (fromPeer) {
@@ -5236,17 +5358,18 @@ class AppModel(
             if (text.isNotEmpty()) sendEdit(editing, text)
             return
         }
-        val quote = quoteAndRelock()
+        val (quote, prefix) = quoteAndRelock()
+        val sendText = prefix + text
         composerText = ""
         sendError = null
         sending = true
         scope.launch {
             var bakedPath: String? = null
             try {
-                when (val offered = tryDashOffer(veltaCore, id, chat, text, attachment, quote)) {
+                when (val offered = tryDashOffer(veltaCore, id, chat, sendText, attachment, quote)) {
                     DashOffer.Sent -> {
-                        pendingAttachment = null
-                        loadMessages(chat.chatId, chat.isGroup, followBottom = true)
+                        if (pendingAttachment == attachment) pendingAttachment = null
+                        if (stillOn(id, chat.chatId)) loadMessages(chat.chatId, chat.isGroup, followBottom = true)
                         unarchiveAfterSend(veltaCore, id, chat.chatId)
                     }
                     DashOffer.Fallback -> {
@@ -5267,27 +5390,31 @@ class AppModel(
                         veltaCore.setDraft(
                             id,
                             chat.chatId,
-                            text,
+                            sendText,
                             quote,
                             file = file,
                             filename = filename,
                         )
                         veltaCore.sendDraft(id, chat.chatId)
-                        pendingAttachment = null
-                        loadMessages(chat.chatId, chat.isGroup, followBottom = true)
+                        if (pendingAttachment == attachment) pendingAttachment = null
+                        if (stillOn(id, chat.chatId)) loadMessages(chat.chatId, chat.isGroup, followBottom = true)
                         unarchiveAfterSend(veltaCore, id, chat.chatId)
                     }
                     is DashOffer.Blocked -> {
-                        sendError = offered.message
-                        if (composerText.isBlank()) composerText = text
-                        if (pendingAttachment == null) pendingAttachment = attachment
+                        if (stillOn(id, chat.chatId)) {
+                            sendError = offered.message
+                            if (composerText.isBlank()) composerText = text
+                            if (pendingAttachment == null) pendingAttachment = attachment
+                        }
                     }
                 }
             } catch (t: Throwable) {
-                sendError = t.message ?: t.toString()
-                // Restore what the user composed so nothing is lost.
-                if (composerText.isBlank()) composerText = text
-                if (pendingAttachment == null) pendingAttachment = attachment
+                if (stillOn(id, chat.chatId)) {
+                    sendError = t.message ?: t.toString()
+                    // Restore what the user composed so nothing is lost.
+                    if (composerText.isBlank()) composerText = text
+                    if (pendingAttachment == null) pendingAttachment = attachment
+                }
             } finally {
                 bakedPath?.let { p -> withContext(Dispatchers.IO) { deletePreviewJpeg(p) } }
                 sending = false
@@ -5445,7 +5572,35 @@ class AppModel(
         }
     }
 
+    internal var webxdcMeta by mutableStateOf<Map<Long, WebxdcAppMeta>>(emptyMap())
+        private set
+    private val webxdcMetaLock = Any()
+    private val webxdcMetaLoading = HashSet<Long>()
+
+    /** Bubble + app-bar icon/name for one webxdc message. Idempotent per
+     *  message and account; a failed info fetch stays uncached so a later
+     *  open (after the archive downloads) retries. */
+    fun loadWebxdcMeta(msgId: Long) {
+        val id = accountId ?: return
+        synchronized(webxdcMetaLock) {
+            if (webxdcMeta.containsKey(msgId) || !webxdcMetaLoading.add(msgId)) return
+        }
+        scope.launch {
+            try {
+                val c = core ?: return@launch
+                val info = runCatching { c.getWebxdcInfo(id, msgId) }.getOrNull() ?: return@launch
+                val b64 = runCatching { c.getWebxdcBlob(id, msgId, webxdcIconPath(info)) }.getOrNull()
+                if (accountId != id) return@launch
+                val meta = WebxdcAppMeta(parseWebxdcAppName(info), webxdcIconDataUrl(b64))
+                webxdcMeta = webxdcMeta + (msgId to meta)
+            } finally {
+                synchronized(webxdcMetaLock) { webxdcMetaLoading.remove(msgId) }
+            }
+        }
+    }
+
     fun openWebxdc(msgId: Long, title: String) {
+        loadWebxdcMeta(msgId)
         val back = screen as? Screen.Chat
         screen = Screen.Webxdc(msgId, title, back)
     }
@@ -5761,10 +5916,10 @@ class AppModel(
             showToast(L.t("Couldn't send voice message: recording was empty"), 4000)
             return
         }
-        val quote = quoteAndRelock()
+        val (quote, prefix) = quoteAndRelock()
         scope.launch {
             try {
-                veltaCore.sendMessage(id, rec.chatId, "", "Voice", path, path.substringAfterLast('/'), quotedMessageId = quote)
+                veltaCore.sendMessage(id, rec.chatId, prefix, "Voice", path, path.substringAfterLast('/'), quotedMessageId = quote)
                 if (accountId != id) return@launch
                 val open = screen as? Screen.Chat
                 if (open?.chatId == rec.chatId) loadMessages(rec.chatId, open.isGroup, followBottom = true)
@@ -6705,27 +6860,35 @@ class AppModel(
         imexKind = "send"
         startLanTransferScan()
         scope.launch {
+            var transferred = false
             try {
                 veltaCore.provideBackup(id)
+                transferred = true
                 if (transferGen == gen) showToast(L.t("Profile transferred to the second device"))
             } catch (t: Throwable) {
                 if (transferGen == gen) secondDeviceError = t.message ?: t.toString()
             } finally {
-                if (transferGen == gen && secondDeviceError == null) {
-                    // The sheet is going: the scanner is a bound UDP socket.
+                if (transferred && transferGen == gen) {
+                    // Backup succeeded (e.g. over LAN) even if a QR fetch error
+                    // was recorded meanwhile. Clear fields BEFORE publishing
+                    // secondDeviceOpen = false so observers never see a closed
+                    // sheet with the stale QR error still attached.
+                    secondDeviceQr = null
+                    secondDeviceError = null
+                    if (imexKind == "send") imexKind = null
                     stopLanTransferScan()
                     secondDeviceOpen = false
-                    secondDeviceQr = null
-                    if (imexKind == "send") imexKind = null
                 }
             }
         }
         scope.launch {
             try {
                 val qr = veltaCore.getBackupQr(id)
-                if (transferGen == gen) secondDeviceQr = qr
+                if (transferGen == gen && secondDeviceOpen) secondDeviceQr = qr
             } catch (t: Throwable) {
-                if (transferGen == gen && secondDeviceQr == null) secondDeviceError = t.message ?: t.toString()
+                if (transferGen == gen && secondDeviceOpen && secondDeviceQr == null) {
+                    secondDeviceError = t.message ?: t.toString()
+                }
             }
         }
     }
@@ -7861,10 +8024,10 @@ class AppModel(
         val id = accountId
         val chat = screen as? Screen.Chat ?: return
         if (veltaCore == null || id == null) return
-        val quote = quoteAndRelock()
+        val (quote, prefix) = quoteAndRelock()
         scope.launch {
             try {
-                veltaCore.sendMessage(id, chat.chatId, "", "Sticker", path, quotedMessageId = quote)
+                veltaCore.sendMessage(id, chat.chatId, prefix, "Sticker", path, quotedMessageId = quote)
                 loadMessages(chat.chatId, chat.isGroup, followBottom = true)
                 unarchiveAfterSend(veltaCore, id, chat.chatId)
             } catch (t: Throwable) {
@@ -7879,7 +8042,7 @@ class AppModel(
     // preserves an older window the user already pulled in.
     private var loadedForChatId: Long? = null
     private var loadedFromIdx = 0
-    private var loadingOlder = false
+    internal var loadingOlder = false
     /** The oldest loaded row, set when this chat's window came from
      * get_chat_history_page (#799). Core answers an id it no longer has with
      * the newest page, so a deleted anchor must be replaced. */
@@ -7975,10 +8138,12 @@ class AppModel(
                     return@launch
                 }
                 val ids = veltaCore.messageIds(id, current.chatId).sorted()
+                if (!stillOn(id, current.chatId)) return@launch
                 val listChanged = ids.size <= loadedFromIdx
-                if (listChanged || (screen as? Screen.Chat)?.chatId != current.chatId) return@launch
+                if (listChanged) return@launch
                 val from = (loadedFromIdx - MESSAGE_PAGE_SIZE).coerceAtLeast(0)
                 val older = veltaCore.messages(id, ids.subList(from, loadedFromIdx))
+                if (!stillOn(id, current.chatId)) return@launch
                 loadedFromIdx = from
                 hasMoreMessages = from > 0
                 loadingOlder = false
@@ -7988,6 +8153,7 @@ class AppModel(
                 // whichever page lands second keeps the other's rows (#511).
                 val sortedOlder = older.sortedWith(MESSAGE_CHRONO_ORDER)
                 synchronized(prependLock) {
+                    if (!stillOn(id, current.chatId)) return@synchronized
                     val loadedIds = chatMessages.mapTo(HashSet()) { it.id }
                     val fresh = sortedOlder.filter { it.id !in loadedIds }
                     // Page-before-window prepend: sort the page only (#507).
@@ -8011,6 +8177,7 @@ class AppModel(
                         chatMessages = current.subList(0, at) + fresh + current.subList(at, current.size)
                     }
                 }
+                if (!stillOn(id, current.chatId)) return@launch
                 watchDash(older, current.chatId, current.isGroup)
                 if (current.isGroup) loadSenderNames(veltaCore, id, older)
             } catch (t: Throwable) {
@@ -8154,16 +8321,19 @@ class AppModel(
         oldest: Long,
     ) {
         var page = veltaCore.chatHistoryPage(id, chatId, beforeId = oldest, limit = MESSAGE_PAGE_SIZE) ?: return
+        if (!stillOn(id, chatId)) return
         // A page before a row always has newer rows. Without them core did not
         // find [oldest] (deleted, the event is still on its way) and sent the
         // newest page: ask again from the oldest row that is left.
         if (!page.hasNewer && chatMessages.isNotEmpty()) {
             val live = livePagedAnchor(veltaCore, id, chatId) ?: return
+            if (!stillOn(id, chatId)) return
             page = veltaCore.chatHistoryPage(id, chatId, beforeId = live, limit = MESSAGE_PAGE_SIZE) ?: return
-            if (!page.hasNewer) return
+            if (!page.hasNewer || !stillOn(id, chatId)) return
         }
-        if ((screen as? Screen.Chat)?.chatId != chatId) return
+        if (!stillOn(id, chatId)) return
         val older = prependPaged(page) { loadingOlder = false }
+        if (!stillOn(id, chatId)) return
         watchDash(older, chatId, isGroup)
         if (isGroup) loadSenderNames(veltaCore, id, older)
     }
@@ -8171,6 +8341,7 @@ class AppModel(
     /** The oldest loaded row the chat still has; null when none is left. */
     private suspend fun livePagedAnchor(veltaCore: VeltaCore, id: Long, chatId: Long): Long? {
         val ids = veltaCore.messageIds(id, chatId).toHashSet()
+        if (!stillOn(id, chatId)) return null
         return chatMessages.firstOrNull { it.id in ids }?.id
     }
 
@@ -8519,8 +8690,13 @@ class AppModel(
             // Single-message events refetch just the named message (#507);
             // msgId 0/absent means "many" → full reload.
             "MsgsChanged", "MsgDelivered", "MsgFailed", "MsgRead", "MsgReadCountChanged",
-            "MsgDeleted",
             -> if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())
+            "MsgDeleted" -> {
+                // Decrypted copies live outside core's blobdir: drop them even
+                // for background chats (disappearing timers delete there too).
+                platform.wipeUnsealedMediaCache()
+                if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())
+            }
             // #851: reactions also diff the notice store (self skipped there).
             "ReactionsChanged", "IncomingReaction",
             -> if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())

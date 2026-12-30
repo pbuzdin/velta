@@ -2,10 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-// Relay capability flags in "Relays of this profile" (VENDORISSUES #15):
-// C = calls (TURN credentials over IMAP METADATA — the same behavioral
-// signal cmcall uses), I = iroh relay, P = push, W = web/C3 endpoints
-// (probed). Silver = not offered / not known, green = advertised.
+// Relay capabilities in "Relays of this profile" (VENDORISSUES #15): rendered
+// as localized text chips inside each card's Details disclosure (#1129), never
+// green status-like keycap dots. Sources: IMAP METADATA has_turn / iroh / push
+// (with #110 diagnostic fallback), canIdle (#16), W = web/C3 endpoints (probed).
 
 const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 
@@ -27,47 +27,44 @@ test("core patch: per-transport metadata RPC rides the quilt as #15", () => {
   assert.match(tool, /matches!\(s, UnresolvedIceServer::Turn \{ \.\. \}\)/);
 });
 
-test("modal: address + flags share the first row, actions sit on the second", () => {
+test("modal: domain + status pill header, actions on last row, text capability chips", () => {
   const app = read("app/js/app.js");
   const css = read("app/css/main.css");
-  // Two-line card layout.
-  assert.match(app, /class="relay-line"[\s\S]*?class="relay-flags"/);
+  assert.match(app, /class="relay-head"[\s\S]*?class="relay-domain"/);
+  assert.match(app, /class="relay-status-pill"/);
   assert.match(app, /class="relay-actions"/);
-  // C, I, P read the core's metadata; P keeps the #110 diagnostic fallback.
-  assert.match(app, /flag\("C", "Calls: the relay hands out TURN credentials", !!meta\?\.hasTurn\)/);
-  assert.match(app, /flag\("I", "iroh relay: helps Beam and peer-to-peer transfers", !!meta\?\.irohRelay\)/);
-  assert.match(app, /!!meta\?\.supportsPush \|\| relaySupportsPush\(addr\)/);
-  // W is probe-based, cached per domain per session.
-  assert.match(app, /data-flag-w/);
+  // At most 2 inline buttons (Set as sender + Pause/Resume) plus overflow menu.
+  assert.match(app, /class="relay-act-more"[\s\S]*?class="relay-act-menu"[\s\S]*?data-remove/);
+  // Capabilities come from the pure model into text chips inside Details.
+  assert.match(app, /relayCapabilityItems\(meta, pushKnown\)/);
+  assert.match(app, /class="relay-cap-chip"/);
+  // W is probe-based, cached per domain per session, hidden until confirmed.
+  assert.match(app, /data-flag-w hidden/);
   assert.match(app, /relayC3Flags\.set\(wDomain, probe\)/);
-  // Old cores without the RPC degrade to silver, not a crash.
+  assert.match(app, /wEl\.hidden = false/);
+  // Old cores without the RPC degrade cleanly, not a crash.
   assert.match(app, /await withTimeout\(core\.getServerMetadata\?\.\(\)/);
-  // Silver/green states in CSS via theme tokens — the hardcoded #9aa0a6/#2ecc71
-  // pair failed WCAG AA in the light theme (1.91/2.40:1 on #f4f4f4). Letters
-  // stay neutral; "offered" is a corner dot, not a color pair or a slash.
-  assert.match(css, /\.relay-flag \{[^}]*var\(--text-dim\)/);
-  assert.match(css, /\.relay-flag\.on::before \{[^}]*var\(--green\)/);
-  assert.match(css, /\.relay-legend \{/);
+  // Status pill text is --text on --bg-hover (AA in every theme); dot carries tone.
+  assert.match(css, /\.relay-status-pill \{[^}]*background: var\(--bg-hover\);[^}]*color: var\(--text\)/);
+  // Capability chips never render green status-like dots.
+  assert.doesNotMatch(css, /\.relay-flag\.on::before/);
+  assert.doesNotMatch(app, /relay-legend/);
   assert.match(css, /\.relay-card \{ display: flex; flex-direction: column/);
 });
 
-test("flags only claim what the relay advertised — no optimistic defaults", () => {
-  const app = read("app/js/app.js");
-  // Every metadata flag starts from the meta object (null-safe), never
-  // defaults to on.
-  assert.match(app, /const relayFlagsHtml = \(addr, meta\) =>/);
-  assert.doesNotMatch(app, /hasTurn \|\| true|irohRelay \|\| true|supportsPush \|\| true/);
+test("capabilities only claim what the relay advertised — no optimistic defaults in model", () => {
+  const model = read("app/js/relay-card-model.js");
+  assert.match(model, /export function relayCapabilityItems\(meta, pushKnown = false\)/);
+  assert.doesNotMatch(model, /hasTurn \|\| true|irohRelay \|\| true|supportsPush \|\| true/);
 });
 
-test("failover hint: the pinned relay says where sends went, the carrier says failover", () => {
+test("failover hint: top banner names carrier and failed pin; pills name carrier vs default sender", () => {
   const app = read("app/js/app.js");
   // smtpVia comes from the modal's own connectivity parse, not stale state.
   assert.match(app, /statusByDomain = new Map\(parsed\.segs\.map\(s => \[s\.domain, s\]\)\)/);
   assert.match(app, /smtpVia = parsed\.smtpVia/);
-  // The pin's row: "· sending — send failed, switched to X for now" only
-  // when the bound transport differs from the pin; the carrier row gets
-  // "(failover)". No failover → plain "· sending".
-  assert.match(app, /t\("Sending via \{via\} — \{failed\} failed", \{ via: smtpVia, failed: tr\.addr \}\)/);
-  assert.match(app, /· sending \(failover\)/);
+  assert.match(app, /t\("Sending via \{via\} — \{failed\} failed", fo\)/);
   assert.match(app, /const failedOver = !!viaDomain && viaDomain !== pinnedDomain;/);
+  assert.match(app, /sending_now: t\("Sending now"\)/);
+  assert.match(app, /default_sender: t\("Default sender"\)/);
 });

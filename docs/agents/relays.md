@@ -170,7 +170,7 @@ into `receiveSecondDeviceProfile` (presetCode).
 
 ## Sending relay
 
-**Pin ("Use for sending", VENDORISSUES #11, re-keyed 2026-10-10).** The
+**Pin (web "Set as sender" / KMP "Use for sending", VENDORISSUES #11, re-keyed 2026-10-10).** The
 user chooses the sending relay. The choice is stored in the Velta-owned ui
 config key **`ui.velta.send_transport`** (the transport's addr; `ui.*` keys
 are stored verbatim by the core, per device, NOT synced, included in
@@ -280,15 +280,20 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
 The segmented status line marks the relay the SMTP loop is ACTUALLY bound
 to (#10 `smtp-via`), falling back to the displayed sending address.
 
-**Demotion:** the sending relay's own row offers **"Stop using for
-sending"** (enabled only when another relay exists): it confirms, then calls
-`setSendRelay` on the chosen remaining relay (moves the pin).
+**Switching sender (#1129):** no `Stop using for sending` demote button —
+the old button called `setSendRelay` on the *first other transport* without
+checking its health. Each non-sender, non-user-paused card instead offers
+its own **Set as sender** (`data-sendvia`), which confirms then calls
+`setSendRelay(tr.addr)` on that specific relay. Status pills separate
+`Sending now` (bound `smtpVia` carrier) from `Default sender` (send pin).
 
-**Stale-transport hint (post-1.4.37):** each modal row shows the relay's
-live state from `parseConnectivityHtml` — "unreachable — messages queue
-until it's back" while down, "connecting…" while yellow. Best effort by
-design: the connectivity page is HTML the core formats for humans (parsing
-ceiling above), and the modal stays fully useful without it.
+**Live card status pill (#1129):** computed by `relayCardState` from core
+`enabled`, pool `manualDisabled`/timers, IMAP/probe `effState`
+(`relaySegmentDisplayState(st.state, probe, now)`), `isVia`/`isSenderPin`
+and `classifyRelayError(lastErr)` — one of `Paused` (userPaused only),
+`Unreachable`, `Send issue` (when `lastErr` present even if IMAP `ok`),
+`Sending now`, `Default sender`, `connecting…`, `Receiving OK`. Status
+color lives on the pill dot; pill text is `--text` on `--bg-hover` (WCAG AA).
 
 ## Relay score (karma, VENDORISSUES #393)
 
@@ -320,7 +325,7 @@ Each SMTP attempt on a relay leaves a weight in `velta_smtp_karma`. The last
   toward 0 with the time left in the window, so a relay that has not been
   tried comes back on its own. Karma never reads `smtp2` counters; each
   message gives up on its own 45-minute clock from `first_queued_at`.
-  "Reset relay scores" on the relay list clears the scores
+  "Reset relay scores" under **More relay settings** in the Relays modal clears the scores
   (`reset_relay_karma`).
 - **Network:** the key is `sha256(salt || local route address)`. The address
   is what a UDP connect to 192.0.2.1 / 2001:db8::1 picks as the source. No
@@ -357,18 +362,21 @@ model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
   `reconcilePool` step 8 enables only active relays (`activeAddrs`, default max 2)
   plus relays inside `drainingUntil` or `keepaliveUntil` windows; every other
   non-`manualDisabled` standby is **paused in core as a cold standby** between
-  3–6 day keepalive sweeps (one at a time, `keepaliveIntervalFor`). UI relay
-  `Enable`/`Disable` button and `off` chip bind core `enabled` (`app.js` `relayOn`,
-  KMP `card.enabled`), while pool opt-out is `manualDisabled`. Since #1128,
+  3–6 day keepalive sweeps (one at a time, `keepaliveIntervalFor`). Web modal
+  `Pause`/`Resume`/`Wake for now` calls `setTransportEnabled` + `manualToggle`
+  (pool opt-out is `manualDisabled`; `userPaused` in the view model separates
+  user pause from pool cold standby — see modal card contracts above); KMP
+  native card's `off` mark still reads `card.enabled`. Since #1128,
   `velta_set_transport_enabled` schedules a debounced (500 ms) IO restart via
-  `context.restart_io_if_running()` when the disabled set actually changes (3 new
-  quilt ops under `#1128` in `VENDORISSUES.MD`): generation counter coalesces one
-  batch of `applyRelayPoolActions` toggles into a single IO restart, only while
-  IO is running. Thus a swapped-in cold standby's IMAP loop / `SchedBox` and a
-  keepalive window's inbox loop actually start within ~0.5 s instead of waiting
-  for an unrelated IO restart. Before #1128, `set_transport_enabled` only wrote
-  `ui.velta.disabled_transports` raw config and toggled inbox loops only at the
-  next IO start.
+  `context.restart_io_if_running()` when the disabled set actually changes (3
+  quilt ops under `#1128` in `VENDORISSUES.MD`): generation counter coalesces
+  one batch of `applyRelayPoolActions` toggles into a single IO restart, only
+  while IO is running. Thus a swapped-in cold standby's IMAP loop / `SchedBox`
+  and a keepalive window's inbox loop actually start within ~0.5 s instead of
+  waiting for an unrelated IO restart, and manual `Pause`/`Resume` applies to
+  running IO on the same debounce. Before #1128, `set_transport_enabled` only
+  wrote `ui.velta.disabled_transports` raw config and toggled inbox loops only
+  at the next IO start.
 - **Manual overrides:**
   - `manualToggle(disable)` sets `manualDisabled = true`, clears `pinned`,
     drain and keepalive timers and removes from active; pool never auto-enables it.
@@ -379,8 +387,9 @@ model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
     and get re-paused on the next sync (and `lastKeepaliveAt = now` blocks step 7
     keepalive for 3–6 days) (#1110 review fix). After the window ends, pool parks
     it with `disable` reason `keepalive_end` unless it landed in a free active slot.
-    Keeping a specific standby permanently active in core is explicit **Promote**
-    (`manualPromote`, sets `pinned = true` — user override, even for an unhealthy relay).
+    Keeping a specific relay pinned active in the pool is explicit **Keep active
+    in pool** on web (`data-promote`, KMP **Promote** → `manualPromote`, sets
+    `pinned = true` — user override, even for an unhealthy relay).
 - **Pin is attribution, not health (#1110):** `reconcilePool` only fast-inserts
   `sendingKey` into a free active slot (and only gives it trim priority) when
   `sendingHealthy`: not `manualDisabled`, `enabled !== false` (JS) / `enabled` (KMP),

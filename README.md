@@ -27,7 +27,7 @@ The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat
 
 - **Android UnifiedPush wake reliability (Tauri #999, KMP #998)** — a push now runs its fetch inside a one-shot `JobScheduler` `PushFetchJob` (job id `0x564E`, expedited on Android 12+ with immediate-deadline fallback, network required) instead of a fire-and-forget thread/coroutine on the push service: UnifiedPush's connector releases its wake lock and unbinds ~5 s after `onMessage` returns, which used to leave a cold 20–30 s fetch running unfrozen/unprotected in a cached process. Tauri runs one blocking `background_fetch_once(true)` under a partial wake lock and **runs push fetches even with Use background connection off**; push freshness (`last_push_ms`, the 6 h health window that disarms the 15-min `BackgroundFetchJob` fallback and stops `CoreService`) is now stamped **only after a completed fetch**, never on push receipt, so a frozen or failed wake no longer marks push "healthy" for 6 h. KMP push wake-ups likewise run with `push = true` past the `SkipOff` background-off gate (periodic background wakes still skip). Fallback resumes when push goes stale or fails.
 - **LAN 6-digit profile copy UX (Tauri sender + CLI/TUI receiver, #1005)** — works between any two devices on the same Wi-Fi (PC → phone/tablet, phone → PC, PC → PC), not just phone → PC. On master, Tauri's **Profile management → Second device** sender view keeps an always-visible nearby section (**Send to a nearby device with a 6-digit code**, live device-count hint and **Rescan** button; scanner polling recovers from an initial scan failure instead of dying until tab re-entry). Tapping a device builds one persistent flow card whose `role="status"` banner updates through connecting/confirm/waiting/sending/done/error while the **6-digit code stays mounted and visible**; Done stays open with a completion banner and **Done** button instead of auto-closing on a toast, and errors show a reason banner with **Try again**. CLI and TUI receiver prompts now name the actual sender (`tap.sender_name`) instead of "your phone", print a framed code block, and the TUI keeps the PIN visible after local approval (`Confirmed here — waiting for …`). These CLI receiver changes are also unreleased (still ahead of `cli-v1.0.3`).
-- **Icon set consolidation and Biticon QR (#1027, #1028, #1032, #1035, #1039)** — `P` in `app/js/icons.js` and generated KMP `VeltaIcons.kt` went from 104 to **90 canonical glyphs** via icon-sheet review: `loop`/`dash` placeholders now hydrate to the brand marks `LOOP_SVG`/`DASH_SVG` (both outside `P`), `check` → `tick1`, `playDiag`/`videoPlay` → `playFilled`, `downloadTray`/`downloadBar` removed (drawer rows use `notifications`/`download`/`smileyOutline`), `otherRelay` → `wsTransport`, `dotsVertical` → `dotsVerticalLg`, `imageQuality` → outline `photo`, `openExternal` → `openLink`, `markRead` → `tick2`, `bell` → `notifications`, `relaySend` → `send`. `qr` and `invite` share one new **Biticon Outlined Icons** QR glyph (MIT, by bitcoindesign, 16 `<rect>`s with a 2-unit margin; attribution in `velta-kmp/THIRD_PARTY.md`).
+- **Icon set consolidation and Biticon QR (#1027, #1028, #1032, #1035, #1039)** — `P` in `app/js/icons.js` and generated KMP `VeltaIcons.kt` went from 104 to 90 canonical glyphs via icon-sheet review (now **93** after adding `chevronUp`, `maximize`, `minimize` for webxdc panel window controls in #1152): `loop`/`dash` placeholders now hydrate to the brand marks `LOOP_SVG`/`DASH_SVG` (both outside `P`), `check` → `tick1`, `playDiag`/`videoPlay` → `playFilled`, `downloadTray`/`downloadBar` removed (drawer rows use `notifications`/`download`/`smileyOutline`), `otherRelay` → `wsTransport`, `dotsVertical` → `dotsVerticalLg`, `imageQuality` → outline `photo`, `openExternal` → `openLink`, `markRead` → `tick2`, `bell` → `notifications`, `relaySend` → `send`. `qr` and `invite` share one new **Biticon Outlined Icons** QR glyph (MIT, by bitcoindesign, 16 `<rect>`s with a 2-unit margin; attribution in `velta-kmp/THIRD_PARTY.md`).
 - **RPC round-trip tracer and fewer RPC round trips (#1013, #1014, #1015, #1017)** — `node tools/rpc-screen-trace.mjs` measures round trips, UTF-8 bytes and `JSON.parse` ms of `JsonRpcCore` in paging and non-paging modes (`docs/json-rpc-contract.md`, #799); #1014 fixes Windows path separators in `rpc-methods-exist`, #1015 simplifies tracer/tests, and #1017 cuts remaining RPC round trips across web/KMP with new chat message-index and storage-byte RPC endpoints.
 - **CLI/TUI 1.0.4 candidate (#1010, #1071–#1075, #1092)** — `--db-key-file` and per-user `db.key` fallback (#1010); two-column Help modal, read-only hotkey hints and cleaner CLI help (#1075); compose/onboarding cursor and error styling (#1071), preserved wrapped message/quote indents and chat-list ellipsis (#1072), `p` preview polish (#1073), empty-state quick-start and side-by-side QR modals (#1074). Update cache no longer falls back to shared `/tmp`, downgrades are refused and `.prev` backup swaps are staged (#1092); relay query masked in TUI with stdin relay option (#1092); vanished chats reload with a status-line error instead of dropping drafts, closed receive taps drop their receiver and wrapped row counts are cached (#1092). `velta-transfer` stops LAN receive after repeated unfinished challenges (#1047).
 - **PWA invites, local proxy and size (#1016, #1019, #1076, #1078, #1079, #1080)** — v3 group invite links skip signup when a profile exists (#1016); local same-device WebSocket proxy with `velta://ws` links and proxy settings (#1019, #795 phase 1); Tauri-only transfer UI hidden in PWA (#1076); iroh/peer_channels/backup-transfer compiled out of PWA wasm (#1078) with `-Oz` profile (#1079), no source-only icons and minified JS/CSS (#1080).
@@ -39,6 +39,11 @@ The UI is plain HTML/CSS/ES modules (no bundler). The backend is the [Delta Chat
 - **Relay pool and chat fixes (#1110, #1111, #1112)** — smart relay pool no longer force-promotes an unhealthy send pin or lets re-enabling a standby evict a healthy active relay (re-enable gets a warm keepalive window; explicit Promote stays the active-set override), and `· sending` attribution skips paused pins and paused `configured_addr`/first-transport fallbacks (#1110, #1106); multi-select checkmarks land beside the message instead of wrapping above the day chip (#1111, #1108); long-pressing a chat photo opens the message menu instead of native image drag (#1112, #1107).
 - **Relay karma rates, SMTP blend, offline/transition freeze, probation and retry/pin fixes (#1122)** — pool karma now integrates time-based rates instead of full deltas per poll, blends core's per-network SMTP score (`ui.velta.karma` `s` once `n >= 3`) into relay ranking and probation, records `send_ok` on KMP as well as web, gates KMP pool penalties/swaps on real network state (new `onLost` callback) plus a 15 s local network-transition freeze, and requires 2 clean observations ≥30 s apart (`cleanStreak`) before auto-swap (fill tiers prefer proven-clean over unknown/unprobed over unhealthy; manual Promote unchanged). Core quilt: `NetworkUnreachable`/`HostUnreachable` connect errors score −4 (timeout class), "retry on another relay" skips cooled relays while an uncooled candidate exists, and a failing pin's backoff expiry no longer drops a healthy live connection.
 - **KMP lock, unseal and transfer hardening (#1113, #1118, #1119, #1120)** — App lock (biometric + PIN) moved to Privacy & security beside storage/encryption state (#1113, #1109); streamed blob unseal (`unsealBlobToFile`) uses the in-memory session DEK again instead of the removed `VELTA_DB_KEY` env (#1118, #1114); stopping core on lock wipes unsealed/open-docs/edited plaintext scratch once after core stop and discards late in-flight unseals (#1120, #1116); `velta-xfer` bounds queued provider connections per peer and closes excess immediately (#1119, #1115). Release automation: Homebrew cask auto-bumps push via SSH deploy key and fail loudly on missing auth instead of reporting green without pushing (#1123).
+
+- **Audit follow-ups (fragment quotes, filenames, scratch)** — fragment replies send native `quoted_text` (populating `m.quote`) instead of `> ` body lines; UTF-8 byte caps on opened/decrypted filenames (≤240 B); startup wipe of plaintext scratch left by process kill.
+- **Relays modal overhaul (#1131, #1129)** — pool-scale score inside **Details** (no 10× jump; KMP and web share rounding), pool cold standbys distinguished from user-paused (**Standby** + **Wake for now** warm window vs **Paused** + **Resume**), one status pill with classified **Last error** and raw reply details, localized capability chips including probed **Web tunnel**, `<meter>` quota, **Set as sender** for non-sender/non-paused relays (replacing **Stop using for sending**), `⋯` menu and bottom **More relay settings**.
+- **KMP lock/unlock race fixes (#1138)** — lock → unlock during boot resume or lock draft-save teardown no longer drops the unlock `connect` or stops the live core; overlapping lock teardowns and superseded connects never stop an unlocked core or attach a torn-down core.
+- **Post-#1123 KMP, security and build wave (#1136–#1154)** — KMP `.html` preview unseals via `BlobUnseal` (#1136); KMP background Dash sends use `send_msg` without touching drafts (#1137); Windows `picked::check` inside AppLocalData applies only the media rule (#1143); unreadable Dash identity/offers quarantined when session key present (#1147); P2P receive filename byte caps (#1146); KMP decrypted copies wiped on message deletion (#1148); second-device QR and close-order fixes (#1145, #1151); DB-key verification keeps backup after double failure (#1144); KMP older-page loads re-check account and chat after awaits (#1149); privacy sweep case/`++ ` bypasses closed (#1140); `velta-transfer` build triggers/shim cache key and CLI tag publish/`versions.txt` race fixes (#1141, #1142); Tauri Android sync foreground-service notification in its own group separate from chats (#1153); webxdc panel header buttons simplified to pin-docks-only, minimize/maximize/collapse/chevron and close with distinct icons (#1152); KMP webxdc bubbles/screens show app icon and name, screens get a header with Back/Close, and closing an app preserves chat scroll (#1154).
 
 Already live or on master docs (outside app binary releases): the Termux APT README changes (#1001, #1007, #1009) and the velta.cc CLI news-post updates (#1002, #1003, #1004, #1006, #1008 on `website`) are already published — the arm64-only `apt`-based Termux command creates `…/etc/apt/sources.list.d` first and runs `apt update && apt install -y velta-cli` directly, avoiding missing-directory errors, `pacman`/`proot` wrong prefixes and `pkg`'s `select_mirror` precheck abort. The public icon review sheet at https://velta.cc/design/icons/ is also already live on `website` (#1026, refreshed by #1029/#1031/#1034/#1037/#1040, with candidate pickers #1033/#1036/#1038 that drove the icon merges above). The `/design/` token/component page sync (#1024) merged into the `website` branch (separate from `master`).
 
@@ -737,7 +742,7 @@ Delta Chat desktop 2.47+ calls "Relays". Messages are received on all of them;
 sending goes through the **primary** relay — and if that relay stops working,
 the core automatically sends through another configured one. Pick which one
 is primary under
-**Relays of this profile…** → **"Use for sending"** on any relay (messages
+**Relays of this profile…** → **"Set as sender"** on any relay (messages
 currently waiting to be sent are dropped, since they carry the old sender
 address; the change syncs to your other devices). The chat list **+** menu's
 **Add a relay to this account** adds another relay to the profile you are
@@ -748,37 +753,42 @@ A relay marked **(U)** confirmed UnifiedPush push notifications: the core
 registered this device's push token there (Android with a UnifiedPush
 distributor). No mark means "not confirmed", never a guess.
 
-Each relay row also carries five small **capability flags** — **C** calls
-(TURN credentials), **I** iroh transfers, **P** push notifications, **D**
-instant delivery (IMAP IDLE; "not known yet" until that relay has connected),
-**W** web
-endpoints (the browser app can connect through this relay). A green corner
-dot marks capabilities the relay advertises (W is probed live); a flag
-without a dot means "not offered", or for D before the first connection
-"not known yet" — never a guess. A legend at the bottom of
-the modal repeats the letters and the dot. Under the address the row shows
-the relay's comment and admin contact as plain text, a storage bar when the
-relay reports a quota, and, when the core knows them, the recipient limit
-and whether the connection is compressed.
+Each relay card shows a domain (or relay comment) title with a pool chip
+(`Active`, `Kept active`, `Standby`, `draining`, `keepalive`) next to one
+status pill (`Sending now`, `Default sender`, `Send issue`, `Unreachable`,
+`connecting…`, `Receiving OK`, or `Paused`), then the full address with a
+copy button, an optional compact quota bar (`<meter>` with rounded
+MiB/GiB figures and percent) and a native **Details** disclosure. **Details**
+holds relay capabilities as localized text chips for what the relay actually
+advertises (calls, iroh transfers, push, instant delivery, plus **Web
+tunnel** once its C3 probe answers) and the relay's comment, admin contact
+(`mailto:` stripped), recipient limit (when below the 1000 default),
+compression and relay score — never letter keycaps or green status-like
+capability dots. If SMTP/connect failed, a short plain-language **Last
+error** line appears with the raw server reply inside **Error details** and
+a `Send issue` status pill even when IMAP is green.
 
-- **Add relay** — paste a `dcaccount:`/`dclogin:` invite code or just the relay's domain (`nine.testrun.org`); the core
+- **Add relay…** — top of the modal; paste a `dcaccount:`/`dclogin:` invite code or just the relay's domain (`nine.testrun.org`); the core
   configures it as a second transport (progress modal during setup).
-- **Use for sending** — makes that relay the primary (sending) transport.
-- **Disable / Enable** — pause a relay without deleting it. Sends skip it
-  immediately; fetch skips it at the next reconnect. Mail already stored
-  there stays. Pausing every relay takes the profile offline on purpose.
-- **Add relays automatically** — off by default. When on, the core may
-  onboard extra transports from its candidate list until the profile has
-  three. Velta flips legacy profiles off once at upgrade.
+- **Set as sender** — inline primary button on non-sender, non-paused
+  relays: makes that relay the primary (sending) transport after confirm.
+- **Pause / Resume / Wake for now** — inline secondary button. Pausing
+  stops sending and fetching on that relay without deleting it (`Paused`
+  pill, resume with `Resume`). Pool-managed cold standbys are disabled in
+  core by the pool, not user-paused: they show `Standby` and offer
+  `Wake for now` (a warm window), never a misleading `off` chip.
+- **Keep active in pool / Let pool manage** — inside each card's `⋯`
+  overflow menu alongside `Remove` when smart-pool grouping is shown
+  (with pool grouping off, `Remove` sits inline at the right end).
+- **More relay settings** — collapsed disclosure at the bottom holding
+  **Only send via the pinned relay**, **Add relays automatically** (off by
+  default) and **Reset relay scores**.
+- **Smart relay pool** checkbox — visible above the card list.
 - **Remove relay** — immediate removal (core 2.60.0): the relay stops being
   used right away and your contacts are informed automatically, but messages
   still on their way to the old address may arrive for a short while. Your
   last relay cannot be removed — the core re-elects a sending relay if
   needed.
-- **Stop using for sending** — on the sending relay's own row: moves sending
-  to another configured relay in one tap, e.g. when the current sending
-  relay is slow. The modal also shows each relay's live state — a relay
-  that's down is marked *unreachable — messages queue until it's back*.
 
 The thin status line above the chat list reflects the relay connection:
 green connected, yellow connecting/retrying, amber when a relay is not

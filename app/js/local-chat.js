@@ -1378,9 +1378,13 @@ function handler(prop) {
       };
 
     case "sendMessage":
-      return async (t, id, { text = "", viewtype = "text", file = null, filename = null, quoteId = null, quoteText = null, sendError = null } = {}) => {
+      return async (t, id, { text = "", viewtype = "text", file = null, filename = null, quoteId = null, quoteText = null, quotedText = null, sendError = null } = {}) => {
+        // Email chats: forward the native fragment quote untouched.
+        if (!isGroupId(id) && !String(id).startsWith(P2P_PREFIX)) return t.sendMessage(id, { text, viewtype, file, filename, quoteId, quoteText, quotedText });
+        // Loop (P2P) chats and local groups have no native quoted_text, so a
+        // fragment reply keeps travelling as "> " lines in the text/caption.
+        if (quotedText) text = String(quotedText).trim().split("\n").map(l => "> " + l.trimEnd()).join("\n") + "\n\n" + (text || "");
         if (isGroupId(id)) return sendGroupMessage(gidOf(id), { text, viewtype, file, filename, quoteId, quoteText, sendError });
-        if (!String(id).startsWith(P2P_PREFIX)) return t.sendMessage(id, { text, viewtype, file, filename, quoteId, quoteText });
         const peerId = String(id).slice(P2P_PREFIX.length);
         const p = peer(peerId);
 
