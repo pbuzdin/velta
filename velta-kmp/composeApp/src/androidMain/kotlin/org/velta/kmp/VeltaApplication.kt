@@ -19,6 +19,10 @@ class VeltaApplication : Application() {
         org.velta.kmp.ui.UnsealScratch.dir = java.io.File(cacheDir, "unsealed-blobs")
         org.velta.kmp.ui.UnsealScratch.openDir = java.io.File(cacheDir, "open-docs")
         org.velta.kmp.ui.LinkPreviewScratch.dir = java.io.File(cacheDir, "link-preview")
+        // Process start drops plaintext left by a crash/OS kill where
+        // stopCoreOnce never ran (mirrors desktop purge_open_docs on start).
+        // Runs before AppHolder can start core or unseal anything.
+        org.velta.kmp.ui.BlobUnseal.wipeScratch()
         if (!RpcShim.available) println("velta-kmp: core shim not loaded at process start")
         AppHolder.obtain(this)
         registerNetworkCallback()

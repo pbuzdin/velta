@@ -239,7 +239,7 @@ KEEP:
   `fs:allow-write-file` at `$APPLOCALDATA/uploads/*` ONLY. Never `fs:default`,
   recursive app-data or `*-all` scopes. Reads via `allow_picked_path` with
   `picked::user_pick` evidence; writes via `resolve_upload_path` basename under
-  `AppLocalData/uploads/`. `transport.js` `window.VeltaBridge` probe is dead.
+  `AppLocalData/uploads/`. `picked::check` gates AppLocalData via `local_media_allowed` BEFORE any plain cache base (Windows `app_cache_dir` == `app_local_data_dir`). `transport.js` `window.VeltaBridge` probe is dead.
 
 ### 4.3.4 No Material Components in the APK (`veltaKeepMaterial`)
 

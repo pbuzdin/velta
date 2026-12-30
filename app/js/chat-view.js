@@ -3076,8 +3076,9 @@ export class ChatView {
     if (showAvatar) bubble += `<div class="msg-sender" style="${senderColorVars(fc.color)}">${escapeHtml(fc.name)}</div>`;
     if (m.fwdFrom) bubble += `<div class="msg-fwd">${escapeHtml(t(FWD_LABELS[FWD_NOUN(m.viewtype)]))}</div>`;
     if (m.quote) {
+      const qname = m.quote.fromContact?.name || "";
       bubble += `<div class="msg-quote" data-quote="${m.quote.id}">
-        <span class="q-name">${escapeHtml(m.quote.fromContact?.name || "")}</span>
+        ${qname ? `<span class="q-name">${escapeHtml(qname)}</span>` : ""}
         <span class="q-text">${escapeHtml(xferVisibleText(m.quote.text || ""))}</span></div>`;
     }
     if (m.transfer) {
@@ -3806,7 +3807,7 @@ export class ChatView {
       const chip = e.target.closest("[data-react]");
       if (chip) { e.stopPropagation(); if (!this.chat?.isP2p) this._toggleReaction(this.chat.id, m.id, chip.dataset.react); return; }
       const quote = e.target.closest("[data-quote]");
-      if (quote) { this._jumpToMessage(Number(quote.dataset.quote)); return; }
+      if (quote) { const qid = Number(quote.dataset.quote); if (qid > 0) this._jumpToMessage(qid); return; }
       const mediaAction = e.target.closest("[data-act]");
       if (mediaAction) {
         e.stopPropagation();
@@ -4905,9 +4906,10 @@ export class ChatView {
   }
 
   // Fragment quote: reply referencing only the selected span of a bubble's
-  // text. Travels as email/DC-style "> " quote lines — every client (Velta
-  // included) renders them as a quote block, so no core changes are needed
-  // and no separate quote header is attached (that would duplicate the quote).
+  // text. Travels in native MessageData.quoted_text (core set_quote_text →
+  // m.quote JustText on both sides). "> " lines in body get a leading blank
+  // line from mimefactory's user-quote guard, so they stay in m.text with
+  // m.quote = null instead of populating native quote metadata.
   _setReplyFragment(msgId, fragment) {
     if (this.readOnly) return;
     const item = this.msgIndex.get(msgId) || this.items.find(i => i.type === "msg" && i.msg.id === msgId);
@@ -5730,7 +5732,7 @@ export class ChatView {
     if (dash) { pm.stage = "dash"; input.readOnly = true; this._renderMediaRoute(); }
     else unstage();
     try {
-      const { quoteId, quoteText, prefix } = this._takeQuote();
+      const { quoteId, quoteText, quotedText } = this._takeQuote();
       let filePath = pm.corePath;
       let filename;
       // #81: size-gated lossy WebP (renderer-side). Falls back to the original
@@ -5798,8 +5800,8 @@ export class ChatView {
           if (!this._isCurrent(session)) return;
           if (sent.fellBack) toast(t("Velta Dash didn't work, so the file went by email"), 5000);
           if (sent.msg) this.appendOutgoing(sent.msg);
-          if (prefix + text) {
-            const cap = await this._sendArchivedAware(session.chatId, { text: prefix + text, quoteId, quoteText });
+          if (text || quotedText) {
+            const cap = await this._sendArchivedAware(session.chatId, { text, quoteId, quoteText, quotedText });
             if (this._isCurrent(session) && cap) this.appendOutgoing(cap);
           }
           this.onChatsChanged();
@@ -5807,7 +5809,7 @@ export class ChatView {
         }
       }
       if (dash) unstage(); // policy says email after all
-      const msg = await this._sendArchivedAware(session.chatId, { text: prefix + text, viewtype: sendViewtype, file: filePath, filename, quoteId, quoteText });
+      const msg = await this._sendArchivedAware(session.chatId, { text, viewtype: sendViewtype, file: filePath, filename, quoteId, quoteText, quotedText });
       if (!this._isCurrent(session)) return;
       this.appendOutgoing(msg);
       this.onChatsChanged();
@@ -5820,29 +5822,28 @@ export class ChatView {
   }
 
 
-  // Consume the pending reply (same semantics for every send path): a
-  // full-message reply rides the core's quotedMessageId; a fragment reply
-  // becomes "> " quote lines prefixed to the text (renders as a quote block
-  // in every Delta Chat client). Attachment sends use this too — picking a
-  // file must not silently drop the reply (it used to).
+  // Consume the pending reply: full-message reply rides quotedMessageId,
+  // fragment reply rides native quotedText (m.quote JustText). `prefix`
+  // ("> " lines) is returned only for plain-string legacy paths (Send later,
+  // local content:// caption) whose stores do not carry quotedText.
   _takeQuote() {
-    const quoteId = this.replyFragment ? null : (this.replyTo?.id ?? null);
+    const fragment = this.replyFragment?.trim() || null;
+    const quoteId = fragment ? null : (this.replyTo?.id ?? null);
     const quoteText = quoteId != null ? (this.replyTo?.text || "") : null;
-    const fragment = this.replyFragment?.trim();
     const prefix = fragment
       ? fragment.split("\n").map(l => "> " + l.trimEnd()).join("\n") + "\n\n"
       : "";
     this.replyTo = null;
     this.replyFragment = null;
     this._renderReplyPreview();
-    return { quoteId, quoteText, prefix };
+    return { quoteId, quoteText, quotedText: fragment, prefix };
   }
 
   // Send fields for a text-less send (sticker, app): the active reply rides
   // along like it does for files, so every type shows its quote header.
   _quoteFields() {
-    const { quoteId, quoteText, prefix } = this._takeQuote();
-    return { text: prefix, quoteId, quoteText };
+    const { quoteId, quoteText, quotedText } = this._takeQuote();
+    return { text: "", quoteId, quoteText, quotedText };
   }
 
   _scheduleLinkPreview() {
@@ -5901,7 +5902,7 @@ export class ChatView {
 
   // Bake the composer card to WebP (JPEG if the webview won't) and send it.
   // Returns the sent message, or null so the caller can send plain text.
-  async _sendPreviewImage(session, text, baked, quoteId, quoteText) {
+  async _sendPreviewImage(session, text, baked, quoteId, quoteText, quotedText = null) {
     try {
       const blob = await renderPreviewImage(baked.preview, baked.url);
       if (!blob) return null;
@@ -5910,7 +5911,7 @@ export class ChatView {
       const bytes = new Uint8Array(await blob.arrayBuffer());
       const filePath = await this._writeBlobForSend(filename, bytes);
       return await this._sendArchivedAware(session.chatId, {
-        text, viewtype: "image", file: filePath, filename, quoteId, quoteText,
+        text, viewtype: "image", file: filePath, filename, quoteId, quoteText, quotedText,
       });
     } catch (e) {
       diagnosticsSink.append("error", `link preview image failed: ${e?.message || e}`);
@@ -6004,12 +6005,11 @@ export class ChatView {
       }
       return;
     }
-    const { quoteId, quoteText, prefix } = this._takeQuote();
-    const sendText = prefix + text;
+    const { quoteId, quoteText, quotedText } = this._takeQuote();
     try {
       let msg = null;
-      if (attach) msg = await this._sendPreviewImage(session, sendText, attach, quoteId, quoteText);
-      if (!msg) msg = await this._sendArchivedAware(session.chatId, { text: sendText, quoteId, quoteText });
+      if (attach) msg = await this._sendPreviewImage(session, text, attach, quoteId, quoteText, quotedText);
+      if (!msg) msg = await this._sendArchivedAware(session.chatId, { text, quoteId, quoteText, quotedText });
       if (!this._isCurrent(session)) return;
       this.appendOutgoing(msg);
       this.onChatsChanged();
@@ -6112,9 +6112,9 @@ export class ChatView {
       const bytes = new Uint8Array(await blob.arrayBuffer());
       const filePath = await this._writeBlobForSend(filename, bytes);
       if (!this._isCurrent(session)) return;
-      const { quoteId, quoteText, prefix } = this._takeQuote();
+      const { quoteId, quoteText, quotedText } = this._takeQuote();
       const msg = await this._sendArchivedAware(session.chatId, {
-        text: prefix, viewtype: "voice", file: filePath, filename, quoteId, quoteText,
+        text: "", viewtype: "voice", file: filePath, filename, quoteId, quoteText, quotedText,
       });
       if (!this._isCurrent(session)) return;
       this.appendOutgoing(msg);
@@ -6165,14 +6165,14 @@ export class ChatView {
         if (!this._isCurrent(session)) return;
         if (!resolved) throw new Error("unresolved");
         if (!quote) quote = this._takeQuote();
-        const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
+        const q = sent === 0 ? quote : { quoteId: null, quoteText: null, quotedText: null };
         resolved = (await this._heicToPhoto(resolved, picked)) || resolved;
         if (!this._isCurrent(session)) return;
         const picked1 = await this._avifPhotoForSend(resolved, String(resolved).replace(/\\/g, "/").split("/").pop() || "image");
         if (!this._isCurrent(session)) return;
         const msg = await this._sendArchivedAware(session.chatId, {
-          text: q.prefix, viewtype: picked1.viewtype, file: picked1.path, filename: picked1.name,
-          quoteId: q.quoteId, quoteText: q.quoteText,
+          text: "", viewtype: picked1.viewtype, file: picked1.path, filename: picked1.name,
+          quoteId: q.quoteId, quoteText: q.quoteText, quotedText: q.quotedText,
         });
         if (!this._isCurrent(session)) return;
         this.appendOutgoing(msg);
@@ -6184,11 +6184,11 @@ export class ChatView {
           continue;
         }
         if (!quote) quote = this._takeQuote();
-        const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
+        const q = sent === 0 ? quote : { quoteId: null, quoteText: null, quotedText: null };
         const name = String(resolved || picked).replace(/\\/g, "/").split("/").pop() || "image";
         const msg = await this._sendArchivedAware(session.chatId, {
-          text: q.prefix, viewtype: "image", file: resolved || picked, filename: name,
-          quoteId: q.quoteId, quoteText: q.quoteText,
+          text: "", viewtype: "image", file: resolved || picked, filename: name,
+          quoteId: q.quoteId, quoteText: q.quoteText, quotedText: q.quotedText,
           sendError: String(err?.message || err),
         }).catch(() => null);
         if (!this._isCurrent(session)) return;
@@ -6214,10 +6214,10 @@ export class ChatView {
         const one = await this._avifPhotoForSend(path, name, bytes, file.type);
         if (!this._isCurrent(session)) return;
         if (!quote) quote = this._takeQuote();
-        const q = sent === 0 ? quote : { quoteId: null, quoteText: null, prefix: "" };
+        const q = sent === 0 ? quote : { quoteId: null, quoteText: null, quotedText: null };
         const msg = await this._sendArchivedAware(session.chatId, {
-          text: q.prefix, viewtype: one.viewtype, file: one.path, filename: one.name,
-          quoteId: q.quoteId, quoteText: q.quoteText,
+          text: "", viewtype: one.viewtype, file: one.path, filename: one.name,
+          quoteId: q.quoteId, quoteText: q.quoteText, quotedText: q.quotedText,
         });
         if (!this._isCurrent(session)) return;
         this.appendOutgoing(msg);
@@ -6633,8 +6633,8 @@ export class ChatView {
         else this._setPendingMedia("file", new Blob([]), resolved, name, { size: Number(size), viewtype });
         return;
       }
-      const { quoteId, quoteText, prefix } = this._takeQuote();
-      const msg = await this._sendArchivedAware(session.chatId, { text: prefix, viewtype, file: resolved, filename: name, quoteId, quoteText });
+      const { quoteId, quoteText, quotedText } = this._takeQuote();
+      const msg = await this._sendArchivedAware(session.chatId, { text: "", viewtype, file: resolved, filename: name, quoteId, quoteText, quotedText });
       if (!this._isCurrent(session)) return;
       this.appendOutgoing(msg);
       this.onChatsChanged();

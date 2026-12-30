@@ -226,8 +226,8 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   padding-bottom there every layout pass and would clobber the rule).
 - **Attachments carry the pending reply** (1.4.26): `_takeQuote()` is the
   single consumer of the pending reply (`replyTo`/`replyFragment`) — full
-  replies ride the core's `quotedMessageId`, fragment replies become
-  `"> "` quote lines prefixed to the text/caption — and `_send`,
+  replies ride the core's `quotedMessageId`, fragment replies ride native
+  `quotedText` (`m.quote` `JustText`) — and `_send`,
   `_sendPendingMedia`, `_sendVoiceFile`, `_sendAttachment`'s file/video
   paths, and `_sendSeparateImages` (the first image only) all use it.
   Adding a new send path MUST call `_takeQuote()` too, or replies get
@@ -375,7 +375,17 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   "Reply with quote" and calls `_setReplyFragment` while its row holds the
   selection. Touch selects through this
   Select-text flow instead, pinned by
-  `tests/selection-quote.test.mjs`. The desktop menu does not offer Select text.
+  `tests/selection-quote.test.mjs`. Fragment sends (`_takeQuote` → `quotedText`)
+  ride native `MessageData.quoted_text` via `rpc-core.sendMessage` `quotedText`
+  (`send_msg` → `set_quote_text` → `m.quote` `JustText`, `id: 0` — quote taps
+  ignore `qid <= 0`), never `"> "` lines in the body: `mimefactory` prepends a
+  blank line before body text starting with `>` so `remove_top_quote` skips
+  it — `m.quote` stays null and the fragment stays in `m.text` instead of
+  native quote metadata. Native
+  send paths covered: text, preview caption, media/Dash caption, voice,
+  multi-image and attachment sends. Legacy `"> "` strings remain only for
+  Send later (`scheduled` store has no `quotedText` field) and local P2P
+  `content://` caption. Pinned by `tests/fragment-reply-send.test.mjs`. The desktop menu does not offer Select text.
   A coarse pointer gets a bottom sheet (`showMessageSheet`) instead of the
   menu: two rows of reactions, the last cell opening a searchable emoji
   tray, then actions in two columns of related pairs (Reply/Forward,

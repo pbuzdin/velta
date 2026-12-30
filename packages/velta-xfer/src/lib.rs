@@ -1349,8 +1349,12 @@ fn is_not_found_io(e: &anyhow::Error) -> bool {
 /// The endpoint's secret key: sealed under the attachment key when the
 /// profile has one (older plaintext keys are re-sealed), otherwise a
 /// plaintext file readable only by this user. A sealed key file is never
-/// replaced by a new keyless file when no key is available, and read or
-/// decode errors on an existing key fail closed instead of minting a new one.
+/// replaced by a new keyless file when no key is available, and wrong-key /
+/// decrypt / read errors fail closed without touching the file. A readable
+/// file whose decoded payload is structurally corrupt (not hex or not 32
+/// bytes) is quarantined by rename to `identity.key.corrupt[.N]` — original
+/// bytes preserved, never overwritten — and replaced with a fresh key so a
+/// corrupt file does not disable Dash permanently.
 fn load_or_create_key(dir: &Path, key: Option<&AttachmentKey>) -> Result<SecretKey> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join("identity.key");
@@ -1367,17 +1371,25 @@ fn load_or_create_key(dir: &Path, key: Option<&AttachmentKey>) -> Result<SecretK
         Err(e) => return Err(e).context("reading dash identity key"),
     };
     if let Some(raw) = raw {
-        let b = HEXLOWER
+        let decoded = HEXLOWER
             .decode(String::from_utf8_lossy(&raw).trim().as_bytes())
-            .context("decoding dash identity key")?;
-        let b: [u8; 32] = <[u8; 32]>::try_from(b.as_slice())
-            .map_err(|_| anyhow::anyhow!("dash identity key must be 32 bytes"))?;
-        if key.is_some() && !sealed {
-            write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
+            .ok()
+            .and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok());
+        if let Some(b) = decoded {
+            if key.is_some() && !sealed {
+                write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
+            }
+            return Ok(SecretKey::from_bytes(&b));
         }
-        return Ok(SecretKey::from_bytes(&b));
+        let mut quarantine = dir.join("identity.key.corrupt");
+        let mut n = 1u32;
+        while quarantine.exists() {
+            quarantine = dir.join(format!("identity.key.corrupt.{n}"));
+            n += 1;
+        }
+        std::fs::rename(&path, &quarantine).context("quarantining corrupt dash identity key")?;
     }
-    // Only a missing identity file gets a fresh key.
+    // A missing or quarantined-corrupt identity file gets a fresh key.
     let b: [u8; 32] = random_bytes();
     write_private(&path, HEXLOWER.encode(&b).as_bytes(), key)?;
     Ok(SecretKey::from_bytes(&b))
@@ -2623,12 +2635,37 @@ mod tests {
 
         assert_eq!(load_or_create_key(&dir, Some(&k)).unwrap().public(), secret.public());
 
-        // Corrupt plaintext key file: decode fails closed, never regenerated over.
-        let plain_dir = tmp("identity-corrupt-hex");
-        let plain_path = plain_dir.join("identity.key");
-        std::fs::write(&plain_path, b"not-hex-key").unwrap();
-        assert!(load_or_create_key(&plain_dir, Some(&k)).is_err());
-        assert_eq!(std::fs::read(&plain_path).unwrap(), b"not-hex-key");
+        // Corrupt decoded key (bad hex or wrong byte count): quarantined by
+        // rename (original bytes preserved, never overwritten) and replaced
+        // with a fresh persisted key so Dash starts again.
+        for (tag, junk) in [
+            ("identity-corrupt-hex", &b"not-hex-key"[..]),
+            ("identity-corrupt-len", &b"abcd"[..]),
+        ] {
+            let plain_dir = tmp(tag);
+            let plain_path = plain_dir.join("identity.key");
+            std::fs::write(&plain_path, junk).unwrap();
+            let recovered = load_or_create_key(&plain_dir, Some(&k)).unwrap();
+            assert_eq!(
+                std::fs::read(plain_dir.join("identity.key.corrupt")).unwrap(),
+                junk
+            );
+            assert_ne!(std::fs::read(&plain_path).unwrap(), junk);
+            assert!(
+                velta_attachment::is_encrypted(&plain_path).unwrap(),
+                "fresh key sealed under profile key"
+            );
+            assert_eq!(
+                load_or_create_key(&plain_dir, Some(&k)).unwrap().public(),
+                recovered.public(),
+                "recovered key persisted"
+            );
+            // A second corrupt episode never clobbers the first quarantine.
+            std::fs::write(&plain_path, b"zz-not-hex").unwrap();
+            load_or_create_key(&plain_dir, Some(&k)).unwrap();
+            assert!(plain_dir.join("identity.key.corrupt.1").exists());
+            assert_eq!(std::fs::read(plain_dir.join("identity.key.corrupt")).unwrap(), junk);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

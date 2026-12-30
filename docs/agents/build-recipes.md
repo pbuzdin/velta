@@ -514,6 +514,13 @@ only reads are user picks: the renderer calls `allow_picked_path` (lib.rs)
 right after a pick, which adds that path to the plugin's runtime scope
 (`tauri_plugin_fs::FsExt`) only with `picked::user_pick` evidence (dialog
 pick, drop, or OS "Open with") — never just because it sits in app data.
+Non-plugin commands gated by `picked::check` (`lufi_open_file`, `p2p_send_*`,
+`stage_upload`, `prep_backup`, `list_folder_files`) follow
+`path_allowed_without_pick`: AppLocalData paths must pass `local_media_allowed`
+first and never fall through to a plain `app_cache_dir()` base — on Windows
+`app_cache_dir()` equals `app_local_data_dir()` (pinned by
+`picked::tests::overlapping_cache_and_local_data_never_passes_key_wraps` and
+`tests/media-read-scope.test.mjs`).
 Writes go exclusively to
 `resolve_upload_path` targets under `AppLocalData/uploads/`, whose filename
 argument is reduced to its final component (traversal guard). New file

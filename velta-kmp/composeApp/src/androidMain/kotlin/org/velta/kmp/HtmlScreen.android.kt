@@ -29,7 +29,10 @@ internal actual fun HtmlBody(model: AppModel, screen: AppModel.Screen.Html, modi
     LaunchedEffect(screen.path, screen.html, dark) {
         val raw = screen.path?.let { path ->
             withContext(Dispatchers.IO) {
-                runCatching { java.io.File(path).readText() }.getOrNull()
+                // Attachment path is a core blob (VLTA-sealed when encrypted);
+                // never read raw bytes off disk. cachedFile unseals to scratch
+                // (wiped on lock/process start) and passes plain files through.
+                runCatching { BlobUnseal.cachedFile(path)?.readText() }.getOrNull()
             }
         } ?: screen.html
         if (model.screen != screen) return@LaunchedEffect

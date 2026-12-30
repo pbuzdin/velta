@@ -76,22 +76,37 @@ pub fn check<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: &Path) -> Resul
     if path.as_os_str().is_empty() {
         return Err("empty path".into());
     }
-    // Plain (non-app-data) copies only: backup scratch and cache dir. The
-    // AppLocalData root itself holds key wraps, vaults and DBs — never pass it
-    // wholesale to is_within.
+    if user_pick(app, path) {
+        return Ok(());
+    }
+    // Plain (non-app-data) bases: backup scratch and cache dir. AppLocalData
+    // is gated by path_allowed_without_pick before any plain base match so a
+    // cache dir overlapping AppLocalData (Windows: app_cache_dir() ==
+    // app_local_data_dir()) can never admit key wraps.
     let mut plain_bases = vec![std::env::temp_dir().join("velta-backup")];
     if let Ok(d) = app.path().app_cache_dir() {
         plain_bases.push(d);
     }
-    if is_within(path, &plain_bases) || user_pick(app, path) {
-        return Ok(());
+    if path_allowed_without_pick(path, app.path().app_local_data_dir().ok().as_deref(), &plain_bases) {
+        Ok(())
+    } else {
+        Err("path was not picked by the user".into())
     }
-    if let Ok(local) = app.path().app_local_data_dir() {
-        if local_media_allowed(path, &local) {
-            return Ok(());
+}
+
+fn path_allowed_without_pick(path: &Path, local_data: Option<&Path>, plain_bases: &[PathBuf]) -> bool {
+    if let Some(local) = local_data {
+        if local_media_allowed(path, local) {
+            return true;
+        }
+        // Anything under AppLocalData that is not a media subtree must never
+        // fall through to a plain base — on Windows cache == AppLocalData.
+        let local_bases = [local.to_path_buf()];
+        if is_within(path, &local_bases) {
+            return false;
         }
     }
-    Err("path was not picked by the user".into())
+    is_within(path, plain_bases)
 }
 
 /// Velta's own AppLocalData file that the renderer may pass without a pick:
@@ -206,5 +221,54 @@ mod tests {
             assert!(!local_media_allowed(&link, &dir), "symlink escape from uploads refused");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlapping_cache_and_local_data_never_passes_key_wraps() {
+        // Windows shape: app_cache_dir() == app_local_data_dir() (also test
+        // cache nested under local data).
+        for nested in [false, true] {
+            let dir = std::env::temp_dir().join(format!("velta-picked-overlap-{}-{nested}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let local = dir.join("appdata");
+            let cache = if nested { local.join("cache") } else { local.clone() };
+            std::fs::create_dir_all(&cache).unwrap();
+            let backup_base = dir.join("velta-backup-scratch");
+            std::fs::create_dir_all(&backup_base).unwrap();
+            let plain_bases = vec![cache.clone(), backup_base.clone()];
+
+            for rel in ["dbkey.wrap", "dbkey.wrap.hello", "accounts/dbkey.wrap", "accounts/1/dc.db", "accounts.toml"] {
+                let p = local.join(rel);
+                if let Some(par) = p.parent() {
+                    std::fs::create_dir_all(par).unwrap();
+                }
+                std::fs::write(&p, b"wrap").unwrap();
+                assert!(!path_allowed_without_pick(&p, Some(&local), &plain_bases), "refused under overlap: {rel}");
+            }
+            let wrap = local.join("accounts/dbkey.wrap");
+            assert!(!path_allowed_without_pick(&wrap, Some(&local), &plain_bases));
+
+            let media = local.join("uploads/a.jpg");
+            std::fs::create_dir_all(media.parent().unwrap()).unwrap();
+            std::fs::write(&media, b"x").unwrap();
+            assert!(path_allowed_without_pick(&media, Some(&local), &plain_bases));
+
+            // A real cache file outside AppLocalData (separate cache tree) still passes.
+            if nested {
+                let in_cache = cache.join("scratch.tmp");
+                std::fs::write(&in_cache, b"x").unwrap();
+                // cache is inside AppLocalData here -> not a media subtree -> refused.
+                assert!(!path_allowed_without_pick(&in_cache, Some(&local), &plain_bases));
+            } else {
+                let sep_cache = dir.join("separate-cache").join("scratch.tmp");
+                std::fs::create_dir_all(sep_cache.parent().unwrap()).unwrap();
+                std::fs::write(&sep_cache, b"x").unwrap();
+                assert!(path_allowed_without_pick(&sep_cache, Some(&local), &[sep_cache.parent().unwrap().to_path_buf()]));
+            }
+            let bk = backup_base.join("b.tar");
+            std::fs::write(&bk, b"x").unwrap();
+            assert!(path_allowed_without_pick(&bk, Some(&local), &plain_bases));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

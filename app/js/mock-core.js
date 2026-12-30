@@ -1008,13 +1008,16 @@ export class MockCore extends EventTarget {
     return d;
   }
 
-  async sendMessage(chatId, { text, quoteId = null, viewtype = "text", file = null, extra = {} }) {
+  async sendMessage(chatId, { text, quoteId = null, quotedText = null, viewtype = "text", file = null, extra = {} }) {
     const c = this.chats.find(x => x.id === chatId);
     if (!c) throw new Error("no chat");
     let quote = null;
     if (quoteId != null) {
       const q = c.messages.find(m => m.id === quoteId);
       if (q) quote = { id: q.id, from: q.from, text: this._msgSummary(q) };
+    } else if (quotedText) {
+      // Mirrors _mapQuote JustText (fragment quote without a message id).
+      quote = { id: 0, from: 0, text: quotedText, fromContact: { name: "", color: "#888" } };
     }
     const over = { from: 1, text, viewtype, quote, ts: Date.now(), state: "pending", ...extra };
     if (file) { over.filePath = file; over.downloadState = "Done"; }

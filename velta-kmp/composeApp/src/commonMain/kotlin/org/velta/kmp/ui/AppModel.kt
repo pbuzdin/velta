@@ -4917,8 +4917,8 @@ class AppModel(
         val id = accountId ?: return
         scope.launch {
             try {
-                veltaCore.setDraft(id, chatId, resendRequestText(hash))
-                veltaCore.sendDraft(id, chatId)
+                // Non-composer Dash send: never overwrite or consume the chat's draft.
+                veltaCore.sendMessage(id, chatId, resendRequestText(hash))
                 dashFetches = dashFetches + (hash to DashFetchUi.Asked)
                 val open = screen as? Screen.Chat
                 if (open?.chatId == chatId) loadMessages(chatId, open.isGroup, followBottom = true)
@@ -5039,8 +5039,7 @@ class AppModel(
         }
         for ((hash, offer) in plan.mail) {
             val sent = runCatching {
-                veltaCore.setDraft(account, offer.chatId, "", file = offer.path, filename = offer.name)
-                veltaCore.sendDraft(account, offer.chatId)
+                veltaCore.sendMessage(account, offer.chatId, "", file = offer.path, filename = offer.name)
             }.isSuccess
             if (!sent) continue
             dashPending.remove(hash)
@@ -5200,8 +5199,7 @@ class AppModel(
         }
         val target = if (fromPeer) offer.chatId else chatId
         val sent = runCatching {
-            veltaCore.setDraft(account, target, "", file = offer.path, filename = offer.name)
-            veltaCore.sendDraft(account, target)
+            veltaCore.sendMessage(account, target, "", file = offer.path, filename = offer.name)
         }.isSuccess
         if (!sent) return
         if (fromPeer) {
