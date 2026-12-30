@@ -4,6 +4,8 @@ import { sendFailover, createFailoverLog, isStrictOn, SEND_STRICT_KEY } from "./
 import {
   createRelayPoolState,
   parseRelayPoolState,
+  parseCoreKarmaScores,
+  poolOnlineHint,
   serializeRelayPoolState,
   recordKarmaSignal,
   reconcilePool,
@@ -967,6 +969,7 @@ core.addEventListener?.("diagnostic", e => {
 // cores have no setNetworkIo — optional call is a no-op there.
 // VPN-toggle fix: see net-watch.js — grace period before pausing, resume on
 // any network/foreground signal, periodic safety net.
+let relayNetTransitionAt = 0; // last local network signal for the pool's 15s penalty/swap freeze
 const netWatch = createNetWatch({ core: () => core, isOnline: () => navigator.onLine, opts: { pauseIo: !isAndroid() } });
 addEventListener("online", () => { netWatch.onSignal("online"); askRoamingHint().catch(() => {}); });
 addEventListener("offline", () => netWatch.onOffline());
@@ -978,6 +981,11 @@ try {
   window.__TAURI__?.event?.listen?.("velta-network", e => (e?.payload === false ? netWatch.onOffline() : netWatch.onSignal("native")));
   window.__TAURI__?.event?.listen?.("velta-foreground", () => netWatch.onSignal("foreground"));
 } catch { /* no shell */ }
+// Pool transition freeze window (15s) — separate listeners leave netWatch wiring untouched.
+addEventListener("online", () => { relayNetTransitionAt = Date.now(); });
+addEventListener("offline", () => { relayNetTransitionAt = Date.now(); });
+try { navigator.connection?.addEventListener?.("change", () => { relayNetTransitionAt = Date.now(); }); } catch { /* unsupported */ }
+try { window.__TAURI__?.event?.listen?.("velta-network", () => { relayNetTransitionAt = Date.now(); }); } catch { /* no shell */ }
 setInterval(() => netWatch.tick(), NET_DEFAULTS.tickMs);
 netWatch.boot();
 
@@ -1158,18 +1166,20 @@ async function syncRelayPool(parsedSegs = null) {
   const epoch = core.accountEpoch;
   relayPoolBusy = true;
   try {
-    const [transports, states] = await Promise.all([
+    const [transports, states, rawCoreKarma] = await Promise.all([
       core.listTransports(),
       core.listTransportStates().catch(() => []),
+      core.getConfig ? core.getConfig("ui.velta.karma").catch(() => null) : Promise.resolve(null),
     ]);
     if (!accountIsCurrent(epoch) || !Array.isArray(transports) || !transports.length) return;
     const enabledByAddr = new Map();
     for (const s of states || []) enabledByAddr.set(normRelayPoolAddr(s.addr), s.enabled !== false);
+    const coreKarmaByAddr = parseCoreKarmaScores(rawCoreKarma);
     const segList = parsedSegs || relaySegments || [];
     const segByDomain = new Map(segList.map(s => [relayPoolDomainOf(s.domain), s]));
     const sendAddr = normRelayPoolAddr(state.account?.addr);
     const now = Date.now();
-    const online = typeof navigator !== "undefined" ? navigator.onLine !== false : true;
+    const online = poolOnlineHint(typeof navigator !== "undefined" ? navigator.onLine !== false : true, relayNetTransitionAt, now);
 
     const observations = transports.map(tr => {
       const key = normRelayPoolAddr(tr.addr);
@@ -1183,23 +1193,13 @@ async function syncRelayPool(parsedSegs = null) {
         state: effState,
         probeOk: probe && !probe.pending ? probe.ok : undefined,
         sending: key === sendAddr,
+        coreKarma: coreKarmaByAddr.get(key),
       };
     });
 
-    let poolSt = loadRelayPoolState();
-    // Apply live health signals to active relays (respecting offline gating).
-    const activeSet = new Set(poolSt.activeAddrs);
-    const activeObs = observations.filter(o => activeSet.has(normRelayPoolAddr(o.addr)));
-    const allActiveFailing = activeObs.length >= 2 && activeObs.every(o => o.state === "down" || o.state === "offline" || o.state === "unreachable" || o.probeOk === false);
-    for (const o of activeObs) {
-      if (o.state === "ok" && o.probeOk !== false) {
-        poolSt = recordKarmaSignal(poolSt, o.addr, "uptime", now, { online, allActiveFailing });
-      } else if (o.state === "degraded" || o.state === "unreachable" || o.state === "offline" || o.state === "down" || o.state === "delayed") {
-        poolSt = recordKarmaSignal(poolSt, o.addr, o.state, now, { online, allActiveFailing });
-      }
-    }
-
-    const res = reconcilePool(poolSt, observations, now, { online });
+    // reconcilePool integrates level karma rates and probation streaks under
+    // offline gating; send_ok arrives via the smtp-message-sent listener below.
+    const res = reconcilePool(loadRelayPoolState(), observations, now, { online });
     saveRelayPoolState(res.state);
     relayPoolLastResult = res;
     if (res.swapped) {

@@ -24,19 +24,36 @@ export const KEEPALIVE_WINDOW_MS = 20 * 1000;            // 20s brief IMAP sweep
 
 export const RELAY_POOL_STORAGE_PREFIX = "velta-relay-pool:";
 
+// Discrete event impulses (applied on every call). Continuous health states
+// accrue per unit time (KARMA_RATES_PER_HOUR) so score depends on time in
+// state, not on how often syncRelayPool polls.
 export const KARMA_DELTAS = Object.freeze({
-  uptime: 2,
   send_ok: 5,
-  probe_ok: 3,
-  canary_ok: 4,
-  delayed: -6,
-  degraded: -10,
-  imap_error: -12,
-  smtp_error: -12,
-  unreachable: -15,
-  canary_fail: -18,
-  offline: -20,
-  down: -20,
+});
+
+export const KARMA_RATES_PER_HOUR = Object.freeze({
+  uptime: 4,
+  delayed: -10,
+  degraded: -20,
+  unreachable: -30,
+  offline: -40,
+  down: -40,
+});
+
+export const KARMA_MAX_ACCRUAL_MS = 15 * 60 * 1000; // per-gap accrual cap (sleep gaps don't dump hours at once)
+export const PROBATION_CLEAN_REQUIRED = 2;
+export const CLEAN_STREAK_MIN_GAP_MS = 30 * 1000; // clean observations closer than this count once
+export const NET_TRANSITION_FREEZE_MS = 15 * 1000; // local network change freeze window
+export const CORE_KARMA_SCALE = 10; // core ui.velta.karma s is -1000..1000; pool karma is -100..100
+export const CORE_KARMA_MIN_SAMPLES = 3; // match core VELTA_KARMA_MIN_SAMPLES
+
+const LEVEL_SIGNAL_BY_STATE = Object.freeze({
+  ok: "uptime",
+  delayed: "delayed",
+  degraded: "degraded",
+  unreachable: "unreachable",
+  offline: "offline",
+  down: "down",
 });
 
 const UNHEALTHY_STATES = new Set(["down", "offline", "unreachable", "degraded", "error"]);
@@ -87,6 +104,8 @@ export function createRelayEntry(addr, now = 0) {
     manualDisabled: false,
     drainingUntil: null,
     keepaliveUntil: null,
+    cleanStreak: 0,
+    lastCleanAt: 0,
   };
 }
 
@@ -144,6 +163,10 @@ export function parseRelayPoolState(raw) {
         manualDisabled: !!v.manualDisabled,
         drainingUntil: Number.isFinite(v.drainingUntil) ? v.drainingUntil : null,
         keepaliveUntil: Number.isFinite(v.keepaliveUntil) ? v.keepaliveUntil : null,
+        cleanStreak: Number.isFinite(v.cleanStreak)
+          ? Math.max(0, Math.min(PROBATION_CLEAN_REQUIRED, Math.floor(v.cleanStreak)))
+          : 0,
+        lastCleanAt: Number.isFinite(v.lastCleanAt) && v.lastCleanAt >= 0 ? v.lastCleanAt : 0,
       };
     }
     st.relays = cleanRelays;
@@ -171,29 +194,94 @@ export function isDeviceOffline(activeObservations, onlineHint = true) {
 }
 
 /**
- * Apply a karma reward or penalty signal for one relay.
- * Penalties are ignored when offline gating is active.
+ * Online hint for pool karma penalties and auto-swap: false when the OS says
+ * offline or within NET_TRANSITION_FREEZE_MS of a local network transition
+ * (Wi-Fi↔LTE handoff, VPN reconnect) so transient local loss isn't punished.
+ */
+export function poolOnlineHint(online, lastTransitionAt = 0, now = 0) {
+  if (online === false) return false;
+  if (lastTransitionAt > 0) {
+    const dt = now - lastTransitionAt;
+    if (dt >= 0 && dt < NET_TRANSITION_FREEZE_MS) return false;
+  }
+  return true;
+}
+
+/** Clean observation for probation: core IMAP ok, probe not failing, core SMTP score not negative. */
+export function isCleanObservation(obs) {
+  if (!obs || obs.state !== "ok" || obs.probeOk === false) return false;
+  return !(obs.coreKarma != null && Number.isFinite(obs.coreKarma) && obs.coreKarma < 0);
+}
+
+/** Blend local pool karma with core SMTP score (s / 10 → -100..100) when core has >= 3 samples. */
+export function effectiveKarma(entry, obs) {
+  const local = entry?.karma ?? 0;
+  if (obs && Number.isFinite(obs.coreKarma)) {
+    return clampKarma((local + clampKarma(obs.coreKarma / CORE_KARMA_SCALE)) / 2);
+  }
+  return local;
+}
+
+/** Parse core `ui.velta.karma` JSON into Map<lowerAddr, s> for entries with n >= 3. */
+export function parseCoreKarmaScores(rawJson) {
+  const out = new Map();
+  try {
+    const raw = typeof rawJson === "string" ? JSON.parse(rawJson || "{}") : rawJson;
+    if (raw && typeof raw === "object") {
+      for (const [addr, row] of Object.entries(raw)) {
+        const key = normAddr(addr);
+        if (key && row && Number(row.n) >= CORE_KARMA_MIN_SAMPLES && Number.isFinite(row.s)) {
+          out.set(key, row.s);
+        }
+      }
+    }
+  } catch { /* bad/missing blob -> empty */ }
+  return out;
+}
+
+function promotionTier(obs, entry) {
+  if (isCleanObservation(obs)) {
+    return (entry?.cleanStreak ?? 0) >= PROBATION_CLEAN_REQUIRED ? 0 : 1;
+  }
+  const dead = UNHEALTHY_STATES.has(obs?.state) || obs?.probeOk === false;
+  return dead ? 3 : 2;
+}
+
+function applyKarmaSignalToEntry(entry, signal, now, opts = {}) {
+  const elapsed = entry.lastUpdatedAt > 0 ? Math.max(0, now - entry.lastUpdatedAt) : 0;
+  let karma = decayKarma(entry.karma, elapsed);
+  const suppressPenalty = opts.online === false || opts.allActiveFailing === true;
+
+  const eventDelta = KARMA_DELTAS[signal];
+  if (Number.isFinite(eventDelta) && !(eventDelta < 0 && suppressPenalty)) {
+    karma = clampKarma(karma + eventDelta);
+  }
+
+  const levelRate = KARMA_RATES_PER_HOUR[signal];
+  if (Number.isFinite(levelRate) && !(levelRate < 0 && suppressPenalty) && elapsed > 0) {
+    const accrualMs = Math.min(elapsed, KARMA_MAX_ACCRUAL_MS);
+    karma = clampKarma(karma + levelRate * (accrualMs / 3_600_000));
+  }
+
+  return { ...entry, karma, lastUpdatedAt: Math.max(entry.lastUpdatedAt || 0, now) };
+}
+
+/**
+ * Apply a karma signal for one relay: discrete event signals (KARMA_DELTAS)
+ * add their impulse once per call; level signals (KARMA_RATES_PER_HOUR) accrue
+ * per elapsed time (capped at KARMA_MAX_ACCRUAL_MS per gap) after decaying.
+ * Penalties and negative accrual are ignored when offline gating is active.
  */
 export function recordKarmaSignal(state, addr, signal, now, opts = {}) {
   const key = normAddr(addr);
   if (!key) return cloneState(state);
-  const delta = KARMA_DELTAS[signal];
-  if (delta == null) return cloneState(state);
+  if (!Number.isFinite(KARMA_DELTAS[signal]) && !Number.isFinite(KARMA_RATES_PER_HOUR[signal])) {
+    return cloneState(state);
+  }
 
   const next = cloneState(state);
   const entry = next.relays[key] || createRelayEntry(key, now);
-  const elapsed = entry.lastUpdatedAt > 0 ? Math.max(0, now - entry.lastUpdatedAt) : 0;
-  entry.karma = decayKarma(entry.karma, elapsed);
-  entry.lastUpdatedAt = now;
-
-  // Offline gating: never penalize when device is offline or all active relays fail together.
-  if (delta < 0 && (opts.online === false || opts.allActiveFailing === true)) {
-    next.relays[key] = entry;
-    return next;
-  }
-
-  entry.karma = clampKarma(entry.karma + delta);
-  next.relays[key] = entry;
+  next.relays[key] = applyKarmaSignalToEntry(entry, signal, now, opts);
   return next;
 }
 
@@ -298,7 +386,10 @@ export function manualUnpin(state, addr) {
  * Reconcile the smart relay pool against the currently configured relays and
  * their live health observations.
  *
- * relays: [{ addr, enabled, state?, probeOk?, sending? }]
+ * relays: [{ addr, enabled, state?, probeOk?, sending?, coreKarma? }]
+ * Step 1 also integrates level karma rates from observations (gated by
+ * options.online and all >=2 prior active relays failing) and updates
+ * cleanStreak / lastCleanAt for probation.
  * Returns: {
  *   state, activeAddrs, standbyAddrs, drainingAddrs, keepaliveAddrs,
  *   actions: [{ type: "enable" | "disable", addr, reason }],
@@ -328,17 +419,38 @@ export function reconcilePool(state, relays, now, options = {}) {
     }
   }
 
-  // 1. Decay all known entries to now and initialize newly seen relays.
+  // 1. Integrate level karma from observations (decay + time-rate accrual),
+  // initialize newly seen relays, and update probation clean streaks.
+  const priorActiveKeys = next.activeAddrs.filter(k => byKey.has(k) && !next.relays[k]?.manualDisabled);
+  const priorActiveObs = priorActiveKeys.map(k => byKey.get(k));
+  const allActiveFailing = priorActiveObs.length >= 2 && priorActiveObs.every(
+    o => o && (HARD_FAIL_STATES.has(o.state) || o.probeOk === false)
+  );
+  const penaltyOpts = { online: onlineHint, allActiveFailing };
+
   for (const k of order) {
-    const existing = next.relays[k];
-    if (!existing) {
-      next.relays[k] = createRelayEntry(k, now);
-    } else {
-      const elapsed = existing.lastUpdatedAt > 0 ? Math.max(0, now - existing.lastUpdatedAt) : 0;
-      existing.karma = decayKarma(existing.karma, elapsed);
-      existing.lastUpdatedAt = now;
-      if (!existing.lastKeepaliveAt) existing.lastKeepaliveAt = now;
+    const existing = next.relays[k] || createRelayEntry(k, now);
+    const r = byKey.get(k);
+    const levelSignal = LEVEL_SIGNAL_BY_STATE[r.state] || (r.probeOk === false ? "unreachable" : null);
+    const updated = applyKarmaSignalToEntry(existing, levelSignal, now, penaltyOpts);
+
+    let cleanStreak = 0;
+    let lastCleanAt = 0;
+    if (isCleanObservation(r)) {
+      cleanStreak = existing.cleanStreak || 0;
+      lastCleanAt = existing.lastCleanAt || 0;
+      const sinceLastClean = now - lastCleanAt;
+      if (!(lastCleanAt > 0 && sinceLastClean >= 0 && sinceLastClean < CLEAN_STREAK_MIN_GAP_MS)) {
+        cleanStreak = Math.min(PROBATION_CLEAN_REQUIRED, cleanStreak + 1);
+        lastCleanAt = now;
+      }
     }
+    next.relays[k] = {
+      ...updated,
+      lastKeepaliveAt: existing.lastKeepaliveAt || now,
+      cleanStreak,
+      lastCleanAt,
+    };
   }
 
   // Prune removed relays from activeAddrs.
@@ -388,12 +500,15 @@ export function reconcilePool(state, relays, now, options = {}) {
         const onA = byKey.get(a).enabled !== false ? 1 : 0;
         const onB = byKey.get(b).enabled !== false ? 1 : 0;
         if (onA !== onB) return onB - onA;
-        // Reachable relays fill ahead of dead ones regardless of karma, so a
-        // dead standby cannot step over a reachable relay into a free slot.
-        const deadA = UNHEALTHY_STATES.has(byKey.get(a).state) || byKey.get(a).probeOk === false;
-        const deadB = UNHEALTHY_STATES.has(byKey.get(b).state) || byKey.get(b).probeOk === false;
-        if (deadA !== deadB) return deadA ? 1 : -1;
-        if (ea.karma !== eb.karma) return eb.karma - ea.karma;
+        // Probation tiers: proven-clean > probation-clean > unknown/non-clean
+        // > unhealthy, so an unprobed high-karma standby cannot fill a free
+        // slot ahead of a proven relay. Tiers never leave a slot empty when
+        // any candidate exists.
+        const ta = promotionTier(byKey.get(a), ea);
+        const tb = promotionTier(byKey.get(b), eb);
+        if (ta !== tb) return ta - tb;
+        const ka = effectiveKarma(ea, byKey.get(a)), kb = effectiveKarma(eb, byKey.get(b));
+        if (ka !== kb) return kb - ka;
         return order.indexOf(a) - order.indexOf(b);
       });
     for (const k of eligible) {
@@ -410,7 +525,8 @@ export function reconcilePool(state, relays, now, options = {}) {
       const sa = a === sendingKey && sendingHealthy ? 1 : 0;
       const sb = b === sendingKey && sendingHealthy ? 1 : 0;
       if (sa !== sb) return sb - sa;
-      if (ea.karma !== eb.karma) return eb.karma - ea.karma;
+      const ka = effectiveKarma(ea, byKey.get(a)), kb = effectiveKarma(eb, byKey.get(b));
+      if (ka !== kb) return kb - ka;
       return next.activeAddrs.indexOf(a) - next.activeAddrs.indexOf(b);
     });
     next.activeAddrs = ranked.slice(0, maxActive);
@@ -441,28 +557,33 @@ export function reconcilePool(state, relays, now, options = {}) {
         .filter(k => {
           const r = byKey.get(k);
           const e = next.relays[k];
-          return UNHEALTHY_STATES.has(r.state) || r.probeOk === false || e.karma <= FAILOVER_KARMA_THRESHOLD;
+          return UNHEALTHY_STATES.has(r.state) || r.probeOk === false || effectiveKarma(e, r) <= FAILOVER_KARMA_THRESHOLD;
         })
-        .sort((a, b) => next.relays[a].karma - next.relays[b].karma);
+        .sort((a, b) => effectiveKarma(next.relays[a], byKey.get(a)) - effectiveKarma(next.relays[b], byKey.get(b)));
 
       if (unhealthyActives.length > 0) {
         const outKey = unhealthyActives[0];
         const outRelay = byKey.get(outKey);
         const outEntry = next.relays[outKey];
 
+        // Auto-swap only into probation-graduated clean standbys (2 clean
+        // observations >= CLEAN_STREAK_MIN_GAP_MS apart). Manual Promote
+        // bypasses probation via pinned/activeAddrs.
         const healthyStandbys = standbyPool
           .filter(k => {
             const r = byKey.get(k);
-            return !UNHEALTHY_STATES.has(r.state) && r.probeOk !== false;
+            return r.state != null && !UNHEALTHY_STATES.has(r.state) && r.probeOk !== false
+              && next.relays[k].cleanStreak >= PROBATION_CLEAN_REQUIRED;
           })
           .sort((a, b) => {
-            const ka = next.relays[a].karma, kb = next.relays[b].karma;
+            const ka = effectiveKarma(next.relays[a], byKey.get(a));
+            const kb = effectiveKarma(next.relays[b], byKey.get(b));
             if (ka !== kb) return kb - ka;
             return order.indexOf(a) - order.indexOf(b);
           });
 
         const inKey = healthyStandbys[0];
-        if (inKey && next.relays[inKey].karma >= outEntry.karma + hysteresisMargin) {
+        if (inKey && effectiveKarma(next.relays[inKey], byKey.get(inKey)) >= effectiveKarma(outEntry, outRelay) + hysteresisMargin) {
           const idx = next.activeAddrs.indexOf(outKey);
           next.activeAddrs[idx] = inKey;
           next.lastSwapAt = now;

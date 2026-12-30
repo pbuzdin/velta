@@ -1,7 +1,9 @@
 package org.velta.kmp
 
 import org.velta.kmp.core.liveSendPin
+import org.velta.kmp.core.relayKarma
 import org.velta.kmp.ui.*
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -26,6 +28,14 @@ class RelayPoolTest {
             )
         }
 
+    private fun withKarma(st: RelayPoolState, addr: String, karma: Double): RelayPoolState =
+        st.copy(relays = st.relays + (addr to st.relays.getValue(addr).copy(karma = karma)))
+
+    private fun graduatedState(relays: List<RelayObservation>, now: Long = baseNow): RelayPoolState {
+        val first = reconcilePool(RelayPoolState(createdAt = now), relays, now).state
+        return reconcilePool(first, relays, now + CLEAN_STREAK_MIN_GAP_MS + 1000).state
+    }
+
     @Test
     fun capsActiveRelaysToTwoAndSuspendsStandby() {
         val res = reconcilePool(RelayPoolState(createdAt = baseNow), makeRelays(10), baseNow)
@@ -42,17 +52,106 @@ class RelayPoolTest {
         var st = RelayPoolState(createdAt = baseNow)
         st = recordKarmaSignal(st, "u@r1.example", "send_ok", baseNow)
         st = recordKarmaSignal(st, "u@r1.example", "probe_ok", baseNow)
-        st = recordKarmaSignal(st, "u@r1.example", "uptime", baseNow)
+        st = recordKarmaSignal(st, "u@r1.example", "send_ok", baseNow)
         assertEquals(10.0, st.relays["u@r1.example"]!!.karma)
 
-        st = recordKarmaSignal(st, "u@r1.example", "degraded", baseNow)
-        assertEquals(0.0, st.relays["u@r1.example"]!!.karma)
+        var level = RelayPoolState(createdAt = baseNow)
+        level = recordKarmaSignal(level, "u@r1.example", "degraded", baseNow)
+        assertEquals(0.0, level.relays["u@r1.example"]!!.karma)
+        level = recordKarmaSignal(level, "u@r1.example", "degraded", baseNow + 15 * 60_000)
+        assertEquals(-5.0, level.relays["u@r1.example"]!!.karma)
 
-        st = recordKarmaSignal(st, "u@r1.example", "down", baseNow)
-        assertEquals(-20.0, st.relays["u@r1.example"]!!.karma)
+        level = RelayPoolState(createdAt = baseNow)
+        level = recordKarmaSignal(level, "u@r1.example", "uptime", baseNow)
+        level = recordKarmaSignal(level, "u@r1.example", "down", baseNow + 15 * 60_000)
+        assertEquals(-10.0, level.relays["u@r1.example"]!!.karma)
 
         assertEquals(-10, decayKarma(-20.0, KARMA_HALF_LIFE_MS).roundToInt())
         assertEquals(20, decayKarma(40.0, KARMA_HALF_LIFE_MS).roundToInt())
+
+        for (i in 1..30) {
+            level = recordKarmaSignal(level, "u@r1.example", "down", baseNow + (i + 1) * 15 * 60_000)
+        }
+        assertEquals(MIN_KARMA, level.relays["u@r1.example"]!!.karma)
+        for (i in 0 until 60) st = recordKarmaSignal(st, "u@r2.example", "send_ok", baseNow)
+        assertEquals(MAX_KARMA, st.relays["u@r2.example"]!!.karma)
+    }
+
+    @Test
+    fun levelKarmaIsPollRateInvariantAndCapsSleepGaps() {
+        val tEnd = baseNow + 10 * 60_000
+        var frequent = recordKarmaSignal(RelayPoolState(createdAt = baseNow), "u@r1.example", "uptime", baseNow)
+        for (i in 1..20) {
+            frequent = recordKarmaSignal(frequent, "u@r1.example", "down", baseNow + i * 30_000)
+        }
+        var sparse = recordKarmaSignal(RelayPoolState(createdAt = baseNow), "u@r1.example", "uptime", baseNow)
+        sparse = recordKarmaSignal(sparse, "u@r1.example", "down", tEnd)
+        val kf = frequent.relays["u@r1.example"]!!.karma
+        val ks = sparse.relays["u@r1.example"]!!.karma
+        assertTrue(abs(kf - ks) < 0.1, "frequent $kf vs sparse $ks")
+        assertTrue(ks > -7.0 && ks < -6.0, "10 min of down (-40/h) should be ~-6.67, got $ks")
+
+        var repeated = sparse
+        for (i in 0 until 50) repeated = recordKarmaSignal(repeated, "u@r1.example", "down", tEnd)
+        assertEquals(ks, repeated.relays["u@r1.example"]!!.karma)
+
+        val seeded = recordKarmaSignal(RelayPoolState(createdAt = baseNow), "u@r1.example", "uptime", baseNow)
+        val slept = recordKarmaSignal(seeded, "u@r1.example", "down", baseNow + 8 * 60 * 60_000)
+        assertEquals(-40.0 * (KARMA_MAX_ACCRUAL_MS.toDouble() / 3_600_000.0), slept.relays["u@r1.example"]!!.karma)
+
+        for (deadKey in listOf("probe_ok", "canary_ok", "canary_fail", "imap_error", "smtp_error")) {
+            assertNull(KARMA_RATES_PER_HOUR[deadKey])
+            val out = recordKarmaSignal(sparse, "u@r1.example", deadKey, tEnd + 60_000)
+            assertEquals(ks, out.relays["u@r1.example"]!!.karma)
+            assertEquals(tEnd, out.relays["u@r1.example"]!!.lastUpdatedAt)
+            assertNull(recordKarmaSignal(sparse, "u@new.example", deadKey, tEnd + 60_000).relays["u@new.example"])
+        }
+    }
+
+    @Test
+    fun poolOnlineHintTransitionAndSingleActiveGating() {
+        assertFalse(poolOnlineHint(false, 0L, baseNow))
+        assertTrue(poolOnlineHint(true, 0L, baseNow))
+        assertFalse(poolOnlineHint(true, baseNow, baseNow + 5_000))
+        assertTrue(poolOnlineHint(true, baseNow, baseNow + NET_TRANSITION_FREEZE_MS))
+
+        val st = graduatedState(makeRelays(3))
+        val bothDown = makeRelays(
+            3,
+            mapOf(
+                "u@r1.example" to RelayObservation("u@r1.example", true, "down", false, true),
+                "u@r2.example" to RelayObservation("u@r2.example", true, "down", false, false),
+            ),
+        )
+        val tTrans = baseNow + 120_000
+        val during = reconcilePool(
+            st,
+            bothDown,
+            tTrans,
+            online = poolOnlineHint(true, tTrans - 1000, tTrans),
+        )
+        assertTrue(during.offline)
+        assertNull(during.swapped)
+        assertTrue(during.state.relays["u@r1.example"]!!.karma > 0.0)
+
+        val oneActive = reconcilePool(RelayPoolState(createdAt = baseNow), makeRelays(2), baseNow, maxActive = 1).state
+        val singleDown = makeRelays(
+            2,
+            mapOf("u@r1.example" to RelayObservation("u@r1.example", true, "down", false, true)),
+        )
+        val singleFail = reconcilePool(
+            oneActive,
+            singleDown,
+            baseNow + 60_000,
+            online = poolOnlineHint(true, 0L, baseNow + 60_000),
+            maxActive = 1,
+        )
+        assertFalse(singleFail.offline)
+        assertTrue(singleFail.state.relays["u@r1.example"]!!.karma < 0.0)
+
+        val singleOffline = reconcilePool(oneActive, singleDown, baseNow + 60_000, online = false, maxActive = 1)
+        assertTrue(singleOffline.offline)
+        assertEquals(0.0, singleOffline.state.relays["u@r1.example"]!!.karma)
     }
 
     @Test
@@ -77,48 +176,41 @@ class RelayPoolTest {
         assertEquals(listOf("u@r1.example", "u@r2.example"), res.activeAddrs)
     }
 
+    private fun flapObs(r1: RelayObservation? = null, r3: RelayObservation? = null): List<RelayObservation> = makeRelays(
+        3,
+        mapOf(
+            "u@r1.example" to (r1 ?: RelayObservation("u@r1.example", true, "ok", true, true)),
+            "u@r3.example" to (r3 ?: RelayObservation("u@r3.example", false, "ok", true, false)),
+        ),
+    )
+
     @Test
     fun hysteresisAndCooldownPreventFlapping() {
-        val baseRelays = makeRelays(3, mapOf("u@r3.example" to RelayObservation("u@r3.example", false, "ok", true, false)))
-        var st = reconcilePool(RelayPoolState(createdAt = baseNow), baseRelays, baseNow).state
+        var st = reconcilePool(RelayPoolState(createdAt = baseNow), flapObs(), baseNow).state
+        st = reconcilePool(st, flapObs(), baseNow + 60_000).state
+        assertEquals(2, st.relays["u@r3.example"]!!.cleanStreak)
 
-        // Margin 6 < 10 -> no swap
-        st = recordKarmaSignal(st, "u@r1.example", "delayed", baseNow + 1000)
+        st = withKarma(st, "u@r1.example", -6.0)
         val noSwap = reconcilePool(
             st,
-            makeRelays(
-                3,
-                mapOf(
-                    "u@r1.example" to RelayObservation("u@r1.example", true, "degraded", true, true),
-                    "u@r3.example" to RelayObservation("u@r3.example", false, "ok", true, false),
-                ),
-            ),
-            baseNow + 2000,
+            flapObs(r1 = RelayObservation("u@r1.example", true, "degraded", true, true)),
+            baseNow + 61_000,
         )
         assertNull(noSwap.swapped)
 
-        // Margin 16 >= 10 -> swaps r1 -> r3
-        st = recordKarmaSignal(noSwap.state, "u@r1.example", "degraded", baseNow + 3000)
         val swapped = reconcilePool(
-            st,
-            makeRelays(
-                3,
-                mapOf(
-                    "u@r1.example" to RelayObservation("u@r1.example", true, "degraded", true, true),
-                    "u@r3.example" to RelayObservation("u@r3.example", false, "ok", true, false),
-                ),
-            ),
-            baseNow + 4000,
+            withKarma(noSwap.state, "u@r1.example", -30.0),
+            flapObs(r1 = RelayObservation("u@r1.example", true, "degraded", true, true)),
+            baseNow + 62_000,
         )
         assertNotNull(swapped.swapped)
         assertEquals("u@r1.example", swapped.swapped!!.outAddr)
         assertEquals("u@r3.example", swapped.swapped!!.inAddr)
         assertTrue(swapped.swapped!!.draining)
+        assertEquals(listOf("u@r3.example", "u@r2.example"), swapped.activeAddrs)
 
-        // Within cooldown -> blocked
-        val penR3 = recordKarmaSignal(swapped.state, "u@r3.example", "down", baseNow + 10_000)
         val blocked = reconcilePool(
-            penR3,
+            swapped.state,
             makeRelays(
                 3,
                 mapOf(
@@ -126,13 +218,49 @@ class RelayPoolTest {
                     "u@r3.example" to RelayObservation("u@r3.example", true, "down", false, false),
                 ),
             ),
-            baseNow + 30_000,
+            baseNow + 92_000,
         )
         assertNull(blocked.swapped)
 
-        // After drain window -> r1 gets drain_complete disable when still enabled
-        val drained = reconcilePool(
-            swapped.state,
+        val cooledState = withKarma(withKarma(blocked.state, "u@r1.example", 10.0), "u@r3.example", -40.0)
+        val afterCooldown = reconcilePool(
+            cooledState,
+            makeRelays(
+                3,
+                mapOf(
+                    "u@r1.example" to RelayObservation("u@r1.example", true, "ok", true, true),
+                    "u@r3.example" to RelayObservation("u@r3.example", true, "down", false, false),
+                ),
+            ),
+            baseNow + 62_000 + SWAP_COOLDOWN_MS + 1000,
+        )
+        assertNotNull(afterCooldown.swapped)
+        assertEquals("u@r3.example", afterCooldown.swapped!!.outAddr)
+    }
+
+    @Test
+    fun shortDrainWindowOnSwapOut() {
+        val warmObs = makeRelays(3, mapOf("u@r3.example" to RelayObservation("u@r3.example", false, "ok", true, false)))
+        val st = withKarma(graduatedState(warmObs), "u@r1.example", -30.0)
+        val tSwap = baseNow + 62_000
+        val swapRes = reconcilePool(
+            st,
+            makeRelays(
+                3,
+                mapOf(
+                    "u@r1.example" to RelayObservation("u@r1.example", true, "degraded", true, true),
+                    "u@r3.example" to RelayObservation("u@r3.example", false, "ok", true, false),
+                ),
+            ),
+            tSwap,
+        )
+        assertEquals(true, swapRes.swapped?.draining)
+        assertEquals(listOf("u@r1.example"), swapRes.drainingAddrs)
+        assertFalse(swapRes.actions.any { it.addr == "u@r1.example" && it.type == "disable" })
+        assertTrue(swapRes.actions.any { it.addr == "u@r3.example" && it.type == "enable" && it.reason == "failover" })
+
+        val afterDrain = reconcilePool(
+            swapRes.state,
             makeRelays(
                 3,
                 mapOf(
@@ -140,9 +268,28 @@ class RelayPoolTest {
                     "u@r3.example" to RelayObservation("u@r3.example", true, "ok", true, false),
                 ),
             ),
-            baseNow + 4000 + DRAIN_WINDOW_MS + 1,
+            tSwap + DRAIN_WINDOW_MS + 1,
         )
-        assertTrue(drained.actions.any { it.addr == "u@r1.example" && it.type == "disable" && it.reason == "drain_complete" })
+        assertEquals(emptyList(), afterDrain.drainingAddrs)
+        assertEquals(
+            listOf(RelayPoolAction("disable", "u@r1.example", "drain_complete")),
+            afterDrain.actions.filter { it.addr == "u@r1.example" },
+        )
+
+        val st2 = withKarma(graduatedState(warmObs), "u@r1.example", -30.0)
+        val hardSwap = reconcilePool(
+            st2,
+            makeRelays(
+                3,
+                mapOf(
+                    "u@r1.example" to RelayObservation("u@r1.example", true, "down", false, true),
+                    "u@r3.example" to RelayObservation("u@r3.example", false, "ok", true, false),
+                ),
+            ),
+            baseNow + 62_000,
+        )
+        assertEquals(false, hardSwap.swapped?.draining)
+        assertTrue(hardSwap.actions.any { it.addr == "u@r1.example" && it.type == "disable" && it.reason == "failover" })
     }
 
     @Test
@@ -211,6 +358,162 @@ class RelayPoolTest {
         )
         assertEquals(listOf("r2.example", "r4.example"), slice.segments)
         assertEquals(4, slice.standbyCount)
+    }
+
+    @Test
+    fun probationCleanStreakPersistenceAndSwapGating() {
+        val t0 = baseNow
+        val unknownR3 = makeRelays(
+            3,
+            mapOf("u@r3.example" to RelayObservation("u@r3.example", true, null, null, false)),
+        )
+        var st = reconcilePool(RelayPoolState(createdAt = t0), unknownR3, t0).state
+        assertEquals(0, st.relays["u@r3.example"]!!.cleanStreak)
+
+        val legacy = parseRelayPoolState("""{"relays":{"u@r3.example":{"karma":10}}}""")
+        assertEquals(0, legacy.relays["u@r3.example"]!!.cleanStreak)
+        assertEquals(0L, legacy.relays["u@r3.example"]!!.lastCleanAt)
+        val junk = parseRelayPoolState("""{"relays":{"u@r3.example":{"cleanStreak":99,"lastCleanAt":-5}}}""")
+        assertEquals(PROBATION_CLEAN_REQUIRED, junk.relays["u@r3.example"]!!.cleanStreak)
+        assertEquals(0L, junk.relays["u@r3.example"]!!.lastCleanAt)
+
+        val okR3 = makeRelays(3)
+        st = reconcilePool(st, okR3, t0 + 10_000).state
+        assertEquals(1, st.relays["u@r3.example"]!!.cleanStreak)
+        st = reconcilePool(st, okR3, t0 + 20_000).state
+        assertEquals(1, st.relays["u@r3.example"]!!.cleanStreak)
+
+        val round = parseRelayPoolState(serializeRelayPoolState(st))
+        assertEquals(1, round.relays["u@r3.example"]!!.cleanStreak)
+        assertEquals(t0 + 10_000, round.relays["u@r3.example"]!!.lastCleanAt)
+
+        val r1Down = makeRelays(
+            3,
+            mapOf(
+                "u@r1.example" to RelayObservation("u@r1.example", true, "down", false, true),
+                "u@r3.example" to RelayObservation("u@r3.example", true, "ok", true, false),
+            ),
+        )
+        val stillProbation = reconcilePool(withKarma(st, "u@r1.example", -30.0), r1Down, t0 + 25_000)
+        assertNull(stillProbation.swapped)
+        assertFalse("u@r3.example" in stillProbation.activeAddrs)
+
+        val probeFail = makeRelays(
+            3,
+            mapOf("u@r3.example" to RelayObservation("u@r3.example", true, "ok", false, false)),
+        )
+        val reset = reconcilePool(stillProbation.state, probeFail, t0 + 26_000)
+        assertEquals(0, reset.state.relays["u@r3.example"]!!.cleanStreak)
+
+        val afterOneClean = reconcilePool(reset.state, okR3, t0 + 60_000).state
+        assertEquals(1, afterOneClean.relays["u@r3.example"]!!.cleanStreak)
+        val manual = manualPromote(afterOneClean, "u@r3.example", okR3, t0 + 61_000)
+        assertTrue("u@r3.example" in manual.activeAddrs)
+
+        val grad = reconcilePool(
+            stillProbation.state,
+            okR3,
+            t0 + 26_000 + CLEAN_STREAK_MIN_GAP_MS + 1000,
+            allowAutoSwap = false,
+        ).state
+        assertEquals(2, grad.relays["u@r3.example"]!!.cleanStreak)
+        val autoSwap = reconcilePool(
+            withKarma(grad, "u@r1.example", -30.0),
+            r1Down,
+            t0 + 26_000 + CLEAN_STREAK_MIN_GAP_MS + 2000,
+        )
+        assertNotNull(autoSwap.swapped)
+        assertEquals("u@r3.example", autoSwap.swapped!!.inAddr)
+    }
+
+    @Test
+    fun autoSwapRejectsUnknownStateStandby() {
+        val warm = graduatedState(makeRelays(3))
+        val seeded = withKarma(warm, "u@r1.example", -40.0).let {
+            it.copy(relays = it.relays + ("u@r3.example" to it.relays.getValue("u@r3.example").copy(cleanStreak = 2)))
+        }
+        val res = reconcilePool(
+            seeded,
+            makeRelays(
+                3,
+                mapOf(
+                    "u@r1.example" to RelayObservation("u@r1.example", true, "down", false, true),
+                    "u@r3.example" to RelayObservation("u@r3.example", true, null, null, false),
+                ),
+            ),
+            baseNow + 120_000,
+        )
+        assertTrue(res.swapped?.inAddr != "u@r3.example")
+    }
+
+    @Test
+    fun fillTiersRankProvenCleanOverProbationOverUnknownOverDead() {
+        val base = reconcilePool(RelayPoolState(createdAt = baseNow), makeRelays(4), baseNow).state
+        var st = base.copy(
+            activeAddrs = emptyList(),
+            relays = base.relays + mapOf(
+                "u@r1.example" to base.relays.getValue("u@r1.example").copy(karma = 50.0, cleanStreak = 0),
+                "u@r2.example" to base.relays.getValue("u@r2.example").copy(karma = 10.0, cleanStreak = 1, lastCleanAt = baseNow),
+                "u@r4.example" to base.relays.getValue("u@r4.example").copy(karma = -5.0, cleanStreak = 1, lastCleanAt = baseNow),
+            ),
+        )
+        val relays = listOf(
+            RelayObservation("u@r1.example", true, null, null, false),
+            RelayObservation("u@r2.example", true, "ok", true, false),
+            RelayObservation("u@r3.example", true, "down", false, false),
+            RelayObservation("u@r4.example", true, "ok", true, false),
+        )
+        assertEquals(listOf("u@r2.example"), reconcilePool(st, relays, baseNow + 1000, maxActive = 1).activeAddrs)
+
+        st = st.copy(
+            relays = st.relays + ("u@r4.example" to st.relays.getValue("u@r4.example").copy(cleanStreak = 2)),
+        )
+        assertEquals(listOf("u@r4.example"), reconcilePool(st, relays, baseNow + 2000, maxActive = 1).activeAddrs)
+    }
+
+    @Test
+    fun coreKarmaBlendAffectsRankingAndCleanliness() {
+        val parsed = relayKarma("""{"u@a.example":{"s":-800,"n":5},"u@b.example":{"s":500,"n":2},"u@c.example":{"s":"bad","n":9}}""")
+        assertEquals(mapOf("u@a.example" to -800), parsed)
+
+        assertEquals(-30.0, effectiveKarma(RelayPoolEntry(karma = 20.0), RelayObservation("a", coreKarma = -800.0)))
+        assertEquals(20.0, effectiveKarma(RelayPoolEntry(karma = 20.0), RelayObservation("a")))
+        assertFalse(isCleanObservation(RelayObservation("a", true, "ok", true, false, -100.0)))
+        assertTrue(isCleanObservation(RelayObservation("a", true, "ok", true, false, 0.0)))
+        assertTrue(isCleanObservation(RelayObservation("a", true, "ok", true, false)))
+
+        fun relaysFor(r3core: Double, r4core: Double) = makeRelays(
+            4,
+            mapOf(
+                "u@r3.example" to RelayObservation("u@r3.example", false, "ok", true, false, r3core),
+                "u@r4.example" to RelayObservation("u@r4.example", false, "ok", true, false, r4core),
+            ),
+        )
+        var st = reconcilePool(RelayPoolState(createdAt = baseNow), relaysFor(-200.0, 200.0), baseNow).state
+        st = reconcilePool(st, relaysFor(-200.0, 200.0), baseNow + CLEAN_STREAK_MIN_GAP_MS + 1000).state
+        assertEquals(0, st.relays["u@r3.example"]!!.cleanStreak)
+        assertEquals(2, st.relays["u@r4.example"]!!.cleanStreak)
+
+        st = reconcilePool(st, relaysFor(100.0, 600.0), baseNow + 2 * 31_000).state
+        assertEquals(1, st.relays["u@r3.example"]!!.cleanStreak)
+        st = reconcilePool(st, relaysFor(100.0, 600.0), baseNow + 3 * 31_000).state
+        assertEquals(2, st.relays["u@r3.example"]!!.cleanStreak)
+
+        st = withKarma(withKarma(st, "u@r3.example", 30.0), "u@r1.example", -40.0)
+        val res = reconcilePool(
+            st,
+            makeRelays(
+                4,
+                mapOf(
+                    "u@r1.example" to RelayObservation("u@r1.example", true, "down", false, true),
+                    "u@r3.example" to RelayObservation("u@r3.example", false, "ok", true, false, 100.0),
+                    "u@r4.example" to RelayObservation("u@r4.example", false, "ok", true, false, 600.0),
+                ),
+            ),
+            baseNow + 3 * 31_000 + 500,
+        )
+        assertNotNull(res.swapped)
+        assertEquals("u@r4.example", res.swapped!!.inAddr)
     }
 
     @Test

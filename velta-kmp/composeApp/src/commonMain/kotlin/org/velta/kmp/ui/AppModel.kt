@@ -35,6 +35,7 @@ import org.velta.kmp.core.VeltaCore
 import org.velta.kmp.core.formatStorageBytes
 import org.velta.kmp.core.importedAddrMatches
 import org.velta.kmp.core.parseStorageMode
+import org.velta.kmp.core.relayKarma
 import org.velta.kmp.core.resolvedStorageMode
 import org.velta.kmp.core.showStorageConvert
 import org.velta.kmp.core.showStorageDelete
@@ -4027,6 +4028,8 @@ class AppModel(
         val cards = relays
         if (cards.isEmpty()) return
         val now = wallClockMillis()
+        val online = poolOnlineHint(networkAvailable, lastNetTransitionAt, now)
+        val karmaByAddr = runCatching { relayKarma(veltaCore.getConfig(id, "ui.velta.karma")) }.getOrDefault(emptyMap())
         val segByDomain = parse.segs.associateBy { relayDomainOf(it.domain) }
         val obs = cards.map { card ->
             val dom = relayDomainOf(card.addr)
@@ -4039,22 +4042,12 @@ class AppModel(
                 state = effState,
                 probeOk = probe?.ok,
                 sending = card.sending,
+                coreKarma = karmaByAddr.entries.firstOrNull { it.key.equals(card.addr, ignoreCase = true) }?.value?.toDouble(),
             )
         }
-        var poolSt = loadRelayPoolState(id)
-        val activeSet = poolSt.activeAddrs.toSet()
-        val activeObs = obs.filter { normRelayAddr(it.addr) in activeSet }
-        val allActiveFailing = activeObs.size >= 2 && activeObs.all {
-            it.state == "down" || it.state == "offline" || it.state == "unreachable" || it.probeOk == false
-        }
-        for (o in activeObs) {
-            if (o.state == "ok" && o.probeOk != false) {
-                poolSt = recordKarmaSignal(poolSt, o.addr, "uptime", now, online = true, allActiveFailing = allActiveFailing)
-            } else if (o.state in setOf("degraded", "unreachable", "offline", "down", "delayed")) {
-                poolSt = recordKarmaSignal(poolSt, o.addr, o.state!!, now, online = true, allActiveFailing = allActiveFailing)
-            }
-        }
-        val res = reconcilePool(poolSt, obs, now)
+        // reconcilePool integrates level karma rates and probation streaks
+        // under offline gating; send_ok arrives via SmtpMessageSent below.
+        val res = reconcilePool(loadRelayPoolState(id), obs, now, online = online)
         saveRelayPoolState(id, res.state)
         relayActiveAddrs = res.activeAddrs
         relayStandbyAddrs = res.standbyAddrs
@@ -4635,10 +4628,31 @@ class AppModel(
 
     private var lastMaybeNetworkMs = 0L
 
+    @Volatile
+    private var networkAvailable: Boolean = true
+
+    @Volatile
+    private var lastNetTransitionAt: Long = 0L
+
+    private fun notePoolSendOk() {
+        val id = accountId ?: return
+        val now = wallClockMillis()
+        val via = synchronized(reloadLock) { smtpVia }
+        val target = relays.firstOrNull { via != null && normRelayAddr(it.addr) == normRelayAddr(via) }?.addr
+            ?: relays.firstOrNull { via != null && relayDomainOf(it.addr) == relayDomainOf(via) }?.addr
+            ?: relays.firstOrNull { it.sending }?.addr
+            ?: accountAddr
+            ?: return
+        saveRelayPoolState(id, recordKarmaSignal(loadRelayPoolState(id), target, "send_ok", now, online = networkAvailable))
+    }
+
     /** Platform network callback (stable CoreService → kick_maybe_network):
-     *  a network came up → nudge the core to reconnect now, at most every 3 s. */
+     *  a network came up → nudge the core to reconnect now, at most every 3 s.
+     *  Also feeds pool online/offline and transition-freeze hints. */
     fun onNetworkAvailable(available: Boolean) {
         val now = wallClockMillis()
+        networkAvailable = available
+        lastNetTransitionAt = now
         if (!maybeNetworkDue(available, connected, now, lastMaybeNetworkMs)) return
         lastMaybeNetworkMs = now
         val veltaCore = core ?: return
@@ -8471,6 +8485,7 @@ class AppModel(
         }
         when (event.kind) {
             "ConnectivityChanged" -> if (forCurrent) refreshRelayLine()
+            "SmtpMessageSent" -> if (forCurrent) notePoolSendOk()
             "IncomingCall", "OutgoingCallAccepted", "IncomingCallAccepted", "CallEnded" ->
                 if (forCurrent) dispatchCallEvent(event)
             "WebxdcRealtimeData" -> if (forCurrent && webxdcRealtimeSink != null) {
