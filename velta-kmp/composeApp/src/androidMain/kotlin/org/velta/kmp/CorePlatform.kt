@@ -84,6 +84,10 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
         else org.velta.kmp.ui.BlobUnseal.wipeScratch()
     }
 
+    override fun wipeUnsealedMediaCache() {
+        org.velta.kmp.ui.BlobUnseal.wipeMediaCaches()
+    }
+
     override fun loopAvailable(): Boolean = RpcShim.available && RpcShim.loopLinked()
 
     override fun openLoop(accountsDir: String): RpcTransport? {

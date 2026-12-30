@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { rememberDock, forgetDock, forgetDockMsg, dockFor, clearDocks } from "../app/js/webxdc-dock.js";
 import { installChatViewGlobals, installFakeDocument } from "./helpers/fake-dom.mjs";
+import { P, svg } from "../app/js/icons.js";
 
 installChatViewGlobals();
 installFakeDocument();
@@ -102,6 +103,26 @@ test("restoreDock aborts when the chat is left while checking the message", asyn
     document.createElement = origCE;
     delete globalThis.window.__TAURI__;
   }
+});
+
+test("panel header buttons and icons match their current action labels", () => {
+  const mgr = src("app/js/webxdc-manager.js");
+  const css = src("app/css/main.css");
+  assert.doesNotMatch(mgr, /⤢|⤡/, "no tiny text-glyph expand icons (read as external link)");
+  assert.doesNotMatch(css, /\.webxdc-expand span/, "no obsolete text-glyph sizing rule");
+  assert.match(mgr, /\$\{svg\(P\.maximize\)\}/, "expand button mounts maximize SVG");
+  assert.match(mgr, /b\.innerHTML = svg\(on \? P\.minimize : P\.maximize\)/, "expanded button swaps to shrink-to-panel SVG");
+  assert.match(mgr, /pin\.hidden = active\.docked \|\| active\.chatId == null/, "pin button only shows while unpinned (Pin app action)");
+  assert.match(mgr, /pin\.innerHTML = svg\(P\.pin\)/, "pin button uses plain pin icon, never a fullscreen icon");
+  assert.match(mgr, /collapse\.hidden = !active\.docked \|\| isWebxdcExpanded\(\)/, "body-collapse chevron only shows on docked panel");
+  assert.match(mgr, /collapse\.innerHTML = svg\(collapsed \? P\.chevronUp : P\.chevronDown\)/, "show app flips chevron up");
+  assert.match(mgr, /active\.wrap\.classList\.remove\("webxdc-collapsed"\);\s*applyExpanded\(true\)/, "expanding clears collapsed body so app frame is visible");
+  assert.equal(P.unpin, undefined, "no dead unpin glyph left behind");
+  for (const k of ["pin", "chevronUp", "chevronDown", "maximize", "minimize"]) {
+    assert.ok(P[k] && svg(P[k]).includes("<svg"), `P.${k} is a canonical house icon`);
+  }
+  assert.notEqual(P.chevronUp, P.chevronDown);
+  assert.notEqual(P.minimize, P.maximize);
 });
 
 test("pin mounts once under the chat header and does not move the frame", () => {

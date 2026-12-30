@@ -5,14 +5,8 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.runBlocking
 import org.velta.kmp.ui.AppModel
@@ -30,33 +24,34 @@ import org.velta.kmp.ui.AppModel
 @Composable
 actual fun WebxdcScreen(model: AppModel, screen: AppModel.Screen.Webxdc) {
     PlatformBackHandler { model.closeWebxdc() }
-    val context = LocalContext.current
     // One origin per app instance (account + message): storage is not shared.
     val host = remember(screen.msgId) { webxdcHost(model.callAccountId() ?: 0L, screen.msgId) }
-    AndroidView(
-        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                configureWebxdc(this, model, screen.msgId, host)
-                model.webxdcRealtimeSink = { dataMsgId, data ->
-                    if (dataMsgId == screen.msgId) {
-                        post {
-                            evaluateJavascript(
-                                "window.webxdc && window.webxdc._onRealtimeData(" + data.joinToString(",") + ")",
-                                null,
-                            )
+    WebxdcScaffold(model, screen) { contentModifier ->
+        AndroidView(
+            modifier = contentModifier,
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    configureWebxdc(this, model, screen.msgId, host)
+                    model.webxdcRealtimeSink = { dataMsgId, data ->
+                        if (dataMsgId == screen.msgId) {
+                            post {
+                                evaluateJavascript(
+                                    "window.webxdc && window.webxdc._onRealtimeData(" + data.joinToString(",") + ")",
+                                    null,
+                                )
+                            }
                         }
                     }
+                    loadUrl("https://$host/")
                 }
-                loadUrl("https://$host/")
-            }
-        },
-        onRelease = {
-            model.webxdcRealtimeSink = null
-            model.webxdcJoined = false
-            it.destroy()
-        },
-    )
+            },
+            onRelease = {
+                model.webxdcRealtimeSink = null
+                model.webxdcJoined = false
+                it.destroy()
+            },
+        )
+    }
 }
 
     private const val INJECTED_API = """

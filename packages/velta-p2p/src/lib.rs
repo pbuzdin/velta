@@ -829,6 +829,22 @@ fn mime_for(name: &str) -> String {
 }
 
 /// `name`, `name (1)`, `name (2)`, … — never overwrite an existing blob.
+/// On-disk finished blob name. The `f-` prefix marks a finished file to the
+/// startup sweep, but `sanitize_name` allows 80 CHARS (up to 240 UTF-8 bytes
+/// for CJK) and `f-<id>_` adds up to ~67 bytes — over ext4/f2fs's 255-byte
+/// NAME_MAX. Cap the whole component to 235 bytes on a UTF-8 char boundary,
+/// leaving 20 bytes for `unique_path`'s `" (999)"` / `"-<millis>"` suffix.
+fn transfer_disk_name(id: &str, safe_name: &str) -> String {
+    let prefix = format!("f-{id}_");
+    let budget = 235usize.saturating_sub(prefix.len());
+    let mut end = safe_name.len().min(budget);
+    while !safe_name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let body = if end == 0 { "file.bin" } else { &safe_name[..end] };
+    format!("{prefix}{body}")
+}
+
 fn unique_path(dir: &std::path::Path, name: &str) -> PathBuf {
     let stem = std::path::Path::new(name)
         .file_stem()
@@ -2866,7 +2882,7 @@ impl P2p {
         // finished blob look like a staging partial at startup sweep.
         let final_path = {
             let _naming = self.rx_naming.lock().unwrap();
-            let final_path = unique_path(&t.dir, &format!("f-{id}_{}", t.name));
+            let final_path = unique_path(&t.dir, &transfer_disk_name(&id, &t.name));
             if std::fs::rename(&t.partial, &final_path).is_err() {
                 drop(_naming);
                 self.rx_finishing.lock().unwrap().remove(&(node_id, id.clone()));
@@ -5442,7 +5458,7 @@ impl P2p {
                     }));
                     return;
                 }
-                let final_path = unique_path(&t.dir, &format!("f-{id}_{}", t.name));
+                let final_path = unique_path(&t.dir, &transfer_disk_name(&id, &t.name));
                 if std::fs::rename(&t.partial, &final_path).is_err() {
                     let _ = std::fs::remove_file(&t.partial);
                     return;
@@ -9750,4 +9766,26 @@ mod tests {
         assert!(!drain(&mut rb).iter().any(|f| matches!(f, Frame::GroupFileEnd { .. })));
     }
 
+    #[test]
+    fn transfer_disk_name_stays_under_name_max_for_long_cjk_names() {
+        let id64 = "a".repeat(64);
+        let cjk = "界".repeat(80);
+        let safe = sanitize_name(&cjk);
+        assert_eq!(safe.len(), 240);
+        let disk = transfer_disk_name(&id64, &safe);
+        assert!(disk.len() <= 235, "budget respected: {} bytes", disk.len());
+        assert!(disk.starts_with(&format!("f-{id64}_")));
+        assert!(!is_partial_file_name(&disk));
+
+        // "id" prefix is 5 bytes: 235 - 5 = 230 B budget. 100 ASCII + 43*3=129 B of
+        // 日 fits (229 B body); the 231st byte would split a codepoint.
+        let mixed = format!("{}{}", "a".repeat(100), "日".repeat(60));
+        let d2 = transfer_disk_name("id", &mixed);
+        assert_eq!(d2.len(), 5 + 229);
+        assert!(d2.ends_with('日'));
+
+        // Even unique_path's fallback -<13-digit-millis> suffix stays < 255 B.
+        assert!(disk.len() + 20 <= 255);
+        assert_eq!(transfer_disk_name("abc", "photo.jpg"), "f-abc_photo.jpg");
+    }
 }

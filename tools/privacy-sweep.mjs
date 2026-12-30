@@ -6,7 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
-const LEAK_RE = /aeza|95\.181\.162\.170|\ba7\b|buro\\?\.dev/;
+const LEAK_RE = /aeza|95\.181\.162\.170|\ba7\b|buro\\?\.dev/i;
 
 // Only the exact lines that quote the rule by design are exempt — not whole
 // files, so arbitrary identifiers in AGENTS.md prose or sweep source code
@@ -22,20 +22,36 @@ export function isAllowedRuleLine(file, text) {
 
 export function findLeaksInDiff(diff) {
   const hits = [];
+  const lines = diff.split("\n");
   let file = null;
   let newLine = 0;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("+++ ")) {
+  let inHunk = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      file = null;
+      continue;
+    }
+    // Inside a hunk, --- / +++ lines are content whose payload starts with -- / ++.
+    // The --- a/ +++ b/ pair also ends a hunk for header-only fixture diffs.
+    if (inHunk && line.startsWith("--- a/") && (lines[i + 1] || "").startsWith("+++ b/")) {
+      inHunk = false;
+      continue;
+    }
+    if (!inHunk && line.startsWith("--- ")) continue;
+    if (!inHunk && line.startsWith("+++ ")) {
       const p = line.slice(4);
       file = p.startsWith("b/") ? p.slice(2) : p === "/dev/null" ? null : p;
       continue;
     }
     if (line.startsWith("@@")) {
+      inHunk = true;
       const m = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
       if (m) newLine = Number(m[1]);
       continue;
     }
-    if (!file) continue;
+    if (!file || !inHunk) continue;
     if (line.startsWith("+")) {
       const text = line.slice(1);
       if (!isAllowedRuleLine(file, text) && LEAK_RE.test(text)) hits.push({ file, line: newLine, text });

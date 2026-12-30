@@ -618,8 +618,12 @@ default), `sec` (random per-ticket secret).
 - `identity.key` is sealed under the at-rest key, or 0600 without one.
   Sealed `identity.key`/`offers.json` are never overwritten keyless: while
   session-locked (`store_seal::set_app_locked` syncs `velta_xfer::set_app_locked`)
-  endpoint start/fetch/offer/writes refuse, and read/decode/parse errors on
-  `identity.key`/`offers.json` fail closed instead of regenerating or resetting.
+  endpoint start/fetch/offer/writes refuse, and keyless read/decode/parse
+  errors fail closed with files untouched. When a session key IS present and
+  unlocked, an `identity.key` that still fails read/decrypt/decode or an
+  `offers.json` that fails read/decrypt/parse is moved aside to a free
+  `.corrupt[.N]` sibling (original bytes kept) and a fresh key / empty offer
+  map replaces it so Dash is not disabled permanently by stale-key state.
 - Tauri commands: `xfer_offer`, `xfer_fetch`, `xfer_withdraw`,
   `xfer_status`, `xfer_health`, `xfer_file_size`. Progress arrives as the `xfer-progress` event.
 

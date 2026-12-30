@@ -239,7 +239,10 @@ KEEP:
   `fs:allow-write-file` at `$APPLOCALDATA/uploads/*` ONLY. Never `fs:default`,
   recursive app-data or `*-all` scopes. Reads via `allow_picked_path` with
   `picked::user_pick` evidence; writes via `resolve_upload_path` basename under
-  `AppLocalData/uploads/`. `picked::check` gates AppLocalData via `local_media_allowed` BEFORE any plain cache base (Windows `app_cache_dir` == `app_local_data_dir`). `transport.js` `window.VeltaBridge` probe is dead.
+  `AppLocalData/uploads/`. `picked::check` (non-plugin commands) applies ONLY
+  `local_media_allowed` inside `AppLocalData` — cache/temp/pick evidence count
+  only outside it (Windows `app_cache_dir()` == `app_local_data_dir()`).
+  `transport.js` `window.VeltaBridge` probe is dead.
 
 ### 4.3.4 No Material Components in the APK (`veltaKeepMaterial`)
 
@@ -393,7 +396,7 @@ Full original §6.2 bullets verbatim in [docs/agents/frontend-map.md](docs/agent
   `docs/native-elements.md`; new shortcuts via registry plan in
   `docs/accessibility-and-keybindings.md` (no ad-hoc `keydown`), Enter ignores
   IME composition (`isComposing`).
-- Icons: inline strings in `P`/`ICON` (`app/js/icons.js`, **90** canonical glyphs;
+- Icons: inline strings in `P`/`ICON` (`app/js/icons.js`, **93** canonical glyphs;
   `VeltaIcons.kt` generated via `gen-kmp-icons.mjs`). Pruned aliases test-banned —
   full replacement map in `frontend-map.md` `icons.js` entry. `LOOP_SVG`/`DASH_SVG`
   filled brand marks outside `P` via `hydrateIcons`; drawer icons pure outline;

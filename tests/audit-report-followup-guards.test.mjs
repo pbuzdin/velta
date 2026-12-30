@@ -36,7 +36,8 @@ test("KMP background Dash sends and Ask-for-email never overwrite drafts via set
 test("KMP HtmlScreen unseals attachment path via BlobUnseal instead of reading raw ciphertext", () => {
   const html = kmp("androidMain/kotlin/org/velta/kmp/HtmlScreen.android.kt");
   const effect = fnBody(html, "LaunchedEffect(screen.path, screen.html, dark)");
-  assert.match(effect, /BlobUnseal\.cachedFile\(path\)/);
+  // #1136 reads via BlobUnseal.readText (unseals through cachedFile), never raw bytes.
+  assert.match(effect, /BlobUnseal\.readText\(path\)/);
   assert.doesNotMatch(effect, /File\(path\)\.readText\(\)/, "raw File(path).readText read VLTA ciphertext");
 });
 

@@ -6,6 +6,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.velta.kmp.core.MessageObject
 import org.velta.kmp.core.MessageQuote
+import org.velta.kmp.ui.fragmentQuotePrefix
 import org.velta.kmp.ui.replyCountFor
 import org.velta.kmp.ui.replyRpcMissing
 import org.velta.kmp.ui.sendQuotePlan
@@ -61,6 +62,14 @@ class ThreadRulesTest {
         assertEquals(9L to 7L, sendQuotePlan(7, 9))
         assertEquals(7L to 7L, sendQuotePlan(7, 7))
         assertEquals(9L to null, sendQuotePlan(null, 9))
+    }
+
+    @Test
+    fun fragmentQuotePrefixFormatsBlockquoteLines() {
+        assertEquals("", fragmentQuotePrefix(null))
+        assertEquals("", fragmentQuotePrefix("  \n "))
+        assertEquals("> first\n> second\n\n", fragmentQuotePrefix("  first  \nsecond  "))
+        assertEquals("> one\n> \n> three\n\n", fragmentQuotePrefix("one\n   \nthree"))
     }
 
     @Test

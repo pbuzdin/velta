@@ -254,10 +254,20 @@ fun App(model: AppModel) {
                         }
                     }
                     AppModel.Screen.Login -> WelcomeScreen(model)
-                    // One branch for both: the list keeps its composition across
-                    // a swipe-back commit (no fresh list frame, no blink).
-                    AppModel.Screen.ChatList, is AppModel.Screen.Chat ->
-                        ChatStack(model, current as? AppModel.Screen.Chat)
+                    // One branch for ChatList, Chat and Webxdc: the list keeps its
+                    // composition across a swipe-back commit and ChatStack keeps
+                    // its LazyListState under an open app (no jump to top on close).
+                    AppModel.Screen.ChatList, is AppModel.Screen.Chat, is AppModel.Screen.Webxdc -> {
+                        Box(Modifier.fillMaxSize()) {
+                            val stackChat = when (val s = current) {
+                                is AppModel.Screen.Chat -> s
+                                is AppModel.Screen.Webxdc -> s.back
+                                else -> null
+                            }
+                            ChatStack(model, stackChat, backEnabled = current !is AppModel.Screen.Webxdc)
+                            if (current is AppModel.Screen.Webxdc) WebxdcScreen(model, current)
+                        }
+                    }
                     AppModel.Screen.Relays -> RelaysScreen(model)
                     AppModel.Screen.Settings -> SettingsScreen(model)
                     AppModel.Screen.Storage -> StorageScreen(model)
@@ -265,7 +275,6 @@ fun App(model: AppModel) {
                     AppModel.Screen.Accounts -> AccountsScreen(model)
                     AppModel.Screen.Join -> JoinScreen(model)
                     is AppModel.Screen.Profile -> ProfileScreen(model, current)
-                    is AppModel.Screen.Webxdc -> WebxdcScreen(model, current)
                     is AppModel.Screen.Html -> HtmlScreen(model, current)
                     is AppModel.Screen.LoopChat -> LoopChatScreen(model, current)
                 }
@@ -3900,7 +3909,7 @@ private fun RelayFlag(letter: String, on: Boolean?) {
  * web swipe gesture is mobile-only), and system BACK still closes the chat.
  */
 @Composable
-private fun ChatStack(model: AppModel, chat: AppModel.Screen.Chat?) {
+private fun ChatStack(model: AppModel, chat: AppModel.Screen.Chat?, backEnabled: Boolean = true) {
     // A new SwipeOffset (at 0) per open chat; after the commit the old one is
     // simply dropped with the chat, never reset to 0 while the chat shows.
     val back = remember(chat?.chatId) { SwipeOffset() }
@@ -3914,7 +3923,7 @@ private fun ChatStack(model: AppModel, chat: AppModel.Screen.Chat?) {
                     ChatListScreen(model, peek = false)
                 }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    if (chat == null) NoChatPane() else ChatBackHost(model, chat, back, widthPx, fancy, wide = true)
+                    if (chat == null) NoChatPane() else ChatBackHost(model, chat, back, widthPx, fancy, wide = true, backEnabled = backEnabled)
                 }
             }
             return@BoxWithConstraints
@@ -3931,7 +3940,7 @@ private fun ChatStack(model: AppModel, chat: AppModel.Screen.Chat?) {
                 },
             ) { ChatListScreen(model, peek = chatOpen) }
         }
-        if (chat != null) ChatBackHost(model, chat, back, widthPx, fancy)
+        if (chat != null) ChatBackHost(model, chat, back, widthPx, fancy, backEnabled = backEnabled)
     }
 }
 
@@ -3966,6 +3975,7 @@ private fun ChatBackHost(
     widthPx: Float,
     fancy: Boolean,
     wide: Boolean = false,
+    backEnabled: Boolean = true,
 ) {
     // Swipe-back host (#334): the chat slides with the finger (or the
     // Android 14+ predictive back progress) while the chat list peeks
@@ -3991,6 +4001,7 @@ private fun ChatBackHost(
     val onCommit = remember(commitBack) { { commitBack(null) } }
     val peeking by remember(back) { derivedStateOf { back.value != 0f } }
     PlatformPredictiveBackHandler(
+        enabled = backEnabled,
         onProgress = { p, fromLeft -> if (!wide) back.snapTo(if (fancy) predictiveOffset(p, widthPx, fromLeft) else 0f) },
         onCancel = { if (!wide) back.settle(scope, 0f, fancy) },
         onBack = commitBack,
@@ -6276,7 +6287,19 @@ private fun MessageBubble(
                         "Audio", "Voice" -> AudioBubble(model, message, tokens)
                         // Web .msg-file: 44px accent circle + name + size; a tap opens it.
                         "File" -> Box(Modifier.tapOpens { model.openMessageFile(message) }) { FileCard(message, tokens) }
-                        "Webxdc" -> Box(Modifier.tapOpens { model.openWebxdc(message.id, message.fileName ?: message.viewType) }) { FileCard(message, tokens) }
+                        "Webxdc" -> {
+                            val meta = model.webxdcMeta[message.id]
+                            LaunchedEffect(message.id, model.callAccountId()) { model.loadWebxdcMeta(message.id) }
+                            val title = webxdcAppTitle(meta?.name, message.fileName, L.t("Webxdc app"))
+                            Box(Modifier.tapOpens { model.openWebxdc(message.id, title) }) {
+                                WebxdcCard(
+                                    meta?.iconDataUrl,
+                                    title,
+                                    message.fileBytes?.takeIf { it > 0 }?.let { formatBytes(it) },
+                                    tokens,
+                                )
+                            }
+                        }
                         else -> {}
                     }
                     val dashCard = remember(message.id, message.text) { parseFileCard(message.text) }
@@ -7069,6 +7092,27 @@ private fun DashOfferRow(
             } else if (showActions && !engineUp && !outgoing) {
                 TextButton(onClick = openLink) { Text(L.t("Open link")) }
             }
+        }
+    }
+}
+
+/** Webxdc bubble: manifest icon + app name, falling back to the accent glyph and stripped filename. */
+@Composable
+private fun WebxdcCard(
+    iconDataUrl: String?,
+    title: String,
+    sub: String?,
+    tokens: VeltaTokens,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.widthIn(min = 210.dp),
+    ) {
+        WebxdcIcon(iconDataUrl, size = 44.dp, iconSize = 22.dp)
+        Column(Modifier.weight(1f, fill = false)) {
+            Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = tokens.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            sub?.let { Text(it, fontSize = 12.5.sp, color = tokens.textDim) }
         }
     }
 }

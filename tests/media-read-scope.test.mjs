@@ -24,21 +24,18 @@ test("scoped_accounts_path restricts reads to media subdirectories (media_rel_al
 
 test("picked::check does not treat the whole AppLocalData root as user-picked evidence", () => {
   const body = fnBody(picked, "pub fn check<R: tauri::Runtime>(");
-  assert.match(body, /path_allowed_without_pick\(/, "check delegates non-pick paths to the pure AppLocalData-first gate");
+  assert.match(body, /path_allowed_without_pick\(/, "check delegates to pure media/scope decision");
+  assert.match(body, /outside_app_data\(path,[\s\S]*user_pick\(app,/, "user_pick consulted only outside AppLocalData");
   assert.doesNotMatch(
     body,
     /bases\.push\(d\);\s*\}\s*if\s*let\s*Ok\(d\)\s*=\s*app\.path\(\)\.app_cache_dir/,
     "old shape pushed app_local_data_dir straight into is_within bases"
   );
-  assert.match(body, /user_pick\(app,/, "dialog/open-with pick evidence still accepted");
-
-  const gate = fnBody(picked, "fn path_allowed_without_pick(");
-  assert.match(gate, /local_media_allowed\(path, local\)/, "AppLocalData passes only via media-only gate");
-  const appDataRefuse = gate.indexOf("is_within(path, &local_bases)");
-  const plainBasesAllow = gate.indexOf("is_within(path, plain_bases)");
-  assert.ok(appDataRefuse > 0 && plainBasesAllow > appDataRefuse,
-    "AppLocalData refusal precedes plain cache match so Windows cache==AppLocalData cannot admit dbkey.wrap");
-  assert.match(picked, /fn overlapping_cache_and_local_data_never_passes_key_wraps\(/);
+  const helper = fnBody(picked, "fn path_allowed_without_pick(");
+  assert.match(helper, /local_media_allowed\(/, "internal AppLocalData passes must go through the media-only check");
+  const localBranch = helper.indexOf("outside_app_data(path, local_data)");
+  const plainBases = helper.indexOf("is_within(path, plain_bases)");
+  assert.ok(localBranch >= 0 && plainBases > localBranch, "AppLocalData media-only branch returns before plain bases");
 });
 
 test("media_rel_allowed refuses key wraps, accounts.toml and databases directly under accounts root", () => {
