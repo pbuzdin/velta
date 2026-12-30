@@ -38,6 +38,16 @@ test("PendingIntent is immutable and updatable", () => {
   assert.match(service, /import android\.app\.PendingIntent/);
 });
 
+test("the sync card lives in its own group summary, apart from message bundles", () => {
+  const builder = service.slice(service.indexOf("private fun buildNotification"), service.indexOf("private fun startForegroundCompat"));
+  assert.match(builder, /\.setGroup\(SYNC_GROUP\)/, "sync card has its own group");
+  assert.match(builder, /\.setGroupSummary\(true\)/, "sync card is its own summary, never a bundle child");
+  assert.match(service, /SYNC_GROUP = "velta-sync"/);
+  assert.doesNotMatch(builder, /velta-msg\./, "sync group never shares the message group key");
+  const notif = strip(readFileSync(new URL("java/org/velta/Notifications.kt", dir), "utf8"));
+  assert.match(notif, /setGroup\("velta-msg\."/, "message cards still group per account separately");
+});
+
 test("MainActivity is singleTask (a tap reuses the running task) and is the launcher activity", () => {
   const act = manifest.slice(manifest.indexOf('android:name=".MainActivity"') - 400, manifest.indexOf("</activity>"));
   assert.match(act, /android:launchMode="singleTask"/);
