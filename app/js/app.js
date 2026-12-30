@@ -8575,11 +8575,14 @@ const relayDetailsHtml = (meta, scoreVm, pushKnown = false) => {
   }
   const chips = relayCapabilityItems(meta, pushKnown).filter(it => it.on === true)
     .map(it => `<span class="relay-cap-chip">${escapeHtml(CAP_LABELS[it.key] || it.key)}</span>`).join("");
-  if (chips) {
-    lines.push(`<div class="relay-caps"><span>${escapeHtml(t("Features"))}</span>${chips}<span class="relay-cap-chip" data-flag-w hidden>${escapeHtml(CAP_LABELS.web)}</span></div>`);
-  }
-  if (!lines.length) return "";
-  return `<details class="relay-info"><summary>${escapeHtml(t("Details"))}</summary><div class="relay-info-body">${lines.join("")}</div></details>`;
+  // Always emit the hidden Web tunnel chip so the C3 probe finds it even when
+  // the relay advertised none of calls / iroh / push / IDLE. With no other
+  // chips the Features row stays hidden until the probe confirms endpoints.
+  lines.push(`<div class="relay-caps"${chips ? "" : " hidden"}><span>${escapeHtml(t("Features"))}</span>${chips}<span class="relay-cap-chip" data-flag-w hidden>${escapeHtml(CAP_LABELS.web)}</span></div>`);
+  // Nothing visible yet (only the hidden Web chip): keep the whole Details
+  // disclosure hidden so no empty box shows; the probe unhides it on success.
+  const pendingWebOnly = !chips && lines.length === 1;
+  return `<details class="relay-info"${pendingWebOnly ? " hidden" : ""}><summary>${escapeHtml(t("Details"))}</summary><div class="relay-info-body">${lines.join("")}</div></details>`;
 };
 
 const relayQuotaHtml = (quotaText) => {
@@ -8873,6 +8876,12 @@ async function openRelaysModal() {
           if (ok && wEl.isConnected && accountIsCurrent(epoch)) {
             wEl.hidden = false;
             wEl.classList.add("on");
+            // Reveal the Features row and the Details disclosure when the Web
+            // chip was their only (hidden) content.
+            const capsEl = wEl.closest(".relay-caps");
+            if (capsEl) capsEl.hidden = false;
+            const infoEl = wEl.closest("details.relay-info");
+            if (infoEl) infoEl.hidden = false;
           }
         });
       }
