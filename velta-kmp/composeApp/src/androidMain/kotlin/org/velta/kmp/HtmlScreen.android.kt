@@ -29,7 +29,7 @@ internal actual fun HtmlBody(model: AppModel, screen: AppModel.Screen.Html, modi
     LaunchedEffect(screen.path, screen.html, dark) {
         val raw = screen.path?.let { path ->
             withContext(Dispatchers.IO) {
-                runCatching { java.io.File(path).readText() }.getOrNull()
+                BlobUnseal.readText(path)
             }
         } ?: screen.html
         if (model.screen != screen) return@LaunchedEffect
