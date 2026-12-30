@@ -71,6 +71,13 @@ fun threadOrigLine(name: String, text: String, fileName: String?): String {
 fun sendQuotePlan(threadParentId: Long?, replyToId: Long?): Pair<Long?, Long?> =
     replyToId to threadParentId
 
+/** chat-view.js `_takeQuote`: a selected fragment becomes "> " lines plus a blank line, not a core quote id. */
+fun fragmentQuotePrefix(fragment: String?): String {
+    val trimmed = fragment?.trim().orEmpty()
+    if (trimmed.isEmpty()) return ""
+    return trimmed.split("\n").joinToString("\n", postfix = "\n\n") { "> " + it.trimEnd() }
+}
+
 /** JSON-RPC -32601 / "not found": this core has no reply queries. Permanent. */
 fun replyRpcMissing(t: Throwable): Boolean {
     val msg = t.message ?: return false

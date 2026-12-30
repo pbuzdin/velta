@@ -6,12 +6,22 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.velta.kmp.core.CorePlatform
 import org.velta.kmp.core.MessageObject
 import org.velta.kmp.core.RpcTransport
 import org.velta.kmp.ui.AppModel
+import org.velta.kmp.ui.DashFetchUi
 import org.velta.kmp.ui.OpenScroll
+import org.velta.kmp.ui.resendRequestText
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -285,6 +295,182 @@ class SendFlowTest {
             withTimeout(10_000) {
                 while (transport.requests.none { "\"send_reaction\"" in it && "[1,34,[]]" in it }) yield()
             }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private fun twoChatScript(extra: Map<String, String> = emptyMap()) = mapOf(
+        "get_system_info" to """{"deltachat_core_version":"v2.66.0"}""",
+        "get_all_account_ids" to "[1]",
+        "get_selected_account_id" to "1",
+        "get_account_info" to """{"id":1,"addr":"demo@example.org","isConfigured":true}""",
+        "select_account" to "null",
+        "start_io_for_all_accounts" to "null",
+        "get_chatlist_entries" to "[5,6]",
+        "get_chatlist_items_by_entries" to
+            """{"5":{"kind":"ChatListItem","id":5,"name":"Chat Five","summaryText2":"x","lastUpdated":2,"freshMessageCounter":0},"6":{"kind":"ChatListItem","id":6,"name":"Chat Six","summaryText2":"y","lastUpdated":1,"freshMessageCounter":0}}""",
+        "get_message_ids" to "[]",
+        "get_draft" to "null",
+        "marknoticed_chat" to "null",
+        "set_chat_visibility" to "null",
+    ) + extra
+
+    private suspend fun connectChatById(model: AppModel, chatId: Long) {
+        model.connect()
+        withTimeout(10_000) { while (model.screen != AppModel.Screen.ChatList) yield() }
+        openChatById(model, chatId)
+    }
+
+    private suspend fun openChatById(model: AppModel, chatId: Long) {
+        withTimeout(10_000) { while (model.chats.none { it.id == chatId }) yield() }
+        model.openChat(model.chats.first { it.id == chatId })
+        withTimeout(10_000) {
+            while ((model.screen as? AppModel.Screen.Chat)?.chatId != chatId) yield()
+        }
+    }
+
+    private suspend fun awaitSendDone(model: AppModel, transport: ScriptedRpcTransport) {
+        withTimeoutOrNull(10_000) { while (model.sending) yield() }
+            ?: error("send did not finish; screen=${model.screen}, requests=${transport.requests.takeLast(15)}")
+    }
+
+    private fun paramsOf(line: String) = Json.parseToJsonElement(line).jsonObject["params"]!!.jsonArray
+
+    @Test
+    fun fragmentReplySendsQuotePrefixWithoutCoreQuoteId() = runBlocking {
+        val transport = ScriptedRpcTransport(
+            twoChatScript(mapOf("misc_set_draft" to "null", "misc_send_draft" to "null")),
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(scriptedPlatform(transport), scope)
+        try {
+            connectChatById(model, 5L)
+            model.replyTo = MessageObject(id = 9, text = "the quoted one")
+            model.replyFragment = "selected\nspan  "
+            model.composerText = "reply text"
+            model.send()
+            withTimeout(10_000) {
+                while (transport.requests.none { "\"misc_send_draft\"" in it }) yield()
+            }
+
+            assertEquals(null, model.replyFragment, "fragment clears on send")
+            assertEquals(null, model.replyTo, "reply state clears on send")
+            val params = paramsOf(transport.requests.first { "\"misc_set_draft\"" in it })
+            assertEquals("> selected\n> span\n\nreply text", params[2].jsonPrimitive.content)
+            assertEquals(JsonNull, params[5], "fragment reply must not also set quotedMessageId")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun failedSendRestoresTextWhenStillOnChat() = runBlocking {
+        val transport = ScriptedRpcTransport(
+            twoChatScript(mapOf("misc_set_draft" to "null", "misc_send_draft" to "ERROR:send failed")),
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(scriptedPlatform(transport), scope)
+        try {
+            connectChatById(model, 5L)
+            model.composerText = "keep me"
+            model.send()
+            awaitSendDone(model, transport)
+
+            assertEquals("keep me", model.composerText)
+            assertTrue(model.sendError != null, "send failure surfaces an error while on the chat")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun failedSendDoesNotRestoreTextIntoAnotherOpenChat() = runBlocking {
+        val gate = CountDownLatch(1)
+        val transport = object : ScriptedRpcTransport(
+            twoChatScript(mapOf("misc_set_draft" to "null", "misc_send_draft" to "ERROR:send failed")),
+        ) {
+            override fun reshape(method: String, request: kotlinx.serialization.json.JsonObject, scripted: String): String {
+                if (method == "misc_send_draft") gate.await(5, TimeUnit.SECONDS)
+                return super.reshape(method, request, scripted)
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(scriptedPlatform(transport), scope)
+        try {
+            connectChatById(model, 5L)
+            model.composerText = "from chat A"
+            model.send()
+            withTimeout(10_000) { while (transport.requests.none { "\"misc_send_draft\"" in it }) yield() }
+
+            openChatById(model, 6L)
+            gate.countDown()
+            awaitSendDone(model, transport)
+
+            assertEquals("", model.composerText, "chat A's failed text must not land in chat B's composer")
+            assertEquals(null, model.pendingAttachment)
+            assertEquals(null, model.sendError)
+        } finally {
+            gate.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun successfulSendDoesNotClearAnotherChatsNewAttachment() = runBlocking {
+        val gate = CountDownLatch(1)
+        val transport = object : ScriptedRpcTransport(
+            twoChatScript(mapOf("misc_set_draft" to "null", "misc_send_draft" to "null")),
+        ) {
+            override fun reshape(method: String, request: kotlinx.serialization.json.JsonObject, scripted: String): String {
+                if (method == "misc_send_draft") gate.await(5, TimeUnit.SECONDS)
+                return super.reshape(method, request, scripted)
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(scriptedPlatform(transport), scope)
+        try {
+            connectChatById(model, 5L)
+            model.onAttachmentPicked("/tmp/a.png", "a.png")
+            model.composerText = "pic A"
+            model.send()
+            withTimeout(10_000) { while (transport.requests.none { "\"misc_send_draft\"" in it }) yield() }
+
+            openChatById(model, 6L)
+            model.onAttachmentPicked("/tmp/b.png", "b.png")
+            gate.countDown()
+            awaitSendDone(model, transport)
+
+            assertEquals("/tmp/b.png", model.pendingAttachment?.first)
+        } finally {
+            gate.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun askDashCopySendsViaSendMsgWithoutTouchingDraft() = runBlocking {
+        val transport = ScriptedRpcTransport(twoChatScript(mapOf("send_msg" to "77")))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val model = AppModel(scriptedPlatform(transport), scope)
+        try {
+            connectChatById(model, 5L)
+            model.askDashCopy(5L, "deadbeef")
+            withTimeout(10_000) {
+                while (model.dashFetches["deadbeef"] != DashFetchUi.Asked) yield()
+            }
+
+            val sendMsg = transport.requests.firstOrNull { "\"send_msg\"" in it }
+            assertTrue(sendMsg != null, "askDashCopy must use send_msg")
+            val params = paramsOf(sendMsg)
+            assertEquals(5L, params[1].jsonPrimitive.content.toLong())
+            assertEquals(resendRequestText("deadbeef"), params[2].jsonObject["text"]!!.jsonPrimitive.content)
+            assertTrue(
+                transport.requests.none {
+                    "\"misc_set_draft\"" in it || "\"misc_send_draft\"" in it || "\"remove_draft\"" in it
+                },
+                "askDashCopy must never overwrite or consume a chat draft: ${transport.requests}",
+            )
         } finally {
             scope.cancel()
         }

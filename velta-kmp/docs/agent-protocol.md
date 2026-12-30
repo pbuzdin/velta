@@ -54,6 +54,12 @@ version-sensitive entries against `core/` before relying on them.
 - Modern write path is draft-based:
   `misc_set_draft(accountId, chatId, text?, file?, filename?, quotedMessageId?, viewType?)`
   → `misc_send_draft(accountId, chatId)`; `get_draft`/`remove_draft` alongside.
+  Background Dash sends (`askDashCopy`, `sweepDash`, `honorDashResend`) use
+  `send_msg` (`sendMessage`) instead so they never overwrite or consume the
+  chat's saved draft. A selected reply fragment (`replyFragment`) sends as
+  `> ` quote lines prefixed to text (`fragmentQuotePrefix`) with
+  `quotedMessageId = null` (web `_takeQuote`), across text, attachment,
+  sticker, voice and scheduled sends.
   The core dedups attachment files into its blobdir itself
   (`set_file_and_deduplicate`) — never copy blobs client-side.
 - `send_reaction(accountId, messageId, [emoji])` (re-send toggles off).
