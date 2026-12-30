@@ -303,7 +303,7 @@ Both Python projects use `pyproject.toml`, require Python 3.10+, and configure
 
 ## 5. Code organization
 
-Frontend per-file map: [docs/agents/frontend-map.md](docs/agents/frontend-map.md) (was §5.1).
+Frontend per-file map: [docs/agents/frontend-map.md](docs/agents/frontend-map.md) (was §5.1). Web fragment replies (`replyFragment`) go in native `quotedText` → `quoted_text` (`m.quote` `JustText`), never `"> "` body lines (`mimefactory` blank-line guard keeps them out of `m.quote`); Send later and Loop/local-group captions still use `"> "` lines (#1132).
 
 ### 5.2 Core Rust library (`core/src/`)
 
@@ -642,7 +642,7 @@ Scanner triage policy: [docs/agents/security-triage.md](docs/agents/security-tri
   & respawns); lock UI uses both `mode` and `pin` from `probe_db_lock`; auto-lock
   "Use PIN" over running core verifies via `verifyAppPin` (no DEK handover, shared
   backoff, never `hideLock()`). App-locked cold starts (push/job) stay down.
-  App lock controls on Privacy & security / Storage screen only (web + KMP). VLTA on blobs/uploads/thumbs when DEK
+  App lock controls on Privacy & security / Storage screen only (web + KMP). KMP lock/unlock vs `connect` guards: `connectGen`/`coreGate` (attach, publish, `shutdownCore` stop) and `lockSeq`/`lockGate` (one owning lock teardown) — never stop an unlocked core or attach a superseded core (#1138). VLTA on blobs/uploads/thumbs when DEK
   present (fail closed on wrong key; dedup plaintext, backups plaintext); `#621`
   sealed shell stores never read/written while locked; KMP desktop keyless +
   `VELTA_ACCOUNTS_DIR` required. i18n test checks all Kotlin `R.string.*` in ALL locales.

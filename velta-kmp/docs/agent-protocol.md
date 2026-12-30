@@ -56,10 +56,12 @@ version-sensitive entries against `core/` before relying on them.
   → `misc_send_draft(accountId, chatId)`; `get_draft`/`remove_draft` alongside.
   Background Dash sends (`askDashCopy`, `sweepDash`, `honorDashResend`) use
   `send_msg` (`sendMessage`) instead so they never overwrite or consume the
-  chat's saved draft. A selected reply fragment (`replyFragment`) sends as
-  `> ` quote lines prefixed to text (`fragmentQuotePrefix`) with
-  `quotedMessageId = null` (web `_takeQuote`), across text, attachment,
-  sticker, voice and scheduled sends.
+  chat's saved draft. On KMP a selected reply fragment (`replyFragment`)
+  still sends as `> ` quote lines prefixed to text (`fragmentQuotePrefix`)
+  with `quotedMessageId = null`, across text, attachment, sticker, voice
+  and scheduled sends (web `_takeQuote` since #1132 sends native
+  `quotedText` → `MessageData.quoted_text` → `m.quote` `JustText`; KMP
+  native fragment quotes not ported yet).
   The core dedups attachment files into its blobdir itself
   (`set_file_and_deduplicate`) — never copy blobs client-side.
 - `send_reaction(accountId, messageId, [emoji])` (re-send toggles off).
@@ -158,7 +160,23 @@ version-sensitive entries against `core/` before relying on them.
   Failures go to `AppModel.lockError` (lock screen + lock row). Auto-lock =
   stable's "Lock when hidden" (`velta-autolock-mins`, 0/1/5/15, default
   off), wall-clock timestamp on stop, compared on start; `lockNow` saves
-  the draft, stops the core and clears list/message state. Controls
+  the draft, then tears down in a LAZY job published under `lockGate` with
+  a per-lock `lockSeq`: only the newest lock's job (still `locked`) sets or
+  clears `lockTearingDown`, calls `shutdownCore()` and wipes/re-locks, so a
+  lock → unlock-during-draft → lock sequence cannot run two stops. Draft
+  save still runs for an unlock that arrives mid-draft, but the stop is
+  skipped under `lockGate` when `!locked`. `onAppUnlocked` unlocks under
+  `lockGate` and either connects immediately on a still-running core
+  (teardown skips stop) or `pending.join()`s a committed teardown before
+  `connect(dekHex)`. `connect()` and `shutdownCore()` share `coreGate`:
+  `connectGen` (`@Volatile`) and `connecting` are set under it; core publish
+  (`attachCoreIfCurrent`) checks `gen == connectGen` after `RpcClient` init
+  inside `coreGate`; post-`systemInfo()` `coreVersion`/`connected`/`locked`
+  publish re-checks `gen` inside `coreGate`; `shutdownCore()` bumps
+  `connectGen` and clears `core`/`transport`/`connected` and runs
+  `platform.stopRpcServer()` inside `coreGate` (#1138). Tests:
+  `AppLockTest`, `AppLockFastUnlockTest`, `ConnectAttachGenerationTest`
+  (in `AppLockTest.kt`). Controls
   (`AppLockRow` + PIN dialog) live on Privacy & security (`Screen.Storage`),
   not Profiles (`AppLockRow` moved in #1113, #1109; `PinDialog` outside the
   scrollable `Column` — `PinDialogLayoutTest` targets `Screen.Storage`).
