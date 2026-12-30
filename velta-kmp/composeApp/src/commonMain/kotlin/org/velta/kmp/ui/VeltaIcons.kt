@@ -571,48 +571,6 @@ object VeltaIcons {
         }.build()
     }
 
-    /** app/js/icons.js P.unpin — house style: 24 grid, stroke 2, round caps. */
-    val unpin: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "VeltaIcons.Unpin",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            addPath(
-                pathData = PathData {
-        moveTo(9.0f, 3.0f)
-        horizontalLineToRelative(6.0f)
-        moveTo(10.0f, 3.0f)
-        verticalLineToRelative(6.0f)
-        lineToRelative(-3.5f, 4.0f)
-        verticalLineToRelative(2.0f)
-        horizontalLineToRelative(11.0f)
-        verticalLineToRelative(-2.0f)
-        lineTo(14.0f, 9.0f)
-        verticalLineTo(3.0f)
-        moveTo(12.0f, 15.0f)
-        verticalLineToRelative(6.0f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-            addPath(
-                pathData = PathData {
-        moveTo(4.0f, 4.0f)
-        lineToRelative(16.0f, 16.0f)
-                },
-                stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            )
-        }.build()
-    }
-
     /** app/js/icons.js P.maximize — house style: 24 grid, stroke 2, round caps. */
     val maximize: ImageVector by lazy {
         ImageVector.Builder(

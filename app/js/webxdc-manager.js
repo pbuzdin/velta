@@ -722,6 +722,7 @@ function applyExpanded(on) {
     b.title = label; b.setAttribute("aria-label", label);
     b.innerHTML = svg(on ? P.minimize : P.maximize);
   }
+  syncDockChrome();
 }
 
 function syncDockChrome() {
@@ -731,17 +732,18 @@ function syncDockChrome() {
   const collapse = wrap.querySelector(".webxdc-collapse");
   const expand = wrap.querySelector(".webxdc-expand");
   if (pin) {
-    const on = !!active.docked;
-    pin.hidden = active.chatId == null || !!active.groupCall;
-    pin.setAttribute("aria-pressed", String(on));
-    const label = on ? t("Unpin app") : t("Pin app");
+    // Pin = dock into the chat panel. Only offered from full screen while
+    // unpinned — never a second full-screen action on a docked bar.
+    pin.hidden = active.docked || active.chatId == null || !!active.groupCall;
+    pin.setAttribute("aria-pressed", String(!!active.docked));
+    const label = t("Pin app");
     pin.title = label;
     pin.setAttribute("aria-label", label);
-    pin.innerHTML = svg(on ? P.unpin : P.pin);
+    pin.innerHTML = svg(P.pin);
   }
   if (collapse) {
     const collapsed = wrap.classList.contains("webxdc-collapsed");
-    collapse.hidden = !active.docked;
+    collapse.hidden = !active.docked || isWebxdcExpanded();
     collapse.setAttribute("aria-expanded", String(!collapsed));
     const label = collapsed ? t("Show app") : t("Collapse app");
     collapse.title = label;
@@ -815,6 +817,7 @@ export async function restoreDock(accountId, chatId) {
 export function setWebxdcExpanded(on) {
   if (!active?.panel || on === isWebxdcExpanded()) return;
   if (on) {
+    active.wrap.classList.remove("webxdc-collapsed");
     applyExpanded(true);
     history.pushState({ velta: "webxdc" }, "");
   } else if (history.state?.velta === "webxdc") {

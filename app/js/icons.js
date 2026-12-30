@@ -47,7 +47,6 @@ export const P = {
   // #279: "Show in folder" — outline folder on the 24 grid.
   folder: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
   pin: '<path d="M9 3h6M10 3v6l-3.5 4v2h11v-2L14 9V3M12 15v6"/>',
-  unpin: '<path d="M9 3h6M10 3v6l-3.5 4v2h11v-2L14 9V3M12 15v6"/><path d="M4 4l16 16"/>',
   // Webxdc panel chrome: maximize to full screen vs shrink back to panel.
   maximize: '<path d="M15 3h6v6M9 21h-6v-6M21 3l-7 7M3 21l7-7"/>',
   minimize: '<path d="M4 14h6v6M20 10h-6v-6M14 10l7-7M3 21l7-7"/>',
