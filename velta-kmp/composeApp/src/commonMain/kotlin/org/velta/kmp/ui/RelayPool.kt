@@ -52,7 +52,6 @@ const val PROBATION_CLEAN_REQUIRED = 2
 const val CLEAN_STREAK_MIN_GAP_MS = 30L * 1000
 const val NET_TRANSITION_FREEZE_MS = 15L * 1000
 const val CORE_KARMA_SCALE = 10.0
-const val CORE_KARMA_MIN_SAMPLES = 3
 
 private val LEVEL_SIGNAL_BY_STATE: Map<String, String> = mapOf(
     "ok" to "uptime",
@@ -219,10 +218,22 @@ fun poolOnlineHint(online: Boolean, lastTransitionAt: Long = 0L, nowMs: Long = 0
     return true
 }
 
-fun isCleanObservation(obs: RelayObservation?): Boolean {
-    if (obs == null || obs.state != "ok" || obs.probeOk == false) return false
-    return !(obs.coreKarma != null && obs.coreKarma < 0.0)
-}
+/**
+ * Clean observation for probation: core IMAP ok and probe not failing.
+ * coreKarma is deliberately not consulted: a paused standby is not sent
+ * through, so a stale negative SMTP score could otherwise hold it at
+ * cleanStreak 0 for hours. coreKarma still drives ranking via effectiveKarma.
+ */
+fun isCleanObservation(obs: RelayObservation?): Boolean =
+    obs != null && obs.state == "ok" && obs.probeOk != false
+
+/**
+ * Unknown observation: no connectivity state and no failed probe (e.g. a
+ * paused cold standby, which is absent from the connectivity page). It is
+ * neither clean nor a failure, so probation keeps the stored streak.
+ */
+fun isUnknownObservation(obs: RelayObservation?): Boolean =
+    obs != null && obs.state == null && obs.probeOk != false
 
 fun effectiveKarma(entry: RelayPoolEntry, obs: RelayObservation?): Double {
     val core = obs?.coreKarma
@@ -233,11 +244,16 @@ fun effectiveKarma(entry: RelayPoolEntry, obs: RelayObservation?): Double {
 }
 
 private fun promotionTier(obs: RelayObservation, entry: RelayPoolEntry): Int {
+    val graduated = entry.cleanStreak >= PROBATION_CLEAN_REQUIRED
     if (isCleanObservation(obs)) {
-        return if (entry.cleanStreak >= PROBATION_CLEAN_REQUIRED) 0 else 1
+        return if (graduated) 0 else 1
     }
     val dead = obs.state in UNHEALTHY_STATES || obs.probeOk == false
-    return if (dead) 3 else 2
+    if (dead) return 3
+    // A paused/unknown standby that already graduated keeps proven priority;
+    // brand-new unprobed standbys (cleanStreak < 2) stay in the unknown tier.
+    if (isUnknownObservation(obs) && graduated) return 0
+    return 2
 }
 
 private fun applyKarmaSignalToEntry(
@@ -405,7 +421,12 @@ fun reconcilePool(
     val byKey = LinkedHashMap<String, RelayObservation>()
     for (r in relays) {
         val k = normRelayAddr(r.addr)
-        if (k.isNotEmpty() && k !in byKey) byKey[k] = r
+        if (k.isNotEmpty() && k !in byKey) {
+            // Paused cold standby absent from the connectivity page is not
+            // probed while parked: cached probeOk == false is stale. Treat
+            // probe as unmeasured; enabled relays keep probeOk unchanged.
+            byKey[k] = if (!r.enabled && r.state == null) r.copy(probeOk = null) else r
+        }
     }
     val order = byKey.keys.toList()
     val map = state.relays.toMutableMap()
@@ -433,6 +454,11 @@ fun reconcilePool(
                 cleanStreak = minOf(PROBATION_CLEAN_REQUIRED, cleanStreak + 1)
                 lastCleanAt = nowMs
             }
+        } else if (isUnknownObservation(r)) {
+            // Paused cold standby: no state to judge, so keep the earned streak
+            // instead of resetting it on every reconcile.
+            cleanStreak = existing.cleanStreak
+            lastCleanAt = existing.lastCleanAt
         }
         map[k] = updated.copy(
             lastKeepaliveAt = if (existing.lastKeepaliveAt == 0L) nowMs else existing.lastKeepaliveAt,
@@ -534,11 +560,14 @@ fun reconcilePool(
                 val outRelay = byKey[outKey]!!
                 val outEntry = map[outKey]!!
 
+                // Auto-swap only into probation-graduated standbys that are not
+                // currently known-unhealthy. A paused cold standby has no state
+                // (unknown) but keeps its earned streak, so it can still swap in.
                 val healthyStandbys = standbyPool
                     .filter { k ->
                         val r = byKey[k]!!
-                        r.state != null && (r.state !in UNHEALTHY_STATES) && r.probeOk != false &&
-                            map[k]!!.cleanStreak >= PROBATION_CLEAN_REQUIRED
+                        val knownUnhealthy = (r.state in UNHEALTHY_STATES) || r.probeOk == false
+                        !knownUnhealthy && map[k]!!.cleanStreak >= PROBATION_CLEAN_REQUIRED
                     }
                     .sortedWith(
                         compareByDescending<String> { effectiveKarma(map[it]!!, byKey[it]) }
@@ -546,9 +575,19 @@ fun reconcilePool(
                     )
 
                 val inKey = healthyStandbys.firstOrNull()
-                if (inKey != null &&
-                    effectiveKarma(map[inKey]!!, byKey[inKey]) >=
-                    effectiveKarma(outEntry, outRelay) + hysteresisMargin
+                // A hard-down outgoing relay (down/offline/unreachable/error or a
+                // failed probe) skips the hysteresis margin so failover happens on
+                // the first eligible reconcile; soft degradation and ranking swaps
+                // keep the margin to avoid flapping.
+                val outHardFail = (outRelay.state in HARD_FAIL_STATES) || outRelay.probeOk == false
+                // The karma comparison itself is skipped too: a paused standby does
+                // not accrue uptime karma while the active relay does, so requiring
+                // standby >= outgoing would still stall failover for many minutes.
+                if (inKey != null && (
+                        outHardFail ||
+                        effectiveKarma(map[inKey]!!, byKey[inKey]) >=
+                        effectiveKarma(outEntry, outRelay) + hysteresisMargin
+                    )
                 ) {
                     val idx = active.indexOf(outKey)
                     active[idx] = inKey

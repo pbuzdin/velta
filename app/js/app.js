@@ -6,6 +6,7 @@ import {
   parseRelayPoolState,
   parseCoreKarmaScores,
   poolOnlineHint,
+  isConnectionTypeTransition,
   serializeRelayPoolState,
   recordKarmaSignal,
   reconcilePool,
@@ -971,6 +972,8 @@ core.addEventListener?.("diagnostic", e => {
 // VPN-toggle fix: see net-watch.js — grace period before pausing, resume on
 // any network/foreground signal, periodic safety net.
 let relayNetTransitionAt = 0; // last local network signal for the pool's 15s penalty/swap freeze
+let relayNetConnectionType; // last known navigator.connection.type (when the browser exposes it)
+try { relayNetConnectionType = navigator.connection?.type; } catch { /* unsupported */ }
 const netWatch = createNetWatch({ core: () => core, isOnline: () => navigator.onLine, opts: { pauseIo: !isAndroid() } });
 addEventListener("online", () => { netWatch.onSignal("online"); askRoamingHint().catch(() => {}); });
 addEventListener("offline", () => netWatch.onOffline());
@@ -985,7 +988,15 @@ try {
 // Pool transition freeze window (15s) — separate listeners leave netWatch wiring untouched.
 addEventListener("online", () => { relayNetTransitionAt = Date.now(); });
 addEventListener("offline", () => { relayNetTransitionAt = Date.now(); });
-try { navigator.connection?.addEventListener?.("change", () => { relayNetTransitionAt = Date.now(); }); } catch { /* unsupported */ }
+// navigator.connection "change" also fires on rtt/downlink/effectiveType jitter,
+// so only a real change of connection.type (when exposed) starts the freeze.
+try {
+  navigator.connection?.addEventListener?.("change", () => {
+    const type = navigator.connection?.type;
+    if (isConnectionTypeTransition(relayNetConnectionType, type)) relayNetTransitionAt = Date.now();
+    if (typeof type === "string" && type !== "") relayNetConnectionType = type;
+  });
+} catch { /* unsupported */ }
 try { window.__TAURI__?.event?.listen?.("velta-network", () => { relayNetTransitionAt = Date.now(); }); } catch { /* no shell */ }
 setInterval(() => netWatch.tick(), NET_DEFAULTS.tickMs);
 netWatch.boot();

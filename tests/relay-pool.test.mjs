@@ -25,6 +25,8 @@ import {
   decayKarma,
   poolOnlineHint,
   isCleanObservation,
+  isUnknownObservation,
+  isConnectionTypeTransition,
   effectiveKarma,
   isDeviceOffline,
   recordKarmaSignal,
@@ -534,20 +536,182 @@ test("probation: cleanStreak needs 2 clean observations >=30s apart, persists cl
   assert.equal(autoSwap.swapped.inAddr, "u@r3.example");
 });
 
-test("auto-swap also rejects unknown-state standbys even if cleanStreak was pre-seeded", () => {
+test("auto-swap accepts a graduated unknown-state (paused) standby but not an unknown one still on probation", () => {
   const warm = graduatedState(makeRelays(3));
-  const seeded = {
+  const seed = (streak) => ({
     ...withKarma(warm, "u@r1.example", -40),
     relays: {
       ...warm.relays,
-      "u@r3.example": { ...warm.relays["u@r3.example"], cleanStreak: 2 },
+      "u@r1.example": { ...warm.relays["u@r1.example"], karma: -40 },
+      "u@r3.example": { ...warm.relays["u@r3.example"], cleanStreak: streak },
+    },
+  });
+  const pausedDown = makeRelays(3, {
+    "u@r1.example": { state: "down", probeOk: false },
+    "u@r3.example": { enabled: false, state: null, probeOk: null },
+  });
+  const res = reconcilePool(seed(2), pausedDown, BASE_NOW + 120_000);
+  assert.equal(res.swapped?.inAddr, "u@r3.example");
+  assert.equal(res.state.relays["u@r3.example"].cleanStreak, 2);
+
+  // Unknown and not graduated: still rejected.
+  const probation = reconcilePool(seed(1), pausedDown, BASE_NOW + 120_000);
+  assert.equal(probation.swapped, null);
+
+  // Enabled relay with failed probe (live failure signal): known-unhealthy, rejected.
+  const probeFailed = reconcilePool(seed(2), makeRelays(3, {
+    "u@r1.example": { state: "down", probeOk: false },
+    "u@r3.example": { enabled: true, state: null, probeOk: false },
+  }), BASE_NOW + 120_000);
+  assert.notEqual(probeFailed.swapped?.inAddr, "u@r3.example");
+});
+
+test("paused cold standby keeps its cleanStreak while unknown and swaps in when an active relay goes down", () => {
+  assert.equal(isUnknownObservation({ state: undefined, probeOk: undefined }), true);
+  assert.equal(isUnknownObservation({ state: null, probeOk: true }), true);
+  assert.equal(isUnknownObservation({ state: null, probeOk: false }), false);
+  assert.equal(isUnknownObservation({ state: "ok" }), false);
+
+  // r3 graduates while warm, then gets parked as a cold standby (paused in
+  // core, absent from the connectivity page -> no state, no probe).
+  let st = graduatedState(makeRelays(3));
+  assert.equal(st.relays["u@r3.example"].cleanStreak, 2);
+  const paused = makeRelays(3, {
+    "u@r3.example": { enabled: false, state: undefined, probeOk: undefined },
+  });
+  for (let i = 1; i <= 10; i++) {
+    st = reconcilePool(st, paused, BASE_NOW + 60_000 + i * 60_000).state;
+    assert.equal(st.relays["u@r3.example"].cleanStreak, 2, "unknown observation must preserve streak");
+  }
+  assert.ok(st.relays["u@r3.example"].lastCleanAt > 0);
+
+  // A brief keepalive window (20 s < 30 s gap) gives one clean look; parking again keeps the streak.
+  const keepalive = makeRelays(3, { "u@r3.example": { enabled: true, state: "ok", probeOk: true } });
+  st = reconcilePool(st, keepalive, BASE_NOW + 800_000).state;
+  st = reconcilePool(st, paused, BASE_NOW + 820_000).state;
+  assert.equal(st.relays["u@r3.example"].cleanStreak, 2);
+
+  // Active r1 goes down -> paused graduated r3 swaps in on the first eligible reconcile.
+  const res = reconcilePool(st, makeRelays(3, {
+    "u@r1.example": { state: "down", probeOk: false },
+    "u@r3.example": { enabled: false, state: undefined, probeOk: undefined },
+  }), BASE_NOW + 880_000);
+  assert.ok(res.swapped);
+  assert.equal(res.swapped.outAddr, "u@r1.example");
+  assert.equal(res.swapped.inAddr, "u@r3.example");
+  assert.ok(res.actions.some(a => a.type === "enable" && a.addr === "u@r3.example"));
+
+  // Known-bad observation still resets a paused standby's streak.
+  const bad = reconcilePool(st, makeRelays(3, {
+    "u@r3.example": { enabled: false, state: "unreachable", probeOk: undefined },
+  }), BASE_NOW + 880_000);
+  assert.equal(bad.state.relays["u@r3.example"].cleanStreak, 0);
+});
+
+test("free-slot fill lets a graduated paused standby qualify but keeps brand-new unprobed standbys behind proven ones", () => {
+  const base = reconcilePool(createRelayPoolState(BASE_NOW), makeRelays(3), BASE_NOW).state;
+  const st = {
+    ...base,
+    activeAddrs: [],
+    relays: {
+      ...base.relays,
+      "u@r1.example": { ...base.relays["u@r1.example"], karma: 50, cleanStreak: 0 },
+      "u@r2.example": { ...base.relays["u@r2.example"], karma: 0, cleanStreak: 2, lastCleanAt: BASE_NOW },
+      "u@r3.example": { ...base.relays["u@r3.example"], karma: 40, cleanStreak: 1, lastCleanAt: BASE_NOW },
     },
   };
-  const res = reconcilePool(seeded, makeRelays(3, {
+  const relays = [
+    { addr: "u@r1.example", enabled: false, state: undefined, probeOk: undefined },
+    { addr: "u@r2.example", enabled: false, state: undefined, probeOk: undefined },
+    { addr: "u@r3.example", enabled: false, state: "ok", probeOk: true },
+  ];
+  // Graduated paused r2 (karma 0) beats brand-new unprobed r1 (karma 50) and probation-clean r3.
+  assert.deepEqual(reconcilePool(st, relays, BASE_NOW + 1000, { maxActive: 1 }).activeAddrs, ["u@r2.example"]);
+});
+
+test("hard-down active relay fails over on the first eligible reconcile without waiting for the hysteresis margin", () => {
+  const warmObs = makeRelays(3, { "u@r3.example": { enabled: false } });
+  const st = graduatedState(warmObs);
+  // Equal karma: standby (0) is not >= down active (0) + margin (10), yet the relay is hard down.
+  const t = BASE_NOW + CLEAN_STREAK_MIN_GAP_MS + 2000;
+  const res = reconcilePool(st, makeRelays(3, {
     "u@r1.example": { state: "down", probeOk: false },
-    "u@r3.example": { state: null, probeOk: null },
-  }), BASE_NOW + 120_000);
-  assert.notEqual(res.swapped?.inAddr, "u@r3.example");
+    "u@r3.example": { enabled: false, state: "ok", probeOk: true },
+  }), t);
+  assert.ok(res.swapped, "hard-down failover should not wait for -40/h to cross the margin");
+  assert.equal(res.swapped.outAddr, "u@r1.example");
+  assert.equal(res.swapped.inAddr, "u@r3.example");
+
+  // probeOk === false alone is also a hard failure.
+  const probeDown = reconcilePool(st, makeRelays(3, {
+    "u@r1.example": { state: "ok", probeOk: false },
+    "u@r3.example": { enabled: false, state: "ok", probeOk: true },
+  }), t);
+  assert.equal(probeDown.swapped?.inAddr, "u@r3.example");
+
+  // Soft degradation keeps the hysteresis margin.
+  const soft = reconcilePool(st, makeRelays(3, {
+    "u@r1.example": { state: "degraded", probeOk: true },
+    "u@r3.example": { enabled: false, state: "ok", probeOk: true },
+  }), t);
+  assert.equal(soft.swapped, null);
+
+  // Hard down swaps even into a graduated standby with lower karma (a paused
+  // standby does not accrue uptime karma while active relays do).
+  const worseStandby = reconcilePool(withKarma(st, "u@r3.example", -20), makeRelays(3, {
+    "u@r1.example": { state: "down", probeOk: false },
+    "u@r3.example": { enabled: false, state: "ok", probeOk: true },
+  }), t);
+  assert.equal(worseStandby.swapped?.inAddr, "u@r3.example");
+
+  // ...but never into a standby that is still on probation.
+  const probation = { ...st, relays: { ...st.relays, "u@r3.example": { ...st.relays["u@r3.example"], cleanStreak: 1 } } };
+  assert.equal(reconcilePool(probation, makeRelays(3, {
+    "u@r1.example": { state: "down", probeOk: false },
+    "u@r3.example": { enabled: false, state: "ok", probeOk: true },
+  }), t).swapped, null);
+});
+
+test("paused cold standby ignores stale cached probeOk=false for streak, tier, swap and karma", () => {
+  const base = graduatedState(makeRelays(3));
+  // r3 graduated earlier (cleanStreak 2, lastCleanAt > 0) and has karma 20.
+  const st = withKarma(base, "u@r3.example", 20);
+  const staleFailed = makeRelays(3, {
+    "u@r1.example": { state: "down", probeOk: false },
+    "u@r3.example": { enabled: false, state: null, probeOk: false },
+  });
+  const nullProbe = makeRelays(3, {
+    "u@r1.example": { state: "down", probeOk: false },
+    "u@r3.example": { enabled: false, state: null, probeOk: null },
+  });
+  const t = BASE_NOW + 120_000;
+
+  const resStale = reconcilePool(st, staleFailed, t);
+  const resNull = reconcilePool(st, nullProbe, t);
+  assert.equal(resStale.swapped?.inAddr, "u@r3.example", "stale cached failed probe does not block swap-in");
+  assert.equal(resStale.state.relays["u@r3.example"].cleanStreak, 2);
+  assert.equal(
+    resStale.state.relays["u@r3.example"].karma,
+    resNull.state.relays["u@r3.example"].karma,
+    "stale cached failed probe does not accrue unreachable level penalty"
+  );
+
+  // Same stale probeOk on an ENABLED relay with unknown state is kept (live failure signal).
+  const enabledProbeFailed = reconcilePool(st, makeRelays(3, {
+    "u@r3.example": { enabled: true, state: null, probeOk: false },
+  }), t);
+  assert.equal(enabledProbeFailed.state.relays["u@r3.example"].cleanStreak, 0);
+  assert.ok(enabledProbeFailed.state.relays["u@r3.example"].karma < 20);
+});
+
+test("navigator.connection change only counts as a transition when connection.type changes", () => {
+  assert.equal(isConnectionTypeTransition("wifi", "cellular"), true);
+  assert.equal(isConnectionTypeTransition("wifi", "wifi"), false);
+  // rtt/downlink/effectiveType jitter with unchanged or absent type.
+  assert.equal(isConnectionTypeTransition(undefined, undefined), false);
+  assert.equal(isConnectionTypeTransition("wifi", undefined), false);
+  assert.equal(isConnectionTypeTransition(undefined, "wifi"), false);
+  assert.equal(isConnectionTypeTransition("", "cellular"), false);
 });
 
 test("fill tiers rank proven-clean > probation-clean > unknown > unhealthy regardless of raw karma", () => {
@@ -577,7 +741,7 @@ test("fill tiers rank proven-clean > probation-clean > unknown > unhealthy regar
   assert.deepEqual(reconcilePool(st, relays, BASE_NOW + 2000, { maxActive: 1 }).activeAddrs, ["u@r4.example"]);
 });
 
-test("coreKarma from ui.velta.karma blends into effective ranking and probation cleanliness", () => {
+test("coreKarma from ui.velta.karma blends into effective ranking but does not block probation", () => {
   const parsed = parseCoreKarmaScores(JSON.stringify({
     "U@A.example": { s: -800, n: 5 },
     "u@b.example": { s: 500, n: 2 },
@@ -589,28 +753,24 @@ test("coreKarma from ui.velta.karma blends into effective ranking and probation 
 
   assert.equal(effectiveKarma({ karma: 20 }, { coreKarma: -800 }), -30);
   assert.equal(effectiveKarma({ karma: 20 }, { coreKarma: null }), 20);
-  assert.equal(isCleanObservation({ state: "ok", probeOk: true, coreKarma: -100 }), false);
+  assert.equal(isCleanObservation({ state: "ok", probeOk: true, coreKarma: -100 }), true);
+  assert.equal(isCleanObservation({ state: "ok", probeOk: false, coreKarma: 100 }), false);
   assert.equal(isCleanObservation({ state: "ok", probeOk: true, coreKarma: 0 }), true);
   assert.equal(isCleanObservation({ state: "ok", probeOk: true }), true);
 
-  // SMTP-bad relay never builds cleanStreak on IMAP ok alone; healthy-SMTP standby wins swap.
+  // Stale negative coreKarma (standby not sent through) no longer blocks probation.
   const relaysFor = (r3core, r4core) => makeRelays(4, {
     "u@r3.example": { enabled: false, state: "ok", probeOk: true, coreKarma: r3core },
     "u@r4.example": { enabled: false, state: "ok", probeOk: true, coreKarma: r4core },
   });
   let st = reconcilePool(createRelayPoolState(BASE_NOW), relaysFor(-200, 200), BASE_NOW).state;
+  assert.equal(st.relays["u@r3.example"].cleanStreak, 1);
   st = reconcilePool(st, relaysFor(-200, 200), BASE_NOW + CLEAN_STREAK_MIN_GAP_MS + 1000).state;
-  assert.equal(st.relays["u@r3.example"].cleanStreak, 0);
+  assert.equal(st.relays["u@r3.example"].cleanStreak, 2);
   assert.equal(st.relays["u@r4.example"].cleanStreak, 2);
 
-  // r3 later recovers clean twice -> both graduated; better coreKarma beats higher local-only karma.
-  st = reconcilePool(st, relaysFor(100, 600), BASE_NOW + 2 * 31_000).state;
-  assert.equal(st.relays["u@r3.example"].cleanStreak, 1);
-  st = reconcilePool(st, relaysFor(100, 600), BASE_NOW + 3 * 31_000).state;
-  assert.equal(st.relays["u@r3.example"].cleanStreak, 2);
-
   st = withKarma(withKarma(st, "u@r3.example", 30), "u@r1.example", -40);
-  // Local r3 (30 + 10)/2 = 20 < local r4 (0 + 60)/2 = 30 -> r4 wins despite lower local karma.
+  // Both graduated; local r3 (30 + 10)/2 = 20 < r4 (0 + 60)/2 = 30 -> r4 wins despite lower local karma.
   const res = reconcilePool(st, makeRelays(4, {
     "u@r1.example": { state: "down", probeOk: false },
     "u@r3.example": { enabled: false, state: "ok", probeOk: true, coreKarma: 100 },
@@ -618,4 +778,38 @@ test("coreKarma from ui.velta.karma blends into effective ranking and probation 
   }), BASE_NOW + 3 * 31_000 + 500);
   assert.ok(res.swapped);
   assert.equal(res.swapped.inAddr, "u@r4.example");
+});
+
+test("recovered standby with stale negative coreKarma graduates, while effectiveKarma still prefers higher coreKarma", () => {
+  const warm = (r3core) => makeRelays(4, {
+    "u@r3.example": { enabled: false, state: "ok", probeOk: true, coreKarma: r3core },
+    "u@r4.example": { enabled: false, state: "ok", probeOk: true, coreKarma: 300 },
+  });
+  let st = reconcilePool(createRelayPoolState(BASE_NOW), warm(-500), BASE_NOW).state;
+  st = reconcilePool(st, warm(-500), BASE_NOW + 31_000).state;
+  assert.equal(st.relays["u@r3.example"].cleanStreak, 2);
+
+  // Paused afterwards: streak survives unknown observations regardless of stale coreKarma.
+  st = reconcilePool(st, makeRelays(4, {
+    "u@r3.example": { enabled: false, state: undefined, probeOk: undefined, coreKarma: -500 },
+    "u@r4.example": { enabled: false, state: "ok", probeOk: true, coreKarma: 300 },
+  }), BASE_NOW + 62_000).state;
+  assert.equal(st.relays["u@r3.example"].cleanStreak, 2);
+
+  // Ranking: r3 local 20 + core -50 -> -15; r4 local 0 + core 30 -> 15. r4 wins.
+  st = withKarma(withKarma(st, "u@r3.example", 20), "u@r1.example", -40);
+  const res = reconcilePool(st, makeRelays(4, {
+    "u@r1.example": { state: "down", probeOk: false },
+    "u@r3.example": { enabled: false, state: "ok", probeOk: true, coreKarma: -500 },
+    "u@r4.example": { enabled: false, state: "ok", probeOk: true, coreKarma: 300 },
+  }), BASE_NOW + 63_000);
+  assert.equal(res.swapped?.inAddr, "u@r4.example");
+
+  // Without r4, the graduated r3 with stale negative coreKarma is still usable.
+  const only3 = reconcilePool({ ...st, relays: { ...st.relays, "u@r4.example": { ...st.relays["u@r4.example"], manualDisabled: true } } }, makeRelays(4, {
+    "u@r1.example": { state: "down", probeOk: false },
+    "u@r3.example": { enabled: false, state: undefined, probeOk: undefined, coreKarma: -500 },
+    "u@r4.example": { enabled: false, state: "ok", probeOk: true, coreKarma: 300 },
+  }), BASE_NOW + 63_000);
+  assert.equal(only3.swapped?.inAddr, "u@r3.example");
 });

@@ -687,8 +687,8 @@ pub async fn velta_disabled_transports(context: &Context) -> Result<Vec<String>>
 
 /// Velta patch (#24, #189): pause (`enabled = false`) or resume a transport.
 /// Pausing keeps the transport configured: sends exclude it immediately and
-/// fetch skips it at the next IO start; stored mail and the config stay.
-/// Unknown addresses are stored verbatim and stay inert until one exists.
+/// inbox loops drop it on the debounced IO apply below while IO is running.
+/// Stored mail and the config stay; unknown addresses stay inert until one exists.
 pub async fn velta_set_transport_enabled(
     context: &Context,
     addr: &str,
@@ -697,15 +697,41 @@ pub async fn velta_set_transport_enabled(
     let addr = addr.trim().to_lowercase();
     anyhow::ensure!(!addr.is_empty(), "empty transport address");
     let mut disabled = velta_disabled_transports(context).await?;
+    let before = disabled.clone();
     if enabled {
         disabled.retain(|a| a != &addr);
     } else if !disabled.contains(&addr) {
         disabled.push(addr);
     }
+    if disabled == before {
+        return Ok(());
+    }
     let json = serde_json::to_string(&disabled)?;
     context
         .set_ui_config(VELTA_DISABLED_TRANSPORTS_KEY, Some(&json))
         .await?;
+
+    // Velta #1128: apply paused-transport set changes to a running scheduler.
+    // Inbox loops are built at IO start from the disabled set; restart IO
+    // once after a short debounce so a batch of pool actions or rapid user
+    // toggles coalesces into one apply, and never start IO that is stopped.
+    let apply_gen = context
+        .scheduler
+        .velta_transport_apply_gen
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    let ctx = context.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if apply_gen
+            == ctx
+                .scheduler
+                .velta_transport_apply_gen
+                .load(Ordering::SeqCst)
+        {
+            ctx.restart_io_if_running().await;
+        }
+    });
     Ok(())
 }
 
