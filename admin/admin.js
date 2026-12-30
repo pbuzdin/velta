@@ -247,6 +247,8 @@ class VeltaAdmin extends Elena(HTMLElement) {
     this.tokenDraft = "";
     this.status = "";
     this.error = "";
+    this.fieldError = { id: "", message: "" }; // inline error bound to one input id
+    this.focusTarget = null; // one-shot focus move applied in updated()
     this.busy = false;
     this.dirty = false; // editor holds edits not yet saved
   }
@@ -256,6 +258,7 @@ class VeltaAdmin extends Elena(HTMLElement) {
     // state silently (no re-render, no focus loss) — only actions and
     // async results call requestUpdate().
     this.addEventListener("click", (e) => this.onAction(e));
+    this.addEventListener("submit", (e) => this.onSubmit(e));
     this.addEventListener("input", (e) => this.onInput(e));
     this.addEventListener("change", (e) => {
       if (e.target.id === "image-input") {
@@ -273,6 +276,36 @@ class VeltaAdmin extends Elena(HTMLElement) {
     const ta = this.querySelector("#editor");
     if (ta && this.current && ta.value !== this.content) ta.value = this.content;
     if (this.current && this.showPreview) this.schedulePreview();
+    this.setAttribute("aria-busy", this.busy ? "true" : "false");
+
+    // Set after Elena's attribute patch so inputs keep their DOM nodes
+    // (and focus/caret) when an inline error appears or clears.
+    for (const el of this.querySelectorAll("input")) {
+      if (this.fieldError.id && el.id === this.fieldError.id) {
+        el.setAttribute("aria-invalid", "true");
+        el.setAttribute("aria-describedby", `${this.fieldError.id}-err`);
+      } else {
+        el.removeAttribute("aria-invalid");
+        el.removeAttribute("aria-describedby");
+      }
+    }
+    const target = this.focusTarget;
+    this.focusTarget = null;
+    if (target?.kind === "editor") {
+      this.querySelector("#editor-title")?.focus();
+    } else if (target?.kind === "field") {
+      this.querySelector(`#${target.id}`)?.focus();
+    } else if (target?.kind === "path") {
+      const btn = [...this.querySelectorAll("button.path-btn")].find((b) => b.dataset.path === target.path);
+      btn?.focus();
+    }
+  }
+
+  failField(id, message) {
+    this.fieldError = { id, message };
+    this.error = "";
+    this.focusTarget = { kind: "field", id };
+    this.requestUpdate();
   }
 
   // Unsaved work survives tab discards (phone browsers do this constantly):
@@ -330,11 +363,19 @@ class VeltaAdmin extends Elena(HTMLElement) {
   onAction(e) {
     const el = e.target.closest("[data-action]");
     if (!el || !this.contains(el)) return;
+    if (el.tagName === "BUTTON" && el.type === "submit" && el.closest("form")) return; // onSubmit handles it once
     const action = el.dataset.action;
-    if (action === "open") this.open(el.dataset.path);
+    if (action === "open") {
+      this.fieldError = { id: "", message: "" };
+      this.open(el.dataset.path);
+    }
     else if (action === "back") {
       if (this.dirty && !confirm("Leave with unsaved edits? The draft stays on this device and is restored when you reopen the page.")) return;
-      this.current = null; this.dirty = false; this.status = ""; this.error = ""; this.requestUpdate();
+      const path = this.current.path;
+      this.current = null; this.dirty = false; this.status = ""; this.error = "";
+      this.fieldError = { id: "", message: "" };
+      this.focusTarget = { kind: "path", path };
+      this.requestUpdate();
     }
     else if (action === "save") this.save();
     else if (action === "create") this.create();
@@ -357,7 +398,20 @@ class VeltaAdmin extends Elena(HTMLElement) {
     }
   }
 
+  onSubmit(e) {
+    const form = e.target;
+    if (form.tagName !== "FORM" || !this.contains(form)) return;
+    e.preventDefault();
+    if (form.dataset.form === "login") this.login();
+    else if (form.dataset.form === "create") this.create();
+    else if (form.dataset.form === "create-post") this.createPost();
+  }
+
   onInput(e) {
+    if (this.fieldError.id && e.target.id === this.fieldError.id) {
+      this.fieldError = { id: "", message: "" };
+      this.requestUpdate();
+    }
     if (e.target.id === "editor") {
       this.content = e.target.value;
       this.dirty = true;
@@ -442,8 +496,10 @@ class VeltaAdmin extends Elena(HTMLElement) {
     this.requestUpdate();
   }
 
-  async open(path) {
+  async open(path, finalStatus = "") {
     this.error = "";
+    this.status = "";
+    this.fieldError = { id: "", message: "" };
     this.busy = true;
     this.requestUpdate();
     try {
@@ -458,13 +514,14 @@ class VeltaAdmin extends Elena(HTMLElement) {
       this.content = m && isPage ? collapseIncludes(m[1]) : raw;
       this.dirty = false;
       this.commitMsg = "";
-      this.status = "";
+      this.status = finalStatus;
       const draft = localStorage.getItem(this.draftKey);
       if (draft != null && draft !== this.content) {
         this.content = draft;
         this.dirty = true;
         this.status = "Unsaved draft restored — save to keep it.";
       }
+      this.focusTarget = { kind: "editor" };
     } catch (e) {
       this.error = String(e.message || e);
     }
@@ -583,16 +640,15 @@ class VeltaAdmin extends Elena(HTMLElement) {
   async create() {
     const name = this.newName.trim().toLowerCase();
     if (!/^[a-z0-9-]+$/.test(name)) {
-      this.error = "Page name: lowercase letters, digits and dashes only.";
-      this.requestUpdate();
+      this.failField("new-name", "Page name: lowercase letters, digits and dashes only.");
       return;
     }
     const file = `${name}.html`;
     if ((this.files || []).some((f) => f.path === file)) {
-      this.error = `${file} already exists.`;
-      this.requestUpdate();
+      this.failField("new-name", `${file} already exists.`);
       return;
     }
+    this.fieldError = { id: "", message: "" };
     if (this.needToken("creating a page")) return;
     this.busy = true;
     this.error = "";
@@ -614,8 +670,7 @@ class VeltaAdmin extends Elena(HTMLElement) {
       });
       await this.putFile(file, `Create ${file}`, newRaw, null);
       await this.loadFiles();
-      await this.open(file);
-      this.status = "Created. Add a nav link in _partials/nav.html (under Blocks), then Rebuild pages.";
+      await this.open(file, "Created. Add a nav link in _partials/nav.html (under Blocks), then Rebuild pages.");
     } catch (e) {
       this.error = String(e.message || e);
       this.busy = false;
@@ -627,22 +682,20 @@ class VeltaAdmin extends Elena(HTMLElement) {
     const slug = this.newPost.slug.trim().toLowerCase();
     const title = this.newPost.title.trim();
     const summary = this.newPost.summary.trim() || "Short summary of the post.";
-    if (!/^[a-z0-9-]+$/.test(slug)) {
-      this.error = "Post name: lowercase letters, digits and dashes only.";
-      this.requestUpdate();
+    if (!title) {
+      this.failField("post-title", "A title is required.");
       return;
     }
-    if (!title) {
-      this.error = "A title is required.";
-      this.requestUpdate();
+    if (!/^[a-z0-9-]+$/.test(slug)) {
+      this.failField("post-slug", "Post name: lowercase letters, digits and dashes only.");
       return;
     }
     const path = `news/${slug}.html`;
     if ((this.files || []).some((f) => f.path === path)) {
-      this.error = `${path} already exists.`;
-      this.requestUpdate();
+      this.failField("post-slug", `${path} already exists.`);
       return;
     }
+    this.fieldError = { id: "", message: "" };
     if (this.needToken("publishing")) return;
     this.busy = true;
     this.error = "";
@@ -693,8 +746,7 @@ class VeltaAdmin extends Elena(HTMLElement) {
       }
 
       await this.loadFiles();
-      await this.open(path);
-      this.status = "Published and added to the news index — live at velta.cc in about a minute.";
+      await this.open(path, "Published and added to the news index — live at velta.cc in about a minute.");
     } catch (e) {
       this.error = String(e.message || e);
       if (postCreated) {
@@ -802,8 +854,7 @@ class VeltaAdmin extends Elena(HTMLElement) {
     try {
       await this.putFile(path, `Create ${path}`, `<p>Block content.</p>\n`, null);
       await this.loadFiles();
-      await this.open(path);
-      this.status = `Created. Use <!-- include:${name} --> in a page body; refresh pages via save or Rebuild.`;
+      await this.open(path, `Created. Use <!-- include:${name} --> in a page body; refresh pages via save or Rebuild.`);
     } catch (e) {
       this.error = String(e.message || e);
       this.busy = false;
@@ -839,10 +890,11 @@ class VeltaAdmin extends Elena(HTMLElement) {
   login() {
     const t = this.tokenDraft.trim();
     if (!t) {
-      this.error = "Paste a token first.";
-      this.requestUpdate();
+      this.failField("token-draft", "Paste a token first.");
       return;
     }
+    this.fieldError = { id: "", message: "" };
+    this.error = "";
     this.token = t;
     localStorage.setItem(TOKEN_KEY, t);
     this.tokenDraft = "";
@@ -854,19 +906,20 @@ class VeltaAdmin extends Elena(HTMLElement) {
     const signedIn = !!this.token;
     return html`
       ${signedIn
-        ? html`<p class="admin-bar"><button data-action="logout">Sign out</button><span class="ok">token stored on this device</span></p>`
-        : html`<div class="field">
-            <label for="token-draft">GitHub token — Contents: read &amp; write, stored on this device</label>
+        ? html`<p class="admin-bar"><button type="button" data-action="logout">Sign out</button><span class="ok">token stored on this device</span></p>`
+        : html`<form class="field" data-form="login" aria-labelledby="token-label">
+            <label id="token-label" for="token-draft">GitHub token — Contents: read &amp; write, stored on this device</label>
             <p class="admin-bar">
               <input id="token-draft" type="password" autocomplete="off" placeholder="ghp_…" />
-              <button class="primary" data-action="login">Sign in</button>
+              <button class="primary" type="submit" data-action="login">Sign in</button>
             </p>
-          </div>`}
+            ${this.fieldError.id === "token-draft" ? html`<p class="field-error" id="token-draft-err">${this.fieldError.message}</p>` : nothing}
+          </form>`}
       ${this.busy || this.status || this.error
-        ? html`<div class="status-strip" role="status">
-            ${this.busy ? html`<span class="ok">Working…</span>` : nothing}
-            ${this.status ? html`<span class="ok">${this.status}</span>` : nothing}
-            ${this.error ? html`<span class="err">${this.error}</span>` : nothing}
+        ? html`<div class="status-strip">
+            ${this.busy ? html`<span class="busy-note">Working…</span>` : nothing}
+            ${this.status ? html`<span class="ok" role="status">${this.status}</span>` : nothing}
+            ${this.error ? html`<span class="err" role="alert">${this.error}</span>` : nothing}
           </div>`
         : nothing}
       ${this.current ? this.renderEditor() : this.renderList()}
@@ -880,8 +933,8 @@ class VeltaAdmin extends Elena(HTMLElement) {
     const media = (this.files || []).filter((f) => f.kind === "media");
     const row = (f, deletable) => html`
       <tr>
-        <td><button class="path-btn" data-action="open" data-path="${f.path}">${f.path}</button></td>
-        <td class="num">${deletable ? html`<button class="danger" data-action="delete-block" data-path="${f.path}">Delete</button>` : html`${f.size} B`}</td>
+        <td><button type="button" class="path-btn" data-action="open" data-path="${f.path}">${f.path}</button></td>
+        <td class="num">${deletable ? html`<button type="button" class="danger" data-action="delete-block" data-path="${f.path}">Delete</button>` : html`${f.size} B`}</td>
       </tr>
     `;
     return html`
@@ -894,16 +947,17 @@ class VeltaAdmin extends Elena(HTMLElement) {
                 ${rootPages.map((f) => row(f, false))}
               </tbody>
             </table>
-            <p><button data-action="rebuild">Rebuild pages from partials</button></p>
+            <p><button type="button" data-action="rebuild">Rebuild pages from partials</button></p>
           `}
-      <h3>New page</h3>
-      <div class="field">
+      <h3 id="new-page-heading">New page</h3>
+      <form class="field" data-form="create" aria-labelledby="new-page-heading">
         <label for="new-name">Page name — created as name.html</label>
         <p class="admin-bar">
           <input id="new-name" placeholder="page-name" />
-          <button class="primary" data-action="create">Create</button>
+          <button class="primary" type="submit" data-action="create">Create</button>
         </p>
-      </div>
+        ${this.fieldError.id === "new-name" ? html`<p class="field-error" id="new-name-err">${this.fieldError.message}</p>` : nothing}
+      </form>
       <p><small>A new page is assembled from the partials with an empty marked body. Add its nav link in the nav block, then rebuild.</small></p>
 
       <h2>News</h2>
@@ -916,26 +970,30 @@ class VeltaAdmin extends Elena(HTMLElement) {
               </tbody>
             </table>
           `}
-      <h3>New post</h3>
-      <div class="form-grid">
-        <div class="field">
-          <label for="post-title">Title</label>
-          <input id="post-title" placeholder="Velta 1.4.82 …" />
+      <h3 id="new-post-heading">New post</h3>
+      <form data-form="create-post" aria-labelledby="new-post-heading">
+        <div class="form-grid">
+          <div class="field">
+            <label for="post-title">Title</label>
+            <input id="post-title" placeholder="Velta 1.4.82 …" />
+            ${this.fieldError.id === "post-title" ? html`<p class="field-error" id="post-title-err">${this.fieldError.message}</p>` : nothing}
+          </div>
+          <div class="field">
+            <label for="post-slug">Post name — created as news/name.html</label>
+            <input id="post-slug" placeholder="post-name" />
+            ${this.fieldError.id === "post-slug" ? html`<p class="field-error" id="post-slug-err">${this.fieldError.message}</p>` : nothing}
+          </div>
+          <div class="field">
+            <label for="post-date">Date</label>
+            <input id="post-date" type="date" value="${this.newPost.date}" />
+          </div>
         </div>
         <div class="field">
-          <label for="post-slug">Post name — created as news/name.html</label>
-          <input id="post-slug" placeholder="post-name" />
+          <label for="post-summary">One-line summary — also the meta description</label>
+          <input id="post-summary" placeholder="What changed, in one line" />
         </div>
-        <div class="field">
-          <label for="post-date">Date</label>
-          <input id="post-date" type="date" value="${this.newPost.date}" />
-        </div>
-      </div>
-      <div class="field">
-        <label for="post-summary">One-line summary — also the meta description</label>
-        <input id="post-summary" placeholder="What changed, in one line" />
-      </div>
-      <p><button class="primary" data-action="create-post">Create post</button></p>
+        <p><button class="primary" type="submit" data-action="create-post">Create post</button></p>
+      </form>
       <p><small>The post is created from the news template (breadcrumb, kicker, date, summary, body, aside), added to the top of the news index, and the home page list mirrors the index automatically.</small></p>
 
       <h3>Media</h3>
@@ -948,7 +1006,7 @@ class VeltaAdmin extends Elena(HTMLElement) {
                     <tr>
                       <td><a href="/${f.path}" target="_blank" rel="noopener">/${f.path}</a></td>
                       <td class="num">${Math.round(f.size / 1024)} KB</td>
-                      <td class="num"><button class="danger" data-action="delete-media" data-path="${f.path}">Delete</button></td>
+                      <td class="num"><button type="button" class="danger" data-action="delete-media" data-path="${f.path}">Delete</button></td>
                     </tr>
                   `,
                 )}
@@ -974,15 +1032,15 @@ class VeltaAdmin extends Elena(HTMLElement) {
 
   renderEditor() {
     return html`
-      <h2>${this.current.path}</h2>
+      <h2 id="editor-title" tabindex="-1">${this.current.path}</h2>
       <p><small>${this.managed
         ? "Editing the marked body section — chrome comes from the partials; <!-- include:name --> lines expand to Blocks on save."
         : "Raw file — no body markers in this file."}</small></p>
       <p class="admin-bar">
-        <button class="primary" data-action="save">Save</button>
-        <button data-action="back">Back</button>
-        <button data-action="toggle-preview">${this.showPreview ? "Hide preview" : "Show preview"}</button>
-        <button data-action="upload-image">Upload image</button>
+        <button type="button" class="primary" data-action="save">Save</button>
+        <button type="button" data-action="back">Back</button>
+        <button type="button" data-action="toggle-preview">${this.showPreview ? "Hide preview" : "Show preview"}</button>
+        <button type="button" data-action="upload-image">Upload image</button>
         <input id="image-input" type="file" accept="image/*" hidden />
         <input id="commit-msg" aria-label="Commit message (optional)" placeholder="Commit message (optional)" />
       </p>

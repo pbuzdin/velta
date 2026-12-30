@@ -13,7 +13,7 @@
     :root {
       color-scheme: light dark;
       --bg: #fff; --fg: #1a1a1a; --muted: #666;
-      --line: #e3e3e3; --line-strong: #bbb;
+      --line: #e3e3e3; --line-strong: #bbb; --border-control: #808080;
       --surface: #f2f2f2; --surface-2: #e8e8e8;
       --link: #1a6fbe; --ok: #0a7d26; --err: #b00020;
       --accent: #3390ec; --accent-fg: #10141a; --accent-hover: #5aabf2;
@@ -21,7 +21,7 @@
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: #0f0f14; --fg: #f2f2f5; --muted: #8b8b96;
-        --line: #26262f; --line-strong: #44444f;
+        --line: #26262f; --line-strong: #44444f; --border-control: #7c7c8a;
         --surface: #1c1c26; --surface-2: #26262f;
         --link: #5aa2e6; --ok: #6fdc8c; --err: #ff8a8a;
         --accent: #5aa2e6; --accent-fg: #0e141c; --accent-hover: #7db4ec;
@@ -38,8 +38,9 @@
     th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--line); }
     button { font: inherit; padding: 0.35rem 0.8rem; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--fg); cursor: pointer; }
     button:hover { background: var(--surface-2); }
-    input, select { font: inherit; padding: 0.35rem 0.55rem; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--bg); color: var(--fg); }
-    textarea { color: var(--fg); background: var(--bg); }
+    input, select, textarea { border: 1px solid var(--border-control); border-radius: 6px; background: var(--bg); color: var(--fg); }
+    input, select { font: inherit; padding: 0.35rem 0.55rem; }
+    input[aria-invalid="true"] { border-color: var(--err); }
     small { color: var(--muted); font-size: 0.8125rem; }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--surface); padding: 0.05em 0.3em; border-radius: 4px; }
     #editor { width: 100%; min-height: 60vh; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; }
@@ -68,6 +69,7 @@
     /* Labels above fields — a placeholder is not a label. */
     .field { display: grid; gap: 0.3rem; margin: 0 0 1rem; }
     .field > label { font-size: 0.8125rem; font-weight: 500; color: var(--muted); }
+    .field-error { margin: 0; font-size: 0.8125rem; color: var(--err); }
     .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.25rem 1rem; }
     /* Busy/saved/error stay visible at the top while the editor fills the screen. */
     .status-strip { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; gap: 0.25rem 1.5rem; margin: 0 -1rem 1rem; padding: 0.45rem 1rem; background: var(--bg); border-block: 1px solid var(--line); }
@@ -85,6 +87,6 @@
     <hr />
     <velta-admin></velta-admin>
   </main>
-  <script type="module" src="admin.js?v=62"></script>
+  <script type="module" src="admin.js?v=63"></script>
 </body>
 </html>
