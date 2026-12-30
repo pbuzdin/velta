@@ -1842,7 +1842,13 @@ class AppModel(
 
     private var core: VeltaCore? = null
     private var transport: RpcTransport? = null
+    @Volatile
     private var connecting = false
+
+    /** Incremented by connect() and shutdownCore(); stale connect coroutines
+     * check it so a superseded attempt never clears or overwrites a newer one. */
+    @Volatile
+    private var connectGen = 0L
 
     /** The account the UI is currently rooted at (public read for the switcher). */
     var accountId: Long? = null
@@ -1868,6 +1874,7 @@ class AppModel(
             return
         }
         connecting = true
+        val gen = ++connectGen
         bootFailed = false
         scope.launch {
             status = "spawning core"
@@ -1876,6 +1883,10 @@ class AppModel(
                 platform.spawnRpcServerWithKey(dir, keyOverride)
             } else {
                 platform.spawnRpcServer(dir)
+            }
+            if (gen != connectGen) {
+                spawned?.close()
+                return@launch
             }
             if (spawned == null) {
                 status = platform.connectHint()
@@ -1888,6 +1899,10 @@ class AppModel(
             try {
                 status = "handshake"
                 val info = veltaCore.systemInfo()
+                if (gen != connectGen) {
+                    veltaCore.raw.close()
+                    return@launch
+                }
                 coreVersion = (info["deltachat_core_version"]?.toString() ?: "?").trim('"')
                 connected = true
                 locked = false
@@ -1895,6 +1910,10 @@ class AppModel(
                 resumeSession(veltaCore)
                 println("velta-kmp: connect ok — core $coreVersion, ${modelAccountsSummary()}")
             } catch (t: Throwable) {
+                if (gen != connectGen) {
+                    veltaCore.raw.close()
+                    return@launch
+                }
                 status = "connect failed: ${t.message}"
                 // Drop the half-built connection so a retry starts clean. On
                 // Android the in-process session survives a dropped client.
@@ -1911,7 +1930,7 @@ class AppModel(
                 connecting = false
                 bootFailed = true
             } finally {
-                connecting = false
+                if (gen == connectGen) connecting = false
             }
         }
     }
@@ -1959,6 +1978,11 @@ class AppModel(
     /** Deliberate teardown (service destroyed): drop the client and stop the
      * platform core. The next connect() starts fresh. */
     fun shutdownCore() {
+        // Release connect()'s guard and invalidate any in-flight connect coroutine
+        // BEFORE stopRpcServer()/status writes: an unlock right after lock teardown
+        // must not be dropped by a stale `connecting` flag or clobbered by its finally.
+        connectGen++
+        connecting = false
         stopLoopQuiet()
         stopDashQuiet()
         core?.raw?.close()

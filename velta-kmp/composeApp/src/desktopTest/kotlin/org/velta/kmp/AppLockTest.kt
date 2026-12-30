@@ -10,7 +10,11 @@ import kotlinx.coroutines.yield
 import org.velta.kmp.core.CorePlatform
 import org.velta.kmp.core.RpcTransport
 import org.velta.kmp.ui.AppModel
+import org.velta.kmp.ui.BATTERY_DISMISSED_KEY
 import org.velta.kmp.ui.LockPolicy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -36,6 +40,7 @@ class AppLockTest {
         var stops = 0
         var keyedSpawns = 0
         var enableOk = true
+        var onPref: ((String) -> Unit)? = null
         override fun accountsDir() = "/tmp/velta-kmp-applock-test"
         override fun isAppLockOn() = lockOn
         override fun isAppLocked() = false // DEK in hand at the first start
@@ -46,7 +51,10 @@ class AppLockTest {
         }
         override fun stopRpcServer() { stops++ }
         override fun enableAppLock() = enableOk
-        override fun pref(key: String) = prefs[key]
+        override fun pref(key: String): String? {
+            onPref?.invoke(key)
+            return prefs[key]
+        }
         override fun setPref(key: String, value: String?) {
             if (value == null) prefs.remove(key) else prefs[key] = value
         }
@@ -129,6 +137,43 @@ class AppLockTest {
             withTimeout(10_000) { while (!model.connected || model.screen != AppModel.Screen.ChatList) yield() }
             assertFalse(model.locked)
             assertEquals(1, platform.keyedSpawns)
+        }
+    }
+
+    /** Lock + unlock landing while the first connect coroutine is still inside
+     * resumeSession after `connected = true` (screen already ChatList, connecting
+     * still true): unlock must spawn and attach its own keyed core, and the old
+     * coroutine's finally must not clear the new attempt's connecting flag. */
+    @Test
+    fun unlockWhileBootResumeStillInFlightIsNotDropped() = runBlocking {
+        val platform = Fake(lockOn = true) { ScriptedRpcTransport(script) }
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val gated = AtomicBoolean(true)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val model = AppModel(platform, scope)
+            platform.onPref = { key ->
+                if (key == BATTERY_DISMISSED_KEY && model.screen == AppModel.Screen.ChatList && gated.compareAndSet(true, false)) {
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                }
+            }
+            model.connect()
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "boot resume reached post-ChatList pref read")
+
+            model.lockNow()
+            withTimeout(5_000) { while (platform.stops == 0 || model.connected || model.status != "locked") yield() }
+
+            model.onAppUnlocked("deadbeef")
+            release.countDown()
+
+            withTimeout(10_000) { while (!model.connected || model.screen != AppModel.Screen.ChatList) yield() }
+            assertFalse(model.locked)
+            assertEquals(1, platform.keyedSpawns)
+        } finally {
+            release.countDown()
+            scope.cancel()
         }
     }
 
