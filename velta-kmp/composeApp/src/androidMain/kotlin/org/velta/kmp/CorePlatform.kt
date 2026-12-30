@@ -81,15 +81,7 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
 
     override fun stopRpcServer() {
         if (RpcShim.available) RpcShim.stopCoreOnce()
-        org.velta.kmp.ui.BlobUnseal.wipeDirs(
-            listOf(
-                File(context.cacheDir, "unsealed-blobs"),
-                File(context.cacheDir, "open-docs"),
-                File(context.cacheDir, "open"),
-                org.velta.kmp.ui.UnsealScratch.dir,
-                org.velta.kmp.ui.UnsealScratch.openDir,
-            )
-        )
+        else org.velta.kmp.ui.BlobUnseal.wipeScratch()
     }
 
     override fun loopAvailable(): Boolean = RpcShim.available && RpcShim.loopLinked()

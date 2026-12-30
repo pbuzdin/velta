@@ -101,17 +101,21 @@ object RpcShim {
         onExit = exit
     }
 
-    /** Stops the shim and forgets it so the next start is a new session. */
+    /** Stops the shim, wipes plaintext scratch and forgets it so the next start is a new session. */
     fun stopCoreOnce(): Int {
-        org.velta.kmp.ui.BlobUnseal.wipeScratch()
-        synchronized(this) {
-            if (!running) return 0
-            running = false
-            generation++
-            onLine = null
-            onExit = null
+        val wasRunning = synchronized(this) {
+            if (!running) false
+            else {
+                running = false
+                generation++
+                onLine = null
+                onExit = null
+                true
+            }
         }
-        return stopCore()
+        val code = if (wasRunning) stopCore() else 0
+        org.velta.kmp.ui.BlobUnseal.wipeScratch()
+        return code
     }
 
     /**

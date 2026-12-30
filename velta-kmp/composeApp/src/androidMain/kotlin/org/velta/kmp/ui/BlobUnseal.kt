@@ -4,6 +4,7 @@ import org.velta.kmp.core.RpcShim
 import java.io.File
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
 
 /** App-private scratch dir for streamed unsealed blobs; set by VeltaApplication. */
 internal object UnsealScratch {
@@ -18,6 +19,7 @@ internal object UnsealScratch {
  */
 internal object BlobUnseal {
     private const val SWEEP_AGE_MS = 24L * 3600L * 1000L
+    private val wipeGeneration = AtomicLong(0)
 
     /**
      * Cached plaintext file for [srcPath] under [cacheDir]. Core blobs are
@@ -31,6 +33,7 @@ internal object BlobUnseal {
         unseal: (String, String) -> Boolean = { s, d -> RpcShim.unsealFile(s, d) },
     ): File? {
         val dir = cacheDir ?: return null
+        val gen = wipeGeneration.get()
         dir.mkdirs()
         val now = System.currentTimeMillis()
         dir.listFiles()?.forEach { if (it.isFile && it.lastModified() < now - SWEEP_AGE_MS) it.delete() }
@@ -39,11 +42,15 @@ internal object BlobUnseal {
         val key = digest.take(16).joinToString("") { "%02x".format(it) }
         val dst = File(dir, key)
         if (dst.isFile && dst.length() > 0L) {
+            if (gen != wipeGeneration.get()) {
+                dst.delete()
+                return null
+            }
             dst.setLastModified(now)
             return dst
         }
 
-        if (!unseal(srcPath, dst.absolutePath) || !dst.isFile) {
+        if (!unseal(srcPath, dst.absolutePath) || gen != wipeGeneration.get() || !dst.isFile) {
             dst.delete()
             return null
         }
@@ -73,8 +80,9 @@ internal object BlobUnseal {
         dst: File,
         unseal: (String, String) -> Boolean = { s, d -> RpcShim.unsealFile(s, d) },
     ): Boolean {
+        val gen = wipeGeneration.get()
         dst.parentFile?.mkdirs()
-        if (!unseal(srcPath, dst.absolutePath) || !dst.isFile) {
+        if (!unseal(srcPath, dst.absolutePath) || gen != wipeGeneration.get() || !dst.isFile) {
             dst.delete()
             return false
         }
@@ -85,16 +93,21 @@ internal object BlobUnseal {
     fun wipeDirs(dirs: Iterable<File?>) {
         for (dir in dirs) {
             if (dir == null || !dir.exists()) continue
-            runCatching {
-                dir.listFiles()?.forEach { child ->
-                    runCatching { child.deleteRecursively() }
-                }
+            val children = runCatching { dir.listFiles() }
+                .onFailure { println("velta-kmp: scratch wipe list failed for $dir: $it") }
+                .getOrNull() ?: continue
+            for (child in children) {
+                val deleted = runCatching { child.deleteRecursively() }
+                    .onFailure { println("velta-kmp: scratch wipe failed for $child: $it") }
+                    .getOrDefault(false)
+                if (!deleted && child.exists()) println("velta-kmp: scratch wipe left $child behind")
             }
         }
     }
 
-    /** Wipe all plaintext unsealed-blob and open-docs scratch directories. */
+    /** Invalidate in-flight unseals and wipe unsealed-blob, open-docs and edit scratch directories. */
     fun wipeScratch() {
-        wipeDirs(listOf(UnsealScratch.dir, UnsealScratch.openDir))
+        wipeGeneration.incrementAndGet()
+        wipeDirs(listOf(UnsealScratch.dir, UnsealScratch.openDir, EditScratch.dir))
     }
 }
