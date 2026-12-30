@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velta Pulse: relay karma, two active relays, and what comes next — Velta</title>
+  <meta name="description" content="Velta Pulse is our work-in-progress name for relay health and karma scoring. The two-active-relay pool is built and awaiting release; here is how rotation works and what fixes land next.">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+  <header>
+    <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+    <nav aria-label="Sections">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news" aria-current="page">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+    <a href="/#download"><span>Get</span><span>Download</span></a>
+    <details>
+      <summary>Menu</summary>
+      <nav aria-label="Mobile">
+        <a href="/#product">Product</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy">Privacy</a>
+        <a href="/#platforms">Platforms</a>
+        <a href="/#help">Help</a>
+        <a href="/#support">Support</a>
+        <a href="/news">News</a>
+        <a href="/web/">Web app</a>
+      </nav>
+    </details>
+  </header>
+
+  <main id="content" class="page">
+<!-- CMS:START -->
+<p><a href="/news">News</a></p>
+<p class="kicker">Engineering</p>
+<h1>Velta Pulse: relay karma, two active relays, and what comes next</h1>
+<p><time datetime="2026-12-30">30 December 2026</time> · 10 min read</p>
+<p>Velta Pulse is our work-in-progress name for relay health and karma scoring. The two-active-relay pool is built and awaiting release; here is how rotation works and what fixes land next.</p>
+<div class="body">
+<p>Velta Pulse is our name for how Velta keeps your mail moving across chatmail relays: health checks, relay scores (karma), automatic failover, and one sending order shared by the engine and the apps. The name follows <a href="/news/one-loop-engine.html">Velta Loop</a> and <a href="/dash/">Velta Dash</a>, and it comes with a public design thread — <a href="https://github.com/pbuzdin/velta/issues/1122">issue #1122</a> — that is very much work in progress.</p>
+<p>Here is what exists today, what broke on a real phone, what we learned from reviewing the next round, and where the fixes land: in <strong>Velta Core</strong> (our patched messaging engine) and in the <strong>Velta apps</strong> (the web/Tauri app for desktop and Android, and the Kotlin Android app).</p>
+
+<h2>Already on master: two active relays and optional auto-rotation</h2>
+<p>The first half of Pulse is already written, though it is <strong>not in v1.5.17</strong>. It landed on <code>master</code> after that release (design in <a href="https://github.com/pbuzdin/velta/issues/1056">#1056</a>, implementation in <a href="https://github.com/pbuzdin/velta/pull/1058">PR #1058</a>) and will ship in the next release. It lives in two matching state machines, one in JavaScript for web/Tauri and one in Kotlin for the native Android app.</p>
+<p>The smart relay pool keeps your configured relays in two tiers:</p>
+<ul>
+  <li><strong>2 active relays</strong> — a primary and a live backup — stay enabled with open IMAP sessions, so a second relay can pick up mail and sending without a cold start.</li>
+  <li><strong>Up to 8 standby relays</strong> stay stored in your profile but are paused through core’s <code>set_transport_enabled</code> control. They hold fewer background sockets, wakeups, and data charges.</li>
+</ul>
+<p>This is <strong>optional and per device</strong>. Relay settings has a “Smart relay pool (2 active)” switch (on by default on current master builds, applying to this device only — pool choices are not synced to your other devices). You can also pin a sending address, tap Promote to move a relay into the active pair, or Enable/Disable a relay by hand. Explicit Promote always remains your override.</p>
+
+<h3>How autorotation decides when to swap</h3>
+<p>When the pool manages rotation, every relay carries a local karma score from −100 to +100. Pool karma is separate from the engine’s own score for now: it starts at 0 and drifts back toward 0 with a 12-hour half-life, so a relay that had a bad afternoon is not punished forever. Observations nudge it up or down: sustained uptime (+2), a clean send (+5), a passing reachability probe (+3), or a successful end-to-end canary (+4) versus delayed delivery (−6), a degraded health report (−10), an IMAP or SMTP error (−12), an unreachable host (−15), or a failed canary or down state (−18 to −20).</p>
+<p>Auto-rotation is deliberately reluctant to move:</p>
+<ul>
+  <li>An active relay only becomes a swap-out candidate when it is unpinned and unhealthy — reporting an unhealthy state, a failed probe, or karma at or below −15.</li>
+  <li>The best healthy standby must beat it by at least 10 karma points (hysteresis), and at least 5 minutes must have passed since the last swap. Two shaky relays cannot bounce back and forth.</li>
+  <li>If the outgoing relay is still reachable on IMAP, it gets a 20-second drain window before being paused, so mail already in flight can finish.</li>
+  <li>Standbys are woken one at a time for a brief 20-second keepalive sweep every 3–6 days (a fixed interval per relay address, so devices do not all sweep at once). That keeps suspended logins warm without touching your sending address.</li>
+  <li>Offline devices do not run penalty or swap logic, and pool penalties are skipped when offline is flagged or all active relays are failing at once.</li>
+</ul>
+
+<h2>What testing already caught and fixed</h2>
+<p>Real-world use found a sharp edge before the next release (<a href="https://github.com/pbuzdin/velta/issues/1106">issue #1106</a>, fixed in <a href="https://github.com/pbuzdin/velta/pull/1110">PR #1110</a>, merged 30 December). On an Android phone with the pool on, a relay at karma −100 whose SMTP failed on every connection with “Network is unreachable” (OS error 101) was promoted into Active Relays ahead of a healthy relay at +985. It also showed a “sending” label while sitting in standby and switched off.</p>
+<p>The post-mortem traced three separate causes, and all three are now fixed in both apps:</p>
+<ul>
+  <li><strong>A send pin is attribution, not health.</strong> When a send fails and gets retried on another relay, Velta Core writes that relay as the send pin without first checking that it is reachable. The pool then forced the “sending” relay into active slot 0 and ranked it above karma. Now the auto-insert checks health first.</li>
+  <li><strong>Enable was acting like Promote.</strong> Switching a disabled standby back on called the promote path and evicted an active relay. Now Enable only re-enables; entry into the active pair goes through the health-gated karma fill or your explicit Promote.</li>
+  <li><strong>The UI trusted a stale pin.</strong> Core refuses to send through a paused relay, so the Kotlin relay card no longer labels a disabled pin as “sending” — it falls through to the next live candidate.</li>
+</ul>
+<p>Follow-up commits on master also keep a re-enabled standby in its keepalive window instead of re-promoting it immediately.</p>
+
+<h2>What we already put into Velta Core</h2>
+<p>Velta Pulse builds on pieces that are already in Velta Core — our patch quilt on chatmail core, mapped on the <a href="/core/">Velta Core page</a>. Core already scores SMTP send attempts (<a href="https://github.com/pbuzdin/velta/issues/393">#393</a>, refined in <a href="https://github.com/pbuzdin/velta/issues/896">#896</a>):</p>
+<ul>
+  <li>Every send attempt records a weighted sample over a rolling 10-hour window: a successful send earns +1, a 4xx or soft 5.5.0 reply −2, a timeout −4, and connection refused, TLS, or other 5xx failures −8. Recipient-specific 5.1/5.2 rejections do not count against the relay.</li>
+  <li>Scores are scoped per network: the table row is keyed by a salted hash of your local route address (a network identifier computed by a local UDP socket lookup that sends no packets). A relay that fails on café Wi-Fi is not punished when you switch to mobile data.</li>
+  <li>A relay needs at least 3 samples on that network before its score reorders anything. The score fades older samples as they age out of the window, and scores are deleted when you export a backup. Once a relay has enough samples, the Relays screen shows its score.</li>
+  <li>Core uses that score for SMTP dial order after your pin (unless the pin is inside its 5-minute backoff; strict pin is unchanged). Cooldowns and dwell state live next to it, and <a href="https://github.com/pbuzdin/velta/issues/391">#391</a> / <a href="https://github.com/pbuzdin/velta/issues/394">#394</a> handle failing over a send or retrying it through another relay.</li>
+</ul>
+<p>The engine’s score and the pool’s score solve different halves of the problem today, and they do not read each other.</p>
+
+<h2>What our review of issue #1122 uncovered</h2>
+<p>Issue #1122 proposes six improvements under the Pulse name: faster liveness scoring alongside slow reputation, freezing penalties during a network blip, unifying core and pool karma, a latency tie-breaker, a probation period when a failed relay recovers, and weighting scores by sample confidence. Reviewing that list against the code surfaced concrete findings that now shape the work:</p>
+<ul>
+  <li><strong>Two scoreboards drive two different levers.</strong> Pool karma turns whole relay transports (IMAP and SMTP loops) on and off. Core karma orders SMTP dials among enabled relays and applies cooldowns. Relay cards can display core’s score while the pool rotates on its own separate number — and the pool could warm a relay core has cooled, or switch off one core would have picked. Unifying scores without assigning which lever each score controls just moves the split-brain.</li>
+  <li><strong>Offline penalty suppression already diverged between the apps.</strong> Web passes the browser’s online flag into pool penalties; Kotlin currently passes <code>online = true</code> into its pool penalty function and only uses device-offline detection to block swaps. Also, the “all active relays are failing” shortcut only triggers when at least 2 active relays report failures — with one active relay left, local network loss can penalize the survivor.</li>
+  <li><strong>A blind 15-second freeze window has a false-positive trap.</strong> Treating “everyone failed within ~15 seconds” as a Wi-Fi-to-LTE handoff is cheap, but real simultaneous relay outages can look identical. Freezing there would forgive genuinely broken relays. The cleaner signal is your own network changing or losing validated connectivity (browser online/offline events on web, Android’s validated-network callbacks within a short window), fed into the penalty gate we already have rather than a second competing freeze path.</li>
+  <li><strong>Decay-to-zero hurts in specific corners.</strong> A relay still reporting a failed probe is already blocked from winning an auto-swap regardless of score. Where drift actually bites is filling an open active slot with an unprobed/unknown relay, or promoting a relay whose HTTP probe recovered while SMTP still fails. Probation has to cover both.</li>
+  <li><strong>Core has three candidate-ordering holes of its own.</strong> “Network is unreachable” (errno 101) and similar OS unreachable errors fall through core’s text-matching karma rules, so they record neither a penalty nor a cooldown. The candidate list built for “retry via another relay” and connect order skips core’s karma sort and cooldown filter. And the pin’s 5-minute backoff lives in memory only: while a healthy relay keeps connections short-circuited, that timer can expire and let a dead pin be dialed first again every few minutes.</li>
+  <li><strong>Writing scores on every observation would hammer the database.</strong> Core’s score writer runs an SQL cleanup-plus-insert transaction and updates a config key on each sample. Feeding rapid pool probes into it directly would multiply database writes, and treating an HTTP health check as equal evidence with a real SMTP login would dilute the signal — a relay can answer HTTPS while its mail submission is broken.</li>
+</ul>
+<p>We are also planning around the server-health blind spot. Client probes can see a down relay, but not a relay whose IMAP looks fine while its outbound mail queue is jammed. <a href="https://github.com/pbuzdin/velta/issues/1055">Issue #1055</a> proposes a small aggregate health file served at <code>/.well-known/velta-relay-health</code> (queue state, Dovecot, filtermail, disk — no per-user data) that clients could consume as a degraded signal. That endpoint is still a proposal.</p>
+
+<h2>Our plan, in order</h2>
+<p>The roadmap agreed in #1122 splits into work in the Velta apps first, then Velta Core, then score unification:</p>
+<ol>
+  <li><strong>Pool parity fix in both apps (next small change).</strong> Pass real online state into Kotlin’s penalty gate, close the fewer-than-2-active-relays blind spot in both twins, and respect core’s cooldown table before the pool promotes a cooled relay.</li>
+  <li><strong>Probation and local-loss freeze in the apps.</strong> A relay that recently hard-failed or has not been probed yet cannot auto-promote (by fill or swap-in) until 2 clean observations in a row or a clean keepalive send — manual Promote still overrides. Offline penalties route through local network loss/transition signals into the single existing penalty gate. Probation streaks will be persisted explicitly in both the JS state sanitizer and the Kotlin model (with a default for old saves) and covered by round-trip tests.</li>
+  <li><strong>Candidate and backoff correctness batch in Velta Core.</strong> Match OS unreachable error kinds (<code>NetworkUnreachable</code>, <code>HostUnreachable</code>) directly for karma weights and cooldowns instead of string-matching error text; apply core’s karma sort and cooldown filter inside the shared send-candidate builder so both retry-dialog picks and normal connects use them; and fix the in-memory pin-backoff expiry cycle. These fixes pay off even before scoring is unified.</li>
+  <li><strong>Unify the score model with clear ownership.</strong> Target split: the pool owns which transports are warm and enabled (liveness, probation, keepalive), while Velta Core owns send reliability and cooldown ordering among them — and the pool reads core’s per-network reliability score for standby ranking instead of keeping a rival scalar. Only here do two-timescale EWMAs (a fast ~10–15 minute liveness view and a ~24–48 hour reliability view, computed from core’s existing timestamped sample rows rather than a second store) and confidence shrinkage (pulling low-sample scores toward neutral based on recent sample count, rather than letting an untested standby outrank a proven one) belong — as replacements for overlapping pool knobs, not five stacked timers.</li>
+  <li><strong>Latency tie-breaker last.</strong> Once one scoreboard exists, a small soft bonus for faster relays breaks ties between equally reliable ones. We will prefer SMTP handshake timing from core over HTTPS probe response time, measured per network.</li>
+</ol>
+<p>If you run more than one relay and want to shape this, <a href="https://github.com/pbuzdin/velta/issues/1122">#1122</a> is the open thread, and <a href="/core/">/core/</a> tracks every patch that lands in Velta Core.</p>
+    </div>
+    <aside>
+      <h2>Follow the work</h2>
+      <p>The design thread is public: roadmap, review findings, and status on each phase.</p>
+      <p><strong><a href="https://github.com/pbuzdin/velta/issues/1122">Issue #1122: Velta Pulse</a></strong></p>
+      <p><strong><a href="/core/">Velta Core map</a></strong></p>
+    </aside>
+<!-- CMS:END -->
+  </main>
+
+  <footer>
+    <div>
+      <div>
+        <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+        <p>A Delta Chat client. Encrypted chat through chatmail relays — or straight across, device to device, when it should not sit on a server.</p>
+      </div>
+      <div>
+        <h2>On this site</h2>
+        <ul>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/#privacy">Privacy</a></li>
+          <li><a href="/#support">Support</a></li>
+          <li><a href="/#help">Help</a></li>
+          <li><a href="/news">News</a></li>
+          <li><a href="/about.html">About</a></li>
+          <li><a href="/developing.html">Developing</a></li>
+          <li><a href="/comparison.html">Comparison</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+          <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+          <li><a href="/admin/">Edit site</a></li>
+        </ul>
+      </div>
+    </div>
+    <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+  </footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
