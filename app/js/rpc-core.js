@@ -1479,30 +1479,28 @@ export class JsonRpcCore extends EventTarget {
   // RPC; getAccount uses it, the drawer list doesn't) and against the
   // transport enabled-state: core refuses to dial a paused pin
   // (velta_pinned_transport checks the disabled set), so the sending address
-  // must not point at a disabled relay either — it falls through to
-  // configured_addr / first transport (KMP twin: liveSendPin, RpcModels.kt).
+  // must not point at a disabled relay either — pin, configured_addr and first
+  // transport fallbacks all skip paused transports (KMP twin: relaySendAddr,
+  // RpcModels.kt). `validate: false` keeps the cheap pin read for the drawer.
   async _sendAddr(accountId, { validate = false } = {}) {
     const pin = await this._call("get_config", accountId, SEND_TRANSPORT_KEY).catch(() => null);
+    if (pin && !validate) return pin;
+    const states = validate
+      ? await this._call("list_transport_states", accountId).catch(() => null)
+      : null;
+    const enabled = (addr) => !states?.some(s => sameAddr(s.addr, addr) && s.enabled === false);
     let transports = null;
     if (pin) {
-      if (!validate) return pin;
       transports = await this._call("list_transports", accountId).catch(() => null);
-      if (!transports || transports.some(t => sameAddr(t.addr, pin))) {
-        if (transports) {
-          const states = await this._call("list_transport_states", accountId).catch(() => null);
-          const disabled = states?.some(s => sameAddr(s.addr, pin) && s.enabled === false);
-          if (!disabled) return pin;
-        } else {
-          return pin;
-        }
-      }
+      if (!transports || (transports.some(t => sameAddr(t.addr, pin)) && enabled(pin))) return pin;
     }
+    let configured = null;
     try {
-      const configured = await this._call("get_config", accountId, "configured_addr");
-      if (configured) return configured;
+      configured = await this._call("get_config", accountId, "configured_addr");
+      if (configured && enabled(configured)) return configured;
     } catch { /* #8711 core: unknown key */ }
     transports ||= await this._call("list_transports", accountId).catch(() => null);
-    return transports?.[0]?.addr || "";
+    return transports?.find(t => enabled(t.addr))?.addr || configured || transports?.[0]?.addr || "";
   }
 
   // One-time migration to the ui-key pin (VENDORISSUES #11): before it, the

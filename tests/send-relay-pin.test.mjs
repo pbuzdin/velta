@@ -147,3 +147,24 @@ test("getAccount keeps a live enabled pin", async () => {
   const acc = await f.core.getAccount();
   assert.equal(acc.addr, "b@two.example");
 });
+
+test("getAccount skips disabled configured_addr when pin is disabled (#1110 fallback parity)", async () => {
+  const f = fixture({
+    configured: "b@two.example",
+    config: { [SEND_TRANSPORT_KEY]: "b@two.example", [SEND_TRANSPORT_MIGRATED_KEY]: "1" },
+    states: { "a@one.example": true, "b@two.example": false },
+  });
+  const acc = await f.core.getAccount();
+  assert.equal(acc.addr, "a@one.example");
+});
+
+test("getAccount skips disabled configured_addr and first transport when pin is unconfigured", async () => {
+  const f = fixture({
+    transports: ["b@two.example", "a@one.example"],
+    configured: "b@two.example",
+    config: { [SEND_TRANSPORT_KEY]: "u@missing.example", [SEND_TRANSPORT_MIGRATED_KEY]: "1" },
+    states: { "b@two.example": false, "a@one.example": true },
+  });
+  const acc = await f.core.getAccount();
+  assert.equal(acc.addr, "a@one.example");
+});

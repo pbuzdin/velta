@@ -272,6 +272,7 @@ fun manualToggle(
     relays: List<RelayObservation>,
     nowMs: Long,
     maxActive: Int = MAX_ACTIVE_RELAYS,
+    keepaliveWindowMs: Long = KEEPALIVE_WINDOW_MS,
 ): RelayPoolReconcileResult {
     val key = normRelayAddr(addr)
     if (key.isEmpty()) return reconcilePool(state, relays, nowMs, maxActive = maxActive, allowAutoSwap = false)
@@ -294,13 +295,13 @@ fun manualToggle(
         )
     }
 
-    // Enable only re-enables: promotion stays with the karma-sorted fill (and
-    // the explicit Promote button). Re-enabling a relay must not evict a
-    // healthy active relay just because the relay was in standby.
+    // Enable only re-enables (manualDisabled = false), never evicting a healthy
+    // active relay. A standby stays enabled for one warm keepalive window so
+    // step 8 doesn't re-pause it on the very next sync while keeping 2 active.
     map[key] = existing.copy(
         manualDisabled = false,
         drainingUntil = null,
-        keepaliveUntil = null,
+        keepaliveUntil = nowMs + keepaliveWindowMs,
         lastKeepaliveAt = nowMs,
     )
     return reconcilePool(
@@ -308,6 +309,7 @@ fun manualToggle(
         relays,
         nowMs,
         maxActive = maxActive,
+        keepaliveWindowMs = keepaliveWindowMs,
         allowAutoSwap = false,
     )
 }
@@ -378,6 +380,8 @@ fun reconcilePool(
     // can only enter the active set through the karma-sorted fill below.
     val sendingKey = order.firstOrNull { byKey[it]!!.sending && !map[it]!!.manualDisabled }
     val sendingHealthy = sendingKey != null &&
+        byKey[sendingKey]!!.enabled &&
+        byKey[sendingKey]!!.state != null &&
         byKey[sendingKey]!!.state !in UNHEALTHY_STATES &&
         byKey[sendingKey]!!.probeOk != false
     if (sendingKey != null && sendingHealthy && sendingKey !in active && active.size < maxActive) {
@@ -390,9 +394,9 @@ fun reconcilePool(
             .sortedWith(
                 compareByDescending<String> { map[it]!!.pinned }
                     .thenByDescending { byKey[it]!!.enabled }
-                    // Reachable relays fill first: at equal karma a dead
-                    // standby must not step over a healthy one just because
-                    // it was added earlier.
+                    // Reachable relays fill ahead of dead ones regardless of
+                    // karma, so a dead standby cannot step over a reachable
+                    // relay into a free slot.
                     .thenBy { byKey[it]!!.state in UNHEALTHY_STATES || byKey[it]!!.probeOk == false }
                     .thenByDescending { map[it]!!.karma }
                     .thenBy { order.indexOf(it) },
@@ -406,7 +410,7 @@ fun reconcilePool(
     if (active.size > maxActive) {
         val ranked = active.sortedWith(
             compareByDescending<String> { map[it]!!.pinned }
-                .thenByDescending { it == sendingKey }
+                .thenByDescending { it == sendingKey && sendingHealthy }
                 .thenByDescending { map[it]!!.karma }
                 .thenBy { active.indexOf(it) },
         )

@@ -262,4 +262,57 @@ class RelayPoolTest {
         assertNull(liveSendPin(" ", states))
         assertEquals("u@r9.example", liveSendPin("u@r9.example", emptyMap()))
     }
+
+    @Test
+    fun reEnabledStandbyStaysEnabledThroughItsWarmWindow() {
+        val disabledObs = makeRelays(
+            3,
+            mapOf("u@r3.example" to RelayObservation("u@r3.example", false, "ok", true, false)),
+        )
+        val st = reconcilePool(RelayPoolState(createdAt = baseNow), disabledObs, baseNow).state
+        assertEquals(listOf("u@r1.example", "u@r2.example"), st.activeAddrs)
+
+        val resumedObs = makeRelays(
+            3,
+            mapOf("u@r3.example" to RelayObservation("u@r3.example", true, "ok", true, false)),
+        )
+        val toggle = manualToggle(st, "u@r3.example", true, resumedObs, baseNow + 1000)
+        assertFalse(toggle.state.relays["u@r3.example"]!!.manualDisabled)
+        assertFalse(toggle.actions.any { it.type == "disable" && it.addr == "u@r3.example" })
+
+        val next = reconcilePool(toggle.state, resumedObs, baseNow + 5000, allowAutoSwap = false)
+        assertFalse(next.actions.any { it.type == "disable" && it.addr == "u@r3.example" })
+        assertTrue("u@r3.example" in next.keepaliveAddrs || "u@r3.example" in next.activeAddrs)
+
+        val parked = reconcilePool(next.state, resumedObs, baseNow + 1000 + KEEPALIVE_WINDOW_MS + 1, allowAutoSwap = false)
+        assertFalse("u@r3.example" in parked.activeAddrs)
+        assertTrue(parked.actions.any { it.type == "disable" && it.addr == "u@r3.example" && it.reason == "keepalive_end" })
+    }
+
+    @Test
+    fun disabledOrUnprobedSendingRelayIsNotForceInsertedIntoFreeSlot() {
+        val populated = reconcilePool(RelayPoolState(createdAt = baseNow), makeRelays(2), baseNow).state
+        val base = populated.copy(
+            activeAddrs = emptyList(),
+            relays = populated.relays + ("u@r2.example" to populated.relays["u@r2.example"]!!.copy(karma = 50.0)),
+        )
+
+        val disabledPin = makeRelays(
+            2,
+            mapOf(
+                "u@r1.example" to RelayObservation("u@r1.example", false, "ok", true, true),
+                "u@r2.example" to RelayObservation("u@r2.example", true, "ok", true, false),
+            ),
+        )
+        assertEquals(listOf("u@r2.example"), reconcilePool(base, disabledPin, baseNow, maxActive = 1).activeAddrs)
+
+        val unknownProbe = makeRelays(
+            2,
+            mapOf(
+                "u@r1.example" to RelayObservation("u@r1.example", true, null, null, true),
+                "u@r2.example" to RelayObservation("u@r2.example", true, "ok", true, false),
+            ),
+        )
+        assertEquals(listOf("u@r2.example"), reconcilePool(base, unknownProbe, baseNow, maxActive = 1).activeAddrs)
+    }
 }

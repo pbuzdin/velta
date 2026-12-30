@@ -290,13 +290,13 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
         val pin = runCatching { getConfig(accountId, SEND_TRANSPORT_KEY) }.getOrNull()
         val configured = runCatching { getConfig(accountId, "configured_addr") }.getOrNull()
         val karma = runCatching { relayKarma(getConfig(accountId, "ui.velta.karma")) }.getOrNull().orEmpty()
-        // Core refuses to dial a paused pin, so the sending attribution must
-        // not point at a disabled relay either (device report 2026-12-30: a
-        // standby relay still showed "· sending" while disabled).
+        // Core refuses to dial a paused pin, so sending attribution (including
+        // configured_addr / first-transport fallbacks) skips disabled relays.
         val send = relaySendAddr(
             transports.map { it.addr },
-            liveSendPin(pin, enabledByAddr ?: emptyMap()),
+            pin,
             configured,
+            enabledByAddr ?: emptyMap(),
         )
         val errors = runCatching { relayLastErrors(getConfig(accountId, "ui.velta.smtp_last_error")) }.getOrNull().orEmpty()
         return transports.map { transport ->
