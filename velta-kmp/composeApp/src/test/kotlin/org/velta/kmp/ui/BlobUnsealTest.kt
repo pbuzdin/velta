@@ -88,6 +88,26 @@ class BlobUnsealTest {
     }
 
     @Test
+    fun readTextUnsealsAndNeverReturnsSealedOrPartialBytesOnFailure() = withTempDir { dir ->
+        val src = File(dir, "page.html").apply { writeText("<p>VLTA-ciphertext</p>") }
+        val cache = File(dir, "cache")
+
+        val ok = BlobUnseal.readText(src.absolutePath, cache) { s, d ->
+            assertEquals(src.absolutePath, s)
+            File(d).writeText("<p>decrypted html</p>")
+            true
+        }
+        assertEquals("<p>decrypted html</p>", ok)
+
+        val uncachedSrc = File(dir, "page2.html").apply { writeText("<p>VLTA-ciphertext-2</p>") }
+        val failed = BlobUnseal.readText(uncachedSrc.absolutePath, cache) { _, d ->
+            File(d).writeText("<p>partial plaintext</p>")
+            false
+        }
+        assertNull(failed)
+    }
+
+    @Test
     fun cachedFileSweepsFilesOlderThanADay() = withTempDir { dir ->
         val cache = File(dir, "cache").apply { mkdirs() }
         val old = File(cache, "stale").apply { writeBytes(byteArrayOf(1)) }

@@ -422,6 +422,8 @@ joined opens that chat (`secure_join` returns the existing id).
   Full HTML (`hasHtml` → `get_message_html`, and `.html` files) is a
   different WebView: JavaScript off, no bridge, network and file access
   off, origin `https://html-view.invalid/`. CSP blocks remote images.
+  `.html` attachment paths read via `BlobUnseal.readText` (VLTA-unsealed
+  through the session key), never raw `File(path).readText()`.
   A tapped http(s) link leaves through `openHttp`. Desktop shows a
   notice and does not open the file.
 - One GraphicsLayer records the scrolling content. Header and composer are
