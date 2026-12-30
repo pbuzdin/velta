@@ -41,6 +41,10 @@ export class FakeElement {
   }
   replaceChildren(...children) { for (const child of [...this.children]) child.remove(); this.append(...children); }
   insertBefore(child, before) {
+    // Real DOM throws NotFoundError when before is not a direct child of this.
+    if (before != null && !this.children.includes(before)) {
+      throw new Error("NotFoundError: the node before which the new node is to be inserted is not a child of this node");
+    }
     child.remove();
     const i = before ? this.children.indexOf(before) : -1;
     this.children.splice(i < 0 ? this.children.length : i, 0, child);
@@ -61,9 +65,14 @@ export class FakeElement {
     if (this._rowEvents?.[name]) fns.push(this._rowEvents[name]);
     return Promise.all(fns.map(fn => fn({ type: name, target: this, currentTarget: this, ...event })));
   }
-  // ".class", "tag" and [data-msgid="…"] — the selectors ChatView uses on rows.
+  // ".class", "tag", [data-msgid="…"] and ".class[data-msgid]" — the
+  // selectors ChatView uses on rows.
   querySelectorAll(selector) {
     const matches = el => {
+      const compound = selector.match(/^\.([a-z-]+)\[data-msgid\]$/);
+      if (compound) {
+        return el.className.split(/\s+/).includes(compound[1]) && String(el.dataset.msgid) !== "undefined";
+      }
       if (selector.startsWith(".")) return el.className.split(/\s+/).includes(selector.slice(1));
       const attr = selector.match(/^\[data-msgid="(.+)"\]$/);
       if (attr) return String(el.dataset.msgid) === attr[1];
