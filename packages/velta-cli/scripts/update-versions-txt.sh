@@ -66,7 +66,20 @@ esac
 cat "$dir/versions.txt"
 
 if gh release view cli-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-  gh release upload cli-latest "$dir/versions.txt" --repo "$GITHUB_REPOSITORY" --clobber
+  # --clobber replaces the asset: retry transient failures so a failed
+  # attempt after deletion does not leave cli-latest without versions.txt.
+  uploaded=""
+  for attempt in 1 2 3; do
+    if gh release upload cli-latest "$dir/versions.txt" --repo "$GITHUB_REPOSITORY" --clobber; then
+      uploaded=1
+      break
+    fi
+    if [ "$attempt" -lt 3 ]; then sleep 3; fi
+  done
+  if [ -z "$uploaded" ]; then
+    echo "::error::could not upload versions.txt to cli-latest after 3 attempts"
+    exit 1
+  fi
 else
   gh release create cli-latest "$dir/versions.txt" --repo "$GITHUB_REPOSITORY" \
     --target "${GITHUB_SHA:-master}" --title "Velta CLI versions" \
