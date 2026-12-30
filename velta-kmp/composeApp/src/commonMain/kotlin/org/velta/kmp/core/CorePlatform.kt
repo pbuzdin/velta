@@ -35,6 +35,13 @@ interface CorePlatform {
      */
     fun stopRpcServer() {}
 
+    /**
+     * Core deleted message blobs (user delete, sync delete or disappearing
+     * timer): drop decrypted attachment scratch copies (`unsealed-blobs`,
+     * `open-docs`). Default: nothing (desktop stores blobs unsealed).
+     */
+    fun wipeUnsealedMediaCache() {}
+
     /** App lock (phase 4 port): is the core blocked pending user unlock? */
     fun isAppLocked(): Boolean = false
 

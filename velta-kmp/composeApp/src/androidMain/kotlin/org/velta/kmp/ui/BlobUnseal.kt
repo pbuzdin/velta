@@ -115,6 +115,15 @@ internal object BlobUnseal {
         }
     }
 
+    /**
+     * Drop decrypted message copies after message deletion without touching
+     * composer `edits` or invalidating unrelated in-flight unseals (no
+     * generation bump — deleted-message files only re-unseal on later open).
+     */
+    fun wipeMediaCaches() {
+        wipeDirs(listOf(UnsealScratch.dir, UnsealScratch.openDir))
+    }
+
     /** Invalidate in-flight unseals and wipe unsealed-blob, open-docs and edit scratch directories. */
     fun wipeScratch() {
         wipeGeneration.incrementAndGet()

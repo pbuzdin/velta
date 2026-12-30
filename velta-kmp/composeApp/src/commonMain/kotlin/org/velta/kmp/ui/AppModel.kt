@@ -8526,8 +8526,13 @@ class AppModel(
             // Single-message events refetch just the named message (#507);
             // msgId 0/absent means "many" → full reload.
             "MsgsChanged", "MsgDelivered", "MsgFailed", "MsgRead", "MsgReadCountChanged",
-            "MsgDeleted",
             -> if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())
+            "MsgDeleted" -> {
+                // Decrypted copies live outside core's blobdir: drop them even
+                // for background chats (disappearing timers delete there too).
+                platform.wipeUnsealedMediaCache()
+                if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())
+            }
             // #851: reactions also diff the notice store (self skipped there).
             "ReactionsChanged", "IncomingReaction",
             -> if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())
