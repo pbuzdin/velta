@@ -3139,7 +3139,7 @@ export class ChatView {
           : "";
         const land = dims && dims[0] > dims[1] ? " is-land" : "";
         const wrapCls = `${m.viewtype === "sticker" ? " sticker" : ""}${box ? "" : " no-dims"}${land}`;
-        bubble += `<div class="msg-image"><div class="img-wrap${wrapCls}"${box}><div class="img-ph"><div class="img-ph-ico">${ICO.photo}</div></div><img data-src="image" decoding="async" alt=""></div></div>`;
+        bubble += `<div class="msg-image"><div class="img-wrap${wrapCls}"${box}><div class="img-ph"><div class="img-ph-ico">${ICO.photo}</div></div><img data-src="image" decoding="async" draggable="false" alt=""></div></div>`;
       } else {
         const size = m.fileSize ? formatBytes(m.fileSize) : "";
         const busy = m.downloadState === "InProgress";
