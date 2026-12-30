@@ -22,7 +22,7 @@ Command-line and two-pane terminal UI release (`velta`, crate version `1.0.4`). 
 - **TUI stability and speed (#1092).** A chat disappearing during the 250 ms reload interval logs the error in the status line and reloads the chat list instead of exiting the event loop and dropping drafts; closed receive taps drop their receiver; wrapped row counts are cached per message and width.
 - **LAN receive grinding guard (#1047).** `velta-transfer` stops LAN receive after repeated unfinished challenges.
 - **Termux / APT install docs (#1001, #1007, #1009).** Arm64-only `apt` install instructions create `etc/apt/sources.list.d` first and avoid `pkg` mirror-picker prechecks.
-- **In-process core updates.** CLI links core **2.73.0** with Velta's quilt at **408 ops / 56 files**, picking up reaction-note cleanup on delete (#1048), DB-key storage hardening (#1086, #1088, #1090, #1091), relay-boot ordering (#1084) and transport limits (#1093, #1094, #1098) from shared core and transfer crates.
+- **In-process core updates.** CLI links core **2.73.0** with Velta's quilt at **408 ops / 56 files**, picking up reaction-note cleanup on delete (#1048), long plain-text message edit handling (#1097), and in-memory DB-key handoff in core (#1086).
 
 ### Assets and install
 
