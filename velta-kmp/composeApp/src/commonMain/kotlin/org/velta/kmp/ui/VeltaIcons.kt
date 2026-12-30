@@ -102,6 +102,29 @@ object VeltaIcons {
         }.build()
     }
 
+    /** app/js/icons.js P.chevronUp — house style: 24 grid, stroke 2, round caps. */
+    val chevronUp: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VeltaIcons.ChevronUp",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = PathData {
+        moveTo(6.0f, 15.0f)
+        lineToRelative(6.0f, -6.0f)
+        lineToRelative(6.0f, 6.0f)
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+        }.build()
+    }
+
     /** app/js/icons.js P.chevronRight — house style: 24 grid, stroke 2, round caps. */
     val chevronRight: ImageVector by lazy {
         ImageVector.Builder(
@@ -539,6 +562,108 @@ object VeltaIcons {
         verticalLineTo(3.0f)
         moveTo(12.0f, 15.0f)
         verticalLineToRelative(6.0f)
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+        }.build()
+    }
+
+    /** app/js/icons.js P.unpin — house style: 24 grid, stroke 2, round caps. */
+    val unpin: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VeltaIcons.Unpin",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = PathData {
+        moveTo(9.0f, 3.0f)
+        horizontalLineToRelative(6.0f)
+        moveTo(10.0f, 3.0f)
+        verticalLineToRelative(6.0f)
+        lineToRelative(-3.5f, 4.0f)
+        verticalLineToRelative(2.0f)
+        horizontalLineToRelative(11.0f)
+        verticalLineToRelative(-2.0f)
+        lineTo(14.0f, 9.0f)
+        verticalLineTo(3.0f)
+        moveTo(12.0f, 15.0f)
+        verticalLineToRelative(6.0f)
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+            addPath(
+                pathData = PathData {
+        moveTo(4.0f, 4.0f)
+        lineToRelative(16.0f, 16.0f)
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+        }.build()
+    }
+
+    /** app/js/icons.js P.maximize — house style: 24 grid, stroke 2, round caps. */
+    val maximize: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VeltaIcons.Maximize",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = PathData {
+        moveTo(15.0f, 3.0f)
+        horizontalLineToRelative(6.0f)
+        verticalLineToRelative(6.0f)
+        moveTo(9.0f, 21.0f)
+        horizontalLineToRelative(-6.0f)
+        verticalLineToRelative(-6.0f)
+        moveTo(21.0f, 3.0f)
+        lineToRelative(-7.0f, 7.0f)
+        moveTo(3.0f, 21.0f)
+        lineToRelative(7.0f, -7.0f)
+                },
+                stroke = SolidColor(Color(0xFF000000)),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            )
+        }.build()
+    }
+
+    /** app/js/icons.js P.minimize — house style: 24 grid, stroke 2, round caps. */
+    val minimize: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VeltaIcons.Minimize",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = PathData {
+        moveTo(4.0f, 14.0f)
+        horizontalLineToRelative(6.0f)
+        verticalLineToRelative(6.0f)
+        moveTo(20.0f, 10.0f)
+        horizontalLineToRelative(-6.0f)
+        verticalLineToRelative(-6.0f)
+        moveTo(14.0f, 10.0f)
+        lineToRelative(7.0f, -7.0f)
+        moveTo(3.0f, 21.0f)
+        lineToRelative(7.0f, -7.0f)
                 },
                 stroke = SolidColor(Color(0xFF000000)),
             strokeLineWidth = 2f,

@@ -396,7 +396,7 @@ Full original §6.2 bullets verbatim in [docs/agents/frontend-map.md](docs/agent
   `docs/native-elements.md`; new shortcuts via registry plan in
   `docs/accessibility-and-keybindings.md` (no ad-hoc `keydown`), Enter ignores
   IME composition (`isComposing`).
-- Icons: inline strings in `P`/`ICON` (`app/js/icons.js`, **90** canonical glyphs;
+- Icons: inline strings in `P`/`ICON` (`app/js/icons.js`, **94** canonical glyphs;
   `VeltaIcons.kt` generated via `gen-kmp-icons.mjs`). Pruned aliases test-banned —
   full replacement map in `frontend-map.md` `icons.js` entry. `LOOP_SVG`/`DASH_SVG`
   filled brand marks outside `P` via `hydrateIcons`; drawer icons pure outline;

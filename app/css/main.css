@@ -4509,7 +4509,6 @@ html[data-theme="brutal"] .bar-btn.bar-accent {
 .webxdc-bar .webxdc-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .webxdc-bar .icon-btn { color: inherit; }
 .webxdc-bar .webxdc-pin[aria-pressed="true"] { color: var(--accent-2); }
-.webxdc-expand span { font-size: 18px; line-height: 1; }
 
 /* #136: menu buttons show an X while their menu is open. */
 .icon-btn.menu-open svg { animation: menu-x-in .16s ease-out; }

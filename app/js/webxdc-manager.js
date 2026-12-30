@@ -627,7 +627,7 @@ export async function openWebxdc(msgId, fallbackName = "Webxdc app", opts = {}) 
       <div class="webxdc-title"></div>
       <button type="button" class="webxdc-pin icon-btn" aria-pressed="false" title="${escapeHtml(t("Pin app"))}" aria-label="${escapeHtml(t("Pin app"))}"${chatId == null || opts.groupCall === true ? " hidden" : ""}>${svg(P.pin)}</button>
       <button type="button" class="webxdc-collapse icon-btn" hidden aria-expanded="true" title="${escapeHtml(t("Collapse app"))}" aria-label="${escapeHtml(t("Collapse app"))}">${svg(P.chevronDown)}</button>
-      <button type="button" class="webxdc-expand icon-btn" aria-expanded="false" title="${escapeHtml(t("Expand to full screen"))}" aria-label="${escapeHtml(t("Expand to full screen"))}"${panel ? "" : " hidden"}><span aria-hidden="true">⤢</span></button>
+      <button type="button" class="webxdc-expand icon-btn" aria-expanded="false" title="${escapeHtml(t("Expand to full screen"))}" aria-label="${escapeHtml(t("Expand to full screen"))}"${panel ? "" : " hidden"}>${svg(P.maximize)}</button>
       <button type="button" class="webxdc-close icon-btn" title="${escapeHtml(t("Close app"))}" aria-label="${escapeHtml(t("Close app"))}">${CLOSE_SVG}</button>
     </div>`;
   if (panel) {
@@ -720,7 +720,7 @@ function applyExpanded(on) {
     const label = on ? t("Collapse to panel") : t("Expand to full screen");
     b.setAttribute("aria-expanded", String(on));
     b.title = label; b.setAttribute("aria-label", label);
-    b.firstElementChild.textContent = on ? "⤡" : "⤢";
+    b.innerHTML = svg(on ? P.minimize : P.maximize);
   }
 }
 
@@ -737,6 +737,7 @@ function syncDockChrome() {
     const label = on ? t("Unpin app") : t("Pin app");
     pin.title = label;
     pin.setAttribute("aria-label", label);
+    pin.innerHTML = svg(on ? P.unpin : P.pin);
   }
   if (collapse) {
     const collapsed = wrap.classList.contains("webxdc-collapsed");
@@ -745,6 +746,7 @@ function syncDockChrome() {
     const label = collapsed ? t("Show app") : t("Collapse app");
     collapse.title = label;
     collapse.setAttribute("aria-label", label);
+    collapse.innerHTML = svg(collapsed ? P.chevronUp : P.chevronDown);
   }
   if (expand) expand.hidden = !active.panel;
   if (active.panel) {

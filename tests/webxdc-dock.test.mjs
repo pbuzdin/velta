@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { rememberDock, forgetDock, forgetDockMsg, dockFor, clearDocks } from "../app/js/webxdc-dock.js";
 import { installChatViewGlobals, installFakeDocument } from "./helpers/fake-dom.mjs";
+import { P, svg } from "../app/js/icons.js";
 
 installChatViewGlobals();
 installFakeDocument();
@@ -102,6 +103,23 @@ test("restoreDock aborts when the chat is left while checking the message", asyn
     document.createElement = origCE;
     delete globalThis.window.__TAURI__;
   }
+});
+
+test("panel header icons match their current action labels", () => {
+  const mgr = src("app/js/webxdc-manager.js");
+  const css = src("app/css/main.css");
+  assert.doesNotMatch(mgr, /⤢|⤡/, "no tiny text-glyph expand icons (read as external link)");
+  assert.doesNotMatch(css, /\.webxdc-expand span/, "no obsolete text-glyph sizing rule");
+  assert.match(mgr, /\$\{svg\(P\.maximize\)\}/, "expand button mounts maximize SVG");
+  assert.match(mgr, /b\.innerHTML = svg\(on \? P\.minimize : P\.maximize\)/, "expanded button swaps to shrink/minimize SVG");
+  assert.match(mgr, /pin\.innerHTML = svg\(on \? P\.unpin : P\.pin\)/, "unpin action shows crossed pin, pin action shows pin");
+  assert.match(mgr, /collapse\.innerHTML = svg\(collapsed \? P\.chevronUp : P\.chevronDown\)/, "show app flips chevron up");
+  for (const k of ["pin", "unpin", "chevronUp", "chevronDown", "maximize", "minimize"]) {
+    assert.ok(P[k] && svg(P[k]).includes("<svg"), `P.${k} is a canonical house icon`);
+  }
+  assert.notEqual(P.unpin, P.pin);
+  assert.notEqual(P.chevronUp, P.chevronDown);
+  assert.notEqual(P.minimize, P.maximize);
 });
 
 test("pin mounts once under the chat header and does not move the frame", () => {
