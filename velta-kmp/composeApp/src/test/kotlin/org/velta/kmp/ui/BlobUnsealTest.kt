@@ -97,4 +97,86 @@ class BlobUnsealTest {
         assertNotNull(file)
         assertFalse("stale scratch file swept", old.exists())
     }
+
+    @Test
+    fun wipeDirsClearsPlaintextFilesAndNestedSubdirsAndIgnoresMissing() = withTempDir { dir ->
+        val unsealed = File(dir, "unsealed-blobs").apply { mkdirs() }
+        val openDocs = File(dir, "open-docs").apply { mkdirs() }
+        val missing = File(dir, "does-not-exist")
+        val empty = File(dir, "empty").apply { mkdirs() }
+
+        val cachedMedia = File(unsealed, "abcdef0123456789").apply { writeBytes("plaintext video".toByteArray()) }
+        val nestedOpen = File(File(openDocs, "1735500000000").apply { mkdirs() }, "report.pdf")
+            .apply { writeBytes("plaintext pdf".toByteArray()) }
+
+        BlobUnseal.wipeDirs(listOf(unsealed, openDocs, missing, empty, null))
+
+        assertFalse("unsealed media wiped", cachedMedia.exists())
+        assertTrue("unsealed dir is empty", unsealed.listFiles().orEmpty().isEmpty())
+        assertFalse("open-docs copy wiped", nestedOpen.exists())
+        assertTrue("open-docs dir is empty", openDocs.listFiles().orEmpty().isEmpty())
+        assertFalse("missing dir stays absent", missing.exists())
+    }
+
+    @Test
+    fun wipeScratchClearsBothRegisteredScratchDirs() = withTempDir { dir ->
+        val prevDir = UnsealScratch.dir
+        val prevOpen = UnsealScratch.openDir
+        val prevEdits = EditScratch.dir
+        try {
+            val unsealed = File(dir, "unsealed-blobs").apply { mkdirs() }
+            val openDocs = File(dir, "open-docs").apply { mkdirs() }
+            val edits = File(dir, "edits").apply { mkdirs() }
+            val f1 = File(unsealed, "blob1").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val f2 = File(File(openDocs, "ts1").apply { mkdirs() }, "doc.txt").apply { writeBytes(byteArrayOf(4, 5)) }
+            val f3 = File(edits, "edited.jpg").apply { writeBytes(byteArrayOf(6, 7)) }
+            UnsealScratch.dir = unsealed
+            UnsealScratch.openDir = openDocs
+            EditScratch.dir = edits
+
+            BlobUnseal.wipeScratch()
+
+            assertFalse(f1.exists())
+            assertFalse(f2.exists())
+            assertFalse(f3.exists())
+            assertTrue(unsealed.listFiles().orEmpty().isEmpty())
+            assertTrue(openDocs.listFiles().orEmpty().isEmpty())
+            assertTrue(edits.listFiles().orEmpty().isEmpty())
+        } finally {
+            UnsealScratch.dir = prevDir
+            UnsealScratch.openDir = prevOpen
+            EditScratch.dir = prevEdits
+        }
+    }
+
+    @Test
+    fun unsealFinishingAfterWipeIsDiscarded() = withTempDir { dir ->
+        val prevDir = UnsealScratch.dir
+        val prevOpen = UnsealScratch.openDir
+        try {
+            val cache = File(dir, "unsealed-blobs").apply { mkdirs() }
+            val openDocs = File(dir, "open-docs").apply { mkdirs() }
+            UnsealScratch.dir = cache
+            UnsealScratch.openDir = openDocs
+            val src = File(dir, "src.bin").apply { writeBytes("VLTA".toByteArray()) }
+
+            // Lock wipe lands mid-unseal, then the native writer finishes and renames dst.
+            val interruptedUnseal: (String, String) -> Boolean = { _, d ->
+                File(d).writeBytes("partial".toByteArray())
+                BlobUnseal.wipeScratch()
+                File(d).writeBytes("late plaintext".toByteArray())
+                true
+            }
+
+            assertNull(BlobUnseal.cachedFile(src.absolutePath, cache, interruptedUnseal))
+            assertTrue("no cached plaintext survives wipe", cache.listFiles().orEmpty().isEmpty())
+
+            val dst = File(openDocs, "late.pdf")
+            assertFalse(BlobUnseal.unsealToFile(src.absolutePath, dst, interruptedUnseal))
+            assertFalse("late unsealToFile output removed after wipe", dst.exists())
+        } finally {
+            UnsealScratch.dir = prevDir
+            UnsealScratch.openDir = prevOpen
+        }
+    }
 }

@@ -81,6 +81,7 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
 
     override fun stopRpcServer() {
         if (RpcShim.available) RpcShim.stopCoreOnce()
+        else org.velta.kmp.ui.BlobUnseal.wipeScratch()
     }
 
     override fun loopAvailable(): Boolean = RpcShim.available && RpcShim.loopLinked()
