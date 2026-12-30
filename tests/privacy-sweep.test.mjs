@@ -83,6 +83,74 @@ test("AGENTS.md and sweep source prose lines are not blanket-exempt", () => {
   );
 });
 
+test("flags case variants of identifiers", () => {
+  const diff = [
+    "diff --git a/src/a.rs b/src/a.rs",
+    "--- a/src/a.rs",
+    "+++ b/src/a.rs",
+    "@@ -1 +1,4 @@",
+    '+const x = "AEZA";',
+    '+const y = "A7";',
+    '+const z = "Buro.dev";',
+    '+const ok = "relay.example.org";',
+  ].join("\n");
+  assert.deepEqual(
+    findLeaksInDiff(diff).map((h) => [h.file, h.line]),
+    [["src/a.rs", 1], ["src/a.rs", 2], ["src/a.rs", 3]],
+  );
+});
+
+test("added ++ lines inside hunks are content, never file headers", () => {
+  const diff = [
+    "diff --git a/src/a.c b/src/a.c",
+    "--- a/src/a.c",
+    "+++ b/src/a.c",
+    "@@ -10,0 +11,3 @@",
+    "+++ counter;",
+    "+const after = 1;",
+    "+const leak = \"aeza\";",
+  ].join("\n");
+  assert.deepEqual(
+    findLeaksInDiff(diff).map((h) => [h.file, h.line, h.text]),
+    [["src/a.c", 13, 'const leak = "aeza";']],
+  );
+
+  // Deleted "-- ..." content ("--- ..." in diff) must not end hunk mode either.
+  const deleted = [
+    "diff --git a/src/b.c b/src/b.c",
+    "--- a/src/b.c",
+    "+++ b/src/b.c",
+    "@@ -10,2 +10,1 @@",
+    "--- old_ptr;",
+    "+++ new_ptr;",
+  ].join("\n");
+  assert.deepEqual(
+    findLeaksInDiff(deleted).map((h) => [h.file, h.line, h.text]),
+    [],
+  );
+
+  const deletedLeak = deleted.replace("++ new_ptr;", "++ a7");
+  assert.deepEqual(
+    findLeaksInDiff(deletedLeak).map((h) => [h.file, h.line, h.text]),
+    [["src/b.c", 10, "++ a7"]],
+  );
+});
+
+test("added +++ content containing a pattern is flagged and keeps line numbers", () => {
+  const diff = [
+    "diff --git a/src/a.c b/src/a.c",
+    "--- a/src/a.c",
+    "+++ b/src/a.c",
+    "@@ -1,0 +2,2 @@",
+    "+++ a7",
+    "+int next;",
+  ].join("\n");
+  assert.deepEqual(
+    findLeaksInDiff(diff).map((h) => [h.file, h.line, h.text]),
+    [["src/a.c", 2, "++ a7"]],
+  );
+});
+
 test("workflow runs the trusted base sweep script without persisted credentials", () => {
   const yml = readFileSync(new URL("../.github/workflows/privacy-sweep.yml", import.meta.url), "utf8");
   assert.match(yml, /persist-credentials:\s*false/);
