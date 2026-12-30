@@ -108,3 +108,37 @@ test("service wrap: checkbox goes into the inner row, not above the day chip", (
   assert.deepEqual(inner.children, [cb, service]);
   assert.equal(wrap.querySelector(".msg-checkbox") === cb, true);
 });
+
+test("out row with group-call avatar inside bubble: anchor is a direct child (no NotFoundError)", (t) => {
+  const view = setup(t);
+  const row = el("div", "msg-row out");
+  row.dataset.msgid = "14";
+  const bubble = el("div", "bubble");
+  const card = el("div", "msg-groupcall");
+  const head = el("div", "gc-head");
+  const nestedAvatar = el("velta-avatar", "");
+  head.append(nestedAvatar);
+  card.append(head);
+  bubble.append(card);
+  row.append(bubble);
+  view.listEl.append(row);
+
+  view.selection.add(14);
+  assert.doesNotThrow(() => view._applySelectionUI());
+
+  const cb = row.querySelector(".msg-checkbox");
+  assert.deepEqual(row.children, [cb, bubble]);
+  assert.equal(card.querySelector("velta-avatar"), nestedAvatar);
+  assert.equal(nestedAvatar.parent, head);
+});
+
+test("fake-dom insertBefore rejects a reference node that is not a direct child", () => {
+  installFakeDocument();
+  const parent = el("div", "");
+  const other = el("div", "");
+  const child = el("div", "");
+  other.append(child);
+  assert.throws(() => parent.insertBefore(el("input", "msg-checkbox"), child), /NotFoundError/);
+  parent.insertBefore(child, null); // null reference appends, as in DOM
+  assert.deepEqual(parent.children, [child]);
+});

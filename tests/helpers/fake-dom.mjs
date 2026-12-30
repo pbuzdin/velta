@@ -41,6 +41,10 @@ export class FakeElement {
   }
   replaceChildren(...children) { for (const child of [...this.children]) child.remove(); this.append(...children); }
   insertBefore(child, before) {
+    // Real DOM throws NotFoundError when before is not a direct child of this.
+    if (before != null && !this.children.includes(before)) {
+      throw new Error("NotFoundError: the node before which the new node is to be inserted is not a child of this node");
+    }
     child.remove();
     const i = before ? this.children.indexOf(before) : -1;
     this.children.splice(i < 0 ? this.children.length : i, 0, child);

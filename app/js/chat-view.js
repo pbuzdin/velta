@@ -4819,10 +4819,13 @@ export class ChatView {
         // fresh-render path builds chip, unread-sep, checkbox, avatar, bubble
         // in that order; this in-place path must match it. Service rows ride
         // inside a block .msg-row.day-first wrapper — target the inner row.
-        const inner = row.querySelector(".msg-row") ?? row;
-        const anchor = inner.querySelector("velta-avatar")
-          || inner.querySelector(".bubble")
-          || inner.querySelector(".service-msg");
+        // Direct children only: insertBefore throws NotFoundError on a deeper
+        // descendant (e.g. the velta-avatar inside a group-call card in .bubble).
+        const inner = (row.classList.contains("day-first")
+          && [...row.children].find(c => c.classList?.contains("msg-row"))) || row;
+        const anchor = [...inner.children].find(el =>
+          el.tagName === "VELTA-AVATAR" || el.classList.contains("bubble") || el.classList.contains("service-msg")
+        ) || null;
         inner.insertBefore(cb, anchor);
       }
     }
