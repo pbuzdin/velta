@@ -1476,14 +1476,26 @@ export class JsonRpcCore extends EventTarget {
   // The address Velta shows as "sending": the pin when it names a configured
   // transport, else configured_addr (cores before #8711), else the first
   // transport. `validate` checks the pin against list_transports (one more
-  // RPC; getAccount uses it, the drawer list doesn't).
+  // RPC; getAccount uses it, the drawer list doesn't) and against the
+  // transport enabled-state: core refuses to dial a paused pin
+  // (velta_pinned_transport checks the disabled set), so the sending address
+  // must not point at a disabled relay either — it falls through to
+  // configured_addr / first transport (KMP twin: liveSendPin, RpcModels.kt).
   async _sendAddr(accountId, { validate = false } = {}) {
     const pin = await this._call("get_config", accountId, SEND_TRANSPORT_KEY).catch(() => null);
     let transports = null;
     if (pin) {
       if (!validate) return pin;
       transports = await this._call("list_transports", accountId).catch(() => null);
-      if (!transports || transports.some(t => sameAddr(t.addr, pin))) return pin;
+      if (!transports || transports.some(t => sameAddr(t.addr, pin))) {
+        if (transports) {
+          const states = await this._call("list_transport_states", accountId).catch(() => null);
+          const disabled = states?.some(s => sameAddr(s.addr, pin) && s.enabled === false);
+          if (!disabled) return pin;
+        } else {
+          return pin;
+        }
+      }
     }
     try {
       const configured = await this._call("get_config", accountId, "configured_addr");
