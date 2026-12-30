@@ -1,5 +1,9 @@
 package org.velta.kmp.ui
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
 /**
  * Webxdc app isolation rules (platform-free, unit-tested in desktopTest).
  *
@@ -41,3 +45,43 @@ internal fun webxdcArchivePath(segments: List<String>): String =
  */
 internal fun webxdcLinkLeaves(scheme: String?, userGesture: Boolean): Boolean =
     htmlLinkLeavesViewer(scheme, userGesture)
+
+/** Core's built-in icon path when the archive has no icon.png / icon.jpg (`get_webxdc_blob` serves it). */
+internal const val WEBXDC_DEFAULT_ICON_PATH = "__webxdc__/default-icon.png"
+
+private const val WEBXDC_ICON_MAX_BYTES = 4 * 1024 * 1024
+private val WEBXDC_FILE_SUFFIX = Regex("\\.xdc$", RegexOption.IGNORE_CASE)
+
+/** Bubble + header metadata resolved from `get_webxdc_info` and `get_webxdc_blob`. */
+internal data class WebxdcAppMeta(val name: String, val iconDataUrl: String?)
+
+/** Manifest `name` from `get_webxdc_info` (core falls back to filename, may carry `.xdc`), trimmed. */
+internal fun parseWebxdcAppName(info: JsonObject?): String =
+    (info?.get("name") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+
+internal fun webxdcIconPath(info: JsonObject?): String =
+    (info?.get("icon") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: WEBXDC_DEFAULT_ICON_PATH
+
+/**
+ * Display title: manifest name, else the message filename without `.xdc`
+ * (web app.js strips `.xdc` on bubbles too), else localized [fallback].
+ */
+internal fun webxdcAppTitle(name: String?, fileName: String?, fallback: String = "Webxdc app"): String {
+    val raw = listOfNotNull(name, fileName).firstOrNull { it.isNotBlank() } ?: return fallback
+    return raw.trim().replace(WEBXDC_FILE_SUFFIX, "").trim().ifEmpty { fallback }
+}
+
+/**
+ * `get_webxdc_blob` answers base64 STANDARD_NO_PAD; `decodeDataImage` (via
+ * `dataUrlBytes` -> `Base64.decode`) wants padding. Returns a bounded data:
+ * URL or null so the caller draws the accent placeholder instead.
+ */
+internal fun webxdcIconDataUrl(base64: String?): String? {
+    val clean = base64?.filter { !it.isWhitespace() }.orEmpty()
+    if (clean.isEmpty()) return null
+    val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
+    val url = "data:image/png;base64,$padded"
+    val bytes = dataUrlBytes(url) ?: return null
+    return if (bytes.isNotEmpty() && bytes.size <= WEBXDC_ICON_MAX_BYTES) url else null
+}
