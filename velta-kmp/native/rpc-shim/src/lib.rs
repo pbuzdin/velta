@@ -290,7 +290,7 @@ fn set_core_key(hex: Option<&str>) {
     std::env::remove_var("VELTA_DB_KEY");
 }
 
-/// Session DEK in core form (`x'<64 hex>'`) for Dash, Loop and `readBlob`.
+/// Session DEK in core form (`x'<64 hex>'`) for Dash, Loop, `readBlob` and `unsealBlobToFile`.
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn session_db_key() -> Option<String> {
     SESSION_DB_KEY.read().unwrap_or_else(|e| e.into_inner()).clone()
@@ -716,7 +716,7 @@ pub extern "system" fn Java_org_velta_kmp_core_RpcShim_unsealBlobToFile<'local>(
     };
     let src_str: String = src.into();
     let dst_str: String = dst.into();
-    let db_key = std::env::var("VELTA_DB_KEY").ok();
+    let db_key = session_db_key();
     match unseal_blob_to_file(
         std::path::Path::new(&src_str),
         std::path::Path::new(&dst_str),

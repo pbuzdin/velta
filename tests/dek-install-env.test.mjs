@@ -42,3 +42,25 @@ test("#916/A3 rpc-shim hands the DEK to core in memory, never set_var", () => {
     assert.match(shim(f), /crate::session_db_key\(\)\?/);
   }
 });
+
+test("#1114 rpc-shim JNI entries never read VELTA_DB_KEY from env", () => {
+  const shimLib = readFileSync(
+    new URL("../velta-kmp/native/rpc-shim/src/lib.rs", import.meta.url),
+    "utf8"
+  );
+  const prod = shimLib.slice(0, shimLib.indexOf("#[cfg(test)]"));
+  assert.doesNotMatch(
+    prod,
+    /env::var\(\s*"VELTA_DB_KEY"/,
+    "rpc-shim production code must use session_db_key(), never env::var(\"VELTA_DB_KEY\")"
+  );
+  for (const fnName of [
+    "Java_org_velta_kmp_core_RpcShim_readBlob",
+    "Java_org_velta_kmp_core_RpcShim_unsealBlobToFile",
+  ]) {
+    const start = prod.indexOf(fnName);
+    assert.ok(start !== -1, `missing ${fnName}`);
+    const body = prod.slice(start, start + 1200);
+    assert.match(body, /session_db_key\(\)/, `${fnName} must use session_db_key()`);
+  }
+});
