@@ -207,10 +207,34 @@ export function poolOnlineHint(online, lastTransitionAt = 0, now = 0) {
   return true;
 }
 
-/** Clean observation for probation: core IMAP ok, probe not failing, core SMTP score not negative. */
+/**
+ * Clean observation for probation: core IMAP ok and probe not failing.
+ * coreKarma is deliberately not consulted: a paused standby is not sent
+ * through, so a stale negative SMTP score could otherwise hold it at
+ * cleanStreak 0 for hours. coreKarma still drives ranking via effectiveKarma.
+ */
 export function isCleanObservation(obs) {
-  if (!obs || obs.state !== "ok" || obs.probeOk === false) return false;
-  return !(obs.coreKarma != null && Number.isFinite(obs.coreKarma) && obs.coreKarma < 0);
+  return !!obs && obs.state === "ok" && obs.probeOk !== false;
+}
+
+/**
+ * Unknown observation: no connectivity state and no failed probe (e.g. a
+ * paused cold standby, which is absent from the connectivity page). It is
+ * neither clean nor a failure, so probation keeps the stored streak.
+ */
+export function isUnknownObservation(obs) {
+  return !!obs && obs.state == null && obs.probeOk !== false;
+}
+
+/**
+ * Web navigator.connection "change" also fires on rtt/downlink/effectiveType
+ * jitter. Only a real change of connection.type (when the browser exposes it)
+ * counts as a local network transition for the pool's 15 s freeze.
+ */
+export function isConnectionTypeTransition(previousType, nextType) {
+  if (typeof nextType !== "string" || nextType === "") return false;
+  if (typeof previousType !== "string" || previousType === "") return false;
+  return previousType !== nextType;
 }
 
 /** Blend local pool karma with core SMTP score (s / 10 → -100..100) when core has >= 3 samples. */
@@ -240,11 +264,16 @@ export function parseCoreKarmaScores(rawJson) {
 }
 
 function promotionTier(obs, entry) {
+  const graduated = (entry?.cleanStreak ?? 0) >= PROBATION_CLEAN_REQUIRED;
   if (isCleanObservation(obs)) {
-    return (entry?.cleanStreak ?? 0) >= PROBATION_CLEAN_REQUIRED ? 0 : 1;
+    return graduated ? 0 : 1;
   }
   const dead = UNHEALTHY_STATES.has(obs?.state) || obs?.probeOk === false;
-  return dead ? 3 : 2;
+  if (dead) return 3;
+  // A paused/unknown standby that already graduated keeps proven priority;
+  // brand-new unprobed standbys (cleanStreak < 2) stay in the unknown tier.
+  if (isUnknownObservation(obs) && graduated) return 0;
+  return 2;
 }
 
 function applyKarmaSignalToEntry(entry, signal, now, opts = {}) {
@@ -444,6 +473,11 @@ export function reconcilePool(state, relays, now, options = {}) {
         cleanStreak = Math.min(PROBATION_CLEAN_REQUIRED, cleanStreak + 1);
         lastCleanAt = now;
       }
+    } else if (isUnknownObservation(r)) {
+      // Paused cold standby: no state to judge, so keep the earned streak
+      // instead of resetting it on every reconcile.
+      cleanStreak = existing.cleanStreak || 0;
+      lastCleanAt = existing.lastCleanAt || 0;
     }
     next.relays[k] = {
       ...updated,
@@ -566,14 +600,16 @@ export function reconcilePool(state, relays, now, options = {}) {
         const outRelay = byKey.get(outKey);
         const outEntry = next.relays[outKey];
 
-        // Auto-swap only into probation-graduated clean standbys (2 clean
-        // observations >= CLEAN_STREAK_MIN_GAP_MS apart). Manual Promote
-        // bypasses probation via pinned/activeAddrs.
+        // Auto-swap only into probation-graduated standbys (2 clean
+        // observations >= CLEAN_STREAK_MIN_GAP_MS apart) that are not
+        // currently known-unhealthy. A paused cold standby has no state
+        // (unknown) but keeps its earned streak, so it can still swap in.
+        // Manual Promote bypasses probation via pinned/activeAddrs.
         const healthyStandbys = standbyPool
           .filter(k => {
             const r = byKey.get(k);
-            return r.state != null && !UNHEALTHY_STATES.has(r.state) && r.probeOk !== false
-              && next.relays[k].cleanStreak >= PROBATION_CLEAN_REQUIRED;
+            const knownUnhealthy = UNHEALTHY_STATES.has(r.state) || r.probeOk === false;
+            return !knownUnhealthy && next.relays[k].cleanStreak >= PROBATION_CLEAN_REQUIRED;
           })
           .sort((a, b) => {
             const ka = effectiveKarma(next.relays[a], byKey.get(a));
@@ -583,7 +619,17 @@ export function reconcilePool(state, relays, now, options = {}) {
           });
 
         const inKey = healthyStandbys[0];
-        if (inKey && effectiveKarma(next.relays[inKey], byKey.get(inKey)) >= effectiveKarma(outEntry, outRelay) + hysteresisMargin) {
+        // A hard-down outgoing relay (down/offline/unreachable/error or a
+        // failed probe) skips the hysteresis margin so failover happens on
+        // the first eligible reconcile; soft degradation and ranking swaps
+        // keep the margin to avoid flapping.
+        const outHardFail = HARD_FAIL_STATES.has(outRelay.state) || outRelay.probeOk === false;
+        // The karma comparison itself is skipped too: a paused standby does
+        // not accrue uptime karma while the active relay does, so requiring
+        // standby >= outgoing would still stall failover for many minutes.
+        const karmaAllows = outHardFail
+          || effectiveKarma(next.relays[inKey], byKey.get(inKey)) >= effectiveKarma(outEntry, outRelay) + hysteresisMargin;
+        if (inKey && karmaAllows) {
           const idx = next.activeAddrs.indexOf(outKey);
           next.activeAddrs[idx] = inKey;
           next.lastSwapAt = now;

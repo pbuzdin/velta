@@ -380,9 +380,11 @@ model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
   relays go through the normal fill instead. Step 3 fill sorts `pinned` → core
   `enabled` → promotion tier → `effectiveKarma` → config order. Promotion
   tiers (`promotionTier`, #1122): 0 = proven-clean (`isCleanObservation` and
-  `cleanStreak >= PROBATION_CLEAN_REQUIRED`), 1 = probation-clean (clean now,
-  `cleanStreak` still < 2), 2 = unknown/unprobed or known non-clean reachable
-  state (`delayed`, `connecting`, `state == null`), 3 = unhealthy or
+  `cleanStreak >= PROBATION_CLEAN_REQUIRED`, or a paused/unknown standby with
+  `state == null`, `probeOk !== false` and `cleanStreak >= 2`), 1 =
+  probation-clean (clean now, `cleanStreak` still < 2), 2 = unknown/unprobed
+  not yet graduated or known non-clean reachable state (`delayed`,
+  `connecting`, `state == null` with `cleanStreak < 2`), 3 = unhealthy or
   `probeOk === false`. Tier beats karma, so an unprobed or dead high-karma
   relay cannot take a free slot ahead of a clean one, and tiers never leave
   a free slot empty while any candidate exists.
@@ -423,8 +425,11 @@ model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
   `cm.activeNetwork != null` (handoff-safe: `onLost(old)` can follow
   `onAvailable(new)`), plus an initial `cm.activeNetwork != null` call into
   `AppModel.onNetworkAvailable`).
-  `lastTransitionAt` updates on web `online`/`offline`/`navigator.connection`
-  `change`/native `velta-network` and on every KMP network callback; for
+  `lastTransitionAt` updates on web `online`/`offline`/native `velta-network`
+  and on every KMP network callback; on web the `navigator.connection`
+  `change` event updates it only when `connection.type` is exposed and
+  actually changed (`isConnectionTypeTransition`), since that event also
+  fires on `rtt`/`downlink`/`effectiveType` jitter; for
   `NET_TRANSITION_FREEZE_MS` (15 s) after a local network transition the
   hint is `false`, freezing penalties and swaps. `reconcilePool` also passes
   `online` into `isDeviceOffline` (which gates auto-swap and keepalive start)
@@ -434,16 +439,23 @@ model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
   still accrues karma penalties; single-active local loss is covered by the
   OS `online` signal and the 15 s transition window.
 - **Probation (`cleanStreak`, #1122):** `isCleanObservation` requires
-  `state === "ok"`, `probeOk !== false` and `coreKarma` not `< 0` (when
-  present). In `reconcilePool` step 1 a clean observation increments
+  `state === "ok"` and `probeOk !== false`. `coreKarma` is not consulted
+  (a paused standby is not sent through, so a stale negative SMTP score
+  would lock it out); `coreKarma` only affects ranking via `effectiveKarma`. In `reconcilePool` step 1 a clean observation increments
   `cleanStreak` (capped at `PROBATION_CLEAN_REQUIRED` = 2) and sets
   `lastCleanAt = now` only if `lastCleanAt == 0` or at least
-  `CLEAN_STREAK_MIN_GAP_MS` (30 s) has passed since `lastCleanAt`; any
+  `CLEAN_STREAK_MIN_GAP_MS` (30 s) has passed since `lastCleanAt`; an unknown
+  observation (`state == null` and `probeOk !== false`, e.g. a paused cold
+  standby absent from the connectivity page) keeps both unchanged; any other
   non-clean observation resets both to 0. Auto-swap (`healthyStandbys`)
-  requires `state != null`, not in `UNHEALTHY_STATES`, `probeOk !== false`
-  **and** `cleanStreak >= 2` — unprobed/unknown or post-fail standbys never
-  auto-swap in (a keepalive window's clean `ok` observations count across
-  sweeps since `cleanStreak` persists). Manual **Promote** bypasses probation
+  requires `cleanStreak >= 2` and that the standby is not known-unhealthy
+  (not in `UNHEALTHY_STATES`, `probeOk !== false`) — a graduated paused
+  standby with unknown state can swap in, while ungraduated or post-fail
+  standbys never auto-swap in. When the outgoing active relay is hard-down
+  (in `HARD_FAIL_STATES` or `probeOk === false`), the swap skips both the
+  `SWAP_HYSTERESIS_MARGIN` and the karma comparison so failover happens on
+  the first eligible reconcile; soft degradation and ranking swaps keep the
+  margin. Manual **Promote** bypasses probation
   (`pinned` first in fill, `allowAutoSwap: false`). Persistence: JS
   `parseRelayPoolState` must whitelist `cleanStreak` (clamped `0..2`) and
   `lastCleanAt` (`>= 0`); KMP `RelayPoolEntry` has defaults `0`/`0L` with
