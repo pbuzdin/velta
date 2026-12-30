@@ -319,6 +319,54 @@ class AppLockFastUnlockTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun supersededLockTeardownDoesNotStopCoreOfNewerLock() = runBlocking {
+        lateinit var platform: Fake
+        platform = Fake { DraftGatedTransport(script) { platform } }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val firstEntered = CountDownLatch(1)
+        val secondEntered = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val releaseSecond = CountDownLatch(1)
+        val draftCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            val model = AppModel(platform, scope)
+            model.connect()
+            withTimeout(10_000) { while (!model.connected || model.chats.isEmpty() || model.screen != AppModel.Screen.ChatList) yield() }
+            model.openChat(model.chats.first())
+            withTimeout(5_000) { while (model.screen !is AppModel.Screen.Chat) yield() }
+            model.composerText = "draft"
+
+            platform.onDraft = {
+                when (draftCalls.incrementAndGet()) {
+                    1 -> { firstEntered.countDown(); releaseFirst.await(5, TimeUnit.SECONDS) }
+                    2 -> { secondEntered.countDown(); releaseSecond.await(5, TimeUnit.SECONDS) }
+                }
+            }
+            model.lockNow()
+            assertTrue(firstEntered.await(5, TimeUnit.SECONDS), "first teardown parked in draft save")
+            model.onAppUnlocked("deadbeef")
+            model.lockNow()
+            assertTrue(secondEntered.await(5, TimeUnit.SECONDS), "second teardown parked in draft save")
+
+            releaseFirst.countDown()
+            delay(300)
+            assertEquals(0, platform.stops, "superseded first lock teardown must not stop the core")
+            assertTrue(model.locked)
+
+            releaseSecond.countDown()
+            withTimeout(10_000) { while (platform.stops < 1) yield() }
+            withTimeout(10_000) { while (model.connected || model.screen != AppModel.Screen.ChatList) yield() }
+            delay(200)
+            assertEquals(1, platform.stops, "only the owning teardown stops the core")
+            assertTrue(model.locked)
+        } finally {
+            releaseFirst.countDown()
+            releaseSecond.countDown()
+            scope.cancel()
+        }
+    }
 }
 
 /** A shutdownCore() landing while connect() is attaching its freshly spawned
