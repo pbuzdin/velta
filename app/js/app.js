@@ -8932,7 +8932,7 @@ async function openRelaysModal() {
         refresh();
       });
       // Velta #24 (#189): pause/resume. Sends exclude a paused relay
-      // immediately; fetch skips it at the next IO start.
+      // immediately; running inbox loops update via #1128 debounced restart.
       row.querySelector("[data-promote]")?.addEventListener("click", async () => {
         try {
           const obs = transports.map(x => ({ addr: x.addr, enabled: stateByAddr.get(x.addr) !== false }));

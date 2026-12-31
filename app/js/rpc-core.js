@@ -1461,8 +1461,8 @@ export class JsonRpcCore extends EventTarget {
   }
 
   // "Disable / Enable relay" (Velta patch #24, issue #189): pause a relay
-  // without deleting it — sends exclude it immediately, fetch skips it at
-  // the next IO start. The paused list is a per-device ui.velta.* key.
+  // without deleting it — sends exclude it immediately; running inbox loops
+  // apply after a 0.5 s debounced restart (#1128). The paused list is a per-device ui.velta.* key.
   async setTransportEnabled(addr, enabled) {
     return this._call("set_transport_enabled", this.accountId, addr, enabled);
   }

@@ -666,8 +666,9 @@ impl CommandApi {
     }
 
     /// Velta #24 (#189): pause or resume a transport. A paused transport
-    /// keeps its address and stored mail but sends nothing and is not
-    /// fetched at the next IO start. Fully reversible.
+    /// keeps its address and stored mail but sends nothing; on running IO
+    /// inbox loops apply the change after a short debounced restart (#1128).
+    /// Fully reversible.
     async fn set_transport_enabled(
         &self,
         account_id: u32,
