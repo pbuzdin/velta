@@ -1915,6 +1915,13 @@ class AppModel(
      */
     fun connect(keyOverride: String? = null) {
         if (keyOverride == null && platform.isAppLocked()) {
+            // Android reports this whenever a lock is configured. Rotation
+            // recreates the activity and background sync restarts the service;
+            // both reuse a session the user already unlocked.
+            val reuse = synchronized(coreGate) {
+                !locked && (connected || connecting)
+            }
+            if (reuse) return
             locked = true
             status = "locked"
             return
