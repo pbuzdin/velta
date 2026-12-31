@@ -6910,3 +6910,78 @@ async fn test_velta_first_unread_single_query() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_group_chat_ref() -> Result<()> {
+    assert_eq!(chat_ref_hex(""), None);
+    assert_eq!(chat_ref_hex("grp-test-123"), Some("57f4222d".to_string()));
+    assert_ne!(
+        chat_ref_hex("57f4222d"),
+        crate::message::message_ref_hex("57f4222d")
+    );
+    assert_ne!(chat_ref_hex("grp-test-123"), chat_ref_hex("grp-test-124"));
+    assert_eq!(
+        normalize_chat_ref("#C57F4222D"),
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(
+        normalize_chat_ref("#c57f4222d"),
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(normalize_chat_ref("57f4222d"), Some("57f4222d".to_string()));
+    assert_eq!(normalize_chat_ref("c57f4222"), Some("c57f4222".to_string()));
+    for bad in [
+        "#V57f4222d",
+        "#m57f4222d",
+        "57f4222",
+        "57f4222dd",
+        "c57f4222d",
+    ] {
+        assert_eq!(normalize_chat_ref(bad), None, "{bad}");
+    }
+
+    let alice = TestContext::new().await;
+    let bob = TestContext::new().await;
+    let a_grp = create_group(&alice, "Shared group").await?;
+    let _bob_other = create_group(&bob, "Bob other group").await?;
+    let b_grp = create_group(&bob, "Shared group").await?;
+    assert_ne!(a_grp, b_grp);
+    alice
+        .sql
+        .execute(
+            "UPDATE chats SET grpid=? WHERE id=?",
+            ("grp-test-123", a_grp),
+        )
+        .await?;
+    bob.sql
+        .execute(
+            "UPDATE chats SET grpid=? WHERE id=?",
+            ("grp-test-123", b_grp),
+        )
+        .await?;
+
+    assert_eq!(
+        get_chat_ref(&alice, a_grp).await?,
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(
+        get_chat_ref(&bob, b_grp).await?,
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(find_chat_by_ref(&alice, "#C57F4222D").await?, Some(a_grp));
+    assert_eq!(find_chat_by_ref(&bob, "#c57f4222d").await?, Some(b_grp));
+
+    let peer = Contact::create(&alice, "", "peer@example.org").await?;
+    let one_to_one = ChatId::create_for_contact(&alice, peer).await?;
+    assert_eq!(get_chat_ref(&alice, one_to_one).await?, None);
+    assert_eq!(get_chat_ref(&alice, ChatId::TRASH).await?, None);
+    assert_eq!(find_chat_by_ref(&alice, "57f4222e").await?, None);
+    assert_eq!(find_chat_by_ref(&alice, "#V57f4222d").await?, None);
+
+    bob.sql
+        .execute("UPDATE chats SET blocked=1 WHERE id=?", (b_grp,))
+        .await?;
+    assert_eq!(get_chat_ref(&bob, b_grp).await?, None);
+    assert_eq!(find_chat_by_ref(&bob, "#C57f4222d").await?, None);
+    Ok(())
+}

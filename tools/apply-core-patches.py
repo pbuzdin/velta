@@ -19160,6 +19160,205 @@ mod velta_io_apply_tests {
     }
 }""",
     ),
+    dict(
+        id="#1161 group chat reference helpers (chat.rs)",
+        file="core/src/chat.rs",
+        applied="pub fn chat_ref_hex(grpid: &str) -> Option<String> {",
+        anchor="""#[cfg(test)]
+mod chat_tests;
+""",
+        where="before",
+        text="""/// Velta #1161: cross-device reference of a group chat for "#C<8hex>" group
+/// mentions. First 4 bytes (8 lowercase hex chars) of SHA-256 over
+/// `"velta-chat-ref:" + grpid` (domain-separated from "#V" message refs),
+/// which every member of the group stores identically (unlike `chats.id`).
+/// `None` when `grpid` is empty.
+pub fn chat_ref_hex(grpid: &str) -> Option<String> {
+    if grpid.is_empty() {
+        return None;
+    }
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(format!("velta-chat-ref:{grpid}").as_bytes());
+    Some(hex::encode(&digest[..4]))
+}
+
+/// Velta #1161: accepts "3f9a1c02", "#C3F9A1C02" or "#c3f9a1c02" and returns
+/// the lowercase 8 hex chars; `None` otherwise. A bare `c` prefix is not
+/// stripped because `c` is itself a hex digit.
+pub fn normalize_chat_ref(ref_hex: &str) -> Option<String> {
+    let s = ref_hex.trim();
+    let s = s
+        .strip_prefix("#C")
+        .or_else(|| s.strip_prefix("#c"))
+        .unwrap_or(s);
+    if s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(s.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Velta #1161: bare 8 hex reference of one non-blocked group chat, or `None`
+/// for a missing, trashed, blocked or non-group chat.
+pub async fn get_chat_ref(context: &Context, chat_id: ChatId) -> Result<Option<String>> {
+    if chat_id == ChatId::TRASH {
+        return Ok(None);
+    }
+    let grpid: Option<String> = context
+        .sql
+        .query_row_optional(
+            "SELECT grpid FROM chats WHERE id=? AND type=? AND blocked=0",
+            (chat_id, Chattype::Group),
+            |row| row.get(0),
+        )
+        .await?;
+    Ok(grpid.as_deref().and_then(chat_ref_hex))
+}
+
+/// Velta #1161: local id of the non-blocked group chat of this account whose
+/// `grpid` hashes to `ref_hex`, or `None`. Group refs are account-wide, not
+/// chat-scoped. On the rare 32-bit collision the oldest group (lowest id) wins.
+pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option<ChatId>> {
+    let Some(want) = normalize_chat_ref(ref_hex) else {
+        return Ok(None);
+    };
+    let rows: Vec<(ChatId, String)> = context
+        .sql
+        .query_map_vec(
+            "SELECT id, grpid FROM chats
+              WHERE grpid != '' AND blocked = 0 AND type = ?
+              ORDER BY id",
+            (Chattype::Group,),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .find(|(_, grpid)| chat_ref_hex(grpid).as_deref() == Some(want.as_str()))
+        .map(|(id, _)| id))
+}
+
+""",
+    ),
+    dict(
+        id="#1161 get_chat_ref + find_chat_by_ref (jsonrpc api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="async fn find_chat_by_ref(",
+        anchor="""            message::find_message_by_ref(&ctx, ChatId::new(chat_id), &ref_hex)
+                .await?
+                .map(|id| id.to_u32()),
+        )
+    }
+""",
+        where="after",
+        text="""
+    /// Velta #1161: bare 8 hex reference of a group chat for "#C<8hex>" group
+    /// mentions, or `null` for a missing/blocked/non-group chat.
+    async fn get_chat_ref(&self, account_id: u32, chat_id: u32) -> Result<Option<String>> {
+        let ctx = self.get_context(account_id).await?;
+        chat::get_chat_ref(&ctx, ChatId::new(chat_id)).await
+    }
+
+    /// Velta #1161: local id of the group in this account matching the group
+    /// reference (`#C<8hex>`, case-insensitive), or `null`. Resolves across
+    /// all non-blocked groups of the account, never outside it.
+    async fn find_chat_by_ref(&self, account_id: u32, ref_hex: String) -> Result<Option<u32>> {
+        let ctx = self.get_context(account_id).await?;
+        Ok(chat::find_chat_by_ref(&ctx, &ref_hex)
+            .await?
+            .map(|id| id.to_u32()))
+    }
+""",
+    ),
+    dict(
+        id="#1161 group chat reference test (chat_tests.rs)",
+        file="core/src/chat/chat_tests.rs",
+        applied="async fn test_velta_group_chat_ref()",
+        anchor="""    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(m5.id)
+    );
+    Ok(())
+}
+""",
+        where="after",
+        text="""
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_group_chat_ref() -> Result<()> {
+    assert_eq!(chat_ref_hex(""), None);
+    assert_eq!(chat_ref_hex("grp-test-123"), Some("57f4222d".to_string()));
+    assert_ne!(
+        chat_ref_hex("57f4222d"),
+        crate::message::message_ref_hex("57f4222d")
+    );
+    assert_ne!(chat_ref_hex("grp-test-123"), chat_ref_hex("grp-test-124"));
+    assert_eq!(
+        normalize_chat_ref("#C57F4222D"),
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(
+        normalize_chat_ref("#c57f4222d"),
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(normalize_chat_ref("57f4222d"), Some("57f4222d".to_string()));
+    assert_eq!(normalize_chat_ref("c57f4222"), Some("c57f4222".to_string()));
+    for bad in [
+        "#V57f4222d",
+        "#m57f4222d",
+        "57f4222",
+        "57f4222dd",
+        "c57f4222d",
+    ] {
+        assert_eq!(normalize_chat_ref(bad), None, "{bad}");
+    }
+
+    let alice = TestContext::new().await;
+    let bob = TestContext::new().await;
+    let a_grp = create_group(&alice, "Shared group").await?;
+    let _bob_other = create_group(&bob, "Bob other group").await?;
+    let b_grp = create_group(&bob, "Shared group").await?;
+    assert_ne!(a_grp, b_grp);
+    alice
+        .sql
+        .execute(
+            "UPDATE chats SET grpid=? WHERE id=?",
+            ("grp-test-123", a_grp),
+        )
+        .await?;
+    bob.sql
+        .execute(
+            "UPDATE chats SET grpid=? WHERE id=?",
+            ("grp-test-123", b_grp),
+        )
+        .await?;
+
+    assert_eq!(
+        get_chat_ref(&alice, a_grp).await?,
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(
+        get_chat_ref(&bob, b_grp).await?,
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(find_chat_by_ref(&alice, "#C57F4222D").await?, Some(a_grp));
+    assert_eq!(find_chat_by_ref(&bob, "#c57f4222d").await?, Some(b_grp));
+
+    let peer = Contact::create(&alice, "", "peer@example.org").await?;
+    let one_to_one = ChatId::create_for_contact(&alice, peer).await?;
+    assert_eq!(get_chat_ref(&alice, one_to_one).await?, None);
+    assert_eq!(get_chat_ref(&alice, ChatId::TRASH).await?, None);
+    assert_eq!(find_chat_by_ref(&alice, "57f4222e").await?, None);
+    assert_eq!(find_chat_by_ref(&alice, "#V57f4222d").await?, None);
+
+    bob.sql
+        .execute("UPDATE chats SET blocked=1 WHERE id=?", (b_grp,))
+        .await?;
+    assert_eq!(get_chat_ref(&bob, b_grp).await?, None);
+    assert_eq!(find_chat_by_ref(&bob, "#C57f4222d").await?, None);
+    Ok(())
+}
+""",
+    ),
 ]
 
 

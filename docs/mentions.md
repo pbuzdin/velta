@@ -106,6 +106,20 @@ without underline; a tap jumps to the message in the same chat, or toasts
 that it is not available on this device. Code: `app/js/msg-refs.js`, KMP
 `ui/MsgRefs.kt`; tests `tests/msg-refs.test.mjs`, `MsgRefsTest`.
 
+## Group mentions: `#C<8hex>` (#1161)
+
+Cross-group counterpart of `#V`. The token is `#C` plus the first 8 lowercase
+hex chars of SHA-256 over `"velta-chat-ref:" + grpid` (domain-separated from
+message refs). `grpid` is shared by all members on all devices, unlike local
+`chat_id`. Core computes and resolves it account-wide across non-blocked
+`Group` chats (`get_chat_ref`, `find_chat_by_ref`; `#C`/`#c` and bare 8 hex
+accepted, bare `c` not stripped). Tauri renders chips as `.msg-ref.chat-ref`
+before hashtags; a tap resolves the group in the user's account and opens it
+via `onOpenChat`, or toasts "Group not available on this device" when the
+user is not a member. Copy entry point: Group info → Group reference.
+Non-members join through invite links/QR only. Code: `app/js/chat-refs.js`;
+tests `tests/chat-refs.test.mjs`.
+
 ## Future: exact fingerprint mentions
 
 A robust version would carry the mentioned fingerprints in a message header

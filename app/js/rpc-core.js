@@ -2147,6 +2147,21 @@ export class JsonRpcCore extends EventTarget {
     return Number(id) > 0 ? Number(id) : null;
   }
 
+  // #1161: bare 8 hex of SHA-256("velta-chat-ref:" + grpid) for "#C<8hex>"
+  // group mentions, or "" for a non-group/blocked chat without a ref.
+  async getChatRef(chatId) {
+    const { accountId } = this;
+    const ref = await this._call("get_chat_ref", accountId, chatId);
+    return typeof ref === "string" ? ref : "";
+  }
+
+  // #1161: local id of the group in this account matching this reference, or null.
+  async findChatByRef(ref) {
+    const { accountId } = this;
+    const id = await this._call("find_chat_by_ref", accountId, String(ref ?? ""));
+    return Number(id) > 0 ? Number(id) : null;
+  }
+
   // RFC 724 Message-ID and IMAP server locations. Not on the message object.
   async getMessageInfo(msgId) {
     const { accountId } = this;

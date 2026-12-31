@@ -39,6 +39,7 @@ import { fileUrl, setWasmBlobReader, redactMediaUrl } from "./media.js";
 import { mountMemberList } from "./member-list.js";
 import { adminCaps, adminBadgeHtml, adminInfoText, canRemoveMember, ADMIN_GROUPS_ENABLED } from "./admin-group.js";
 import { mentionsMe, fprCode } from "./mentions.js";
+import { chatRefToken } from "./chat-refs.js";
 import { mutedChatAllows, mentionInMutedOn } from "./notify-policy.js";
 import { buildAvatarSvg, setFingerprintSource, fingerprintFor, fingerprintFromVcard, fingerprintGroups, cachedFingerprintIsDerived, relayAddresses } from "./avatar.js";
 import { ChatView, setAvatarProfileOpener, saveAttachmentFile, openAttachmentFile, syncChatViewState } from "./chat-view.js";
@@ -4115,6 +4116,7 @@ async function showChatInfo(chat) {
     ${!chat.isP2p && !isSelf && (chat.kind === "group" || chat.kind === "single") ? (caps.canSetTimer
       ? `<div class="info-row" data-ephemeral style="cursor:pointer"><span class="k">${escapeHtml(t("Disappearing messages"))}</span><span class="v" data-ephemeral-val>…</span></div>`
       : `<div class="info-row" data-ephemeral data-admin-only aria-disabled="true" title="${escapeAttr(t("Only the group admin can do this"))}"><span class="k">${escapeHtml(t("Disappearing messages"))}</span><span class="v" data-ephemeral-val>…</span></div>`) : ""}
+    ${chat.kind === "group" && !chat.isP2p && !chat.isP2pGroup && chat.id ? `<div class="info-row" data-chat-ref-row role="button" tabindex="0" style="cursor:pointer"><span class="k">${escapeHtml(t("Group reference"))}</span><span class="v" data-chat-ref-val>…</span></div>` : ""}
     ${!chat.isP2p ? `<div class="info-row"><span class="k">${escapeHtml(t("Storage"))}</span><span class="v" data-storage-val>…</span></div>
     <details class="info-details" data-old-messages>
       <summary class="info-row"><span class="k">${escapeHtml(t("Old messages"))}</span><span class="v">${escapeHtml(t("Clean up ›"))}</span></summary>
@@ -4139,6 +4141,36 @@ async function showChatInfo(chat) {
       dashRow.addEventListener("click", open);
       dashRow.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
     }).catch(() => dashRow.remove());
+  }
+
+  // #1161: group reference row copies the "#C<8hex>" token from core, or
+  // removes itself when the group has no grpid / method is unsupported.
+  const chatRefRow = body.querySelector("[data-chat-ref-row]");
+  if (chatRefRow) {
+    if (typeof core.getChatRef !== "function") {
+      chatRefRow.remove();
+    } else {
+      core.getChatRef(chat.id).then(ref => {
+        if (!accountIsCurrent(epoch) || !body.isConnected) return;
+        const token = chatRefToken(ref);
+        if (!token) { chatRefRow.remove(); return; }
+        const val = chatRefRow.querySelector("[data-chat-ref-val]");
+        if (val) val.textContent = token;
+        const copy = async () => {
+          try {
+            if (!navigator.clipboard?.writeText) throw new Error("no clipboard");
+            await navigator.clipboard.writeText(token);
+            toast(t("Copied"));
+          } catch {
+            errToast(t("Couldn't copy"));
+          }
+        };
+        chatRefRow.addEventListener("click", copy);
+        chatRefRow.addEventListener("keydown", e => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); copy(); }
+        });
+      }).catch(() => chatRefRow.remove());
+    }
   }
 
   // Apps / Photos / Videos / Audio / Files: counts now, contents on open.

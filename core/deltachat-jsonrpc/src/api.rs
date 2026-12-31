@@ -1836,6 +1836,23 @@ impl CommandApi {
         )
     }
 
+    /// Velta #1161: bare 8 hex reference of a group chat for "#C<8hex>" group
+    /// mentions, or `null` for a missing/blocked/non-group chat.
+    async fn get_chat_ref(&self, account_id: u32, chat_id: u32) -> Result<Option<String>> {
+        let ctx = self.get_context(account_id).await?;
+        chat::get_chat_ref(&ctx, ChatId::new(chat_id)).await
+    }
+
+    /// Velta #1161: local id of the group in this account matching the group
+    /// reference (`#C<8hex>`, case-insensitive), or `null`. Resolves across
+    /// all non-blocked groups of the account, never outside it.
+    async fn find_chat_by_ref(&self, account_id: u32, ref_hex: String) -> Result<Option<u32>> {
+        let ctx = self.get_context(account_id).await?;
+        Ok(chat::find_chat_by_ref(&ctx, &ref_hex)
+            .await?
+            .map(|id| id.to_u32()))
+    }
+
     /// Returns additional information for single message.
     async fn get_message_info_object(
         &self,
