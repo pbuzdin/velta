@@ -19012,6 +19012,154 @@ mod velta_io_apply_tests {
     }
 }""",
     ),
+    # ---- Velta #1128 follow-up: atomic restart + accurate IO-apply docs
+    dict(
+        id="#1128 SchedulerState::restart atomic under one write lock (scheduler.rs)",
+        file="core/src/scheduler.rs",
+        applied="// Velta #1128: hold one write lock across stop+start",
+        anchor="""    /// Restarts the scheduler, only if it is running.
+    pub(crate) async fn restart(&self, context: &Context) {
+        info!(context, "restarting IO");
+        if self.is_running().await {
+            self.stop(context).await;
+            self.start(context).await;
+        }
+    }""",
+        where="replace",
+        text="""    /// Restarts the scheduler, only if it is running.
+    pub(crate) async fn restart(&self, context: &Context) {
+        info!(context, "restarting IO");
+        // Velta #1128: hold one write lock across stop+start so a concurrent
+        // stop() cannot land between them and be undone by our start().
+        let mut inner = self.inner.write().await;
+        if matches!(*inner, InnerSchedulerState::Started(_)) {
+            Self::do_stop(&mut inner, context, InnerSchedulerState::Stopped).await;
+            Self::do_start(&mut inner, context).await;
+        }
+        context.update_connectivities(&inner);
+    }""",
+    ),
+    dict(
+        id="#1128 Scheduler::start paused-toggle comment (scheduler.rs)",
+        file="core/src/scheduler.rs",
+        applied="// them updates running inbox loops via a debounced IO restart (#1128).",
+        anchor="        // takes effect at the next IO start. Sends exclude them immediately.",
+        where="replace",
+        text="        // them updates running inbox loops via a debounced IO restart (#1128).",
+    ),
+    dict(
+        id="#1128 set_transport_enabled jsonrpc doc (api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="/// inbox loops apply the change after a short debounced restart (#1128).",
+        anchor="""    /// Velta #24 (#189): pause or resume a transport. A paused transport
+    /// keeps its address and stored mail but sends nothing and is not
+    /// fetched at the next IO start. Fully reversible.""",
+        where="replace",
+        text="""    /// Velta #24 (#189): pause or resume a transport. A paused transport
+    /// keeps its address and stored mail but sends nothing; on running IO
+    /// inbox loops apply the change after a short debounced restart (#1128).
+    /// Fully reversible.""",
+    ),
+    dict(
+        id="#1128 restart race and debounce stop tests (scheduler.rs)",
+        file="core/src/scheduler.rs",
+        applied="async fn test_velta_restart_atomic_vs_queued_stop()",
+        anchor="""        assert!(
+            !t.scheduler.is_running().await,
+            "stopped IO stays stopped after toggle"
+        );
+        t.assert_warns_or_errors(&[
+            "No IMAP connection candidates provided",
+            "IMAP got rate limited",
+        ])
+        .await;
+        Ok(())
+    }
+}""",
+        where="replace",
+        text="""        assert!(
+            !t.scheduler.is_running().await,
+            "stopped IO stays stopped after toggle"
+        );
+        t.assert_warns_or_errors(&[
+            "No IMAP connection candidates provided",
+            "IMAP got rate limited",
+        ])
+        .await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_stop_during_debounce_keeps_io_stopped() -> anyhow::Result<()> {
+        use crate::test_utils::TestContext;
+        use crate::transport;
+
+        let t = TestContext::new_alice().await;
+        let addr = transport::ConfiguredLoginParam::load_all(&t)
+            .await?
+            .into_iter()
+            .next()
+            .map(|(_, lp)| lp.addr)
+            .expect("alice has a transport");
+
+        t.start_io().await;
+        assert!(wait_for_inbox(&t, &addr, true).await);
+
+        transport::velta_set_transport_enabled(&t, &addr, false).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        t.stop_io().await;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(
+            !t.scheduler.is_running().await,
+            "stop during debounce window must not be undone by pending restart"
+        );
+        t.assert_warns_or_errors(&[
+            "No IMAP connection candidates provided",
+            "IMAP got rate limited",
+        ])
+        .await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_restart_atomic_vs_queued_stop() -> anyhow::Result<()> {
+        use crate::test_utils::TestContext;
+
+        let t = TestContext::new_alice().await;
+        t.start_io().await;
+        assert!(t.scheduler.is_running().await);
+
+        // Queue restart first, then a competing stop, behind a held write guard.
+        // Fair RwLock order then puts the stop between restart's stop and start
+        // unless restart holds one write guard across the whole restart.
+        let guard = t.scheduler.inner.write().await;
+        let ctx_a: Context = (*t).clone();
+        let r = tokio::spawn(async move {
+            ctx_a.scheduler.restart(&ctx_a).await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let ctx_b: Context = (*t).clone();
+        let s = tokio::spawn(async move {
+            ctx_b.scheduler.stop(&ctx_b).await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(guard);
+        r.await?;
+        s.await?;
+
+        assert!(
+            !t.scheduler.is_running().await,
+            "stop queued behind restart must win and leave IO stopped"
+        );
+        t.assert_warns_or_errors(&[
+            "No IMAP connection candidates provided",
+            "IMAP got rate limited",
+        ])
+        .await;
+        Ok(())
+    }
+}""",
+    ),
 ]
 
 

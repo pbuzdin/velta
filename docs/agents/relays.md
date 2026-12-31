@@ -151,8 +151,9 @@ one-time JS migration (`RpcCore.migrateAutorelayDefault`, marker
 
 **Disable / Enable (quilt #24, #189).** Each card can pause a relay
 without deleting it. Paused addrs live in `ui.velta.disabled_transports`
-(JSON, per device, like the send pin). Sends drop them immediately; inbox
-loops and `background_fetch_any` skip them at the next IO start. A send
+(JSON, per device, like the send pin). Sends drop them immediately; on running IO inbox
+loops rebuild after a 0.5 s debounced restart (#1128), and
+`background_fetch_any` skips them at load. A send
 pin naming a paused relay is voided. RPCs `set_transport_enabled` /
 `list_transport_states`; old cores hide the toggle. All paused = the
 profile is offline by choice.
@@ -374,7 +375,8 @@ model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
   while IO is running. Thus a swapped-in cold standby's IMAP loop / `SchedBox`
   and a keepalive window's inbox loop actually start within ~0.5 s instead of
   waiting for an unrelated IO restart, and manual `Pause`/`Resume` applies to
-  running IO on the same debounce. Before #1128, `set_transport_enabled` only
+  running IO on the same debounce (one scheduler write lock
+  across restart's stop+start, so a concurrent stop cannot be undone). Before #1128, `set_transport_enabled` only
   wrote `ui.velta.disabled_transports` raw config and toggled inbox loops only
   at the next IO start.
 - **Manual overrides:**
