@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Velta’s patch series on chatmail core 2.73.0 is now 420 operations across 56 files. What these patches do for users, what landed since 1.5.17, and where Delta Chat upstream takes a different road.">
+  <title>Velta Core at 420 patches: what it adds and what upstream misses — Velta</title>
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+<header>
+  <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+  <nav aria-label="Sections">
+    <a href="/#product">Product</a>
+    <a href="/#features">Features</a>
+    <a href="/#privacy">Privacy</a>
+    <a href="/#platforms">Platforms</a>
+    <a href="/#help">Help</a>
+    <a href="/#support">Support</a>
+    <a href="/news" aria-current="page">News</a>
+    <a href="/web/">Web app</a>
+  </nav>
+  <a href="/#download"><span>Get</span><span>Download</span></a>
+  <details>
+    <summary>Menu</summary>
+    <nav aria-label="Mobile">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+  </details>
+</header>
+  <main id="content" class="page">
+<!-- CMS:START -->
+<p><a href="/news">News</a></p>
+<p class="kicker">Engineering</p>
+<h1>Velta Core at 420 patches: what it adds and what upstream misses</h1>
+<p><time datetime="2026-12-31">31 December 2026</time> · 14 min read</p>
+<p>Velta’s patch series on chatmail core 2.73.0 is now 420 operations across 56 files. What these patches do for users, what landed since 1.5.17, and where Delta Chat upstream takes a different road.</p>
+<div class="body">
+<p>Every Velta app — desktop, Android, the Kotlin preview and the Velta CLI — runs on <a href="https://github.com/chatmail/core">chatmail core</a>, the open-source engine inside Delta Chat (MPL-2.0). We vendor it at <strong>2.73.0</strong> and carry our own changes as a <em>quilt</em>: <strong>420 operations across 56 files</strong> on <code>master</code> today. In our <a href="/news/core-updates.html">11 December core update</a> it had 271 operations on core 2.69.0; tag <strong>v1.5.17</strong> (27 December) shipped with 398 across 55 files.</p>
+<p>Here is what those patches do for Velta users, what changed since 1.5.17, and why Delta Chat upstream still takes a different road. We also updated <a href="/core/">/core/</a> today to 420 operations and synced <a href="https://github.com/pbuzdin/velta-core">pbuzdin/velta-core</a> so its <code>velta</code> branch carries this same quilt and builds standalone.</p>
+
+<h2>What is in 1.5.17, and what is only on master</h2>
+<p>As of 31 December the latest tagged release is <strong>v1.5.17</strong> (27 December, core 2.73.0, 398 quilt ops). Versions 1.5.18 (Tauri/PWA), KMP 1.1.3 and CLI 1.0.4 are bumped on <code>master</code>, but their tags are not pushed yet. Below, “on master” means merged and CI-tested on <code>master</code>, not yet in a tagged download.</p>
+<p>Since tag <code>v1.5.17</code>, the quilt gained <strong>22 operations, removed zero, modified 4 existing operations and added one quilted file</strong> (<code>core/src/html.rs</code> — 55 to 56 files). By feature, each detailed in its section below:</p>
+<ul>
+<li><strong>7 ops</strong> — paused-relay toggles applied to a running inbox, plus an atomic scheduler restart (<a href="https://github.com/pbuzdin/velta/pull/1128">#1128</a> and <a href="https://github.com/pbuzdin/velta/pull/1159">PR #1159</a>).</li>
+<li><strong>5 ops</strong> — relay health and retry follow-ups (<a href="https://github.com/pbuzdin/velta/issues/1122">#1122</a>).</li>
+<li><strong>5 ops</strong> — editing display-truncated plain text in full (<a href="https://github.com/pbuzdin/velta/issues/1095">#1095</a>).</li>
+<li><strong>3 ops</strong> — <code>get_chat_message_index</code> and <code>get_chat_storage_bytes</code> RPCs (<a href="https://github.com/pbuzdin/velta/issues/1011">#1011</a>).</li>
+<li><strong>1 op added, 2 updated</strong> — in-memory <code>set_velta_db_key</code> database-key handoff (<a href="https://github.com/pbuzdin/velta/issues/178">#178</a> family).</li>
+<li><strong>1 op added, 2 updated</strong> — reaction-note foreign keys and orphan cleanup (<a href="https://github.com/pbuzdin/velta/issues/852">#852</a>).</li>
+</ul>
+<p>The standalone fork caught up too. <code>pbuzdin/velta-core</code> had been stuck on a 23 December snapshot that could not build outside our monorepo because its <code>Cargo.toml</code> pointed at <code>../packages/attachment-crypto</code>. <a href="https://github.com/pbuzdin/velta-core/pull/2">velta-core PR #2</a> refreshed the series, vendored <code>attachment-crypto/</code> verbatim and bumped <code>curve25519-dalek</code> 4.1.3 to 4.1.4 to fix <code>RUSTSEC-2026-0620</code> instead of ignoring it in <code>deny.toml</code>. <a href="https://github.com/pbuzdin/velta-core/pull/3">PR #3</a> synced the 420-op quilt and dropped GitHub-hosted macOS legs from PR CI after repeated attempts where GitHub never assigned a macOS runner and then skipped dependent Linux/Windows Python jobs. Formatting, workspace <code>cargo check</code> and rustdoc under <code>-Dwarnings</code>, full Rust tests on Ubuntu (latest and MSRV) and Windows, C library and RPC-server builds, and CFFI Python tests all pass there. macOS release binaries in <code>deltachat-rpc-server.yml</code> are untouched.</p>
+
+<h2>Relays you choose: pin, pause, failover and proof</h2>
+<p>Relay setups fail in specific ways — a server accepts IMAP but rejects SMTP, the OS reports “Network is unreachable” (errno 101), or automatic failover routes mail through a relay you deliberately avoided. Our quilt makes relay choice explicit:</p>
+<ul>
+<li><strong>Pin and strict pin (<a href="https://github.com/pbuzdin/velta/issues/164">#164</a>, <a href="https://github.com/pbuzdin/velta/issues/288">#288</a>).</strong> “Use for sending” stores your pin in <code>ui.velta.send_transport</code>, so it survived upstream removing <code>configured_addr</code> (<a href="https://github.com/chatmail/core/pull/8711">chatmail/core#8711</a>, merged 27 October). A failed pin backs off five minutes; on master #1122 stops that expiry from dropping a healthy live connection over an older pin failure while a new pin still switches immediately. Strict pin (“Only send via the pinned relay”) turns send failover off so a send fails closed instead of leaking through another relay. Receiving stays multi-relay; strict pin is inert without a pin.</li>
+<li><strong>Pause without deleting — applied to a live inbox (#24, plus #1128 on master).</strong> Disabling a relay keeps its address, login and mail; sending skips it immediately and its live SMTP connection closes (<a href="https://github.com/pbuzdin/velta/issues/189">#189</a>). Before #1128 its IMAP IDLE loop kept fetching until an unrelated IO restart. On master, <code>velta_set_transport_enabled</code> skips unchanged toggles, otherwise writes the setting and restarts running IO after a 500 ms debounce only if no newer toggle arrived. Batches coalesce into one restart; stopped or paused IO is never started.</li>
+<li><strong>A restart that cannot undo your stop (<a href="https://github.com/pbuzdin/velta/pull/1159">PR #1159</a> — on master).</strong> Review caught a race in <code>SchedulerState::restart</code>: it checked <code>is_running()</code>, then called <code>stop()</code> and <code>start()</code> under three separate lock acquisitions. A <code>stop_io()</code> from app backgrounding landing behind that in-flight stop saw “stopped” and returned, then restart’s start step switched IO back on. Restart now holds one write lock across stop and start (like <code>start</code>, <code>stop</code> and <code>pause</code>). Two tests cover stop inside the debounce window and stop queued behind a restart; we verified the ordering test fails on old code and passes on new.</li>
+<li><strong>Failover by error kind and retry on another relay (<a href="https://github.com/pbuzdin/velta/issues/391">#391</a>, <a href="https://github.com/pbuzdin/velta/issues/394">#394</a>).</strong> Relay-class SMTP errors (4xx, drops, most 5xx) try the next relay in the same burst and skip already-tried ones; recipient rejections (5.1/5.2) fail that message promptly instead of retrying a typo for days. Re-queue a stuck send via the next-best relay or one you pick from the bubble, menu or picker — or the composer after 20 seconds pending in the open chat — bound for that one send. On master #1122 makes the automatic pick skip cooled relays when an uncooled one remains.</li>
+<li><strong>Reputation and message clocks kept apart (<a href="https://github.com/pbuzdin/velta/issues/393">#393</a>, <a href="https://github.com/pbuzdin/velta/issues/896">#896</a>, #1122).</strong> SMTP attempts score each relay over a 10-hour window per network (+1 success, −2 soft relay reject, −4 timeout, −8 refusal/TLS/relay 5xx; recipient rejections never penalize a relay). The network key is a salted hash of a local-route address from a UDP lookup that sends no packets; scores need three samples to reorder, never enter backups and can be reset in Relays. #896 separated scores from a message’s 45-minute budget (connect vs. reject clocks for bound sends) so bad karma cannot kill a message. On master #1122 scores <code>NetworkUnreachable</code>/<code>HostUnreachable</code> at −4 directly, stored only once network is proven up.</li>
+<li><strong>Outages do not jam the queue (<a href="https://github.com/pbuzdin/velta/pull/898">#898</a>).</strong> With IMAP unreachable and mail queued, passes keep a deferral timer and a successful IMAP login wakes SMTP immediately. Rows failing locally (cannot load, bad key, cannot render) spend their reject budget instead of blocking rows behind them. When unbound SMTP reaches no relay, one failed dial ends the pass for other unbound rows and backs off from 30 seconds to 10 minutes. The six retry columns are checked and added inside one transaction, repairing half-upgraded databases after a kill.</li>
+<li><strong>Real attribution and capabilities (<a href="https://github.com/pbuzdin/velta/issues/163">#163</a>, <a href="https://github.com/pbuzdin/velta/issues/168">#168</a>, <a href="https://github.com/pbuzdin/velta/issues/170">#170</a>).</strong> Connectivity HTML names the SMTP relay actually bound (<code>smtp-via</code>), <code>ui.velta.smtp_last_error</code> feeds the Relays screen and message info shows “Sent via” (from #391). Per-relay session METADATA reports TURN/calls, push, iroh, IMAP IDLE, COMPRESS and max SMTP recipients — so the app knows TURN exists rather than guessing from STUN fallback.</li>
+</ul>
+<p>The smart relay pool (two active relays, up to eight paused standbys, keepalive windows and health-gated swaps) lives in the apps’ JavaScript and Kotlin twins above these controls — covered in <a href="/news/velta-pulse.html">Velta Pulse</a> and on master, not v1.5.17. Core auto-adding of extra relays stays opt-in and off by default (<a href="https://github.com/pbuzdin/velta/issues/284">#284</a>). The pool switches standbys through <code>set_transport_enabled</code>, which is why #1128 makes a promoted standby’s inbox loop actually start.</p>
+
+<h2>Storage encrypted on disk, not just on the wire</h2>
+<p>Upstream marked CFFI database encryption deprecated (<a href="https://github.com/chatmail/core/issues/7403">chatmail/core#7403</a>, closed as completed in November 2025), closed JSON-RPC locked-account support without merging (<a href="https://github.com/chatmail/core/pull/6141">chatmail/core#6141</a>), and still stores attachment files unencrypted on disk. Our quilt pairs database and blob encryption (<a href="https://github.com/pbuzdin/velta/issues/178">#178</a>, quilt #20 and #22A) under the apps’ single storage mode (<a href="https://github.com/pbuzdin/velta/issues/916">#916</a>):</p>
+<ul>
+<li><strong>Keyed SQLCipher open with app-held keys (#20).</strong> Keyed shells open the database with a 256-bit raw SQLCipher key from the OS keystore or app-lock PIN/biometric wrap instead of an empty passphrase. On master, hosts can install it in memory with <code>set_velta_db_key</code> so the raw key never enters process environments; <code>VELTA_DB_KEY</code> stays only as fallback.</li>
+<li><strong>Seekable encrypted attachments (#22A).</strong> Files are sealed under a random per-blob key wrapped by a profile key derived from the database key, authenticated in 64 KiB chunks for seekable reads. Plaintext hashes still deduplicate, legacy plaintext blobs migrate on open, and <a href="https://github.com/pbuzdin/velta/issues/662">#662</a> retries antivirus-locked files on Windows with one summary warning per pass. Seal-aware readers fixed shared-contact vCards showing message summaries and failing Import (<a href="https://github.com/pbuzdin/velta/pull/547">#547</a>); 0-byte backups fail cleanly instead of dividing by zero (#33).</li>
+<li><strong>In-place migration, one mode (#916).</strong> Keyed shells (Tauri desktop/Android, KMP Android) encrypt fresh profiles from first run, upgrade legacy plaintext profiles at startup via verified <code>sqlcipher_export</code> then blob sealing, and apps refuse converting back to plaintext.</li>
+<li><strong>Self-key export/import restored.</strong> Upstream removed <code>export_self_keys</code> and <code>import_self_keys</code> in 2.72.0 (<a href="https://github.com/chatmail/core/pull/9020">chatmail/core#9020</a>, merged 16 December). The quilt restores the functions and RPCs because Velta identity backups use armored self keys.</li>
+</ul>
+<p>Limits, stated plainly: backup TARs contain plaintext attachments (encrypt archives externally for confidential backups), KMP’s desktop preview still lacks key custody and stays unencrypted, and at-rest encryption protects locked files — not memory inside an already-unlocked compromised OS.</p>
+
+<h2>Message features on standard formats</h2>
+<ul>
+<li><strong>Reaction notes (<a href="https://github.com/pbuzdin/velta/issues/852">#852</a> — base in 1.5.17, foreign keys on master).</strong> Emoji plus note travels as one RFC 9078 token: emoji, non-breaking space (<code>U+00A0</code>), note, at most 29 UTF-8 bytes. Upstream splits tokens on ASCII whitespace and requires under 30 bytes, so a non-breaking space keeps the note inside one hidden reaction — no extra chat messages or false reply counts. Velta renders the note in the chip with a live byte budget, strips notes on broadcast channels, reads legacy <code>Chat-Reaction-Note</code> headers into fork-safe tables, and now cleans orphaned notes. The chat-list “X reacted to …” overlay can be switched off (<a href="https://github.com/pbuzdin/velta/issues/851">#851</a>).</li>
+<li><strong>Cross-device message refs (<a href="https://github.com/pbuzdin/velta/issues/924">#924</a> — in 1.5.17).</strong> Device-local ids differ per phone; <code>get_message_ref</code> takes the first 8 lowercase hex of SHA-256 over the Message-ID, and <code>find_message_by_ref</code> resolves a visible message inside that chat only (oldest wins on collision). Clients render <code>#V</code> plus those characters as a mention pill with “Copy message link”.</li>
+<li><strong>Exact reply counts (<a href="https://github.com/pbuzdin/velta/issues/167">#167</a>, <a href="https://github.com/pbuzdin/velta/issues/250">#250</a>).</strong> One indexed query on <code>msgs.mime_in_reply_to</code> by Message-ID powers “N replies” chips without rescanning chats on restart. Hidden edit copies are excluded and case-sensitive <code>GLOB</code> keeps capital <code>Q=</code> app links from counting as replies.</li>
+<li><strong>Editing, hints and Dash capabilities.</strong> Full-text editing (#1095 on master) lets long display-truncated plain text be edited from full database text and blocks only HTML-modified mail via <code>mime_modified</code>, exposing <code>fullText</code> only when needed so ordinary messages carry no duplicate body. A protected <code>Chat-Velta-Client</code> header marks mail as Velta’s (<a href="https://github.com/pbuzdin/velta/issues/659">#659</a>, optional — a hint, not proof). A <code>Chat-Velta-Xfer</code> header (<a href="https://github.com/pbuzdin/velta/issues/490">#490</a>) remembers Dash-capable contacts so everyone else gets a normal email attachment instead.</li>
+</ul>
+
+<h2>Fast large chats and an interface that does not freeze</h2>
+<ul>
+<li><strong>Newest-first sync and batched writes (<a href="https://github.com/pbuzdin/velta/issues/479">#479</a> / <a href="https://github.com/pbuzdin/velta/issues/735">#735</a>, <a href="https://github.com/pbuzdin/velta/issues/480">#480</a>, <a href="https://github.com/pbuzdin/velta/issues/478">#478</a>).</strong> More than 500 messages behind on cold open, newest sync first (switchable off) fills recent chats early; explicit disappearing-timer changes record their timestamp so older timer messages cannot overwrite newer settings. One batch’s rows go into one SQLite transaction with chat-list events coalesced on that task, and each folder fetch logs one <code>VELTA-SYNC-TIMING</code> line for Diagnostics.</li>
+<li><strong>Queries that stop scaling with chat size (<a href="https://github.com/pbuzdin/velta/issues/683">#683</a>, <a href="https://github.com/pbuzdin/velta/issues/684">#684</a>, <a href="https://github.com/pbuzdin/velta/issues/741">#741</a>, <a href="https://github.com/pbuzdin/velta/issues/799">#799</a>, plus #1011 on master).</strong> A <code>(chat_id, timestamp, id)</code> index added without an upstream dbversion bump cut send lookups on a 50,000-message chat from 20.6 ms to 0.8 ms. First unread is one SQL query instead of a 528 ms walk. Refresh tails ask for only the newest 1,000 ids. <code>get_chat_history_page</code> returns one window of ids and messages (with fallback on older cores). And #1011’s two new RPCs return jump position plus count, or chat storage bytes, in one call.</li>
+<li><strong>Locks never held across long IO or SQL (<a href="https://github.com/pbuzdin/velta/issues/175">#175</a>, <a href="https://github.com/pbuzdin/velta/issues/181">#181</a>, <a href="https://github.com/pbuzdin/velta/issues/176">#176</a>, <a href="https://github.com/pbuzdin/velta/issues/244">#244</a>, <a href="https://github.com/pbuzdin/velta/issues/229">#229</a>, <a href="https://github.com/pbuzdin/velta/issues/241">#241</a>).</strong> Network-change and all-account start/stop handlers clone contexts under a short accounts lock and release it before awaiting IO, stopping in parallel — previously a 30-second-per-task IO stop froze chat opens. Scheduler interrupts use <code>try_read()</code> and skipped wakes are delivered on next start. Config cache locks are not held across SQL and a generation counter prevents stale fills overwriting newer values. Metadata network calls run outside the metadata lock, connectivity HTML says “Connecting…” during IO restart, and slow SQL logs reach Diagnostics. CI proves the lock behavior with a real RPC server on a blackhole relay (<code>tests/core-stall/stop_io_stall.py</code>): chat reads stay under 1 second during an 8-second IO stop.</li>
+<li><strong>Push that wakes and reports cleanly (<a href="https://github.com/pbuzdin/velta/issues/165">#165</a>, <a href="https://github.com/pbuzdin/velta/issues/166">#166</a>, <a href="https://github.com/pbuzdin/velta/issues/225">#225</a>).</strong> Push fetch bounds a dead IDLE socket at 10 seconds then restarts IO. Token accept/reject events carry the relay address for Diagnostics, and <code>set_push_device_token</code> unregisters cleanly without sending an empty token.</li>
+</ul>
+
+<h2>What Delta Chat upstream misses — and why</h2>
+<p>Upstream has converged with some of our diagnoses: 2.64 switches transports after send rejections (<code>smtp_failure</code>, the automatic cousin of failover), 2.66 removed <code>configured_addr</code> for automatic relay selection, and 2.65/2.66 refactored background fetch, batched mark-seen and scheduler start waits. When upstream ships an equivalent, we drop our patch — our animated-WebP fix retired in 2.63.0. The remaining split is four design choices, visible in public upstream threads:</p>
+<ol>
+<li><strong>Invisible automation vs. verifiable user choice.</strong> In <a href="https://github.com/chatmail/core/issues/8857">chatmail/core#8857</a> we proposed per-transport server metadata APIs. Maintainer hpk42 answered on 25 October (issue closed <em>not planned</em> on 26 October): <em>“The general trajectory for multi-relay support is becoming fully automatic, where core determines to replace failing relays, adds new relays etc., and does everything to guarantee reliable and resilient chat-connectivity.”</em> Maintainer link2xt acknowledged clients need structured JSON connectivity output — noting Parla (the GTK client) currently parses connectivity HTML — while doubting low-level UI. We agreed automatic switching is a good default and asked only for a way to prefer a sending relay plus account-level answers on whether calls and push work; no API came of it. Meanwhile upstream’s own <a href="https://github.com/chatmail/core/issues/8860">chatmail/core#8860</a> (<em>SMTP transport selection never moves away from a slow but working relay</em>) and request <a href="https://github.com/chatmail/core/issues/8798">#8798</a> (a client-facing signal of which SMTP transport sent a message, last updated 14 October) are still open with no shipped API. Inside pure black-box automation, users cannot fail closed on a pinned sender, pause a bad relay without deleting it, or verify which relay sent their mail.</li>
+<li><strong>Encrypted transport treated as enough while disk files stay plaintext.</strong> Deprecating DB encryption in CFFI (#7403) and declining JSON-RPC locked accounts (#6141) leaves protection to OS disk encryption — which stops helping on an unlocked laptop when another process reads the profile folder, and never covered plaintext attachment blobs anyway. Velta encrypts both under app-held keystore/PIN-wrapped keys and keeps DEKs out of environment variables. Removing self-key export (#9020) points the same way: upstream favors automatic device linking over user-held key backups.</li>
+<li><strong>Upstream refactors remove client contracts our features use.</strong> Removing <code>configured_addr</code> (#8711) and self-key export/import (#9020), plus 2.71 removing <code>mailing_list_address</code>, directly hit client features: our pin survived only because it used <code>ui.velta.send_transport</code>; we still restore key export RPCs; and admin groups had to be archived (42 ops shelved, 4 group-ID compatibility ops kept so old chats still route). Upstream’s 2.65/2.66 lock refactors share latency territory with our #12/#17/#18 work, but as <a href="https://github.com/pbuzdin/velta/blob/master/VENDORISSUES.MD">VENDORISSUES.MD</a> notes they did not replace all of our lock rules — the lock-free interrupt and config-generation ops still apply to pristine 2.73.0.</li>
+<li><strong>Multi-client and large-chat UX mechanics are simply not built upstream.</strong> Paged windows and jump-index RPCs (#799, #1011), the 0.8 ms send index (#683), one-query first unread (#684), in-memory DEK handoff, token-encoded reaction notes (#852), chat-scoped short refs (#924) and full-text edit of truncated mail (#1095) exist here to serve Velta’s own web/Tauri and Kotlin clients on encrypted, multi-relay profiles. They are still fork-only: all 420 ops still anchor onto a pristine upstream 2.73.0 tree in our tree-check.</li>
+</ol>
+
+<h2>What this costs, and what it does not do</h2>
+<ul>
+<li><strong>Rebase discipline is mandatory.</strong> Every <code>core/</code> change is an op with an anchor and marker in <code>tools/apply-core-patches.py</code>, never a hand edit — hand edits vanish on re-vendor (we lost #12/#13 that way in October and restored them). CI enforces <code>verify</code> (420/420 markers), <code>self-test</code>, <code>tree-check --fetch</code> (upstream 2.73.0 plus quilt equals <code>core/</code>), rustfmt and nextest. Moved anchors get ported explicitly, as with the 4 modified ops above.</li>
+<li><strong>Choices stay per device.</strong> Paused relays and pool choices are local settings and do not sync between your devices: pausing a relay on your laptop does not pause it on your phone.</li>
+<li><strong>Security and privacy boundaries hold.</strong> Encrypt backup archives externally; the Velta client header is a hint, not proof; profile encryption protects stored files, not an unlocked compromised OS.</li>
+<li><strong>Browser PWA is a smaller series.</strong> The standalone browser app compiles its own WebAssembly series (<code>docs/research/wasm-patches</code>), not all 420 native ops. Desktop, Android and CLI carry the native quilt mapped on <a href="/core/">/core/</a>; tagged downloads remain <a href="/news/v1-5-17.html">Velta 1.5.17</a> until v1.5.18 and its companions are tagged.</li>
+</ul>
+    </div>
+    <aside>
+      <h2>Where to read more</h2>
+      <p>The live map lists each patch’s problem, mechanism and tracker link.</p>
+      <p><strong><a href="/core/">Velta Core map — 420 operations</a></strong></p>
+      <p><strong><a href="https://github.com/pbuzdin/velta/blob/master/VENDORISSUES.MD">Per-patch write-ups in VENDORISSUES.MD</a></strong></p>
+      <p><strong><a href="https://github.com/pbuzdin/velta-core">Standalone pbuzdin/velta-core repository</a></strong></p>
+    </aside>
+<!-- CMS:END -->
+  </main>
+<footer>
+  <div>
+    <div>
+      <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+      <p class="motto">V for Velta</p>
+      <p>Encrypted chat through relays you choose, or straight across, device to device, when it should not sit on a server.</p>
+    </div>
+    <div>
+      <h2>On this site</h2>
+      <ul>
+        <li><a href="/#download">Download</a></li>
+        <li><a href="/#privacy">Privacy</a></li>
+        <li><a href="/#support">Support</a></li>
+        <li><a href="/#help">Help</a></li>
+        <li><a href="/news">News</a></li>
+        <li><a href="/about.html">About</a></li>
+        <li><a href="/developing.html">Developing</a></li>
+        <li><a href="/comparison.html">Compare</a></li>
+        <li><a href="/core/">Core</a></li>
+        <li><a href="/relay/">Relay</a></li>
+      </ul>
+    </div>
+    <div>
+      <h2>Project</h2>
+      <ul>
+        <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+        <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+        <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+        <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+        <li><a href="/admin/">Edit site</a></li>
+      </ul>
+    </div>
+  </div>
+  <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+</footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
