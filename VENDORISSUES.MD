@@ -1188,4 +1188,14 @@ Follow-up hardening (4 more ops → 7 ops across 3 files):
 - **Docs/comments:** `Scheduler::start` paused-transport comment and jsonrpc `set_transport_enabled` rustdoc now describe the debounced restart on running IO instead of "next IO start".
 - **Tests:** `test_velta_stop_during_debounce_keeps_io_stopped` (toggle then `stop_io` inside the 500 ms debounce window; IO stays stopped past the deadline) and `test_velta_restart_atomic_vs_queued_stop` (holds `inner.write()` guard, queues `restart` then `stop` behind fair-RwLock FIFO order, drops guard and asserts IO ends stopped — fails on the old lock-dropping `restart`, passes on atomic `restart`).
 
-quilt 420 ops / 56 files.
+## #1164 — relay failover re-renders From and Autocrypt for the next relay (Refs #1130)
+
+**Status: patched locally (quilt ops "#1164 …", 6 ops, 2 files).** `send_msg_to_smtp` rendered a queued message once, with the address of the relay connected at that moment, and `velta_send_trying_relays` (#391) resent that same payload through the next relay after a relay-class rejection. The SMTP envelope then used the new relay's address, but the outer `From`, the protected `From` and the `Autocrypt` `addr=` still named the previous relay, which a chatmail relay can reject with `Invalid FROM` (#1130). Later recipient chunks of the same queue entry reused the stale payload too.
+
+- **`VeltaRendered` (`smtp.rs`):** holds the `QueuedMail`, the self keys, the rendered body and the address it was rendered for. Before each attempt, `for_connection` re-renders the queued mail when the connected relay's address differs; the Message-ID is the stored `rfc724_mid`, so it stays the same. A render error fails the message like a local SMTP error. With no connection nothing is sent, so nothing is re-rendered.
+- **Call site:** `send_msg_to_smtp` keeps the cloned `QueuedMail` and passes `&mut rendered` for every chunk, so a chunk after a failover is rendered for the relay that sends it.
+- **Not affected:** later wakes render the row again for the relay connected then; MDNs call `smtp_send` directly without immediate failover.
+- **Marker:** the #391 op "rotate before the 30s idle" marker is shortened to `velta_send_trying_relays(context, chunk,`, since #1164 changed its arguments.
+- Test: `smtp::smtp_tests::test_velta_failover_rerenders_from_for_next_relay` runs two local plaintext SMTP servers; the first rejects DATA with `550 5.7.1`, the second accepts. It checks the envelope senders, the outer `From`, the decrypted `From` and `Autocrypt`, the same outer and inner Message-ID, no leftover of the first address, and that the recipient can read the resent message. It fails on the old code (resent outer `From` is the first relay).
+
+quilt 426 ops / 56 files.

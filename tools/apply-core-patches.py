@@ -6887,7 +6887,7 @@ async fn velta_send_trying_relays(
     dict(
         id="#391 rotate before the 30s idle (smtp.rs)",
         file="core/src/smtp.rs",
-        applied="velta_send_trying_relays(context, chunk, body.as_str(), smtp, msg_id)",
+        applied="velta_send_trying_relays(context, chunk,",
         anchor="""        let status = smtp_send(context, chunk, body.as_str(), smtp, Some(msg_id)).await;
 """,
         where="replace",
@@ -19159,6 +19159,332 @@ mod velta_io_apply_tests {
         Ok(())
     }
 }""",
+    ),
+    # ---- Velta #1164: relay failover re-renders From/Autocrypt for the next relay (Refs #1130)
+    dict(
+        id="#1164 rendered message for the connected relay (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied=r"""struct VeltaRendered<'a> {""",
+        anchor=r"""/// On a relay-class rejection, connect the next transport and send this
+""",
+        where="before",
+        text=r"""/// Velta #1164: a queued message rendered for one relay. Immediate failover
+/// (#391) resends it through another relay, so it is rendered again for that
+/// relay's address; the Message-ID is the stored `rfc724_mid` and stays.
+struct VeltaRendered<'a> {
+    queued_mail: &'a QueuedMail,
+    public_key: &'a key::SignedPublicKey,
+    secret_key: &'a key::SignedSecretKey,
+    /// Address `body` was rendered for.
+    from: String,
+    body: String,
+}
+
+impl VeltaRendered<'_> {
+    fn for_connection(&mut self, smtp: &Smtp) -> Result<()> {
+        let Some(connection) = smtp.connection.as_ref() else {
+            // Not connected: smtp_send returns Retry without sending.
+            return Ok(());
+        };
+        let from = connection.from.to_string();
+        if from != self.from {
+            let rendered = mimefactory::render_queued_mail(
+                self.queued_mail.clone(),
+                self.public_key,
+                self.secret_key,
+                from.clone(),
+            )?;
+            self.body = rendered.message;
+            self.from = from;
+        }
+        Ok(())
+    }
+}
+
+""",
+    ),
+    dict(
+        id="#1164 re-render before each failover attempt (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied=r"""rendered: &mut VeltaRendered<'_>,""",
+        anchor=r"""/// keeps the message queued for the next wake.
+async fn velta_send_trying_relays(
+    context: &Context,
+    recipients: &[async_smtp::EmailAddress],
+    message: &str,
+    smtp: &mut Smtp,
+    msg_id: MsgId,
+) -> SendResult {
+    let mut rotation = VeltaRotation::new();
+    loop {
+        let status = smtp_send(context, recipients, message, smtp, Some(msg_id)).await;""",
+        where="replace",
+        text=r"""/// keeps the message queued for the next wake.
+///
+/// Velta #1164: `rendered` is re-rendered for the connected relay before
+/// each attempt, keeping the stored Message-ID.
+async fn velta_send_trying_relays(
+    context: &Context,
+    recipients: &[async_smtp::EmailAddress],
+    rendered: &mut VeltaRendered<'_>,
+    smtp: &mut Smtp,
+    msg_id: MsgId,
+) -> SendResult {
+    let mut rotation = VeltaRotation::new();
+    loop {
+        // Velta #1164: failover connects another relay, whose address must be
+        // in the From and Autocrypt headers, or it rejects with Invalid FROM.
+        if let Err(err) = rendered.for_connection(smtp) {
+            velta_fail_queued_msg(context, msg_id, &err).await;
+            return SendResult::Failure(err);
+        }
+        let status = smtp_send(context, recipients, &rendered.body, smtp, Some(msg_id)).await;""",
+    ),
+    dict(
+        id="#1164 keep the queued mail for re-rendering (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied=r"""// Velta #1164: kept so a failover can render it again for the next relay.""",
+        anchor=r"""    let rendered_mail =
+        mimefactory::render_queued_mail(queued_mail, &public_key, &secret_key, from_addr.clone())?;
+    let body = rendered_mail.message;
+""",
+        where="replace",
+        text=r"""    let rendered_mail = mimefactory::render_queued_mail(
+        queued_mail.clone(),
+        &public_key,
+        &secret_key,
+        from_addr.clone(),
+    )?;
+    // Velta #1164: kept so a failover can render it again for the next relay.
+    let mut rendered = VeltaRendered {
+        queued_mail: &queued_mail,
+        public_key: &public_key,
+        secret_key: &secret_key,
+        from: from_addr,
+        body: rendered_mail.message,
+    };
+""",
+    ),
+    dict(
+        id="#1164 pass the rendered message to failover (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied=r"""let status = velta_send_trying_relays(context, chunk, &mut rendered, smtp, msg_id).await;""",
+        anchor=r"""        let status = velta_send_trying_relays(context, chunk, body.as_str(), smtp, msg_id).await;""",
+        where="replace",
+        text=r"""        let status = velta_send_trying_relays(context, chunk, &mut rendered, smtp, msg_id).await;""",
+    ),
+    dict(
+        id="#1164 sent log uses the rendered body (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied=r"""                "Message len={} was SMTP-sent to {sent_to_len} recipients.",
+                rendered.body.len()""",
+        anchor=r"""            let info_msg = format!(
+                "Message len={} was SMTP-sent to {sent_to_len} recipients.",
+                body.len()
+            );""",
+        where="replace",
+        text=r"""            let info_msg = format!(
+                "Message len={} was SMTP-sent to {sent_to_len} recipients.",
+                rendered.body.len()
+            );""",
+    ),
+    dict(
+        id="#1164 failover re-render regression test (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied=r"""async fn test_velta_failover_rerenders_from_for_next_relay()""",
+        anchor=r"""/// Velta #1122: backoff expiry never drops a healthy live bound connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_reconnect_for_pin_keeps_live_bound() -> Result<()> {
+    let now = crate::tools::Time::now();
+    let long_ago = now - super::VELTA_PIN_BACKOFF - std::time::Duration::from_secs(1);
+    let mut failed = std::collections::BTreeMap::new();
+
+    assert!(super::velta_reconnect_for_pin(2, 1, &failed));
+    assert!(!super::velta_reconnect_for_pin(2, 2, &failed));
+
+    failed.insert(2, now);
+    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
+
+    failed.insert(2, long_ago);
+    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
+    Ok(())
+}
+""",
+        where="after",
+        text=r"""
+// Velta #1164: a relay-class rejection makes the send fail over to the next
+// relay inside the same wake. The resent message must be rendered for that
+// relay: its From and Autocrypt headers, outer and protected, while the
+// Message-ID stays the one rendered for the first relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_failover_rerenders_from_for_next_relay() -> Result<()> {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// Minimal plaintext SMTP server. Records each received message with its
+    /// MAIL FROM. When rejecting, answers the end of DATA with 550 5.7.1.
+    async fn fake_relay(reject: bool) -> Result<(u16, Arc<Mutex<Vec<(String, String)>>>)> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let sink = received.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let sink = sink.clone();
+                tokio::spawn(async move {
+                    let (read, mut write) = stream.into_split();
+                    let mut lines = BufReader::new(read).lines();
+                    if write.write_all(b"220 fake ESMTP\r\n").await.is_err() {
+                        return;
+                    }
+                    let mut mail_from = String::new();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let upper = line.to_ascii_uppercase();
+                        let reply: &[u8] = if upper.starts_with("EHLO") || upper.starts_with("HELO")
+                        {
+                            b"250-fake\r\n250 8BITMIME\r\n"
+                        } else if upper.starts_with("MAIL FROM") {
+                            mail_from = line.clone();
+                            b"250 2.1.0 ok\r\n"
+                        } else if upper.starts_with("RCPT TO") {
+                            b"250 2.1.5 ok\r\n"
+                        } else if upper.starts_with("DATA") {
+                            if write.write_all(b"354 go\r\n").await.is_err() {
+                                return;
+                            }
+                            let mut data = String::new();
+                            while let Ok(Some(l)) = lines.next_line().await {
+                                if l == "." {
+                                    break;
+                                }
+                                data.push_str(&l);
+                                data.push_str("\r\n");
+                            }
+                            sink.lock().unwrap().push((mail_from.clone(), data));
+                            if reject {
+                                b"550 5.7.1 Invalid FROM\r\n"
+                            } else {
+                                b"250 2.0.0 queued\r\n"
+                            }
+                        } else if upper.starts_with("QUIT") {
+                            let _ = write.write_all(b"221 bye\r\n").await;
+                            return;
+                        } else {
+                            b"250 2.0.0 ok\r\n"
+                        };
+                        if write.write_all(reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Ok((port, received))
+    }
+
+    fn header_values(raw: &str, name: &str) -> Vec<String> {
+        let (headers, _) = mailparse::parse_headers(raw.as_bytes()).unwrap();
+        headers
+            .iter()
+            .filter(|h| h.get_key().eq_ignore_ascii_case(name))
+            .map(|h| h.get_value())
+            .collect()
+    }
+
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+
+    let (port_a, got_a) = fake_relay(true).await?;
+    let (port_b, got_b) = fake_relay(false).await?;
+    let set_smtp = |port: u16| {
+        format!(
+            r#"[{{"connection":{{"host":"127.0.0.1","port":{port},"security":"Plain"}},"user":"x"}}]"#
+        )
+    };
+    alice
+        .sql
+        .execute(
+            "UPDATE transports SET configured_param=json_set(configured_param, '$.smtp', json(?)) WHERE addr='alice@example.org'",
+            (set_smtp(port_a),),
+        )
+        .await?;
+    transport::add_pseudo_transport(alice, "alice2@example.net").await?;
+    alice
+        .sql
+        .execute(
+            "UPDATE transports SET configured_param=json_set(configured_param, '$.smtp', json(?)) WHERE addr='alice2@example.net'",
+            (set_smtp(port_b),),
+        )
+        .await?;
+    alice
+        .set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("alice@example.org"))
+        .await?;
+
+    // Bob knows alice, so alice sends an encrypted message.
+    let chat_b = bob.create_chat_id(alice).await;
+    let mut hello = crate::message::Message::new_text("hello".to_string());
+    bob.send_msg(chat_b, &mut hello).await;
+    let chat_a = alice.create_chat_id(bob).await;
+    let mut msg = crate::message::Message::new_text("failover".to_string());
+    crate::chat::send_msg(alice, chat_a, &mut msg).await?;
+    let rowid: i64 = alice
+        .sql
+        .query_row("SELECT id FROM smtp2 WHERE msg_id=?", (msg.id,), |row| {
+            row.get(0)
+        })
+        .await?;
+
+    let mut smtp = super::Smtp::new();
+    let outcome = super::send_msg_to_smtp(alice, &mut smtp, rowid).await?;
+    assert!(matches!(outcome, super::SendOutcome::Sent), "{outcome:?}");
+
+    let a = got_a.lock().unwrap().clone();
+    let b = got_b.lock().unwrap().clone();
+    assert_eq!(a.len(), 1, "first relay gets one attempt");
+    assert_eq!(b.len(), 1, "second relay gets the failover resend");
+    assert!(a[0].0.contains("alice@example.org"), "{}", a[0].0);
+    assert!(b[0].0.contains("alice2@example.net"), "{}", b[0].0);
+
+    let first = &a[0].1;
+    let resent = &b[0].1;
+    let first_mid = header_values(first, "Message-ID");
+    assert_eq!(first_mid.len(), 1);
+    assert_eq!(header_values(resent, "Message-ID"), first_mid);
+    let outer_from = header_values(resent, "From");
+    assert_eq!(outer_from.len(), 1);
+    assert!(
+        outer_from[0].contains("alice2@example.net"),
+        "{outer_from:?}"
+    );
+    assert!(
+        !resent.contains("alice@example.org"),
+        "stale From/Autocrypt left:\n{resent}"
+    );
+
+    // Protected headers, decrypted by the sender.
+    let inner = crate::mimeparser::MimeMessage::from_bytes(alice, resent.as_bytes()).await?;
+    use crate::headerdef::HeaderDef;
+    let inner_from = inner.get_header(HeaderDef::From_).unwrap_or_default();
+    assert!(inner_from.contains("alice2@example.net"), "{inner_from}");
+    let autocrypt = inner.get_header(HeaderDef::Autocrypt).unwrap_or_default();
+    assert!(autocrypt.contains("alice2@example.net"), "{autocrypt}");
+    assert!(!autocrypt.contains("alice@example.org"), "{autocrypt}");
+    let inner_mid = inner.get_header(HeaderDef::MessageId).unwrap_or_default();
+    assert_eq!(
+        inner_mid.trim_matches(['<', '>']),
+        first_mid[0].trim_matches(['<', '>'])
+    );
+
+    // The recipient can still read it.
+    let received = crate::receive_imf::receive_imf(bob, resent.as_bytes(), false).await?;
+    assert!(
+        received.is_some(),
+        "bob could not receive the resent message"
+    );
+    Ok(())
+}
+""",
     ),
 ]
 
