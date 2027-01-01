@@ -2978,6 +2978,73 @@ CREATE TABLE smtp_failure (
         .await?;
     }
 
+    // Velta patch (#1183): trigram substring index for search_msgs inside the
+    // (SQLCipher-encrypted) database. No dbversion step, like #683 above.
+    // One-time transactional backfill guarded by a config marker AND presence
+    // of all FTS shadow tables (handles fresh, legacy, or partially copied
+    // databases; migrations also run after backup import).
+    let search_idx_ready: Option<String> = sql
+        .query_get_value(
+            "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v1'
+             AND (SELECT COUNT(*) FROM sqlite_master WHERE name IN (
+                 'msgs_velta_search_fts', 'msgs_velta_search_fts_content',
+                 'msgs_velta_search_fts_data', 'msgs_velta_search_fts_idx',
+                 'msgs_velta_search_fts_docsize', 'msgs_velta_search_fts_config'
+             )) = 6",
+            (),
+        )
+        .await?;
+    if search_idx_ready.as_deref() != Some("1") {
+        sql.transaction(|transaction| {
+            transaction.execute_batch(
+                "DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
+                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
+                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_content;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_data;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_idx;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_docsize;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_config;
+                 CREATE VIRTUAL TABLE msgs_velta_search_fts
+                     USING fts5(txt, tokenize='trigram case_sensitive 0');
+                 CREATE TRIGGER msgs_velta_search_fts_ai AFTER INSERT ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = new.id;
+                     INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
+                 END;
+                 CREATE TRIGGER msgs_velta_search_fts_ad AFTER DELETE ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+                 END;
+                 CREATE TRIGGER msgs_velta_search_fts_au AFTER UPDATE OF txt, txt_normalized ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+                     INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
+                 END;
+                 INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     SELECT id, IFNULL(txt_normalized, txt) FROM msgs;
+                 INSERT OR REPLACE INTO config(keyname, value)
+                     VALUES ('velta_msgs_search_idx_v1', '1');",
+            )?;
+            Ok(())
+        })
+        .await?;
+    }
+    // sql.import() runs VACUUM + sqlcipher_export on one pooled connection, which
+    // resets/collides schema_version cookies; other pooled connections can keep a
+    // stale schema cache where virtual tables are not connected. Bump the cookie
+    // outside a transaction so every pooled connection reloads schema on next use.
+    sql.call_write(|conn| {
+        let cur: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+        conn.pragma_update(
+            None,
+            "schema_version",
+            (cur % 1_000_000_000) + 1_000_000_000,
+        )?;
+        Ok(())
+    })
+    .await?;
+
     let new_version = sql
         .get_raw_config_int(VERSION_CFG)
         .await?
