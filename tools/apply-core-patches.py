@@ -19407,14 +19407,14 @@ mod velta_io_apply_tests {
         id='#1179 backup encryption hunk Cargo.toml #1',
         file='core/Cargo.toml',
         applied='aes-gcm = "0.10"\n',
-        anchor=r"""base64 = { workspace = true }
-blake3 = "1.8.2"
+        anchor=r"""mime = "0.3.17"
+num_cpus = "1.17"
 """,
         where='replace',
-        text=r"""base64 = { workspace = true }
+        text=r"""mime = "0.3.17"
 aes-gcm = "0.10"
 argon2 = "0.5"
-blake3 = "1.8.2"
+num_cpus = "1.17"
 """,
     ),
     dict(
