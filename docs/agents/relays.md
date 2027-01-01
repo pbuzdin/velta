@@ -440,11 +440,15 @@ model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
   (`>= 2` prior active relays in `HARD_FAIL_STATES` or with `probeOk === false`).
   `online` is `poolOnlineHint(rawOnline, lastTransitionAt, now)`:
   `rawOnline` is `navigator.onLine !== false` on web, `networkAvailable` on
-  KMP (default `true` for desktop; on Android updated by
-  `VeltaApplication.registerNetworkCallback` `onAvailable` → `true`, `onLost` →
-  `cm.activeNetwork != null` (handoff-safe: `onLost(old)` can follow
-  `onAvailable(new)`), plus an initial `cm.activeNetwork != null` call into
-  `AppModel.onNetworkAvailable`).
+  KMP (on Android updated by `VeltaApplication.registerNetworkCallback`
+  `onAvailable` → `true`, `onLost` → `cm.activeNetwork != null` (handoff-safe:
+  `onLost(old)` can follow `onAvailable(new)`), plus an initial
+  `cm.activeNetwork != null` call into `AppModel.onNetworkAvailable`; on
+  desktop JVM `CorePlatform.poolNetworkAvailableHint()` checks non-loopback
+  interfaces with an address and `syncRelayPool` applies it via
+  `applyPoolNetworkHint()` only on value changes — link-up heuristic like
+  Android's `activeNetwork != null`, not internet validation, and
+  `null`/exception keeps the last state).
   `lastTransitionAt` updates on web `online`/`offline`/native `velta-network`
   and on every KMP network callback; on web the `navigator.connection`
   `change` event updates it only when `connection.type` is exposed and

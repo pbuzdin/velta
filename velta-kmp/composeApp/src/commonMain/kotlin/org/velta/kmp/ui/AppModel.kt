@@ -4144,9 +4144,18 @@ class AppModel(
         }
     }
 
+    /** Applies an optional platform OS link hint; only notifies on changes so
+     *  lastNetTransitionAt is not reset every poll. Android returns null (push callback). */
+    internal fun applyPoolNetworkHint() {
+        platform.poolNetworkAvailableHint()?.let { hint ->
+            if (hint != networkAvailable) onNetworkAvailable(hint)
+        }
+    }
+
     private suspend fun syncRelayPool(veltaCore: VeltaCore, id: Long, parse: ConnectivityParse) {
         val cards = relays
         if (cards.isEmpty()) return
+        applyPoolNetworkHint()
         val now = wallClockMillis()
         val online = poolOnlineHint(networkAvailable, lastNetTransitionAt, now)
         val karmaByAddr = runCatching { relayKarma(veltaCore.getConfig(id, "ui.velta.karma")) }.getOrDefault(emptyMap())
@@ -4757,10 +4766,10 @@ class AppModel(
     private var lastMaybeNetworkMs = 0L
 
     @Volatile
-    private var networkAvailable: Boolean = true
+    internal var networkAvailable: Boolean = true
 
     @Volatile
-    private var lastNetTransitionAt: Long = 0L
+    internal var lastNetTransitionAt: Long = 0L
 
     private fun notePoolSendOk() {
         val id = accountId ?: return
