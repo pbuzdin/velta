@@ -1472,7 +1472,9 @@ dependencies = [
 name = "deltachat"
 version = "2.73.0"
 dependencies = [
+ "aes-gcm 0.10.3",
  "anyhow",
+ "argon2",
  "astral-tokio-tar",
  "async-broadcast",
  "async-channel 2.5.0",

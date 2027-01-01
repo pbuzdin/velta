@@ -77,6 +77,8 @@ libc = { workspace = true }
 mail-builder = { version = "2.0.1", default-features = false }
 mailparse = { workspace = true }
 mime = "0.3.17"
+aes-gcm = "0.10"
+argon2 = "0.5"
 num_cpus = "1.17"
 num-derive = "0.4"
 num-traits = { workspace = true }

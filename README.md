@@ -706,7 +706,7 @@ management…** row in the settings list.
   25 MB).
 - **Export backup** — writes the whole profile (messages, contacts, keys)
   into a timestamped `.tar` in a folder you choose, with an optional
-  passphrase (min 6 chars). Note on backup confidentiality: the passphrase encrypts the exported database, while attachments inside the TAR remain plaintext — for confidential backup storage, encrypt the whole archive externally (for example with `age` or GPG) or store it on encrypted media. The profile stays signed in; import via the
+  passphrase (min 6 chars). Note on backup confidentiality: the passphrase encrypts the exported database, while attachments inside the TAR remain plaintext — for confidential backup storage, encrypt the whole archive externally (for example with `age` or GPG) or store it on encrypted media. To encrypt attachments as well, tick **Fully encrypt backup (database and attachments)** (needs a passphrase) — the whole archive is encrypted and restored via Import backup with the same passphrase. The profile stays signed in; import via the
   restore option on the splash. A failed or empty import removes the new
   profile. The app reloads only after the core has saved the imported state.
   On Android the backup file is kept unless the write finishes. In the browser PWA there is no folder
