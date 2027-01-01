@@ -47,15 +47,17 @@ diff --git a/deltachat-jsonrpc/Cargo.toml b/deltachat-jsonrpc/Cargo.toml
 index 82a7c13..e578c29 100644
 --- a/deltachat-jsonrpc/Cargo.toml
 +++ b/deltachat-jsonrpc/Cargo.toml
-@@ -22,7 +22,7 @@ sanitize-filename = { workspace = true }
+@@ -22,8 +22,8 @@
  base64 = { workspace = true }
  
  [dev-dependencies]
+ deltachat = { workspace = true, features = ["internals"] }
 -tokio = { workspace = true, features = ["full", "rt-multi-thread"] }
 +tokio = { package = "velta-tokio-wasm", path = "../../crates/velta-tokio-wasm" }
  tempfile = { workspace = true }
  futures = { workspace = true }
  
+
 diff --git a/deltachat-repl/Cargo.toml b/deltachat-repl/Cargo.toml
 index 704bace..32a35e5 100644
 --- a/deltachat-repl/Cargo.toml

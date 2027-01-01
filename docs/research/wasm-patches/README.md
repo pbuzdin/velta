@@ -172,6 +172,8 @@ See [`series.txt`](series.txt). Rough mapping to inventory WASM-CORE ids:
 | 0010 `wasm(scheduler)` | `stop()` without `tokio_util::TaskTracker` on wasm32 |
 | 0011 `wasm(blob)` | 2.66 attachment-compatible sync_fs facade and memfs `open_blob` routing; 0009 was retired |
 | 0012 `wasm(imex,sql)` | #331: `VACUUM INTO` + MemVfs↔memfs copy for unencrypted backup export/import; clear error for passphrase / SQLCipher files |
+| 0013–0014 `wasm(imex)` / `wasm(iroh)` | #331 blob loop without Tokio runtime; #1077 compile-gate iroh / peer_channels / backup-transfer |
+| 0015 `wasm(net)` | bounded `read_url_blob_capped` in `http_wasm.rs` (#1189 parity — unbreaks wasm32 `net.rs` re-export and `get_http_response`, caps browser `fetch` streams at 32 MiB via Content-Length pre-check + `ReadableStream` abort) |
 
 Day 10 hygiene: subjects carry WASM-CORE ids + a "Native impact" line;
 0 warnings (wasm + native), no new rustfmt diffs. Gating audit and the

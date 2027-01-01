@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: spike <spike@local>
+Date: Fri, 1 Jan 2027 15:57:48 +0300
+Subject: [PATCH] wasm(net): add bounded read_url_blob_capped for wasm32 fetch
+
+native read_url_blob_capped (quilt #1186) lives in net/http.rs which wasm32
+replaces with net/http_wasm.rs; net.rs re-export and get_http_response call
+it unconditionally. Add matching capped reader on http_wasm.rs using
+Content-Length pre-check + ReadableStream chunked abort via existing
+web-sys features (no Cargo.toml/lock changes).
+
+WASM-CORE: http capped reader parity (#1186/#1189). Native impact: none
+(new wasm32-only module).
+---
+ src/net/http_wasm.rs | 152 +++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 147 insertions(+), 5 deletions(-)
+
+diff --git a/src/net/http_wasm.rs b/src/net/http_wasm.rs
+index 9e1d853..75b13f6 100644
+--- a/src/net/http_wasm.rs
++++ b/src/net/http_wasm.rs
+@@ -64,6 +64,18 @@ async fn fetch(
+     body: Option<String>,
+     timeout: Duration,
+     follow_redirects: bool,
++) -> Result<FetchResponse> {
++    fetch_with_limit(method, url, headers, body, timeout, follow_redirects, None).await
++}
++
++async fn fetch_with_limit(
++    method: &str,
++    url: &str,
++    headers: &[(&str, &str)],
++    body: Option<String>,
++    timeout: Duration,
++    follow_redirects: bool,
++    max_bytes: Option<usize>,
+ ) -> Result<FetchResponse> {
+     let method = method.to_string();
+     let url = url.to_string();
+@@ -83,6 +95,7 @@ async fn fetch(
+                 body,
+                 follow_redirects,
+                 controller.as_ref(),
++                max_bytes,
+             ),
+         )
+         .await
+@@ -109,6 +122,7 @@ async fn fetch_inner(
+     body: Option<String>,
+     follow_redirects: bool,
+     controller: Option<&web_sys::AbortController>,
++    max_bytes: Option<usize>,
+ ) -> std::result::Result<FetchResponse, String> {
+     let init = web_sys::RequestInit::new();
+     init.set_method(method);
+@@ -134,17 +148,101 @@ async fn fetch_inner(
+         .await
+         .map_err(js_str)?
+         .unchecked_into();
+-    let buf = JsFuture::from(resp.array_buffer().map_err(js_str)?)
+-        .await
+-        .map_err(js_str)?;
++    let body = match max_bytes {
++        Some(max) => read_body_capped(&resp, max, controller).await?,
++        None => {
++            let buf = JsFuture::from(resp.array_buffer().map_err(js_str)?)
++                .await
++                .map_err(js_str)?;
++            js_sys::Uint8Array::new(&buf).to_vec()
++        }
++    };
+     Ok(FetchResponse {
+         status: resp.status(),
+         ok: resp.ok(),
+         content_type: resp.headers().get("content-type").ok().flatten(),
+-        body: js_sys::Uint8Array::new(&buf).to_vec(),
++        body,
+     })
+ }
+ 
++/// Reads a `fetch()` body via ReadableStream chunks, aborting the fetch as
++/// soon as `max_bytes` is exceeded so a server without a truthful
++/// Content-Length cannot inflate wasm memory. Falls back to `array_buffer()`
++/// when no stream reader is exposed, still checking length before returning.
++async fn read_body_capped(
++    resp: &web_sys::Response,
++    max_bytes: usize,
++    controller: Option<&web_sys::AbortController>,
++) -> std::result::Result<Vec<u8>, String> {
++    if let Ok(Some(cl)) = resp.headers().get("content-length")
++        && let Ok(n) = cl.trim().parse::<u64>()
++        && n > u64::try_from(max_bytes).unwrap_or(u64::MAX)
++    {
++        if let Some(c) = controller {
++            c.abort();
++        }
++        return Err(format!(
++            "response exceeds {max_bytes} byte limit (Content-Length {n})"
++        ));
++    }
++    let body_val = js_sys::Reflect::get(resp, &JsValue::from_str("body")).map_err(js_str)?;
++    let get_reader = if body_val.is_null() || body_val.is_undefined() {
++        None
++    } else {
++        js_sys::Reflect::get(&body_val, &JsValue::from_str("getReader"))
++            .ok()
++            .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
++    };
++    if let Some(get_reader) = get_reader {
++        let reader = get_reader.call0(&body_val).map_err(js_str)?;
++        let read_fn = js_sys::Reflect::get(&reader, &JsValue::from_str("read"))
++            .map_err(js_str)?
++            .dyn_into::<js_sys::Function>()
++            .map_err(|_| "ReadableStream reader.read is not a function".to_string())?;
++        let done_key = JsValue::from_str("done");
++        let value_key = JsValue::from_str("value");
++        let mut out = Vec::new();
++        let mut total = 0usize;
++        loop {
++            let p = read_fn
++                .call0(&reader)
++                .map_err(js_str)?
++                .dyn_into::<js_sys::Promise>()
++                .map_err(|_| "reader.read() did not return a Promise".to_string())?;
++            let res = JsFuture::from(p).await.map_err(js_str)?;
++            if js_sys::Reflect::get(&res, &done_key)
++                .ok()
++                .and_then(|v| v.as_bool())
++                .unwrap_or(false)
++            {
++                break;
++            }
++            let val = js_sys::Reflect::get(&res, &value_key).map_err(js_str)?;
++            let chunk = js_sys::Uint8Array::new(&val).to_vec();
++            total = total.saturating_add(chunk.len());
++            if total > max_bytes {
++                if let Some(c) = controller {
++                    c.abort();
++                }
++                return Err(format!("response exceeds {max_bytes} byte limit"));
++            }
++            out.extend_from_slice(&chunk);
++        }
++        return Ok(out);
++    }
++    let buf = JsFuture::from(resp.array_buffer().map_err(js_str)?)
++        .await
++        .map_err(js_str)?;
++    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
++    if bytes.len() > max_bytes {
++        if let Some(c) = controller {
++            c.abort();
++        }
++        return Err(format!("response exceeds {max_bytes} byte limit"));
++    }
++    Ok(bytes)
++}
++
+ /// POST endpoints carry tokens; https only, as on native.
+ fn ensure_https(url: &str) -> Result<()> {
+     if !url.starts_with("https://") {
+@@ -167,7 +265,28 @@ pub(crate) async fn request(
+     timeout: Duration,
+     follow_redirects: bool,
+ ) -> Result<(u16, Response)> {
+-    let resp = fetch(method, url, headers, body, timeout, follow_redirects).await?;
++    request_with_limit(method, url, headers, body, timeout, follow_redirects, None).await
++}
++
++async fn request_with_limit(
++    method: &str,
++    url: &str,
++    headers: &[(&str, &str)],
++    body: Option<String>,
++    timeout: Duration,
++    follow_redirects: bool,
++    max_bytes: Option<usize>,
++) -> Result<(u16, Response)> {
++    let resp = fetch_with_limit(
++        method,
++        url,
++        headers,
++        body,
++        timeout,
++        follow_redirects,
++        max_bytes,
++    )
++    .await?;
+     let content_type = resp.content_type.and_then(|v| v.parse::<Mime>().ok());
+     let mimetype = content_type.as_ref().map(|m| m.essence_str().to_string());
+     let encoding = content_type
+@@ -215,6 +334,29 @@ pub async fn read_url_blob(context: &Context, url: &str) -> Result<Response> {
+     Ok(response)
+ }
+ 
++/// Retrieves the binary contents of URL using HTTP GET request, aborting
++/// once the body exceeds `max_bytes` (parity with native `read_url_blob_capped`).
++pub async fn read_url_blob_capped(
++    _context: &Context,
++    url: &str,
++    max_bytes: usize,
++) -> Result<Response> {
++    let (status, response) = request_with_limit(
++        "GET",
++        url,
++        &[],
++        None,
++        DEFAULT_TIMEOUT,
++        true,
++        Some(max_bytes),
++    )
++    .await?;
++    if !(200..300).contains(&status) {
++        bail!("The server returned a non-successful response code: {status}");
++    }
++    Ok(response)
++}
++
+ /// Retrieves the binary contents of URL using HTTP GET request.
+ #[allow(dead_code)] // API parity with net/http.rs; callers are native-only today
+ pub(crate) async fn read_url_blob_with_tls(

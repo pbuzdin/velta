@@ -453,12 +453,12 @@ function installWsInvite(scope, base, token, device) {
 }
 
 // #799 step 2: binary bodies cross postMessage as transferred Uint8Array
-// buffers instead of base64 inside JSON lines on the page's main thread.
-// Only two allowlisted read methods; negative JSON-RPC ids never collide
-// with the page's positive request ids. Core answers are consumed here in
-// the worker — including late answers after timeout — so the large base64
-// JSON line never reaches the page. Core RPC still base64-encodes inside
-// the worker; the page pays neither JSON.parse nor base64 decode.
+// buffers. Preferred path uses direct wasm-bindgen byte methods on DeltaChat
+// (http_get_bytes / webxdc_blob_bytes — zero JSON and zero base64 anywhere).
+// Fallback for older wasm-dist glue lacking those exports runs allowlisted
+// JSON-RPC inside the worker (negative ids < -1e9 never collide with page
+// ids), decodes base64 here and swallows late answers; only the page's main
+// thread is spared, not worker-internal base64.
 const BIN_RPC_ID_BASE = -1_000_000_000;
 const BIN_CAPS = { http: 32 * 1024 * 1024, webxdc: 32 * 1024 * 1024 };
 const pendingBinary = new Map(); // core rpcId -> { msgId, kind, maxBytes, timer, done }
@@ -496,6 +496,18 @@ function startBinaryCall(d) {
     method = "get_webxdc_blob";
     params = [accountId, msgId, d.path];
   }
+  // Newer wasm glue exposes direct wasm-bindgen byte methods (core Vec<u8> →
+  // Uint8Array with no base64/JSON at all). Older prebuilt wasm-dist glue falls
+  // back to the worker-local JSON-RPC + base64 path below.
+  if (d.kind === "http" && typeof dc.http_get_bytes === "function") {
+    runDirectBinaryCall(d.id, timeoutMs, cap, method, () => dc.http_get_bytes(accountId, d.url));
+    return;
+  }
+  if (d.kind === "webxdc" && typeof dc.webxdc_blob_bytes === "function") {
+    const msgId = Number(d.msgId);
+    runDirectBinaryCall(d.id, timeoutMs, cap, method, () => dc.webxdc_blob_bytes(accountId, msgId, d.path));
+    return;
+  }
   const rpcId = BIN_RPC_ID_BASE - (++binRpcSeq);
   const timer = self.setTimeout(() => {
     const ent = pendingBinary.get(rpcId);
@@ -514,6 +526,46 @@ function startBinaryCall(d) {
     pendingBinary.delete(rpcId);
     binFail(d.id, err);
   }
+}
+
+function runDirectBinaryCall(msgId, timeoutMs, maxBytes, label, invoke) {
+  let settled = false;
+  const timer = self.setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    // Late resolution settles this closure only — never posted to the page.
+    binFail(msgId, "rpc timeout: " + label);
+  }, timeoutMs);
+  Promise.resolve()
+    .then(invoke)
+    .then((res) => {
+      if (settled) return;
+      settled = true;
+      self.clearTimeout(timer);
+      const rawBytes = Array.isArray(res) ? res[0] : res;
+      const mimetype = Array.isArray(res) && typeof res[1] === "string" ? res[1] : "";
+      if (!ArrayBuffer.isView(rawBytes)) {
+        binFail(msgId, "invalid binary result from wasm binding");
+        return;
+      }
+      const u8 = rawBytes instanceof Uint8Array
+        ? rawBytes
+        : new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+      if (u8.byteLength > maxBytes) {
+        binFail(msgId, `response exceeds ${maxBytes} byte limit`);
+        return;
+      }
+      const out = u8.buffer instanceof ArrayBuffer && u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength
+        ? u8
+        : u8.slice();
+      self.postMessage({ type: "binary-ok", id: msgId, bytes: out, mimetype }, [out.buffer]);
+    })
+    .catch((err) => {
+      if (settled) return;
+      settled = true;
+      self.clearTimeout(timer);
+      binFail(msgId, err);
+    });
 }
 
 function handleBinaryLine(line) {

@@ -38,3 +38,10 @@
 # + backup-transfer RPCs out of wasm32 PWA builds. Backup-transfer and WebXDC
 # realtime RPCs fail fast with a clear "not supported in PWA" error; qr.rs
 # uses a JSON-compatible IrohNodeAddr stub. Native path unchanged.
+
+0015-wasm-net-bounded-read_url_blob_capped-for-wasm32-fetch.patch
+# 0015 (#1189 follow-up): wasm32 http_wasm.rs replaces net/http.rs on wasm32;
+# quilt #1186 added read_url_blob_capped only to net/http.rs while net.rs and
+# get_http_response reference it unconditionally. Adds the bounded wasm
+# reader (Content-Length pre-check + ReadableStream chunked abort, no new
+# Cargo features or lock changes). Native path unchanged.

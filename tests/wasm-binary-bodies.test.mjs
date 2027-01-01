@@ -20,10 +20,10 @@ const unpaddedB64 = (buf) => Buffer.from(buf).toString("base64").replace(/=+$/, 
 
 let harnessSeq = 0;
 
-async function makeWorker({ onCoreLine } = {}) {
+async function makeWorker({ onCoreLine, directMethods = null } = {}) {
   const key = `__binGlueHarness${++harnessSeq}`;
   const calls = [];
-  globalThis[key] = { calls, onCoreLine };
+  globalThis[key] = { calls, onCoreLine, directMethods };
 
   const glueUrl = "data:text/javascript;base64," + Buffer.from(`
 const G = globalThis[${JSON.stringify(key)}];
@@ -35,6 +35,7 @@ export async function init(onMessage) {
       G.calls.push(line);
       if (G.onCoreLine) G.onCoreLine(line, (obj) => onMessage(typeof obj === "string" ? obj : JSON.stringify(obj)));
     },
+    ...(G.directMethods || {}),
   };
 }
 `).toString("base64");
@@ -309,4 +310,129 @@ test("non-wasm transports keep JSON-RPC base64 fallback in JsonRpcCore.getHttpRe
   assert.equal(sent.length, 1);
   assert.equal(sent[0].method, "get_http_response");
   assert.ok(sent[0].id > 0, "normal positive page rpc id used on fallback path");
+});
+
+// --- Direct wasm-bindgen byte methods (zero JSON / zero base64 path) ---------
+
+test("direct glue bindings bypass dc.receive and atob entirely and transfer Uint8Array", async () => {
+  const httpBody = new Uint8Array([1, 2, 3, 250, 251, 252]);
+  const iconBody = new Uint8Array([9, 8, 7, 6]);
+  const httpArgs = [];
+  const iconArgs = [];
+  const w = await makeWorker({
+    onCoreLine: () => assert.fail("dc.receive must not be called on direct path"),
+    directMethods: {
+      http_get_bytes(accountId, url) {
+        httpArgs.push([accountId, url]);
+        return [httpBody.slice(), "application/zip"];
+      },
+      async webxdc_blob_bytes(accountId, msgId, path) {
+        iconArgs.push([accountId, msgId, path]);
+        return iconBody.slice();
+      },
+    },
+  });
+  try {
+    const { transport, pageLines } = await connectTransport(w);
+    const core = coreWithTransport(transport);
+    let legacyBlobCalls = 0;
+    core.getWebxdcBlob = async () => { legacyBlobCalls++; return ""; };
+    initWebxdc(core);
+
+    const res = await core.getHttpResponse("https://cdn.example.org/direct.xdc", 2000);
+    assert.deepEqual(Buffer.from(res.bytes), Buffer.from(httpBody));
+    assert.equal(res.mimetype, "application/zip");
+    assert.deepEqual(httpArgs, [[5, "https://cdn.example.org/direct.xdc"]]);
+
+    const icon = await serveIconRequest({ account: 5, msg: 12, path: "icon.png" });
+    assert.deepEqual(Buffer.from(icon), Buffer.from(iconBody));
+    assert.deepEqual(iconArgs, [[5, 12, "icon.png"]]);
+
+    assert.equal(legacyBlobCalls, 0);
+    assert.equal(w.calls.length, 0, "zero JSON-RPC lines sent into core via dc.receive");
+    assert.equal(w.atobCount(), 0, "zero base64 decode on direct path");
+    assert.equal(pageLines.length, 0, "zero line frames on page");
+    const oks = w.posted.filter((p) => p.msg.type === "binary-ok");
+    assert.equal(oks.length, 2);
+    for (const p of oks) assert.deepEqual(p.transfer, [p.msg.bytes.buffer]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("direct binding slices subarray byteOffset so adjacent buffer bytes never leak", async () => {
+  const backing = new Uint8Array([0xaa, 0xbb, 42, 43, 44, 0xcc, 0xdd]);
+  const w = await makeWorker({
+    directMethods: {
+      webxdc_blob_bytes() { return backing.subarray(2, 5); },
+    },
+  });
+  try {
+    const { transport } = await connectTransport(w);
+    const got = await transport.webxdcBlobBytes(5, 12, "icon.png", 2000);
+    assert.deepEqual([...got], [42, 43, 44]);
+    assert.equal(got.buffer.byteLength, 3, "transferred buffer has exact entry length");
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("direct binding string rejection, timeout late-drop and size guard post clean errors", async () => {
+  let releaseLate;
+  let overCap = false;
+  const w = await makeWorker({
+    directMethods: {
+      webxdc_blob_bytes() {
+        if (overCap) return new Uint8Array(MAX_BYTES + 1);
+        return Promise.reject("webxdc entry exceeds byte limit");
+      },
+      http_get_bytes() {
+        return new Promise((resolve) => { releaseLate = () => resolve([new Uint8Array([1, 2]), "text/plain"]); });
+      },
+    },
+  });
+  try {
+    const { transport, pageLines } = await connectTransport(w);
+    await assert.rejects(transport.webxdcBlobBytes(5, 12, "big.zip", 2000), /webxdc entry exceeds byte limit/);
+
+    await assert.rejects(
+      transport.httpResponseBytes(5, "https://cdn.example.org/slow", 40),
+      /rpc timeout: get_http_response/,
+    );
+    releaseLate();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(w.posted.filter((p) => p.msg.type === "binary-ok").length, 0, "late direct resolve dropped");
+    assert.equal(w.posted.filter((p) => p.msg.type === "binary-error").length, 2, "one error per failed call");
+    assert.equal(pageLines.length, 0);
+    assert.equal(w.atobCount(), 0);
+
+    overCap = true;
+    await assert.rejects(transport.webxdcBlobBytes(5, 12, "over.xdc", 2000), /exceeds .* byte limit/);
+    assert.equal(w.posted.filter((p) => p.msg.type === "binary-ok").length, 0, "over-cap direct buffer never posted");
+    assert.equal(w.calls.length, 0, "still zero JSON-RPC lines");
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("wasm series 0015 and wrapper expose bounded zero-base64 byte methods without Cargo.toml edits", () => {
+  const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+  const series = read("docs/research/wasm-patches/series.txt");
+  const name = "0015-wasm-net-bounded-read_url_blob_capped-for-wasm32-fetch.patch";
+  assert.ok(series.includes(name));
+  const p15 = read(`docs/research/wasm-patches/series/${name}`);
+  assert.match(p15, /pub async fn read_url_blob_capped\(/);
+  assert.match(p15, /async fn read_body_capped\(/);
+  assert.ok(!p15.includes("diff --git a/Cargo.toml"), "no Cargo.toml feature/dep edits in 0015");
+  const lib = read("packages/velta-wasm/rust/src/lib.rs");
+  assert.match(lib, /pub async fn http_get_bytes\(/);
+  assert.match(lib, /pub async fn webxdc_blob_bytes\(/);
+  assert.match(lib, /read_url_blob_capped\(&ctx, &url, MAX_HTTP_GET_BYTES\)/);
+});
+
+test("CI browser smoke exercises direct http_get_bytes and webxdc_blob_bytes methods", () => {
+  const smoke = readFileSync(new URL("../scripts/smoke-velta-wasm.mjs", import.meta.url), "utf8");
+  assert.match(smoke, /window\.core\.http_get_bytes\(/);
+  assert.match(smoke, /window\.core\.webxdc_blob_bytes\(/);
+  assert.ok(smoke.includes("/smoke-http-ok") && smoke.includes("/smoke-chunked"));
 });

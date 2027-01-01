@@ -27,7 +27,13 @@ the build fails with a version-mismatch error. Check with
 memfs `vfs_*` functions, and `sqlite_list` / `sqlite_export` /
 `sqlite_import`, and `DeltaChat.set_push_device_token(token)` (Web Push,
 `docs/agents/web-push.md`; the worker reports a clear error on an older
-build without it). SQLite runs in sqlite-wasm-rs's in-memory VFS, not the
+build without it). Also `DeltaChat.webxdc_blob_bytes(account_id, msg_id, path)`
+→ `Uint8Array` and `DeltaChat.http_get_bytes(account_id, url)` →
+`[Uint8Array, mimetype|null]` (#799 binary bodies straight from core
+`Vec<u8>`, no base64; `http_get_bytes` uses 32 MiB-capped
+`read_url_blob_capped`). `worker-wasm.js` feature-detects both and falls
+back to worker-local JSON-RPC decoding on older `wasm-dist` builds.
+SQLite runs in sqlite-wasm-rs's in-memory VFS, not the
 memfs, so the account databases are only saved through the `sqlite_*`
 calls (#123). Changing `Cargo.toml` makes the pinned locks stale: run
 `python3 tools/apply-wasm-core-patches.py refresh-lock --dest /tmp/velta-wasm-lock`
