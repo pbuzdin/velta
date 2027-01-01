@@ -951,6 +951,28 @@ server, so no test drives `fetch_new_msg_batch` end to end and no backlog was
 timed. No
 protocol or schema change. Re-anchor on core upgrades.
 
+### #1193. Flush held non-fresh `MsgsChanged` after fetch batches (core/src/context.rs)
+
+**Status: patched locally (quilt ops "#1193 …", 6 ops, 2 files already in
+quilt; tests `test_velta_coalesce_fetch_events` and
+`test_velta_fetch_batch_flushes_non_fresh_msgs_changed`).** The #480
+coalescer above suppressed `emit_msgs_changed*` during a multi-message
+fetch and recorded only `IncomingMsg` calls in `batch.fresh`. During
+history sync `receive_imf` calls `ChatId::emit_msg_event(important=false)`
+(`chat.rs` emits `MsgsChanged`, not `IncomingMsg`) for seen/old non-fresh
+messages, own multi-device-synced mail (`mime_parser.incoming == false`),
+call system messages and non-important updates; those suppressed
+`MsgsChanged` had no `fresh` entry and were never emitted at flush. Desktop
+`chat-view.js` refreshes an open chat on `msgs-changed` / `incoming-msg`,
+not `chatlist-item-changed`, so the sidebar updated while the open message
+list stayed stale until the 20 s live poll or reopen. Now `VeltaFetchBatch`
+keeps a `BTreeSet<u32>` of suppressed chat ids (`0` for `without_ids`) and
+flush emits one coalesced `MsgsChanged { chat_id, msg_id: 0 }` per chat not
+already covered by a flushed `IncomingMsg`, via `emit_event` directly so no
+per-chat chat-list events multiply. Event count stays O(chats per batch),
+never O(messages). Pre-existing in `#480` (also in tag `v1.5.17`). No
+protocol or schema change. Re-anchor after the `#480` ops.
+
 ### #483. Blob-less second-device backup transfer (core/src/imex.rs, core/src/imex/transfer.rs)
 
 **Status: patched locally, opt-in and OFF by default (quilt ops "#483 …", 10

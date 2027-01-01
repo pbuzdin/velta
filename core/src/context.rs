@@ -1,6 +1,6 @@
 //! Context module.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -46,6 +46,8 @@ pub(crate) struct VeltaFetchBatch {
     any: std::sync::atomic::AtomicBool,
     /// Last fresh message of each chat in the batch.
     fresh: std::sync::Mutex<BTreeMap<u32, u32>>,
+    /// Chat ids (0 = unknown scope) with MsgsChanged suppressed in the batch (#1193).
+    msgs_changed: std::sync::Mutex<BTreeSet<u32>>,
 }
 
 tokio::task_local! {
@@ -775,6 +777,18 @@ impl Context {
         });
     }
 
+    /// Velta #1193: remember a chat whose MsgsChanged is held so the flush
+    /// emits one coalesced MsgsChanged even without a fresh IncomingMsg.
+    pub(crate) fn velta_note_msgs_changed(&self, chat: u32) {
+        let _ = VELTA_FETCH_BATCH.try_with(|batch| {
+            batch
+                .msgs_changed
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .insert(chat);
+        });
+    }
+
     /// Velta #480: a batch that holds events until its first flush.
     pub(crate) fn velta_fetch_batch(&self) -> std::sync::Arc<VeltaFetchBatch> {
         std::sync::Arc::new(VeltaFetchBatch {
@@ -802,15 +816,33 @@ impl Context {
             return;
         }
         let fresh = std::mem::take(&mut *batch.fresh.lock().unwrap_or_else(|err| err.into_inner()));
+        let msgs_changed: BTreeSet<u32> = std::mem::take(
+            &mut *batch
+                .msgs_changed
+                .lock()
+                .unwrap_or_else(|err| err.into_inner()),
+        );
         self.emit_event(EventType::ChatlistItemChanged { chat_id: None });
-        for (chat, msg) in fresh {
-            self.emit_incoming_msg(ChatId::new(chat), MsgId::new(msg));
+        for (chat, msg) in &fresh {
+            self.emit_incoming_msg(ChatId::new(*chat), MsgId::new(*msg));
+        }
+        // Velta #1193: MsgsChanged without a fresh IncomingMsg in this batch
+        // (seen/old history rows, own synced mail, calls, etc.) must still
+        // reach open views — one coalesced event per chat, no chatlist fanout.
+        for chat in msgs_changed {
+            if !fresh.contains_key(&chat) {
+                self.emit_event(EventType::MsgsChanged {
+                    chat_id: ChatId::new(chat),
+                    msg_id: MsgId::new(0),
+                });
+            }
         }
     }
 
     /// Emits a generic MsgsChanged event (without chat or message id)
     pub fn emit_msgs_changed_without_ids(&self) {
         if self.velta_events_held() {
+            self.velta_note_msgs_changed(0);
             return;
         }
         self.emit_event(EventType::MsgsChanged {
@@ -826,6 +858,7 @@ impl Context {
     /// instead of this function.
     pub fn emit_msgs_changed(&self, chat_id: ChatId, msg_id: MsgId) {
         if self.velta_events_held() {
+            self.velta_note_msgs_changed(chat_id.to_u32());
             return;
         }
         logged_debug_assert!(
@@ -847,6 +880,7 @@ impl Context {
     /// Emits a MsgsChanged event with specified chat and without message id.
     pub fn emit_msgs_changed_without_msg_id(&self, chat_id: ChatId) {
         if self.velta_events_held() {
+            self.velta_note_msgs_changed(chat_id.to_u32());
             return;
         }
         logged_debug_assert!(
