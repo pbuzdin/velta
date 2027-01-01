@@ -4,9 +4,10 @@
 // first, capped at 10, deduped by filename. Commands reuse recent-commands.js.
 //
 // Catalogs are xdcget indexes: GET {mirror}/xdcget-lock.json (a JSON array).
-// The page CSP blocks https fetch, so the caller passes getBytes backed by
-// core get_http_response (PWA). On Tauri, shellDownload below fetches in the
-// shell and returns raw bytes (#1012). The built-in mirror is always listed. Extra mirrors
+// The page CSP blocks https fetch, so on PWA the caller's getBytes goes
+// through core get_http_response carried as raw bytes from the wasm worker
+// over postMessage (#799 step 2). On Tauri, shellDownload below fetches in
+// the shell and returns raw bytes (#1012). The built-in mirror is always listed. Extra mirrors
 // (≤8) live in "velta-xdc-mirrors". "velta-xdc-mirror-ok" is tried first;
 // a throw or an empty index skips to the next. Downloads use that mirror's
 // cache_relname, not the entry's absolute url (often a different host).
@@ -49,10 +50,11 @@ function readMap(key) {
 
 // #1012: on Tauri the catalog index and the .xdc download come from the
 // shell command download_xdc_bytes as raw bytes, instead of core
-// get_http_response (base64 JSON, ~43 MB for a 32 MiB app). The PWA keeps
-// get_http_response: its CSP leaves no other GET path. Falls back to the
-// caller's getBytes when the proxy setting is not known yet (fail closed,
-// never a direct fetch around a proxy) or an older shell lacks the command.
+// get_http_response (base64 JSON, ~43 MB for a 32 MiB app). On PWA,
+// getHttpResponse uses the transport's binary worker channel (raw bytes
+// over postMessage, #799 step 2). Falls back to the caller's getBytes when
+// the proxy setting is not known yet (fail closed, never a direct fetch
+// around a proxy) or an older shell lacks the command.
 export async function shellDownload(url, timeoutMs, invoke = tauriInvoke(), proxyOf = shellProxy) {
   if (!invoke) return null;
   let proxy;
@@ -386,7 +388,7 @@ export function openAppBrowser({ showModal, toast, alive, getBytes, sendApp }) {
     busy = true;
     status.textContent = t("Downloading…");
     try {
-      // Tauri: raw bytes from download_xdc_bytes. PWA: base64 via get_http_response.
+      // Tauri: raw bytes from download_xdc_bytes. PWA: raw bytes via worker binary channel.
       const bytes = await fetchBytes(app.fileUrl, APP_TIMEOUT_MS);
       if (!alive()) { close(); return; }
       if (!(bytes instanceof Uint8Array) || bytes.length > MAX_APP_BYTES || !isValidXdc(bytes)) {

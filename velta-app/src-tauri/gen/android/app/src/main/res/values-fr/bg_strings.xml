@@ -13,4 +13,6 @@
     </plurals>
     <string name="loop_transfer_progress">%1$s sur %2$s</string>
     <string name="loop_transfer_cancel">Annuler</string>
+    <!-- Group summary over an account's chat notifications (#433) -->
+    <string name="notification_group_messages">Messages</string>
 </resources>

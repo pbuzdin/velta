@@ -1955,7 +1955,7 @@
   "Enter a domain, or a local proxy such as ws://127.0.0.1:8641": "Saisissez un domaine, ou un proxy local comme ws://127.0.0.1:8641",
   "+{count} standby": "+{count} en veille",
   "Smart relay pool (2 active)": "Pool intelligent de relais (2 actifs)",
-  "Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device.": "Garde au plus 2 relais actifs et maintient les autres en veille avec bascule automatique et maintien périodique. S'applique à cet appareil.",
+  "Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Pool choices stay on this device and do not sync — each device can have different active relays.": "Garde au plus 2 relais actifs et maintient les autres en veille avec bascule automatique et maintien périodique. Le choix des relais actifs reste sur cet appareil et ne se synchronise pas : chaque appareil peut avoir ses propres relais actifs.",
   "Active relays": "Relais actifs",
   "Standby relays": "Relais en veille",
   "active": "actif",
