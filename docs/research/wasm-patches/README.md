@@ -192,13 +192,23 @@ amend/fixup, `git format-patch --zero-commit -N`, replace `series/`, update
 ## CI sketch (opt-in)
 
 [`.github/workflows/wasm-core-opt-in.yml`](../../../.github/workflows/wasm-core-opt-in.yml)
-runs on `workflow_dispatch`, `wasm-core/**` branches, or PRs touching wasm
-patches / wrapper. Steps: `lock-status` → **apply-on-copy** (pinned locks) →
+runs on `workflow_dispatch`, `wasm-core/**` branches, and PRs touching
+`core/**`, `tools/apply-core-patches.py`, `packages/attachment-crypto/**`,
+wasm patches or wrapper (`apply-on-copy` starts from quilted master `core/`,
+so core PRs must run wasm CI before merging — without `core/**` in `paths`
+core quilt PRs broke series apply and wasm32 `http_wasm` symbols on master
+undetected). Steps: `lock-status` → **apply-on-copy** (pinned locks) →
 wasm `cargo check --locked` →
-`wasm-pack` (MPL wrapper) → Playwright `get_system_info` smoke → `wasm-opt -Os`
-(binaryen 120) → smoke on optimized artifact. First green run: Day 8;
-pinned-lock `--locked` run: Day 9.
-`continue-on-error: true`; does **not** hook Release workflows.
+`wasm-pack` (MPL wrapper) → Playwright `get_system_info` + binary byte-method
+smoke → backup import/export e2e (per-RPC timeout 90 s) → `wasm-opt -Oz`
+(binaryen 120) → smoke on optimized artifact → C4 `build-pwa` + PWA dist rig.
+Job `timeout-minutes: 45`; no job-level `continue-on-error` (only `wasm-opt`,
+size budget and optimized-artifact smoke keep step-level flags); does **not**
+hook Release workflows. `core-patches.yml` additionally has a blocking
+`wasm-series-status` job (`lock-status` + `apply-on-copy` + `verify-copy` +
+wasm32 `cargo check`, `timeout-minutes: 15`, no `continue-on-error`) so series
+apply/compile breaks fail fast on every `core/**` PR even before the full
+browser job finishes.
 Day 10: `Size budget` step (raw ≤ 20 000 000, brotli-11 ≤ 5 000 000,
 gzip-9 ≤ 7 800 000 bytes) and optional networking e2e via
 `gh workflow run wasm-core-opt-in.yml -f e2e=true` (manual only; pinned

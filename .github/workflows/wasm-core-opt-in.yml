@@ -1,6 +1,9 @@
-# Opt-in wasm core spike CI — does NOT run on Release and does not modify
-# production core/. Enable via workflow_dispatch, wasm-core/** branches, or
-# PRs touching wasm patches / wrapper. See docs/research/wasm-patches/README.md.
+# Opt-in wasm core CI — does NOT run on Release and does not modify
+# production core/. Runs on workflow_dispatch, wasm-core/** branches, and
+# PRs touching core/ (the wasm copy starts from quilted master core/),
+# quilt/wasm tools, wrapper or attachment-crypto. Core/** PRs must run this
+# so quilt edits cannot merge without series apply + wasm32 build/browser
+# smoke coverage. See docs/research/wasm-patches/README.md.
 name: wasm-core (opt-in)
 
 on:
@@ -14,6 +17,9 @@ on:
     branches:
       - 'wasm-core/**'
     paths:
+      - 'core/**'
+      - 'packages/attachment-crypto/**'
+      - 'tools/apply-core-patches.py'
       - 'docs/research/wasm-patches/**'
       - 'tools/apply-wasm-core-patches.py'
       - 'packages/velta-wasm/**'
@@ -26,6 +32,9 @@ on:
       - '.github/workflows/wasm-core-opt-in.yml'
   pull_request:
     paths:
+      - 'core/**'
+      - 'packages/attachment-crypto/**'
+      - 'tools/apply-core-patches.py'
       - 'docs/research/wasm-patches/**'
       - 'tools/apply-wasm-core-patches.py'
       - 'packages/velta-wasm/**'
@@ -47,6 +56,9 @@ concurrency:
 jobs:
   apply-on-copy-pack-smoke:
     runs-on: ubuntu-24.04
+    # Bounded job runtime: a hung RPC/e2e step must fail the job instead of
+    # sitting for GitHub's 6 h default (cold full run measured ~15 min).
+    timeout-minutes: 45
     # No job-level continue-on-error: pwa-web deploys only runs that
     # conclude "success", so a green-but-broken dist would silently deploy
     # stale wasm (#258/#260). Informational steps keep their own
