@@ -204,7 +204,9 @@ fn cancel_storage_migration() {
     standard_migration::cancel();
 }
 
-#[tauri::command]
+// async: runs on a worker thread; a sync command blocks the main (UI) thread
+// while remove_dir_all walks possibly GBs of legacy profiles.
+#[tauri::command(async)]
 fn delete_legacy_encrypted_profiles(app: tauri::AppHandle) -> Result<u64, String> {
     let dir = accounts_dir(&app);
     db_key::delete_legacy_encrypted(&dir)
