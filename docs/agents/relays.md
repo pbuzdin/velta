@@ -260,6 +260,11 @@ backups). `rpc-core.setSendRelay(addr)` writes it; core patch #11
   catches exactly that and writes only the pin; From still follows the
   bound transport, while the core's self-contact address becomes the oldest
   transport (`get_primary_self_addr` = first transport by id).
+  Since #1164, immediate failover (#391) also re-renders the queued
+  message for the next relay before resending it, so the outer and
+  protected `From` and the `Autocrypt` address follow that relay while the
+  Message-ID stays the same. Before, the resent payload kept the previous
+  relay's address and could be rejected with `Invalid FROM` (#1130).
 - **Displayed sending address** (`state.account.addr`, `rpc-core
   _sendAddr`): with `validate: true` (`getAccount`) an enabled pin that names
   a configured transport, else an enabled `configured_addr` (cores before
