@@ -6742,6 +6742,197 @@ async fn velta_send_trying_relays(
 """,
     ),
     dict(
+        id=r"""#1181 cargo-deny scheduled and velta triggers (deny.yml)""",
+        file=r"""core/.github/workflows/deny.yml""",
+        applied=r"""      - '.github/workflows/deny.yml'
+""",
+        anchor=r"""on:
+  pull_request:
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+  push:
+    branches:
+      - main
+
+permissions: {}""",
+        where='replace',
+        text=r"""on:
+  pull_request:
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+      - '.github/workflows/deny.yml'
+  push:
+    branches:
+      - velta
+  schedule:
+    - cron: '37 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read""",
+    ),
+
+    dict(
+        id=r"""#1181 reviewed Iroh advisory exception notes (deny.toml)""",
+        file=r"""core/deny.toml""",
+        applied=r"""    # Iroh transitive exceptions, reviewed 2027-01-01 with cargo-deny 0.22.2.
+""",
+        anchor=r"""    # rustls-webpki v0.102.8
+    # We cannot upgrade to >=0.103.10 because
+    # it is a transitive dependency of iroh 0.35.0
+    # which depends on ^0.102.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0049>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0098>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0099>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0382>
+    "RUSTSEC-2026-0049",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0382",
+
+    # Panic in CRL signature checks.
+    # We do not check CRL and cannot update rustls-webpki 0.102.8 
+    # which is a dependency of iroh 0.35.0.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0104>
+    "RUSTSEC-2026-0104",
+
+    # hickory-proto 0.25.2 unbounded loop in DNSSEC code.
+    # Dependency of iroh 0.35.0, cannot be updated as of 2026-05-02.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0118>
+    "RUSTSEC-2026-0118",
+
+    # hickory-proto 0.25.2 quadratic complexity issue.
+    # Dependency of iroh 0.35.0, cannot be updated as of 2026-05-02.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0119>
+    "RUSTSEC-2026-0119",
+
+    # hickory-proto 0.25.2 panics in SVCB and HTTPS record parsing.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0487>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0489>
+    "RUSTSEC-2026-0487",
+    "RUSTSEC-2026-0489",
+
+    # hickory-proto 0.25.2 incorrect DNSSEC validation
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0504>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0505>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0511> (NSEC)
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0512>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0514>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0530>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0531>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0532> (NSEC3)
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0549>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0550>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0551>
+    "RUSTSEC-2026-0504",
+    "RUSTSEC-2026-0505",
+    "RUSTSEC-2026-0511",
+    "RUSTSEC-2026-0512",
+    "RUSTSEC-2026-0514",
+    "RUSTSEC-2026-0530",
+    "RUSTSEC-2026-0531",
+    "RUSTSEC-2026-0532",
+    "RUSTSEC-2026-0549",
+    "RUSTSEC-2026-0550",
+    "RUSTSEC-2026-0551",
+
+    # hickory-proto 0.25.2 panic (assertion failure) in zone file parser.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0490>
+    "RUSTSEC-2026-0490",
+
+    # hickory-proto 0.25.2 "memory amplification",
+    # passing record number from DNS message to Vec::with_capacity()
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0491>
+    "RUSTSEC-2026-0491",""",
+        where='replace',
+        text=r"""    # Iroh transitive exceptions, reviewed 2027-01-01 with cargo-deny 0.22.2.
+    # Re-review on every iroh / iroh-relay / hickory / rustls-webpki update.
+    # cargo-deny 0.22 error[patched] (fails under -Dwarnings) already breaks CI
+    # once a fix becomes available within a dependency's semver range.
+
+    # rustls-webpki 0.102.8: iroh 0.35.0 and iroh-relay 0.35.0 pin ^0.102.
+    # 0049/0098/0099/0382 fixed only in >=0.103.10 / >=0.103.12 / >=0.103.16
+    # (no 0.102.x releases). rustls 0.23 uses a separate webpki 0.103.16 which
+    # is already patched. Drop once iroh moves to webpki >=0.103.16 (or 0.102 backport).
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0049>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0098>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0099>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0382>
+    "RUSTSEC-2026-0049",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0382",
+
+    # Panic in CRL parsing, fixed only in >=0.103.13 (iroh pins ^0.102).
+    # We also do not check or parse CRLs. Review on iroh or webpki update.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0104>
+    "RUSTSEC-2026-0104",
+
+    # hickory-proto / hickory-resolver 0.25.2: iroh 0.35.0 and iroh-relay 0.35.0
+    # depend on hickory-resolver ^0.25.1 (native targets only). None of the 17
+    # hickory advisories below has a 0.25.x fix; all are fixed or unaffected in
+    # >=0.26.2. Drop the hickory group once iroh uses hickory-resolver >=0.26.2.
+
+    # 0118: NSEC3 closest-encloser loop (patched list empty; unaffected >=0.26.0-beta.1).
+    # In DnssecDnsHandle and needs dnssec-ring/dnssec-aws-lc-rs (not enabled).
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0118>
+    "RUSTSEC-2026-0118",
+
+    # 0119: O(n^2) name compression during message encoding (>=0.26.1), CPU DoS.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0119>
+    "RUSTSEC-2026-0119",
+
+    # 0487/0489: SVCB/HTTPS text (zone-file) parser panics (>=0.26.2).
+    # Resolver wire lookups do not use the zone-file text parser.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0487>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0489>
+    "RUSTSEC-2026-0487",
+    "RUSTSEC-2026-0489",
+
+    # DNSSEC validation bugs in hickory-proto (all below except 0514, which is
+    # hickory-resolver lookup). 0514 fix >=0.26.2; others unaffected >=0.26.0-beta.1.
+    # Review 2027-01-01: cargo tree -e features shows hickory-proto built with only
+    # std/tokio/futures-io (no dnssec-ring or dnssec-aws-lc-rs), so these validators
+    # are unreachable in iroh builds today. Keep until hickory >=0.26.2 so enabling
+    # DNSSEC features later cannot silently ship these bugs.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0504>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0505>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0511>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0512>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0514>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0530>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0531>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0532>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0549>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0550>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0551>
+    "RUSTSEC-2026-0504",
+    "RUSTSEC-2026-0505",
+    "RUSTSEC-2026-0511",
+    "RUSTSEC-2026-0512",
+    "RUSTSEC-2026-0514",
+    "RUSTSEC-2026-0530",
+    "RUSTSEC-2026-0531",
+    "RUSTSEC-2026-0532",
+    "RUSTSEC-2026-0549",
+    "RUSTSEC-2026-0550",
+    "RUSTSEC-2026-0551",
+
+    # 0490: zone-file lexer token >=4096 chars assert panic (>=0.26.2). Zone parser only.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0490>
+    "RUSTSEC-2026-0490",
+
+    # 0491: Vec::with_capacity from DNS header counts on decode (>=0.26.2).
+    # Wire-reachable memory amplification from a small DNS packet; prioritize iroh bump.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0491>
+    "RUSTSEC-2026-0491",""",
+    ),
+
+    dict(
         id="#391 clear relay error on connect (smtp.rs)",
         file="core/src/smtp.rs",
         applied="velta_relay_error_note(context, &lp.addr, None)",
