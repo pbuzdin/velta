@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use deltachat::message::{Message, MsgId};
 use deltachat_jsonrpc::api::{Accounts, CommandApi};
 use tokio::sync::RwLock;
 use wasm_bindgen::prelude::*;
@@ -115,8 +116,9 @@ pub fn sqlite_import(name: String, data: &[u8]) -> Result<(), JsValue> {
     match velta_wasm_memvfs::import_db(&name, data) {
         Ok(()) => Ok(()),
         // Not a plain SQLite header (SQLCipher): keep the bytes as they are.
-        Err(_) => velta_wasm_memvfs::import_db_unchecked(&name, data)
-            .map_err(|e| JsValue::from_str(&e)),
+        Err(_) => {
+            velta_wasm_memvfs::import_db_unchecked(&name, data).map_err(|e| JsValue::from_str(&e))
+        }
     }
 }
 
@@ -203,6 +205,51 @@ impl DeltaChat {
 
     pub async fn fs_list(&self, path: String) -> Result<js_sys::Array, JsValue> {
         vfs_list(path).await
+    }
+
+    /// Binary `get_webxdc_blob` (#799): raw entry bytes with no JSON or base64.
+    /// Per-entry cap (32 MiB) and icon checks stay in core `get_webxdc_blob`.
+    pub async fn webxdc_blob_bytes(
+        &self,
+        account_id: u32,
+        instance_msg_id: u32,
+        path: String,
+    ) -> Result<js_sys::Uint8Array, JsValue> {
+        let ctx = { self.accounts.read().await.get_account(account_id) }
+            .ok_or_else(|| JsValue::from_str(&format!("account with id {account_id} not found")))?;
+        let message = Message::load_from_db(&ctx, MsgId::new(instance_msg_id))
+            .await
+            .map_err(|e| JsValue::from_str(&format!("{e:#}")))?;
+        let blob = message
+            .get_webxdc_blob(&ctx, &path)
+            .await
+            .map_err(|e| JsValue::from_str(&format!("{e:#}")))?;
+        Ok(js_sys::Uint8Array::from(blob.as_slice()))
+    }
+
+    /// Binary `get_http_response` (#799): returns `[Uint8Array body, mimetype|null]`
+    /// with no JSON or base64. Goes through bounded `read_url_blob_capped`
+    /// (32 MiB streaming cap on native `http.rs` and wasm `http_wasm.rs`).
+    pub async fn http_get_bytes(
+        &self,
+        account_id: u32,
+        url: String,
+    ) -> Result<js_sys::Array, JsValue> {
+        const MAX_HTTP_GET_BYTES: usize = 32 * 1024 * 1024;
+        let ctx = { self.accounts.read().await.get_account(account_id) }
+            .ok_or_else(|| JsValue::from_str(&format!("account with id {account_id} not found")))?;
+        let response = deltachat::net::read_url_blob_capped(&ctx, &url, MAX_HTTP_GET_BYTES)
+            .await
+            .map_err(|e| JsValue::from_str(&format!("{e:#}")))?;
+        let out = js_sys::Array::new();
+        out.push(&js_sys::Uint8Array::from(response.blob.as_slice()));
+        out.push(
+            &response
+                .mimetype
+                .map(|m| JsValue::from_str(&m))
+                .unwrap_or(JsValue::NULL),
+        );
+        Ok(out)
     }
 
     /// Web Push: hand the core a device token (`webpush:<endpoint>|<p256dh>|<auth>`).

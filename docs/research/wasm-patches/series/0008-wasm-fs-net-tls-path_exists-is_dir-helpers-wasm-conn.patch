@@ -136,15 +136,14 @@ index 00afc43..5edb7c7 100644
  };
  
  mod transfer;
-@@ -345,7 +345,7 @@ async fn import_backup_stream_inner<R: tokio::io::AsyncRead + Unpin>(
+@@ -400,6 +400,6 @@
          }
          // async_tar unpacked to $BLOBDIR/BLOBS_BACKUP_NAME/, so we move the file afterwards.
-         let from_path = context.get_blobdir().join(&path);
+         let from_path = unpack_dir.join(&path);
 -        if from_path.is_file() {
 +        if path_is_file(&from_path) {
              if let Some(name) = from_path.file_name() {
-                 let to_path = context.get_blobdir().join(name);
-                 if let Err(e) = fs::rename(&from_path, &to_path).await {
+                 let to_path = unpack_dir.join(name);
 @@ -435,7 +435,7 @@ fn get_next_backup_path(
          let mut destfile = folder.clone();
          destfile.push(format!("{stem}-{i:02}-{fingerprint}.tar"));
@@ -154,6 +153,7 @@ index 00afc43..5edb7c7 100644
              return Ok((tempdbfile, tempfile, destfile));
          }
      }
+
 diff --git a/src/net.rs b/src/net.rs
 index 156f5ac..0a3e5ef 100644
 --- a/src/net.rs

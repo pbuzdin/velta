@@ -16,9 +16,51 @@ const types = {
   '.json': 'application/json',
 }
 
+const SMOKE_CAP_TEST_BYTES = 40 * 1024 * 1024 // 40 MiB vs 32 MiB reader cap
+let chunkServerFinished = false
 const server = createServer(async (req, res) => {
   try {
     const urlPath = decodeURIComponent(new URL(req.url, 'http://localhost').pathname)
+    // #799 step 2: binary-cap test endpoints on the page origin (CORS-free).
+    if (urlPath === '/smoke-http-ok') {
+      res.setHeader('content-type', 'text/plain; charset=utf-8')
+      res.end('smoke-http-bytes')
+      return
+    }
+    if (urlPath === '/smoke-big-cl') {
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-length': String(SMOKE_CAP_TEST_BYTES),
+      })
+      res.flushHeaders()
+      const t = setTimeout(() => {
+        try {
+          res.end()
+        } catch {}
+      }, 10_000)
+      t.unref?.()
+      return
+    }
+    if (urlPath === '/smoke-chunked') {
+      res.writeHead(200, { 'content-type': 'application/octet-stream' })
+      const chunk = Buffer.alloc(1024 * 1024, 65)
+      let i = 0
+      const timer = setInterval(() => {
+        if (res.writableEnded || res.destroyed) {
+          clearInterval(timer)
+          return
+        }
+        i++
+        res.write(chunk)
+        if (i >= SMOKE_CAP_TEST_BYTES / chunk.length) {
+          chunkServerFinished = true
+          clearInterval(timer)
+          res.end()
+        }
+      }, 15)
+      res.on('close', () => clearInterval(timer))
+      return
+    }
     const path = normalize(join(root, urlPath))
     if (!path.startsWith(root)) throw new Error('traversal')
     const data = await readFile(path)
@@ -108,6 +150,74 @@ try {
         failed = true
       } else {
         console.log(`OK: ${gateResult.length} wasm32-gated iroh RPCs failed fast / no-op'd`)
+      }
+
+      // #799 step 2: direct wasm-bindgen byte methods (no base64/JSON) and
+      // bounded wasm HTTP streaming (Content-Length pre-check + stream abort).
+      const binResult = await page.evaluate(async () => {
+        const origin = location.origin
+        const accountId = await window.rpc.request('add_account')
+        try {
+          const r = await window.core.http_get_bytes(accountId, `${origin}/smoke-http-ok`)
+          const isU8 = Array.isArray(r) && r[0] instanceof Uint8Array
+          const okText = isU8 && new TextDecoder().decode(r[0]) === 'smoke-http-bytes'
+
+          const t0 = performance.now()
+          let clErr = ''
+          try {
+            await window.core.http_get_bytes(accountId, `${origin}/smoke-big-cl`)
+          } catch (e) {
+            clErr = String(e?.message ?? e)
+          }
+          const clMs = Math.round(performance.now() - t0)
+
+          let chunkErr = ''
+          try {
+            await window.core.http_get_bytes(accountId, `${origin}/smoke-chunked`)
+          } catch (e) {
+            chunkErr = String(e?.message ?? e)
+          }
+
+          let wxErr = ''
+          try {
+            await window.core.webxdc_blob_bytes(accountId, 999999, 'icon.png')
+          } catch (e) {
+            wxErr = String(e?.message ?? e)
+          }
+
+          return {
+            exported:
+              typeof window.core.http_get_bytes === 'function' &&
+              typeof window.core.webxdc_blob_bytes === 'function',
+            isU8,
+            okText,
+            mimetype: r?.[1] || '',
+            clMs,
+            clErr,
+            chunkErr,
+            wxErr,
+          }
+        } finally {
+          await window.rpc.request('remove_account', [accountId]).catch(() => {})
+        }
+      })
+      const binOk =
+        binResult.exported &&
+        binResult.isU8 &&
+        binResult.okText &&
+        binResult.mimetype === 'text/plain' &&
+        /exceeds/i.test(binResult.clErr) &&
+        binResult.clMs < 4000 &&
+        /exceeds/i.test(binResult.chunkErr) &&
+        !chunkServerFinished &&
+        binResult.wxErr.length > 0
+      if (!binOk) {
+        console.error('FAIL: binary byte-method smoke failed:', JSON.stringify({ ...binResult, chunkServerFinished }))
+        failed = true
+      } else {
+        console.log(
+          `OK: direct http_get_bytes/webxdc_blob_bytes binary path; over-cap CL rejected in ${binResult.clMs} ms, chunked stream aborted early`,
+        )
       }
     }
   }

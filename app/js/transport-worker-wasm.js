@@ -77,9 +77,10 @@ export class WorkerWasmTransport {
   }
 
   // #799 step 2: binary bodies cross postMessage as transferred Uint8Array
-  // buffers (worker decodes base64 off the main thread under a 32 MiB cap),
-  // never as base64 inside a JSON line on the page. JSON-RPC stays the
-  // contract between the worker and core.
+  // buffers, never as base64 inside a JSON line on the page. With current
+  // wasm glue the worker reads core bytes via direct wasm-bindgen methods
+  // (no base64 at all); older glue decodes base64 inside the worker.
+  // JSON-RPC stays the contract for all other methods.
   httpResponseBytes(accountId, url, timeoutMs = 30000) {
     return this._binaryRequest({ kind: "http", accountId: Number(accountId), url: String(url), timeoutMs }, timeoutMs)
       .then((d) => ({
