@@ -24,7 +24,7 @@ pub(crate) mod tls;
 
 use dns::lookup_host_with_cache;
 pub(crate) use http::read_url_with_tls;
-pub use http::{Response as HttpResponse, read_url, read_url_blob};
+pub use http::{Response as HttpResponse, read_url, read_url_blob, read_url_blob_capped};
 use tls::wrap_tls;
 
 /// Connection, write and read timeout.

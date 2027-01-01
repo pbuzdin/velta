@@ -2221,7 +2221,7 @@ mod velta_in_memory_key_tests {
     dict(
         id="#22 attachment encryption (core/src/webxdc.rs, hunk 39)",
         file='core/src/webxdc.rs',
-        applied='    Ok(manifest)\n}\n\nasync fn get_blob(archive: &mut BlobZipReader, name: &str) -> Result<Vec<u8>> {\n    let (i, _) =\n        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;\n    let mut reader = archive.reader_with_entry(i).await?;\n',
+        applied='async fn get_blob(archive: &mut BlobZipReader',
         anchor='    Ok(manifest)\n}\n\nasync fn get_blob(archive: &mut SeekZipFileReader<BufReader<File>>, name: &str) -> Result<Vec<u8>> {\n    let (i, _) =\n        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;\n    let mut reader = archive.reader_with_entry(i).await?;\n',
         where="replace",
         text='    Ok(manifest)\n}\n\nasync fn get_blob(archive: &mut BlobZipReader, name: &str) -> Result<Vec<u8>> {\n    let (i, _) =\n        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;\n    let mut reader = archive.reader_with_entry(i).await?;\n',
@@ -19290,6 +19290,552 @@ mod velta_io_apply_tests {
         Ok(())
     }
 }""",
+    ),
+    dict(
+        id="#1186 webxdc get_blob bounded read and entry caps (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="const MAX_WEBXDC_BLOB_BYTES: usize",
+        anchor="""async fn get_blob(archive: &mut BlobZipReader, name: &str) -> Result<Vec<u8>> {
+    let (i, _) =
+        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;
+    let mut reader = archive.reader_with_entry(i).await?;
+    let mut buf = Vec::new();
+    reader.read_to_end_checked(&mut buf).await?;
+    Ok(buf)
+}
+
+""",
+        where="replace",
+        text="""// #1186: hard caps on decompressed entry sizes read into memory before base64
+// encoding (read_to_end_checked is unbounded read_to_end + CRC32).
+const MAX_WEBXDC_BLOB_BYTES: usize = 32 * 1024 * 1024;
+const MAX_WEBXDC_MANIFEST_BYTES: usize = 1024 * 1024;
+
+async fn get_blob(archive: &mut BlobZipReader, name: &str, max_bytes: usize) -> Result<Vec<u8>> {
+    let (i, _) =
+        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;
+    let mut reader = archive.reader_with_entry(i).await?;
+    let expected_crc = reader.entry().crc32();
+    let mut buf = Vec::new();
+    {
+        let limit = u64::try_from(max_bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let mut limited = futures_lite::io::AsyncReadExt::take(&mut reader, limit);
+        futures_lite::io::AsyncReadExt::read_to_end(&mut limited, &mut buf).await?;
+    }
+    ensure!(
+        buf.len() <= max_bytes,
+        "webxdc entry {name} exceeds {max_bytes} byte limit"
+    );
+    ensure!(
+        reader.compute_hash() == expected_crc,
+        "webxdc entry {name} CRC32 check failed"
+    );
+    Ok(buf)
+}
+
+""",
+    ),
+    dict(
+        id="#1186 get_webxdc_blob passes blob cap (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="get_blob(&mut archive, name, MAX_WEBXDC_BLOB_BYTES)",
+        anchor="""    pub async fn get_webxdc_blob(&self, context: &Context, name: &str) -> Result<Vec<u8>> {
+        ensure!(self.viewtype == Viewtype::Webxdc, "No webxdc instance.");
+
+        if name == WEBXDC_DEFAULT_ICON {
+            return Ok(webxdc_default_icon_vec());
+        }
+
+        // ignore first slash.
+        // this way, files can be accessed absolutely (`/index.html`) as well as relatively (`index.html`)
+        let name = if name.starts_with('/') {
+            name.split_at(1).1
+        } else {
+            name
+        };
+
+        let mut archive = self.get_webxdc_archive(context).await?;
+
+        if name == "index.html"
+            && let Ok(bytes) = get_blob(&mut archive, "manifest.toml").await
+            && let Ok(manifest) = parse_webxdc_manifest(&bytes)
+            && let Some(min_api) = manifest.min_api
+            && min_api > WEBXDC_API_VERSION
+        {
+            return Ok(Vec::from(
+                "<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.",
+            ));
+        }
+
+        let blob = get_blob(&mut archive, name).await?;
+        if name == "icon.png" || name == "icon.jpg" {
+            let image_reader = ImageReader::new(Cursor::new(&blob))
+                .with_guessed_format()
+                .context("Reading from Cursor must never fail")?;
+            match image_reader.format() {
+                None => {
+                    warn!(context, "Unable to determine image format.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+                Some(ImageFormat::Png) | Some(ImageFormat::Jpeg) => {
+                    // We accept PNG named icon.jpg and JPEG named icon.png
+                    // to avoid incompatibilities, but no unexpected formats like GIF.
+                }
+                Some(format) => {
+                    warn!(context, "Unexpected icon format {format:?}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+            match image_reader.into_dimensions() {
+                Ok((width, height)) => {
+                    if width > 4096 || height > 4096 {
+                        warn!(context, "Icon is too large.");
+                        return Ok(webxdc_default_icon_vec());
+                    }
+                }
+                Err(err) => {
+                    warn!(context, "Failed to determine icon dimensions: {err:#}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+        }
+        Ok(blob)
+    }
+
+""",
+        where="replace",
+        text="""    pub async fn get_webxdc_blob(&self, context: &Context, name: &str) -> Result<Vec<u8>> {
+        ensure!(self.viewtype == Viewtype::Webxdc, "No webxdc instance.");
+
+        if name == WEBXDC_DEFAULT_ICON {
+            return Ok(webxdc_default_icon_vec());
+        }
+
+        // ignore first slash.
+        // this way, files can be accessed absolutely (`/index.html`) as well as relatively (`index.html`)
+        let name = if name.starts_with('/') {
+            name.split_at(1).1
+        } else {
+            name
+        };
+
+        let mut archive = self.get_webxdc_archive(context).await?;
+
+        if name == "index.html"
+            && let Ok(bytes) =
+                get_blob(&mut archive, "manifest.toml", MAX_WEBXDC_MANIFEST_BYTES).await
+            && let Ok(manifest) = parse_webxdc_manifest(&bytes)
+            && let Some(min_api) = manifest.min_api
+            && min_api > WEBXDC_API_VERSION
+        {
+            return Ok(Vec::from(
+                "<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.",
+            ));
+        }
+
+        let blob = get_blob(&mut archive, name, MAX_WEBXDC_BLOB_BYTES).await?;
+        if name == "icon.png" || name == "icon.jpg" {
+            let image_reader = ImageReader::new(Cursor::new(&blob))
+                .with_guessed_format()
+                .context("Reading from Cursor must never fail")?;
+            match image_reader.format() {
+                None => {
+                    warn!(context, "Unable to determine image format.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+                Some(ImageFormat::Png) | Some(ImageFormat::Jpeg) => {
+                    // We accept PNG named icon.jpg and JPEG named icon.png
+                    // to avoid incompatibilities, but no unexpected formats like GIF.
+                }
+                Some(format) => {
+                    warn!(context, "Unexpected icon format {format:?}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+            match image_reader.into_dimensions() {
+                Ok((width, height)) => {
+                    if width > 4096 || height > 4096 {
+                        warn!(context, "Icon is too large.");
+                        return Ok(webxdc_default_icon_vec());
+                    }
+                }
+                Err(err) => {
+                    warn!(context, "Failed to determine icon dimensions: {err:#}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+        }
+        Ok(blob)
+    }
+
+""",
+    ),
+    dict(
+        id="#1186 get_webxdc_info manifest cap (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="        let mut manifest = get_blob(&mut archive, \"manifest.toml\", MAX_WEBXDC_MANIFEST_BYTES)",
+        anchor="""        let mut manifest = get_blob(&mut archive, "manifest.toml")
+            .await""",
+        where="replace",
+        text="""        let mut manifest = get_blob(&mut archive, "manifest.toml", MAX_WEBXDC_MANIFEST_BYTES)
+            .await""",
+    ),
+    dict(
+        id="#1186 webxdc cap tests (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="mod velta_webxdc_cap_tests",
+        anchor="""#[cfg(test)]
+mod webxdc_tests;""",
+        where="after",
+        text="""
+
+#[cfg(test)]
+mod velta_webxdc_cap_tests {
+    use super::*;
+    use async_zip::tokio::write::ZipFileWriter;
+    use async_zip::{Compression, ZipEntryBuilder};
+    use futures::io::Cursor as FuturesCursor;
+    use tokio_util::compat::FuturesAsyncWriteCompatExt;
+
+    async fn make_zip(entry: &str, data: &[u8]) -> Vec<u8> {
+        let mut buffer = FuturesCursor::new(Vec::new()).compat_write();
+        let mut writer = ZipFileWriter::with_tokio(&mut buffer);
+        writer
+            .write_entry_whole(
+                ZipEntryBuilder::new(entry.into(), Compression::Deflate),
+                data,
+            )
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+        buffer.into_inner().into_inner()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_webxdc_blob_rejects_over_limit_entry() {
+        // Highly compressible 256 KiB entry: must fail at 1 KiB cap after
+        // reading only 1 KiB + 1 of decompressed stream, not all 256 KiB.
+        let zip = make_zip("icon.png", &vec![0u8; 256 * 1024]).await;
+        let mut archive = SeekZipFileReader::with_tokio(Cursor::new(zip))
+            .await
+            .unwrap();
+        let err = get_blob(&mut archive, "icon.png", 1024).await.unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{err:#}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_webxdc_blob_keeps_valid_entry_with_crc() {
+        let data: Vec<u8> = (0..100u8).collect();
+        let zip = make_zip("small.bin", &data).await;
+        let mut archive = SeekZipFileReader::with_tokio(Cursor::new(zip))
+            .await
+            .unwrap();
+        assert_eq!(
+            get_blob(&mut archive, "small.bin", 1024).await.unwrap(),
+            data
+        );
+    }
+}""",
+    ),
+    dict(
+        id="#1186 http fetch_url bounded variant and read_url_blob_capped (net/http.rs)",
+        file="core/src/net/http.rs",
+        applied="pub async fn read_url_blob_capped",
+        anchor="""/// Fetches URL and updates the cache.
+///
+/// URL is fetched regardless of whether there is an existing result in the cache.
+async fn fetch_url(context: &Context, original_url: &str, strict_tls: bool) -> Result<Response> {
+    let mut url = original_url.to_string();
+
+    // Follow up to 10 http-redirects
+    for _i in 0..10 {
+        let parsed_url = url
+            .parse::<hyper::Uri>()
+            .with_context(|| format!("Failed to parse URL {url:?}"))?;
+
+        let mut sender = get_http_sender(context, parsed_url.clone(), strict_tls).await?;
+        let authority = parsed_url
+            .authority()
+            .context("URL has no authority")?
+            .clone();
+
+        let req = hyper::Request::builder().uri(origin_form(&parsed_url));
+
+        // OSM usage policy requires
+        // that User-Agent is set for HTTP GET requests
+        // to tile servers:
+        // <https://operations.osmfoundation.org/policies/tiles/>
+        // Same for vectory tiles
+        // at <https://operations.osmfoundation.org/policies/vector/>.
+        let req =
+            if authority == "tile.openstreetmap.org" || authority == "vector.openstreetmap.org" {
+                req.header("User-Agent", USER_AGENT)
+            } else {
+                req
+            };
+
+        let req = req
+            .header(hyper::header::HOST, authority.as_str())
+            .body(http_body_util::Empty::<Bytes>::new())?;
+        let response = sender.send_request(req).await?;
+
+        if response.status().is_redirection() {
+            let header = response
+                .headers()
+                .get_all("location")
+                .iter()
+                .next_back()
+                .ok_or_else(|| anyhow!("Redirection doesn't have a target location"))?
+                .to_str()?;
+            info!(context, "Following redirect to {}", header);
+            url = header.to_string();
+            continue;
+        }
+
+        if !response.status().is_success() {
+            return Err(anyhow!(
+                "The server returned a non-successful response code: {}{}",
+                response.status().as_u16(),
+                response
+                    .status()
+                    .canonical_reason()
+                    .map(|s| format!(" {s}"))
+                    .unwrap_or("".to_string())
+            ));
+        }
+
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<Mime>().ok());
+        let mimetype = content_type
+            .as_ref()
+            .map(|mime| mime.essence_str().to_string());
+        let encoding = content_type.as_ref().and_then(|mime| {
+            mime.get_param(mime::CHARSET)
+                .map(|charset| charset.as_str().to_string())
+        });
+        let body = response.collect().await?.to_bytes();
+        let blob: Vec<u8> = body.to_vec();
+        let response = Response {
+            blob,
+            mimetype,
+            encoding,
+        };
+        if strict_tls {
+            info!(context, "Inserting {original_url:?} into cache.");
+            http_cache_put(context, &url, &response).await?;
+        }
+        return Ok(response);
+    }
+
+    Err(anyhow!("Followed 10 redirections"))
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+pub async fn read_url_blob(context: &Context, url: &str) -> Result<Response> {
+    read_url_blob_with_tls(context, url, true).await
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+""",
+        where="replace",
+        text="""/// Fetches URL and updates the cache.
+///
+/// URL is fetched regardless of whether there is an existing result in the cache.
+async fn fetch_url(context: &Context, original_url: &str, strict_tls: bool) -> Result<Response> {
+    fetch_url_with_limit(context, original_url, strict_tls, None).await
+}
+
+/// Like `fetch_url`, but when `max_bytes` is `Some`, enforces the byte cap on
+/// Content-Length and while streaming frames (never buffering more than the
+/// cap) and does not write the response to `http_cache`.
+async fn fetch_url_with_limit(
+    context: &Context,
+    original_url: &str,
+    strict_tls: bool,
+    max_bytes: Option<usize>,
+) -> Result<Response> {
+    let mut url = original_url.to_string();
+
+    // Follow up to 10 http-redirects
+    for _i in 0..10 {
+        let parsed_url = url
+            .parse::<hyper::Uri>()
+            .with_context(|| format!("Failed to parse URL {url:?}"))?;
+
+        let mut sender = get_http_sender(context, parsed_url.clone(), strict_tls).await?;
+        let authority = parsed_url
+            .authority()
+            .context("URL has no authority")?
+            .clone();
+
+        let req = hyper::Request::builder().uri(origin_form(&parsed_url));
+
+        // OSM usage policy requires
+        // that User-Agent is set for HTTP GET requests
+        // to tile servers:
+        // <https://operations.osmfoundation.org/policies/tiles/>
+        // Same for vectory tiles
+        // at <https://operations.osmfoundation.org/policies/vector/>.
+        let req =
+            if authority == "tile.openstreetmap.org" || authority == "vector.openstreetmap.org" {
+                req.header("User-Agent", USER_AGENT)
+            } else {
+                req
+            };
+
+        let req = req
+            .header(hyper::header::HOST, authority.as_str())
+            .body(http_body_util::Empty::<Bytes>::new())?;
+        let response = sender.send_request(req).await?;
+
+        if response.status().is_redirection() {
+            let header = response
+                .headers()
+                .get_all("location")
+                .iter()
+                .next_back()
+                .ok_or_else(|| anyhow!("Redirection doesn't have a target location"))?
+                .to_str()?;
+            info!(context, "Following redirect to {}", header);
+            url = header.to_string();
+            continue;
+        }
+
+        if !response.status().is_success() {
+            return Err(anyhow!(
+                "The server returned a non-successful response code: {}{}",
+                response.status().as_u16(),
+                response
+                    .status()
+                    .canonical_reason()
+                    .map(|s| format!(" {s}"))
+                    .unwrap_or("".to_string())
+            ));
+        }
+
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<Mime>().ok());
+        let mimetype = content_type
+            .as_ref()
+            .map(|mime| mime.essence_str().to_string());
+        let encoding = content_type.as_ref().and_then(|mime| {
+            mime.get_param(mime::CHARSET)
+                .map(|charset| charset.as_str().to_string())
+        });
+        let blob: Vec<u8> = match max_bytes {
+            None => response.collect().await?.to_bytes().to_vec(),
+            Some(max) => {
+                if let Some(len) = response
+                    .headers()
+                    .get(hyper::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<usize>().ok())
+                    && len > max
+                {
+                    bail!("HTTP response exceeds {max} byte limit");
+                }
+                let mut body = response.into_body();
+                let mut buf = Vec::new();
+                while let Some(frame) = body.frame().await {
+                    let frame = frame.context("Failed to read response body")?;
+                    if let Ok(data) = frame.into_data() {
+                        if buf.len().saturating_add(data.len()) > max {
+                            bail!("HTTP response exceeds {max} byte limit");
+                        }
+                        buf.extend_from_slice(&data);
+                    }
+                }
+                buf
+            }
+        };
+        let response = Response {
+            blob,
+            mimetype,
+            encoding,
+        };
+        if strict_tls && max_bytes.is_none() {
+            info!(context, "Inserting {original_url:?} into cache.");
+            http_cache_put(context, &url, &response).await?;
+        }
+        return Ok(response);
+    }
+
+    Err(anyhow!("Followed 10 redirections"))
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+pub async fn read_url_blob(context: &Context, url: &str) -> Result<Response> {
+    read_url_blob_with_tls(context, url, true).await
+}
+
+/// Bounded, uncached HTTP GET for `get_http_response` (#1186): enforces
+/// `max_bytes` on Content-Length and while reading the body, never buffers
+/// more than `max_bytes`, and neither reads nor populates `http_cache`.
+pub async fn read_url_blob_capped(
+    context: &Context,
+    url: &str,
+    max_bytes: usize,
+) -> Result<Response> {
+    fetch_url_with_limit(context, url, true, Some(max_bytes)).await
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+""",
+    ),
+    dict(
+        id="#1186 http cap tests (net/http.rs)",
+        file="core/src/net/http.rs",
+        applied="mod velta_http_cap_tests",
+        anchor="""        t.assert_warn("os error 2").await;
+        Ok(())
+    }
+}""",
+        where="after",
+        text="\n\n#[cfg(test)]\nmod velta_http_cap_tests {\n    use super::*;\n    use crate::test_utils::TestContext;\n    use tokio::io::{AsyncReadExt, AsyncWriteExt};\n    use tokio::net::TcpListener;\n\n    async fn serve_headers_and_body(head: &str, body: Vec<u8>, hold_open: bool) -> String {\n        let listener = TcpListener::bind(\"127.0.0.1:0\").await.unwrap();\n        let addr = listener.local_addr().unwrap();\n        let head_owned = head.to_string();\n        tokio::spawn(async move {\n            if let Ok((mut sock, _)) = listener.accept().await {\n                let mut req = [0u8; 2048];\n                let _ = sock.read(&mut req).await;\n                if sock.write_all(head_owned.as_bytes()).await.is_err() {\n                    return;\n                }\n                if hold_open {\n                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;\n                    return;\n                }\n                for part in body.chunks(1024) {\n                    if sock.write_all(part).await.is_err() {\n                        return;\n                    }\n                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;\n                }\n            }\n        });\n        format!(\"http://{addr}/cap\")\n    }\n\n    #[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\n    async fn test_velta_capped_http_rejects_content_length_before_reading_body() -> Result<()> {\n        let url = serve_headers_and_body(\n            \"HTTP/1.1 200 OK\\r\\nContent-Length: 1000000\\r\\nConnection: close\\r\\n\\r\\n\",\n            Vec::new(),\n            true,\n        )\n        .await;\n        let ctx = TestContext::new().await;\n        let res = tokio::time::timeout(\n            std::time::Duration::from_secs(3),\n            read_url_blob_capped(&ctx, &url, 4096),\n        )\n        .await\n        .expect(\"Content-Length over cap must be rejected without waiting for body\");\n        let err = res.unwrap_err().to_string();\n        assert!(err.contains(\"exceeds\"), \"{err}\");\n        Ok(())\n    }\n\n    #[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\n    async fn test_velta_capped_http_rejects_stream_over_limit_without_length() -> Result<()> {\n        let url = serve_headers_and_body(\n            \"HTTP/1.1 200 OK\\r\\nConnection: close\\r\\n\\r\\n\",\n            vec![b'x'; 64 * 1024],\n            false,\n        )\n        .await;\n        let ctx = TestContext::new().await;\n        let res = tokio::time::timeout(\n            std::time::Duration::from_secs(5),\n            read_url_blob_capped(&ctx, &url, 4096),\n        )\n        .await\n        .expect(\"stream must be aborted at cap, not read to completion\");\n        assert!(res.is_err());\n        Ok(())\n    }\n\n    #[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\n    async fn test_velta_capped_http_accepts_within_limit() -> Result<()> {\n        let url = serve_headers_and_body(\n            \"HTTP/1.1 200 OK\\r\\nContent-Length: 9\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\n\\r\\n\",\n            b\"hello cap\".to_vec(),\n            false,\n        )\n        .await;\n        let ctx = TestContext::new().await;\n        let resp = read_url_blob_capped(&ctx, &url, 4096).await?;\n        assert_eq!(resp.blob, b\"hello cap\");\n        Ok(())\n    }\n}",
+    ),
+    dict(
+        id="#1186 get_http_response bounded body cap (api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="deltachat::net::read_url_blob_capped",
+        anchor="""    /// Makes an HTTP GET request and returns a response.
+    ///
+    /// `url` is the HTTP or HTTPS URL.
+    async fn get_http_response(&self, account_id: u32, url: String) -> Result<HttpResponse> {
+        let ctx = self.get_context(account_id).await?;
+        let response = deltachat::net::read_url_blob(&ctx, &url).await?.into();
+        Ok(response)
+    }
+
+""",
+        where="replace",
+        text="""    /// Makes an HTTP GET request and returns a response.
+    ///
+    /// `url` is the HTTP or HTTPS URL. Bodies over 32 MiB are rejected while streaming.
+    async fn get_http_response(&self, account_id: u32, url: String) -> Result<HttpResponse> {
+        const MAX_GET_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+        let ctx = self.get_context(account_id).await?;
+        let response =
+            deltachat::net::read_url_blob_capped(&ctx, &url, MAX_GET_HTTP_RESPONSE_BYTES).await?;
+        Ok(response.into())
+    }
+
+""",
+    ),
+    dict(
+        id="#1186 re-export read_url_blob_capped (net.rs)",
+        file="core/src/net.rs",
+        applied="pub use http::{Response as HttpResponse, read_url, read_url_blob, read_url_blob_capped};",
+        anchor="pub use http::{Response as HttpResponse, read_url, read_url_blob};",
+        where="replace",
+        text="pub use http::{Response as HttpResponse, read_url, read_url_blob, read_url_blob_capped};",
     ),
 ]
 
