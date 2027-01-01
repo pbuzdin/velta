@@ -253,6 +253,15 @@ Wasm mail in that dist (`tests/ws-relays.test.mjs`, `tests/wasm-blob-url.test.mj
   via the worker's `remove-file` (only `/uploads/<name>`). Sent-file
   uploads are not dropped yet. `tests/wasm-blob-persist.test.mjs`,
   `tests/wasm-opfs-snapshot.test.mjs`.
+- **Lazy imports & retry (`importWithRetry`).** `app.js` lazy feature loaders pass
+  literal `() => import("./x.js")` thunks (keeps Tauri esbuild chunk splitting and
+  static specifier checks intact) to `importWithRetry` (`app/js/load-retry.js`):
+  Chromium caches a failed `import()` in the document module map for life (even a
+  swallowed boot prefetch failure), so retrying the bare URL never hits the
+  network again. Fetch failures (`TypeError`) retry via `import()` on a fresh URL
+  with `__velta_retry=<n>` (absolute URL resolved against `app.js`); the dist SW
+  matches requests carrying that param with `ignoreSearch: true` so they still hit
+  the bare precache entry offline, while all other query strings match exactly.
 - **SW updates (10-13).** Install precaches with `cache: 'reload'` (a host
   with max-age otherwise filled the new VERSION with old files — reproduced
   headless); navigations are network-first with the precached

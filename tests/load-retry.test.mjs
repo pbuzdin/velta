@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createLastGood, loadErrorText, loadErrorBanner } from "../app/js/load-retry.js";
+import { createLastGood, loadErrorText, loadErrorBanner, importWithRetry } from "../app/js/load-retry.js";
 import fr from "../app/locales/fr.json" with { type: "json" };
 import ru from "../app/locales/ru.json" with { type: "json" };
 
@@ -102,4 +102,113 @@ test("app: relay extras are time-capped and paused states keep their last good v
   assert.match(app, /withTimeout\(core\.getServerMetadata\?\.\(\)/);
   assert.match(app, /withTimeout\(core\.getConnectivityHtml\(\)/);
   assert.match(app, /relayStatesLastGood\.fail\(scope, err\)/);
+});
+
+test("importWithRetry calls loadBare once, then retries on fresh __velta_retry URLs", async () => {
+  let bareCalls = 0;
+  const retrySpecs = [];
+  const delays = [];
+  const mod = { wireWebPushSection() {} };
+  const res = await importWithRetry(
+    async () => { bareCalls++; throw new TypeError("Failed to fetch dynamically imported module: https://app.example/web/js/web-push.js"); },
+    "./web-push.js",
+    { sleep: async (ms) => { delays.push(ms); }, retryLoad: async (spec) => { retrySpecs.push(spec); return mod; } },
+  );
+  assert.equal(res, mod);
+  assert.equal(bareCalls, 1, "retry never re-runs the poisoned bare specifier");
+  assert.equal(retrySpecs.length, 1);
+  const u = new URL(retrySpecs[0]);
+  assert.ok(u.pathname.endsWith("/app/js/web-push.js"), u.pathname);
+  assert.equal(u.searchParams.get("__velta_retry"), "1");
+  assert.deepEqual(delays, [300]);
+
+  const seen = [];
+  await assert.rejects(importWithRetry(
+    () => Promise.reject(new TypeError("offline")),
+    "https://app.example/m.js?x=1",
+    { retries: 2, sleep: async () => {}, retryLoad: (spec) => { seen.push(spec); return Promise.reject(new TypeError("offline")); } },
+  ), /offline/);
+  assert.deepEqual(seen.map(s => new URL(s).search), ["?x=1&__velta_retry=1", "?x=1&__velta_retry=2"]);
+});
+
+test("importWithRetry default retryLoad really imports a fresh module URL", async () => {
+  const m = await importWithRetry(
+    () => Promise.reject(new TypeError("simulated transient fetch failure")),
+    "./load-retry.js",
+    { delayMs: 1, sleep: async () => {} },
+  );
+  assert.equal(typeof m.importWithRetry, "function");
+});
+
+test("importWithRetry does not retry module evaluation errors or non-TypeErrors", async () => {
+  let calls = 0;
+  const boom = new Error("init failed");
+  await assert.rejects(importWithRetry(() => { calls++; throw boom; }, "./m.js", { sleep: async () => {} }), (e) => e === boom);
+  assert.equal(calls, 1);
+  let syncCalls = 0;
+  await assert.rejects(importWithRetry(() => { syncCalls++; return Promise.reject(new SyntaxError("bad token")); }, "./s.js", { sleep: async () => {} }), SyntaxError);
+  assert.equal(syncCalls, 1);
+});
+
+test("app lazy feature loaders pass literal import thunks to importWithRetry", () => {
+  assert.match(app, /importWithRetry\(loadBare, new URL\(rel, import\.meta\.url\)\.href\)/);
+  assert.match(app, /const loadWebPush = \(\) => lazyImport\(\(\) => import\("\.\/web-push\.js"\), "\.\/web-push\.js"\)/);
+  assert.match(app, /const loadPushSettings = \(\) => lazyImport\(\(\) => import\("\.\/push-settings\.js"\), "\.\/push-settings\.js"\)/);
+  assert.match(app, /lazyImport\(\(\) => import\("\.\/qr-scan\.js"\), "\.\/qr-scan\.js"\)/);
+});
+
+test("dist SW serves __velta_retry requests from the bare precache entry and keeps other queries exact", async () => {
+  const vm = await import("node:vm");
+  const b = readFileSync(new URL("../scripts/build-pwa.mjs", import.meta.url), "utf8");
+  const start = b.indexOf("self.addEventListener('fetch'");
+  const end = b.indexOf("// Notification tap", start);
+  assert.ok(start > 0 && end > start);
+  const code = b.slice(start, end);
+  const cachedResp = { marker: "precached-web-push" };
+  const store = new Map([["https://app.example/web/js/web-push.js", cachedResp]]);
+  const matchOpts = [];
+  const netUrls = [];
+  let onFetch = null;
+  const sandbox = {
+    URL,
+    Response,
+    Promise,
+    WEBXDC_DEPS: {},
+    VERSION: "test-ver",
+    self: {
+      location: { origin: "https://app.example" },
+      addEventListener: (type, fn) => { if (type === "fetch") onFetch = fn; },
+      veltaWebxdcSw: { route: () => null },
+    },
+    caches: {
+      open: async () => ({
+        match: async (req, opts) => {
+          matchOpts.push(opts?.ignoreSearch);
+          const u = new URL(req.url);
+          if (opts?.ignoreSearch) u.search = "";
+          return store.get(u.href);
+        },
+      }),
+      match: async (key) => store.get(String(key)),
+    },
+    fetch: async (req) => { netUrls.push(req.url); return { marker: "network" }; },
+    serveAccountBlob: async () => ({ marker: "blob" }),
+  };
+  vm.runInNewContext(code, sandbox);
+  assert.ok(onFetch, "fetch listener registered");
+  const dispatch = async (url) => {
+    let out = null;
+    onFetch({ request: { url, method: "GET", mode: "cors" }, respondWith: (p) => { out = Promise.resolve(p); } });
+    return out ? await out : null;
+  };
+
+  const hit = await dispatch("https://app.example/web/js/web-push.js?__velta_retry=1");
+  assert.equal(hit, cachedResp, "retry query resolves from precache without network");
+  assert.deepEqual(netUrls, []);
+  assert.deepEqual(matchOpts, [true]);
+
+  const exactMiss = await dispatch("https://app.example/web/js/web-push.js?other=1");
+  assert.equal(exactMiss.marker, "network", "non-retry query strings still match cache exactly");
+  assert.deepEqual(matchOpts, [true, false]);
+  assert.deepEqual(netUrls, ["https://app.example/web/js/web-push.js?other=1"]);
 });

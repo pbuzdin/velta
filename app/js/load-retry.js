@@ -51,3 +51,29 @@ export function withTimeout(promise, ms, label = "call") {
   const cap = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("rpc timeout: " + label)), ms); });
   return Promise.race([Promise.resolve(promise), cap]).finally(() => clearTimeout(timer));
 }
+
+// Chromium caches a failed dynamic import() in the document's module map for
+// life — even a swallowed fire-and-forget boot import poisons later first-use
+// calls with no new network request. loadBare stays a literal import() thunk at
+// the call site so bundlers keep the lazy chunk edge. Fetch failures (TypeError)
+// retry via retryImport on url with __velta_retry=<n> (callers pass an absolute
+// URL resolved against their own import.meta.url) for a fresh module-map key;
+// the PWA SW matches __velta_retry against the bare precache entry. Evaluation
+// errors are not retried.
+export function importWithRetry(loadBare, url, { retries = 2, delayMs = 300, sleep, retryLoad } = {}) {
+  const wait = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const retryImport = retryLoad || ((spec) => import(spec));
+  const attempt = (n) => {
+    const run = () => {
+      if (n === 0) return loadBare();
+      const u = new URL(url, import.meta.url);
+      u.searchParams.set("__velta_retry", String(n));
+      return retryImport(u.href);
+    };
+    return Promise.resolve().then(run).catch((err) => {
+      if (n >= retries || !(err instanceof TypeError)) throw err;
+      return wait(delayMs * (n + 1)).then(() => attempt(n + 1));
+    });
+  };
+  return attempt(0);
+}
