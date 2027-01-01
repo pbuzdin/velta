@@ -171,6 +171,7 @@ import { fileUrl, mediaFallbackUrl, redactMediaUrl } from "./media.js";
 import { parkMedia, unparkMedia } from "./media-park.js";
 import { renderMarkdown, extractBotCommands } from "./markdown.js";
 import { messageRefToken } from "./msg-refs.js";
+import { normalizeChatRef, createChatRefResolver, chatRefChipModel, applyChatRefChip } from "./chat-refs.js";
 import { inviteCardsHtml } from "./invite-cards.js";
 import { attachMentionPicker, fprCode } from "./mentions.js";
 import { prepareHtmlView } from "./html-view.js";
@@ -1467,6 +1468,7 @@ export class ChatView {
     this._typingStop();
     this._barCleanup?.();
     this._barFor = null;
+    this._chatRefResolver?.clear();
     const input = document.getElementById("composer-input");
     // Rows the user already saw still count — unless the account changed
     // underneath (the ids would land in the wrong account).
@@ -3323,6 +3325,7 @@ export class ChatView {
     if (threadBtn) row.className += " has-thread";
     row.innerHTML = inner;
     if (item.readMarker) row.append(this._readMarkerEl());
+    this._hydrateChatRefChips(row);
     if (m.viewtype === "vcard" && m.filePath) this._hydrateVcardCard(row, m);
     if (m.viewtype === "call") this._hydrateCallCard(row, m);
     let onAvatar = null;
@@ -3634,7 +3637,7 @@ export class ChatView {
       if (this._textSelect) return;
       // #161: a right-click landing on a link targets that link's URL.
       const href = e.target.closest?.("a[href]")?.getAttribute("href") || "";
-      this._msgContextMenu(it, e.clientX, e.clientY, href);
+      this._msgContextMenu(it, e.clientX, e.clientY, href, e.target);
     };
     let pressTimer;
     let swipe = null;
@@ -3672,7 +3675,8 @@ export class ChatView {
       // #161: the anchor is read at touchstart (finger position), not at timer
       // fire — long-press has no event target of its own.
       const pressHref = e.target.closest?.("a[href]")?.getAttribute("href") || "";
-      pressTimer = setTimeout(() => { const it = liveItem(); if (it) this._msgContextMenu(it, innerWidth / 2, innerHeight / 2, pressHref); }, 500);
+      const pressTarget = e.target;
+      pressTimer = setTimeout(() => { const it = liveItem(); if (it) this._msgContextMenu(it, innerWidth / 2, innerHeight / 2, pressHref, pressTarget); }, 500);
       swipe = null;
       if (!this._mobileGestures() || this.readOnly || this.selection.size || this._backSwipe) return;
       const bubble = e.target.closest?.(".bubble");
@@ -4202,13 +4206,15 @@ export class ChatView {
 
   /* ================= message actions ================= */
 
-  _msgContextMenu(item, x, y, linkHref = "") {
+  _msgContextMenu(item, x, y, linkHref = "", target = null) {
     // The in-bubble select bar is up: long-press and right-click stay shut.
     if (this._textSelect) return;
     const session = this._session;
     if (!this._isCurrent(session) || this.msgIndex.get(item.msg.id) !== item) return;
     const m = item.msg;
     if (m.kind === "service") return;
+    const chatRefBtn = target?.closest?.("button[data-chat-ref]");
+    if (chatRefBtn) { this._chatRefMenu(chatRefBtn, x, y); return; }
     // Text-only mode (#300): covered content keeps no Download / Save sticker /
     // Show in folder actions (the reveal button on the bubble is the only path).
     const covered = coversMessage(m, this.chat) && !isItemRevealed(itemKey(this.core.accountId, m.id));
@@ -7595,6 +7601,62 @@ export class ChatView {
       return;
     }
     return this._jumpToMessage(Number(id));
+  }
+
+  _chatRefs() {
+    if (!this._chatRefResolver) {
+      this._chatRefResolver = createChatRefResolver({
+        findChatByRef: (ref) => typeof this.core.findChatByRef === "function" ? this.core.findChatByRef(ref) : null,
+        getChat: (id) => typeof this.core.getChat === "function" ? this.core.getChat(id) : null,
+        resolveAvatar: (u) => fileUrl(u),
+      });
+    }
+    return this._chatRefResolver;
+  }
+
+  _hydrateChatRefChips(row) {
+    const btns = [...(row.querySelectorAll?.("button[data-chat-ref]") || [])];
+    if (!btns.length) return;
+    const session = this._session;
+    for (const btn of btns.slice(0, 24)) {
+      const ref = normalizeChatRef(btn.dataset.chatRef);
+      if (!ref) continue;
+      this._chatRefs().lookup(ref).then((meta) => {
+        if (!this._isCurrent(session)) return;
+        applyChatRefChip(btn, chatRefChipModel(meta, ref, t));
+      }).catch(() => {});
+    }
+  }
+
+  _chatRefMenu(btn, x, y) {
+    const ref = normalizeChatRef(btn.dataset.chatRef);
+    if (!ref) return;
+    const token = chatRefChipModel(null, ref, t).token;
+    const session = this._session;
+    this._chatRefs().lookup(ref).then((meta) => {
+      if (!this._isCurrent(session)) return;
+      const rect = btn.getBoundingClientRect?.() || { left: 0, top: 0, bottom: 0, width: 0 };
+      const px = x || rect.left + (rect.width || 0) / 2;
+      const py = y || rect.bottom || rect.top || 0;
+      const items = [];
+      if (meta?.chatId > 0) {
+        items.push({
+          label: "Open group", menuId: "chat-ref-open", icon: ICON.chevronRight,
+          onClick: () => {
+            if (!this._isCurrent(session) || Number(this.chat?.id) === Number(meta.chatId)) return;
+            this.onOpenChat?.(Number(meta.chatId));
+          },
+        });
+      }
+      items.push({
+        label: "Copy", menuId: "chat-ref-copy", icon: ICO.copy,
+        onClick: () => {
+          if (!navigator.clipboard?.writeText) { errToast(t("Couldn't copy")); return; }
+          navigator.clipboard.writeText(token).then(() => toast(t("Copied"))).catch(() => errToast(t("Couldn't copy")));
+        },
+      });
+      showContextMenu(items, px, py, { anchorEl: btn, area: "below-end" });
+    }).catch(() => {});
   }
 
   // #1161: "#C<8hex>" group mentions resolve across this account's groups
