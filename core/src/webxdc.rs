@@ -887,12 +887,32 @@ fn parse_webxdc_manifest(bytes: &[u8]) -> Result<WebxdcManifest> {
     Ok(manifest)
 }
 
-async fn get_blob(archive: &mut BlobZipReader, name: &str) -> Result<Vec<u8>> {
+// #1186: hard caps on decompressed entry sizes read into memory before base64
+// encoding (read_to_end_checked is unbounded read_to_end + CRC32).
+const MAX_WEBXDC_BLOB_BYTES: usize = 32 * 1024 * 1024;
+const MAX_WEBXDC_MANIFEST_BYTES: usize = 1024 * 1024;
+
+async fn get_blob(archive: &mut BlobZipReader, name: &str, max_bytes: usize) -> Result<Vec<u8>> {
     let (i, _) =
         find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;
     let mut reader = archive.reader_with_entry(i).await?;
+    let expected_crc = reader.entry().crc32();
     let mut buf = Vec::new();
-    reader.read_to_end_checked(&mut buf).await?;
+    {
+        let limit = u64::try_from(max_bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let mut limited = futures_lite::io::AsyncReadExt::take(&mut reader, limit);
+        futures_lite::io::AsyncReadExt::read_to_end(&mut limited, &mut buf).await?;
+    }
+    ensure!(
+        buf.len() <= max_bytes,
+        "webxdc entry {name} exceeds {max_bytes} byte limit"
+    );
+    ensure!(
+        reader.compute_hash() == expected_crc,
+        "webxdc entry {name} CRC32 check failed"
+    );
     Ok(buf)
 }
 
@@ -933,7 +953,8 @@ impl Message {
         let mut archive = self.get_webxdc_archive(context).await?;
 
         if name == "index.html"
-            && let Ok(bytes) = get_blob(&mut archive, "manifest.toml").await
+            && let Ok(bytes) =
+                get_blob(&mut archive, "manifest.toml", MAX_WEBXDC_MANIFEST_BYTES).await
             && let Ok(manifest) = parse_webxdc_manifest(&bytes)
             && let Some(min_api) = manifest.min_api
             && min_api > WEBXDC_API_VERSION
@@ -943,7 +964,7 @@ impl Message {
             ));
         }
 
-        let blob = get_blob(&mut archive, name).await?;
+        let blob = get_blob(&mut archive, name, MAX_WEBXDC_BLOB_BYTES).await?;
         if name == "icon.png" || name == "icon.jpg" {
             let image_reader = ImageReader::new(Cursor::new(&blob))
                 .with_guessed_format()
@@ -983,7 +1004,7 @@ impl Message {
         ensure!(self.viewtype == Viewtype::Webxdc, "No webxdc instance.");
         let mut archive = self.get_webxdc_archive(context).await?;
 
-        let mut manifest = get_blob(&mut archive, "manifest.toml")
+        let mut manifest = get_blob(&mut archive, "manifest.toml", MAX_WEBXDC_MANIFEST_BYTES)
             .await
             .map(|bytes| parse_webxdc_manifest(&bytes).unwrap_or_default())
             .unwrap_or_default();
@@ -1070,3 +1091,51 @@ impl Message {
 
 #[cfg(test)]
 mod webxdc_tests;
+
+#[cfg(test)]
+mod velta_webxdc_cap_tests {
+    use super::*;
+    use async_zip::tokio::write::ZipFileWriter;
+    use async_zip::{Compression, ZipEntryBuilder};
+    use futures::io::Cursor as FuturesCursor;
+    use tokio_util::compat::FuturesAsyncWriteCompatExt;
+
+    async fn make_zip(entry: &str, data: &[u8]) -> Vec<u8> {
+        let mut buffer = FuturesCursor::new(Vec::new()).compat_write();
+        let mut writer = ZipFileWriter::with_tokio(&mut buffer);
+        writer
+            .write_entry_whole(
+                ZipEntryBuilder::new(entry.into(), Compression::Deflate),
+                data,
+            )
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+        buffer.into_inner().into_inner()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_webxdc_blob_rejects_over_limit_entry() {
+        // Highly compressible 256 KiB entry: must fail at 1 KiB cap after
+        // reading only 1 KiB + 1 of decompressed stream, not all 256 KiB.
+        let zip = make_zip("icon.png", &vec![0u8; 256 * 1024]).await;
+        let mut archive = SeekZipFileReader::with_tokio(Cursor::new(zip))
+            .await
+            .unwrap();
+        let err = get_blob(&mut archive, "icon.png", 1024).await.unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{err:#}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_webxdc_blob_keeps_valid_entry_with_crc() {
+        let data: Vec<u8> = (0..100u8).collect();
+        let zip = make_zip("small.bin", &data).await;
+        let mut archive = SeekZipFileReader::with_tokio(Cursor::new(zip))
+            .await
+            .unwrap();
+        assert_eq!(
+            get_blob(&mut archive, "small.bin", 1024).await.unwrap(),
+            data
+        );
+    }
+}

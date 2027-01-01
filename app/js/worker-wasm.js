@@ -452,6 +452,105 @@ function installWsInvite(scope, base, token, device) {
   return true;
 }
 
+// #799 step 2: binary bodies cross postMessage as transferred Uint8Array
+// buffers instead of base64 inside JSON lines on the page's main thread.
+// Only two allowlisted read methods; negative JSON-RPC ids never collide
+// with the page's positive request ids. Core answers are consumed here in
+// the worker — including late answers after timeout — so the large base64
+// JSON line never reaches the page. Core RPC still base64-encodes inside
+// the worker; the page pays neither JSON.parse nor base64 decode.
+const BIN_RPC_ID_BASE = -1_000_000_000;
+const BIN_CAPS = { http: 32 * 1024 * 1024, webxdc: 32 * 1024 * 1024 };
+const pendingBinary = new Map(); // core rpcId -> { msgId, kind, maxBytes, timer, done }
+let binRpcSeq = 0;
+
+function binMaxB64Len(n) {
+  const full = Math.floor(n / 3) * 4;
+  const rem = n % 3;
+  return full + (rem === 0 ? 0 : rem + 1);
+}
+
+function binFail(msgId, error) {
+  self.postMessage({ type: "binary-error", id: msgId, error: String(error?.message || error) });
+}
+
+function startBinaryCall(d) {
+  if (!dc) return binFail(d.id, "core not booted");
+  const cap = BIN_CAPS[d.kind];
+  const accountId = Number(d.accountId);
+  if (!cap || !Number.isInteger(accountId) || accountId <= 0) return binFail(d.id, "bad binary request");
+  if (pendingBinary.size >= 64) return binFail(d.id, "too many binary requests in flight");
+  const timeoutMs = Number.isFinite(Number(d.timeoutMs))
+    ? Math.min(Math.max(Number(d.timeoutMs), 1), 120000)
+    : 30000;
+  let method, params;
+  if (d.kind === "http") {
+    if (typeof d.url !== "string" || !/^https?:\/\//i.test(d.url) || d.url.length > 8192) return binFail(d.id, "bad url");
+    method = "get_http_response";
+    params = [accountId, d.url];
+  } else {
+    const msgId = Number(d.msgId);
+    if (!Number.isInteger(msgId) || msgId <= 0 || typeof d.path !== "string" || !d.path || d.path.length > 1024) {
+      return binFail(d.id, "bad webxdc blob request");
+    }
+    method = "get_webxdc_blob";
+    params = [accountId, msgId, d.path];
+  }
+  const rpcId = BIN_RPC_ID_BASE - (++binRpcSeq);
+  const timer = self.setTimeout(() => {
+    const ent = pendingBinary.get(rpcId);
+    if (!ent || ent.done) return;
+    ent.done = true;
+    // Keep the entry briefly (swept below) so a late core answer is swallowed
+    // here instead of forwarded to the page as a large base64 JSON line.
+    ent.timer = self.setTimeout(() => pendingBinary.delete(rpcId), 60_000);
+    binFail(ent.msgId, "rpc timeout: " + method);
+  }, timeoutMs);
+  pendingBinary.set(rpcId, { msgId: d.id, kind: d.kind, maxBytes: cap, timer, done: false });
+  try {
+    dc.receive(JSON.stringify({ jsonrpc: "2.0", id: rpcId, method, params }));
+  } catch (err) {
+    self.clearTimeout(timer);
+    pendingBinary.delete(rpcId);
+    binFail(d.id, err);
+  }
+}
+
+function handleBinaryLine(line) {
+  if (pendingBinary.size === 0 || typeof line !== "string") return false;
+  let obj;
+  try { obj = JSON.parse(line); } catch { return false; }
+  if (!obj || obj.id === undefined || obj.id === null) return false;
+  const ent = pendingBinary.get(obj.id);
+  if (!ent) return false;
+  self.clearTimeout(ent.timer);
+  pendingBinary.delete(obj.id);
+  if (ent.done) return true; // late answer to an already-timed-out call
+  if (obj.error) {
+    binFail(ent.msgId, obj.error.message || "rpc error");
+    return true;
+  }
+  const b64 = ent.kind === "http" ? obj.result?.blob : obj.result;
+  const mimetype = ent.kind === "http" ? (obj.result?.mimetype || "") : "";
+  if (typeof b64 !== "string" || b64.length > binMaxB64Len(ent.maxBytes) + 4) {
+    binFail(ent.msgId, `response exceeds ${ent.maxBytes} byte limit or missing blob`);
+    return true;
+  }
+  try {
+    const bin = self.atob(b64);
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    if (u8.length > ent.maxBytes) {
+      binFail(ent.msgId, `response exceeds ${ent.maxBytes} byte limit`);
+      return true;
+    }
+    self.postMessage({ type: "binary-ok", id: ent.msgId, bytes: u8, mimetype }, [u8.buffer]);
+  } catch (err) {
+    binFail(ent.msgId, err);
+  }
+  return true;
+}
+
 self.onmessage = async (e) => {
   // A real MessageEvent from another origin is dropped. Empty or missing
   // origin is the dedicated-worker / webview / harness case.
@@ -460,7 +559,7 @@ self.onmessage = async (e) => {
   // Anything that is not a pure read can mutate the store — mark the next
   // interval tick dirty. (read-file/list-dir happen on every media render;
   // they must not wake the checkpoint.)
-  if (d.type !== "read-file" && d.type !== "list-dir") lastActivity = Date.now();
+  if (d.type !== "read-file" && d.type !== "list-dir" && d.type !== "binary-call") lastActivity = Date.now();
   if (d.type === "boot") {
     try {
       glue = await import(d.glueUrl);
@@ -508,6 +607,7 @@ self.onmessage = async (e) => {
       dc = await glue.init(
         (line) => {
           lastActivity = Date.now();
+          if (handleBinaryLine(line)) return;
           self.postMessage({ type: "line", line });
         },
         d.wsProxyUrl ?? null,
@@ -530,6 +630,8 @@ self.onmessage = async (e) => {
     }
   } else if (d.type === "line" && dc) {
     dc.receive(d.line);
+  } else if (d.type === "binary-call") {
+    startBinaryCall(d);
   } else if (d.type === "set-push-token") {
     // Web Push (docs/agents/web-push.md): the token is shared by every
     // account; a wasm built before the binding answers a clear error.

@@ -634,9 +634,21 @@ do-not-regress rules; dates mark when the lesson was learned.
   smoke test). Pushing tag `cli-vX.Y.Z` on the merged master commit runs
   `velta-cli.yml` (`test`, 4-platform release builds incl. `aarch64-linux-android`
   NDK bionic binary, `publish`) to create GitHub Release `cli-vX.Y.Z` with raw
-  `velta`/`velta-graphics` binaries + `SHA256SUMS.txt` (used by `velta update`,
-  do not rename these assets) plus package files and `SHA256SUMS-packages.txt`
-  from `packages/velta-cli/scripts/build-packages.sh`. Package managers are
+  `velta`/`velta-graphics` binaries + `SHA256SUMS.txt` + its minisign signature
+  `SHA256SUMS.txt.minisig` (used by `velta update`, do not rename these assets)
+  plus package files and `SHA256SUMS-packages.txt`
+  from `packages/velta-cli/scripts/build-packages.sh`. `SHA256SUMS.txt` is
+  signed in `publish` with minisign 0.12 (prehashed Ed25519, checksum-pinned
+  tarball — not minisign 2.x SLH-DSA) using environment secret
+  `CLI_MINISIGN_SECRET_KEY` on GitHub Environment `cli-release` (custom
+  deployment tag policy `cli-v*` only, no branches). Pubkey `SUMS_PUBLIC_KEY`
+  in `update.rs` is compiled into clients and checked by `minisign -R` +
+  `minisign -V -H -Q` (trusted comment `Velta CLI <tag> SHA256SUMS.txt`) before
+  upload; `velta update` verifies signature and that tag-bound trusted comment
+  with `minisign-verify =0.3.0` (`allow_legacy = false`) before parsing sums or fetching
+  the binary and refuses unsigned releases. Key rotation breaks updates from
+  existing binaries; offline backup of the private key is required (GitHub
+  secrets are write-only). Package managers are
   updated by scheduled workflows **inside each package repo** (no cross-repo
   PATs): Homebrew formula `Formula/velta-cli.rb` in `pbuzdin/homebrew-velta`
   (every 20 min, tests `brew install` on macOS ARM and Linux), Scoop bucket

@@ -76,6 +76,46 @@ export class WorkerWasmTransport {
     return this._fileRequest({ type: "write-file", path, bytes }, "written");
   }
 
+  // #799 step 2: binary bodies cross postMessage as transferred Uint8Array
+  // buffers (worker decodes base64 off the main thread under a 32 MiB cap),
+  // never as base64 inside a JSON line on the page. JSON-RPC stays the
+  // contract between the worker and core.
+  httpResponseBytes(accountId, url, timeoutMs = 30000) {
+    return this._binaryRequest({ kind: "http", accountId: Number(accountId), url: String(url), timeoutMs }, timeoutMs)
+      .then((d) => ({
+        bytes: d.bytes instanceof Uint8Array ? d.bytes : new Uint8Array(d.bytes),
+        mimetype: d.mimetype || "",
+      }));
+  }
+
+  webxdcBlobBytes(accountId, msgId, path, timeoutMs = 30000) {
+    return this._binaryRequest({ kind: "webxdc", accountId: Number(accountId), msgId: Number(msgId), path: String(path), timeoutMs }, timeoutMs)
+      .then((d) => (d.bytes instanceof Uint8Array ? d.bytes : new Uint8Array(d.bytes)));
+  }
+
+  _binaryRequest(msg, timeoutMs) {
+    if (!this._worker) return Promise.reject(new Error("worker not booted"));
+    const id = ++this._fileSeq;
+    const ms = Number.isFinite(Number(timeoutMs)) ? Math.min(Math.max(Number(timeoutMs), 1), 120000) : 30000;
+    return new Promise((resolve, reject) => {
+      let timer;
+      const onMsg = (e) => {
+        const d = e.data;
+        if (d.id !== id || (d.type !== "binary-ok" && d.type !== "binary-error")) return;
+        clearTimeout(timer);
+        this._worker.removeEventListener("message", onMsg);
+        if (d.type === "binary-ok") resolve(d);
+        else reject(new Error(d.error || "binary request failed"));
+      };
+      timer = setTimeout(() => {
+        this._worker?.removeEventListener("message", onMsg);
+        reject(new Error("rpc timeout: binary body"));
+      }, ms + 2000);
+      this._worker.addEventListener("message", onMsg);
+      this._worker.postMessage({ ...msg, type: "binary-call", id });
+    });
+  }
+
   // Drop a temp upload once the core has copied it (worker allows only
   // /uploads/<name>).
   removeCoreFile(path) {
