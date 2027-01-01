@@ -354,7 +354,9 @@ Each SMTP attempt on a relay leaves a weight in `velta_smtp_karma`. The last
 Twins: `app/js/relay-pool.js` and KMP `ui/RelayPool.kt` (pure state machine,
 kept behaviorally identical; tests `tests/relay-pool.test.mjs` and KMP
 `RelayPoolTest.kt`). Pool state is per device/account (`velta-relay-pool:`),
-not synced. Pool owns **which transports are warm/enabled**
+not synced. Relay settings states this explicitly (pool choices stay on this
+device and do not sync) so active-set differences across devices are not
+reported as a sync bug. Pool owns **which transports are warm/enabled**
 (`set_transport_enabled`); core owns **SMTP dial order and cooldowns**
 (`velta_karma_sort`, `velta_smtp_cooldown`). Scores are not merged into one
 model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
