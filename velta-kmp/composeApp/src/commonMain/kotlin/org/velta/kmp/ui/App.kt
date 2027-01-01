@@ -3641,7 +3641,7 @@ private fun SmartRelayPoolRow(model: AppModel) {
             )
         }
         Text(
-            L.t("Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device."),
+            L.t("Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Pool choices stay on this device and do not sync — each device can have different active relays."),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 48.dp),

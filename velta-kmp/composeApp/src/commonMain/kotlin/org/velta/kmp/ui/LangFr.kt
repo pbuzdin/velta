@@ -332,7 +332,7 @@ internal object LangFr {
         "Join group" to "Rejoindre le groupe",
         "Join {name} on Velta" to "Rejoins {name} sur Velta",
         "K badge" to "Badge K",
-        "Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device." to "Garde au plus 2 relais actifs et maintient les autres en veille avec bascule automatique et maintien périodique. S'applique à cet appareil.",
+        "Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Pool choices stay on this device and do not sync — each device can have different active relays." to "Garde au plus 2 relais actifs et maintient les autres en veille avec bascule automatique et maintien périodique. Le choix des relais actifs reste sur cet appareil et ne se synchronise pas : chaque appareil peut avoir ses propres relais actifs.",
         "Keep messages arriving" to "Recevoir les messages en continu",
         "Keeping your messages up to date" to "Vos messages restent à jour",
         "Language" to "Langue",

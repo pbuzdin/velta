@@ -332,7 +332,7 @@ internal object LangRu {
         "Join group" to "Вступить в группу",
         "Join {name} on Velta" to "Присоединяйся к «{name}» в Velta",
         "K badge" to "Значок K",
-        "Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device." to "Держит активными не более 2 релеев, а остальные — в резерве с автоматическим переключением и периодической проверкой активности. Действует на этом устройстве.",
+        "Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Pool choices stay on this device and do not sync — each device can have different active relays." to "Держит активными не более 2 релеев, а остальные — в резерве с автоматическим переключением и периодической проверкой активности. Выбор активных релеев остаётся на этом устройстве и не синхронизируется — на других устройствах набор активных релеев может отличаться.",
         "Keep messages arriving" to "Получать сообщения в фоне",
         "Keeping your messages up to date" to "Сообщения обновляются",
         "Language" to "Язык",
