@@ -24262,6 +24262,585 @@ async fn commit_staged_backup(
 """,
     ),
 
+    dict(
+        id="#1193 import BTreeSet for batch msgs_changed (context.rs)",
+        file=r"""core/src/context.rs""",
+        applied=r"""BTreeMap, BTreeSet, HashMap""",
+        anchor=r"""use std::collections::{BTreeMap, HashMap};
+""",
+        where='replace',
+        text=r"""use std::collections::{BTreeMap, BTreeSet, HashMap};
+""",
+    ),
+
+    dict(
+        id="#1193 VeltaFetchBatch msgs_changed field (context.rs)",
+        file=r"""core/src/context.rs""",
+        applied=r"""    msgs_changed: std::sync::Mutex<BTreeSet<u32>>,
+""",
+        anchor=r"""pub(crate) struct VeltaFetchBatch {
+    hold: std::sync::atomic::AtomicBool,
+    any: std::sync::atomic::AtomicBool,
+    /// Last fresh message of each chat in the batch.
+    fresh: std::sync::Mutex<BTreeMap<u32, u32>>,
+}
+""",
+        where='replace',
+        text=r"""pub(crate) struct VeltaFetchBatch {
+    hold: std::sync::atomic::AtomicBool,
+    any: std::sync::atomic::AtomicBool,
+    /// Last fresh message of each chat in the batch.
+    fresh: std::sync::Mutex<BTreeMap<u32, u32>>,
+    /// Chat ids (0 = unknown scope) with MsgsChanged suppressed in the batch (#1193).
+    msgs_changed: std::sync::Mutex<BTreeSet<u32>>,
+}
+""",
+    ),
+
+    dict(
+        id="#1193 velta_note_msgs_changed helper (context.rs)",
+        file=r"""core/src/context.rs""",
+        applied=r"""    pub(crate) fn velta_note_msgs_changed(&self, chat: u32) {
+""",
+        anchor=r"""    pub(crate) fn velta_note_incoming(&self, chat: u32, msg: u32) {
+        let _ = VELTA_FETCH_BATCH.try_with(|batch| {
+            batch
+                .fresh
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .insert(chat, msg);
+        });
+    }
+""",
+        where='replace',
+        text=r"""    pub(crate) fn velta_note_incoming(&self, chat: u32, msg: u32) {
+        let _ = VELTA_FETCH_BATCH.try_with(|batch| {
+            batch
+                .fresh
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .insert(chat, msg);
+        });
+    }
+
+    /// Velta #1193: remember a chat whose MsgsChanged is held so the flush
+    /// emits one coalesced MsgsChanged even without a fresh IncomingMsg.
+    pub(crate) fn velta_note_msgs_changed(&self, chat: u32) {
+        let _ = VELTA_FETCH_BATCH.try_with(|batch| {
+            batch
+                .msgs_changed
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .insert(chat);
+        });
+    }
+""",
+    ),
+
+    dict(
+        id="#1193 flush coalesced MsgsChanged for non-fresh chats (context.rs)",
+        file=r"""core/src/context.rs""",
+        applied=r"""    // Velta #1193: MsgsChanged without a fresh IncomingMsg in this batch
+""",
+        anchor=r"""    pub(crate) fn velta_flush_coalesced_events(&self, batch: &VeltaFetchBatch) {
+        batch.hold.store(false, std::sync::atomic::Ordering::SeqCst);
+        if !batch.any.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let fresh = std::mem::take(&mut *batch.fresh.lock().unwrap_or_else(|err| err.into_inner()));
+        self.emit_event(EventType::ChatlistItemChanged { chat_id: None });
+        for (chat, msg) in fresh {
+            self.emit_incoming_msg(ChatId::new(chat), MsgId::new(msg));
+        }
+    }
+""",
+        where='replace',
+        text=r"""    pub(crate) fn velta_flush_coalesced_events(&self, batch: &VeltaFetchBatch) {
+        batch.hold.store(false, std::sync::atomic::Ordering::SeqCst);
+        if !batch.any.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let fresh = std::mem::take(&mut *batch.fresh.lock().unwrap_or_else(|err| err.into_inner()));
+        let msgs_changed: BTreeSet<u32> = std::mem::take(
+            &mut *batch
+                .msgs_changed
+                .lock()
+                .unwrap_or_else(|err| err.into_inner()),
+        );
+        self.emit_event(EventType::ChatlistItemChanged { chat_id: None });
+        for (chat, msg) in &fresh {
+            self.emit_incoming_msg(ChatId::new(*chat), MsgId::new(*msg));
+        }
+        // Velta #1193: MsgsChanged without a fresh IncomingMsg in this batch
+        // (seen/old history rows, own synced mail, calls, etc.) must still
+        // reach open views — one coalesced event per chat, no chatlist fanout.
+        for chat in msgs_changed {
+            if !fresh.contains_key(&chat) {
+                self.emit_event(EventType::MsgsChanged {
+                    chat_id: ChatId::new(chat),
+                    msg_id: MsgId::new(0),
+                });
+            }
+        }
+    }
+""",
+    ),
+
+    dict(
+        id="#1193 record suppressed chat ids in MsgsChanged emitters (context.rs)",
+        file=r"""core/src/context.rs""",
+        applied=r"""            self.velta_note_msgs_changed(0);
+""",
+        anchor=r"""    pub fn emit_msgs_changed_without_ids(&self) {
+        if self.velta_events_held() {
+            return;
+        }
+        self.emit_event(EventType::MsgsChanged {
+            chat_id: ChatId::new(0),
+            msg_id: MsgId::new(0),
+        });
+    }
+
+    /// Emits a MsgsChanged event with specified chat and message ids
+    ///
+    /// If IDs are unset, [`Self::emit_msgs_changed_without_ids`]
+    /// or [`Self::emit_msgs_changed_without_msg_id`] should be used
+    /// instead of this function.
+    pub fn emit_msgs_changed(&self, chat_id: ChatId, msg_id: MsgId) {
+        if self.velta_events_held() {
+            return;
+        }
+        logged_debug_assert!(
+            self,
+            !chat_id.is_unset(),
+            "emit_msgs_changed: chat_id is unset."
+        );
+        logged_debug_assert!(
+            self,
+            !msg_id.is_unset(),
+            "emit_msgs_changed: msg_id is unset."
+        );
+
+        self.emit_event(EventType::MsgsChanged { chat_id, msg_id });
+        chatlist_events::emit_chatlist_changed(self);
+        chatlist_events::emit_chatlist_item_changed(self, chat_id);
+    }
+
+    /// Emits a MsgsChanged event with specified chat and without message id.
+    pub fn emit_msgs_changed_without_msg_id(&self, chat_id: ChatId) {
+        if self.velta_events_held() {
+            return;
+        }
+        logged_debug_assert!(
+            self,
+            !chat_id.is_unset(),
+            "emit_msgs_changed_without_msg_id: chat_id is unset."
+        );
+
+        self.emit_event(EventType::MsgsChanged {
+            chat_id,
+            msg_id: MsgId::new(0),
+        });
+        chatlist_events::emit_chatlist_changed(self);
+        chatlist_events::emit_chatlist_item_changed(self, chat_id);
+    }
+""",
+        where='replace',
+        text=r"""    pub fn emit_msgs_changed_without_ids(&self) {
+        if self.velta_events_held() {
+            self.velta_note_msgs_changed(0);
+            return;
+        }
+        self.emit_event(EventType::MsgsChanged {
+            chat_id: ChatId::new(0),
+            msg_id: MsgId::new(0),
+        });
+    }
+
+    /// Emits a MsgsChanged event with specified chat and message ids
+    ///
+    /// If IDs are unset, [`Self::emit_msgs_changed_without_ids`]
+    /// or [`Self::emit_msgs_changed_without_msg_id`] should be used
+    /// instead of this function.
+    pub fn emit_msgs_changed(&self, chat_id: ChatId, msg_id: MsgId) {
+        if self.velta_events_held() {
+            self.velta_note_msgs_changed(chat_id.to_u32());
+            return;
+        }
+        logged_debug_assert!(
+            self,
+            !chat_id.is_unset(),
+            "emit_msgs_changed: chat_id is unset."
+        );
+        logged_debug_assert!(
+            self,
+            !msg_id.is_unset(),
+            "emit_msgs_changed: msg_id is unset."
+        );
+
+        self.emit_event(EventType::MsgsChanged { chat_id, msg_id });
+        chatlist_events::emit_chatlist_changed(self);
+        chatlist_events::emit_chatlist_item_changed(self, chat_id);
+    }
+
+    /// Emits a MsgsChanged event with specified chat and without message id.
+    pub fn emit_msgs_changed_without_msg_id(&self, chat_id: ChatId) {
+        if self.velta_events_held() {
+            self.velta_note_msgs_changed(chat_id.to_u32());
+            return;
+        }
+        logged_debug_assert!(
+            self,
+            !chat_id.is_unset(),
+            "emit_msgs_changed_without_msg_id: chat_id is unset."
+        );
+
+        self.emit_event(EventType::MsgsChanged {
+            chat_id,
+            msg_id: MsgId::new(0),
+        });
+        chatlist_events::emit_chatlist_changed(self);
+        chatlist_events::emit_chatlist_item_changed(self, chat_id);
+    }
+""",
+    ),
+
+    dict(
+        id="#1193 coalesce and non-fresh flush regression tests (imap_tests.rs)",
+        file=r"""core/src/imap/imap_tests.rs""",
+        applied=r"""async fn test_velta_fetch_batch_flushes_non_fresh_msgs_changed()""",
+        anchor=r"""/// Velta patch (#480): a multi-message fetch holds per-message events and
+/// flushes one chat-list reload plus the last fresh IncomingMsg of each
+/// chat. Outside a batch nothing is held, a flush repeats nothing, and a
+/// fetch cancelled mid-batch still flushes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_coalesce_fetch_events() {
+    use crate::chat::ChatId;
+    use crate::events::EventType;
+    use crate::message::MsgId;
+
+    let t = TestContext::new_alice().await;
+    let drain = || {
+        let mut out = Vec::new();
+        while let Ok(ev) = t.evtracker.try_recv() {
+            out.push(ev.typ);
+        }
+        out
+    };
+    let incoming = |evs: &[EventType]| -> Vec<(ChatId, MsgId)> {
+        evs.iter()
+            .filter_map(|ev| match ev {
+                EventType::IncomingMsg { chat_id, msg_id } => Some((*chat_id, *msg_id)),
+                _ => None,
+            })
+            .collect()
+    };
+    let msgs_changed = |evs: &[EventType]| -> usize {
+        evs.iter()
+            .filter(|ev| matches!(ev, EventType::MsgsChanged { .. }))
+            .count()
+    };
+    let held = |evs: &[EventType]| -> bool {
+        evs.iter().any(|ev| {
+            matches!(
+                ev,
+                EventType::MsgsChanged { .. }
+                    | EventType::IncomingMsg { .. }
+                    | EventType::ChatlistChanged
+                    | EventType::ChatlistItemChanged { .. }
+            )
+        })
+    };
+
+    // Outside a batch nothing is held.
+    t.emit_msgs_changed(ChatId::new(1), MsgId::new(1));
+    assert_eq!(msgs_changed(&drain()), 1);
+
+    let batch = t.velta_fetch_batch();
+    let guard = crate::imap::VeltaFetchCoalesce {
+        context: &t,
+        batch: batch.clone(),
+    };
+    t.velta_scope_fetch_batch(batch.clone(), async {
+        t.emit_msgs_changed(ChatId::new(1), MsgId::new(2));
+        t.emit_incoming_msg(ChatId::new(2), MsgId::new(4));
+        t.emit_incoming_msg(ChatId::new(4), MsgId::new(5));
+        // The same chat again: only its last fresh message is flushed.
+        t.emit_incoming_msg(ChatId::new(2), MsgId::new(6));
+        assert!(!held(&drain()));
+        t.velta_flush_coalesced_events(&batch);
+        let flushed = drain();
+        assert_eq!(msgs_changed(&flushed), 0);
+        assert_eq!(
+            incoming(&flushed),
+            vec![
+                (ChatId::new(2), MsgId::new(6)),
+                (ChatId::new(4), MsgId::new(5)),
+            ]
+        );
+        assert!(
+            flushed
+                .iter()
+                .any(|ev| matches!(ev, EventType::ChatlistItemChanged { chat_id: None }))
+        );
+    })
+    .await;
+
+    // Events are not held any more, and a second flush emits nothing.
+    t.emit_msgs_changed(ChatId::new(1), MsgId::new(3));
+    assert_eq!(msgs_changed(&drain()), 1);
+    drop(guard);
+    assert!(drain().is_empty());
+
+    // A fetch cancelled mid-batch: the scope is dropped before it finishes,
+    // and the guard still flushes what was held.
+    let batch = t.velta_fetch_batch();
+    let guard = crate::imap::VeltaFetchCoalesce {
+        context: &t,
+        batch: batch.clone(),
+    };
+    let scoped = t.velta_scope_fetch_batch(batch.clone(), async {
+        t.emit_incoming_msg(ChatId::new(7), MsgId::new(9));
+        std::future::pending::<()>().await;
+    });
+    tokio::pin!(scoped);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        std::future::Future::poll(scoped.as_mut(), &mut cx).is_pending(),
+        "a fetch that never finishes stays inside the batch scope"
+    );
+    drop(scoped);
+    assert!(drain().is_empty());
+    drop(guard);
+    let flushed = drain();
+    assert_eq!(incoming(&flushed), vec![(ChatId::new(7), MsgId::new(9))]);
+}
+""",
+        where='replace',
+        text=r"""/// Velta patch (#480, #1193): a multi-message fetch holds per-message events and
+/// flushes one chat-list reload, the last fresh IncomingMsg of each fresh
+/// chat and one coalesced MsgsChanged per chat whose MsgsChanged had no
+/// fresh IncomingMsg. Outside a batch nothing is held, a flush repeats
+/// nothing, and a fetch cancelled mid-batch still flushes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_coalesce_fetch_events() {
+    use crate::chat::ChatId;
+    use crate::events::EventType;
+    use crate::message::MsgId;
+
+    let t = TestContext::new_alice().await;
+    let drain = || {
+        let mut out = Vec::new();
+        while let Ok(ev) = t.evtracker.try_recv() {
+            out.push(ev.typ);
+        }
+        out
+    };
+    let incoming = |evs: &[EventType]| -> Vec<(ChatId, MsgId)> {
+        evs.iter()
+            .filter_map(|ev| match ev {
+                EventType::IncomingMsg { chat_id, msg_id } => Some((*chat_id, *msg_id)),
+                _ => None,
+            })
+            .collect()
+    };
+    let msgs_changed = |evs: &[EventType]| -> usize {
+        evs.iter()
+            .filter(|ev| matches!(ev, EventType::MsgsChanged { .. }))
+            .count()
+    };
+    let held = |evs: &[EventType]| -> bool {
+        evs.iter().any(|ev| {
+            matches!(
+                ev,
+                EventType::MsgsChanged { .. }
+                    | EventType::IncomingMsg { .. }
+                    | EventType::ChatlistChanged
+                    | EventType::ChatlistItemChanged { .. }
+            )
+        })
+    };
+
+    // Outside a batch nothing is held.
+    t.emit_msgs_changed(ChatId::new(1), MsgId::new(1));
+    assert_eq!(msgs_changed(&drain()), 1);
+
+    let batch = t.velta_fetch_batch();
+    let guard = crate::imap::VeltaFetchCoalesce {
+        context: &t,
+        batch: batch.clone(),
+    };
+    t.velta_scope_fetch_batch(batch.clone(), async {
+        t.emit_msgs_changed(ChatId::new(1), MsgId::new(2));
+        t.emit_incoming_msg(ChatId::new(2), MsgId::new(4));
+        t.emit_incoming_msg(ChatId::new(4), MsgId::new(5));
+        // The same chat again: only its last fresh message is flushed.
+        t.emit_incoming_msg(ChatId::new(2), MsgId::new(6));
+        assert!(!held(&drain()));
+        t.velta_flush_coalesced_events(&batch);
+        let flushed = drain();
+        assert_eq!(msgs_changed(&flushed), 1);
+        assert!(flushed.iter().any(|ev| matches!(
+            ev,
+            EventType::MsgsChanged { chat_id, msg_id }
+                if *chat_id == ChatId::new(1) && *msg_id == MsgId::new(0)
+        )));
+        assert_eq!(
+            incoming(&flushed),
+            vec![
+                (ChatId::new(2), MsgId::new(6)),
+                (ChatId::new(4), MsgId::new(5)),
+            ]
+        );
+        assert!(
+            flushed
+                .iter()
+                .any(|ev| matches!(ev, EventType::ChatlistItemChanged { chat_id: None }))
+        );
+    })
+    .await;
+
+    // Events are not held any more, and a second flush emits nothing.
+    t.emit_msgs_changed(ChatId::new(1), MsgId::new(3));
+    assert_eq!(msgs_changed(&drain()), 1);
+    drop(guard);
+    assert!(drain().is_empty());
+
+    // A fetch cancelled mid-batch: the scope is dropped before it finishes,
+    // and the guard still flushes what was held.
+    let batch = t.velta_fetch_batch();
+    let guard = crate::imap::VeltaFetchCoalesce {
+        context: &t,
+        batch: batch.clone(),
+    };
+    let scoped = t.velta_scope_fetch_batch(batch.clone(), async {
+        t.emit_incoming_msg(ChatId::new(7), MsgId::new(9));
+        std::future::pending::<()>().await;
+    });
+    tokio::pin!(scoped);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        std::future::Future::poll(scoped.as_mut(), &mut cx).is_pending(),
+        "a fetch that never finishes stays inside the batch scope"
+    );
+    drop(scoped);
+    assert!(drain().is_empty());
+    drop(guard);
+    let flushed = drain();
+    assert_eq!(incoming(&flushed), vec![(ChatId::new(7), MsgId::new(9))]);
+}
+
+/// Velta patch (#1193): non-fresh / non-important message changes emit
+/// MsgsChanged without IncomingMsg during a fetch. Held MsgsChanged events
+/// must still reach open views at flush (one per chat), never silently drop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_fetch_batch_flushes_non_fresh_msgs_changed() {
+    use crate::chat::ChatId;
+    use crate::events::EventType;
+    use crate::message::MsgId;
+
+    let t = TestContext::new_alice().await;
+    let drain = || {
+        let mut out = Vec::new();
+        while let Ok(ev) = t.evtracker.try_recv() {
+            out.push(ev.typ);
+        }
+        out
+    };
+    let changed_pairs = |evs: &[EventType]| -> Vec<(ChatId, MsgId)> {
+        evs.iter()
+            .filter_map(|ev| match ev {
+                EventType::MsgsChanged { chat_id, msg_id } => Some((*chat_id, *msg_id)),
+                _ => None,
+            })
+            .collect()
+    };
+    let incoming = |evs: &[EventType]| -> Vec<(ChatId, MsgId)> {
+        evs.iter()
+            .filter_map(|ev| match ev {
+                EventType::IncomingMsg { chat_id, msg_id } => Some((*chat_id, *msg_id)),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let batch = t.velta_fetch_batch();
+    let guard = crate::imap::VeltaFetchCoalesce {
+        context: &t,
+        batch: batch.clone(),
+    };
+    t.velta_scope_fetch_batch(batch.clone(), async {
+        t.emit_msgs_changed_without_msg_id(ChatId::new(10));
+        t.emit_msgs_changed_without_msg_id(ChatId::new(10));
+        t.emit_msgs_changed(ChatId::new(11), MsgId::new(101));
+        t.emit_msgs_changed(ChatId::new(11), MsgId::new(102));
+        t.emit_msgs_changed_without_ids();
+        t.emit_msgs_changed(ChatId::new(12), MsgId::new(119));
+        t.emit_incoming_msg(ChatId::new(12), MsgId::new(120));
+        assert!(
+            changed_pairs(&drain()).is_empty(),
+            "events held during batch"
+        );
+        assert!(incoming(&drain()).is_empty());
+        t.velta_flush_coalesced_events(&batch);
+
+        let flushed = drain();
+        let mut pairs = changed_pairs(&flushed);
+        pairs.sort_by_key(|(c, m)| (c.to_u32(), m.to_u32()));
+        assert_eq!(
+            pairs,
+            vec![
+                (ChatId::new(0), MsgId::new(0)),
+                (ChatId::new(10), MsgId::new(0)),
+                (ChatId::new(11), MsgId::new(0)),
+            ]
+        );
+        assert_eq!(incoming(&flushed), vec![(ChatId::new(12), MsgId::new(120))]);
+        assert_eq!(
+            flushed
+                .iter()
+                .filter(|ev| matches!(ev, EventType::ChatlistItemChanged { chat_id: None }))
+                .count(),
+            1
+        );
+        assert!(drain().is_empty());
+        t.velta_flush_coalesced_events(&batch);
+        assert!(drain().is_empty(), "second flush emits nothing");
+    })
+    .await;
+
+    t.emit_msgs_changed(ChatId::new(10), MsgId::new(999));
+    assert_eq!(
+        changed_pairs(&drain()),
+        vec![(ChatId::new(10), MsgId::new(999))]
+    );
+    drop(guard);
+
+    let batch2 = t.velta_fetch_batch();
+    let guard2 = crate::imap::VeltaFetchCoalesce {
+        context: &t,
+        batch: batch2.clone(),
+    };
+    let scoped = t.velta_scope_fetch_batch(batch2.clone(), async {
+        t.emit_msgs_changed_without_msg_id(ChatId::new(20));
+        t.emit_msgs_changed(ChatId::new(20), MsgId::new(201));
+        std::future::pending::<()>().await;
+    });
+    tokio::pin!(scoped);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(scoped.as_mut(), &mut cx).is_pending());
+    drop(scoped);
+    assert!(drain().is_empty());
+    drop(guard2);
+    let flushed2 = drain();
+    assert_eq!(
+        changed_pairs(&flushed2),
+        vec![(ChatId::new(20), MsgId::new(0))]
+    );
+}
+""",
+    ),
+
 ]
 
 
