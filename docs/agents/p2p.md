@@ -168,10 +168,10 @@ Research: https://github.com/pbuzdin/velta/issues/31#issuecomment-5887003522.
     file in a whole-file VLTA, so a newer build unwraps a v2 file found
     inside a v1 or v2 one (name check kept) and re-seals `identity.key`
     first.
-  - Folders (#459): Attach → Send folder… (local chats) — `list_folder_files`
-    (picked-path gate, depth 12, dotfiles skipped) → `folder-zip.js` STORE zip
-    (CRC-32, UTF-8 names, dot segments resolved) → the archive rides the normal
-    send. Received zips offer Extract here: `unzipToMap` validates the central
+  - Folders (#459): Attach → Send folder… (local chats) — `p2p_send_folder`
+    (picked-path gate, depth 12, dotfiles skipped) writes a STORE zip in Rust
+    (`velta-p2p` `zip.rs`; CRC-32, UTF-8 names) straight into the stored copy
+    and streams it like any file. Received zips offer Extract here: `unzipToMap` validates the central
     directory + CRCs and rejects non-STORE entries / path escapes;
     `extract_zip_file` (Rust, streaming, CRC-checked) writes under a user-picked destination with an
     escape-proof join (`<dest>/<base>/<rel>`). The renderer never composes
