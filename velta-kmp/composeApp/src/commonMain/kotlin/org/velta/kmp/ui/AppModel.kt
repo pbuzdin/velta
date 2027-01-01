@@ -4669,6 +4669,12 @@ class AppModel(
     /** Platform-injected: fire the system battery-exemption dialog. */
     var requestBatteryExemption: (() -> Unit)? = null
 
+    /** Platform-injected: open the OEM auto-start / background-power screen. */
+    var openOemBackgroundSettings: (() -> Unit)? = null
+
+    /** Platform-injected: open system App info for a package ("" = Velta). */
+    var openAppDetails: ((String) -> Unit)? = null
+
     /** Platform-injected: is the app exempt from battery optimizations? */
     var batteryCheck: (() -> Boolean?)? = null
 

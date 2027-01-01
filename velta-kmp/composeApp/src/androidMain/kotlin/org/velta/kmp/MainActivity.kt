@@ -21,6 +21,7 @@ import org.velta.kmp.ui.App
 import org.velta.kmp.ui.AppModel
 import org.velta.kmp.ui.L
 import org.velta.kmp.ui.LockPolicy
+import org.velta.kmp.ui.oemBackgroundSettings
 import java.io.File
 
 /**
@@ -382,6 +383,31 @@ class MainActivity : FragmentActivity() {
                     Uri.parse("package:$packageName"),
                 ),
             )
+        }
+        model.openAppDetails = { pkg ->
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${pkg.ifEmpty { packageName }}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            } catch (e: android.content.ActivityNotFoundException) {
+                android.util.Log.w("velta-kmp", "app details unavailable", e)
+            } catch (e: SecurityException) {
+                android.util.Log.w("velta-kmp", "app details blocked", e)
+            }
+        }
+        model.openOemBackgroundSettings = {
+            val opened = oemBackgroundSettings(Build.MANUFACTURER).any { (pkg, cls) ->
+                try {
+                    startActivity(Intent().setClassName(pkg, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                } catch (_: android.content.ActivityNotFoundException) {
+                    false
+                } catch (_: SecurityException) {
+                    false
+                }
+            }
+            if (!opened) model.openAppDetails?.invoke("")
         }
         model.backgroundCapable = true
         model.deviceMaker = Build.MANUFACTURER ?: ""

@@ -56,5 +56,9 @@
   "Sounds": "Звуки",
   "Off mutes message sounds in chats and in notifications": "Выключено: сообщения без звука в чатах и в уведомлениях",
   "Send later is locked. Unlock Velta and try again": "Отправка позже заблокирована. Разблокируйте Velta и повторите",
-  "Open menu": "Открыть меню"
+  "Open menu": "Открыть меню",
+  "{app} may be stopped by battery saver. Set its battery usage to Unrestricted.": "Экономия заряда может останавливать {app}. Установите для него расход батареи «Без ограничений».",
+  "Android restricts Velta in the background. Allow background activity for Velta.": "Android ограничивает Velta в фоне. Разрешите Velta работу в фоне.",
+  "Open {app} settings": "Открыть настройки {app}",
+  "Open phone's background settings": "Открыть настройки фоновой работы телефона"
 }
