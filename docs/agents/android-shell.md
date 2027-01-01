@@ -84,7 +84,11 @@ The network callback and reconnect kicker run only in fallback mode; healthy
 push does not duplicate those checks. A one-shot job watches the six-hour
 push-freshness deadline, then restores periodic fallback when delivery goes
 stale. The page asks for the battery-optimization exemption once and
-remembers the answer because Doze can still suspend networking.
+remembers the answer because Doze can still suspend networking. Pure-JVM
+`gen/android/app/src/test` unit tests (`BackgroundPolicyTest`,
+`P2pMulticastLockLifecycleTest`) run in CI via `tests.yml`
+`tauri-android-unit` (`tools/run-tauri-android-unit-tests.sh`, kotlinc +
+JUnit 4; required `javascript-and-browser` gate needs it).
 
 Notification titles: `bg_notify_incoming` defaults the title to "Velta" and
 replaces it with the chat name via `get_basic_chat_info` — the RPC surface

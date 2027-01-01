@@ -130,8 +130,23 @@ jobs:
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: node scripts/${{ matrix.test }}
 
+  # Pure-JVM tests in gen/android/app/src/test (BackgroundPolicyTest,
+  # P2pMulticastLockLifecycleTest): build-android.yml never runs on PRs and
+  # Gradle's unit-test task would pull the Rust/Tauri Android build.
+  tauri-android-unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Tauri Android JVM unit tests
+        run: bash tools/run-tauri-android-unit-tests.sh
+
   # Preserve the existing required-check context after splitting browser
-  # coverage into parallel jobs. A PR stays blocked until all four jobs pass;
+  # coverage into parallel jobs. A PR stays blocked until all five jobs pass;
   # a browser skip (no app/ or scripts/ changes) counts as passing, but only
   # when the `changes` path filter actually succeeded: if `changes` fails or
   # is cancelled its output is empty, `browser` skips, and without this check
@@ -139,7 +154,7 @@ jobs:
   # skip is accepted on master pushes and manual dispatches.
   javascript-and-browser:
     if: always()
-    needs: [changes, javascript, browser]
+    needs: [changes, javascript, browser, tauri-android-unit]
     runs-on: ubuntu-latest
     steps:
       - name: Require JavaScript and browser suites
@@ -148,8 +163,10 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           JAVASCRIPT: ${{ needs.javascript.result }}
           BROWSER: ${{ needs.browser.result }}
+          TAURI_ANDROID_UNIT: ${{ needs.tauri-android-unit.result }}
         run: |
           [ "$JAVASCRIPT" = success ] || { echo "::error::JavaScript suite: $JAVASCRIPT"; exit 1; }
+          [ "$TAURI_ANDROID_UNIT" = success ] || { echo "::error::Tauri Android unit tests: $TAURI_ANDROID_UNIT"; exit 1; }
           if [ "$CHANGES" != success ]; then
             if [ "$CHANGES" = skipped ] && [ "$EVENT" != pull_request ]; then
               echo "Path filter skipped on $EVENT (expected)."
