@@ -313,7 +313,10 @@ self.addEventListener('fetch', (e) => {
       .catch(() => caches.match('index.html', { ignoreSearch: true }).then((hit) => hit || Response.error())));
     return;
   }
-  e.respondWith(caches.open(VERSION).then((c) => c.match(e.request)).then((hit) => hit || fetch(e.request)));
+  // __velta_retry (importWithRetry): fresh module-map key for the browser,
+  // still served from the precache entry of the bare path.
+  const retrySearch = url.searchParams.has('__velta_retry');
+  e.respondWith(caches.open(VERSION).then((c) => c.match(e.request, { ignoreSearch: retrySearch })).then((hit) => hit || fetch(e.request)));
 });
 // Notification tap (PWA): focus an in-scope client and hand it the chat
 // target; if none exists, open one and stash the click until that page

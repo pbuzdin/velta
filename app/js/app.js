@@ -32,7 +32,7 @@ import { runLanConfirmSend, lanBannerModel, lanNearbySummary } from "./lan-trans
 import { stripTagsToText } from "./html-text.js";
 import { escapeHtml, escapeAttr, buildCategoryChips } from "./components.js";
 import { chatCategoryOf, chatIsUnread, swipeCategoryStep, batteryReactionPlan, chatsInCommon } from "./rpc-core.js";
-import { createLastGood, loadErrorBanner, withTimeout } from "./load-retry.js";
+import { createLastGood, loadErrorBanner, withTimeout, importWithRetry } from "./load-retry.js";
 import { probeLock, unlockInteractive, prfSupported } from "./db-lock.js";
 import { deriveKekPassphrase, deriveKekPrf, prfCreate, prfEval, b64 } from "./db-crypt.js";
 import { fileUrl, setWasmBlobReader, redactMediaUrl } from "./media.js";
@@ -65,14 +65,15 @@ import { dontKillMyAppUrl, makerLabel, shouldAskBattery, rememberBatteryAnswer }
 // Fix 5 (startup): rarely used features load on first use via import().
 // The PWA build precaches the whole dist and Tauri/Android serve app/ as is,
 // so the lazily imported files ship everywhere (tests/lazy-modules.test.mjs).
-const loadQrScan = () => import("./qr-scan.js");
-const loadSettingsTransfer = () => import("./settings-transfer.js");
-const loadWsRelaysModal = () => import("./ws-relays-modal.js");
-const loadScheduledUi = () => import("./scheduled-ui.js");
-const loadIdentityBackup = () => import("./identity-backup.js");
+const lazyImport = (loadBare, rel) => importWithRetry(loadBare, new URL(rel, import.meta.url).href);
+const loadQrScan = () => lazyImport(() => import("./qr-scan.js"), "./qr-scan.js");
+const loadSettingsTransfer = () => lazyImport(() => import("./settings-transfer.js"), "./settings-transfer.js");
+const loadWsRelaysModal = () => lazyImport(() => import("./ws-relays-modal.js"), "./ws-relays-modal.js");
+const loadScheduledUi = () => lazyImport(() => import("./scheduled-ui.js"), "./scheduled-ui.js");
+const loadIdentityBackup = () => lazyImport(() => import("./identity-backup.js"), "./identity-backup.js");
 // Android-only drawer section / PWA-only Web Push: never needed at boot on Tauri.
-const loadPushSettings = () => import("./push-settings.js");
-const loadWebPush = () => import("./web-push.js");
+const loadPushSettings = () => lazyImport(() => import("./push-settings.js"), "./push-settings.js");
+const loadWebPush = () => lazyImport(() => import("./web-push.js"), "./web-push.js");
 const showWsRelaysModal = () => loadWsRelaysModal().then((m) => m.showWsRelaysModal());
 // Boot parse/eval marks stay cheap when debug is off; measures log only
 // with VELTA_DEBUG (localStorage velta-debug=1 or ?debug). Phase times are
@@ -941,7 +942,7 @@ if (!core) {
 }
 bootMark("velta-boot:core");
 // Device-chat language card when the OS speaks ru/fr and the UI does not.
-import("./lang-cards.js").then(lc => lc.maybeAddLangCard(core)).catch(() => {});
+lazyImport(() => import("./lang-cards.js"), "./lang-cards.js").then(lc => lc.maybeAddLangCard(core)).catch(() => {});
 if (core?.transport?.readCoreFile) setWasmBlobReader((path) => core.transport.readCoreFile(path));
 // The core's per-transport Info events (IMAP/DNS/quota/idle chatter) flood
 // the Diagnostics chat within seconds and bury everything useful. Keep
