@@ -5132,11 +5132,13 @@ pub async fn get_chat_history_window(
         }
         let has_older = context
             .sql
-            .exists(
-                "SELECT COUNT(*) FROM msgs WHERE chat_id=?1 AND hidden=0",
+            .query_row_optional(
+                "SELECT 1 FROM msgs WHERE chat_id=?1 AND hidden=0 LIMIT 1",
                 (chat_id,),
+                |_| Ok(()),
             )
-            .await?;
+            .await?
+            .is_some();
         return Ok(ChatHistoryWindow {
             ids: Vec::new(),
             has_older,
@@ -5212,7 +5214,7 @@ async fn history_before(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))
+                AND (timestamp, id) < (?2, ?3)
               ORDER BY timestamp DESC, id DESC
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -5246,7 +5248,7 @@ async fn history_after(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp > ?2 OR (timestamp = ?2 AND id > ?3))
+                AND (timestamp, id) > (?2, ?3)
               ORDER BY timestamp, id
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -5281,7 +5283,7 @@ async fn history_from(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp > ?2 OR (timestamp = ?2 AND id >= ?3))
+                AND (timestamp, id) >= (?2, ?3)
               ORDER BY timestamp, id
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -5294,13 +5296,16 @@ async fn history_from(
     }
     let has_older = context
         .sql
-        .exists(
-            "SELECT COUNT(*) FROM msgs
+        .query_row_optional(
+            "SELECT 1 FROM msgs
               WHERE chat_id=?1 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))",
+                AND (timestamp, id) < (?2, ?3)
+              LIMIT 1",
             (chat_id, ts, id),
+            |_| Ok(()),
         )
-        .await?;
+        .await?
+        .is_some();
     Ok(ChatHistoryWindow {
         ids,
         has_older,
@@ -5316,49 +5321,51 @@ async fn history_around(
     before: usize,
     limit: usize,
 ) -> Result<ChatHistoryWindow> {
-    let idx = context
+    // Window slice from two bounded index seeks around the anchor.
+    // `rows` holds all visible rows a `pageBounds` window can touch; if
+    // `start`/`end` hits the end of `rows`, that side of the chat ends there.
+    let b_take = i64::try_from(before.saturating_add(limit).saturating_add(1)).unwrap_or(i64::MAX);
+    let mut older: Vec<MsgId> = context
         .sql
-        .count(
-            "SELECT COUNT(*) FROM msgs
-              WHERE chat_id=?1 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))",
-            (chat_id, ts, id),
+        .query_map_vec(
+            "SELECT id
+               FROM msgs
+              WHERE chat_id=?1
+                AND hidden=0
+                AND (timestamp, id) < (?2, ?3)
+              ORDER BY timestamp DESC, id DESC
+              LIMIT ?4",
+            (chat_id, ts, id, b_take),
+            |row| Ok(row.get(0)?),
         )
         .await?;
-    let n = context
+    older.reverse();
+    let take = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+    let newer: Vec<MsgId> = context
         .sql
-        .count(
-            "SELECT COUNT(*) FROM msgs WHERE chat_id=?1 AND hidden=0",
-            (chat_id,),
+        .query_map_vec(
+            "SELECT id
+               FROM msgs
+              WHERE chat_id=?1
+                AND hidden=0
+                AND (timestamp, id) >= (?2, ?3)
+              ORDER BY timestamp, id
+              LIMIT ?4",
+            (chat_id, ts, id, take),
+            |row| Ok(row.get(0)?),
         )
         .await?;
-    let end = n.min(idx.saturating_sub(before).saturating_add(limit));
+    let older_len = older.len();
+    let mut rows = older;
+    rows.extend(newer);
+    let start_rel = older_len.saturating_sub(before);
+    let end = start_rel.saturating_add(limit).min(rows.len());
     let start = end.saturating_sub(limit);
-    let ids = if start == end {
-        Vec::new()
-    } else {
-        context
-            .sql
-            .query_map_vec(
-                "SELECT id
-                   FROM msgs
-                  WHERE chat_id=?1
-                    AND hidden=0
-                  ORDER BY timestamp, id
-                  LIMIT ?2 OFFSET ?3",
-                (
-                    chat_id,
-                    i64::try_from(end.saturating_sub(start)).unwrap_or(0),
-                    i64::try_from(start).unwrap_or(0),
-                ),
-                |row| Ok(row.get(0)?),
-            )
-            .await?
-    };
+    let has_newer = end < rows.len();
     Ok(ChatHistoryWindow {
-        ids,
+        ids: rows.into_iter().skip(start).take(limit).collect(),
         has_older: start > 0,
-        has_newer: end < n,
+        has_newer,
     })
 }
 
@@ -5627,6 +5634,130 @@ async fn test_chat_history_window_matches_page_bounds() -> Result<()> {
     assert_eq!(suffix.ids, vec![all[1], all[2]]);
     assert!(suffix.has_older);
     assert!(suffix.has_newer);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_chat_history_window_seek_sweep() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+    for i in 0..40i64 {
+        let ts = 1_700_000_000 + ((i * 7) % 9) * 60;
+        let hidden = i32::from(i % 5 == 0);
+        alice
+            .sql
+            .execute(
+                "INSERT INTO msgs (chat_id, timestamp, hidden, state) VALUES (?1, ?2, ?3, 10)",
+                (chat_id, ts, hidden),
+            )
+            .await?;
+    }
+    let all: Vec<MsgId> = alice
+        .sql
+        .query_map_vec(
+            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0 ORDER BY timestamp, id",
+            (chat_id,),
+            |row| Ok(row.get(0)?),
+        )
+        .await?;
+    let mut candidates: Vec<MsgId> = alice
+        .sql
+        .query_map_vec("SELECT id FROM msgs WHERE chat_id=?1", (chat_id,), |row| {
+            Ok(row.get(0)?)
+        })
+        .await?;
+    assert!(candidates.len() > all.len());
+    candidates.push(MsgId::new(u32::MAX));
+
+    let check = |window: ChatHistoryWindow, expected: (Vec<MsgId>, bool, bool)| {
+        assert_eq!(window.ids, expected.0);
+        assert_eq!(window.has_older, expected.1);
+        assert_eq!(window.has_newer, expected.2);
+    };
+
+    for limit in [1u32, 2, 5, 17] {
+        let limit_usize = usize::try_from(limit).unwrap();
+        for before in [0u32, 1, 3, 16, 40] {
+            let before_usize = usize::try_from(before).unwrap();
+            for &anchor in &candidates {
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        None,
+                        Some(anchor),
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, None, None, Some(anchor), before_usize, limit_usize),
+                );
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        Some(anchor),
+                        None,
+                        None,
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, Some(anchor), None, None, before_usize, limit_usize),
+                );
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        Some(anchor),
+                        None,
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, None, Some(anchor), None, before_usize, limit_usize),
+                );
+                let from_expected = match all.iter().position(|id| *id == anchor) {
+                    Some(idx) => {
+                        let end = (idx + limit_usize).min(all.len());
+                        (all[idx..end].to_vec(), idx > 0, end < all.len())
+                    }
+                    None => history_page_bounds(&all, None, None, None, before_usize, limit_usize),
+                };
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        None,
+                        None,
+                        Some(anchor),
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    from_expected,
+                );
+            }
+        }
+    }
+
+    let mid = all[all.len() / 2];
+    check(
+        get_chat_history_window(&alice, chat_id, None, None, Some(mid), None, 2, 0).await?,
+        history_page_bounds(&all, None, None, Some(mid), 2, 1),
+    );
+    check(
+        get_chat_history_window(&alice, chat_id, None, None, Some(mid), None, 2, u32::MAX).await?,
+        history_page_bounds(&all, None, None, Some(mid), 2, 2000),
+    );
     Ok(())
 }
 
