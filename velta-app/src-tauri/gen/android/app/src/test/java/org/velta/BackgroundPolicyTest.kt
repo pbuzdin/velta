@@ -25,9 +25,15 @@ class BackgroundPolicyTest {
                 selectedDistributor = "org.example.push",
                 optedOut = false,
                 lastEndpoint = now - 60_000,
-                lastPush = 0,
+                lastPush = now - 60_000,
                 registrationFailed = false,
                 now = now,
+            )
+        )
+        // An endpoint receipt alone (no completed push fetch yet) does not disarm fallback.
+        assertTrue(
+            BackgroundPolicy.fallbackEnabled(
+                true, "org.example.push", false, now - 60_000, 0, false, now,
             )
         )
     }

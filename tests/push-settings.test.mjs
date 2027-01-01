@@ -1,7 +1,53 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { parsePushStatus, selectedValue, describePushState, describeRelaySupport, describeLastPush, pushBodyHtml, pushHealthWarning, OFF_VALUE, PUSH_APP_URL } from "../app/js/push-settings.js";
+import { parsePushStatus, selectedValue, describePushState, describeRelaySupport, describeLastPush, pushBodyHtml, pushHealthWarning, wirePushSection, OFF_VALUE, PUSH_APP_URL } from "../app/js/push-settings.js";
+
+test("push warning refreshes when returning from settings and drops listener on detach", async () => {
+  const doc = new EventTarget();
+  doc.hidden = false;
+  const prevDoc = globalThis.document;
+  globalThis.document = doc;
+  try {
+    const body = new EventTarget();
+    body.innerHTML = "";
+    const summary = { textContent: "" };
+    const details = new EventTarget();
+    details.open = true;
+    details.isConnected = true;
+    details.querySelector = sel => (sel === "[data-push-body]" ? body : summary);
+    let exempt = false;
+    let calls = 0;
+    const invoke = async cmd => {
+      assert.equal(cmd, "push_status");
+      calls++;
+      return JSON.stringify({ distributors: [ntfy], saved: ntfy.pkg, savedExempt: exempt });
+    };
+    wirePushSection(details, { invoke, getRelayAddrs: async () => [] });
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(calls, 1);
+    assert.match(body.innerHTML, /data-push-fix/);
+
+    exempt = true;
+    doc.hidden = true;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(calls, 1, "hidden does not repaint");
+    doc.hidden = false;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(calls, 2);
+    assert.doesNotMatch(body.innerHTML, /data-push-fix/);
+
+    details.isConnected = false;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    doc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(calls, 2, "listener removed after drawer detached");
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+});
 
 test("pushHealthWarning: background restriction first, then non-exempt distributor", () => {
   const base = { distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }], saved: "io.heckel.ntfy" };

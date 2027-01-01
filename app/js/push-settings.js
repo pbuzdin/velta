@@ -130,6 +130,15 @@ export function wirePushSection(details, { invoke, getRelayAddrs, openUrl, toast
     if (summary) summary.textContent = t("{label}: {state}", { label: t("Push notifications"), state: t(s.saved ? "on" : "off") });
   };
   details.addEventListener("toggle", () => { if (details.open) paint(); });
+  // Back from Android settings (battery fix button): <details> is still open,
+  // so no toggle fires — re-read status when the page becomes visible again.
+  if (typeof document !== "undefined") {
+    const onVis = () => {
+      if (details.isConnected === false) { document.removeEventListener("visibilitychange", onVis); return; }
+      if (!document.hidden && details.open) paint();
+    };
+    document.addEventListener("visibilitychange", onVis);
+  }
   body.addEventListener("click", e => {
     const fix = e.target.closest?.("[data-push-fix]");
     if (fix) {

@@ -202,9 +202,12 @@ object UnifiedPushBridge {
         out.put("registrationError", failed)
         // The distributor holds the push socket: OEM battery savers (vivo,
         // Xiaomi, ...) kill it unless it is exempt too.
-        if (saved != null) {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-            out.put("savedExempt", pm.isIgnoringBatteryOptimizations(saved))
+        if (!saved.isNullOrEmpty()) {
+            try {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                out.put("savedExempt", pm.isIgnoringBatteryOptimizations(saved))
+            } catch (_: RuntimeException) {
+            }
         }
         if (Build.VERSION.SDK_INT >= 28) {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
