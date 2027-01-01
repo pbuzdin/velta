@@ -44,6 +44,398 @@ UPSTREAM_REPO = "chatmail/core"
 # "core/" (mapped onto --core). Keep ops minimal; one marker per op, and the
 # marker must occur in the op's own `text` (lint-checked).
 PATCHES = [
+    dict(
+        id='#1177 rpc server trace tasks (rpc-server main.rs)',
+        file='core/deltachat-rpc-server/src/main.rs',
+        applied='rpc_trace_on_recv(&trace, &message)',
+        anchor=r"""    // Send task prints JSON responses to stdout.
+    let cancel = main_cancel.clone();
+    let send_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        let _cancel_guard = cancel.clone().drop_guard();
+        loop {
+            let message = tokio::select! {
+                _ = cancel.cancelled() => break,
+                message = out_receiver.next() => match message {
+                    None => break,
+                    Some(message) => serde_json::to_string(&message)?,
+                }
+            };
+            log::trace!("RPC send {message}");
+            println!("{message}");
+        }
+        Ok(())
+    });
+
+    let cancel = main_cancel.clone();
+    let sigterm_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        #[cfg(target_family = "unix")]
+        {
+            let _cancel_guard = cancel.clone().drop_guard();
+            tokio::select! {
+                _ = cancel.cancelled() => (),
+                _ = sigterm.recv() => {
+                    log::info!("got SIGTERM");
+                }
+            }
+        }
+        let _ = cancel;
+        Ok(())
+    });
+
+    // Receiver task reads JSON requests from stdin.
+    let cancel = main_cancel.clone();
+    let recv_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        let _cancel_guard = cancel.clone().drop_guard();
+        let stdin = io::stdin();
+        let mut lines = BufReader::new(stdin).lines();
+
+        loop {
+            let message = tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::signal::ctrl_c() => {
+                    log::info!("got ctrl-c event");
+                    break;
+                }
+                message = lines.next_line() => match message? {
+                    None => {
+                        log::info!("EOF reached on stdin");
+                        break;
+                    }
+                    Some(message) => message,
+                }
+            };
+            log::trace!("RPC recv {message}");
+            let session = session.clone();
+            tokio::spawn(async move {
+                session.handle_incoming(&message).await;
+            });
+        }
+        Ok(())
+    });
+
+""",
+        where='replace',
+        text=r"""    // Payload-free RPC trace state shared by receiver and sender tasks.
+    let rpc_trace = std::sync::Arc::new(RpcTraceState::default());
+
+    // Send task prints JSON responses to stdout.
+    let cancel = main_cancel.clone();
+    let trace = std::sync::Arc::clone(&rpc_trace);
+    let send_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        let _cancel_guard = cancel.clone().drop_guard();
+        loop {
+            let message = tokio::select! {
+                _ = cancel.cancelled() => break,
+                message = out_receiver.next() => match message {
+                    None => break,
+                    Some(message) => serde_json::to_string(&message)?,
+                }
+            };
+            if log::log_enabled!(log::Level::Trace)
+                && let Some(line) = rpc_trace_on_send(&trace, &message)
+            {
+                log::trace!("{line}");
+            }
+            println!("{message}");
+        }
+        Ok(())
+    });
+
+    let cancel = main_cancel.clone();
+    let sigterm_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        #[cfg(target_family = "unix")]
+        {
+            let _cancel_guard = cancel.clone().drop_guard();
+            tokio::select! {
+                _ = cancel.cancelled() => (),
+                _ = sigterm.recv() => {
+                    log::info!("got SIGTERM");
+                }
+            }
+        }
+        let _ = cancel;
+        Ok(())
+    });
+
+    // Receiver task reads JSON requests from stdin.
+    let cancel = main_cancel.clone();
+    let trace = std::sync::Arc::clone(&rpc_trace);
+    let recv_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        let _cancel_guard = cancel.clone().drop_guard();
+        let stdin = io::stdin();
+        let mut lines = BufReader::new(stdin).lines();
+
+        loop {
+            let message = tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::signal::ctrl_c() => {
+                    log::info!("got ctrl-c event");
+                    break;
+                }
+                message = lines.next_line() => match message? {
+                    None => {
+                        log::info!("EOF reached on stdin");
+                        break;
+                    }
+                    Some(message) => message,
+                }
+            };
+            if log::log_enabled!(log::Level::Trace) {
+                rpc_trace_on_recv(&trace, &message);
+            }
+            let session = session.clone();
+            tokio::spawn(async move {
+                session.handle_incoming(&message).await;
+            });
+        }
+        Ok(())
+    });
+
+""",
+    ),
+    dict(
+        id='#1177 rpc trace helpers and tests (rpc-server main.rs)',
+        file='core/deltachat-rpc-server/src/main.rs',
+        applied='fn rpc_trace_on_send(',
+        anchor=r"""    drop(accounts);
+    drop(state);
+    send_task.await??;
+    sigterm_task.await??;
+    recv_task.await??;
+
+    Ok(())
+}
+""",
+        where='after',
+        text=r"""
+const RPC_TRACE_MAX_PENDING: usize = 10_000;
+const RPC_TRACE_MAX_METHOD_CHARS: usize = 64;
+
+#[derive(Debug, Default)]
+struct RpcTraceState {
+    pending: std::sync::Mutex<
+        std::collections::HashMap<serde_json::Value, (String, std::time::Instant)>,
+    >,
+}
+
+fn rpc_trace_clean_method(method: &str) -> String {
+    method.chars().take(RPC_TRACE_MAX_METHOD_CHARS).collect()
+}
+
+/// Records a request's method and start time for completion logging, never its params.
+fn rpc_trace_on_recv(state: &RpcTraceState, raw: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return;
+    };
+    let Some(method) = value.get("method").and_then(|m| m.as_str()) else {
+        return;
+    };
+    let Some(id) = value
+        .get("id")
+        .filter(|id| id.is_number() || id.is_string())
+    else {
+        return;
+    };
+    let Ok(mut pending) = state.pending.lock() else {
+        return;
+    };
+    if pending.len() >= RPC_TRACE_MAX_PENDING {
+        return;
+    }
+    pending.insert(
+        id.clone(),
+        (rpc_trace_clean_method(method), std::time::Instant::now()),
+    );
+}
+
+/// Builds a payload-free completion log line: method, duration and result status.
+///
+/// Error responses log only the numeric code, never `error.message`. Server-initiated
+/// messages log only their method and status. Returns `None` when nothing safe to log.
+fn rpc_trace_on_send(state: &RpcTraceState, raw: &str) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let obj = value.as_object()?;
+
+    if let Some(method) = obj.get("method").and_then(|m| m.as_str()) {
+        let method = rpc_trace_clean_method(method);
+        return Some(format!("RPC method={method:?} status=server_message"));
+    }
+
+    let is_error = obj.get("error").is_some_and(|e| !e.is_null());
+    let code = obj
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(|c| c.as_i64());
+    let id = obj.get("id");
+    let entry = match (id, state.pending.lock()) {
+        (Some(id), Ok(mut pending)) => pending.remove(id),
+        _ => None,
+    };
+    let (method_field, duration_field) = match entry {
+        Some((method, started)) => {
+            let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+            (
+                format!("{method:?}"),
+                format!(" duration_ms={duration_ms:.2}"),
+            )
+        }
+        None => ("\"<untracked>\"".to_string(), String::new()),
+    };
+    match (is_error, code) {
+        (true, Some(code)) => Some(format!(
+            "RPC method={method_field}{duration_field} status=error code={code}"
+        )),
+        (true, None) => Some(format!(
+            "RPC method={method_field}{duration_field} status=error"
+        )),
+        (false, _) => Some(format!(
+            "RPC method={method_field}{duration_field} status=ok"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod rpc_trace_tests {
+    use super::*;
+
+    #[test]
+    fn test_rpc_trace_never_logs_backup_passphrase_or_result_value() {
+        let state = RpcTraceState::default();
+        let pass = "BACKUP_PASSPHRASE_S3CR3T_123";
+        let secret_val = "PRIVATE_CONFIG_VALUE_98765";
+        let req1 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "imex", "params": [1, 0, pass, false]
+        })
+        .to_string();
+        rpc_trace_on_recv(&state, &req1);
+
+        let res1 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "result": { "token": pass }
+        })
+        .to_string();
+        let line = rpc_trace_on_send(&state, &res1).expect("completion line");
+        assert!(line.contains("method=\"imex\""), "{line}");
+        assert!(line.contains("duration_ms="), "{line}");
+        assert!(line.contains("status=ok"), "{line}");
+        assert!(!line.contains(pass) && !line.contains("S3CR3T"), "{line}");
+
+        let req2 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "get_ui_config", "params": [1, "ui.k"]
+        })
+        .to_string();
+        rpc_trace_on_recv(&state, &req2);
+        let res2 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "result": secret_val
+        })
+        .to_string();
+        let line2 = rpc_trace_on_send(&state, &res2).expect("completion line 2");
+        assert!(line2.contains("method=\"get_ui_config\""), "{line2}");
+        assert!(line2.contains("status=ok"), "{line2}");
+        assert!(!line2.contains(secret_val), "{line2}");
+
+        assert!(state.pending.lock().unwrap().is_empty());
+        let dup = rpc_trace_on_send(&state, &res1).expect("untracked line");
+        assert!(dup.contains("<untracked>") && !dup.contains(pass), "{dup}");
+    }
+
+    #[test]
+    fn test_rpc_trace_error_logs_status_and_code_not_message() {
+        let state = RpcTraceState::default();
+        let pw = "SMTP_PASSWORD_zz9SECRET";
+        let req = serde_json::json!({
+            "jsonrpc": "2.0", "id": "str-id-1", "method": "batch_set_config",
+            "params": [1, { "mail_pw": pw }]
+        })
+        .to_string();
+        rpc_trace_on_recv(&state, &req);
+        let res = serde_json::json!({
+            "jsonrpc": "2.0", "id": "str-id-1",
+            "error": { "code": -32602, "message": format!("invalid password {pw}") }
+        })
+        .to_string();
+        let line = rpc_trace_on_send(&state, &res).expect("error line");
+        assert!(line.contains("method=\"batch_set_config\""), "{line}");
+        assert!(line.contains("duration_ms="), "{line}");
+        assert!(line.contains("status=error"), "{line}");
+        assert!(line.contains("-32602"), "{line}");
+        assert!(
+            !line.contains(pw) && !line.contains("invalid password"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn test_rpc_trace_server_messages_and_hostile_input_never_leak() {
+        let state = RpcTraceState::default();
+        let srv = serde_json::json!({
+            "jsonrpc": "2.0", "method": "EventNotification",
+            "params": { "body": "EVENT_SECRET_BODY_42" }
+        })
+        .to_string();
+        let line = rpc_trace_on_send(&state, &srv).expect("server message line");
+        assert!(line.contains("EventNotification"), "{line}");
+        assert!(line.contains("status=server_message"), "{line}");
+        assert!(!line.contains("EVENT_SECRET_BODY_42"), "{line}");
+
+        rpc_trace_on_recv(&state, "not json PASSWORD=raw-secret");
+        assert_eq!(rpc_trace_on_send(&state, "garbage SECRET"), None);
+        assert_eq!(rpc_trace_on_send(&state, "[1,2,3]"), None);
+        assert_eq!(rpc_trace_on_send(&state, "null"), None);
+        assert!(state.pending.lock().unwrap().is_empty());
+
+        rpc_trace_on_recv(
+            &state,
+            &serde_json::json!({"id": [1, 2], "method": "m", "params": []}).to_string(),
+        );
+        assert!(state.pending.lock().unwrap().is_empty());
+
+        let weird_method = "evil\nmethod\r\nforged";
+        rpc_trace_on_recv(
+            &state,
+            &serde_json::json!({"id": 77, "method": weird_method, "params": []}).to_string(),
+        );
+        let line = rpc_trace_on_send(
+            &state,
+            &serde_json::json!({"id": 77, "result": null}).to_string(),
+        )
+        .expect("newline method line");
+        assert!(!line.contains('\n') && !line.contains('\r'), "{line}");
+        assert!(line.contains("\\n"), "escaped newline expected: {line}");
+    }
+
+    #[test]
+    fn test_rpc_trace_pending_map_bounded() {
+        let state = RpcTraceState::default();
+        {
+            let mut pending = state.pending.lock().unwrap();
+            for i in 0..RPC_TRACE_MAX_PENDING {
+                pending.insert(
+                    serde_json::json!(i),
+                    ("filler".to_string(), std::time::Instant::now()),
+                );
+            }
+        }
+        let secret_method = "overflowMethodSECRET";
+        let req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 999999, "method": secret_method, "params": ["secret"]
+        })
+        .to_string();
+        rpc_trace_on_recv(&state, &req);
+        assert_eq!(state.pending.lock().unwrap().len(), RPC_TRACE_MAX_PENDING);
+        let line = rpc_trace_on_send(
+            &state,
+            &serde_json::json!({"id": 999999, "result": "result-secret"}).to_string(),
+        )
+        .expect("overflow untracked line");
+        assert!(
+            !line.contains(secret_method) && !line.contains("result-secret"),
+            "{line}"
+        );
+        assert!(line.contains("status=ok"), "{line}");
+    }
+}
+""",
+    ),
     # ---- VENDORISSUES #7 (animated WebP) RETIRED at core 2.63.0: upstream
     # chatmail/core#8777 (in 2.63.0) keeps animated WebPs byte-exact via the
     # real decoder's has_animation() (avatars still flatten — deliberate).
@@ -2221,7 +2613,7 @@ mod velta_in_memory_key_tests {
     dict(
         id="#22 attachment encryption (core/src/webxdc.rs, hunk 39)",
         file='core/src/webxdc.rs',
-        applied='    Ok(manifest)\n}\n\nasync fn get_blob(archive: &mut BlobZipReader, name: &str) -> Result<Vec<u8>> {\n    let (i, _) =\n        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;\n    let mut reader = archive.reader_with_entry(i).await?;\n',
+        applied='async fn get_blob(archive: &mut BlobZipReader',
         anchor='    Ok(manifest)\n}\n\nasync fn get_blob(archive: &mut SeekZipFileReader<BufReader<File>>, name: &str) -> Result<Vec<u8>> {\n    let (i, _) =\n        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;\n    let mut reader = archive.reader_with_entry(i).await?;\n',
         where="replace",
         text='    Ok(manifest)\n}\n\nasync fn get_blob(archive: &mut BlobZipReader, name: &str) -> Result<Vec<u8>> {\n    let (i, _) =\n        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;\n    let mut reader = archive.reader_with_entry(i).await?;\n',
@@ -5132,11 +5524,13 @@ pub async fn get_chat_history_window(
         }
         let has_older = context
             .sql
-            .exists(
-                "SELECT COUNT(*) FROM msgs WHERE chat_id=?1 AND hidden=0",
+            .query_row_optional(
+                "SELECT 1 FROM msgs WHERE chat_id=?1 AND hidden=0 LIMIT 1",
                 (chat_id,),
+                |_| Ok(()),
             )
-            .await?;
+            .await?
+            .is_some();
         return Ok(ChatHistoryWindow {
             ids: Vec::new(),
             has_older,
@@ -5212,7 +5606,7 @@ async fn history_before(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))
+                AND (timestamp, id) < (?2, ?3)
               ORDER BY timestamp DESC, id DESC
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -5246,7 +5640,7 @@ async fn history_after(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp > ?2 OR (timestamp = ?2 AND id > ?3))
+                AND (timestamp, id) > (?2, ?3)
               ORDER BY timestamp, id
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -5281,7 +5675,7 @@ async fn history_from(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp > ?2 OR (timestamp = ?2 AND id >= ?3))
+                AND (timestamp, id) >= (?2, ?3)
               ORDER BY timestamp, id
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -5294,13 +5688,16 @@ async fn history_from(
     }
     let has_older = context
         .sql
-        .exists(
-            "SELECT COUNT(*) FROM msgs
+        .query_row_optional(
+            "SELECT 1 FROM msgs
               WHERE chat_id=?1 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))",
+                AND (timestamp, id) < (?2, ?3)
+              LIMIT 1",
             (chat_id, ts, id),
+            |_| Ok(()),
         )
-        .await?;
+        .await?
+        .is_some();
     Ok(ChatHistoryWindow {
         ids,
         has_older,
@@ -5316,49 +5713,51 @@ async fn history_around(
     before: usize,
     limit: usize,
 ) -> Result<ChatHistoryWindow> {
-    let idx = context
+    // Window slice from two bounded index seeks around the anchor.
+    // `rows` holds all visible rows a `pageBounds` window can touch; if
+    // `start`/`end` hits the end of `rows`, that side of the chat ends there.
+    let b_take = i64::try_from(before.saturating_add(limit).saturating_add(1)).unwrap_or(i64::MAX);
+    let mut older: Vec<MsgId> = context
         .sql
-        .count(
-            "SELECT COUNT(*) FROM msgs
-              WHERE chat_id=?1 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))",
-            (chat_id, ts, id),
+        .query_map_vec(
+            "SELECT id
+               FROM msgs
+              WHERE chat_id=?1
+                AND hidden=0
+                AND (timestamp, id) < (?2, ?3)
+              ORDER BY timestamp DESC, id DESC
+              LIMIT ?4",
+            (chat_id, ts, id, b_take),
+            |row| Ok(row.get(0)?),
         )
         .await?;
-    let n = context
+    older.reverse();
+    let take = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+    let newer: Vec<MsgId> = context
         .sql
-        .count(
-            "SELECT COUNT(*) FROM msgs WHERE chat_id=?1 AND hidden=0",
-            (chat_id,),
+        .query_map_vec(
+            "SELECT id
+               FROM msgs
+              WHERE chat_id=?1
+                AND hidden=0
+                AND (timestamp, id) >= (?2, ?3)
+              ORDER BY timestamp, id
+              LIMIT ?4",
+            (chat_id, ts, id, take),
+            |row| Ok(row.get(0)?),
         )
         .await?;
-    let end = n.min(idx.saturating_sub(before).saturating_add(limit));
+    let older_len = older.len();
+    let mut rows = older;
+    rows.extend(newer);
+    let start_rel = older_len.saturating_sub(before);
+    let end = start_rel.saturating_add(limit).min(rows.len());
     let start = end.saturating_sub(limit);
-    let ids = if start == end {
-        Vec::new()
-    } else {
-        context
-            .sql
-            .query_map_vec(
-                "SELECT id
-                   FROM msgs
-                  WHERE chat_id=?1
-                    AND hidden=0
-                  ORDER BY timestamp, id
-                  LIMIT ?2 OFFSET ?3",
-                (
-                    chat_id,
-                    i64::try_from(end.saturating_sub(start)).unwrap_or(0),
-                    i64::try_from(start).unwrap_or(0),
-                ),
-                |row| Ok(row.get(0)?),
-            )
-            .await?
-    };
+    let has_newer = end < rows.len();
     Ok(ChatHistoryWindow {
-        ids,
+        ids: rows.into_iter().skip(start).take(limit).collect(),
         has_older: start > 0,
-        has_newer: end < n,
+        has_newer,
     })
 }
 
@@ -5627,6 +6026,130 @@ async fn test_chat_history_window_matches_page_bounds() -> Result<()> {
     assert_eq!(suffix.ids, vec![all[1], all[2]]);
     assert!(suffix.has_older);
     assert!(suffix.has_newer);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_chat_history_window_seek_sweep() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+    for i in 0..40i64 {
+        let ts = 1_700_000_000 + ((i * 7) % 9) * 60;
+        let hidden = i32::from(i % 5 == 0);
+        alice
+            .sql
+            .execute(
+                "INSERT INTO msgs (chat_id, timestamp, hidden, state) VALUES (?1, ?2, ?3, 10)",
+                (chat_id, ts, hidden),
+            )
+            .await?;
+    }
+    let all: Vec<MsgId> = alice
+        .sql
+        .query_map_vec(
+            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0 ORDER BY timestamp, id",
+            (chat_id,),
+            |row| Ok(row.get(0)?),
+        )
+        .await?;
+    let mut candidates: Vec<MsgId> = alice
+        .sql
+        .query_map_vec("SELECT id FROM msgs WHERE chat_id=?1", (chat_id,), |row| {
+            Ok(row.get(0)?)
+        })
+        .await?;
+    assert!(candidates.len() > all.len());
+    candidates.push(MsgId::new(u32::MAX));
+
+    let check = |window: ChatHistoryWindow, expected: (Vec<MsgId>, bool, bool)| {
+        assert_eq!(window.ids, expected.0);
+        assert_eq!(window.has_older, expected.1);
+        assert_eq!(window.has_newer, expected.2);
+    };
+
+    for limit in [1u32, 2, 5, 17] {
+        let limit_usize = usize::try_from(limit).unwrap();
+        for before in [0u32, 1, 3, 16, 40] {
+            let before_usize = usize::try_from(before).unwrap();
+            for &anchor in &candidates {
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        None,
+                        Some(anchor),
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, None, None, Some(anchor), before_usize, limit_usize),
+                );
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        Some(anchor),
+                        None,
+                        None,
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, Some(anchor), None, None, before_usize, limit_usize),
+                );
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        Some(anchor),
+                        None,
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, None, Some(anchor), None, before_usize, limit_usize),
+                );
+                let from_expected = match all.iter().position(|id| *id == anchor) {
+                    Some(idx) => {
+                        let end = (idx + limit_usize).min(all.len());
+                        (all[idx..end].to_vec(), idx > 0, end < all.len())
+                    }
+                    None => history_page_bounds(&all, None, None, None, before_usize, limit_usize),
+                };
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        None,
+                        None,
+                        Some(anchor),
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    from_expected,
+                );
+            }
+        }
+    }
+
+    let mid = all[all.len() / 2];
+    check(
+        get_chat_history_window(&alice, chat_id, None, None, Some(mid), None, 2, 0).await?,
+        history_page_bounds(&all, None, None, Some(mid), 2, 1),
+    );
+    check(
+        get_chat_history_window(&alice, chat_id, None, None, Some(mid), None, 2, u32::MAX).await?,
+        history_page_bounds(&all, None, None, Some(mid), 2, 2000),
+    );
     Ok(())
 }
 
@@ -6741,6 +7264,197 @@ async fn velta_send_trying_relays(
             info!(context, "Trying to connect to transport {transport_id}.");
 """,
     ),
+    dict(
+        id=r"""#1181 cargo-deny scheduled and velta triggers (deny.yml)""",
+        file=r"""core/.github/workflows/deny.yml""",
+        applied=r"""      - '.github/workflows/deny.yml'
+""",
+        anchor=r"""on:
+  pull_request:
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+  push:
+    branches:
+      - main
+
+permissions: {}""",
+        where='replace',
+        text=r"""on:
+  pull_request:
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+      - '.github/workflows/deny.yml'
+  push:
+    branches:
+      - velta
+  schedule:
+    - cron: '37 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read""",
+    ),
+
+    dict(
+        id=r"""#1181 reviewed Iroh advisory exception notes (deny.toml)""",
+        file=r"""core/deny.toml""",
+        applied=r"""    # Iroh transitive exceptions, reviewed 2027-01-01 with cargo-deny 0.22.2.
+""",
+        anchor=r"""    # rustls-webpki v0.102.8
+    # We cannot upgrade to >=0.103.10 because
+    # it is a transitive dependency of iroh 0.35.0
+    # which depends on ^0.102.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0049>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0098>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0099>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0382>
+    "RUSTSEC-2026-0049",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0382",
+
+    # Panic in CRL signature checks.
+    # We do not check CRL and cannot update rustls-webpki 0.102.8 
+    # which is a dependency of iroh 0.35.0.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0104>
+    "RUSTSEC-2026-0104",
+
+    # hickory-proto 0.25.2 unbounded loop in DNSSEC code.
+    # Dependency of iroh 0.35.0, cannot be updated as of 2026-05-02.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0118>
+    "RUSTSEC-2026-0118",
+
+    # hickory-proto 0.25.2 quadratic complexity issue.
+    # Dependency of iroh 0.35.0, cannot be updated as of 2026-05-02.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0119>
+    "RUSTSEC-2026-0119",
+
+    # hickory-proto 0.25.2 panics in SVCB and HTTPS record parsing.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0487>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0489>
+    "RUSTSEC-2026-0487",
+    "RUSTSEC-2026-0489",
+
+    # hickory-proto 0.25.2 incorrect DNSSEC validation
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0504>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0505>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0511> (NSEC)
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0512>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0514>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0530>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0531>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0532> (NSEC3)
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0549>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0550>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0551>
+    "RUSTSEC-2026-0504",
+    "RUSTSEC-2026-0505",
+    "RUSTSEC-2026-0511",
+    "RUSTSEC-2026-0512",
+    "RUSTSEC-2026-0514",
+    "RUSTSEC-2026-0530",
+    "RUSTSEC-2026-0531",
+    "RUSTSEC-2026-0532",
+    "RUSTSEC-2026-0549",
+    "RUSTSEC-2026-0550",
+    "RUSTSEC-2026-0551",
+
+    # hickory-proto 0.25.2 panic (assertion failure) in zone file parser.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0490>
+    "RUSTSEC-2026-0490",
+
+    # hickory-proto 0.25.2 "memory amplification",
+    # passing record number from DNS message to Vec::with_capacity()
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0491>
+    "RUSTSEC-2026-0491",""",
+        where='replace',
+        text=r"""    # Iroh transitive exceptions, reviewed 2027-01-01 with cargo-deny 0.22.2.
+    # Re-review on every iroh / iroh-relay / hickory / rustls-webpki update.
+    # cargo-deny 0.22 error[patched] (fails under -Dwarnings) already breaks CI
+    # once a fix becomes available within a dependency's semver range.
+
+    # rustls-webpki 0.102.8: iroh 0.35.0 and iroh-relay 0.35.0 pin ^0.102.
+    # 0049/0098/0099/0382 fixed only in >=0.103.10 / >=0.103.12 / >=0.103.16
+    # (no 0.102.x releases). rustls 0.23 uses a separate webpki 0.103.16 which
+    # is already patched. Drop once iroh moves to webpki >=0.103.16 (or 0.102 backport).
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0049>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0098>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0099>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0382>
+    "RUSTSEC-2026-0049",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0382",
+
+    # Panic in CRL parsing, fixed only in >=0.103.13 (iroh pins ^0.102).
+    # We also do not check or parse CRLs. Review on iroh or webpki update.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0104>
+    "RUSTSEC-2026-0104",
+
+    # hickory-proto / hickory-resolver 0.25.2: iroh 0.35.0 and iroh-relay 0.35.0
+    # depend on hickory-resolver ^0.25.1 (native targets only). None of the 17
+    # hickory advisories below has a 0.25.x fix; all are fixed or unaffected in
+    # >=0.26.2. Drop the hickory group once iroh uses hickory-resolver >=0.26.2.
+
+    # 0118: NSEC3 closest-encloser loop (patched list empty; unaffected >=0.26.0-beta.1).
+    # In DnssecDnsHandle and needs dnssec-ring/dnssec-aws-lc-rs (not enabled).
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0118>
+    "RUSTSEC-2026-0118",
+
+    # 0119: O(n^2) name compression during message encoding (>=0.26.1), CPU DoS.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0119>
+    "RUSTSEC-2026-0119",
+
+    # 0487/0489: SVCB/HTTPS text (zone-file) parser panics (>=0.26.2).
+    # Resolver wire lookups do not use the zone-file text parser.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0487>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0489>
+    "RUSTSEC-2026-0487",
+    "RUSTSEC-2026-0489",
+
+    # DNSSEC validation bugs in hickory-proto (all below except 0514, which is
+    # hickory-resolver lookup). 0514 fix >=0.26.2; others unaffected >=0.26.0-beta.1.
+    # Review 2027-01-01: cargo tree -e features shows hickory-proto built with only
+    # std/tokio/futures-io (no dnssec-ring or dnssec-aws-lc-rs), so these validators
+    # are unreachable in iroh builds today. Keep until hickory >=0.26.2 so enabling
+    # DNSSEC features later cannot silently ship these bugs.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0504>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0505>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0511>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0512>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0514>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0530>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0531>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0532>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0549>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0550>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0551>
+    "RUSTSEC-2026-0504",
+    "RUSTSEC-2026-0505",
+    "RUSTSEC-2026-0511",
+    "RUSTSEC-2026-0512",
+    "RUSTSEC-2026-0514",
+    "RUSTSEC-2026-0530",
+    "RUSTSEC-2026-0531",
+    "RUSTSEC-2026-0532",
+    "RUSTSEC-2026-0549",
+    "RUSTSEC-2026-0550",
+    "RUSTSEC-2026-0551",
+
+    # 0490: zone-file lexer token >=4096 chars assert panic (>=0.26.2). Zone parser only.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0490>
+    "RUSTSEC-2026-0490",
+
+    # 0491: Vec::with_capacity from DNS header counts on decode (>=0.26.2).
+    # Wire-reachable memory amplification from a small DNS packet; prioritize iroh bump.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0491>
+    "RUSTSEC-2026-0491",""",
+    ),
+
     dict(
         id="#391 clear relay error on connect (smtp.rs)",
         file="core/src/smtp.rs",
@@ -15403,6 +16117,588 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
 """,
     ),
     dict(
+        id=r"""#1183 search_msgs substring index query path (context.rs)""",
+        file=r"""core/src/context.rs""",
+        applied=r"""        // Velta patch (#1183): trigram FTS index inside SQLCipher accelerates
+""",
+        anchor=r"""        let str_like_in_text = format!("%{real_query}%");
+
+        let list = if let Some(chat_id) = chat_id {
+""",
+        where='replace',
+        text=r"""        let str_like_in_text = format!("%{real_query}%");
+
+        // Velta patch (#1183): trigram FTS index inside SQLCipher accelerates
+        // >=3-character literal substrings. Keep the exact LIKE predicate on
+        // msgs so case semantics are identical, keep LIMIT/ordering unchanged,
+        // and fall back to the legacy scan if the index is unavailable.
+        let use_substring_index =
+            real_query.chars().count() >= 3 && !real_query.contains(['%', '_']);
+        if use_substring_index {
+            let indexed = if let Some(chat_id) = chat_id {
+                self.sql
+                    .query_map_vec(
+                        "SELECT m.id AS id
+                     FROM msgs_velta_search_fts f
+                     JOIN msgs m ON m.id = f.rowid
+                     LEFT JOIN contacts ct
+                            ON m.from_id=ct.id
+                     WHERE f.txt LIKE ?
+                       AND m.chat_id=?
+                       AND m.hidden=0
+                       AND ct.blocked=0
+                       AND IFNULL(m.txt_normalized, m.txt) LIKE ?
+                     ORDER BY m.timestamp,m.id;",
+                        (str_like_in_text.clone(), chat_id, str_like_in_text.clone()),
+                        |row| {
+                            let msg_id: MsgId = row.get("id")?;
+                            Ok(msg_id)
+                        },
+                    )
+                    .await
+            } else {
+                self.sql
+                    .query_map_vec(
+                        "SELECT m.id AS id
+                     FROM msgs_velta_search_fts f
+                     JOIN msgs m ON m.id = f.rowid
+                     LEFT JOIN contacts ct
+                            ON m.from_id=ct.id
+                     LEFT JOIN chats c
+                            ON m.chat_id=c.id
+                     WHERE f.txt LIKE ?
+                       AND m.chat_id>9
+                       AND m.hidden=0
+                       AND c.blocked!=1
+                       AND ct.blocked=0
+                       AND IFNULL(m.txt_normalized, m.txt) LIKE ?
+                     ORDER BY m.id DESC LIMIT 1000",
+                        (str_like_in_text.clone(), str_like_in_text.clone()),
+                        |row| {
+                            let msg_id: MsgId = row.get("id")?;
+                            Ok(msg_id)
+                        },
+                    )
+                    .await
+            };
+            if let Ok(list) = indexed {
+                return Ok(list);
+            }
+        }
+
+        let list = if let Some(chat_id) = chat_id {
+""",
+    ),
+
+    dict(
+        id=r"""#1183 search trigram FTS index DDL and backfill (migrations.rs)""",
+        file=r"""core/src/sql/migrations.rs""",
+        applied=r"""    // Velta patch (#1183): trigram substring index for search_msgs inside the
+""",
+        anchor=r"""    let new_version = sql
+        .get_raw_config_int(VERSION_CFG)
+""",
+        where='before',
+        text=r"""    // Velta patch (#1183): trigram substring index for search_msgs inside the
+    // (SQLCipher-encrypted) database. No dbversion step, like #683 above.
+    // One-time transactional backfill guarded by a config marker AND presence
+    // of all FTS shadow tables (handles fresh, legacy, or partially copied
+    // databases; migrations also run after backup import).
+    let search_idx_ready: Option<String> = sql
+        .query_get_value(
+            "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v1'
+             AND (SELECT COUNT(*) FROM sqlite_master WHERE name IN (
+                 'msgs_velta_search_fts', 'msgs_velta_search_fts_content',
+                 'msgs_velta_search_fts_data', 'msgs_velta_search_fts_idx',
+                 'msgs_velta_search_fts_docsize', 'msgs_velta_search_fts_config'
+             )) = 6",
+            (),
+        )
+        .await?;
+    if search_idx_ready.as_deref() != Some("1") {
+        sql.transaction(|transaction| {
+            transaction.execute_batch(
+                "DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
+                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
+                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_content;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_data;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_idx;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_docsize;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_config;
+                 CREATE VIRTUAL TABLE msgs_velta_search_fts
+                     USING fts5(txt, tokenize='trigram case_sensitive 0');
+                 CREATE TRIGGER msgs_velta_search_fts_ai AFTER INSERT ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = new.id;
+                     INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
+                 END;
+                 CREATE TRIGGER msgs_velta_search_fts_ad AFTER DELETE ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+                 END;
+                 CREATE TRIGGER msgs_velta_search_fts_au AFTER UPDATE OF txt, txt_normalized ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+                     INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
+                 END;
+                 INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     SELECT id, IFNULL(txt_normalized, txt) FROM msgs;
+                 INSERT OR REPLACE INTO config(keyname, value)
+                     VALUES ('velta_msgs_search_idx_v1', '1');",
+            )?;
+            Ok(())
+        })
+        .await?;
+    }
+    // sql.import() runs VACUUM + sqlcipher_export on one pooled connection, which
+    // resets/collides schema_version cookies; other pooled connections can keep a
+    // stale schema cache where virtual tables are not connected. Bump the cookie
+    // outside a transaction so every pooled connection reloads schema on next use.
+    sql.call_write(|conn| {
+        let cur: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+        conn.pragma_update(
+            None,
+            "schema_version",
+            (cur % 1_000_000_000) + 1_000_000_000,
+        )?;
+        Ok(())
+    })
+    .await?;
+
+""",
+    ),
+
+    dict(
+        id=r"""#1183 search substring index tests and 1M benchmark (context_tests.rs)""",
+        file=r"""core/src/context/context_tests.rs""",
+        applied=r"""async fn reference_search_msgs(
+""",
+        anchor=r"""    let device_chat_id = ChatId::get_for_contact(&alice, ContactId::DEVICE).await?;
+    let res = alice.search_msgs(Some(device_chat_id), "foo").await?;
+    assert_eq!(res.len(), 1001);
+
+    Ok(())
+}
+""",
+        where='replace',
+        text=r"""    let device_chat_id = ChatId::get_for_contact(&alice, ContactId::DEVICE).await?;
+    let res = alice.search_msgs(Some(device_chat_id), "foo").await?;
+    assert_eq!(res.len(), 1001);
+
+    Ok(())
+}
+
+async fn reference_search_msgs(
+    t: &Context,
+    chat_id: Option<ChatId>,
+    query: &str,
+) -> Result<Vec<MsgId>> {
+    let real_query = query.trim().to_lowercase();
+    if real_query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let str_like_in_text = format!("%{real_query}%");
+    if let Some(chat_id) = chat_id {
+        t.sql
+            .query_map_vec(
+                "SELECT m.id AS id
+                 FROM msgs m
+                 LEFT JOIN contacts ct ON m.from_id=ct.id
+                 WHERE m.chat_id=? AND m.hidden=0 AND ct.blocked=0
+                   AND IFNULL(txt_normalized, txt) LIKE ?
+                 ORDER BY m.timestamp,m.id;",
+                (chat_id, str_like_in_text),
+                |row| Ok(row.get("id")?),
+            )
+            .await
+    } else {
+        t.sql
+            .query_map_vec(
+                "SELECT m.id AS id
+                 FROM msgs m
+                 LEFT JOIN contacts ct ON m.from_id=ct.id
+                 LEFT JOIN chats c ON m.chat_id=c.id
+                 WHERE m.chat_id>9 AND m.hidden=0 AND c.blocked!=1 AND ct.blocked=0
+                   AND IFNULL(txt_normalized, txt) LIKE ?
+                 ORDER BY m.id DESC LIMIT 1000",
+                (str_like_in_text,),
+                |row| Ok(row.get("id")?),
+            )
+            .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_search_msgs_substring_index_equivalence() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+
+    let texts = [
+        "alpha RareSubstrXYZ beta",
+        "RAREsubstrxyz uppercase mid",
+        "Δ-Chat κρυφή λέξη",
+        "δ-chat κρυφή εδώ",
+        "日本語のテキスト部分一致",
+        "😀😃😄emoji sequence",
+        "quote \"star* colon: NEAR (paren) OR and",
+        "100% sure_under_score literal",
+        "short ab ab",
+        "",
+    ];
+    for txt in texts {
+        alice.send_text(chat_id, txt).await;
+    }
+
+    let queries = [
+        "RareSubstrXYZ",
+        "raresubstrxyz",
+        "RARESUBSTRXYZ",
+        "substr",
+        "κρυφή",
+        "Δ-Chat",
+        "δ-chat",
+        "Δ-CHAT",
+        "日本語",
+        "本語の",
+        "😀😃😄",
+        "😃😄",
+        "\"star",
+        "NEAR (",
+        "OR and",
+        "100%",
+        "under_score",
+        "%substr%",
+        "a_b",
+        "ab",
+        "ob",
+        "",
+        "   ",
+        "  substr  ",
+        "zzzz-not-found-needle",
+    ];
+    for q in queries {
+        for cid in [None, Some(chat_id)] {
+            let got = alice.search_msgs(cid, q).await?;
+            let want = reference_search_msgs(&alice, cid, q).await?;
+            assert_eq!(got, want, "query {q:?} chat {cid:?}");
+        }
+    }
+
+    // LIMIT 1000 applies after FTS filter, returning newest IDs in order.
+    alice.sql.transaction(|tx| {
+        for i in 0..1050i64 {
+            let txt = format!("limitneedlexyz row {i}");
+            tx.execute(
+                "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param) VALUES (?, 1, 1, ?, 10, 24, ?, ?, '')",
+                (chat_id, i, txt, format!("limit-rfc-{i}@example.org")),
+            )?;
+        }
+        Ok(())
+    }).await?;
+    for cid in [None, Some(chat_id)] {
+        assert_eq!(
+            alice.search_msgs(cid, "limitneedlexyz").await?,
+            reference_search_msgs(&alice, cid, "limitneedlexyz").await?
+        );
+    }
+    assert_eq!(alice.search_msgs(None, "limitneedlexyz").await?.len(), 1000);
+
+    // UPDATE keeps index in sync.
+    let target = alice
+        .send_text(chat_id, "beforeeditword content")
+        .await
+        .sender_msg_id;
+    alice
+        .sql
+        .execute(
+            "UPDATE msgs SET txt=?, txt_normalized=? WHERE id=?",
+            (
+                "aftereditword content",
+                crate::tools::normalize_text("aftereditword content"),
+                target,
+            ),
+        )
+        .await?;
+    assert_eq!(
+        alice.search_msgs(None, "aftereditword").await?,
+        vec![target]
+    );
+    assert!(alice.search_msgs(None, "beforeeditword").await?.is_empty());
+
+    // INSERT OR REPLACE with changed text does not leave stale or duplicate rows.
+    alice
+        .sql
+        .execute(
+            "INSERT OR REPLACE INTO msgs (id, chat_id, from_id, to_id, timestamp, type, state, txt, txt_normalized, rfc724_mid, param)
+             SELECT id, chat_id, from_id, to_id, timestamp, type, state, 'replaceword99 xyz', NULL, rfc724_mid, param
+             FROM msgs WHERE id=?",
+            (target,),
+        )
+        .await?;
+    assert_eq!(
+        alice.search_msgs(None, "replaceword99").await?,
+        vec![target]
+    );
+    assert!(alice.search_msgs(None, "aftereditword").await?.is_empty());
+
+    // DELETE removes from index.
+    alice
+        .sql
+        .execute("DELETE FROM msgs WHERE id=?", (target,))
+        .await?;
+    assert!(alice.search_msgs(None, "replaceword99").await?.is_empty());
+
+    // Backfill rebuild when marker is missing (legacy / imported DB).
+    alice
+        .sql
+        .execute("DELETE FROM msgs_velta_search_fts", ())
+        .await?;
+    alice
+        .sql
+        .execute(
+            "UPDATE config SET value='0' WHERE keyname='velta_msgs_search_idx_v1'",
+            (),
+        )
+        .await?;
+    assert!(alice.search_msgs(None, "日本語").await?.is_empty());
+    alice.sql.run_migrations(&alice).await?;
+    assert_eq!(
+        alice.search_msgs(None, "日本語").await?,
+        reference_search_msgs(&alice, None, "日本語").await?
+    );
+    assert!(!alice.search_msgs(None, "日本語").await?.is_empty());
+
+    // EXPLAIN QUERY PLAN drives from FTS index, not a full msgs scan.
+    let plan: Vec<String> = alice
+        .sql
+        .query_map_vec(
+            "EXPLAIN QUERY PLAN
+             SELECT m.id AS id
+             FROM msgs_velta_search_fts f
+             JOIN msgs m ON m.id = f.rowid
+             WHERE f.txt LIKE '%zzzzneedle%' AND m.chat_id>9
+             ORDER BY m.id DESC LIMIT 1000",
+            (),
+            |row| Ok(row.get(3)?),
+        )
+        .await?;
+    let joined = plan.join("\n");
+    assert!(joined.contains("VIRTUAL TABLE INDEX"), "plan: {joined}");
+    assert!(joined.contains("INTEGER PRIMARY KEY"), "plan: {joined}");
+    assert!(!joined.contains("SCAN m"), "plan: {joined}");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(deprecated)]
+async fn test_search_msgs_substring_index_sqlcipher_at_rest_and_backup() -> Result<()> {
+    let dir = tempdir()?;
+    let dbfile = dir.path().join("db.sqlite");
+    let needle = "supersecretsearchphrase99";
+
+    let context = ContextBuilder::new(dbfile.clone())
+        .with_id(1)
+        .build()
+        .await
+        .context("failed to create context")?;
+    assert!(context.open("search-enc-pass".to_string()).await?);
+    let mut m = Message::new_text(needle.to_string());
+    add_device_msg(&context, None, Some(&mut m)).await?;
+    assert_eq!(context.search_msgs(None, needle).await?.len(), 1);
+    context.sql.close().await;
+    drop(context);
+
+    let raw = std::fs::read(&dbfile)?;
+    assert!(
+        !raw.starts_with(b"SQLite format 3"),
+        "database file is not SQLCipher-encrypted"
+    );
+    assert!(
+        !raw.windows(needle.len()).any(|w| w == needle.as_bytes()),
+        "plaintext needle leaked in raw SQLCipher file"
+    );
+    let walfile = Context::derive_walfile(&dbfile);
+    if walfile.exists() {
+        let wal = std::fs::read(&walfile)?;
+        assert!(!wal.windows(needle.len()).any(|w| w == needle.as_bytes()));
+    }
+
+    // Reopen: marker skips rebuild, index and triggers stay live.
+    let context2 = ContextBuilder::new(dbfile.clone())
+        .with_id(2)
+        .build()
+        .await
+        .context("failed to reopen context")?;
+    assert!(context2.open("search-enc-pass".to_string()).await?);
+    assert_eq!(context2.search_msgs(None, needle).await?.len(), 1);
+    let mut m2 = Message::new_text("secondreopenneedle42".to_string());
+    add_device_msg(&context2, None, Some(&mut m2)).await?;
+    assert_eq!(
+        context2
+            .search_msgs(None, "secondreopenneedle42")
+            .await?
+            .len(),
+        1
+    );
+
+    // Standard backup export/import keeps a working index.
+    let mut tcm = TestContextManager::new();
+    let src = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = src.create_chat_id(&bob).await;
+    let mut sm = Message::new_text("backupindexedneedle123".to_string());
+    send_msg(&src, chat_id, &mut sm).await?;
+    let bdir = tempdir()?;
+    crate::imex::imex(
+        &src,
+        crate::imex::ImexMode::ExportBackup,
+        bdir.path(),
+        Some("backup-pass".into()),
+    )
+    .await?;
+    let bfile = crate::imex::has_backup(&src, bdir.path()).await?;
+    let dst = tcm.unconfigured().await;
+    crate::imex::imex(
+        &dst,
+        crate::imex::ImexMode::ImportBackup,
+        std::path::Path::new(&bfile),
+        Some("backup-pass".into()),
+    )
+    .await?;
+    // Exercise all pooled connections concurrently without reopening the pool.
+    let concurrent: Vec<Result<Vec<MsgId>>> =
+        futures::future::join_all((0..16).map(|_| dst.search_msgs(None, "backupindexedneedle123")))
+            .await;
+    for r in concurrent {
+        assert_eq!(r?.len(), 1);
+    }
+    let fts_hits: i64 = dst
+        .sql
+        .query_get_value(
+            "SELECT COUNT(*) FROM msgs_velta_search_fts WHERE txt LIKE '%backupindexedneedle123%'",
+            (),
+        )
+        .await?
+        .unwrap_or(0);
+    assert_eq!(fts_hits, 1, "FTS index must be populated on imported DB");
+    let mut dm = Message::new_text("postimportneedle777".to_string());
+    add_device_msg(&dst, None, Some(&mut dm)).await?;
+    assert_eq!(dst.search_msgs(None, "postimportneedle777").await?.len(), 1);
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn bench_search_msgs_substring_index_1m() -> Result<()> {
+    use std::time::Instant;
+
+    let t = TestContext::new().await;
+    // chat_id for self may be <= 9? Create normal chat via create_group or contact.
+    let chat_id = crate::chat::create_group(&t, "BenchChat").await?;
+
+    let batch = 10_000usize;
+    let total = 1_000_000usize;
+    for start in (0..total).step_by(batch) {
+        let s = start as i64;
+        t.sql
+            .transaction(|transaction| {
+                for k in 0..batch as i64 {
+                    let i = s + k;
+                    let txt = format!("message number {i} body content filler text");
+                    transaction.execute(
+                        "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param)
+                         VALUES (?, 1, 1, ?, 10, 24, ?, ?, '')",
+                        (chat_id, i, txt, format!("rfc-{i}@example.org")),
+                    )?;
+                }
+                Ok(())
+            })
+            .await?;
+    }
+
+    // Baseline legacy SQL vs indexed search_msgs.
+    let legacy_sql = "SELECT m.id AS id
+         FROM msgs m
+         LEFT JOIN contacts ct ON m.from_id=ct.id
+         LEFT JOIN chats c ON m.chat_id=c.id
+         WHERE m.chat_id>9 AND m.hidden=0 AND c.blocked!=1 AND ct.blocked=0
+           AND IFNULL(txt_normalized, txt) LIKE ?
+         ORDER BY m.id DESC LIMIT 1000";
+
+    let mut legacy_ms = Vec::new();
+    let mut indexed_ms = Vec::new();
+    for round in 0..17 {
+        let q = format!("zzzero-match-needle-{round}");
+        let pattern = format!("%{q}%");
+        let t0 = Instant::now();
+        let legacy: Vec<MsgId> = t
+            .sql
+            .query_map_vec(legacy_sql, (pattern.clone(),), |row| Ok(row.get("id")?))
+            .await?;
+        let dt_legacy = t0.elapsed();
+        assert!(legacy.is_empty());
+
+        let t1 = Instant::now();
+        let indexed = t.search_msgs(None, &q).await?;
+        let dt_indexed = t1.elapsed();
+        assert!(indexed.is_empty());
+        if round >= 2 {
+            legacy_ms.push(dt_legacy.as_secs_f64() * 1000.0);
+            indexed_ms.push(dt_indexed.as_secs_f64() * 1000.0);
+        }
+    }
+    legacy_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    indexed_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!(
+        "1M zero-match median legacy={:.2} ms indexed={:.3} ms (legacy_min={:.2} indexed_min={:.3})",
+        legacy_ms[legacy_ms.len() / 2],
+        indexed_ms[indexed_ms.len() / 2],
+        legacy_ms[0],
+        indexed_ms[0]
+    );
+
+    // Also selective rare hit benchmark (1 match).
+    t.sql
+        .execute(
+            "UPDATE msgs SET txt='needleunicornxyz42 in body' WHERE id=500000",
+            (),
+        )
+        .await?;
+    let mut sel_ms = Vec::new();
+    let mut sel_legacy_ms = Vec::new();
+    for _ in 0..10 {
+        let t0 = Instant::now();
+        let r = t.search_msgs(None, "needleunicornxyz42").await?;
+        sel_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(r.len(), 1);
+        let t1 = Instant::now();
+        let lr: Vec<MsgId> = t
+            .sql
+            .query_map_vec(legacy_sql, ("%needleunicornxyz42%".to_string(),), |row| {
+                Ok(row.get("id")?)
+            })
+            .await?;
+        sel_legacy_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(lr, r);
+    }
+    sel_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    sel_legacy_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!(
+        "1M selective 1-hit median legacy={:.2} ms indexed={:.3} ms",
+        sel_legacy_ms[sel_legacy_ms.len() / 2],
+        sel_ms[sel_ms.len() / 2]
+    );
+    Ok(())
+}
+""",
+    ),
+
+    dict(
         id="#852 reaction note helpers & Reactions.notes_by_contact (reaction.rs)",
         file="core/src/reaction.rs",
         applied="pub const MAX_REACTION_NOTE_CHARS: usize = 160;",
@@ -19566,6 +20862,552 @@ num_cpus = "1.17"
         Ok(())
     }
 }""",
+    ),
+    dict(
+        id="#1186 webxdc get_blob bounded read and entry caps (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="const MAX_WEBXDC_BLOB_BYTES: usize",
+        anchor="""async fn get_blob(archive: &mut BlobZipReader, name: &str) -> Result<Vec<u8>> {
+    let (i, _) =
+        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;
+    let mut reader = archive.reader_with_entry(i).await?;
+    let mut buf = Vec::new();
+    reader.read_to_end_checked(&mut buf).await?;
+    Ok(buf)
+}
+
+""",
+        where="replace",
+        text="""// #1186: hard caps on decompressed entry sizes read into memory before base64
+// encoding (read_to_end_checked is unbounded read_to_end + CRC32).
+const MAX_WEBXDC_BLOB_BYTES: usize = 32 * 1024 * 1024;
+const MAX_WEBXDC_MANIFEST_BYTES: usize = 1024 * 1024;
+
+async fn get_blob(archive: &mut BlobZipReader, name: &str, max_bytes: usize) -> Result<Vec<u8>> {
+    let (i, _) =
+        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;
+    let mut reader = archive.reader_with_entry(i).await?;
+    let expected_crc = reader.entry().crc32();
+    let mut buf = Vec::new();
+    {
+        let limit = u64::try_from(max_bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let mut limited = futures_lite::io::AsyncReadExt::take(&mut reader, limit);
+        futures_lite::io::AsyncReadExt::read_to_end(&mut limited, &mut buf).await?;
+    }
+    ensure!(
+        buf.len() <= max_bytes,
+        "webxdc entry {name} exceeds {max_bytes} byte limit"
+    );
+    ensure!(
+        reader.compute_hash() == expected_crc,
+        "webxdc entry {name} CRC32 check failed"
+    );
+    Ok(buf)
+}
+
+""",
+    ),
+    dict(
+        id="#1186 get_webxdc_blob passes blob cap (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="get_blob(&mut archive, name, MAX_WEBXDC_BLOB_BYTES)",
+        anchor="""    pub async fn get_webxdc_blob(&self, context: &Context, name: &str) -> Result<Vec<u8>> {
+        ensure!(self.viewtype == Viewtype::Webxdc, "No webxdc instance.");
+
+        if name == WEBXDC_DEFAULT_ICON {
+            return Ok(webxdc_default_icon_vec());
+        }
+
+        // ignore first slash.
+        // this way, files can be accessed absolutely (`/index.html`) as well as relatively (`index.html`)
+        let name = if name.starts_with('/') {
+            name.split_at(1).1
+        } else {
+            name
+        };
+
+        let mut archive = self.get_webxdc_archive(context).await?;
+
+        if name == "index.html"
+            && let Ok(bytes) = get_blob(&mut archive, "manifest.toml").await
+            && let Ok(manifest) = parse_webxdc_manifest(&bytes)
+            && let Some(min_api) = manifest.min_api
+            && min_api > WEBXDC_API_VERSION
+        {
+            return Ok(Vec::from(
+                "<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.",
+            ));
+        }
+
+        let blob = get_blob(&mut archive, name).await?;
+        if name == "icon.png" || name == "icon.jpg" {
+            let image_reader = ImageReader::new(Cursor::new(&blob))
+                .with_guessed_format()
+                .context("Reading from Cursor must never fail")?;
+            match image_reader.format() {
+                None => {
+                    warn!(context, "Unable to determine image format.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+                Some(ImageFormat::Png) | Some(ImageFormat::Jpeg) => {
+                    // We accept PNG named icon.jpg and JPEG named icon.png
+                    // to avoid incompatibilities, but no unexpected formats like GIF.
+                }
+                Some(format) => {
+                    warn!(context, "Unexpected icon format {format:?}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+            match image_reader.into_dimensions() {
+                Ok((width, height)) => {
+                    if width > 4096 || height > 4096 {
+                        warn!(context, "Icon is too large.");
+                        return Ok(webxdc_default_icon_vec());
+                    }
+                }
+                Err(err) => {
+                    warn!(context, "Failed to determine icon dimensions: {err:#}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+        }
+        Ok(blob)
+    }
+
+""",
+        where="replace",
+        text="""    pub async fn get_webxdc_blob(&self, context: &Context, name: &str) -> Result<Vec<u8>> {
+        ensure!(self.viewtype == Viewtype::Webxdc, "No webxdc instance.");
+
+        if name == WEBXDC_DEFAULT_ICON {
+            return Ok(webxdc_default_icon_vec());
+        }
+
+        // ignore first slash.
+        // this way, files can be accessed absolutely (`/index.html`) as well as relatively (`index.html`)
+        let name = if name.starts_with('/') {
+            name.split_at(1).1
+        } else {
+            name
+        };
+
+        let mut archive = self.get_webxdc_archive(context).await?;
+
+        if name == "index.html"
+            && let Ok(bytes) =
+                get_blob(&mut archive, "manifest.toml", MAX_WEBXDC_MANIFEST_BYTES).await
+            && let Ok(manifest) = parse_webxdc_manifest(&bytes)
+            && let Some(min_api) = manifest.min_api
+            && min_api > WEBXDC_API_VERSION
+        {
+            return Ok(Vec::from(
+                "<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.",
+            ));
+        }
+
+        let blob = get_blob(&mut archive, name, MAX_WEBXDC_BLOB_BYTES).await?;
+        if name == "icon.png" || name == "icon.jpg" {
+            let image_reader = ImageReader::new(Cursor::new(&blob))
+                .with_guessed_format()
+                .context("Reading from Cursor must never fail")?;
+            match image_reader.format() {
+                None => {
+                    warn!(context, "Unable to determine image format.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+                Some(ImageFormat::Png) | Some(ImageFormat::Jpeg) => {
+                    // We accept PNG named icon.jpg and JPEG named icon.png
+                    // to avoid incompatibilities, but no unexpected formats like GIF.
+                }
+                Some(format) => {
+                    warn!(context, "Unexpected icon format {format:?}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+            match image_reader.into_dimensions() {
+                Ok((width, height)) => {
+                    if width > 4096 || height > 4096 {
+                        warn!(context, "Icon is too large.");
+                        return Ok(webxdc_default_icon_vec());
+                    }
+                }
+                Err(err) => {
+                    warn!(context, "Failed to determine icon dimensions: {err:#}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+        }
+        Ok(blob)
+    }
+
+""",
+    ),
+    dict(
+        id="#1186 get_webxdc_info manifest cap (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="        let mut manifest = get_blob(&mut archive, \"manifest.toml\", MAX_WEBXDC_MANIFEST_BYTES)",
+        anchor="""        let mut manifest = get_blob(&mut archive, "manifest.toml")
+            .await""",
+        where="replace",
+        text="""        let mut manifest = get_blob(&mut archive, "manifest.toml", MAX_WEBXDC_MANIFEST_BYTES)
+            .await""",
+    ),
+    dict(
+        id="#1186 webxdc cap tests (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="mod velta_webxdc_cap_tests",
+        anchor="""#[cfg(test)]
+mod webxdc_tests;""",
+        where="after",
+        text="""
+
+#[cfg(test)]
+mod velta_webxdc_cap_tests {
+    use super::*;
+    use async_zip::tokio::write::ZipFileWriter;
+    use async_zip::{Compression, ZipEntryBuilder};
+    use futures::io::Cursor as FuturesCursor;
+    use tokio_util::compat::FuturesAsyncWriteCompatExt;
+
+    async fn make_zip(entry: &str, data: &[u8]) -> Vec<u8> {
+        let mut buffer = FuturesCursor::new(Vec::new()).compat_write();
+        let mut writer = ZipFileWriter::with_tokio(&mut buffer);
+        writer
+            .write_entry_whole(
+                ZipEntryBuilder::new(entry.into(), Compression::Deflate),
+                data,
+            )
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+        buffer.into_inner().into_inner()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_webxdc_blob_rejects_over_limit_entry() {
+        // Highly compressible 256 KiB entry: must fail at 1 KiB cap after
+        // reading only 1 KiB + 1 of decompressed stream, not all 256 KiB.
+        let zip = make_zip("icon.png", &vec![0u8; 256 * 1024]).await;
+        let mut archive = SeekZipFileReader::with_tokio(Cursor::new(zip))
+            .await
+            .unwrap();
+        let err = get_blob(&mut archive, "icon.png", 1024).await.unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{err:#}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_webxdc_blob_keeps_valid_entry_with_crc() {
+        let data: Vec<u8> = (0..100u8).collect();
+        let zip = make_zip("small.bin", &data).await;
+        let mut archive = SeekZipFileReader::with_tokio(Cursor::new(zip))
+            .await
+            .unwrap();
+        assert_eq!(
+            get_blob(&mut archive, "small.bin", 1024).await.unwrap(),
+            data
+        );
+    }
+}""",
+    ),
+    dict(
+        id="#1186 http fetch_url bounded variant and read_url_blob_capped (net/http.rs)",
+        file="core/src/net/http.rs",
+        applied="pub async fn read_url_blob_capped",
+        anchor="""/// Fetches URL and updates the cache.
+///
+/// URL is fetched regardless of whether there is an existing result in the cache.
+async fn fetch_url(context: &Context, original_url: &str, strict_tls: bool) -> Result<Response> {
+    let mut url = original_url.to_string();
+
+    // Follow up to 10 http-redirects
+    for _i in 0..10 {
+        let parsed_url = url
+            .parse::<hyper::Uri>()
+            .with_context(|| format!("Failed to parse URL {url:?}"))?;
+
+        let mut sender = get_http_sender(context, parsed_url.clone(), strict_tls).await?;
+        let authority = parsed_url
+            .authority()
+            .context("URL has no authority")?
+            .clone();
+
+        let req = hyper::Request::builder().uri(origin_form(&parsed_url));
+
+        // OSM usage policy requires
+        // that User-Agent is set for HTTP GET requests
+        // to tile servers:
+        // <https://operations.osmfoundation.org/policies/tiles/>
+        // Same for vectory tiles
+        // at <https://operations.osmfoundation.org/policies/vector/>.
+        let req =
+            if authority == "tile.openstreetmap.org" || authority == "vector.openstreetmap.org" {
+                req.header("User-Agent", USER_AGENT)
+            } else {
+                req
+            };
+
+        let req = req
+            .header(hyper::header::HOST, authority.as_str())
+            .body(http_body_util::Empty::<Bytes>::new())?;
+        let response = sender.send_request(req).await?;
+
+        if response.status().is_redirection() {
+            let header = response
+                .headers()
+                .get_all("location")
+                .iter()
+                .next_back()
+                .ok_or_else(|| anyhow!("Redirection doesn't have a target location"))?
+                .to_str()?;
+            info!(context, "Following redirect to {}", header);
+            url = header.to_string();
+            continue;
+        }
+
+        if !response.status().is_success() {
+            return Err(anyhow!(
+                "The server returned a non-successful response code: {}{}",
+                response.status().as_u16(),
+                response
+                    .status()
+                    .canonical_reason()
+                    .map(|s| format!(" {s}"))
+                    .unwrap_or("".to_string())
+            ));
+        }
+
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<Mime>().ok());
+        let mimetype = content_type
+            .as_ref()
+            .map(|mime| mime.essence_str().to_string());
+        let encoding = content_type.as_ref().and_then(|mime| {
+            mime.get_param(mime::CHARSET)
+                .map(|charset| charset.as_str().to_string())
+        });
+        let body = response.collect().await?.to_bytes();
+        let blob: Vec<u8> = body.to_vec();
+        let response = Response {
+            blob,
+            mimetype,
+            encoding,
+        };
+        if strict_tls {
+            info!(context, "Inserting {original_url:?} into cache.");
+            http_cache_put(context, &url, &response).await?;
+        }
+        return Ok(response);
+    }
+
+    Err(anyhow!("Followed 10 redirections"))
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+pub async fn read_url_blob(context: &Context, url: &str) -> Result<Response> {
+    read_url_blob_with_tls(context, url, true).await
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+""",
+        where="replace",
+        text="""/// Fetches URL and updates the cache.
+///
+/// URL is fetched regardless of whether there is an existing result in the cache.
+async fn fetch_url(context: &Context, original_url: &str, strict_tls: bool) -> Result<Response> {
+    fetch_url_with_limit(context, original_url, strict_tls, None).await
+}
+
+/// Like `fetch_url`, but when `max_bytes` is `Some`, enforces the byte cap on
+/// Content-Length and while streaming frames (never buffering more than the
+/// cap) and does not write the response to `http_cache`.
+async fn fetch_url_with_limit(
+    context: &Context,
+    original_url: &str,
+    strict_tls: bool,
+    max_bytes: Option<usize>,
+) -> Result<Response> {
+    let mut url = original_url.to_string();
+
+    // Follow up to 10 http-redirects
+    for _i in 0..10 {
+        let parsed_url = url
+            .parse::<hyper::Uri>()
+            .with_context(|| format!("Failed to parse URL {url:?}"))?;
+
+        let mut sender = get_http_sender(context, parsed_url.clone(), strict_tls).await?;
+        let authority = parsed_url
+            .authority()
+            .context("URL has no authority")?
+            .clone();
+
+        let req = hyper::Request::builder().uri(origin_form(&parsed_url));
+
+        // OSM usage policy requires
+        // that User-Agent is set for HTTP GET requests
+        // to tile servers:
+        // <https://operations.osmfoundation.org/policies/tiles/>
+        // Same for vectory tiles
+        // at <https://operations.osmfoundation.org/policies/vector/>.
+        let req =
+            if authority == "tile.openstreetmap.org" || authority == "vector.openstreetmap.org" {
+                req.header("User-Agent", USER_AGENT)
+            } else {
+                req
+            };
+
+        let req = req
+            .header(hyper::header::HOST, authority.as_str())
+            .body(http_body_util::Empty::<Bytes>::new())?;
+        let response = sender.send_request(req).await?;
+
+        if response.status().is_redirection() {
+            let header = response
+                .headers()
+                .get_all("location")
+                .iter()
+                .next_back()
+                .ok_or_else(|| anyhow!("Redirection doesn't have a target location"))?
+                .to_str()?;
+            info!(context, "Following redirect to {}", header);
+            url = header.to_string();
+            continue;
+        }
+
+        if !response.status().is_success() {
+            return Err(anyhow!(
+                "The server returned a non-successful response code: {}{}",
+                response.status().as_u16(),
+                response
+                    .status()
+                    .canonical_reason()
+                    .map(|s| format!(" {s}"))
+                    .unwrap_or("".to_string())
+            ));
+        }
+
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<Mime>().ok());
+        let mimetype = content_type
+            .as_ref()
+            .map(|mime| mime.essence_str().to_string());
+        let encoding = content_type.as_ref().and_then(|mime| {
+            mime.get_param(mime::CHARSET)
+                .map(|charset| charset.as_str().to_string())
+        });
+        let blob: Vec<u8> = match max_bytes {
+            None => response.collect().await?.to_bytes().to_vec(),
+            Some(max) => {
+                if let Some(len) = response
+                    .headers()
+                    .get(hyper::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<usize>().ok())
+                    && len > max
+                {
+                    bail!("HTTP response exceeds {max} byte limit");
+                }
+                let mut body = response.into_body();
+                let mut buf = Vec::new();
+                while let Some(frame) = body.frame().await {
+                    let frame = frame.context("Failed to read response body")?;
+                    if let Ok(data) = frame.into_data() {
+                        if buf.len().saturating_add(data.len()) > max {
+                            bail!("HTTP response exceeds {max} byte limit");
+                        }
+                        buf.extend_from_slice(&data);
+                    }
+                }
+                buf
+            }
+        };
+        let response = Response {
+            blob,
+            mimetype,
+            encoding,
+        };
+        if strict_tls && max_bytes.is_none() {
+            info!(context, "Inserting {original_url:?} into cache.");
+            http_cache_put(context, &url, &response).await?;
+        }
+        return Ok(response);
+    }
+
+    Err(anyhow!("Followed 10 redirections"))
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+pub async fn read_url_blob(context: &Context, url: &str) -> Result<Response> {
+    read_url_blob_with_tls(context, url, true).await
+}
+
+/// Bounded, uncached HTTP GET for `get_http_response` (#1186): enforces
+/// `max_bytes` on Content-Length and while reading the body, never buffers
+/// more than `max_bytes`, and neither reads nor populates `http_cache`.
+pub async fn read_url_blob_capped(
+    context: &Context,
+    url: &str,
+    max_bytes: usize,
+) -> Result<Response> {
+    fetch_url_with_limit(context, url, true, Some(max_bytes)).await
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+""",
+    ),
+    dict(
+        id="#1186 http cap tests (net/http.rs)",
+        file="core/src/net/http.rs",
+        applied="mod velta_http_cap_tests",
+        anchor="""        t.assert_warn("os error 2").await;
+        Ok(())
+    }
+}""",
+        where="after",
+        text="\n\n#[cfg(test)]\nmod velta_http_cap_tests {\n    use super::*;\n    use crate::test_utils::TestContext;\n    use tokio::io::{AsyncReadExt, AsyncWriteExt};\n    use tokio::net::TcpListener;\n\n    async fn serve_headers_and_body(head: &str, body: Vec<u8>, hold_open: bool) -> String {\n        let listener = TcpListener::bind(\"127.0.0.1:0\").await.unwrap();\n        let addr = listener.local_addr().unwrap();\n        let head_owned = head.to_string();\n        tokio::spawn(async move {\n            if let Ok((mut sock, _)) = listener.accept().await {\n                let mut req = [0u8; 2048];\n                let _ = sock.read(&mut req).await;\n                if sock.write_all(head_owned.as_bytes()).await.is_err() {\n                    return;\n                }\n                if hold_open {\n                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;\n                    return;\n                }\n                for part in body.chunks(1024) {\n                    if sock.write_all(part).await.is_err() {\n                        return;\n                    }\n                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;\n                }\n            }\n        });\n        format!(\"http://{addr}/cap\")\n    }\n\n    #[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\n    async fn test_velta_capped_http_rejects_content_length_before_reading_body() -> Result<()> {\n        let url = serve_headers_and_body(\n            \"HTTP/1.1 200 OK\\r\\nContent-Length: 1000000\\r\\nConnection: close\\r\\n\\r\\n\",\n            Vec::new(),\n            true,\n        )\n        .await;\n        let ctx = TestContext::new().await;\n        let res = tokio::time::timeout(\n            std::time::Duration::from_secs(3),\n            read_url_blob_capped(&ctx, &url, 4096),\n        )\n        .await\n        .expect(\"Content-Length over cap must be rejected without waiting for body\");\n        let err = res.unwrap_err().to_string();\n        assert!(err.contains(\"exceeds\"), \"{err}\");\n        Ok(())\n    }\n\n    #[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\n    async fn test_velta_capped_http_rejects_stream_over_limit_without_length() -> Result<()> {\n        let url = serve_headers_and_body(\n            \"HTTP/1.1 200 OK\\r\\nConnection: close\\r\\n\\r\\n\",\n            vec![b'x'; 64 * 1024],\n            false,\n        )\n        .await;\n        let ctx = TestContext::new().await;\n        let res = tokio::time::timeout(\n            std::time::Duration::from_secs(5),\n            read_url_blob_capped(&ctx, &url, 4096),\n        )\n        .await\n        .expect(\"stream must be aborted at cap, not read to completion\");\n        assert!(res.is_err());\n        Ok(())\n    }\n\n    #[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\n    async fn test_velta_capped_http_accepts_within_limit() -> Result<()> {\n        let url = serve_headers_and_body(\n            \"HTTP/1.1 200 OK\\r\\nContent-Length: 9\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\n\\r\\n\",\n            b\"hello cap\".to_vec(),\n            false,\n        )\n        .await;\n        let ctx = TestContext::new().await;\n        let resp = read_url_blob_capped(&ctx, &url, 4096).await?;\n        assert_eq!(resp.blob, b\"hello cap\");\n        Ok(())\n    }\n}",
+    ),
+    dict(
+        id="#1186 get_http_response bounded body cap (api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="deltachat::net::read_url_blob_capped",
+        anchor="""    /// Makes an HTTP GET request and returns a response.
+    ///
+    /// `url` is the HTTP or HTTPS URL.
+    async fn get_http_response(&self, account_id: u32, url: String) -> Result<HttpResponse> {
+        let ctx = self.get_context(account_id).await?;
+        let response = deltachat::net::read_url_blob(&ctx, &url).await?.into();
+        Ok(response)
+    }
+
+""",
+        where="replace",
+        text="""    /// Makes an HTTP GET request and returns a response.
+    ///
+    /// `url` is the HTTP or HTTPS URL. Bodies over 32 MiB are rejected while streaming.
+    async fn get_http_response(&self, account_id: u32, url: String) -> Result<HttpResponse> {
+        const MAX_GET_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+        let ctx = self.get_context(account_id).await?;
+        let response =
+            deltachat::net::read_url_blob_capped(&ctx, &url, MAX_GET_HTTP_RESPONSE_BYTES).await?;
+        Ok(response.into())
+    }
+
+""",
+    ),
+    dict(
+        id="#1186 re-export read_url_blob_capped (net.rs)",
+        file="core/src/net.rs",
+        applied="pub use http::{Response as HttpResponse, read_url, read_url_blob, read_url_blob_capped};",
+        anchor="pub use http::{Response as HttpResponse, read_url, read_url_blob};",
+        where="replace",
+        text="pub use http::{Response as HttpResponse, read_url, read_url_blob, read_url_blob_capped};",
     ),
 ]
 

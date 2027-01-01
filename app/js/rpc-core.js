@@ -2161,9 +2161,14 @@ export class JsonRpcCore extends EventTarget {
     await this._call("download_full_message", this.accountId, msgId);
   }
 
-  // HTTP GET through the core (account proxy + cache). Body is standard
-  // base64 without padding. Page fetch cannot reach https: under the CSP.
+  // HTTP GET through the core (account proxy + cache). On PWA the wasm worker
+  // hands raw bytes over postMessage (#799 step 2); other transports carry
+  // base64 (without padding) inside the JSON-RPC line and decode it here.
+  // Page fetch cannot reach https: under the CSP.
   async getHttpResponse(url, timeoutMs = 30000) {
+    if (typeof this.transport?.httpResponseBytes === "function") {
+      return this.transport.httpResponseBytes(this.accountId, String(url), timeoutMs);
+    }
     const res = await this._callWithTimeout(timeoutMs, "get_http_response", this.accountId, String(url));
     return { bytes: bytesFromBase64(res?.blob), mimetype: res?.mimetype || "" };
   }

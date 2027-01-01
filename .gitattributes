@@ -2,3 +2,6 @@
 # (AMFIUnserializeXML syntax error — v1.4.65 release failure). Keep the
 # checked-in bytes verbatim, never EOL-normalize these.
 *.plist -text
+
+# Signed minisign test vectors: signature covers exact SHA256SUMS.txt bytes.
+packages/velta-cli/tests/fixtures/* -text

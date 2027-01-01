@@ -1551,26 +1551,34 @@ class AppModel(
     var cameraCapture: (() -> Unit)? = null
 
     /** A scan / deep link that arrived before the core was up (cold start). */
-    private var pendingScan: String? = null
+    private var pendingScan: Pair<String, Boolean>? = null
 
     /** Scanner result or deep link. On the welcome splash it feeds stable's
      * create / second-device paths; otherwise the Join screen, pre-filled
-     * and immediately checked. */
-    fun onQrScanned(raw: String) {
+     * and immediately checked. An [external] link (VIEW intent, share) can
+     * come from any app or web page, so it only pre-fills the welcome form
+     * or the Loop paste dialog: the user's own tap confirms (web
+     * handleDeeplinkFromUrl confirms the same way). */
+    fun onQrScanned(raw: String, external: Boolean = false) {
         // #334 step 7: velta.cc/join/? and mirror invite links (manifest VIEW
         // filters, shares) are normalized onto the canonical i.delta.chat
         // form first — the core only parses that (invites.js).
         val text = parseInviteLink(raw) ?: raw
         if (core == null || !connected) {
-            pendingScan = text
+            pendingScan = text to external
             return
         }
         if (text.trim().startsWith("VELTAP2P1:")) {
-            acceptLoopTicket(text.trim())
+            if (external) {
+                loopPastePrefill = text.trim()
+                loopPasteOpen = true
+            } else {
+                acceptLoopTicket(text.trim())
+            }
             return
         }
         if (screen == Screen.Login) {
-            welcomeFromCode(text)
+            welcomeFromCode(text, submit = !external)
             return
         }
         joinText = text
@@ -2429,6 +2437,7 @@ class AppModel(
     }
 
     fun openLoopPaste() {
+        loopPastePrefill = ""
         loopPasteOpen = true
     }
 
@@ -2750,9 +2759,9 @@ class AppModel(
             screen = Screen.Login
         }
         startLoopIfPref()
-        pendingScan?.let { text ->
+        pendingScan?.let { (text, external) ->
             pendingScan = null
-            onQrScanned(text)
+            onQrScanned(text, external)
         }
         if (scheduledBook.refresh()) scheduledDoc = scheduledBook.doc
         pokeSched(true)
@@ -2897,6 +2906,9 @@ class AppModel(
         private set
     var loopPasteOpen by mutableStateOf(false)
         private set
+    /** Code an external link put in the paste dialog; the user still taps Pair. */
+    var loopPastePrefill by mutableStateOf("")
+        private set
     var loopPair by mutableStateOf<Pair<String, String>?>(null)
         private set
     var loopNewGroup by mutableStateOf(false)
@@ -3035,15 +3047,15 @@ class AppModel(
     /** Scanned / deep-linked code on the splash: a DCBACKUP code is a second
      * device, anything else goes through the create form (stable: the scan
      * fills the relay field and presses Create account). */
-    private fun welcomeFromCode(text: String) {
+    private fun welcomeFromCode(text: String, submit: Boolean) {
         if (Onboarding.isBackupCode(text)) {
             welcomeMode = WelcomeMode.SecondDevice
             backupInput = text.trim()
-            welcomeReceive()
+            if (submit) welcomeReceive()
         } else {
             welcomeMode = WelcomeMode.Create
             relayInput = text.trim()
-            welcomeSubmit()
+            if (submit) welcomeSubmit()
         }
     }
 
@@ -4132,9 +4144,18 @@ class AppModel(
         }
     }
 
+    /** Applies an optional platform OS link hint; only notifies on changes so
+     *  lastNetTransitionAt is not reset every poll. Android returns null (push callback). */
+    internal fun applyPoolNetworkHint() {
+        platform.poolNetworkAvailableHint()?.let { hint ->
+            if (hint != networkAvailable) onNetworkAvailable(hint)
+        }
+    }
+
     private suspend fun syncRelayPool(veltaCore: VeltaCore, id: Long, parse: ConnectivityParse) {
         val cards = relays
         if (cards.isEmpty()) return
+        applyPoolNetworkHint()
         val now = wallClockMillis()
         val online = poolOnlineHint(networkAvailable, lastNetTransitionAt, now)
         val karmaByAddr = runCatching { relayKarma(veltaCore.getConfig(id, "ui.velta.karma")) }.getOrDefault(emptyMap())
@@ -4669,6 +4690,12 @@ class AppModel(
     /** Platform-injected: fire the system battery-exemption dialog. */
     var requestBatteryExemption: (() -> Unit)? = null
 
+    /** Platform-injected: open the OEM auto-start / background-power screen. */
+    var openOemBackgroundSettings: (() -> Unit)? = null
+
+    /** Platform-injected: open system App info for a package ("" = Velta). */
+    var openAppDetails: ((String) -> Unit)? = null
+
     /** Platform-injected: is the app exempt from battery optimizations? */
     var batteryCheck: (() -> Boolean?)? = null
 
@@ -4739,10 +4766,10 @@ class AppModel(
     private var lastMaybeNetworkMs = 0L
 
     @Volatile
-    private var networkAvailable: Boolean = true
+    internal var networkAvailable: Boolean = true
 
     @Volatile
-    private var lastNetTransitionAt: Long = 0L
+    internal var lastNetTransitionAt: Long = 0L
 
     private fun notePoolSendOk() {
         val id = accountId ?: return

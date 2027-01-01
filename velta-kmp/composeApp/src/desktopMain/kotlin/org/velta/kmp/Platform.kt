@@ -18,6 +18,22 @@ class DesktopCorePlatform : CorePlatform {
             .apply { mkdirs() }
             .absolutePath
 
+    override fun poolNetworkAvailableHint(): Boolean? = try {
+        val ifs = java.net.NetworkInterface.getNetworkInterfaces()
+        if (ifs == null) {
+            null
+        } else {
+            var anyUp = false
+            while (!anyUp && ifs.hasMoreElements()) {
+                val ni = ifs.nextElement()
+                if (ni.isUp && !ni.isLoopback && ni.inetAddresses.hasMoreElements()) anyUp = true
+            }
+            anyUp
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     // App-level settings (#321 step 5): java.util.prefs mirrors the web's
     // localStorage keys (dw-theme, velta-amoled, velta-accent, velta-lang).
     override fun pref(key: String): String? = prefs.get(key, null)

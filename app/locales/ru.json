@@ -1958,7 +1958,7 @@
   "Enter a domain, or a local proxy such as ws://127.0.0.1:8641": "Введите домен или локальный прокси, например ws://127.0.0.1:8641",
   "+{count} standby": "+{count} в резерве",
   "Smart relay pool (2 active)": "Умный пул релеев (2 активных)",
-  "Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device.": "Держит активными не более 2 релеев, а остальные — в резерве с автоматическим переключением и периодической проверкой активности. Действует на этом устройстве.",
+  "Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Pool choices stay on this device and do not sync — each device can have different active relays.": "Держит активными не более 2 релеев, а остальные — в резерве с автоматическим переключением и периодической проверкой активности. Выбор активных релеев остаётся на этом устройстве и не синхронизируется — на других устройствах набор активных релеев может отличаться.",
   "Active relays": "Активные релеи",
   "Standby relays": "Резервные релеи",
   "active": "активен",

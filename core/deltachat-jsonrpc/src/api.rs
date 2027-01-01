@@ -2750,11 +2750,13 @@ impl CommandApi {
 
     /// Makes an HTTP GET request and returns a response.
     ///
-    /// `url` is the HTTP or HTTPS URL.
+    /// `url` is the HTTP or HTTPS URL. Bodies over 32 MiB are rejected while streaming.
     async fn get_http_response(&self, account_id: u32, url: String) -> Result<HttpResponse> {
+        const MAX_GET_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
         let ctx = self.get_context(account_id).await?;
-        let response = deltachat::net::read_url_blob(&ctx, &url).await?.into();
-        Ok(response)
+        let response =
+            deltachat::net::read_url_blob_capped(&ctx, &url, MAX_GET_HTTP_RESPONSE_BYTES).await?;
+        Ok(response.into())
     }
 
     /// Forward messages to another chat.
