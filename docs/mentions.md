@@ -100,10 +100,11 @@ RFC 5322 Message-ID, which every member of a chat stores identically
 (unlike the device-local msg id). Legacy `#m` tokens and lowercase `#v`
 still parse and resolve. Core computes and resolves it
 (`get_message_ref`, chat-scoped `find_message_by_ref`). Tauri and KMP
-render the token outside URLs and code spans (and before hashtags) as a
-mention-style pill chip in the bubble's link ink on an opaque surface fill,
-without underline; a tap jumps to the message in the same chat, or toasts
-that it is not available on this device. Code: `app/js/msg-refs.js`, KMP
+render the token outside URLs and code spans (and before hashtags) as an
+outlined pill chip in the bubble's link ink on a transparent fill, without
+underline (web adds a `gotoMessage` icon, a `title` tooltip "Go to mentioned
+message" and an `aria-label` naming the token); a tap jumps to the message in
+the same chat, or toasts that it is not available on this device. Code: `app/js/msg-refs.js`, KMP
 `ui/MsgRefs.kt`; tests `tests/msg-refs.test.mjs`, `MsgRefsTest`.
 
 ## Group mentions: `#C<8hex>` (#1161)

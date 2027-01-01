@@ -5281,6 +5281,7 @@ function openProfileManagement() {
     <div class="pm-pane" data-pane="export" hidden>
       <p class="pm-hint">${escapeHtml(t("Write this profile — messages, contacts and keys — into a backup file. The profile stays signed in."))}</p>
       <p class="pm-hint" data-backup-confidentiality>${escapeHtml(t("Backup confidentiality: a passphrase encrypts the exported database, while attachments inside the TAR remain plaintext. For confidential backup storage, encrypt the whole archive externally (for example with age or GPG) or store it on encrypted media."))}</p>
+      <label class="pm-hint" data-encrypt-all-row style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-encrypt-all> <span>${escapeHtml(t("Fully encrypt backup (database and attachments)"))}</span></label>
       <input class="text-field" data-dest placeholder="${escapeHtml(t("Choose a folder…"))}" readonly>
       <input class="text-field" data-pass type="password" minlength="6" placeholder="${escapeHtml(t("Passphrase (optional, min 6 chars)"))}" autocomplete="new-password">
       <div class="pm-actions"><button type="button" class="btn-primary" data-export disabled>${escapeHtml(t("Export backup"))}</button></div>
@@ -5813,6 +5814,11 @@ function openProfileManagement() {
   /* -- export backup -- */
   const destInput = panes.export.querySelector("[data-dest]");
   const passInput = panes.export.querySelector("[data-pass]");
+  const encryptAllBox = panes.export.querySelector("[data-encrypt-all]");
+  const encryptAllRow = panes.export.querySelector("[data-encrypt-all-row]");
+  const confHint = panes.export.querySelector("[data-backup-confidentiality]");
+  const stdConfHint = confHint ? confHint.textContent : "";
+  const encryptAllHint = t("Fully encrypted backup: passphrase protects both database and attachments. Restore with Import backup and the same passphrase.");
   const exportBtn = panes.export.querySelector("[data-export]");
   const progressBox = panes.export.querySelector("[data-progress]");
   // #178 phase 4: a successful export feeds the backup reminder (and clears
@@ -5830,6 +5836,8 @@ function openProfileManagement() {
     destInput.value = "/backup/export";
     exportBtn.disabled = false;
     passInput.hidden = true;
+    if (encryptAllRow) encryptAllRow.hidden = true;
+    if (encryptAllBox) encryptAllBox.checked = false;
     const passHint = document.createElement("p");
     passHint.className = "pm-hint";
     passHint.textContent = t("The browser writes an unencrypted backup. Use the desktop or Android app if you need a passphrase.");
@@ -5862,9 +5870,17 @@ function openProfileManagement() {
       });
     }
   }
+  if (encryptAllBox && confHint) {
+    encryptAllBox.addEventListener("change", () => {
+      confHint.textContent = encryptAllBox.checked ? encryptAllHint : stdConfHint;
+    });
+  }
+
   exportBtn.addEventListener("click", async () => {
     const pass = passInput.value;
     if (pass && !passInput.reportValidity()) return;
+    const encryptAll = !pwaExport && !!(encryptAllBox && encryptAllBox.checked);
+    if (encryptAll && !pass) { toast(t("Passphrase (min 6 chars) is required for a fully encrypted backup")); passInput.focus(); return; }
     const invoke = tauriInvoke();
     let androidUri = "";
     if (onAndroid && !pwaExport) {
@@ -5906,7 +5922,13 @@ function openProfileManagement() {
     // Which step failed goes to Diagnostics with the full error.
     let exportStage = "export";
   try {
-    if (pwaExport) {
+    if (encryptAll && !onAndroid) {
+      exportStage = "core export";
+      await core.exportEncryptedBackup(dest, pass || "");
+      tracker.finish(true);
+      noteEl.textContent = t("Backup written.");
+      stampBackup();
+    } else if (pwaExport) {
       await runBackupExport(pass || null);
       tracker.finish(true);
       noteEl.textContent = t("Backup downloaded — check your browser downloads.");
@@ -5915,7 +5937,8 @@ function openProfileManagement() {
       exportStage = "scratch dir";
       const dir = await invoke("backup_scratch_dir");
       exportStage = "core export";
-      await core.exportBackup(dir, pass || null);
+      if (encryptAll) await core.exportEncryptedBackup(dir, pass || "");
+      if (!encryptAll) await core.exportBackup(dir, pass || null);
       tracker.set({ stage: "saving" });
       exportStage = "save to chosen file";
       await invoke("publish_backup", { dir, uri: androidUri });
@@ -8653,7 +8676,7 @@ async function openRelaysModal() {
   const body = document.createElement("div");
   body.innerHTML = `
     <div class="relay-topbar"><button type="button" class="btn-text btn-primary relay-add-btn" data-add>${escapeHtml(t("Add relay…"))}</button></div>
-    <div class="relay-pool-bar"><label><input type="checkbox" data-smart-pool aria-describedby="relay-pool-hint"><span>${escapeHtml(t("Smart relay pool (2 active)"))}</span></label><p id="relay-pool-hint" class="relay-auto-hint">${escapeHtml(t("Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Applies to this device."))}</p></div>
+    <div class="relay-pool-bar"><label><input type="checkbox" data-smart-pool aria-describedby="relay-pool-hint"><span>${escapeHtml(t("Smart relay pool (2 active)"))}</span></label><p id="relay-pool-hint" class="relay-auto-hint">${escapeHtml(t("Keep at most 2 relays active and hold extra relays in standby with automatic failover and periodic keepalive sweeps. Pool choices stay on this device and do not sync — each device can have different active relays."))}</p></div>
     <div data-list><div class="p2p-hint" style="opacity:.6">${escapeHtml(t("Loading…"))}</div></div>
     <details class="relay-auto relay-more-settings"><summary>${escapeHtml(t("More relay settings"))}</summary>
       <label><input type="checkbox" data-send-strict aria-describedby="relay-strict-hint"><span>${escapeHtml(t("Only send via the pinned relay"))}</span></label><p id="relay-strict-hint" class="relay-auto-hint">${escapeHtml(t("No fallback: if the pinned relay fails, messages wait for it. Receiving still uses every relay. Applies to this device."))}</p>

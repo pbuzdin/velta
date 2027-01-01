@@ -6,11 +6,16 @@ on:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - 'deny.toml'
+      - '.github/workflows/deny.yml'
   push:
     branches:
-      - main
+      - velta
+  schedule:
+    - cron: '37 5 * * *'
+  workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   cargo_deny:

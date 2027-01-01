@@ -407,6 +407,39 @@ async fn velta_fail_queued_msg(context: &Context, msg_id: MsgId, err: &Error) {
     }
 }
 
+/// Velta #1164: a queued message rendered for one relay. Immediate failover
+/// (#391) resends it through another relay, so it is rendered again for that
+/// relay's address; the Message-ID is the stored `rfc724_mid` and stays.
+struct VeltaRendered<'a> {
+    queued_mail: &'a QueuedMail,
+    public_key: &'a key::SignedPublicKey,
+    secret_key: &'a key::SignedSecretKey,
+    /// Address `body` was rendered for.
+    from: String,
+    body: String,
+}
+
+impl VeltaRendered<'_> {
+    fn for_connection(&mut self, smtp: &Smtp) -> Result<()> {
+        let Some(connection) = smtp.connection.as_ref() else {
+            // Not connected: smtp_send returns Retry without sending.
+            return Ok(());
+        };
+        let from = connection.from.to_string();
+        if from != self.from {
+            let rendered = mimefactory::render_queued_mail(
+                self.queued_mail.clone(),
+                self.public_key,
+                self.secret_key,
+                from.clone(),
+            )?;
+            self.body = rendered.message;
+            self.from = from;
+        }
+        Ok(())
+    }
+}
+
 /// On a relay-class rejection, connect the next transport and send this
 /// chunk again before the 30s idle. A recipient 5.1/5.2 still fails the
 /// message. Strict pin has one candidate, so it is tried once.
@@ -415,16 +448,25 @@ async fn velta_fail_queued_msg(context: &Context, msg_id: MsgId, err: &Error) {
 /// attempt was rejected for good fails the message with the last reply, as
 /// upstream did on the first one. A relay that merely could not be reached
 /// keeps the message queued for the next wake.
+///
+/// Velta #1164: `rendered` is re-rendered for the connected relay before
+/// each attempt, keeping the stored Message-ID.
 async fn velta_send_trying_relays(
     context: &Context,
     recipients: &[async_smtp::EmailAddress],
-    message: &str,
+    rendered: &mut VeltaRendered<'_>,
     smtp: &mut Smtp,
     msg_id: MsgId,
 ) -> SendResult {
     let mut rotation = VeltaRotation::new();
     loop {
-        let status = smtp_send(context, recipients, message, smtp, Some(msg_id)).await;
+        // Velta #1164: failover connects another relay, whose address must be
+        // in the From and Autocrypt headers, or it rejects with Invalid FROM.
+        if let Err(err) = rendered.for_connection(smtp) {
+            velta_fail_queued_msg(context, msg_id, &err).await;
+            return SendResult::Failure(err);
+        }
+        let status = smtp_send(context, recipients, &rendered.body, smtp, Some(msg_id)).await;
         if !matches!(status, SendResult::Retry) {
             return status;
         }
@@ -2094,9 +2136,20 @@ pub(crate) async fn send_msg_to_smtp(
         .await?
         .max(1);
 
-    let rendered_mail =
-        mimefactory::render_queued_mail(queued_mail, &public_key, &secret_key, from_addr.clone())?;
-    let body = rendered_mail.message;
+    let rendered_mail = mimefactory::render_queued_mail(
+        queued_mail.clone(),
+        &public_key,
+        &secret_key,
+        from_addr.clone(),
+    )?;
+    // Velta #1164: kept so a failover can render it again for the next relay.
+    let mut rendered = VeltaRendered {
+        queued_mail: &queued_mail,
+        public_key: &public_key,
+        secret_key: &secret_key,
+        from: from_addr,
+        body: rendered_mail.message,
+    };
 
     info!(
         context,
@@ -2114,7 +2167,7 @@ pub(crate) async fn send_msg_to_smtp(
                 error!(context, "Attempted to send to {sent_to_addr} twice.");
             }
         }
-        let status = velta_send_trying_relays(context, chunk, body.as_str(), smtp, msg_id).await;
+        let status = velta_send_trying_relays(context, chunk, &mut rendered, smtp, msg_id).await;
         if !matches!(status, SendResult::Success) || rest.is_empty() {
             break status;
         }
@@ -2155,7 +2208,7 @@ pub(crate) async fn send_msg_to_smtp(
             debug_assert!(sent_to_len > 0);
             let info_msg = format!(
                 "Message len={} was SMTP-sent to {sent_to_len} recipients.",
-                body.len()
+                rendered.body.len()
             );
             info!(context, "{info_msg}.");
             context.emit_event(EventType::SmtpMessageSent(info_msg));

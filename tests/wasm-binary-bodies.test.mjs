@@ -1,0 +1,312 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { installChatViewGlobals, installFakeDocument } from "./helpers/fake-dom.mjs";
+
+installChatViewGlobals();
+installFakeDocument();
+
+const { WorkerWasmTransport } = await import("../app/js/transport-worker-wasm.js");
+const { JsonRpcCore } = await import("../app/js/rpc-core.js");
+const { initWebxdc, serveIconRequest } = await import("../app/js/webxdc-manager.js");
+
+// #799 step 2: PWA get_http_response and get_webxdc_blob bodies cross the
+// worker→page link as transferred Uint8Array buffers, never base64 inside
+// JSON lines on the page's main thread.
+
+const workerSrc = readFileSync(new URL("../app/js/worker-wasm.js", import.meta.url), "utf8");
+const MAX_BYTES = 32 * 1024 * 1024;
+const unpaddedB64 = (buf) => Buffer.from(buf).toString("base64").replace(/=+$/, "");
+
+let harnessSeq = 0;
+
+async function makeWorker({ onCoreLine } = {}) {
+  const key = `__binGlueHarness${++harnessSeq}`;
+  const calls = [];
+  globalThis[key] = { calls, onCoreLine };
+
+  const glueUrl = "data:text/javascript;base64," + Buffer.from(`
+const G = globalThis[${JSON.stringify(key)}];
+export default async function initGlue() {}
+export async function init(onMessage) {
+  G.onMessage = onMessage;
+  return {
+    receive(line) {
+      G.calls.push(line);
+      if (G.onCoreLine) G.onCoreLine(line, (obj) => onMessage(typeof obj === "string" ? obj : JSON.stringify(obj)));
+    },
+  };
+}
+`).toString("base64");
+
+  const posted = [];
+  const workerListeners = new Set();
+  let atobCount = 0;
+  const self = {
+    location: { origin: "https://pwa.example" },
+    atob(s) { atobCount++; return atob(s); },
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (id) => clearTimeout(id),
+    postMessage(m, transfer) {
+      posted.push({ msg: m, transfer });
+      const cloned = structuredClone(m, { transfer: transfer || [] });
+      for (const fn of [...workerListeners]) {
+        queueMicrotask(() => fn({ data: cloned }));
+      }
+    },
+  };
+  const incomingToWorker = [];
+  const transportWorker = {
+    postMessage(m) {
+      incomingToWorker.push(m);
+      queueMicrotask(() => { self.onmessage({ data: m }); });
+    },
+    addEventListener(_type, fn) { workerListeners.add(fn); },
+    removeEventListener(_type, fn) { workerListeners.delete(fn); },
+  };
+
+  new Function("self", "navigator", "setInterval", workerSrc)(self, {}, () => 0);
+  await self.onmessage({ data: { type: "boot", glueUrl, persist: false } });
+  assert.ok(posted.some((p) => p.msg.type === "ready"), "worker booted");
+  posted.length = 0;
+  calls.length = 0;
+  incomingToWorker.length = 0;
+  assert.ok(globalThis[key].onMessage, "glue init captured on_message");
+
+  return {
+    self,
+    posted,
+    calls,
+    incomingToWorker,
+    transportWorker,
+    receiveFromCore: (objOrLine) => {
+      const line = typeof objOrLine === "string" ? objOrLine : JSON.stringify(objOrLine);
+      globalThis[key].onMessage(line);
+    },
+    atobCount: () => atobCount,
+    cleanup: () => { delete globalThis[key]; },
+  };
+}
+
+async function connectTransport(w, onLine = null) {
+  const t = new WorkerWasmTransport();
+  t._worker = w.transportWorker;
+  const pageLines = [];
+  w.transportWorker.addEventListener("message", (e) => {
+    if (e.data?.type === "line") t._receiver?.(e.data.line);
+  });
+  await t.setReceiver(onLine || ((line) => pageLines.push(line)));
+  return { transport: t, pageLines };
+}
+
+function coreWithTransport(transport, accountId = 5) {
+  const c = new JsonRpcCore(transport);
+  c.accountId = accountId;
+  return c;
+}
+
+test("PWA getHttpResponse returns transferred Uint8Array via binary channel, no base64 line to page", async () => {
+  const body = Buffer.from("webxdc-archive-body-\u00e9".repeat(5000));
+  const b64 = unpaddedB64(body);
+  const w = await makeWorker({
+    onCoreLine(line, reply) {
+      const req = JSON.parse(line);
+      setTimeout(() => {
+        reply(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { blob: b64, mimetype: "application/zip", encoding: null } }));
+      }, 2);
+    },
+  });
+  try {
+    const { transport, pageLines } = await connectTransport(w);
+    const core = coreWithTransport(transport);
+    const res = await core.getHttpResponse("https://cdn.example.org/app.xdc", 2000);
+    assert.ok(res.bytes instanceof Uint8Array);
+    assert.equal(res.mimetype, "application/zip");
+    assert.deepEqual(Buffer.from(res.bytes), body);
+
+    const req = w.calls.map((l) => JSON.parse(l)).find((r) => r.method === "get_http_response");
+    assert.ok(req, "core still called get_http_response (proxy + cache unchanged)");
+    assert.ok(req.id < -1_000_000_000, "worker used negative internal rpc id");
+    assert.deepEqual(req.params, [5, "https://cdn.example.org/app.xdc"]);
+
+    const binOk = w.posted.filter((p) => p.msg.type === "binary-ok");
+    assert.equal(binOk.length, 1);
+    assert.equal(binOk[0].transfer?.length, 1, "worker posted with ArrayBuffer transfer list");
+    assert.equal(binOk[0].msg.bytes.buffer, binOk[0].transfer[0]);
+    assert.equal(pageLines.length, 0, "no base64 JSON lines crossed worker→page for this call");
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("PWA serveIconRequest uses binary webxdcBlobBytes after account/path gates, not getWebxdcBlob base64", async () => {
+  const png = Buffer.from("fake-png-icon-bytes");
+  const w = await makeWorker({
+    onCoreLine(line, reply) {
+      const req = JSON.parse(line);
+      queueMicrotask(() => reply({ jsonrpc: "2.0", id: req.id, result: unpaddedB64(png) }));
+    },
+  });
+  try {
+    const { transport, pageLines } = await connectTransport(w);
+    const core = coreWithTransport(transport);
+    let base64Calls = 0;
+    core.getWebxdcBlob = async () => { base64Calls++; return ""; };
+    initWebxdc(core);
+
+    const got = await serveIconRequest({ account: 5, msg: 9, path: "icon.png" });
+    assert.ok(got instanceof Uint8Array);
+    assert.equal(new TextDecoder().decode(got), "fake-png-icon-bytes");
+    assert.equal(base64Calls, 0, "legacy getWebxdcBlob JSON-RPC path not used");
+    assert.equal(pageLines.length, 0);
+
+    const before = w.incomingToWorker.filter((m) => m.type === "binary-call").length;
+    await assert.rejects(serveIconRequest({ account: 6, msg: 9, path: "icon.png" }), /wrong account/);
+    await assert.rejects(serveIconRequest({ account: 5, msg: 9, path: "main.js" }), /not an icon/);
+    await assert.rejects(serveIconRequest({ account: 5, msg: 9, path: "../icon.png" }), /not an icon/);
+    assert.equal(w.incomingToWorker.filter((m) => m.type === "binary-call").length, before, "rejected by gates before worker call");
+    assert.equal(base64Calls, 0);
+    assert.equal(pageLines.length, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("transport webxdcBlobBytes length-remainder round trips (0, 1, 2 mod 3 byte lengths)", async () => {
+  const payloads = [Buffer.from("abc"), Buffer.from("abcd"), Buffer.from("abcde")];
+  const w = await makeWorker({
+    onCoreLine(line, reply) {
+      const req = JSON.parse(line);
+      reply({ jsonrpc: "2.0", id: req.id, result: unpaddedB64(payloads[req.params[1] - 100]) });
+    },
+  });
+  try {
+    const { transport } = await connectTransport(w);
+    for (let i = 0; i < payloads.length; i++) {
+      const got = await transport.webxdcBlobBytes(5, 100 + i, "icon.png", 2000);
+      assert.deepEqual(Buffer.from(got), payloads[i], `len ${payloads[i].length} round trip`);
+    }
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("over-cap base64 rejected on string length BEFORE atob/decode; exact 32 MiB cap passes", async () => {
+  const exactFormula = (n) => Math.floor(n / 3) * 4 + (n % 3 === 0 ? 0 : n % 3 + 1);
+  const exactBytes = Buffer.alloc(MAX_BYTES, 7);
+  const exactB64 = unpaddedB64(exactBytes);
+  assert.equal(exactB64.length, exactFormula(MAX_BYTES));
+
+  let allowExact = false;
+  const overCapB64 = "A".repeat(exactFormula(MAX_BYTES) + 8);
+  const w = await makeWorker({
+    onCoreLine(line, reply) {
+      const req = JSON.parse(line);
+      queueMicrotask(() => reply({
+        jsonrpc: "2.0",
+        id: req.id,
+        result: allowExact
+          ? { blob: exactB64, mimetype: "application/octet-stream" }
+          : { blob: overCapB64, mimetype: "application/octet-stream" },
+      }));
+    },
+  });
+  try {
+    const { transport } = await connectTransport(w);
+    await assert.rejects(transport.httpResponseBytes(5, "https://cdn.example.org/huge.bin", 2000), /exceeds .* byte limit/);
+    assert.equal(w.atobCount(), 0, "over-cap body rejected before atob runs");
+
+    allowExact = true;
+    const ok = await transport.httpResponseBytes(5, "https://cdn.example.org/exact.bin", 5000);
+    assert.equal(w.atobCount(), 1, "exact cap decoded once");
+    assert.equal(ok.bytes.byteLength, MAX_BYTES);
+    assert.equal(ok.bytes[0], 7);
+    assert.equal(ok.bytes[MAX_BYTES - 1], 7);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("worker timeout rejects once and swallows late base64 answer; normal RPC lines still flow", async () => {
+  const b64 = unpaddedB64(Buffer.from("late-body".repeat(100)));
+  let savedReply = null;
+  let savedReqId = null;
+  const w = await makeWorker({
+    onCoreLine(line, reply) {
+      const req = JSON.parse(line);
+      if (req.method === "get_http_response") {
+        savedReqId = req.id;
+        savedReply = reply;
+        return;
+      }
+      queueMicrotask(() => reply(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: "ok-value" })));
+    },
+  });
+  try {
+    const { transport, pageLines } = await connectTransport(w, (line) => { pageLines.push(line); core._onLine(line); });
+    const core = coreWithTransport(transport);
+
+    await assert.rejects(
+      core.getHttpResponse("https://cdn.example.org/slow", 40),
+      /rpc timeout: get_http_response/,
+    );
+
+    savedReply(JSON.stringify({ jsonrpc: "2.0", id: savedReqId, result: { blob: b64, mimetype: "text/plain" } }));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(w.posted.filter((p) => p.msg.type === "binary-ok").length, 0, "no binary-ok after timeout");
+    assert.equal(w.posted.filter((p) => p.msg.type === "binary-error").length, 1, "exactly one error delivered");
+    assert.equal(pageLines.length, 0, "late base64 JSON line not forwarded to page");
+
+    const normal = core._callWithTimeout(2000, "get_config", 5, "addr");
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(w.calls.some((l) => JSON.parse(l).method === "get_config"), "normal line reached core");
+    assert.equal(await normal, "ok-value");
+    assert.equal(pageLines.length, 1, "normal response forwarded on line channel");
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("binary-call allowlist rejects unknown kind, bad account and non-http(s) URL before touching core", async () => {
+  const w = await makeWorker({ onCoreLine: () => assert.fail("core must not be called") });
+  try {
+    await w.self.onmessage({ data: { type: "binary-call", id: 1, kind: "shell", accountId: 5 } });
+    await w.self.onmessage({ data: { type: "binary-call", id: 2, kind: "http", accountId: 0, url: "https://a.example" } });
+    await w.self.onmessage({ data: { type: "binary-call", id: 3, kind: "http", accountId: 5, url: "file:///etc/passwd" } });
+    await w.self.onmessage({ data: { type: "binary-call", id: 4, kind: "http", accountId: 5, url: "ftp://a.example/x" } });
+    await w.self.onmessage({ data: { type: "binary-call", id: 5, kind: "webxdc", accountId: 5, msgId: 0, path: "icon.png" } });
+    await w.self.onmessage({ data: { type: "binary-call", id: 6, kind: "webxdc", accountId: 5, msgId: 9, path: "" } });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(w.calls.length, 0, "nothing reached dc.receive");
+    assert.equal(w.posted.filter((p) => p.msg.type === "binary-error").length, 6);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("non-wasm transports keep JSON-RPC base64 fallback in JsonRpcCore.getHttpResponse", async () => {
+  const payload = Buffer.from("fallback-bytes");
+  const sent = [];
+  const transport = {
+    name: "mock",
+    _receiver: null,
+    send(line) {
+      const req = JSON.parse(line);
+      sent.push(req);
+      queueMicrotask(() => transport._receiver?.(JSON.stringify({
+        jsonrpc: "2.0",
+        id: req.id,
+        result: { blob: Buffer.from(payload).toString("base64"), mimetype: "text/plain" },
+      })));
+    },
+    async setReceiver(fn) { transport._receiver = fn; },
+  };
+  const core = coreWithTransport(transport, 3);
+  await transport.setReceiver(core._onLine);
+  const res = await core.getHttpResponse("https://cdn.example.org/fallback", 2000);
+  assert.deepEqual(Buffer.from(res.bytes), payload);
+  assert.equal(res.mimetype, "text/plain");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, "get_http_response");
+  assert.ok(sent[0].id > 0, "normal positive page rpc id used on fallback path");
+});

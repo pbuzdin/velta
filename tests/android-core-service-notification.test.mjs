@@ -45,7 +45,8 @@ test("the sync card lives in its own group summary, apart from message bundles",
   assert.match(service, /SYNC_GROUP = "velta-sync"/);
   assert.doesNotMatch(builder, /velta-msg\./, "sync group never shares the message group key");
   const notif = strip(readFileSync(new URL("java/org/velta/Notifications.kt", dir), "utf8"));
-  assert.match(notif, /setGroup\("velta-msg\."/, "message cards still group per account separately");
+  assert.match(notif, /groupFor\(chatKey: String\) = "velta-msg\."/, "message cards still group per account separately");
+  assert.match(notif, /builder\.setGroup\(group\)/);
 });
 
 test("MainActivity is singleTask (a tap reuses the running task) and is the launcher activity", () => {
