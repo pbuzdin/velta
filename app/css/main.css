@@ -4694,6 +4694,20 @@ html[data-theme="brutal"] .msg-row.out .msg-text .msg-ref { color: var(--nb-main
 .msg-text .msg-ref .msg-ref-ico { display: inline-block; width: .82em; height: .82em; stroke-width: 2.4; margin-right: .14em; vertical-align: -.11em; }
 .msg-text .msg-ref:hover { box-shadow: inset 0 0 0 1.5px currentColor; }
 .msg-text .msg-ref:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; border-radius: 2px; }
+/* #1161: resolved #C group chips hydrate locally to avatar + name + #C token.
+   14ch caps the name on wide screens; flex shrink + max-width:100% compress it
+   further on narrow phones so the chip never overflows the bubble. No alpha
+   dimming on text spans: keeps --accent-text-in / --out-link at their AA ratio. */
+.msg-text .msg-ref.chat-ref-rich {
+  display: inline-flex; align-items: center; gap: .28em;
+  vertical-align: baseline; max-width: 100%;
+  padding: .1em .4em .1em .3em; white-space: nowrap;
+}
+.msg-text .chat-ref-ava { display: inline-flex; width: 1.1em; height: 1.1em; flex: none; align-items: center; }
+.msg-text .chat-ref-ava velta-avatar { display: block; width: 1.1em; height: 1.1em; }
+.msg-text .chat-ref-ava .velta-avatar-tile { width: 100% !important; height: 100% !important; font-size: 8px !important; border-radius: 24%; }
+.msg-text .chat-ref-name { max-width: 14ch; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-text .chat-ref-hash { flex: none; font-weight: 500; font-size: .85em; font-variant-numeric: tabular-nums; }
 /* Self-mention: flipped accent fill + on-accent ink (no underline), solid
    pair derived together by deriveAccent / tokens so it stays AA on both
    incoming and outgoing bubbles. */
