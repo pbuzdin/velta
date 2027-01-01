@@ -372,8 +372,14 @@ title/body notification. Receiver-type confusion against
 `android.app.Notification.Builder` means the compat inner class did not
 resolve — import `androidx.core.app.NotificationCompat.MessagingStyle`
 explicitly.
-Grouping: message cards set group `velta-msg.<accountId>` with no summary of
-their own; `CoreService`'s ongoing sync card uses its own group `velta-sync`
+Grouping: message cards set group `velta-msg.<accountId>` and
+`GROUP_ALERT_CHILDREN`, and `show` posts a silent per-account summary
+(`setGroupSummary(true)`, tag `velta-msg.<accountId>`, id 30000) so the shade
+bundles them (KMP #906 parity; #433 set the group but posted no summary, so
+the cards stayed unbundled). Each card's `deleteIntent`
+(`MessageGroupDismissReceiver`) and `MainActivity.onResume` call
+`Notifications.dropEmptySummaries`, which cancels a summary whose group has
+no chat card left. `CoreService`'s ongoing sync card uses its own group `velta-sync`
 and `setGroupSummary(true)` so the message bundle never adopts the sync card
 into/onto the chat bundle (KMP #905 parity).
 **Notification taps open the chat (issue #20):** the contract is the link

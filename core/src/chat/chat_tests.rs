@@ -6839,6 +6839,130 @@ async fn test_chat_history_window_matches_page_bounds() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_chat_history_window_seek_sweep() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+    for i in 0..40i64 {
+        let ts = 1_700_000_000 + ((i * 7) % 9) * 60;
+        let hidden = i32::from(i % 5 == 0);
+        alice
+            .sql
+            .execute(
+                "INSERT INTO msgs (chat_id, timestamp, hidden, state) VALUES (?1, ?2, ?3, 10)",
+                (chat_id, ts, hidden),
+            )
+            .await?;
+    }
+    let all: Vec<MsgId> = alice
+        .sql
+        .query_map_vec(
+            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0 ORDER BY timestamp, id",
+            (chat_id,),
+            |row| Ok(row.get(0)?),
+        )
+        .await?;
+    let mut candidates: Vec<MsgId> = alice
+        .sql
+        .query_map_vec("SELECT id FROM msgs WHERE chat_id=?1", (chat_id,), |row| {
+            Ok(row.get(0)?)
+        })
+        .await?;
+    assert!(candidates.len() > all.len());
+    candidates.push(MsgId::new(u32::MAX));
+
+    let check = |window: ChatHistoryWindow, expected: (Vec<MsgId>, bool, bool)| {
+        assert_eq!(window.ids, expected.0);
+        assert_eq!(window.has_older, expected.1);
+        assert_eq!(window.has_newer, expected.2);
+    };
+
+    for limit in [1u32, 2, 5, 17] {
+        let limit_usize = usize::try_from(limit).unwrap();
+        for before in [0u32, 1, 3, 16, 40] {
+            let before_usize = usize::try_from(before).unwrap();
+            for &anchor in &candidates {
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        None,
+                        Some(anchor),
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, None, None, Some(anchor), before_usize, limit_usize),
+                );
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        Some(anchor),
+                        None,
+                        None,
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, Some(anchor), None, None, before_usize, limit_usize),
+                );
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        Some(anchor),
+                        None,
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, None, Some(anchor), None, before_usize, limit_usize),
+                );
+                let from_expected = match all.iter().position(|id| *id == anchor) {
+                    Some(idx) => {
+                        let end = (idx + limit_usize).min(all.len());
+                        (all[idx..end].to_vec(), idx > 0, end < all.len())
+                    }
+                    None => history_page_bounds(&all, None, None, None, before_usize, limit_usize),
+                };
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        None,
+                        None,
+                        Some(anchor),
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    from_expected,
+                );
+            }
+        }
+    }
+
+    let mid = all[all.len() / 2];
+    check(
+        get_chat_history_window(&alice, chat_id, None, None, Some(mid), None, 2, 0).await?,
+        history_page_bounds(&all, None, None, Some(mid), 2, 1),
+    );
+    check(
+        get_chat_history_window(&alice, chat_id, None, None, Some(mid), None, 2, u32::MAX).await?,
+        history_page_bounds(&all, None, None, Some(mid), 2, 2000),
+    );
+    Ok(())
+}
+
 /// Velta #684 (#682): get_first_unread_msg_id() answers in one SQL query
 /// what the jsonrpc layer used to walk message by message. The explicit
 /// expectations below encode the old walk's results: newest-to-oldest,
@@ -6908,5 +7032,80 @@ async fn test_velta_first_unread_single_query() -> Result<()> {
         get_first_unread_msg_id(&bob, bob_chat_id).await?,
         Some(m5.id)
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_group_chat_ref() -> Result<()> {
+    assert_eq!(chat_ref_hex(""), None);
+    assert_eq!(chat_ref_hex("grp-test-123"), Some("57f4222d".to_string()));
+    assert_ne!(
+        chat_ref_hex("57f4222d"),
+        crate::message::message_ref_hex("57f4222d")
+    );
+    assert_ne!(chat_ref_hex("grp-test-123"), chat_ref_hex("grp-test-124"));
+    assert_eq!(
+        normalize_chat_ref("#C57F4222D"),
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(
+        normalize_chat_ref("#c57f4222d"),
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(normalize_chat_ref("57f4222d"), Some("57f4222d".to_string()));
+    assert_eq!(normalize_chat_ref("c57f4222"), Some("c57f4222".to_string()));
+    for bad in [
+        "#V57f4222d",
+        "#m57f4222d",
+        "57f4222",
+        "57f4222dd",
+        "c57f4222d",
+    ] {
+        assert_eq!(normalize_chat_ref(bad), None, "{bad}");
+    }
+
+    let alice = TestContext::new().await;
+    let bob = TestContext::new().await;
+    let a_grp = create_group(&alice, "Shared group").await?;
+    let _bob_other = create_group(&bob, "Bob other group").await?;
+    let b_grp = create_group(&bob, "Shared group").await?;
+    assert_ne!(a_grp, b_grp);
+    alice
+        .sql
+        .execute(
+            "UPDATE chats SET grpid=? WHERE id=?",
+            ("grp-test-123", a_grp),
+        )
+        .await?;
+    bob.sql
+        .execute(
+            "UPDATE chats SET grpid=? WHERE id=?",
+            ("grp-test-123", b_grp),
+        )
+        .await?;
+
+    assert_eq!(
+        get_chat_ref(&alice, a_grp).await?,
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(
+        get_chat_ref(&bob, b_grp).await?,
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(find_chat_by_ref(&alice, "#C57F4222D").await?, Some(a_grp));
+    assert_eq!(find_chat_by_ref(&bob, "#c57f4222d").await?, Some(b_grp));
+
+    let peer = Contact::create(&alice, "", "peer@example.org").await?;
+    let one_to_one = ChatId::create_for_contact(&alice, peer).await?;
+    assert_eq!(get_chat_ref(&alice, one_to_one).await?, None);
+    assert_eq!(get_chat_ref(&alice, ChatId::TRASH).await?, None);
+    assert_eq!(find_chat_by_ref(&alice, "57f4222e").await?, None);
+    assert_eq!(find_chat_by_ref(&alice, "#V57f4222d").await?, None);
+
+    bob.sql
+        .execute("UPDATE chats SET blocked=1 WHERE id=?", (b_grp,))
+        .await?;
+    assert_eq!(get_chat_ref(&bob, b_grp).await?, None);
+    assert_eq!(find_chat_by_ref(&bob, "#C57f4222d").await?, None);
     Ok(())
 }

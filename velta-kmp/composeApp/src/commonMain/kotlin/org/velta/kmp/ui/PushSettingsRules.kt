@@ -19,6 +19,10 @@ data class PushStatus(
     /** "ok" | "failed" | "none". */
     val registration: String = "none",
     val registrationError: String = "",
+    /** Saved distributor ignores battery optimizations; null = none saved / unknown. */
+    val savedExempt: Boolean? = null,
+    /** Android 9+ "Background restricted" on Velta itself. */
+    val backgroundRestricted: Boolean = false,
 )
 
 /** Platform side (Android: AndroidPushBridge); desktop has none. */
@@ -49,18 +53,28 @@ fun pushOptions(s: PushStatus): List<Pair<String, String>> =
 fun pushSelectedValue(s: PushStatus): String =
     if (s.distributors.isEmpty()) "" else s.saved.ifEmpty { PUSH_OFF_VALUE }
 
+/** Saved distributor display name (installed label, then saved label, then package). */
+fun pushAppLabel(s: PushStatus): String =
+    s.distributors.firstOrNull { it.pkg == s.saved }?.label ?: s.savedLabel.ifEmpty { s.saved }
+
 /** One-line state, localized through [t]. */
 fun describePushState(s: PushStatus, t: (String) -> String = { it }): String = when {
     s.distributors.isEmpty() -> t("No push app installed — using periodic background checks")
     s.registration == "failed" ->
         if (s.registrationError.isNotEmpty()) t("Registration failed: {reason}").replace("{reason}", s.registrationError)
         else t("Registration failed")
-    s.saved.isNotEmpty() -> {
-        val app = s.distributors.firstOrNull { it.pkg == s.saved }?.label ?: s.savedLabel.ifEmpty { s.saved }
-        t("Using {app}").replace("{app}", app)
-    }
+    s.saved.isNotEmpty() -> t("Using {app}").replace("{app}", pushAppLabel(s))
     s.optedOut -> t("Off — using periodic background checks")
     else -> t("Off — pick a push app below")
+}
+
+/** Why pushes may not arrive (OEM killers: the push app holds the
+ *  WebSocket, so it needs its own battery exemption), or null when healthy. */
+fun pushHealthWarning(s: PushStatus, t: (String) -> String = { it }): String? = when {
+    s.backgroundRestricted -> t("Android restricts Velta in the background. Allow background activity for Velta.")
+    s.saved.isNotEmpty() && s.savedExempt == false ->
+        t("{app} may be stopped by battery saver. Set its battery usage to Unrestricted.").replace("{app}", pushAppLabel(s))
+    else -> null
 }
 
 /** Relay line from the relays' own supports_push metadata (null = not

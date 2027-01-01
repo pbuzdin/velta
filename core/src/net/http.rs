@@ -269,6 +269,18 @@ fn origin_form(url: &hyper::Uri) -> &str {
 ///
 /// URL is fetched regardless of whether there is an existing result in the cache.
 async fn fetch_url(context: &Context, original_url: &str, strict_tls: bool) -> Result<Response> {
+    fetch_url_with_limit(context, original_url, strict_tls, None).await
+}
+
+/// Like `fetch_url`, but when `max_bytes` is `Some`, enforces the byte cap on
+/// Content-Length and while streaming frames (never buffering more than the
+/// cap) and does not write the response to `http_cache`.
+async fn fetch_url_with_limit(
+    context: &Context,
+    original_url: &str,
+    strict_tls: bool,
+    max_bytes: Option<usize>,
+) -> Result<Response> {
     let mut url = original_url.to_string();
 
     // Follow up to 10 http-redirects
@@ -340,14 +352,38 @@ async fn fetch_url(context: &Context, original_url: &str, strict_tls: bool) -> R
             mime.get_param(mime::CHARSET)
                 .map(|charset| charset.as_str().to_string())
         });
-        let body = response.collect().await?.to_bytes();
-        let blob: Vec<u8> = body.to_vec();
+        let blob: Vec<u8> = match max_bytes {
+            None => response.collect().await?.to_bytes().to_vec(),
+            Some(max) => {
+                if let Some(len) = response
+                    .headers()
+                    .get(hyper::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<usize>().ok())
+                    && len > max
+                {
+                    bail!("HTTP response exceeds {max} byte limit");
+                }
+                let mut body = response.into_body();
+                let mut buf = Vec::new();
+                while let Some(frame) = body.frame().await {
+                    let frame = frame.context("Failed to read response body")?;
+                    if let Ok(data) = frame.into_data() {
+                        if buf.len().saturating_add(data.len()) > max {
+                            bail!("HTTP response exceeds {max} byte limit");
+                        }
+                        buf.extend_from_slice(&data);
+                    }
+                }
+                buf
+            }
+        };
         let response = Response {
             blob,
             mimetype,
             encoding,
         };
-        if strict_tls {
+        if strict_tls && max_bytes.is_none() {
             info!(context, "Inserting {original_url:?} into cache.");
             http_cache_put(context, &url, &response).await?;
         }
@@ -360,6 +396,17 @@ async fn fetch_url(context: &Context, original_url: &str, strict_tls: bool) -> R
 /// Retrieves the binary contents of URL using HTTP GET request.
 pub async fn read_url_blob(context: &Context, url: &str) -> Result<Response> {
     read_url_blob_with_tls(context, url, true).await
+}
+
+/// Bounded, uncached HTTP GET for `get_http_response` (#1186): enforces
+/// `max_bytes` on Content-Length and while reading the body, never buffers
+/// more than `max_bytes`, and neither reads nor populates `http_cache`.
+pub async fn read_url_blob_capped(
+    context: &Context,
+    url: &str,
+    max_bytes: usize,
+) -> Result<Response> {
+    fetch_url_with_limit(context, url, true, Some(max_bytes)).await
 }
 
 /// Retrieves the binary contents of URL using HTTP GET request.
@@ -563,6 +610,93 @@ mod tests {
         );
 
         t.assert_warn("os error 2").await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod velta_http_cap_tests {
+    use super::*;
+    use crate::test_utils::TestContext;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn serve_headers_and_body(head: &str, body: Vec<u8>, hold_open: bool) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let head_owned = head.to_string();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req = [0u8; 2048];
+                let _ = sock.read(&mut req).await;
+                if sock.write_all(head_owned.as_bytes()).await.is_err() {
+                    return;
+                }
+                if hold_open {
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    return;
+                }
+                for part in body.chunks(1024) {
+                    if sock.write_all(part).await.is_err() {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+            }
+        });
+        format!("http://{addr}/cap")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_capped_http_rejects_content_length_before_reading_body() -> Result<()> {
+        let url = serve_headers_and_body(
+            "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\n",
+            Vec::new(),
+            true,
+        )
+        .await;
+        let ctx = TestContext::new().await;
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            read_url_blob_capped(&ctx, &url, 4096),
+        )
+        .await
+        .expect("Content-Length over cap must be rejected without waiting for body");
+        let err = res.unwrap_err().to_string();
+        assert!(err.contains("exceeds"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_capped_http_rejects_stream_over_limit_without_length() -> Result<()> {
+        let url = serve_headers_and_body(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            vec![b'x'; 64 * 1024],
+            false,
+        )
+        .await;
+        let ctx = TestContext::new().await;
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            read_url_blob_capped(&ctx, &url, 4096),
+        )
+        .await
+        .expect("stream must be aborted at cap, not read to completion");
+        assert!(res.is_err());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_capped_http_accepts_within_limit() -> Result<()> {
+        let url = serve_headers_and_body(
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
+            b"hello cap".to_vec(),
+            false,
+        )
+        .await;
+        let ctx = TestContext::new().await;
+        let resp = read_url_blob_capped(&ctx, &url, 4096).await?;
+        assert_eq!(resp.blob, b"hello cap");
         Ok(())
     }
 }

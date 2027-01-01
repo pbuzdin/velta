@@ -64,6 +64,17 @@ pub enum ImexMode {
     /// created by DC_IMEX_EXPORT_BACKUP and detected by imex_has_backup(). Importing a backup
     /// is only possible as long as the context is not configured or used in another way.
     ImportBackup = 12,
+
+    /// Export a fully encrypted backup archive to the directory given as `path`.
+    ///
+    /// Unlike [`ImexMode::ExportBackup`], which keeps attachments as plaintext entries
+    /// inside the TAR for interoperability, this encrypts the whole archive stream
+    /// (inner SQLCipher-encrypted database plus attachments) with a key derived from
+    /// the required non-empty `passphrase` (Argon2id) using AES-256-GCM chunk records.
+    /// Import with [`ImexMode::ImportBackup`] or `import_backup`, which auto-detects
+    /// this format. Output file keeps the `delta-chat-backup-*.tar` name so backup
+    /// discovery finds it; contents are an authenticated encrypted container.
+    ExportEncryptedBackup = 13,
 }
 
 /// Import/export things.
@@ -166,6 +177,7 @@ async fn imex_inner(
         "{} path: {}",
         match what {
             ImexMode::ExportSelfKeys | ImexMode::ExportBackup => "Export",
+            ImexMode::ExportEncryptedBackup => "Export",
             ImexMode::ImportSelfKeys | ImexMode::ImportBackup => "Import",
         },
         path.display()
@@ -188,6 +200,9 @@ async fn imex_inner(
 
         ImexMode::ExportBackup => {
             export_backup(context, path, passphrase.unwrap_or_default()).await
+        }
+        ImexMode::ExportEncryptedBackup => {
+            export_encrypted_backup(context, path, passphrase.unwrap_or_default()).await
         }
         ImexMode::ImportBackup => {
             import_backup(context, path, passphrase.unwrap_or_default()).await
@@ -250,6 +265,22 @@ pub(crate) async fn import_backup_stream<R: tokio::io::AsyncRead + Unpin>(
         !context.scheduler.is_running().await,
         "Cannot import backup, IO is running"
     );
+
+    use tokio::io::AsyncBufReadExt as _;
+    let mut reader = tokio::io::BufReader::new(backup_file);
+    let is_encrypted = {
+        let head = reader.fill_buf().await?;
+        head.starts_with(ENCRYPTED_BACKUP_MAGIC.as_slice())
+    };
+    let backup_file = if is_encrypted {
+        EncryptedOrPlainReader::Decrypted(Box::new(
+            EncryptedBackupStreamReader::new(reader, passphrase.clone())
+                .await
+                .context("cannot open encrypted backup")?,
+        ))
+    } else {
+        EncryptedOrPlainReader::Plain(reader)
+    };
 
     import_backup_stream_inner(context, backup_file, file_size, passphrase)
         .await
@@ -782,6 +813,507 @@ where
     Ok(())
 }
 
+// Fully encrypted backup container (#1179), format version 1:
+// Header (40 B): magic(16) | salt(16) | nonce_prefix(8).
+// Chunk record: flags(1, bit0=LAST) | ct_len u32 BE | ct (AES-256-GCM + 16 B tag).
+// Key: Argon2id(passphrase, salt, m=19456 KiB, t=2, p=1) -> 32 B.
+// Chunk nonce: nonce_prefix(8) | chunk_index u32 BE; AAD: header(40) | index u32 BE | flags(1).
+// Inner plaintext is the standard backup TAR (SQLCipher DB encrypted with the same
+// passphrase + attachments), so import reuses the standard TAR import path once
+// the outer stream is authenticated and decrypted. Plaintext tar/blobs never touch disk.
+const ENCRYPTED_BACKUP_MAGIC: &[u8; 16] = b"VELTA-ENC-TAR01\0";
+const ENCRYPTED_BACKUP_HEADER_LEN: usize = 40;
+const ENCRYPTED_BACKUP_CHUNK_SIZE: usize = 65_536;
+const ENCRYPTED_BACKUP_TAG_LEN: usize = 16;
+const ENCRYPTED_BACKUP_MAX_RECORD_CT: usize = 65_552;
+const ENCRYPTED_BACKUP_FLAG_LAST: u8 = 1;
+
+fn derive_encrypted_backup_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32]> {
+    use argon2::{Algorithm, Argon2, Params, Version};
+    let params = Params::new(19_456, 2, 1, Some(32))
+        .map_err(|e| anyhow::anyhow!("encrypted backup KDF params: {e}"))?;
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut key = [0u8; 32];
+    argon
+        .hash_password_into(passphrase.as_bytes(), salt, &mut key)
+        .map_err(|e| anyhow::anyhow!("encrypted backup passphrase KDF failed: {e}"))?;
+    Ok(key)
+}
+
+fn encrypted_backup_chunk_inputs(
+    header_bytes: &[u8],
+    nonce_prefix: &[u8],
+    index: u32,
+    flags: u8,
+) -> (Vec<u8>, Vec<u8>) {
+    let mut nonce = Vec::with_capacity(12);
+    nonce.extend_from_slice(nonce_prefix);
+    nonce.extend_from_slice(&index.to_be_bytes());
+    let mut aad = Vec::with_capacity(header_bytes.len().saturating_add(5));
+    aad.extend_from_slice(header_bytes);
+    aad.extend_from_slice(&index.to_be_bytes());
+    aad.push(flags);
+    (nonce, aad)
+}
+
+async fn read_backup_chunk<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut [u8],
+) -> std::io::Result<usize> {
+    use tokio::io::AsyncReadExt as _;
+    let target = buf.len();
+    let mut filled = 0usize;
+    while filled < target {
+        let slice = buf.get_mut(filled..).unwrap_or(&mut []);
+        let n = reader.read(slice).await?;
+        if n == 0 {
+            break;
+        }
+        filled = filled.saturating_add(n);
+    }
+    Ok(filled)
+}
+
+async fn encrypt_backup_stream_to_file(
+    reader: tokio::io::DuplexStream,
+    file: File,
+    cipher: aes_gcm::Aes256Gcm,
+    header_bytes: Vec<u8>,
+    nonce_prefix: Vec<u8>,
+) -> Result<()> {
+    use aes_gcm::aead::{Aead as _, Payload};
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut reader = reader;
+    let mut writer = tokio::io::BufWriter::new(file);
+    writer.write_all(&header_bytes).await?;
+
+    let mut current = vec![0u8; ENCRYPTED_BACKUP_CHUNK_SIZE];
+    let mut next = vec![0u8; ENCRYPTED_BACKUP_CHUNK_SIZE];
+    let mut cur_len = read_backup_chunk(&mut reader, &mut current).await?;
+    let mut index: u32 = 0;
+
+    loop {
+        let next_len = if cur_len < ENCRYPTED_BACKUP_CHUNK_SIZE {
+            0
+        } else {
+            read_backup_chunk(&mut reader, &mut next).await?
+        };
+        let is_last = next_len == 0;
+        let flags = if is_last {
+            ENCRYPTED_BACKUP_FLAG_LAST
+        } else {
+            0
+        };
+        let plain = current.get(..cur_len).unwrap_or(&[]);
+        let (nonce, aad) =
+            encrypted_backup_chunk_inputs(&header_bytes, &nonce_prefix, index, flags);
+        let ct = cipher
+            .encrypt(
+                aes_gcm::Nonce::from_slice(&nonce),
+                Payload {
+                    msg: plain,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| anyhow::anyhow!("encrypted backup chunk encryption failed"))?;
+        let ct_len = u32::try_from(ct.len()).context("encrypted backup record too large")?;
+        let mut rec_hdr = Vec::with_capacity(5);
+        rec_hdr.push(flags);
+        rec_hdr.extend_from_slice(&ct_len.to_be_bytes());
+        writer.write_all(&rec_hdr).await?;
+        writer.write_all(&ct).await?;
+
+        if is_last {
+            break;
+        }
+        index = index
+            .checked_add(1)
+            .context("encrypted backup has too many chunks")?;
+        std::mem::swap(&mut current, &mut next);
+        cur_len = next_len;
+    }
+    writer.flush().await?;
+    writer.shutdown().await?;
+    Ok(())
+}
+
+/// Exports a fully encrypted backup archive (database and attachments protected).
+async fn export_encrypted_backup(context: &Context, dir: &Path, passphrase: String) -> Result<()> {
+    use aes_gcm::{Aes256Gcm, KeyInit as _};
+
+    ensure!(
+        !passphrase.is_empty(),
+        "encrypted backup requires a non-empty passphrase"
+    );
+
+    key::ensure_secret_key_exists(context)
+        .await
+        .context("Cannot create private key or private key not available")?;
+    create_folder(context, dir).await?;
+
+    let now = time();
+    let fingerprint = self_fingerprint(context).await?;
+    let (temp_db_path, temp_path, dest_path) = get_next_backup_path(dir, fingerprint, now)?;
+    let temp_db_path = TempPathGuard::new(temp_db_path);
+    let temp_path = TempPathGuard::new(temp_path);
+
+    export_database(context, &temp_db_path, passphrase.clone())
+        .await
+        .context("could not export database")?;
+
+    let blobdir = BlobDirContents::new(context).await?;
+    let mut file_size = temp_db_path.metadata()?.len();
+    for blob in blobdir.iter() {
+        file_size = file_size.saturating_add(blob.plaintext_len(context)?);
+    }
+
+    let salt: [u8; 16] = rand::random();
+    let nonce_prefix: [u8; 8] = rand::random();
+    let mut header_bytes = Vec::with_capacity(ENCRYPTED_BACKUP_HEADER_LEN);
+    header_bytes.extend_from_slice(ENCRYPTED_BACKUP_MAGIC);
+    header_bytes.extend_from_slice(&salt);
+    header_bytes.extend_from_slice(&nonce_prefix);
+    ensure!(
+        header_bytes.len() == ENCRYPTED_BACKUP_HEADER_LEN,
+        "encrypted backup header size mismatch"
+    );
+
+    let salt_for_kdf = salt.to_vec();
+    let kdf_pass = passphrase.clone();
+    let mut key =
+        tokio::task::spawn_blocking(move || derive_encrypted_backup_key(&kdf_pass, &salt_for_kdf))
+            .await
+            .context("encrypted backup KDF task failed")??;
+    let cipher = Aes256Gcm::new_from_slice(key.as_slice())
+        .map_err(|_| anyhow::anyhow!("invalid encrypted backup key"))?;
+    key.fill(0);
+
+    info!(
+        context,
+        "Fully encrypted backup '{}' to '{}'.",
+        context.get_dbfile().display(),
+        dest_path.display(),
+    );
+
+    let (tx_pipe, rx_pipe) = tokio::io::duplex(262_144);
+    let file = File::create(&temp_path).await?;
+    let pump = tokio::spawn(encrypt_backup_stream_to_file(
+        rx_pipe,
+        file,
+        cipher,
+        header_bytes,
+        nonce_prefix.to_vec(),
+    ));
+
+    let export_res =
+        export_backup_stream(context, &temp_db_path, blobdir, tx_pipe, file_size).await;
+    match export_res {
+        Ok(()) => {
+            let pump_res = pump
+                .await
+                .context("encrypted backup encryption task failed")?;
+            pump_res?;
+            fs::rename(temp_path, &dest_path).await?;
+            context.emit_event(EventType::ImexFileWritten(dest_path));
+            Ok(())
+        }
+        Err(err) => {
+            let _ = pump.await;
+            Err(err).context("Exporting encrypted backup to file failed")
+        }
+    }
+}
+
+enum EncryptedBackupStage {
+    Header,
+    Body,
+    VerifyEof,
+    Done,
+}
+
+struct EncryptedBackupStreamReader<R> {
+    inner: R,
+    cipher: aes_gcm::Aes256Gcm,
+    header_bytes: Vec<u8>,
+    nonce_prefix: Vec<u8>,
+    next_index: u32,
+    stage: EncryptedBackupStage,
+    hdr: [u8; 5],
+    hdr_pos: usize,
+    cur_flags: u8,
+    record: Vec<u8>,
+    rec_pos: usize,
+    plain: Vec<u8>,
+    pos: usize,
+    last_seen: bool,
+}
+
+impl<R: AsyncRead + Unpin> EncryptedBackupStreamReader<R> {
+    async fn new(reader: R, passphrase: String) -> Result<Self> {
+        use aes_gcm::KeyInit as _;
+        use tokio::io::AsyncReadExt as _;
+
+        let mut reader = reader;
+        let mut header = vec![0u8; ENCRYPTED_BACKUP_HEADER_LEN];
+        reader
+            .read_exact(&mut header)
+            .await
+            .context("encrypted backup header is truncated")?;
+        ensure!(
+            header.starts_with(ENCRYPTED_BACKUP_MAGIC.as_slice()),
+            "not an encrypted backup archive"
+        );
+        let salt = header
+            .get(16..32)
+            .map(|s| s.to_vec())
+            .context("encrypted backup header salt missing")?;
+        let nonce_prefix = header
+            .get(32..40)
+            .map(|s| s.to_vec())
+            .context("encrypted backup header nonce missing")?;
+
+        let mut key =
+            tokio::task::spawn_blocking(move || derive_encrypted_backup_key(&passphrase, &salt))
+                .await
+                .context("encrypted backup KDF task failed")??;
+        let cipher = aes_gcm::Aes256Gcm::new_from_slice(key.as_slice())
+            .map_err(|_| anyhow::anyhow!("invalid encrypted backup key"))?;
+        key.fill(0);
+
+        let mut this = Self {
+            inner: reader,
+            cipher,
+            header_bytes: header,
+            nonce_prefix,
+            next_index: 0,
+            stage: EncryptedBackupStage::Header,
+            hdr: [0u8; 5],
+            hdr_pos: 0,
+            cur_flags: 0,
+            record: Vec::new(),
+            rec_pos: 0,
+            plain: Vec::new(),
+            pos: 0,
+            last_seen: false,
+        };
+        // Authenticate and decrypt the first chunk before any tar/DB import runs,
+        // so a wrong passphrase fails without touching blobdir or current DB.
+        let _has_first = std::future::poll_fn(|cx| this.poll_next_plain(cx))
+            .await
+            .context("cannot decrypt encrypted backup")?;
+        Ok(this)
+    }
+
+    /// Loads the next non-empty plaintext chunk into `self.plain`; false at clean EOF.
+    /// Call only when the previous chunk is fully consumed (`pos >= plain.len()`).
+    fn poll_next_plain(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<bool>> {
+        use aes_gcm::aead::{Aead as _, Payload};
+
+        loop {
+            match self.stage {
+                EncryptedBackupStage::Done => {
+                    return std::task::Poll::Ready(Ok(false));
+                }
+                EncryptedBackupStage::VerifyEof => {
+                    let mut extra = [0u8; 1];
+                    let mut rb = ReadBuf::new(&mut extra);
+                    match Pin::new(&mut self.inner).poll_read(cx, &mut rb) {
+                        std::task::Poll::Pending => return std::task::Poll::Pending,
+                        std::task::Poll::Ready(Err(e)) => {
+                            self.stage = EncryptedBackupStage::Done;
+                            return std::task::Poll::Ready(Err(e));
+                        }
+                        std::task::Poll::Ready(Ok(())) => {
+                            self.stage = EncryptedBackupStage::Done;
+                            if rb.filled().is_empty() {
+                                return std::task::Poll::Ready(Ok(false));
+                            }
+                            return std::task::Poll::Ready(Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "trailing data after encrypted backup end",
+                            )));
+                        }
+                    }
+                }
+                EncryptedBackupStage::Header => {
+                    while self.hdr_pos < self.hdr.len() {
+                        let start = self.hdr_pos;
+                        let dst = self.hdr.get_mut(start..).unwrap_or(&mut []);
+                        let mut rb = ReadBuf::new(dst);
+                        match Pin::new(&mut self.inner).poll_read(cx, &mut rb) {
+                            std::task::Poll::Pending => return std::task::Poll::Pending,
+                            std::task::Poll::Ready(Err(e)) => {
+                                self.stage = EncryptedBackupStage::Done;
+                                return std::task::Poll::Ready(Err(e));
+                            }
+                            std::task::Poll::Ready(Ok(())) => {
+                                let n = rb.filled().len();
+                                if n == 0 {
+                                    self.stage = EncryptedBackupStage::Done;
+                                    return std::task::Poll::Ready(Err(std::io::Error::new(
+                                        std::io::ErrorKind::UnexpectedEof,
+                                        "truncated encrypted backup record header",
+                                    )));
+                                }
+                                self.hdr_pos = self.hdr_pos.saturating_add(n);
+                            }
+                        }
+                    }
+                    let flags = self.hdr.first().copied().unwrap_or(2);
+                    let len_arr: [u8; 4] = self
+                        .hdr
+                        .get(1..5)
+                        .and_then(|s| s.try_into().ok())
+                        .unwrap_or([0; 4]);
+                    let ct_len = usize::try_from(u32::from_be_bytes(len_arr)).unwrap_or(usize::MAX);
+                    if flags > ENCRYPTED_BACKUP_FLAG_LAST
+                        || !(ENCRYPTED_BACKUP_TAG_LEN..=ENCRYPTED_BACKUP_MAX_RECORD_CT)
+                            .contains(&ct_len)
+                        || (flags == 0 && ct_len != ENCRYPTED_BACKUP_MAX_RECORD_CT)
+                    {
+                        self.stage = EncryptedBackupStage::Done;
+                        return std::task::Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "invalid encrypted backup record header",
+                        )));
+                    }
+                    self.cur_flags = flags;
+                    self.record.clear();
+                    self.record.resize(ct_len, 0);
+                    self.rec_pos = 0;
+                    self.stage = EncryptedBackupStage::Body;
+                }
+                EncryptedBackupStage::Body => {
+                    while self.rec_pos < self.record.len() {
+                        let start = self.rec_pos;
+                        let dst = self.record.get_mut(start..).unwrap_or(&mut []);
+                        let mut rb = ReadBuf::new(dst);
+                        match Pin::new(&mut self.inner).poll_read(cx, &mut rb) {
+                            std::task::Poll::Pending => return std::task::Poll::Pending,
+                            std::task::Poll::Ready(Err(e)) => {
+                                self.stage = EncryptedBackupStage::Done;
+                                return std::task::Poll::Ready(Err(e));
+                            }
+                            std::task::Poll::Ready(Ok(())) => {
+                                let n = rb.filled().len();
+                                if n == 0 {
+                                    self.stage = EncryptedBackupStage::Done;
+                                    return std::task::Poll::Ready(Err(std::io::Error::new(
+                                        std::io::ErrorKind::UnexpectedEof,
+                                        "truncated encrypted backup record body",
+                                    )));
+                                }
+                                self.rec_pos = self.rec_pos.saturating_add(n);
+                            }
+                        }
+                    }
+                    let index = self.next_index;
+                    let (nonce, aad) = encrypted_backup_chunk_inputs(
+                        &self.header_bytes,
+                        &self.nonce_prefix,
+                        index,
+                        self.cur_flags,
+                    );
+                    let next_index = match index.checked_add(1) {
+                        Some(i) => i,
+                        None => {
+                            self.stage = EncryptedBackupStage::Done;
+                            return std::task::Poll::Ready(Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "encrypted backup chunk index overflow",
+                            )));
+                        }
+                    };
+                    match self.cipher.decrypt(
+                        aes_gcm::Nonce::from_slice(&nonce),
+                        Payload {
+                            msg: self.record.as_slice(),
+                            aad: &aad,
+                        },
+                    ) {
+                        Ok(pt) => {
+                            self.next_index = next_index;
+                            self.last_seen = self.cur_flags == ENCRYPTED_BACKUP_FLAG_LAST;
+                            self.plain = pt;
+                            self.pos = 0;
+                            self.stage = if self.last_seen {
+                                EncryptedBackupStage::VerifyEof
+                            } else {
+                                self.hdr_pos = 0;
+                                EncryptedBackupStage::Header
+                            };
+                            if !self.plain.is_empty() {
+                                return std::task::Poll::Ready(Ok(true));
+                            }
+                        }
+                        Err(_) => {
+                            self.stage = EncryptedBackupStage::Done;
+                            return std::task::Poll::Ready(Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "encrypted backup authentication failed (wrong passphrase or corrupted file)",
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for EncryptedBackupStreamReader<R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        out: &mut ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        while this.pos >= this.plain.len() {
+            match this.poll_next_plain(cx) {
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+                std::task::Poll::Ready(Err(e)) => return std::task::Poll::Ready(Err(e)),
+                std::task::Poll::Ready(Ok(false)) => return std::task::Poll::Ready(Ok(())),
+                std::task::Poll::Ready(Ok(true)) => {}
+            }
+        }
+        if out.remaining() == 0 {
+            return std::task::Poll::Ready(Ok(()));
+        }
+        let n = this
+            .plain
+            .len()
+            .saturating_sub(this.pos)
+            .min(out.remaining());
+        let end = this.pos.saturating_add(n);
+        if let Some(src) = this.plain.get(this.pos..end) {
+            out.put_slice(src);
+        }
+        this.pos = end;
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+enum EncryptedOrPlainReader<R> {
+    Plain(tokio::io::BufReader<R>),
+    Decrypted(Box<EncryptedBackupStreamReader<tokio::io::BufReader<R>>>),
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for EncryptedOrPlainReader<R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(r) => Pin::new(r).poll_read(cx, buf),
+            Self::Decrypted(r) => Pin::new(r.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
 /// Exports the database to *dest*, encrypted using *passphrase*.
 ///
 /// The directory of *dest* must already exist, if *dest* itself exists it will be
@@ -1196,6 +1728,244 @@ mod tests {
         // Assert that the config cache has the new value now.
         assert!(context2.is_configured().await?);
 
+        Ok(())
+    }
+
+    fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+        !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    async fn decrypt_all_ok(path: &Path, pass: &str) -> bool {
+        use tokio::io::AsyncReadExt as _;
+        let f = tokio::fs::File::open(path).await.unwrap();
+        match EncryptedBackupStreamReader::new(f, pass.to_string()).await {
+            Ok(mut reader) => {
+                let mut out = Vec::new();
+                reader.read_to_end(&mut out).await.is_ok() && !out.is_empty()
+            }
+            Err(_) => false,
+        }
+    }
+
+    async fn count_blob_files_with_bytes(ctx: &Context, needle: &[u8]) -> usize {
+        let mut count = 0;
+        let mut dir = tokio::fs::read_dir(ctx.get_blobdir()).await.unwrap();
+        while let Some(entry) = dir.next_entry().await.unwrap() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if let Ok(reader) = crate::blob::open_blob(ctx, &path)
+                && let Ok(bytes) = reader.read_all()
+                && bytes == needle
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_fully_encrypted_backup_hides_attachments_and_restores() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = tcm.alice().await;
+        let bob = tcm.bob().await;
+        let chat_id = alice.create_chat_id(&bob).await;
+
+        let secret_blob: Vec<u8> = (0..32_768).map(|_| rand::random::<u8>()).collect();
+        let needle = &secret_blob[..256];
+        let mut msg = crate::message::Message::new(crate::message::Viewtype::File);
+        msg.set_text("attachment carrier".to_string());
+        msg.set_file_from_bytes(&alice, "secret-payload.bin", &secret_blob)?;
+        crate::chat::send_msg(&alice, chat_id, &mut msg).await?;
+        for i in 0..40 {
+            crate::chat::send_text_msg(&alice, chat_id, format!("filler message {i}")).await?;
+        }
+
+        // Baseline: interoperable TAR still writes attachment plaintext.
+        let std_dir = tempfile::tempdir()?;
+        imex(
+            &alice,
+            ImexMode::ExportBackup,
+            std_dir.path(),
+            Some("tar-pass".into()),
+        )
+        .await?;
+        let std_backup = has_backup(&alice, std_dir.path()).await?;
+        assert!(std_backup.ends_with(".tar"));
+        let std_bytes = tokio::fs::read(&std_backup).await?;
+        assert!(bytes_contain(&std_bytes, DBFILE_BACKUP_NAME.as_bytes()));
+        assert!(
+            bytes_contain(&std_bytes, needle),
+            "standard TAR baseline keeps attachment plaintext"
+        );
+
+        // Standard TAR still imports through ImportBackup with its passphrase.
+        let std_restore = tcm.unconfigured().await;
+        imex(
+            &std_restore,
+            ImexMode::ImportBackup,
+            Path::new(&std_backup),
+            Some("tar-pass".into()),
+        )
+        .await?;
+        assert!(std_restore.is_configured().await?);
+
+        // Fully encrypted option: nothing plaintext of inner TAR/blobs leaks.
+        let enc_dir = tempfile::tempdir()?;
+        imex(
+            &alice,
+            ImexMode::ExportEncryptedBackup,
+            enc_dir.path(),
+            Some("full-archive-pass".into()),
+        )
+        .await?;
+        let enc_backup = has_backup(&alice, enc_dir.path()).await?;
+        let enc_bytes = tokio::fs::read(&enc_backup).await?;
+        assert!(enc_bytes.starts_with(ENCRYPTED_BACKUP_MAGIC));
+        assert!(enc_bytes.len() > ENCRYPTED_BACKUP_CHUNK_SIZE * 4);
+        assert!(
+            !bytes_contain(&enc_bytes, needle),
+            "attachment plaintext leaked"
+        );
+        assert!(!bytes_contain(&enc_bytes, DBFILE_BACKUP_NAME.as_bytes()));
+        assert!(!bytes_contain(&enc_bytes, BLOBS_BACKUP_NAME.as_bytes()));
+        assert!(decrypt_all_ok(Path::new(&enc_backup), "full-archive-pass").await);
+
+        // Wrong passphrase fails before inner import touches DB or blobdir.
+        let wrong_target = tcm.unconfigured().await;
+        assert!(
+            imex_inner(
+                &wrong_target,
+                ImexMode::ImportBackup,
+                Path::new(&enc_backup),
+                Some("wrong-passphrase-000".to_string()),
+            )
+            .await
+            .is_err()
+        );
+        assert!(wrong_target.sql.is_open().await);
+        assert!(!wrong_target.is_configured().await?);
+
+        // Auto-detected restore with correct passphrase on the same fresh account.
+        imex(
+            &wrong_target,
+            ImexMode::ImportBackup,
+            Path::new(&enc_backup),
+            Some("full-archive-pass".into()),
+        )
+        .await?;
+        assert!(wrong_target.is_configured().await?);
+        assert_eq!(
+            count_blob_files_with_bytes(&wrong_target, &secret_blob).await,
+            1,
+            "imported attachment plaintext must match original blob bytes"
+        );
+
+        // Outer container tamper cases all fail authentication/format checks.
+        assert!(!decrypt_all_ok(Path::new(&enc_backup), "wrong-passphrase").await);
+        let tamper_dir = tempfile::tempdir()?;
+
+        // Truncations at several byte offsets.
+        for cut in [
+            10usize,
+            ENCRYPTED_BACKUP_HEADER_LEN - 1,
+            ENCRYPTED_BACKUP_HEADER_LEN + 3,
+            ENCRYPTED_BACKUP_HEADER_LEN + 30,
+            enc_bytes.len() - 20,
+            enc_bytes.len() - 1,
+        ] {
+            let p = tamper_dir.path().join(format!("trunc-{cut}.tar"));
+            tokio::fs::write(&p, &enc_bytes[..cut]).await?;
+            assert!(
+                !decrypt_all_ok(&p, "full-archive-pass").await,
+                "cut {cut} passed"
+            );
+        }
+
+        // Trailing bytes after LAST record rejected.
+        let appended = tamper_dir.path().join("appended.tar");
+        let mut app_bytes = enc_bytes.clone();
+        app_bytes.extend_from_slice(b"trailing-junk");
+        tokio::fs::write(&appended, &app_bytes).await?;
+        assert!(!decrypt_all_ok(&appended, "full-archive-pass").await);
+
+        // Bit flips in salt, nonce prefix, first chunk, and final tag all rejected.
+        for pos in [
+            20usize,
+            35usize,
+            60usize,
+            enc_bytes.len() / 2,
+            enc_bytes.len() - 1,
+        ] {
+            let mut flipped = enc_bytes.clone();
+            flipped[pos] ^= 0x01;
+            let p = tamper_dir.path().join(format!("flip-{pos}.tar"));
+            tokio::fs::write(&p, &flipped).await?;
+            assert!(
+                !decrypt_all_ok(&p, "full-archive-pass").await,
+                "flip {pos} passed"
+            );
+        }
+
+        // Swapping first two records breaks AAD index binding.
+        let r1_len = {
+            let mut h = [0u8; 4];
+            h.copy_from_slice(&enc_bytes[46..50]);
+            5 + u32::from_be_bytes(h) as usize
+        };
+        let r2_start = ENCRYPTED_BACKUP_HEADER_LEN + r1_len;
+        if r2_start < enc_bytes.len() - ENCRYPTED_BACKUP_HEADER_LEN {
+            let mut h2 = [0u8; 4];
+            h2.copy_from_slice(&enc_bytes[r2_start + 1..r2_start + 5]);
+            let r2_len = 5 + u32::from_be_bytes(h2) as usize;
+            let mut swapped = Vec::with_capacity(enc_bytes.len());
+            swapped.extend_from_slice(&enc_bytes[..ENCRYPTED_BACKUP_HEADER_LEN]);
+            swapped.extend_from_slice(&enc_bytes[r2_start..r2_start + r2_len]);
+            swapped.extend_from_slice(&enc_bytes[ENCRYPTED_BACKUP_HEADER_LEN..r2_start]);
+            swapped.extend_from_slice(&enc_bytes[r2_start + r2_len..]);
+            let sp = tamper_dir.path().join("swapped.tar");
+            tokio::fs::write(&sp, &swapped).await?;
+            assert!(
+                !decrypt_all_ok(&sp, "full-archive-pass").await,
+                "swapped passed"
+            );
+        }
+
+        // Non-canonical partial non-last chunk header rejected.
+        let bad_len = tamper_dir.path().join("partial-nonlast.tar");
+        let mut bad_bytes = vec![0u8; ENCRYPTED_BACKUP_HEADER_LEN + 5];
+        bad_bytes[..ENCRYPTED_BACKUP_HEADER_LEN]
+            .copy_from_slice(&enc_bytes[..ENCRYPTED_BACKUP_HEADER_LEN]);
+        bad_bytes[ENCRYPTED_BACKUP_HEADER_LEN] = 0;
+        bad_bytes[ENCRYPTED_BACKUP_HEADER_LEN + 1..ENCRYPTED_BACKUP_HEADER_LEN + 5]
+            .copy_from_slice(&(100u32).to_be_bytes());
+        tokio::fs::write(&bad_len, &bad_bytes).await?;
+        assert!(!decrypt_all_ok(&bad_len, "full-archive-pass").await);
+
+        // Empty passphrase is rejected for the fully encrypted option without leftover TAR.
+        let empty_dir = tempfile::tempdir()?;
+        assert!(
+            imex_inner(
+                &alice,
+                ImexMode::ExportEncryptedBackup,
+                empty_dir.path(),
+                Some(String::new()),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            imex_inner(
+                &alice,
+                ImexMode::ExportEncryptedBackup,
+                empty_dir.path(),
+                None,
+            )
+            .await
+            .is_err()
+        );
+        assert!(has_backup(&alice, empty_dir.path()).await.is_err());
         Ok(())
     }
 

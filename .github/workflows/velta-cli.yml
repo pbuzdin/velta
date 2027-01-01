@@ -5,8 +5,8 @@
 # Velta CLI releases have their own cadence, independent of the desktop app
 # and of Velta KMP: pushing a `cli-v*` tag (e.g. cli-v0.1.0, or a pre-release
 # like cli-v0.2.0-preview.1) builds all four platforms and publishes them as a
-# GitHub Release with distinct asset names plus a combined SHA256SUMS.txt,
-# which `velta update` downloads and verifies.
+# GitHub Release with distinct asset names plus a combined SHA256SUMS.txt and
+# its minisign signature SHA256SUMS.txt.minisig, both verified by `velta update`.
 name: velta-cli
 
 run-name: "velta-cli — ${{ github.event.pull_request.title || github.ref_name }}"
@@ -96,6 +96,28 @@ jobs:
         run: |
           cargo fmt --check
           cargo fmt --check --manifest-path ../velta-transfer/Cargo.toml
+
+      # Cross-check the minisign vectors pinned in update.rs tests with the
+      # official CLI (and prove legacy non-prehashed signatures are rejected).
+      - name: Verify minisign test vectors with official CLI
+        working-directory: .
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/minisign-0.12.tar.gz" \
+            https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
+          echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign-0.12.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/minisign-0.12.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign
+          ms="$RUNNER_TEMP/minisign-linux/x86_64/minisign"
+          pub="RWQzip1RNgDZsd9PryCDh5nnFHSoJ9KMXyjjcvJxi9X3xDMZkCxRjAl8"
+          f=packages/velta-cli/tests/fixtures/SHA256SUMS.txt
+          legacy=packages/velta-cli/tests/fixtures/SHA256SUMS-legacy.txt.minisig
+          comment="$("$ms" -V -H -Q -m "$f" -x "$f.minisig" -P "$pub")"
+          [ "$comment" = "Velta CLI cli-v1.0.4 SHA256SUMS.txt" ]
+          "$ms" -V -m "$f" -x "$legacy" -P "$pub"
+          if "$ms" -V -H -m "$f" -x "$legacy" -P "$pub"; then
+            echo "::error::minisign accepted a legacy signature with -H"
+            exit 1
+          fi
 
       # Tests release packaging on every PR without waiting for a tag push.
       - name: Smoke-test package builder
@@ -333,6 +355,10 @@ jobs:
     name: publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/cli-v')
     needs: [test, release, android]
+    # Environment secrets are scoped to refs matching cli-v* by the
+    # environment's deployment tag policy, and never exposed to branch or
+    # workflow_dispatch runs that do not pass `if` and the tag policy.
+    environment: cli-release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -398,6 +424,52 @@ jobs:
             pkgs
           ls -l pkgs
           cat pkgs/SHA256SUMS-packages.txt
+
+      # Sign SHA256SUMS.txt before Create GitHub Release uploads out/* (the
+      # glob already includes SHA256SUMS.txt.minisig). Fail closed on a missing
+      # secret or a key that does not match SUMS_PUBLIC_KEY in update.rs.
+      - name: Install pinned minisign
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/minisign-0.12.tar.gz" \
+            https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
+          echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign-0.12.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/minisign-0.12.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign
+          echo "$RUNNER_TEMP/minisign-linux/x86_64" >> "$GITHUB_PATH"
+
+      - name: Sign SHA256SUMS.txt with minisign
+        env:
+          CLI_MINISIGN_SECRET_KEY: ${{ secrets.CLI_MINISIGN_SECRET_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CLI_MINISIGN_SECRET_KEY" ]; then
+            echo "::error::secret CLI_MINISIGN_SECRET_KEY is empty or missing in environment cli-release"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/cli-minisign.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s' "$CLI_MINISIGN_SECRET_KEY" > "$key")
+          pubkey="$(sed -n 's/^pub const SUMS_PUBLIC_KEY: &str = "\(.*\)";/\1/p' packages/velta-cli/src/update.rs)"
+          if [ -z "$pubkey" ]; then
+            echo "::error::could not read SUMS_PUBLIC_KEY from update.rs"
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/derived.pub"
+          minisign -R -s "$key" -p "$RUNNER_TEMP/derived.pub" >/dev/null
+          derived="$(sed -n '2p' "$RUNNER_TEMP/derived.pub" | tr -d '[:space:]')"
+          if [ "$derived" != "$pubkey" ]; then
+            echo "::error::CLI_MINISIGN_SECRET_KEY does not match SUMS_PUBLIC_KEY embedded in update.rs"
+            exit 1
+          fi
+          minisign -S -H -s "$key" -m out/SHA256SUMS.txt -x out/SHA256SUMS.txt.minisig \
+            -t "Velta CLI ${TAG} SHA256SUMS.txt"
+          comment="$(minisign -V -H -Q -m out/SHA256SUMS.txt -x out/SHA256SUMS.txt.minisig -P "$pubkey")"
+          if [ "$comment" != "Velta CLI ${TAG} SHA256SUMS.txt" ]; then
+            echo "::error::unexpected minisign trusted comment after verification"
+            exit 1
+          fi
+          test -s out/SHA256SUMS.txt.minisig
 
       - name: Create GitHub Release
         env:

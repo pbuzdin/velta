@@ -2164,6 +2164,21 @@ export class JsonRpcCore extends EventTarget {
     return Number(id) > 0 ? Number(id) : null;
   }
 
+  // #1161: bare 8 hex of SHA-256("velta-chat-ref:" + grpid) for "#C<8hex>"
+  // group mentions, or "" for a non-group/blocked chat without a ref.
+  async getChatRef(chatId) {
+    const { accountId } = this;
+    const ref = await this._call("get_chat_ref", accountId, chatId);
+    return typeof ref === "string" ? ref : "";
+  }
+
+  // #1161: local id of the group in this account matching this reference, or null.
+  async findChatByRef(ref) {
+    const { accountId } = this;
+    const id = await this._call("find_chat_by_ref", accountId, String(ref ?? ""));
+    return Number(id) > 0 ? Number(id) : null;
+  }
+
   // RFC 724 Message-ID and IMAP server locations. Not on the message object.
   async getMessageInfo(msgId) {
     const { accountId } = this;
@@ -2178,9 +2193,14 @@ export class JsonRpcCore extends EventTarget {
     await this._call("download_full_message", this.accountId, msgId);
   }
 
-  // HTTP GET through the core (account proxy + cache). Body is standard
-  // base64 without padding. Page fetch cannot reach https: under the CSP.
+  // HTTP GET through the core (account proxy + cache). On PWA the wasm worker
+  // hands raw bytes over postMessage (#799 step 2); other transports carry
+  // base64 (without padding) inside the JSON-RPC line and decode it here.
+  // Page fetch cannot reach https: under the CSP.
   async getHttpResponse(url, timeoutMs = 30000) {
+    if (typeof this.transport?.httpResponseBytes === "function") {
+      return this.transport.httpResponseBytes(this.accountId, String(url), timeoutMs);
+    }
     const res = await this._callWithTimeout(timeoutMs, "get_http_response", this.accountId, String(url));
     return { bytes: bytesFromBase64(res?.blob), mimetype: res?.mimetype || "" };
   }
@@ -2818,6 +2838,12 @@ export class JsonRpcCore extends EventTarget {
   // "imex-progress" (0..1000).
   async exportBackup(destination, passphrase = null) {
     await this._withoutShellProxy(() => this._callWithTimeout(180000, "export_backup", this.accountId, destination, passphrase));
+  }
+
+  // Fully encrypted backup (ImexMode::ExportEncryptedBackup, #1179): database
+  // and attachments encrypted with passphrase; import via importBackup.
+  async exportEncryptedBackup(destination, passphrase) {
+    await this._withoutShellProxy(() => this._callWithTimeout(180000, "export_encrypted_backup", this.accountId, destination, passphrase));
   }
 
   // New device: receive a profile from another device's backup QR. Imports

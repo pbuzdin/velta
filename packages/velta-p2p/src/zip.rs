@@ -30,7 +30,7 @@ const LOC64_SIG: u32 = 0x0706_4b50;
 const FLAGS_FILE: u16 = 0x0808;
 const FLAGS_DIR: u16 = 0x0800;
 const U32_MAX: u64 = 0xFFFF_FFFF;
-/// Same walk limits as `list_folder_files`.
+/// Folder walk limits.
 const MAX_DEPTH: usize = 12;
 const MAX_ENTRIES: usize = 200_000;
 const BUF: usize = 256 * 1024;
@@ -230,7 +230,7 @@ fn dos_time(t: std::time::SystemTime) -> (u16, u16) {
     (time as u16, date as u16)
 }
 
-/// Hidden names (dot-files, like `list_folder_files`) are skipped.
+/// Hidden names (dot-files) are skipped.
 fn hidden(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy().starts_with('.')
 }

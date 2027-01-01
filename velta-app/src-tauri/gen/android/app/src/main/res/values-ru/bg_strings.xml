@@ -14,4 +14,6 @@
     </plurals>
     <string name="loop_transfer_progress">%1$s из %2$s</string>
     <string name="loop_transfer_cancel">Отмена</string>
+    <!-- Group summary over an account's chat notifications (#433) -->
+    <string name="notification_group_messages">Сообщения</string>
 </resources>

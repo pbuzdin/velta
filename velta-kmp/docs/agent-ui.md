@@ -361,13 +361,18 @@ joined opens that chat (`secure_join` returns the existing id).
   saved, explicit Off, last push, registration ok/failed/none (prefs
   "velta_push", written by VeltaPushService); radios + Off or the ntfy
   link; Off wins over auto-registration. The relay line uses the relays'
-  supports_push metadata. Rules: `ui/PushSettingsRules.kt`.
+  supports_push metadata. `pushHealthWarning`: Velta background-restricted
+  (API 28+) wins, else a saved distributor that is not battery-exempt
+  (OEM killers stop its WebSocket) — both with an App-info button.
+  Rules: `ui/PushSettingsRules.kt`.
   Polish: VeltaApplication's default-network callback → `maybe_network`
   (at most every 3 s, only when connected; lost needs nothing). The
   battery dialog "Keep messages arriving" is asked once
   (`velta-battery-opt-dismissed`, stable battery-prompt.js; configured
   account, background connection on, not exempt) with the per-maker
-  dontkillmyapp link; the notification permission is asked once too.
+  dontkillmyapp link plus "Open phone's background settings"
+  (`oemBackgroundSettings` explicit components, community-sourced, first
+  that starts wins, else App info; also under the battery row); the notification permission is asked once too.
   Message notifications are MessagingStyle conversations
   (`IncomingNotifier.notifyMessage` / `IncomingNotice`): group title,
   sender person + avatar, chat avatar, follow-ups append (max 7) until

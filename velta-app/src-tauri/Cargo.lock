@@ -1853,7 +1853,9 @@ dependencies = [
 name = "deltachat"
 version = "2.73.0"
 dependencies = [
+ "aes-gcm",
  "anyhow",
+ "argon2",
  "astral-tokio-tar",
  "async-broadcast",
  "async-channel 2.5.0",
@@ -10174,7 +10176,6 @@ dependencies = [
  "velta-p2p",
  "velta-transfer",
  "velta-xfer",
- "walkdir",
  "webpki-roots 0.26.11",
  "windows 0.59.0",
  "yerpc",

@@ -423,6 +423,13 @@ export async function serveIconRequest(data) {
   if (!core || Number(data?.account) !== Number(core.accountId)) throw new Error("wrong account");
   const path = String(data?.path || "");
   if (!ICON_PATH_RE.test(path)) throw new Error("not an icon");
+  // #799 step 2 (PWA): raw Uint8Array from the wasm worker via postMessage,
+  // no get_webxdc_blob base64 JSON line on the page.
+  if (typeof core.transport?.webxdcBlobBytes === "function") {
+    const u8 = await core.transport.webxdcBlobBytes(Number(core.accountId), Number(data.msg), path);
+    if (!u8 || !u8.byteLength) throw new Error("missing");
+    return u8;
+  }
   const b64 = await core.getWebxdcBlob(Number(data.msg), path);
   if (!b64) throw new Error("missing");
   const s = atob(String(b64));

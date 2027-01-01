@@ -3107,11 +3107,13 @@ pub async fn get_chat_history_window(
         }
         let has_older = context
             .sql
-            .exists(
-                "SELECT COUNT(*) FROM msgs WHERE chat_id=?1 AND hidden=0",
+            .query_row_optional(
+                "SELECT 1 FROM msgs WHERE chat_id=?1 AND hidden=0 LIMIT 1",
                 (chat_id,),
+                |_| Ok(()),
             )
-            .await?;
+            .await?
+            .is_some();
         return Ok(ChatHistoryWindow {
             ids: Vec::new(),
             has_older,
@@ -3187,7 +3189,7 @@ async fn history_before(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))
+                AND (timestamp, id) < (?2, ?3)
               ORDER BY timestamp DESC, id DESC
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -3221,7 +3223,7 @@ async fn history_after(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp > ?2 OR (timestamp = ?2 AND id > ?3))
+                AND (timestamp, id) > (?2, ?3)
               ORDER BY timestamp, id
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -3256,7 +3258,7 @@ async fn history_from(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp > ?2 OR (timestamp = ?2 AND id >= ?3))
+                AND (timestamp, id) >= (?2, ?3)
               ORDER BY timestamp, id
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -3269,13 +3271,16 @@ async fn history_from(
     }
     let has_older = context
         .sql
-        .exists(
-            "SELECT COUNT(*) FROM msgs
+        .query_row_optional(
+            "SELECT 1 FROM msgs
               WHERE chat_id=?1 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))",
+                AND (timestamp, id) < (?2, ?3)
+              LIMIT 1",
             (chat_id, ts, id),
+            |_| Ok(()),
         )
-        .await?;
+        .await?
+        .is_some();
     Ok(ChatHistoryWindow {
         ids,
         has_older,
@@ -3291,49 +3296,51 @@ async fn history_around(
     before: usize,
     limit: usize,
 ) -> Result<ChatHistoryWindow> {
-    let idx = context
+    // Window slice from two bounded index seeks around the anchor.
+    // `rows` holds all visible rows a `pageBounds` window can touch; if
+    // `start`/`end` hits the end of `rows`, that side of the chat ends there.
+    let b_take = i64::try_from(before.saturating_add(limit).saturating_add(1)).unwrap_or(i64::MAX);
+    let mut older: Vec<MsgId> = context
         .sql
-        .count(
-            "SELECT COUNT(*) FROM msgs
-              WHERE chat_id=?1 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))",
-            (chat_id, ts, id),
+        .query_map_vec(
+            "SELECT id
+               FROM msgs
+              WHERE chat_id=?1
+                AND hidden=0
+                AND (timestamp, id) < (?2, ?3)
+              ORDER BY timestamp DESC, id DESC
+              LIMIT ?4",
+            (chat_id, ts, id, b_take),
+            |row| Ok(row.get(0)?),
         )
         .await?;
-    let n = context
+    older.reverse();
+    let take = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+    let newer: Vec<MsgId> = context
         .sql
-        .count(
-            "SELECT COUNT(*) FROM msgs WHERE chat_id=?1 AND hidden=0",
-            (chat_id,),
+        .query_map_vec(
+            "SELECT id
+               FROM msgs
+              WHERE chat_id=?1
+                AND hidden=0
+                AND (timestamp, id) >= (?2, ?3)
+              ORDER BY timestamp, id
+              LIMIT ?4",
+            (chat_id, ts, id, take),
+            |row| Ok(row.get(0)?),
         )
         .await?;
-    let end = n.min(idx.saturating_sub(before).saturating_add(limit));
+    let older_len = older.len();
+    let mut rows = older;
+    rows.extend(newer);
+    let start_rel = older_len.saturating_sub(before);
+    let end = start_rel.saturating_add(limit).min(rows.len());
     let start = end.saturating_sub(limit);
-    let ids = if start == end {
-        Vec::new()
-    } else {
-        context
-            .sql
-            .query_map_vec(
-                "SELECT id
-                   FROM msgs
-                  WHERE chat_id=?1
-                    AND hidden=0
-                  ORDER BY timestamp, id
-                  LIMIT ?2 OFFSET ?3",
-                (
-                    chat_id,
-                    i64::try_from(end.saturating_sub(start)).unwrap_or(0),
-                    i64::try_from(start).unwrap_or(0),
-                ),
-                |row| Ok(row.get(0)?),
-            )
-            .await?
-    };
+    let has_newer = end < rows.len();
     Ok(ChatHistoryWindow {
-        ids,
+        ids: rows.into_iter().skip(start).take(limit).collect(),
         has_older: start > 0,
-        has_newer: end < n,
+        has_newer,
     })
 }
 
@@ -5532,6 +5539,76 @@ impl Context {
     pub(crate) fn on_archived_chats_maybe_noticed(&self) {
         self.emit_msgs_changed_without_msg_id(ChatId::ARCHIVED_LINK);
     }
+}
+
+/// Velta #1161: cross-device reference of a group chat for "#C<8hex>" group
+/// mentions. First 4 bytes (8 lowercase hex chars) of SHA-256 over
+/// `"velta-chat-ref:" + grpid` (domain-separated from "#V" message refs),
+/// which every member of the group stores identically (unlike `chats.id`).
+/// `None` when `grpid` is empty.
+pub fn chat_ref_hex(grpid: &str) -> Option<String> {
+    if grpid.is_empty() {
+        return None;
+    }
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(format!("velta-chat-ref:{grpid}").as_bytes());
+    Some(hex::encode(&digest[..4]))
+}
+
+/// Velta #1161: accepts "3f9a1c02", "#C3F9A1C02" or "#c3f9a1c02" and returns
+/// the lowercase 8 hex chars; `None` otherwise. A bare `c` prefix is not
+/// stripped because `c` is itself a hex digit.
+pub fn normalize_chat_ref(ref_hex: &str) -> Option<String> {
+    let s = ref_hex.trim();
+    let s = s
+        .strip_prefix("#C")
+        .or_else(|| s.strip_prefix("#c"))
+        .unwrap_or(s);
+    if s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(s.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Velta #1161: bare 8 hex reference of one non-blocked group chat, or `None`
+/// for a missing, trashed, blocked or non-group chat.
+pub async fn get_chat_ref(context: &Context, chat_id: ChatId) -> Result<Option<String>> {
+    if chat_id == ChatId::TRASH {
+        return Ok(None);
+    }
+    let grpid: Option<String> = context
+        .sql
+        .query_row_optional(
+            "SELECT grpid FROM chats WHERE id=? AND type=? AND blocked=0",
+            (chat_id, Chattype::Group),
+            |row| row.get(0),
+        )
+        .await?;
+    Ok(grpid.as_deref().and_then(chat_ref_hex))
+}
+
+/// Velta #1161: local id of the non-blocked group chat of this account whose
+/// `grpid` hashes to `ref_hex`, or `None`. Group refs are account-wide, not
+/// chat-scoped. On the rare 32-bit collision the oldest group (lowest id) wins.
+pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option<ChatId>> {
+    let Some(want) = normalize_chat_ref(ref_hex) else {
+        return Ok(None);
+    };
+    let rows: Vec<(ChatId, String)> = context
+        .sql
+        .query_map_vec(
+            "SELECT id, grpid FROM chats
+              WHERE grpid != '' AND blocked = 0 AND type = ?
+              ORDER BY id",
+            (Chattype::Group,),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .find(|(_, grpid)| chat_ref_hex(grpid).as_deref() == Some(want.as_str()))
+        .map(|(id, _)| id))
 }
 
 #[cfg(test)]

@@ -1866,3 +1866,176 @@ async fn test_velta_reconnect_for_pin_keeps_live_bound() -> Result<()> {
     assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
     Ok(())
 }
+
+// Velta #1164: a relay-class rejection makes the send fail over to the next
+// relay inside the same wake. The resent message must be rendered for that
+// relay: its From and Autocrypt headers, outer and protected, while the
+// Message-ID stays the one rendered for the first relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_failover_rerenders_from_for_next_relay() -> Result<()> {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// Minimal plaintext SMTP server. Records each received message with its
+    /// MAIL FROM. When rejecting, answers the end of DATA with 550 5.7.1.
+    async fn fake_relay(reject: bool) -> Result<(u16, Arc<Mutex<Vec<(String, String)>>>)> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let sink = received.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let sink = sink.clone();
+                tokio::spawn(async move {
+                    let (read, mut write) = stream.into_split();
+                    let mut lines = BufReader::new(read).lines();
+                    if write.write_all(b"220 fake ESMTP\r\n").await.is_err() {
+                        return;
+                    }
+                    let mut mail_from = String::new();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let upper = line.to_ascii_uppercase();
+                        let reply: &[u8] = if upper.starts_with("EHLO") || upper.starts_with("HELO")
+                        {
+                            b"250-fake\r\n250 8BITMIME\r\n"
+                        } else if upper.starts_with("MAIL FROM") {
+                            mail_from = line.clone();
+                            b"250 2.1.0 ok\r\n"
+                        } else if upper.starts_with("RCPT TO") {
+                            b"250 2.1.5 ok\r\n"
+                        } else if upper.starts_with("DATA") {
+                            if write.write_all(b"354 go\r\n").await.is_err() {
+                                return;
+                            }
+                            let mut data = String::new();
+                            while let Ok(Some(l)) = lines.next_line().await {
+                                if l == "." {
+                                    break;
+                                }
+                                data.push_str(&l);
+                                data.push_str("\r\n");
+                            }
+                            sink.lock().unwrap().push((mail_from.clone(), data));
+                            if reject {
+                                b"550 5.7.1 Invalid FROM\r\n"
+                            } else {
+                                b"250 2.0.0 queued\r\n"
+                            }
+                        } else if upper.starts_with("QUIT") {
+                            let _ = write.write_all(b"221 bye\r\n").await;
+                            return;
+                        } else {
+                            b"250 2.0.0 ok\r\n"
+                        };
+                        if write.write_all(reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Ok((port, received))
+    }
+
+    fn header_values(raw: &str, name: &str) -> Vec<String> {
+        let (headers, _) = mailparse::parse_headers(raw.as_bytes()).unwrap();
+        headers
+            .iter()
+            .filter(|h| h.get_key().eq_ignore_ascii_case(name))
+            .map(|h| h.get_value())
+            .collect()
+    }
+
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+
+    let (port_a, got_a) = fake_relay(true).await?;
+    let (port_b, got_b) = fake_relay(false).await?;
+    let set_smtp = |port: u16| {
+        format!(
+            r#"[{{"connection":{{"host":"127.0.0.1","port":{port},"security":"Plain"}},"user":"x"}}]"#
+        )
+    };
+    alice
+        .sql
+        .execute(
+            "UPDATE transports SET configured_param=json_set(configured_param, '$.smtp', json(?)) WHERE addr='alice@example.org'",
+            (set_smtp(port_a),),
+        )
+        .await?;
+    transport::add_pseudo_transport(alice, "alice2@example.net").await?;
+    alice
+        .sql
+        .execute(
+            "UPDATE transports SET configured_param=json_set(configured_param, '$.smtp', json(?)) WHERE addr='alice2@example.net'",
+            (set_smtp(port_b),),
+        )
+        .await?;
+    alice
+        .set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("alice@example.org"))
+        .await?;
+
+    // Bob knows alice, so alice sends an encrypted message.
+    let chat_b = bob.create_chat_id(alice).await;
+    let mut hello = crate::message::Message::new_text("hello".to_string());
+    bob.send_msg(chat_b, &mut hello).await;
+    let chat_a = alice.create_chat_id(bob).await;
+    let mut msg = crate::message::Message::new_text("failover".to_string());
+    crate::chat::send_msg(alice, chat_a, &mut msg).await?;
+    let rowid: i64 = alice
+        .sql
+        .query_row("SELECT id FROM smtp2 WHERE msg_id=?", (msg.id,), |row| {
+            row.get(0)
+        })
+        .await?;
+
+    let mut smtp = super::Smtp::new();
+    let outcome = super::send_msg_to_smtp(alice, &mut smtp, rowid).await?;
+    assert!(matches!(outcome, super::SendOutcome::Sent), "{outcome:?}");
+
+    let a = got_a.lock().unwrap().clone();
+    let b = got_b.lock().unwrap().clone();
+    assert_eq!(a.len(), 1, "first relay gets one attempt");
+    assert_eq!(b.len(), 1, "second relay gets the failover resend");
+    assert!(a[0].0.contains("alice@example.org"), "{}", a[0].0);
+    assert!(b[0].0.contains("alice2@example.net"), "{}", b[0].0);
+
+    let first = &a[0].1;
+    let resent = &b[0].1;
+    let first_mid = header_values(first, "Message-ID");
+    assert_eq!(first_mid.len(), 1);
+    assert_eq!(header_values(resent, "Message-ID"), first_mid);
+    let outer_from = header_values(resent, "From");
+    assert_eq!(outer_from.len(), 1);
+    assert!(
+        outer_from[0].contains("alice2@example.net"),
+        "{outer_from:?}"
+    );
+    assert!(
+        !resent.contains("alice@example.org"),
+        "stale From/Autocrypt left:\n{resent}"
+    );
+
+    // Protected headers, decrypted by the sender.
+    let inner = crate::mimeparser::MimeMessage::from_bytes(alice, resent.as_bytes()).await?;
+    use crate::headerdef::HeaderDef;
+    let inner_from = inner.get_header(HeaderDef::From_).unwrap_or_default();
+    assert!(inner_from.contains("alice2@example.net"), "{inner_from}");
+    let autocrypt = inner.get_header(HeaderDef::Autocrypt).unwrap_or_default();
+    assert!(autocrypt.contains("alice2@example.net"), "{autocrypt}");
+    assert!(!autocrypt.contains("alice@example.org"), "{autocrypt}");
+    let inner_mid = inner.get_header(HeaderDef::MessageId).unwrap_or_default();
+    assert_eq!(
+        inner_mid.trim_matches(['<', '>']),
+        first_mid[0].trim_matches(['<', '>'])
+    );
+
+    // The recipient can still read it.
+    let received = crate::receive_imf::receive_imf(bob, resent.as_bytes(), false).await?;
+    assert!(
+        received.is_some(),
+        "bob could not receive the resent message"
+    );
+    Ok(())
+}
