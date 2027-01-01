@@ -441,6 +441,7 @@ private fun AccountsScreen(model: AppModel) {
             item {
                 BatteryRow(model)
             }
+            item { OemBackgroundButton(model, Modifier.padding(horizontal = 4.dp)) }
             item { SyncOnlyRow(model) }
             item { BackupRows(model) }
             item { ProxyRow(model) }
@@ -932,6 +933,13 @@ private fun BatteryRow(model: AppModel) {
             tint = if (exempt) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
         )
     }
+}
+
+/** OEM auto-start / background-power screen (Android only). */
+@Composable
+private fun OemBackgroundButton(model: AppModel, modifier: Modifier = Modifier) {
+    val open = model.openOemBackgroundSettings ?: return
+    TextButton(onClick = open, modifier = modifier) { Text(L.t("Open phone's background settings")) }
 }
 
 /** P4: invite/join — paste or scan a QR payload (relay invite, relay
@@ -1994,6 +2002,7 @@ private fun BatteryPromptDialog(model: AppModel) {
         TextButton(onClick = { model.openHttp?.invoke(dontKillMyAppUrl(model.deviceMaker)) }) {
             Text(if (maker.isNotEmpty()) L.t("Extra steps for {maker} phones").replace("{maker}", maker) else L.t("Extra steps for your phone"))
         }
+        OemBackgroundButton(model)
     }
 }
 
@@ -3513,6 +3522,14 @@ private fun PushSettingsBody(model: AppModel) {
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
     )
+    pushHealthWarning(s) { L.t(it) }?.let { warning ->
+        Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        model.openAppDetails?.let { open ->
+            val pkg = if (s.backgroundRestricted) "" else s.saved
+            val app = if (s.backgroundRestricted) "Velta" else pushAppLabel(s)
+            TextButton(onClick = { open(pkg) }) { Text(L.t("Open {app} settings").replace("{app}", app)) }
+        }
+    }
     val options = pushOptions(s)
     if (options.isNotEmpty()) {
         Column(Modifier.selectableGroup().semantics { contentDescription = L.t("Push app") }) {
