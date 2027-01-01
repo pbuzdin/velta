@@ -12,6 +12,7 @@ import org.velta.kmp.ui.BackgroundPolicy
 import org.velta.kmp.ui.CatchUp
 import org.velta.kmp.ui.backgroundConnectionOn
 import org.velta.kmp.ui.dontKillMyAppUrl
+import org.velta.kmp.ui.oemBackgroundSettings
 import org.velta.kmp.ui.makerLabel
 import org.velta.kmp.ui.maybeNetworkDue
 import org.velta.kmp.ui.noticeSenderName
@@ -155,6 +156,14 @@ class BackgroundRulesTest {
         assertEquals("https://dontkillmyapp.com/xiaomi", dontKillMyAppUrl("Redmi"))
         assertEquals("https://dontkillmyapp.com/nokia", dontKillMyAppUrl("HMD Global"))
         assertEquals("https://dontkillmyapp.com/", dontKillMyAppUrl("Fairphone2000"))
+        assertEquals(
+            "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+            oemBackgroundSettings(" VIVO ").first(),
+        )
+        assertEquals(oemBackgroundSettings("vivo"), oemBackgroundSettings("iQOO"))
+        assertEquals("com.miui.securitycenter", oemBackgroundSettings("Redmi").first().first)
+        assertEquals(emptyList(), oemBackgroundSettings("Fairphone"))
+        assertEquals(emptyList(), oemBackgroundSettings(null))
         assertEquals("Xiaomi", makerLabel("xiaomi"))
         assertEquals("", makerLabel(null))
         assertTrue(shouldAskNotificationPermission(33, granted = false, askedBefore = false))

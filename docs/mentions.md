@@ -100,11 +100,26 @@ RFC 5322 Message-ID, which every member of a chat stores identically
 (unlike the device-local msg id). Legacy `#m` tokens and lowercase `#v`
 still parse and resolve. Core computes and resolves it
 (`get_message_ref`, chat-scoped `find_message_by_ref`). Tauri and KMP
-render the token outside URLs and code spans (and before hashtags) as a
-mention-style pill chip in the bubble's link ink on an opaque surface fill,
-without underline; a tap jumps to the message in the same chat, or toasts
-that it is not available on this device. Code: `app/js/msg-refs.js`, KMP
+render the token outside URLs and code spans (and before hashtags) as an
+outlined pill chip in the bubble's link ink on a transparent fill, without
+underline (web adds a `gotoMessage` icon, a `title` tooltip "Go to mentioned
+message" and an `aria-label` naming the token); a tap jumps to the message in
+the same chat, or toasts that it is not available on this device. Code: `app/js/msg-refs.js`, KMP
 `ui/MsgRefs.kt`; tests `tests/msg-refs.test.mjs`, `MsgRefsTest`.
+
+## Group mentions: `#C<8hex>` (#1161)
+
+Cross-group counterpart of `#V`. The token is `#C` plus the first 8 lowercase
+hex chars of SHA-256 over `"velta-chat-ref:" + grpid` (domain-separated from
+message refs). `grpid` is shared by all members on all devices, unlike local
+`chat_id`. Core computes and resolves it account-wide across non-blocked
+`Group` chats (`get_chat_ref`, `find_chat_by_ref`; `#C`/`#c` and bare 8 hex
+accepted, bare `c` not stripped). Tauri renders chips as `.msg-ref.chat-ref`
+before hashtags; a tap resolves the group in the user's account and opens it
+via `onOpenChat`, or toasts "Group not available on this device" when the
+user is not a member. Copy entry point: Group info → Group reference.
+Non-members join through invite links/QR only. Code: `app/js/chat-refs.js`;
+tests `tests/chat-refs.test.mjs`.
 
 ## Future: exact fingerprint mentions
 

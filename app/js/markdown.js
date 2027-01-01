@@ -15,10 +15,14 @@ import { findBareLinks, trimLinkEnd } from "./bare-links.js";
 import { findHashtags } from "./hashtags.js";
 import { findMentions } from "./mentions.js";
 import { findMessageRefs } from "./msg-refs.js";
+import { findChatRefs } from "./chat-refs.js";
 import { parseInviteLink, inviteCardHtml, isShortInviteLink, shortInviteCardHtml } from "./invites.js";
 import { inviteLinkChipHtml } from "./invite-cards.js";
 import { xferCardHtml } from "./iroh-xfer-ui.js";
 import { t } from "./i18n.js";
+import { svg, P } from "./icons.js";
+
+const MSG_REF_ICO = svg(P.gotoMessage, "msg-ref-ico");
 
 const PLACEHOLDER_RE = /\x00(\d+)\x00/g;
 const EMAIL_RE = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
@@ -169,10 +173,25 @@ function inlineWith(raw, members) {
   const msgRefsOf = seg => {
     let out = "";
     let at = 0;
+    const label = t("Go to mentioned message");
     for (const r of findMessageRefs(seg)) {
-      out += seg.slice(at, r.start) + hold(
+      out += chatRefsIn(seg.slice(at, r.start)) + hold(
         `<button type="button" class="msg-ref" data-msg-ref="${r.ref}" ` +
-        `aria-label="${escapeAttr(t("Go to mentioned message") + " " + r.text)}">${escapeHtml(r.text)}</button>`);
+        `title="${escapeAttr(label)}" ` +
+        `aria-label="${escapeAttr(label + " " + r.text)}">${MSG_REF_ICO}${escapeHtml(r.text)}</button>`);
+      at = r.end;
+    }
+    return out + chatRefsIn(seg.slice(at));
+  };
+  // #1161: "#C<8hex>" group mentions also go before hashtags; resolved across
+  // this account's groups on tap, unlike chat-scoped "#V" refs.
+  const chatRefsIn = seg => {
+    let out = "";
+    let at = 0;
+    for (const r of findChatRefs(seg)) {
+      out += seg.slice(at, r.start) + hold(
+        `<button type="button" class="msg-ref chat-ref" data-chat-ref="${r.ref}" ` +
+        `aria-label="${escapeAttr(t("Go to mentioned group") + " " + r.text)}">${escapeHtml(r.text)}</button>`);
       at = r.end;
     }
     return out + hashtagsIn(seg.slice(at));

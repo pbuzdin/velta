@@ -88,8 +88,21 @@ Or download `velta-cli_<version>_aarch64.deb` from the GitHub Release and run
 
 Raw executables on each GitHub Release: `velta-linux-x86_64`,
 `velta-macos-arm64`, `velta-windows-x86_64.exe`, `velta-android-arm64` (and
-`velta-graphics-*` variants), verified against `SHA256SUMS.txt`. `velta update`
-upgrades an existing install in place from newer `cli-v*` releases.
+`velta-graphics-*` variants). `SHA256SUMS.txt` is signed with minisign (Ed25519);
+its detached signature is `SHA256SUMS.txt.minisig`. `velta update` upgrades an
+existing install in place from newer `cli-v*` releases and refuses releases
+without a valid signature.
+
+To verify a manual download, fetch `SHA256SUMS.txt` and
+`SHA256SUMS.txt.minisig` from the same release and run:
+
+```sh
+minisign -Vm SHA256SUMS.txt -P RWRoYwFcm2hzck0fHeuT0bl86VBKwoQi2venmAskcI14w9SVJw0Ya2pM
+sha256sum -c --ignore-missing SHA256SUMS.txt   # macOS: shasum -a 256 -c --ignore-missing
+```
+
+`minisign` prints `Trusted comment: Velta CLI <tag> SHA256SUMS.txt` — check that
+`<tag>` is the release tag you intended to download.
 
 ## Build
 
@@ -244,7 +257,7 @@ Velta CLI releases are published on their own schedule, independent of the
 desktop app, as GitHub Releases tagged `cli-vMAJOR.MINOR.PATCH` (pre-releases
 add a suffix, e.g. `cli-v0.2.0-preview.1`). Pushing such a tag runs
 `.github/workflows/velta-cli.yml`, which publishes these assets plus a combined
-`SHA256SUMS.txt`:
+`SHA256SUMS.txt` and its minisign signature `SHA256SUMS.txt.minisig`:
 
 ```
 velta-linux-x86_64        velta-graphics-linux-x86_64
@@ -287,28 +300,75 @@ prerelease would blind it (that is how `cli-v1.0.1` went dark — see issue
   the current and latest version (JSON with `--json`). It exits 0 whether or
   not an update is available.
 - **`velta update`** asks for confirmation (`--yes`/`-y` skips it; without a
-  terminal `--yes` is required), downloads `SHA256SUMS.txt` and the asset for
-  this platform and build (`velta` or `velta-graphics`), checks the SHA-256,
-  and only then replaces the running executable. The new file is written next
-  to it and renamed into place (mode `0755`); on Windows the running `.exe` is
-  first renamed to `<name>.old`, which is removed on the next start.
-  `--prerelease` also considers pre-releases, and `--version cli-vX.Y.Z`
-  installs that exact release, older ones included.
+  terminal `--yes` is required), downloads `SHA256SUMS.txt` and
+  `SHA256SUMS.txt.minisig`, verifies the prehashed Ed25519 minisign signature
+  against `SUMS_PUBLIC_KEY` compiled into the binary, and only then downloads
+  the asset for this platform and build (`velta` or `velta-graphics`), checks
+  its SHA-256 against the signed sums, and replaces the running executable.
+  The new file is written next to it and renamed into place (mode `0755`); on
+  Windows the running `.exe` is first renamed to `<name>.old`, which is removed
+  on the next start. `--prerelease` also considers pre-releases, and `--version
+  cli-vX.Y.Z` installs that exact release, older ones included (as long as it
+  is signed).
 - **Previous version.** Each update (including one started from the TUI)
   saves the binary it replaces as `<name>.prev` next to the executable, keeping
   only one previous copy. The backup is staged first and moved to `<name>.prev`
   only after the swap succeeds, so a failed swap leaves the old `<name>.prev`
   intact. **`velta update --rollback`** puts that copy back,
   offline, and saves the binary it replaced, so running it again undoes the
-  rollback. Without a saved copy it fails with `no previous version saved`.
+  rollback. Rollback restores the local `.prev` file and does not re-check
+  signatures or use the network. Without a saved copy it fails with `no previous
+  version saved`.
 - A binary under Homebrew (`/opt/homebrew/`, `Cellar/`) or in a system
   directory (`/usr/bin/`, `/usr/lib/`, Termux's `$PREFIX/bin/`, ...) is not
   replaced; `velta update` says to use the package manager instead. `--force`
   overrides that.
 - `velta update` does not open the profile and never asks for the database key.
 
-The download is checked against the `SHA256SUMS.txt` of the same release, which
-catches corrupted or incomplete downloads. Release assets are not signed yet.
+The download is checked against the signed `SHA256SUMS.txt` of the release:
+HTTPS and SHA-256 alone only catch corrupted downloads, whereas a swapped
+binary plus a forged `SHA256SUMS.txt` fails the minisign signature check and
+nothing is installed. Verification uses `minisign-verify` (`=0.3.0`, pinned like Tauri: prehashed `ED`
+signatures only; legacy `Ed` signatures and wrong key IDs are refused) over the
+exact bytes of `SHA256SUMS.txt` before the sums are parsed or the binary is
+downloaded. The signature's authenticated trusted comment must also equal
+`Velta CLI <release-tag> SHA256SUMS.txt`, so signed sums and binary from one
+release cannot be replayed onto a different tag to force a downgrade. Unsigned releases — including pre-signing `cli-v*` releases that
+have no `SHA256SUMS.txt.minisig` — are refused by `velta update`, so an older
+unsigned release can no longer be installed with `--version` (download it
+manually if ever needed). The rolling `versions.txt` on `cli-latest` is
+unsigned, but it only selects a tag: that tag's signed sums are still verified,
+and non-explicit updates never downgrade (`version > current` is required).
+
+### Release signing key (maintainers)
+
+- **Public key:** `SUMS_PUBLIC_KEY` in `packages/velta-cli/src/update.rs`
+  (base64 Ed25519 key `RWRoYwFcm2hzck0fHeuT0bl86VBKwoQi2venmAskcI14w9SVJw0Ya2pM`).
+  Keep this value and the README manual-verification command in sync.
+- **Private key:** GitHub Actions environment secret `CLI_MINISIGN_SECRET_KEY`
+  on environment `cli-release` of `pbuzdin/velta`. The environment has a custom
+  deployment tag policy allowing only tags matching `cli-v*` (no branches), and
+  only `publish` references it. The key file is an **unencrypted** minisign 0.12
+  Ed25519 secret key (`minisign -G -W`, so CI never needs an interactive password).
+  Keep an offline backup (for example a password-manager secure note): GitHub
+  secrets are write-only and cannot be read back.
+- **Publish gates:** CI signs with checksum-pinned `minisign` 0.12 (never 2.x,
+  whose default SLH-DSA keys are unsupported by `minisign-verify`). Before
+  signing it derives the public key (`minisign -R`) and fails if it differs from
+  `SUMS_PUBLIC_KEY` in `update.rs`; after signing it runs `minisign -V -H -Q` and
+  checks the exact tag-bound trusted comment before `Create GitHub Release`
+  uploads `out/*`. An empty or mismatched secret fails
+  the job before any release upload, and `Update cli-latest versions.txt` only
+  runs afterwards — so channel pointers never move to an unsigned release.
+- **Key rotation is breaking.** Installed binaries trust only the compiled
+  `SUMS_PUBLIC_KEY`; rotating to a new keypair makes existing installs reject
+  releases signed by the new key. Keep the key backed up and do not rotate
+  without a transition plan (or a documented manual reinstall step).
+- **Scope.** Signing stops forged/swapped release assets and leaked
+  release-upload tokens. A leaked token with full repository push + workflow
+  rights could still push a `cli-v*` tag pointing at a modified `velta-cli.yml`
+  (environment tag policies check the ref name, not commit content). See
+  `docs/agents/release-ci.md` for that boundary and the tag-ruleset hardening.
 
 ### TUI keys
 
@@ -338,8 +398,8 @@ opt-outs as the CLI, and skipped entirely when no cache directory is set) and
 shows a quiet `↑ 0.2.0 [U]` badge in the status bar
 when a newer release exists. `U` opens a dialog with the current and latest
 version, the release URL and the release notes (`j`/`k` scroll). `Enter` or `i`
-installs it with the same SHA-256 check, showing download, verification and
-install progress (refused unless the target version is newer than the running
+installs it with the same minisign signature and SHA-256 checks, showing
+download, verification and install progress (refused unless the target version is newer than the running
 one); afterwards the TUI restarts into the new binary (on Windows
 it asks you to start `velta` again). `d` dismisses that version, so the badge
 stays hidden until a newer one is released. `Esc` or `q` closes the dialog.

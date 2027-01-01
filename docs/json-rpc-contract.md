@@ -130,7 +130,7 @@ trips, so a change that adds one fails.
 
 | Screen (web + Tauri data calls) | Core with the paging ops | Core without them |
 |---|---|---|
-| Chat list, full load (200 / 5000 chats) | 1 round trip, 116 KB / 2.9 MB | 3, same bytes (a failed probe, then `get_chatlist_entries` + `get_chatlist_items_by_entries`) |
+| Chat list, full load (200 / 5000 chats) | 2 round trips: `get_chatlist_page` (ordered ids + 50 items, 30 KB / 53 KB) then one batched `get_chatlist_items_by_entries`; ~116 KB / ~2.9 MB total | 3, same bytes (a failed probe, then `get_chatlist_entries` + `get_chatlist_items_by_entries`) |
 | Chat list, one chat changed | 2, 24 KB (ids + the changed item) | 2 |
 | Open chat, newest 50 of 50,000 | 1, 50 KB | 3, 338 KB: 289 KB of it is the full id list |
 | 5 older pages | 5, 248 KB | 5, 246 KB (the id list is cached) |
@@ -141,6 +141,16 @@ trips, so a change that adds one fails.
   `get_message_ids` + `get_messages` and `get_chatlist_entries` +
   `get_chatlist_items_by_entries` when the method is missing; the failed
   probe costs one round trip per session and method.
+- `get_chatlist_page` hydrates only `CHATLIST_FIRST_SCREEN` (50) rows into
+  `items` while `ids` keeps the whole ordered chatlist. `getChatList` and KMP
+  `chatlistPage` map the first-screen rows and fetch any ids missing from
+  `items` in one `get_chatlist_items_by_entries` call (an older core that
+  already hydrates all ids gets no second call). In core,
+  `get_chatlist_items_by_entries` loads chunks of 400 with bulk `IN` SQL
+  instead of ~10 serial queries and a double last-message load per chat.
+  Measured on 1,000 populated 1:1 chats (debug core): `get_chatlist_page`
+  went from 11,002 SQL round trips / 330 ms to 8 / 5.7 ms; remaining 950 rows
+  via `get_chatlist_items_by_entries` went from 10,450 / 313 ms to 18 / 42 ms.
 - The web app's default chat list does not use `get_chatlist_page`:
   `incrementalChatList` in `app.js` fetches every id and full items only
   for the first screen, which is smaller than a full page for large lists.
@@ -156,8 +166,24 @@ trips, so a change that adds one fails.
 
 | Path | Where | Size | Verdict |
 |---|---|---|---|
-| `get_webxdc_blob` | Tauri protocol handler, for every file a webxdc app loads (`webxdc_serve.rs`); KMP WebView (`WebxdcScreen.android.kt`); PWA for icons only, app files go through `readCoreFile` | whole archive files, base64, no cap | moved off JSON on Tauri and KMP (#1012): the shell reads the entry from the `.xdc` blob (`get_message` gives the path, a small JSON reply). Both fall back to the RPC for encrypted zip entries, unsupported compression and a missing blob path, and for `icon.png` / `icon.jpg` and the default icon, whose format and size checks stay in the core (Tauri also serves the default icon locally). PWA unchanged |
-| `get_http_response` | app browser, downloading an `.xdc` (`app-browser.js`) | up to 32 MiB, base64 (about 43 MB of JSON) | moved off JSON on Tauri (#1012): the `download_xdc_bytes` command returns raw bytes (`tauri::ipc::Response`), capped at 32 MiB, through the account proxy when one is set. **Known limit:** the PWA has no non-JSON GET path under its CSP, so it keeps `get_http_response` and still pays the base64 round trip |
+| `get_webxdc_blob` | Tauri protocol handler, for every file a webxdc app loads (`webxdc_serve.rs`); KMP WebView (`WebxdcScreen.android.kt`); PWA for icons only, app files go through `readCoreFile` | whole archive files, base64, no cap | moved off JSON on Tauri and KMP (#1012): the shell reads the entry from the `.xdc` blob (`get_message` gives the path, a small JSON reply). Both fall back to the RPC for encrypted zip entries, unsupported compression and a missing blob path, and for `icon.png` / `icon.jpg` and the default icon, whose format and size checks stay in the core (Tauri also serves the default icon locally). PWA icons off page base64 JSON (#799 step 2): `WorkerWasmTransport.webxdcBlobBytes` runs `get_webxdc_blob` inside the wasm worker and transfers a `Uint8Array` over `postMessage` |
+| `get_http_response` | app browser, downloading an `.xdc` (`app-browser.js`) | up to 32 MiB, base64 (about 43 MB of JSON) | moved off JSON on Tauri (#1012): the `download_xdc_bytes` command returns raw bytes (`tauri::ipc::Response`), capped at 32 MiB, through the account proxy when one is set. PWA off main-thread base64 JSON (#799 step 2): `WorkerWasmTransport.httpResponseBytes` runs `get_http_response` inside the wasm worker (same core method, account proxy and cache kept — no CSP `connect-src` change), checks base64 length against a 32 MiB cap **before** `atob`, decodes to `Uint8Array` in the worker and `postMessage`s it with `[bytes.buffer]` transfer. Still JSON-RPC + base64 between wasm glue and core inside the worker (eliminating that too needs a typed wasm-bindgen byte method and wasm rebuild); page main thread never sees the JSON line or base64 |
+
+### Worker binary body channel (#799 step 2, PWA)
+
+- Internal `Worker` messages `{ type: "binary-call", id, kind: "http" | "webxdc", ... }` →
+  `{ type: "binary-ok", id, bytes, mimetype }` (transferred) or `{ type: "binary-error", id, error }`.
+  They are transport framing between page and worker, **not** new JSON-RPC methods: the worker
+  calls the existing `get_http_response` / `get_webxdc_blob` JSON-RPC methods on `dc` using negative
+  JSON-RPC ids (`< -1_000_000_000`, disjoint from `JsonRpcCore`'s positive ids) and consumes the
+  matching responses inside `on_message` so raw `line` traffic on the page is unchanged.
+- Both methods cap decoded bodies at **32 MiB**. Over-cap base64 is rejected on `b64.length`
+  before `atob` allocates anything; core errors and invalid base64 reject the page promise.
+  Timeout (`timeoutMs`, default 30 s, max 120 s) is owned by the worker so it also swallows a
+  late core answer (entry kept with `done: true` for 60 s, map capped at 64 in-flight/swept entries).
+- Non-wasm transports (Tauri `invoke("rpc")`, loopback WS, mock) lack `httpResponseBytes` /
+  `webxdcBlobBytes`, so `JsonRpcCore.getHttpResponse` and `serveIconRequest` keep the existing
+  JSON-RPC base64 fallback unchanged.
 | `send_webxdc_realtime_data`, `WebxdcRealtimeData` | webxdc realtime | at most 128 KB as a byte array | keep: the core has no binary API for it |
 | `parse_vcard`, `make_vcard` | vCard cards, identity export | KB-scale | keep |
 | `fetch_link_preview` (Tauri command) | link previews | at most 512 KB as a data URL | keep, capped |

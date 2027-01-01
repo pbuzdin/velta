@@ -359,3 +359,89 @@ that is too slow for us. So the repo republishes the APKs from our releases.
   first `## ` platform section and limited to 500 chars.
 - **versionCode** must keep rising (`1.5.11` -> `1005011`); F-Droid offers the
   highest one.
+
+## Velta CLI self-update signing (minisign)
+
+`velta update` (CLI and TUI, via `install_release` in
+`packages/velta-cli/src/update.rs`) refuses to install unsigned `SHA256SUMS.txt`.
+
+- **Assets.** `SHA256SUMS.txt` (unchanged name/format, covers the 8 raw
+  `velta*`/`velta-graphics-*` binaries) and detached `SHA256SUMS.txt.minisig`.
+  Both URLs exist on every `Release` (`fetch_tag` API assets and the
+  `versions.txt` direct-URL builder). `install_release` downloads the signature
+  and sums, verifies the signature over the exact sums bytes, then parses sums
+  and checks the platform entry before downloading the binary, then checks
+  SHA-256. Failure at any step leaves `<exe>` and `.prev` untouched.
+- **Algorithm.** `minisign-verify =0.3.0` (pinned exact like Tauri: zero deps,
+  Ed25519-only — 0.3.2 pulls in SLH-DSA code we never use) with
+  `key.verify(sums, &sig, false)`:
+  prehashed Ed25519 (`ED`) only, `allow_legacy = false` rejects legacy `Ed`
+  signatures, and key ID + global (trusted-comment) signature are checked.
+  The authenticated trusted comment must equal `Velta CLI <tag> SHA256SUMS.txt`
+  for `release.tag_name` — without this, an asset-swapping attacker could copy
+  signed sums + `.minisig` + binary from an older signed release onto a newer
+  tag and cause a cross-tag replay/downgrade.
+  `versions.txt` stays unsigned: it only names a tag, signed sums of that tag
+  are still verified, and non-explicit updates refuse `version <= current`.
+  `velta update --rollback` is offline and restores local `<exe>.prev`.
+- **Key custody.** Private key is GitHub Actions environment secret
+  `CLI_MINISIGN_SECRET_KEY` on environment `cli-release` (repo `pbuzdin/velta`).
+  The key is an unencrypted minisign 0.12 Ed25519 secret key (`minisign -G -W`)
+  so signing is non-interactive. Environment settings:
+  `deployment_branch_policy = {protected_branches: false, custom_branch_policies: true}`
+  and one deployment policy `{name: "cli-v*", type: "tag"}` — branch refs cannot
+  deploy to `cli-release`, so `workflow_dispatch` on a branch job fails to get
+  the environment. Only `publish` (already `if: startsWith(github.ref,
+  'refs/tags/cli-v')`) sets `environment: cli-release`. Plaintext local backup
+  on maintainer machine: `C:\Users\pave\.minisign\velta-cli.key` (pubkey beside
+  it in `.pub`) — move a copy into an offline/password-manager backup and never
+  commit it. GitHub secrets are write-only.
+- **Signer binary.** `minisign` **0.12** Linux tarball from
+  `jedisct1/minisign` releases, SHA-256 pinned
+  (`9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73`) and
+  checked with `sha256sum -c -` in both `test` and `publish`. Do **not** switch
+  to minisign 2.x: 2.x defaults to SLH-DSA (`minisign2`) keys/signatures, which
+  `minisign-verify` (Ed25519 only) rejects.
+- **Publish order and gates.** After combined `SHA256SUMS.txt` is written in
+  `out/`, `Sign SHA256SUMS.txt with minisign`:
+  1. fails on empty `CLI_MINISIGN_SECRET_KEY`;
+  2. writes key with `umask 077` + `printf '%s'`, `trap rm -f` cleanup;
+  3. derives pubkey (`minisign -R`) and requires it to equal `SUMS_PUBLIC_KEY`
+     read from `update.rs`;
+  4. signs `minisign -S -H` and self-verifies `minisign -V -H -Q`, asserting the
+     raw trusted comment equals `Velta CLI ${TAG} SHA256SUMS.txt` (the exact
+     string `update.rs` requires).
+  Then `Create GitHub Release` uploads `out/*` (which already includes
+  `SHA256SUMS.txt.minisig`, with `--clobber` on re-runs), and
+  `Update cli-latest versions.txt` runs last — channel pointers never advance
+  to an unsigned release. Re-running `publish` on an existing tag replaces both
+  sums and signature together.
+- **Tests.** `update.rs` unit tests verify minisign 0.12 vectors, tampered sums,
+  wrong pubkey, production pubkey rejecting test signatures, legacy `Ed`
+  rejection, malformed signatures and `install_release` refusing a release
+  without the `.minisig` asset. `test` job verifies the same fixture files in
+  `packages/velta-cli/tests/fixtures/` with the pinned official `minisign` CLI
+  (including proving `-H` rejects the valid legacy fixture).
+  `tests/cli-update-signature.test.mjs` checks workflow ordering/pins and
+  executes the sign script against a fake `minisign` for good/empty/wrong
+  secrets and temp-key cleanup.
+
+**Residual threat boundary (read before claiming more).** Signing stops an
+attacker who can upload/replace release assets or rewrite `SHA256SUMS.txt` on a
+release (for example a leaked release-upload token or GitHub release asset
+swap): they cannot produce a signature that verifies under `SUMS_PUBLIC_KEY`.
+It does **not** by itself stop a leaked PAT with full repository push rights
+from pushing `cli-v*` pointing at a commit whose `velta-cli.yml` exfiltrates
+`CLI_MINISIGN_SECRET_KEY` — GitHub environment tag policies check ref names,
+not commit contents, and `master` currently has no branch protection and the
+repo has no rulesets (checked 2027-01-01). Hardening options, none enabled by
+this change alone: a GitHub ruleset on `refs/tags/cli-v*` restricting
+creation/update/deletion to the release maintainer (bypass actor `pbuzdin`
+user id `1329807`), branch protection/ruleset on `master` requiring PRs and
+restricting pushes, or adding a required reviewer on `cli-release` (manual
+approval click per release).
+
+**Rotation.** Existing binaries trust only their compiled `SUMS_PUBLIC_KEY`.
+Changing `SUMS_PUBLIC_KEY` + `CLI_MINISIGN_SECRET_KEY` makes all older installs
+reject new releases (they see signature verification failure). Keep the
+original key backed up; only rotate with an explicit transition plan.

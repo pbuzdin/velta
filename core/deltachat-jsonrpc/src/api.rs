@@ -66,7 +66,9 @@ use self::types::{
     },
 };
 use crate::api::types::appversions::JsonrpcAppSource;
-use crate::api::types::chat_list::{ChatListItemFetchResult, get_chat_list_item_by_id};
+use crate::api::types::chat_list::{
+    CHATLIST_FIRST_SCREEN, ChatListItemFetchResult, get_chat_list_items_batch,
+};
 use crate::api::types::qr::{QrObject, SecurejoinSource, SecurejoinUiPath};
 
 #[derive(Debug)]
@@ -910,34 +912,23 @@ impl CommandApi {
         Ok(l)
     }
 
+    /// Chat list rows for the given entry ids, loaded with batched SQL per chunk (#799).
     async fn get_chatlist_items_by_entries(
         &self,
         account_id: u32,
         entries: Vec<u32>,
     ) -> Result<HashMap<u32, ChatListItemFetchResult>> {
         let ctx = self.get_context(account_id).await?;
-        let mut result: HashMap<u32, ChatListItemFetchResult> =
-            HashMap::with_capacity(entries.len());
-        for &entry in entries.iter() {
-            result.insert(
-                entry,
-                match get_chat_list_item_by_id(&ctx, entry).await {
-                    Ok(res) => res,
-                    Err(err) => ChatListItemFetchResult::Error {
-                        id: entry,
-                        error: format!("{err:#}"),
-                    },
-                },
-            );
-        }
-        Ok(result)
+        Ok(get_chat_list_items_batch(&ctx, &entries).await)
     }
 
-    /// Ids plus chat-list items in one call (#799).
+    /// Ordered ids plus first-screen chat-list items in one call (#799).
     ///
-    /// Same load as `get_chatlist_entries` followed by
-    /// `get_chatlist_items_by_entries`. Incremental callers keep those two
-    /// methods and fetch only the ids that changed.
+    /// `ids` holds all matching chat ids in chatlist order. `items` hydrates only
+    /// the first `CHATLIST_FIRST_SCREEN` entries; callers batch-load subsequent
+    /// rows with `get_chatlist_items_by_entries` (batched SQL per chunk), or fetch
+    /// screens on demand. Incremental callers keep `get_chatlist_entries` and
+    /// `get_chatlist_items_by_entries` and fetch only the ids that changed.
     async fn get_chatlist_page(
         &self,
         account_id: u32,
@@ -957,19 +948,8 @@ impl CommandApi {
         for i in 0..list.len() {
             ids.push(list.get_chat_id(i)?.to_u32());
         }
-        let mut items: HashMap<u32, ChatListItemFetchResult> = HashMap::with_capacity(ids.len());
-        for &entry in &ids {
-            items.insert(
-                entry,
-                match get_chat_list_item_by_id(&ctx, entry).await {
-                    Ok(res) => res,
-                    Err(err) => ChatListItemFetchResult::Error {
-                        id: entry,
-                        error: format!("{err:#}"),
-                    },
-                },
-            );
-        }
+        let first: Vec<u32> = ids.iter().copied().take(CHATLIST_FIRST_SCREEN).collect();
+        let items = get_chat_list_items_batch(&ctx, &first).await;
         Ok(ChatListPage { ids, items })
     }
 
@@ -1836,6 +1816,23 @@ impl CommandApi {
         )
     }
 
+    /// Velta #1161: bare 8 hex reference of a group chat for "#C<8hex>" group
+    /// mentions, or `null` for a missing/blocked/non-group chat.
+    async fn get_chat_ref(&self, account_id: u32, chat_id: u32) -> Result<Option<String>> {
+        let ctx = self.get_context(account_id).await?;
+        chat::get_chat_ref(&ctx, ChatId::new(chat_id)).await
+    }
+
+    /// Velta #1161: local id of the group in this account matching the group
+    /// reference (`#C<8hex>`, case-insensitive), or `null`. Resolves across
+    /// all non-blocked groups of the account, never outside it.
+    async fn find_chat_by_ref(&self, account_id: u32, ref_hex: String) -> Result<Option<u32>> {
+        let ctx = self.get_context(account_id).await?;
+        Ok(chat::find_chat_by_ref(&ctx, &ref_hex)
+            .await?
+            .map(|id| id.to_u32()))
+    }
+
     /// Returns additional information for single message.
     async fn get_message_info_object(
         &self,
@@ -2260,6 +2257,28 @@ impl CommandApi {
             imex::ImexMode::ExportBackup,
             destination.as_ref(),
             passphrase,
+        )
+        .await
+    }
+
+    /// Export a fully encrypted backup with non-empty `passphrase` (#1179).
+    ///
+    /// Unlike `export_backup` (interoperable TAR with plaintext attachments),
+    /// the whole archive — database and attachments — is encrypted and
+    /// authenticated with `passphrase`. Restore with `import_backup` and the
+    /// same passphrase; `import_backup` auto-detects both formats.
+    async fn export_encrypted_backup(
+        &self,
+        account_id: u32,
+        destination: String,
+        passphrase: String,
+    ) -> Result<()> {
+        let ctx = self.get_context(account_id).await?;
+        imex::imex(
+            &ctx,
+            imex::ImexMode::ExportEncryptedBackup,
+            destination.as_ref(),
+            Some(passphrase),
         )
         .await
     }
@@ -2728,11 +2747,13 @@ impl CommandApi {
 
     /// Makes an HTTP GET request and returns a response.
     ///
-    /// `url` is the HTTP or HTTPS URL.
+    /// `url` is the HTTP or HTTPS URL. Bodies over 32 MiB are rejected while streaming.
     async fn get_http_response(&self, account_id: u32, url: String) -> Result<HttpResponse> {
+        const MAX_GET_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
         let ctx = self.get_context(account_id).await?;
-        let response = deltachat::net::read_url_blob(&ctx, &url).await?.into();
-        Ok(response)
+        let response =
+            deltachat::net::read_url_blob_capped(&ctx, &url, MAX_GET_HTTP_RESPONSE_BYTES).await?;
+        Ok(response.into())
     }
 
     /// Forward messages to another chat.

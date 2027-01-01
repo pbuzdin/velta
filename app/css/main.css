@@ -4691,6 +4691,8 @@ html[data-theme="brutal"] .msg-row.out .msg-text .mention { color: var(--nb-main
 .msg-row.out .msg-text .msg-ref { color: var(--out-link); }
 html[data-theme="brutal"] .msg-text .msg-ref { box-shadow: inset 0 0 0 1.5px currentColor; border-radius: 4px; }
 html[data-theme="brutal"] .msg-row.out .msg-text .msg-ref { color: var(--nb-main-ink); }
+.msg-text .msg-ref .msg-ref-ico { display: inline-block; width: .82em; height: .82em; stroke-width: 2.4; margin-right: .14em; vertical-align: -.11em; }
+.msg-text .msg-ref:hover { box-shadow: inset 0 0 0 1.5px currentColor; }
 .msg-text .msg-ref:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; border-radius: 2px; }
 /* Self-mention: flipped accent fill + on-accent ink (no underline), solid
    pair derived together by deriveAccent / tokens so it stays AA on both

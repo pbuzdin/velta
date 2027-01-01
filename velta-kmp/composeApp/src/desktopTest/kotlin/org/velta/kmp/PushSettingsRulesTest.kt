@@ -15,10 +15,12 @@ import org.velta.kmp.ui.describeLastPush
 import org.velta.kmp.ui.describePushState
 import org.velta.kmp.ui.describeRelaySupport
 import org.velta.kmp.ui.pushOptions
+import org.velta.kmp.ui.pushHealthWarning
 import org.velta.kmp.ui.pushRegistration
 import org.velta.kmp.ui.pushSelectedValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** #358 Background delivery item 4: stable push-settings.js. */
@@ -54,6 +56,23 @@ class PushSettingsRulesTest {
         assertEquals("Using Gone", describePushState(s.copy(saved = "x.gone", savedLabel = "Gone")))
         assertEquals("Registration failed: NETWORK", describePushState(s.copy(saved = "io.heckel.ntfy", registration = "failed", registrationError = "NETWORK")))
         assertEquals("Registration failed", describePushState(s.copy(registration = "failed")))
+    }
+
+    @Test
+    fun healthWarning() {
+        val s = PushStatus(distributors = listOf(ntfy), saved = "io.heckel.ntfy")
+        assertNull(pushHealthWarning(s), "unknown exemption stays quiet")
+        assertNull(pushHealthWarning(s.copy(savedExempt = true)))
+        assertNull(pushHealthWarning(PushStatus(savedExempt = false)), "no saved distributor")
+        assertEquals(
+            "ntfy may be stopped by battery saver. Set its battery usage to Unrestricted.",
+            pushHealthWarning(s.copy(savedExempt = false)),
+        )
+        assertEquals(
+            "Android restricts Velta in the background. Allow background activity for Velta.",
+            pushHealthWarning(s.copy(savedExempt = false, backgroundRestricted = true)),
+            "a restricted Velta wins",
+        )
     }
 
     @Test

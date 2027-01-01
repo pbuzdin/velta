@@ -44,6 +44,398 @@ UPSTREAM_REPO = "chatmail/core"
 # "core/" (mapped onto --core). Keep ops minimal; one marker per op, and the
 # marker must occur in the op's own `text` (lint-checked).
 PATCHES = [
+    dict(
+        id='#1177 rpc server trace tasks (rpc-server main.rs)',
+        file='core/deltachat-rpc-server/src/main.rs',
+        applied='rpc_trace_on_recv(&trace, &message)',
+        anchor=r"""    // Send task prints JSON responses to stdout.
+    let cancel = main_cancel.clone();
+    let send_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        let _cancel_guard = cancel.clone().drop_guard();
+        loop {
+            let message = tokio::select! {
+                _ = cancel.cancelled() => break,
+                message = out_receiver.next() => match message {
+                    None => break,
+                    Some(message) => serde_json::to_string(&message)?,
+                }
+            };
+            log::trace!("RPC send {message}");
+            println!("{message}");
+        }
+        Ok(())
+    });
+
+    let cancel = main_cancel.clone();
+    let sigterm_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        #[cfg(target_family = "unix")]
+        {
+            let _cancel_guard = cancel.clone().drop_guard();
+            tokio::select! {
+                _ = cancel.cancelled() => (),
+                _ = sigterm.recv() => {
+                    log::info!("got SIGTERM");
+                }
+            }
+        }
+        let _ = cancel;
+        Ok(())
+    });
+
+    // Receiver task reads JSON requests from stdin.
+    let cancel = main_cancel.clone();
+    let recv_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        let _cancel_guard = cancel.clone().drop_guard();
+        let stdin = io::stdin();
+        let mut lines = BufReader::new(stdin).lines();
+
+        loop {
+            let message = tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::signal::ctrl_c() => {
+                    log::info!("got ctrl-c event");
+                    break;
+                }
+                message = lines.next_line() => match message? {
+                    None => {
+                        log::info!("EOF reached on stdin");
+                        break;
+                    }
+                    Some(message) => message,
+                }
+            };
+            log::trace!("RPC recv {message}");
+            let session = session.clone();
+            tokio::spawn(async move {
+                session.handle_incoming(&message).await;
+            });
+        }
+        Ok(())
+    });
+
+""",
+        where='replace',
+        text=r"""    // Payload-free RPC trace state shared by receiver and sender tasks.
+    let rpc_trace = std::sync::Arc::new(RpcTraceState::default());
+
+    // Send task prints JSON responses to stdout.
+    let cancel = main_cancel.clone();
+    let trace = std::sync::Arc::clone(&rpc_trace);
+    let send_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        let _cancel_guard = cancel.clone().drop_guard();
+        loop {
+            let message = tokio::select! {
+                _ = cancel.cancelled() => break,
+                message = out_receiver.next() => match message {
+                    None => break,
+                    Some(message) => serde_json::to_string(&message)?,
+                }
+            };
+            if log::log_enabled!(log::Level::Trace)
+                && let Some(line) = rpc_trace_on_send(&trace, &message)
+            {
+                log::trace!("{line}");
+            }
+            println!("{message}");
+        }
+        Ok(())
+    });
+
+    let cancel = main_cancel.clone();
+    let sigterm_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        #[cfg(target_family = "unix")]
+        {
+            let _cancel_guard = cancel.clone().drop_guard();
+            tokio::select! {
+                _ = cancel.cancelled() => (),
+                _ = sigterm.recv() => {
+                    log::info!("got SIGTERM");
+                }
+            }
+        }
+        let _ = cancel;
+        Ok(())
+    });
+
+    // Receiver task reads JSON requests from stdin.
+    let cancel = main_cancel.clone();
+    let trace = std::sync::Arc::clone(&rpc_trace);
+    let recv_task: JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
+        let _cancel_guard = cancel.clone().drop_guard();
+        let stdin = io::stdin();
+        let mut lines = BufReader::new(stdin).lines();
+
+        loop {
+            let message = tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::signal::ctrl_c() => {
+                    log::info!("got ctrl-c event");
+                    break;
+                }
+                message = lines.next_line() => match message? {
+                    None => {
+                        log::info!("EOF reached on stdin");
+                        break;
+                    }
+                    Some(message) => message,
+                }
+            };
+            if log::log_enabled!(log::Level::Trace) {
+                rpc_trace_on_recv(&trace, &message);
+            }
+            let session = session.clone();
+            tokio::spawn(async move {
+                session.handle_incoming(&message).await;
+            });
+        }
+        Ok(())
+    });
+
+""",
+    ),
+    dict(
+        id='#1177 rpc trace helpers and tests (rpc-server main.rs)',
+        file='core/deltachat-rpc-server/src/main.rs',
+        applied='fn rpc_trace_on_send(',
+        anchor=r"""    drop(accounts);
+    drop(state);
+    send_task.await??;
+    sigterm_task.await??;
+    recv_task.await??;
+
+    Ok(())
+}
+""",
+        where='after',
+        text=r"""
+const RPC_TRACE_MAX_PENDING: usize = 10_000;
+const RPC_TRACE_MAX_METHOD_CHARS: usize = 64;
+
+#[derive(Debug, Default)]
+struct RpcTraceState {
+    pending: std::sync::Mutex<
+        std::collections::HashMap<serde_json::Value, (String, std::time::Instant)>,
+    >,
+}
+
+fn rpc_trace_clean_method(method: &str) -> String {
+    method.chars().take(RPC_TRACE_MAX_METHOD_CHARS).collect()
+}
+
+/// Records a request's method and start time for completion logging, never its params.
+fn rpc_trace_on_recv(state: &RpcTraceState, raw: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return;
+    };
+    let Some(method) = value.get("method").and_then(|m| m.as_str()) else {
+        return;
+    };
+    let Some(id) = value
+        .get("id")
+        .filter(|id| id.is_number() || id.is_string())
+    else {
+        return;
+    };
+    let Ok(mut pending) = state.pending.lock() else {
+        return;
+    };
+    if pending.len() >= RPC_TRACE_MAX_PENDING {
+        return;
+    }
+    pending.insert(
+        id.clone(),
+        (rpc_trace_clean_method(method), std::time::Instant::now()),
+    );
+}
+
+/// Builds a payload-free completion log line: method, duration and result status.
+///
+/// Error responses log only the numeric code, never `error.message`. Server-initiated
+/// messages log only their method and status. Returns `None` when nothing safe to log.
+fn rpc_trace_on_send(state: &RpcTraceState, raw: &str) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let obj = value.as_object()?;
+
+    if let Some(method) = obj.get("method").and_then(|m| m.as_str()) {
+        let method = rpc_trace_clean_method(method);
+        return Some(format!("RPC method={method:?} status=server_message"));
+    }
+
+    let is_error = obj.get("error").is_some_and(|e| !e.is_null());
+    let code = obj
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(|c| c.as_i64());
+    let id = obj.get("id");
+    let entry = match (id, state.pending.lock()) {
+        (Some(id), Ok(mut pending)) => pending.remove(id),
+        _ => None,
+    };
+    let (method_field, duration_field) = match entry {
+        Some((method, started)) => {
+            let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+            (
+                format!("{method:?}"),
+                format!(" duration_ms={duration_ms:.2}"),
+            )
+        }
+        None => ("\"<untracked>\"".to_string(), String::new()),
+    };
+    match (is_error, code) {
+        (true, Some(code)) => Some(format!(
+            "RPC method={method_field}{duration_field} status=error code={code}"
+        )),
+        (true, None) => Some(format!(
+            "RPC method={method_field}{duration_field} status=error"
+        )),
+        (false, _) => Some(format!(
+            "RPC method={method_field}{duration_field} status=ok"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod rpc_trace_tests {
+    use super::*;
+
+    #[test]
+    fn test_rpc_trace_never_logs_backup_passphrase_or_result_value() {
+        let state = RpcTraceState::default();
+        let pass = "BACKUP_PASSPHRASE_S3CR3T_123";
+        let secret_val = "PRIVATE_CONFIG_VALUE_98765";
+        let req1 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "imex", "params": [1, 0, pass, false]
+        })
+        .to_string();
+        rpc_trace_on_recv(&state, &req1);
+
+        let res1 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "result": { "token": pass }
+        })
+        .to_string();
+        let line = rpc_trace_on_send(&state, &res1).expect("completion line");
+        assert!(line.contains("method=\"imex\""), "{line}");
+        assert!(line.contains("duration_ms="), "{line}");
+        assert!(line.contains("status=ok"), "{line}");
+        assert!(!line.contains(pass) && !line.contains("S3CR3T"), "{line}");
+
+        let req2 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "get_ui_config", "params": [1, "ui.k"]
+        })
+        .to_string();
+        rpc_trace_on_recv(&state, &req2);
+        let res2 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "result": secret_val
+        })
+        .to_string();
+        let line2 = rpc_trace_on_send(&state, &res2).expect("completion line 2");
+        assert!(line2.contains("method=\"get_ui_config\""), "{line2}");
+        assert!(line2.contains("status=ok"), "{line2}");
+        assert!(!line2.contains(secret_val), "{line2}");
+
+        assert!(state.pending.lock().unwrap().is_empty());
+        let dup = rpc_trace_on_send(&state, &res1).expect("untracked line");
+        assert!(dup.contains("<untracked>") && !dup.contains(pass), "{dup}");
+    }
+
+    #[test]
+    fn test_rpc_trace_error_logs_status_and_code_not_message() {
+        let state = RpcTraceState::default();
+        let pw = "SMTP_PASSWORD_zz9SECRET";
+        let req = serde_json::json!({
+            "jsonrpc": "2.0", "id": "str-id-1", "method": "batch_set_config",
+            "params": [1, { "mail_pw": pw }]
+        })
+        .to_string();
+        rpc_trace_on_recv(&state, &req);
+        let res = serde_json::json!({
+            "jsonrpc": "2.0", "id": "str-id-1",
+            "error": { "code": -32602, "message": format!("invalid password {pw}") }
+        })
+        .to_string();
+        let line = rpc_trace_on_send(&state, &res).expect("error line");
+        assert!(line.contains("method=\"batch_set_config\""), "{line}");
+        assert!(line.contains("duration_ms="), "{line}");
+        assert!(line.contains("status=error"), "{line}");
+        assert!(line.contains("-32602"), "{line}");
+        assert!(
+            !line.contains(pw) && !line.contains("invalid password"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn test_rpc_trace_server_messages_and_hostile_input_never_leak() {
+        let state = RpcTraceState::default();
+        let srv = serde_json::json!({
+            "jsonrpc": "2.0", "method": "EventNotification",
+            "params": { "body": "EVENT_SECRET_BODY_42" }
+        })
+        .to_string();
+        let line = rpc_trace_on_send(&state, &srv).expect("server message line");
+        assert!(line.contains("EventNotification"), "{line}");
+        assert!(line.contains("status=server_message"), "{line}");
+        assert!(!line.contains("EVENT_SECRET_BODY_42"), "{line}");
+
+        rpc_trace_on_recv(&state, "not json PASSWORD=raw-secret");
+        assert_eq!(rpc_trace_on_send(&state, "garbage SECRET"), None);
+        assert_eq!(rpc_trace_on_send(&state, "[1,2,3]"), None);
+        assert_eq!(rpc_trace_on_send(&state, "null"), None);
+        assert!(state.pending.lock().unwrap().is_empty());
+
+        rpc_trace_on_recv(
+            &state,
+            &serde_json::json!({"id": [1, 2], "method": "m", "params": []}).to_string(),
+        );
+        assert!(state.pending.lock().unwrap().is_empty());
+
+        let weird_method = "evil\nmethod\r\nforged";
+        rpc_trace_on_recv(
+            &state,
+            &serde_json::json!({"id": 77, "method": weird_method, "params": []}).to_string(),
+        );
+        let line = rpc_trace_on_send(
+            &state,
+            &serde_json::json!({"id": 77, "result": null}).to_string(),
+        )
+        .expect("newline method line");
+        assert!(!line.contains('\n') && !line.contains('\r'), "{line}");
+        assert!(line.contains("\\n"), "escaped newline expected: {line}");
+    }
+
+    #[test]
+    fn test_rpc_trace_pending_map_bounded() {
+        let state = RpcTraceState::default();
+        {
+            let mut pending = state.pending.lock().unwrap();
+            for i in 0..RPC_TRACE_MAX_PENDING {
+                pending.insert(
+                    serde_json::json!(i),
+                    ("filler".to_string(), std::time::Instant::now()),
+                );
+            }
+        }
+        let secret_method = "overflowMethodSECRET";
+        let req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 999999, "method": secret_method, "params": ["secret"]
+        })
+        .to_string();
+        rpc_trace_on_recv(&state, &req);
+        assert_eq!(state.pending.lock().unwrap().len(), RPC_TRACE_MAX_PENDING);
+        let line = rpc_trace_on_send(
+            &state,
+            &serde_json::json!({"id": 999999, "result": "result-secret"}).to_string(),
+        )
+        .expect("overflow untracked line");
+        assert!(
+            !line.contains(secret_method) && !line.contains("result-secret"),
+            "{line}"
+        );
+        assert!(line.contains("status=ok"), "{line}");
+    }
+}
+""",
+    ),
     # ---- VENDORISSUES #7 (animated WebP) RETIRED at core 2.63.0: upstream
     # chatmail/core#8777 (in 2.63.0) keeps animated WebPs byte-exact via the
     # real decoder's has_animation() (avatars still flatten — deliberate).
@@ -2221,7 +2613,7 @@ mod velta_in_memory_key_tests {
     dict(
         id="#22 attachment encryption (core/src/webxdc.rs, hunk 39)",
         file='core/src/webxdc.rs',
-        applied='    Ok(manifest)\n}\n\nasync fn get_blob(archive: &mut BlobZipReader, name: &str) -> Result<Vec<u8>> {\n    let (i, _) =\n        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;\n    let mut reader = archive.reader_with_entry(i).await?;\n',
+        applied='async fn get_blob(archive: &mut BlobZipReader',
         anchor='    Ok(manifest)\n}\n\nasync fn get_blob(archive: &mut SeekZipFileReader<BufReader<File>>, name: &str) -> Result<Vec<u8>> {\n    let (i, _) =\n        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;\n    let mut reader = archive.reader_with_entry(i).await?;\n',
         where="replace",
         text='    Ok(manifest)\n}\n\nasync fn get_blob(archive: &mut BlobZipReader, name: &str) -> Result<Vec<u8>> {\n    let (i, _) =\n        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;\n    let mut reader = archive.reader_with_entry(i).await?;\n',
@@ -5132,11 +5524,13 @@ pub async fn get_chat_history_window(
         }
         let has_older = context
             .sql
-            .exists(
-                "SELECT COUNT(*) FROM msgs WHERE chat_id=?1 AND hidden=0",
+            .query_row_optional(
+                "SELECT 1 FROM msgs WHERE chat_id=?1 AND hidden=0 LIMIT 1",
                 (chat_id,),
+                |_| Ok(()),
             )
-            .await?;
+            .await?
+            .is_some();
         return Ok(ChatHistoryWindow {
             ids: Vec::new(),
             has_older,
@@ -5212,7 +5606,7 @@ async fn history_before(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))
+                AND (timestamp, id) < (?2, ?3)
               ORDER BY timestamp DESC, id DESC
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -5246,7 +5640,7 @@ async fn history_after(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp > ?2 OR (timestamp = ?2 AND id > ?3))
+                AND (timestamp, id) > (?2, ?3)
               ORDER BY timestamp, id
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -5281,7 +5675,7 @@ async fn history_from(
                FROM msgs
               WHERE chat_id=?1
                 AND hidden=0
-                AND (timestamp > ?2 OR (timestamp = ?2 AND id >= ?3))
+                AND (timestamp, id) >= (?2, ?3)
               ORDER BY timestamp, id
               LIMIT ?4",
             (chat_id, ts, id, take),
@@ -5294,13 +5688,16 @@ async fn history_from(
     }
     let has_older = context
         .sql
-        .exists(
-            "SELECT COUNT(*) FROM msgs
+        .query_row_optional(
+            "SELECT 1 FROM msgs
               WHERE chat_id=?1 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))",
+                AND (timestamp, id) < (?2, ?3)
+              LIMIT 1",
             (chat_id, ts, id),
+            |_| Ok(()),
         )
-        .await?;
+        .await?
+        .is_some();
     Ok(ChatHistoryWindow {
         ids,
         has_older,
@@ -5316,49 +5713,51 @@ async fn history_around(
     before: usize,
     limit: usize,
 ) -> Result<ChatHistoryWindow> {
-    let idx = context
+    // Window slice from two bounded index seeks around the anchor.
+    // `rows` holds all visible rows a `pageBounds` window can touch; if
+    // `start`/`end` hits the end of `rows`, that side of the chat ends there.
+    let b_take = i64::try_from(before.saturating_add(limit).saturating_add(1)).unwrap_or(i64::MAX);
+    let mut older: Vec<MsgId> = context
         .sql
-        .count(
-            "SELECT COUNT(*) FROM msgs
-              WHERE chat_id=?1 AND hidden=0
-                AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))",
-            (chat_id, ts, id),
+        .query_map_vec(
+            "SELECT id
+               FROM msgs
+              WHERE chat_id=?1
+                AND hidden=0
+                AND (timestamp, id) < (?2, ?3)
+              ORDER BY timestamp DESC, id DESC
+              LIMIT ?4",
+            (chat_id, ts, id, b_take),
+            |row| Ok(row.get(0)?),
         )
         .await?;
-    let n = context
+    older.reverse();
+    let take = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+    let newer: Vec<MsgId> = context
         .sql
-        .count(
-            "SELECT COUNT(*) FROM msgs WHERE chat_id=?1 AND hidden=0",
-            (chat_id,),
+        .query_map_vec(
+            "SELECT id
+               FROM msgs
+              WHERE chat_id=?1
+                AND hidden=0
+                AND (timestamp, id) >= (?2, ?3)
+              ORDER BY timestamp, id
+              LIMIT ?4",
+            (chat_id, ts, id, take),
+            |row| Ok(row.get(0)?),
         )
         .await?;
-    let end = n.min(idx.saturating_sub(before).saturating_add(limit));
+    let older_len = older.len();
+    let mut rows = older;
+    rows.extend(newer);
+    let start_rel = older_len.saturating_sub(before);
+    let end = start_rel.saturating_add(limit).min(rows.len());
     let start = end.saturating_sub(limit);
-    let ids = if start == end {
-        Vec::new()
-    } else {
-        context
-            .sql
-            .query_map_vec(
-                "SELECT id
-                   FROM msgs
-                  WHERE chat_id=?1
-                    AND hidden=0
-                  ORDER BY timestamp, id
-                  LIMIT ?2 OFFSET ?3",
-                (
-                    chat_id,
-                    i64::try_from(end.saturating_sub(start)).unwrap_or(0),
-                    i64::try_from(start).unwrap_or(0),
-                ),
-                |row| Ok(row.get(0)?),
-            )
-            .await?
-    };
+    let has_newer = end < rows.len();
     Ok(ChatHistoryWindow {
-        ids,
+        ids: rows.into_iter().skip(start).take(limit).collect(),
         has_older: start > 0,
-        has_newer: end < n,
+        has_newer,
     })
 }
 
@@ -5473,11 +5872,13 @@ pub struct ChatListPage {
     // ---------------------------------------------
 """,
         where='before',
-        text="""    /// Ids plus chat-list items in one call (#799).
+        text="""    /// Ordered ids plus first-screen chat-list items in one call (#799).
     ///
-    /// Same load as `get_chatlist_entries` followed by
-    /// `get_chatlist_items_by_entries`. Incremental callers keep those two
-    /// methods and fetch only the ids that changed.
+    /// `ids` holds all matching chat ids in chatlist order. `items` hydrates only
+    /// the first `CHATLIST_FIRST_SCREEN` entries; callers batch-load subsequent
+    /// rows with `get_chatlist_items_by_entries` (batched SQL per chunk), or fetch
+    /// screens on demand. Incremental callers keep `get_chatlist_entries` and
+    /// `get_chatlist_items_by_entries` and fetch only the ids that changed.
     async fn get_chatlist_page(
         &self,
         account_id: u32,
@@ -5497,19 +5898,8 @@ pub struct ChatListPage {
         for i in 0..list.len() {
             ids.push(list.get_chat_id(i)?.to_u32());
         }
-        let mut items: HashMap<u32, ChatListItemFetchResult> = HashMap::with_capacity(ids.len());
-        for &entry in &ids {
-            items.insert(
-                entry,
-                match get_chat_list_item_by_id(&ctx, entry).await {
-                    Ok(res) => res,
-                    Err(err) => ChatListItemFetchResult::Error {
-                        id: entry,
-                        error: format!("{err:#}"),
-                    },
-                },
-            );
-        }
+        let first: Vec<u32> = ids.iter().copied().take(CHATLIST_FIRST_SCREEN).collect();
+        let items = get_chat_list_items_batch(&ctx, &first).await;
         Ok(ChatListPage { ids, items })
     }
 
@@ -5627,6 +6017,130 @@ async fn test_chat_history_window_matches_page_bounds() -> Result<()> {
     assert_eq!(suffix.ids, vec![all[1], all[2]]);
     assert!(suffix.has_older);
     assert!(suffix.has_newer);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_chat_history_window_seek_sweep() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+    for i in 0..40i64 {
+        let ts = 1_700_000_000 + ((i * 7) % 9) * 60;
+        let hidden = i32::from(i % 5 == 0);
+        alice
+            .sql
+            .execute(
+                "INSERT INTO msgs (chat_id, timestamp, hidden, state) VALUES (?1, ?2, ?3, 10)",
+                (chat_id, ts, hidden),
+            )
+            .await?;
+    }
+    let all: Vec<MsgId> = alice
+        .sql
+        .query_map_vec(
+            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0 ORDER BY timestamp, id",
+            (chat_id,),
+            |row| Ok(row.get(0)?),
+        )
+        .await?;
+    let mut candidates: Vec<MsgId> = alice
+        .sql
+        .query_map_vec("SELECT id FROM msgs WHERE chat_id=?1", (chat_id,), |row| {
+            Ok(row.get(0)?)
+        })
+        .await?;
+    assert!(candidates.len() > all.len());
+    candidates.push(MsgId::new(u32::MAX));
+
+    let check = |window: ChatHistoryWindow, expected: (Vec<MsgId>, bool, bool)| {
+        assert_eq!(window.ids, expected.0);
+        assert_eq!(window.has_older, expected.1);
+        assert_eq!(window.has_newer, expected.2);
+    };
+
+    for limit in [1u32, 2, 5, 17] {
+        let limit_usize = usize::try_from(limit).unwrap();
+        for before in [0u32, 1, 3, 16, 40] {
+            let before_usize = usize::try_from(before).unwrap();
+            for &anchor in &candidates {
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        None,
+                        Some(anchor),
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, None, None, Some(anchor), before_usize, limit_usize),
+                );
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        Some(anchor),
+                        None,
+                        None,
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, Some(anchor), None, None, before_usize, limit_usize),
+                );
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        Some(anchor),
+                        None,
+                        None,
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    history_page_bounds(&all, None, Some(anchor), None, before_usize, limit_usize),
+                );
+                let from_expected = match all.iter().position(|id| *id == anchor) {
+                    Some(idx) => {
+                        let end = (idx + limit_usize).min(all.len());
+                        (all[idx..end].to_vec(), idx > 0, end < all.len())
+                    }
+                    None => history_page_bounds(&all, None, None, None, before_usize, limit_usize),
+                };
+                check(
+                    get_chat_history_window(
+                        &alice,
+                        chat_id,
+                        None,
+                        None,
+                        None,
+                        Some(anchor),
+                        before,
+                        limit,
+                    )
+                    .await?,
+                    from_expected,
+                );
+            }
+        }
+    }
+
+    let mid = all[all.len() / 2];
+    check(
+        get_chat_history_window(&alice, chat_id, None, None, Some(mid), None, 2, 0).await?,
+        history_page_bounds(&all, None, None, Some(mid), 2, 1),
+    );
+    check(
+        get_chat_history_window(&alice, chat_id, None, None, Some(mid), None, 2, u32::MAX).await?,
+        history_page_bounds(&all, None, None, Some(mid), 2, 2000),
+    );
     Ok(())
 }
 
@@ -6742,6 +7256,197 @@ async fn velta_send_trying_relays(
 """,
     ),
     dict(
+        id=r"""#1181 cargo-deny scheduled and velta triggers (deny.yml)""",
+        file=r"""core/.github/workflows/deny.yml""",
+        applied=r"""      - '.github/workflows/deny.yml'
+""",
+        anchor=r"""on:
+  pull_request:
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+  push:
+    branches:
+      - main
+
+permissions: {}""",
+        where='replace',
+        text=r"""on:
+  pull_request:
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+      - '.github/workflows/deny.yml'
+  push:
+    branches:
+      - velta
+  schedule:
+    - cron: '37 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read""",
+    ),
+
+    dict(
+        id=r"""#1181 reviewed Iroh advisory exception notes (deny.toml)""",
+        file=r"""core/deny.toml""",
+        applied=r"""    # Iroh transitive exceptions, reviewed 2027-01-01 with cargo-deny 0.22.2.
+""",
+        anchor=r"""    # rustls-webpki v0.102.8
+    # We cannot upgrade to >=0.103.10 because
+    # it is a transitive dependency of iroh 0.35.0
+    # which depends on ^0.102.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0049>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0098>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0099>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0382>
+    "RUSTSEC-2026-0049",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0382",
+
+    # Panic in CRL signature checks.
+    # We do not check CRL and cannot update rustls-webpki 0.102.8 
+    # which is a dependency of iroh 0.35.0.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0104>
+    "RUSTSEC-2026-0104",
+
+    # hickory-proto 0.25.2 unbounded loop in DNSSEC code.
+    # Dependency of iroh 0.35.0, cannot be updated as of 2026-05-02.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0118>
+    "RUSTSEC-2026-0118",
+
+    # hickory-proto 0.25.2 quadratic complexity issue.
+    # Dependency of iroh 0.35.0, cannot be updated as of 2026-05-02.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0119>
+    "RUSTSEC-2026-0119",
+
+    # hickory-proto 0.25.2 panics in SVCB and HTTPS record parsing.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0487>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0489>
+    "RUSTSEC-2026-0487",
+    "RUSTSEC-2026-0489",
+
+    # hickory-proto 0.25.2 incorrect DNSSEC validation
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0504>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0505>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0511> (NSEC)
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0512>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0514>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0530>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0531>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0532> (NSEC3)
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0549>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0550>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0551>
+    "RUSTSEC-2026-0504",
+    "RUSTSEC-2026-0505",
+    "RUSTSEC-2026-0511",
+    "RUSTSEC-2026-0512",
+    "RUSTSEC-2026-0514",
+    "RUSTSEC-2026-0530",
+    "RUSTSEC-2026-0531",
+    "RUSTSEC-2026-0532",
+    "RUSTSEC-2026-0549",
+    "RUSTSEC-2026-0550",
+    "RUSTSEC-2026-0551",
+
+    # hickory-proto 0.25.2 panic (assertion failure) in zone file parser.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0490>
+    "RUSTSEC-2026-0490",
+
+    # hickory-proto 0.25.2 "memory amplification",
+    # passing record number from DNS message to Vec::with_capacity()
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0491>
+    "RUSTSEC-2026-0491",""",
+        where='replace',
+        text=r"""    # Iroh transitive exceptions, reviewed 2027-01-01 with cargo-deny 0.22.2.
+    # Re-review on every iroh / iroh-relay / hickory / rustls-webpki update.
+    # cargo-deny 0.22 error[patched] (fails under -Dwarnings) already breaks CI
+    # once a fix becomes available within a dependency's semver range.
+
+    # rustls-webpki 0.102.8: iroh 0.35.0 and iroh-relay 0.35.0 pin ^0.102.
+    # 0049/0098/0099/0382 fixed only in >=0.103.10 / >=0.103.12 / >=0.103.16
+    # (no 0.102.x releases). rustls 0.23 uses a separate webpki 0.103.16 which
+    # is already patched. Drop once iroh moves to webpki >=0.103.16 (or 0.102 backport).
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0049>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0098>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0099>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0382>
+    "RUSTSEC-2026-0049",
+    "RUSTSEC-2026-0098",
+    "RUSTSEC-2026-0099",
+    "RUSTSEC-2026-0382",
+
+    # Panic in CRL parsing, fixed only in >=0.103.13 (iroh pins ^0.102).
+    # We also do not check or parse CRLs. Review on iroh or webpki update.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0104>
+    "RUSTSEC-2026-0104",
+
+    # hickory-proto / hickory-resolver 0.25.2: iroh 0.35.0 and iroh-relay 0.35.0
+    # depend on hickory-resolver ^0.25.1 (native targets only). None of the 17
+    # hickory advisories below has a 0.25.x fix; all are fixed or unaffected in
+    # >=0.26.2. Drop the hickory group once iroh uses hickory-resolver >=0.26.2.
+
+    # 0118: NSEC3 closest-encloser loop (patched list empty; unaffected >=0.26.0-beta.1).
+    # In DnssecDnsHandle and needs dnssec-ring/dnssec-aws-lc-rs (not enabled).
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0118>
+    "RUSTSEC-2026-0118",
+
+    # 0119: O(n^2) name compression during message encoding (>=0.26.1), CPU DoS.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0119>
+    "RUSTSEC-2026-0119",
+
+    # 0487/0489: SVCB/HTTPS text (zone-file) parser panics (>=0.26.2).
+    # Resolver wire lookups do not use the zone-file text parser.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0487>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0489>
+    "RUSTSEC-2026-0487",
+    "RUSTSEC-2026-0489",
+
+    # DNSSEC validation bugs in hickory-proto (all below except 0514, which is
+    # hickory-resolver lookup). 0514 fix >=0.26.2; others unaffected >=0.26.0-beta.1.
+    # Review 2027-01-01: cargo tree -e features shows hickory-proto built with only
+    # std/tokio/futures-io (no dnssec-ring or dnssec-aws-lc-rs), so these validators
+    # are unreachable in iroh builds today. Keep until hickory >=0.26.2 so enabling
+    # DNSSEC features later cannot silently ship these bugs.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0504>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0505>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0511>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0512>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0514>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0530>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0531>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0532>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0549>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0550>
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0551>
+    "RUSTSEC-2026-0504",
+    "RUSTSEC-2026-0505",
+    "RUSTSEC-2026-0511",
+    "RUSTSEC-2026-0512",
+    "RUSTSEC-2026-0514",
+    "RUSTSEC-2026-0530",
+    "RUSTSEC-2026-0531",
+    "RUSTSEC-2026-0532",
+    "RUSTSEC-2026-0549",
+    "RUSTSEC-2026-0550",
+    "RUSTSEC-2026-0551",
+
+    # 0490: zone-file lexer token >=4096 chars assert panic (>=0.26.2). Zone parser only.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0490>
+    "RUSTSEC-2026-0490",
+
+    # 0491: Vec::with_capacity from DNS header counts on decode (>=0.26.2).
+    # Wire-reachable memory amplification from a small DNS packet; prioritize iroh bump.
+    # <https://rustsec.org/advisories/RUSTSEC-2026-0491>
+    "RUSTSEC-2026-0491",""",
+    ),
+
+    dict(
         id="#391 clear relay error on connect (smtp.rs)",
         file="core/src/smtp.rs",
         applied="velta_relay_error_note(context, &lp.addr, None)",
@@ -6887,7 +7592,7 @@ async fn velta_send_trying_relays(
     dict(
         id="#391 rotate before the 30s idle (smtp.rs)",
         file="core/src/smtp.rs",
-        applied="velta_send_trying_relays(context, chunk, body.as_str(), smtp, msg_id)",
+        applied="velta_send_trying_relays(context, chunk,",
         anchor="""        let status = smtp_send(context, chunk, body.as_str(), smtp, Some(msg_id)).await;
 """,
         where="replace",
@@ -15403,6 +16108,588 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
 """,
     ),
     dict(
+        id=r"""#1183 search_msgs substring index query path (context.rs)""",
+        file=r"""core/src/context.rs""",
+        applied=r"""        // Velta patch (#1183): trigram FTS index inside SQLCipher accelerates
+""",
+        anchor=r"""        let str_like_in_text = format!("%{real_query}%");
+
+        let list = if let Some(chat_id) = chat_id {
+""",
+        where='replace',
+        text=r"""        let str_like_in_text = format!("%{real_query}%");
+
+        // Velta patch (#1183): trigram FTS index inside SQLCipher accelerates
+        // >=3-character literal substrings. Keep the exact LIKE predicate on
+        // msgs so case semantics are identical, keep LIMIT/ordering unchanged,
+        // and fall back to the legacy scan if the index is unavailable.
+        let use_substring_index =
+            real_query.chars().count() >= 3 && !real_query.contains(['%', '_']);
+        if use_substring_index {
+            let indexed = if let Some(chat_id) = chat_id {
+                self.sql
+                    .query_map_vec(
+                        "SELECT m.id AS id
+                     FROM msgs_velta_search_fts f
+                     JOIN msgs m ON m.id = f.rowid
+                     LEFT JOIN contacts ct
+                            ON m.from_id=ct.id
+                     WHERE f.txt LIKE ?
+                       AND m.chat_id=?
+                       AND m.hidden=0
+                       AND ct.blocked=0
+                       AND IFNULL(m.txt_normalized, m.txt) LIKE ?
+                     ORDER BY m.timestamp,m.id;",
+                        (str_like_in_text.clone(), chat_id, str_like_in_text.clone()),
+                        |row| {
+                            let msg_id: MsgId = row.get("id")?;
+                            Ok(msg_id)
+                        },
+                    )
+                    .await
+            } else {
+                self.sql
+                    .query_map_vec(
+                        "SELECT m.id AS id
+                     FROM msgs_velta_search_fts f
+                     JOIN msgs m ON m.id = f.rowid
+                     LEFT JOIN contacts ct
+                            ON m.from_id=ct.id
+                     LEFT JOIN chats c
+                            ON m.chat_id=c.id
+                     WHERE f.txt LIKE ?
+                       AND m.chat_id>9
+                       AND m.hidden=0
+                       AND c.blocked!=1
+                       AND ct.blocked=0
+                       AND IFNULL(m.txt_normalized, m.txt) LIKE ?
+                     ORDER BY m.id DESC LIMIT 1000",
+                        (str_like_in_text.clone(), str_like_in_text.clone()),
+                        |row| {
+                            let msg_id: MsgId = row.get("id")?;
+                            Ok(msg_id)
+                        },
+                    )
+                    .await
+            };
+            if let Ok(list) = indexed {
+                return Ok(list);
+            }
+        }
+
+        let list = if let Some(chat_id) = chat_id {
+""",
+    ),
+
+    dict(
+        id=r"""#1183 search trigram FTS index DDL and backfill (migrations.rs)""",
+        file=r"""core/src/sql/migrations.rs""",
+        applied=r"""    // Velta patch (#1183): trigram substring index for search_msgs inside the
+""",
+        anchor=r"""    let new_version = sql
+        .get_raw_config_int(VERSION_CFG)
+""",
+        where='before',
+        text=r"""    // Velta patch (#1183): trigram substring index for search_msgs inside the
+    // (SQLCipher-encrypted) database. No dbversion step, like #683 above.
+    // One-time transactional backfill guarded by a config marker AND presence
+    // of all FTS shadow tables (handles fresh, legacy, or partially copied
+    // databases; migrations also run after backup import).
+    let search_idx_ready: Option<String> = sql
+        .query_get_value(
+            "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v1'
+             AND (SELECT COUNT(*) FROM sqlite_master WHERE name IN (
+                 'msgs_velta_search_fts', 'msgs_velta_search_fts_content',
+                 'msgs_velta_search_fts_data', 'msgs_velta_search_fts_idx',
+                 'msgs_velta_search_fts_docsize', 'msgs_velta_search_fts_config'
+             )) = 6",
+            (),
+        )
+        .await?;
+    if search_idx_ready.as_deref() != Some("1") {
+        sql.transaction(|transaction| {
+            transaction.execute_batch(
+                "DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
+                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
+                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_content;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_data;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_idx;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_docsize;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_config;
+                 CREATE VIRTUAL TABLE msgs_velta_search_fts
+                     USING fts5(txt, tokenize='trigram case_sensitive 0');
+                 CREATE TRIGGER msgs_velta_search_fts_ai AFTER INSERT ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = new.id;
+                     INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
+                 END;
+                 CREATE TRIGGER msgs_velta_search_fts_ad AFTER DELETE ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+                 END;
+                 CREATE TRIGGER msgs_velta_search_fts_au AFTER UPDATE OF txt, txt_normalized ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+                     INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
+                 END;
+                 INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     SELECT id, IFNULL(txt_normalized, txt) FROM msgs;
+                 INSERT OR REPLACE INTO config(keyname, value)
+                     VALUES ('velta_msgs_search_idx_v1', '1');",
+            )?;
+            Ok(())
+        })
+        .await?;
+    }
+    // sql.import() runs VACUUM + sqlcipher_export on one pooled connection, which
+    // resets/collides schema_version cookies; other pooled connections can keep a
+    // stale schema cache where virtual tables are not connected. Bump the cookie
+    // outside a transaction so every pooled connection reloads schema on next use.
+    sql.call_write(|conn| {
+        let cur: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+        conn.pragma_update(
+            None,
+            "schema_version",
+            (cur % 1_000_000_000) + 1_000_000_000,
+        )?;
+        Ok(())
+    })
+    .await?;
+
+""",
+    ),
+
+    dict(
+        id=r"""#1183 search substring index tests and 1M benchmark (context_tests.rs)""",
+        file=r"""core/src/context/context_tests.rs""",
+        applied=r"""async fn reference_search_msgs(
+""",
+        anchor=r"""    let device_chat_id = ChatId::get_for_contact(&alice, ContactId::DEVICE).await?;
+    let res = alice.search_msgs(Some(device_chat_id), "foo").await?;
+    assert_eq!(res.len(), 1001);
+
+    Ok(())
+}
+""",
+        where='replace',
+        text=r"""    let device_chat_id = ChatId::get_for_contact(&alice, ContactId::DEVICE).await?;
+    let res = alice.search_msgs(Some(device_chat_id), "foo").await?;
+    assert_eq!(res.len(), 1001);
+
+    Ok(())
+}
+
+async fn reference_search_msgs(
+    t: &Context,
+    chat_id: Option<ChatId>,
+    query: &str,
+) -> Result<Vec<MsgId>> {
+    let real_query = query.trim().to_lowercase();
+    if real_query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let str_like_in_text = format!("%{real_query}%");
+    if let Some(chat_id) = chat_id {
+        t.sql
+            .query_map_vec(
+                "SELECT m.id AS id
+                 FROM msgs m
+                 LEFT JOIN contacts ct ON m.from_id=ct.id
+                 WHERE m.chat_id=? AND m.hidden=0 AND ct.blocked=0
+                   AND IFNULL(txt_normalized, txt) LIKE ?
+                 ORDER BY m.timestamp,m.id;",
+                (chat_id, str_like_in_text),
+                |row| Ok(row.get("id")?),
+            )
+            .await
+    } else {
+        t.sql
+            .query_map_vec(
+                "SELECT m.id AS id
+                 FROM msgs m
+                 LEFT JOIN contacts ct ON m.from_id=ct.id
+                 LEFT JOIN chats c ON m.chat_id=c.id
+                 WHERE m.chat_id>9 AND m.hidden=0 AND c.blocked!=1 AND ct.blocked=0
+                   AND IFNULL(txt_normalized, txt) LIKE ?
+                 ORDER BY m.id DESC LIMIT 1000",
+                (str_like_in_text,),
+                |row| Ok(row.get("id")?),
+            )
+            .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_search_msgs_substring_index_equivalence() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+
+    let texts = [
+        "alpha RareSubstrXYZ beta",
+        "RAREsubstrxyz uppercase mid",
+        "Δ-Chat κρυφή λέξη",
+        "δ-chat κρυφή εδώ",
+        "日本語のテキスト部分一致",
+        "😀😃😄emoji sequence",
+        "quote \"star* colon: NEAR (paren) OR and",
+        "100% sure_under_score literal",
+        "short ab ab",
+        "",
+    ];
+    for txt in texts {
+        alice.send_text(chat_id, txt).await;
+    }
+
+    let queries = [
+        "RareSubstrXYZ",
+        "raresubstrxyz",
+        "RARESUBSTRXYZ",
+        "substr",
+        "κρυφή",
+        "Δ-Chat",
+        "δ-chat",
+        "Δ-CHAT",
+        "日本語",
+        "本語の",
+        "😀😃😄",
+        "😃😄",
+        "\"star",
+        "NEAR (",
+        "OR and",
+        "100%",
+        "under_score",
+        "%substr%",
+        "a_b",
+        "ab",
+        "ob",
+        "",
+        "   ",
+        "  substr  ",
+        "zzzz-not-found-needle",
+    ];
+    for q in queries {
+        for cid in [None, Some(chat_id)] {
+            let got = alice.search_msgs(cid, q).await?;
+            let want = reference_search_msgs(&alice, cid, q).await?;
+            assert_eq!(got, want, "query {q:?} chat {cid:?}");
+        }
+    }
+
+    // LIMIT 1000 applies after FTS filter, returning newest IDs in order.
+    alice.sql.transaction(|tx| {
+        for i in 0..1050i64 {
+            let txt = format!("limitneedlexyz row {i}");
+            tx.execute(
+                "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param) VALUES (?, 1, 1, ?, 10, 24, ?, ?, '')",
+                (chat_id, i, txt, format!("limit-rfc-{i}@example.org")),
+            )?;
+        }
+        Ok(())
+    }).await?;
+    for cid in [None, Some(chat_id)] {
+        assert_eq!(
+            alice.search_msgs(cid, "limitneedlexyz").await?,
+            reference_search_msgs(&alice, cid, "limitneedlexyz").await?
+        );
+    }
+    assert_eq!(alice.search_msgs(None, "limitneedlexyz").await?.len(), 1000);
+
+    // UPDATE keeps index in sync.
+    let target = alice
+        .send_text(chat_id, "beforeeditword content")
+        .await
+        .sender_msg_id;
+    alice
+        .sql
+        .execute(
+            "UPDATE msgs SET txt=?, txt_normalized=? WHERE id=?",
+            (
+                "aftereditword content",
+                crate::tools::normalize_text("aftereditword content"),
+                target,
+            ),
+        )
+        .await?;
+    assert_eq!(
+        alice.search_msgs(None, "aftereditword").await?,
+        vec![target]
+    );
+    assert!(alice.search_msgs(None, "beforeeditword").await?.is_empty());
+
+    // INSERT OR REPLACE with changed text does not leave stale or duplicate rows.
+    alice
+        .sql
+        .execute(
+            "INSERT OR REPLACE INTO msgs (id, chat_id, from_id, to_id, timestamp, type, state, txt, txt_normalized, rfc724_mid, param)
+             SELECT id, chat_id, from_id, to_id, timestamp, type, state, 'replaceword99 xyz', NULL, rfc724_mid, param
+             FROM msgs WHERE id=?",
+            (target,),
+        )
+        .await?;
+    assert_eq!(
+        alice.search_msgs(None, "replaceword99").await?,
+        vec![target]
+    );
+    assert!(alice.search_msgs(None, "aftereditword").await?.is_empty());
+
+    // DELETE removes from index.
+    alice
+        .sql
+        .execute("DELETE FROM msgs WHERE id=?", (target,))
+        .await?;
+    assert!(alice.search_msgs(None, "replaceword99").await?.is_empty());
+
+    // Backfill rebuild when marker is missing (legacy / imported DB).
+    alice
+        .sql
+        .execute("DELETE FROM msgs_velta_search_fts", ())
+        .await?;
+    alice
+        .sql
+        .execute(
+            "UPDATE config SET value='0' WHERE keyname='velta_msgs_search_idx_v1'",
+            (),
+        )
+        .await?;
+    assert!(alice.search_msgs(None, "日本語").await?.is_empty());
+    alice.sql.run_migrations(&alice).await?;
+    assert_eq!(
+        alice.search_msgs(None, "日本語").await?,
+        reference_search_msgs(&alice, None, "日本語").await?
+    );
+    assert!(!alice.search_msgs(None, "日本語").await?.is_empty());
+
+    // EXPLAIN QUERY PLAN drives from FTS index, not a full msgs scan.
+    let plan: Vec<String> = alice
+        .sql
+        .query_map_vec(
+            "EXPLAIN QUERY PLAN
+             SELECT m.id AS id
+             FROM msgs_velta_search_fts f
+             JOIN msgs m ON m.id = f.rowid
+             WHERE f.txt LIKE '%zzzzneedle%' AND m.chat_id>9
+             ORDER BY m.id DESC LIMIT 1000",
+            (),
+            |row| Ok(row.get(3)?),
+        )
+        .await?;
+    let joined = plan.join("\n");
+    assert!(joined.contains("VIRTUAL TABLE INDEX"), "plan: {joined}");
+    assert!(joined.contains("INTEGER PRIMARY KEY"), "plan: {joined}");
+    assert!(!joined.contains("SCAN m"), "plan: {joined}");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(deprecated)]
+async fn test_search_msgs_substring_index_sqlcipher_at_rest_and_backup() -> Result<()> {
+    let dir = tempdir()?;
+    let dbfile = dir.path().join("db.sqlite");
+    let needle = "supersecretsearchphrase99";
+
+    let context = ContextBuilder::new(dbfile.clone())
+        .with_id(1)
+        .build()
+        .await
+        .context("failed to create context")?;
+    assert!(context.open("search-enc-pass".to_string()).await?);
+    let mut m = Message::new_text(needle.to_string());
+    add_device_msg(&context, None, Some(&mut m)).await?;
+    assert_eq!(context.search_msgs(None, needle).await?.len(), 1);
+    context.sql.close().await;
+    drop(context);
+
+    let raw = std::fs::read(&dbfile)?;
+    assert!(
+        !raw.starts_with(b"SQLite format 3"),
+        "database file is not SQLCipher-encrypted"
+    );
+    assert!(
+        !raw.windows(needle.len()).any(|w| w == needle.as_bytes()),
+        "plaintext needle leaked in raw SQLCipher file"
+    );
+    let walfile = Context::derive_walfile(&dbfile);
+    if walfile.exists() {
+        let wal = std::fs::read(&walfile)?;
+        assert!(!wal.windows(needle.len()).any(|w| w == needle.as_bytes()));
+    }
+
+    // Reopen: marker skips rebuild, index and triggers stay live.
+    let context2 = ContextBuilder::new(dbfile.clone())
+        .with_id(2)
+        .build()
+        .await
+        .context("failed to reopen context")?;
+    assert!(context2.open("search-enc-pass".to_string()).await?);
+    assert_eq!(context2.search_msgs(None, needle).await?.len(), 1);
+    let mut m2 = Message::new_text("secondreopenneedle42".to_string());
+    add_device_msg(&context2, None, Some(&mut m2)).await?;
+    assert_eq!(
+        context2
+            .search_msgs(None, "secondreopenneedle42")
+            .await?
+            .len(),
+        1
+    );
+
+    // Standard backup export/import keeps a working index.
+    let mut tcm = TestContextManager::new();
+    let src = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = src.create_chat_id(&bob).await;
+    let mut sm = Message::new_text("backupindexedneedle123".to_string());
+    send_msg(&src, chat_id, &mut sm).await?;
+    let bdir = tempdir()?;
+    crate::imex::imex(
+        &src,
+        crate::imex::ImexMode::ExportBackup,
+        bdir.path(),
+        Some("backup-pass".into()),
+    )
+    .await?;
+    let bfile = crate::imex::has_backup(&src, bdir.path()).await?;
+    let dst = tcm.unconfigured().await;
+    crate::imex::imex(
+        &dst,
+        crate::imex::ImexMode::ImportBackup,
+        std::path::Path::new(&bfile),
+        Some("backup-pass".into()),
+    )
+    .await?;
+    // Exercise all pooled connections concurrently without reopening the pool.
+    let concurrent: Vec<Result<Vec<MsgId>>> =
+        futures::future::join_all((0..16).map(|_| dst.search_msgs(None, "backupindexedneedle123")))
+            .await;
+    for r in concurrent {
+        assert_eq!(r?.len(), 1);
+    }
+    let fts_hits: i64 = dst
+        .sql
+        .query_get_value(
+            "SELECT COUNT(*) FROM msgs_velta_search_fts WHERE txt LIKE '%backupindexedneedle123%'",
+            (),
+        )
+        .await?
+        .unwrap_or(0);
+    assert_eq!(fts_hits, 1, "FTS index must be populated on imported DB");
+    let mut dm = Message::new_text("postimportneedle777".to_string());
+    add_device_msg(&dst, None, Some(&mut dm)).await?;
+    assert_eq!(dst.search_msgs(None, "postimportneedle777").await?.len(), 1);
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn bench_search_msgs_substring_index_1m() -> Result<()> {
+    use std::time::Instant;
+
+    let t = TestContext::new().await;
+    // chat_id for self may be <= 9? Create normal chat via create_group or contact.
+    let chat_id = crate::chat::create_group(&t, "BenchChat").await?;
+
+    let batch = 10_000usize;
+    let total = 1_000_000usize;
+    for start in (0..total).step_by(batch) {
+        let s = start as i64;
+        t.sql
+            .transaction(|transaction| {
+                for k in 0..batch as i64 {
+                    let i = s + k;
+                    let txt = format!("message number {i} body content filler text");
+                    transaction.execute(
+                        "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param)
+                         VALUES (?, 1, 1, ?, 10, 24, ?, ?, '')",
+                        (chat_id, i, txt, format!("rfc-{i}@example.org")),
+                    )?;
+                }
+                Ok(())
+            })
+            .await?;
+    }
+
+    // Baseline legacy SQL vs indexed search_msgs.
+    let legacy_sql = "SELECT m.id AS id
+         FROM msgs m
+         LEFT JOIN contacts ct ON m.from_id=ct.id
+         LEFT JOIN chats c ON m.chat_id=c.id
+         WHERE m.chat_id>9 AND m.hidden=0 AND c.blocked!=1 AND ct.blocked=0
+           AND IFNULL(txt_normalized, txt) LIKE ?
+         ORDER BY m.id DESC LIMIT 1000";
+
+    let mut legacy_ms = Vec::new();
+    let mut indexed_ms = Vec::new();
+    for round in 0..17 {
+        let q = format!("zzzero-match-needle-{round}");
+        let pattern = format!("%{q}%");
+        let t0 = Instant::now();
+        let legacy: Vec<MsgId> = t
+            .sql
+            .query_map_vec(legacy_sql, (pattern.clone(),), |row| Ok(row.get("id")?))
+            .await?;
+        let dt_legacy = t0.elapsed();
+        assert!(legacy.is_empty());
+
+        let t1 = Instant::now();
+        let indexed = t.search_msgs(None, &q).await?;
+        let dt_indexed = t1.elapsed();
+        assert!(indexed.is_empty());
+        if round >= 2 {
+            legacy_ms.push(dt_legacy.as_secs_f64() * 1000.0);
+            indexed_ms.push(dt_indexed.as_secs_f64() * 1000.0);
+        }
+    }
+    legacy_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    indexed_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!(
+        "1M zero-match median legacy={:.2} ms indexed={:.3} ms (legacy_min={:.2} indexed_min={:.3})",
+        legacy_ms[legacy_ms.len() / 2],
+        indexed_ms[indexed_ms.len() / 2],
+        legacy_ms[0],
+        indexed_ms[0]
+    );
+
+    // Also selective rare hit benchmark (1 match).
+    t.sql
+        .execute(
+            "UPDATE msgs SET txt='needleunicornxyz42 in body' WHERE id=500000",
+            (),
+        )
+        .await?;
+    let mut sel_ms = Vec::new();
+    let mut sel_legacy_ms = Vec::new();
+    for _ in 0..10 {
+        let t0 = Instant::now();
+        let r = t.search_msgs(None, "needleunicornxyz42").await?;
+        sel_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(r.len(), 1);
+        let t1 = Instant::now();
+        let lr: Vec<MsgId> = t
+            .sql
+            .query_map_vec(legacy_sql, ("%needleunicornxyz42%".to_string(),), |row| {
+                Ok(row.get("id")?)
+            })
+            .await?;
+        sel_legacy_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(lr, r);
+    }
+    sel_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    sel_legacy_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!(
+        "1M selective 1-hit median legacy={:.2} ms indexed={:.3} ms",
+        sel_legacy_ms[sel_legacy_ms.len() / 2],
+        sel_ms[sel_ms.len() / 2]
+    );
+    Ok(())
+}
+""",
+    ),
+
+    dict(
         id="#852 reaction note helpers & Reactions.notes_by_contact (reaction.rs)",
         file="core/src/reaction.rs",
         applied="pub const MAX_REACTION_NOTE_CHARS: usize = 160;",
@@ -19061,6 +20348,413 @@ mod velta_io_apply_tests {
     /// Fully reversible.""",
     ),
     dict(
+        id='#1179 backup encryption hunk imex.rs #1',
+        file='core/src/imex.rs',
+        applied='    ImportBackup = 12,\n\n',
+        anchor=r"""    ImportBackup = 12,
+}
+""",
+        where='replace',
+        text=r"""    ImportBackup = 12,
+
+    /// Export a fully encrypted backup archive to the directory given as `path`.
+    ///
+    /// Unlike [`ImexMode::ExportBackup`], which keeps attachments as plaintext entries
+    /// inside the TAR for interoperability, this encrypts the whole archive stream
+    /// (inner SQLCipher-encrypted database plus attachments) with a key derived from
+    /// the required non-empty `passphrase` (Argon2id) using AES-256-GCM chunk records.
+    /// Import with [`ImexMode::ImportBackup`] or `import_backup`, which auto-detects
+    /// this format. Output file keeps the `delta-chat-backup-*.tar` name so backup
+    /// discovery finds it; contents are an authenticated encrypted container.
+    ExportEncryptedBackup = 13,
+}
+""",
+    ),
+    dict(
+        id='#1179 backup encryption hunk imex.rs #2',
+        file='core/src/imex.rs',
+        applied='            ImexMode::ExportEncryptedBackup => "Export",\n',
+        anchor=r"""            ImexMode::ExportSelfKeys | ImexMode::ExportBackup => "Export",
+            ImexMode::ImportSelfKeys | ImexMode::ImportBackup => "Import",
+""",
+        where='replace',
+        text=r"""            ImexMode::ExportSelfKeys | ImexMode::ExportBackup => "Export",
+            ImexMode::ExportEncryptedBackup => "Export",
+            ImexMode::ImportSelfKeys | ImexMode::ImportBackup => "Import",
+""",
+    ),
+    dict(
+        id='#1179 backup encryption hunk imex.rs #3',
+        file='core/src/imex.rs',
+        applied='        ImexMode::ExportEncryptedBackup => {\n',
+        anchor=r"""            export_backup(context, path, passphrase.unwrap_or_default()).await
+        }
+""",
+        where='replace',
+        text=r"""            export_backup(context, path, passphrase.unwrap_or_default()).await
+        }
+        ImexMode::ExportEncryptedBackup => {
+            export_encrypted_backup(context, path, passphrase.unwrap_or_default()).await
+        }
+""",
+    ),
+    dict(
+        id='#1179 backup encryption hunk imex.rs #4',
+        file='core/src/imex.rs',
+        applied='    let is_encrypted = {\n',
+        anchor=r"""        "Cannot import backup, IO is running"
+    );
+
+    import_backup_stream_inner(context, backup_file, file_size, passphrase)
+""",
+        where='replace',
+        text=r"""        "Cannot import backup, IO is running"
+    );
+
+    use tokio::io::AsyncBufReadExt as _;
+    let mut reader = tokio::io::BufReader::new(backup_file);
+    let is_encrypted = {
+        let head = reader.fill_buf().await?;
+        head.starts_with(ENCRYPTED_BACKUP_MAGIC.as_slice())
+    };
+    let backup_file = if is_encrypted {
+        EncryptedOrPlainReader::Decrypted(Box::new(
+            EncryptedBackupStreamReader::new(reader, passphrase.clone())
+                .await
+                .context("cannot open encrypted backup")?,
+        ))
+    } else {
+        EncryptedOrPlainReader::Plain(reader)
+    };
+
+    import_backup_stream_inner(context, backup_file, file_size, passphrase)
+""",
+    ),
+    dict(
+        id='#1179 backup encryption hunk imex.rs #5',
+        file='core/src/imex.rs',
+        applied='    aad.push(flags);\n',
+        anchor=r"""
+/// Exports the database to *dest*, encrypted using *passphrase*.
+""",
+        where='replace',
+        text='\n// Fully encrypted backup container (#1179), format version 1:\n// Header (40 B): magic(16) | salt(16) | nonce_prefix(8).\n// Chunk record: flags(1, bit0=LAST) | ct_len u32 BE | ct (AES-256-GCM + 16 B tag).\n// Key: Argon2id(passphrase, salt, m=19456 KiB, t=2, p=1) -> 32 B.\n// Chunk nonce: nonce_prefix(8) | chunk_index u32 BE; AAD: header(40) | index u32 BE | flags(1).\n// Inner plaintext is the standard backup TAR (SQLCipher DB encrypted with the same\n// passphrase + attachments), so import reuses the standard TAR import path once\n// the outer stream is authenticated and decrypted. Plaintext tar/blobs never touch disk.\nconst ENCRYPTED_BACKUP_MAGIC: &[u8; 16] = b"VELTA-ENC-TAR01\\0";\nconst ENCRYPTED_BACKUP_HEADER_LEN: usize = 40;\nconst ENCRYPTED_BACKUP_CHUNK_SIZE: usize = 65_536;\nconst ENCRYPTED_BACKUP_TAG_LEN: usize = 16;\nconst ENCRYPTED_BACKUP_MAX_RECORD_CT: usize = 65_552;\nconst ENCRYPTED_BACKUP_FLAG_LAST: u8 = 1;\n\nfn derive_encrypted_backup_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32]> {\n    use argon2::{Algorithm, Argon2, Params, Version};\n    let params = Params::new(19_456, 2, 1, Some(32))\n        .map_err(|e| anyhow::anyhow!("encrypted backup KDF params: {e}"))?;\n    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);\n    let mut key = [0u8; 32];\n    argon\n        .hash_password_into(passphrase.as_bytes(), salt, &mut key)\n        .map_err(|e| anyhow::anyhow!("encrypted backup passphrase KDF failed: {e}"))?;\n    Ok(key)\n}\n\nfn encrypted_backup_chunk_inputs(\n    header_bytes: &[u8],\n    nonce_prefix: &[u8],\n    index: u32,\n    flags: u8,\n) -> (Vec<u8>, Vec<u8>) {\n    let mut nonce = Vec::with_capacity(12);\n    nonce.extend_from_slice(nonce_prefix);\n    nonce.extend_from_slice(&index.to_be_bytes());\n    let mut aad = Vec::with_capacity(header_bytes.len().saturating_add(5));\n    aad.extend_from_slice(header_bytes);\n    aad.extend_from_slice(&index.to_be_bytes());\n    aad.push(flags);\n    (nonce, aad)\n}\n\nasync fn read_backup_chunk<R: AsyncRead + Unpin>(\n    reader: &mut R,\n    buf: &mut [u8],\n) -> std::io::Result<usize> {\n    use tokio::io::AsyncReadExt as _;\n    let target = buf.len();\n    let mut filled = 0usize;\n    while filled < target {\n        let slice = buf.get_mut(filled..).unwrap_or(&mut []);\n        let n = reader.read(slice).await?;\n        if n == 0 {\n            break;\n        }\n        filled = filled.saturating_add(n);\n    }\n    Ok(filled)\n}\n\nasync fn encrypt_backup_stream_to_file(\n    reader: tokio::io::DuplexStream,\n    file: File,\n    cipher: aes_gcm::Aes256Gcm,\n    header_bytes: Vec<u8>,\n    nonce_prefix: Vec<u8>,\n) -> Result<()> {\n    use aes_gcm::aead::{Aead as _, Payload};\n    use tokio::io::AsyncWriteExt as _;\n\n    let mut reader = reader;\n    let mut writer = tokio::io::BufWriter::new(file);\n    writer.write_all(&header_bytes).await?;\n\n    let mut current = vec![0u8; ENCRYPTED_BACKUP_CHUNK_SIZE];\n    let mut next = vec![0u8; ENCRYPTED_BACKUP_CHUNK_SIZE];\n    let mut cur_len = read_backup_chunk(&mut reader, &mut current).await?;\n    let mut index: u32 = 0;\n\n    loop {\n        let next_len = if cur_len < ENCRYPTED_BACKUP_CHUNK_SIZE {\n            0\n        } else {\n            read_backup_chunk(&mut reader, &mut next).await?\n        };\n        let is_last = next_len == 0;\n        let flags = if is_last {\n            ENCRYPTED_BACKUP_FLAG_LAST\n        } else {\n            0\n        };\n        let plain = current.get(..cur_len).unwrap_or(&[]);\n        let (nonce, aad) =\n            encrypted_backup_chunk_inputs(&header_bytes, &nonce_prefix, index, flags);\n        let ct = cipher\n            .encrypt(\n                aes_gcm::Nonce::from_slice(&nonce),\n                Payload {\n                    msg: plain,\n                    aad: &aad,\n                },\n            )\n            .map_err(|_| anyhow::anyhow!("encrypted backup chunk encryption failed"))?;\n        let ct_len = u32::try_from(ct.len()).context("encrypted backup record too large")?;\n        let mut rec_hdr = Vec::with_capacity(5);\n        rec_hdr.push(flags);\n        rec_hdr.extend_from_slice(&ct_len.to_be_bytes());\n        writer.write_all(&rec_hdr).await?;\n        writer.write_all(&ct).await?;\n\n        if is_last {\n            break;\n        }\n        index = index\n            .checked_add(1)\n            .context("encrypted backup has too many chunks")?;\n        std::mem::swap(&mut current, &mut next);\n        cur_len = next_len;\n    }\n    writer.flush().await?;\n    writer.shutdown().await?;\n    Ok(())\n}\n\n/// Exports a fully encrypted backup archive (database and attachments protected).\nasync fn export_encrypted_backup(context: &Context, dir: &Path, passphrase: String) -> Result<()> {\n    use aes_gcm::{Aes256Gcm, KeyInit as _};\n\n    ensure!(\n        !passphrase.is_empty(),\n        "encrypted backup requires a non-empty passphrase"\n    );\n\n    key::ensure_secret_key_exists(context)\n        .await\n        .context("Cannot create private key or private key not available")?;\n    create_folder(context, dir).await?;\n\n    let now = time();\n    let fingerprint = self_fingerprint(context).await?;\n    let (temp_db_path, temp_path, dest_path) = get_next_backup_path(dir, fingerprint, now)?;\n    let temp_db_path = TempPathGuard::new(temp_db_path);\n    let temp_path = TempPathGuard::new(temp_path);\n\n    export_database(context, &temp_db_path, passphrase.clone())\n        .await\n        .context("could not export database")?;\n\n    let blobdir = BlobDirContents::new(context).await?;\n    let mut file_size = temp_db_path.metadata()?.len();\n    for blob in blobdir.iter() {\n        file_size = file_size.saturating_add(blob.plaintext_len(context)?);\n    }\n\n    let salt: [u8; 16] = rand::random();\n    let nonce_prefix: [u8; 8] = rand::random();\n    let mut header_bytes = Vec::with_capacity(ENCRYPTED_BACKUP_HEADER_LEN);\n    header_bytes.extend_from_slice(ENCRYPTED_BACKUP_MAGIC);\n    header_bytes.extend_from_slice(&salt);\n    header_bytes.extend_from_slice(&nonce_prefix);\n    ensure!(\n        header_bytes.len() == ENCRYPTED_BACKUP_HEADER_LEN,\n        "encrypted backup header size mismatch"\n    );\n\n    let salt_for_kdf = salt.to_vec();\n    let kdf_pass = passphrase.clone();\n    let mut key =\n        tokio::task::spawn_blocking(move || derive_encrypted_backup_key(&kdf_pass, &salt_for_kdf))\n            .await\n            .context("encrypted backup KDF task failed")??;\n    let cipher = Aes256Gcm::new_from_slice(key.as_slice())\n        .map_err(|_| anyhow::anyhow!("invalid encrypted backup key"))?;\n    key.fill(0);\n\n    info!(\n        context,\n        "Fully encrypted backup \'{}\' to \'{}\'.",\n        context.get_dbfile().display(),\n        dest_path.display(),\n    );\n\n    let (tx_pipe, rx_pipe) = tokio::io::duplex(262_144);\n    let file = File::create(&temp_path).await?;\n    let pump = tokio::spawn(encrypt_backup_stream_to_file(\n        rx_pipe,\n        file,\n        cipher,\n        header_bytes,\n        nonce_prefix.to_vec(),\n    ));\n\n    let export_res =\n        export_backup_stream(context, &temp_db_path, blobdir, tx_pipe, file_size).await;\n    match export_res {\n        Ok(()) => {\n            let pump_res = pump\n                .await\n                .context("encrypted backup encryption task failed")?;\n            pump_res?;\n            fs::rename(temp_path, &dest_path).await?;\n            context.emit_event(EventType::ImexFileWritten(dest_path));\n            Ok(())\n        }\n        Err(err) => {\n            let _ = pump.await;\n            Err(err).context("Exporting encrypted backup to file failed")\n        }\n    }\n}\n\nenum EncryptedBackupStage {\n    Header,\n    Body,\n    VerifyEof,\n    Done,\n}\n\nstruct EncryptedBackupStreamReader<R> {\n    inner: R,\n    cipher: aes_gcm::Aes256Gcm,\n    header_bytes: Vec<u8>,\n    nonce_prefix: Vec<u8>,\n    next_index: u32,\n    stage: EncryptedBackupStage,\n    hdr: [u8; 5],\n    hdr_pos: usize,\n    cur_flags: u8,\n    record: Vec<u8>,\n    rec_pos: usize,\n    plain: Vec<u8>,\n    pos: usize,\n    last_seen: bool,\n}\n\nimpl<R: AsyncRead + Unpin> EncryptedBackupStreamReader<R> {\n    async fn new(reader: R, passphrase: String) -> Result<Self> {\n        use aes_gcm::KeyInit as _;\n        use tokio::io::AsyncReadExt as _;\n\n        let mut reader = reader;\n        let mut header = vec![0u8; ENCRYPTED_BACKUP_HEADER_LEN];\n        reader\n            .read_exact(&mut header)\n            .await\n            .context("encrypted backup header is truncated")?;\n        ensure!(\n            header.starts_with(ENCRYPTED_BACKUP_MAGIC.as_slice()),\n            "not an encrypted backup archive"\n        );\n        let salt = header\n            .get(16..32)\n            .map(|s| s.to_vec())\n            .context("encrypted backup header salt missing")?;\n        let nonce_prefix = header\n            .get(32..40)\n            .map(|s| s.to_vec())\n            .context("encrypted backup header nonce missing")?;\n\n        let mut key =\n            tokio::task::spawn_blocking(move || derive_encrypted_backup_key(&passphrase, &salt))\n                .await\n                .context("encrypted backup KDF task failed")??;\n        let cipher = aes_gcm::Aes256Gcm::new_from_slice(key.as_slice())\n            .map_err(|_| anyhow::anyhow!("invalid encrypted backup key"))?;\n        key.fill(0);\n\n        let mut this = Self {\n            inner: reader,\n            cipher,\n            header_bytes: header,\n            nonce_prefix,\n            next_index: 0,\n            stage: EncryptedBackupStage::Header,\n            hdr: [0u8; 5],\n            hdr_pos: 0,\n            cur_flags: 0,\n            record: Vec::new(),\n            rec_pos: 0,\n            plain: Vec::new(),\n            pos: 0,\n            last_seen: false,\n        };\n        // Authenticate and decrypt the first chunk before any tar/DB import runs,\n        // so a wrong passphrase fails without touching blobdir or current DB.\n        let _has_first = std::future::poll_fn(|cx| this.poll_next_plain(cx))\n            .await\n            .context("cannot decrypt encrypted backup")?;\n        Ok(this)\n    }\n\n    /// Loads the next non-empty plaintext chunk into `self.plain`; false at clean EOF.\n    /// Call only when the previous chunk is fully consumed (`pos >= plain.len()`).\n    fn poll_next_plain(\n        &mut self,\n        cx: &mut std::task::Context<\'_>,\n    ) -> std::task::Poll<std::io::Result<bool>> {\n        use aes_gcm::aead::{Aead as _, Payload};\n\n        loop {\n            match self.stage {\n                EncryptedBackupStage::Done => {\n                    return std::task::Poll::Ready(Ok(false));\n                }\n                EncryptedBackupStage::VerifyEof => {\n                    let mut extra = [0u8; 1];\n                    let mut rb = ReadBuf::new(&mut extra);\n                    match Pin::new(&mut self.inner).poll_read(cx, &mut rb) {\n                        std::task::Poll::Pending => return std::task::Poll::Pending,\n                        std::task::Poll::Ready(Err(e)) => {\n                            self.stage = EncryptedBackupStage::Done;\n                            return std::task::Poll::Ready(Err(e));\n                        }\n                        std::task::Poll::Ready(Ok(())) => {\n                            self.stage = EncryptedBackupStage::Done;\n                            if rb.filled().is_empty() {\n                                return std::task::Poll::Ready(Ok(false));\n                            }\n                            return std::task::Poll::Ready(Err(std::io::Error::new(\n                                std::io::ErrorKind::InvalidData,\n                                "trailing data after encrypted backup end",\n                            )));\n                        }\n                    }\n                }\n                EncryptedBackupStage::Header => {\n                    while self.hdr_pos < self.hdr.len() {\n                        let start = self.hdr_pos;\n                        let dst = self.hdr.get_mut(start..).unwrap_or(&mut []);\n                        let mut rb = ReadBuf::new(dst);\n                        match Pin::new(&mut self.inner).poll_read(cx, &mut rb) {\n                            std::task::Poll::Pending => return std::task::Poll::Pending,\n                            std::task::Poll::Ready(Err(e)) => {\n                                self.stage = EncryptedBackupStage::Done;\n                                return std::task::Poll::Ready(Err(e));\n                            }\n                            std::task::Poll::Ready(Ok(())) => {\n                                let n = rb.filled().len();\n                                if n == 0 {\n                                    self.stage = EncryptedBackupStage::Done;\n                                    return std::task::Poll::Ready(Err(std::io::Error::new(\n                                        std::io::ErrorKind::UnexpectedEof,\n                                        "truncated encrypted backup record header",\n                                    )));\n                                }\n                                self.hdr_pos = self.hdr_pos.saturating_add(n);\n                            }\n                        }\n                    }\n                    let flags = self.hdr.first().copied().unwrap_or(2);\n                    let len_arr: [u8; 4] = self\n                        .hdr\n                        .get(1..5)\n                        .and_then(|s| s.try_into().ok())\n                        .unwrap_or([0; 4]);\n                    let ct_len = usize::try_from(u32::from_be_bytes(len_arr)).unwrap_or(usize::MAX);\n                    if flags > ENCRYPTED_BACKUP_FLAG_LAST\n                        || !(ENCRYPTED_BACKUP_TAG_LEN..=ENCRYPTED_BACKUP_MAX_RECORD_CT)\n                            .contains(&ct_len)\n                        || (flags == 0 && ct_len != ENCRYPTED_BACKUP_MAX_RECORD_CT)\n                    {\n                        self.stage = EncryptedBackupStage::Done;\n                        return std::task::Poll::Ready(Err(std::io::Error::new(\n                            std::io::ErrorKind::InvalidData,\n                            "invalid encrypted backup record header",\n                        )));\n                    }\n                    self.cur_flags = flags;\n                    self.record.clear();\n                    self.record.resize(ct_len, 0);\n                    self.rec_pos = 0;\n                    self.stage = EncryptedBackupStage::Body;\n                }\n                EncryptedBackupStage::Body => {\n                    while self.rec_pos < self.record.len() {\n                        let start = self.rec_pos;\n                        let dst = self.record.get_mut(start..).unwrap_or(&mut []);\n                        let mut rb = ReadBuf::new(dst);\n                        match Pin::new(&mut self.inner).poll_read(cx, &mut rb) {\n                            std::task::Poll::Pending => return std::task::Poll::Pending,\n                            std::task::Poll::Ready(Err(e)) => {\n                                self.stage = EncryptedBackupStage::Done;\n                                return std::task::Poll::Ready(Err(e));\n                            }\n                            std::task::Poll::Ready(Ok(())) => {\n                                let n = rb.filled().len();\n                                if n == 0 {\n                                    self.stage = EncryptedBackupStage::Done;\n                                    return std::task::Poll::Ready(Err(std::io::Error::new(\n                                        std::io::ErrorKind::UnexpectedEof,\n                                        "truncated encrypted backup record body",\n                                    )));\n                                }\n                                self.rec_pos = self.rec_pos.saturating_add(n);\n                            }\n                        }\n                    }\n                    let index = self.next_index;\n                    let (nonce, aad) = encrypted_backup_chunk_inputs(\n                        &self.header_bytes,\n                        &self.nonce_prefix,\n                        index,\n                        self.cur_flags,\n                    );\n                    let next_index = match index.checked_add(1) {\n                        Some(i) => i,\n                        None => {\n                            self.stage = EncryptedBackupStage::Done;\n                            return std::task::Poll::Ready(Err(std::io::Error::new(\n                                std::io::ErrorKind::InvalidData,\n                                "encrypted backup chunk index overflow",\n                            )));\n                        }\n                    };\n                    match self.cipher.decrypt(\n                        aes_gcm::Nonce::from_slice(&nonce),\n                        Payload {\n                            msg: self.record.as_slice(),\n                            aad: &aad,\n                        },\n                    ) {\n                        Ok(pt) => {\n                            self.next_index = next_index;\n                            self.last_seen = self.cur_flags == ENCRYPTED_BACKUP_FLAG_LAST;\n                            self.plain = pt;\n                            self.pos = 0;\n                            self.stage = if self.last_seen {\n                                EncryptedBackupStage::VerifyEof\n                            } else {\n                                self.hdr_pos = 0;\n                                EncryptedBackupStage::Header\n                            };\n                            if !self.plain.is_empty() {\n                                return std::task::Poll::Ready(Ok(true));\n                            }\n                        }\n                        Err(_) => {\n                            self.stage = EncryptedBackupStage::Done;\n                            return std::task::Poll::Ready(Err(std::io::Error::new(\n                                std::io::ErrorKind::InvalidData,\n                                "encrypted backup authentication failed (wrong passphrase or corrupted file)",\n                            )));\n                        }\n                    }\n                }\n            }\n        }\n    }\n}\n\nimpl<R: AsyncRead + Unpin> AsyncRead for EncryptedBackupStreamReader<R> {\n    fn poll_read(\n        self: Pin<&mut Self>,\n        cx: &mut std::task::Context<\'_>,\n        out: &mut ReadBuf<\'_>,\n    ) -> std::task::Poll<std::io::Result<()>> {\n        let this = self.get_mut();\n        while this.pos >= this.plain.len() {\n            match this.poll_next_plain(cx) {\n                std::task::Poll::Pending => return std::task::Poll::Pending,\n                std::task::Poll::Ready(Err(e)) => return std::task::Poll::Ready(Err(e)),\n                std::task::Poll::Ready(Ok(false)) => return std::task::Poll::Ready(Ok(())),\n                std::task::Poll::Ready(Ok(true)) => {}\n            }\n        }\n        if out.remaining() == 0 {\n            return std::task::Poll::Ready(Ok(()));\n        }\n        let n = this\n            .plain\n            .len()\n            .saturating_sub(this.pos)\n            .min(out.remaining());\n        let end = this.pos.saturating_add(n);\n        if let Some(src) = this.plain.get(this.pos..end) {\n            out.put_slice(src);\n        }\n        this.pos = end;\n        std::task::Poll::Ready(Ok(()))\n    }\n}\n\nenum EncryptedOrPlainReader<R> {\n    Plain(tokio::io::BufReader<R>),\n    Decrypted(Box<EncryptedBackupStreamReader<tokio::io::BufReader<R>>>),\n}\n\nimpl<R: AsyncRead + Unpin> AsyncRead for EncryptedOrPlainReader<R> {\n    fn poll_read(\n        self: Pin<&mut Self>,\n        cx: &mut std::task::Context<\'_>,\n        buf: &mut ReadBuf<\'_>,\n    ) -> std::task::Poll<std::io::Result<()>> {\n        match self.get_mut() {\n            Self::Plain(r) => Pin::new(r).poll_read(cx, buf),\n            Self::Decrypted(r) => Pin::new(r.as_mut()).poll_read(cx, buf),\n        }\n    }\n}\n\n/// Exports the database to *dest*, encrypted using *passphrase*.\n',
+    ),
+    dict(
+        id='#1179 backup encryption hunk imex.rs #6',
+        file='core/src/imex.rs',
+        applied='        for i in 0..40 {\n',
+        anchor=r"""
+    /// Tests importing a backup from Delta Chat 1.30.3 for Android (core v1.86.0).
+""",
+        where='replace',
+        text=r"""
+    fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+        !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    async fn decrypt_all_ok(path: &Path, pass: &str) -> bool {
+        use tokio::io::AsyncReadExt as _;
+        let f = tokio::fs::File::open(path).await.unwrap();
+        match EncryptedBackupStreamReader::new(f, pass.to_string()).await {
+            Ok(mut reader) => {
+                let mut out = Vec::new();
+                reader.read_to_end(&mut out).await.is_ok() && !out.is_empty()
+            }
+            Err(_) => false,
+        }
+    }
+
+    async fn count_blob_files_with_bytes(ctx: &Context, needle: &[u8]) -> usize {
+        let mut count = 0;
+        let mut dir = tokio::fs::read_dir(ctx.get_blobdir()).await.unwrap();
+        while let Some(entry) = dir.next_entry().await.unwrap() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if let Ok(reader) = crate::blob::open_blob(ctx, &path)
+                && let Ok(bytes) = reader.read_all()
+                && bytes == needle
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_fully_encrypted_backup_hides_attachments_and_restores() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = tcm.alice().await;
+        let bob = tcm.bob().await;
+        let chat_id = alice.create_chat_id(&bob).await;
+
+        let secret_blob: Vec<u8> = (0..32_768).map(|_| rand::random::<u8>()).collect();
+        let needle = &secret_blob[..256];
+        let mut msg = crate::message::Message::new(crate::message::Viewtype::File);
+        msg.set_text("attachment carrier".to_string());
+        msg.set_file_from_bytes(&alice, "secret-payload.bin", &secret_blob)?;
+        crate::chat::send_msg(&alice, chat_id, &mut msg).await?;
+        for i in 0..40 {
+            crate::chat::send_text_msg(&alice, chat_id, format!("filler message {i}")).await?;
+        }
+
+        // Baseline: interoperable TAR still writes attachment plaintext.
+        let std_dir = tempfile::tempdir()?;
+        imex(
+            &alice,
+            ImexMode::ExportBackup,
+            std_dir.path(),
+            Some("tar-pass".into()),
+        )
+        .await?;
+        let std_backup = has_backup(&alice, std_dir.path()).await?;
+        assert!(std_backup.ends_with(".tar"));
+        let std_bytes = tokio::fs::read(&std_backup).await?;
+        assert!(bytes_contain(&std_bytes, DBFILE_BACKUP_NAME.as_bytes()));
+        assert!(
+            bytes_contain(&std_bytes, needle),
+            "standard TAR baseline keeps attachment plaintext"
+        );
+
+        // Standard TAR still imports through ImportBackup with its passphrase.
+        let std_restore = tcm.unconfigured().await;
+        imex(
+            &std_restore,
+            ImexMode::ImportBackup,
+            Path::new(&std_backup),
+            Some("tar-pass".into()),
+        )
+        .await?;
+        assert!(std_restore.is_configured().await?);
+
+        // Fully encrypted option: nothing plaintext of inner TAR/blobs leaks.
+        let enc_dir = tempfile::tempdir()?;
+        imex(
+            &alice,
+            ImexMode::ExportEncryptedBackup,
+            enc_dir.path(),
+            Some("full-archive-pass".into()),
+        )
+        .await?;
+        let enc_backup = has_backup(&alice, enc_dir.path()).await?;
+        let enc_bytes = tokio::fs::read(&enc_backup).await?;
+        assert!(enc_bytes.starts_with(ENCRYPTED_BACKUP_MAGIC));
+        assert!(enc_bytes.len() > ENCRYPTED_BACKUP_CHUNK_SIZE * 4);
+        assert!(
+            !bytes_contain(&enc_bytes, needle),
+            "attachment plaintext leaked"
+        );
+        assert!(!bytes_contain(&enc_bytes, DBFILE_BACKUP_NAME.as_bytes()));
+        assert!(!bytes_contain(&enc_bytes, BLOBS_BACKUP_NAME.as_bytes()));
+        assert!(decrypt_all_ok(Path::new(&enc_backup), "full-archive-pass").await);
+
+        // Wrong passphrase fails before inner import touches DB or blobdir.
+        let wrong_target = tcm.unconfigured().await;
+        assert!(
+            imex_inner(
+                &wrong_target,
+                ImexMode::ImportBackup,
+                Path::new(&enc_backup),
+                Some("wrong-passphrase-000".to_string()),
+            )
+            .await
+            .is_err()
+        );
+        assert!(wrong_target.sql.is_open().await);
+        assert!(!wrong_target.is_configured().await?);
+
+        // Auto-detected restore with correct passphrase on the same fresh account.
+        imex(
+            &wrong_target,
+            ImexMode::ImportBackup,
+            Path::new(&enc_backup),
+            Some("full-archive-pass".into()),
+        )
+        .await?;
+        assert!(wrong_target.is_configured().await?);
+        assert_eq!(
+            count_blob_files_with_bytes(&wrong_target, &secret_blob).await,
+            1,
+            "imported attachment plaintext must match original blob bytes"
+        );
+
+        // Outer container tamper cases all fail authentication/format checks.
+        assert!(!decrypt_all_ok(Path::new(&enc_backup), "wrong-passphrase").await);
+        let tamper_dir = tempfile::tempdir()?;
+
+        // Truncations at several byte offsets.
+        for cut in [
+            10usize,
+            ENCRYPTED_BACKUP_HEADER_LEN - 1,
+            ENCRYPTED_BACKUP_HEADER_LEN + 3,
+            ENCRYPTED_BACKUP_HEADER_LEN + 30,
+            enc_bytes.len() - 20,
+            enc_bytes.len() - 1,
+        ] {
+            let p = tamper_dir.path().join(format!("trunc-{cut}.tar"));
+            tokio::fs::write(&p, &enc_bytes[..cut]).await?;
+            assert!(
+                !decrypt_all_ok(&p, "full-archive-pass").await,
+                "cut {cut} passed"
+            );
+        }
+
+        // Trailing bytes after LAST record rejected.
+        let appended = tamper_dir.path().join("appended.tar");
+        let mut app_bytes = enc_bytes.clone();
+        app_bytes.extend_from_slice(b"trailing-junk");
+        tokio::fs::write(&appended, &app_bytes).await?;
+        assert!(!decrypt_all_ok(&appended, "full-archive-pass").await);
+
+        // Bit flips in salt, nonce prefix, first chunk, and final tag all rejected.
+        for pos in [
+            20usize,
+            35usize,
+            60usize,
+            enc_bytes.len() / 2,
+            enc_bytes.len() - 1,
+        ] {
+            let mut flipped = enc_bytes.clone();
+            flipped[pos] ^= 0x01;
+            let p = tamper_dir.path().join(format!("flip-{pos}.tar"));
+            tokio::fs::write(&p, &flipped).await?;
+            assert!(
+                !decrypt_all_ok(&p, "full-archive-pass").await,
+                "flip {pos} passed"
+            );
+        }
+
+        // Swapping first two records breaks AAD index binding.
+        let r1_len = {
+            let mut h = [0u8; 4];
+            h.copy_from_slice(&enc_bytes[46..50]);
+            5 + u32::from_be_bytes(h) as usize
+        };
+        let r2_start = ENCRYPTED_BACKUP_HEADER_LEN + r1_len;
+        if r2_start < enc_bytes.len() - ENCRYPTED_BACKUP_HEADER_LEN {
+            let mut h2 = [0u8; 4];
+            h2.copy_from_slice(&enc_bytes[r2_start + 1..r2_start + 5]);
+            let r2_len = 5 + u32::from_be_bytes(h2) as usize;
+            let mut swapped = Vec::with_capacity(enc_bytes.len());
+            swapped.extend_from_slice(&enc_bytes[..ENCRYPTED_BACKUP_HEADER_LEN]);
+            swapped.extend_from_slice(&enc_bytes[r2_start..r2_start + r2_len]);
+            swapped.extend_from_slice(&enc_bytes[ENCRYPTED_BACKUP_HEADER_LEN..r2_start]);
+            swapped.extend_from_slice(&enc_bytes[r2_start + r2_len..]);
+            let sp = tamper_dir.path().join("swapped.tar");
+            tokio::fs::write(&sp, &swapped).await?;
+            assert!(
+                !decrypt_all_ok(&sp, "full-archive-pass").await,
+                "swapped passed"
+            );
+        }
+
+        // Non-canonical partial non-last chunk header rejected.
+        let bad_len = tamper_dir.path().join("partial-nonlast.tar");
+        let mut bad_bytes = vec![0u8; ENCRYPTED_BACKUP_HEADER_LEN + 5];
+        bad_bytes[..ENCRYPTED_BACKUP_HEADER_LEN]
+            .copy_from_slice(&enc_bytes[..ENCRYPTED_BACKUP_HEADER_LEN]);
+        bad_bytes[ENCRYPTED_BACKUP_HEADER_LEN] = 0;
+        bad_bytes[ENCRYPTED_BACKUP_HEADER_LEN + 1..ENCRYPTED_BACKUP_HEADER_LEN + 5]
+            .copy_from_slice(&(100u32).to_be_bytes());
+        tokio::fs::write(&bad_len, &bad_bytes).await?;
+        assert!(!decrypt_all_ok(&bad_len, "full-archive-pass").await);
+
+        // Empty passphrase is rejected for the fully encrypted option without leftover TAR.
+        let empty_dir = tempfile::tempdir()?;
+        assert!(
+            imex_inner(
+                &alice,
+                ImexMode::ExportEncryptedBackup,
+                empty_dir.path(),
+                Some(String::new()),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            imex_inner(
+                &alice,
+                ImexMode::ExportEncryptedBackup,
+                empty_dir.path(),
+                None,
+            )
+            .await
+            .is_err()
+        );
+        assert!(has_backup(&alice, empty_dir.path()).await.is_err());
+        Ok(())
+    }
+
+    /// Tests importing a backup from Delta Chat 1.30.3 for Android (core v1.86.0).
+""",
+    ),
+    dict(
+        id='#1179 backup encryption hunk Cargo.toml #1',
+        file='core/Cargo.toml',
+        applied='aes-gcm = "0.10"\n',
+        anchor=r"""mime = "0.3.17"
+num_cpus = "1.17"
+""",
+        where='replace',
+        text=r"""mime = "0.3.17"
+aes-gcm = "0.10"
+argon2 = "0.5"
+num_cpus = "1.17"
+""",
+    ),
+    dict(
+        id='#1179 backup encryption hunk Cargo.lock #1',
+        file='core/Cargo.lock',
+        applied=' "anyhow",\n "argon2",\n',
+        anchor=r"""dependencies = [
+ "anyhow",
+ "astral-tokio-tar",
+""",
+        where='replace',
+        text=r"""dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "argon2",
+ "astral-tokio-tar",
+""",
+    ),
+    dict(
+        id='#1179 backup encryption hunk api.rs #1',
+        file='core/deltachat-jsonrpc/src/api.rs',
+        applied='        passphrase: String,\n',
+        anchor=r"""
+    async fn import_backup(
+""",
+        where='replace',
+        text=r"""
+    /// Export a fully encrypted backup with non-empty `passphrase` (#1179).
+    ///
+    /// Unlike `export_backup` (interoperable TAR with plaintext attachments),
+    /// the whole archive — database and attachments — is encrypted and
+    /// authenticated with `passphrase`. Restore with `import_backup` and the
+    /// same passphrase; `import_backup` auto-detects both formats.
+    async fn export_encrypted_backup(
+        &self,
+        account_id: u32,
+        destination: String,
+        passphrase: String,
+    ) -> Result<()> {
+        let ctx = self.get_context(account_id).await?;
+        imex::imex(
+            &ctx,
+            imex::ImexMode::ExportEncryptedBackup,
+            destination.as_ref(),
+            Some(passphrase),
+        )
+        .await
+    }
+
+    async fn import_backup(
+""",
+    ),
+    dict(
         id="#1128 restart race and debounce stop tests (scheduler.rs)",
         file="core/src/scheduler.rs",
         applied="async fn test_velta_restart_atomic_vs_queued_stop()",
@@ -19159,6 +20853,2910 @@ mod velta_io_apply_tests {
         Ok(())
     }
 }""",
+    ),
+    dict(
+        id='#799 chat batch load (chat.rs)',
+        file='core/src/chat.rs',
+        applied='pub(crate) async fn load_many_from_db(',
+        anchor=r"""    pub async fn load_from_db(context: &Context, chat_id: ChatId) -> Result<Self> {
+        let mut chat = context
+            .sql
+            .query_row(
+                "SELECT c.type, c.name, c.grpid, c.param, c.archived,
+                    c.blocked, c.locations_send_until, c.muted_until
+             FROM chats c
+             WHERE c.id=?;",
+                (chat_id,),
+                |row| {
+                    let c = Chat {
+                        id: chat_id,
+                        typ: row.get(0)?,
+                        name: row.get::<_, String>(1)?,
+                        grpid: row.get::<_, String>(2)?,
+                        param: row.get::<_, String>(3)?.parse().unwrap_or_default(),
+                        visibility: row.get(4)?,
+                        blocked: row.get::<_, Option<_>>(5)?.unwrap_or_default(),
+                        is_sending_locations: row.get(6)?,
+                        mute_duration: row.get(7)?,
+                    };
+                    Ok(c)
+                },
+            )
+            .await
+            .context(format!("Failed loading chat {chat_id} from database"))?;
+
+        if chat.id.is_archived_link() {
+            chat.name = stock_str::archived_chats(context);
+        } else {
+            if chat.typ == Chattype::Single && chat.name.is_empty() {
+                // chat.name is set to contact.display_name on changes,
+                // however, if things went wrong somehow, we do this here explicitly.
+                let mut chat_name = "Err [Name not found]".to_owned();
+                match get_chat_contacts(context, chat.id).await {
+                    Ok(contacts) => {
+                        if let Some(contact_id) = contacts.first()
+                            && let Ok(contact) = Contact::get_by_id(context, *contact_id).await
+                        {
+                            contact.get_display_name().clone_into(&mut chat_name);
+                        }
+                    }
+                    Err(err) => {
+                        error!(
+                            context,
+                            "Failed to load contacts for {}: {:#}.", chat.id, err
+                        );
+                    }
+                }
+                chat.name = chat_name;
+            }
+            if chat.param.exists(Param::Selftalk) {
+                chat.name = stock_str::saved_messages(context);
+            } else if chat.param.exists(Param::Devicetalk) {
+                chat.name = stock_str::device_messages(context);
+            }
+        }
+
+        Ok(chat)
+    }
+
+""",
+        where='replace',
+        text=r"""    pub async fn load_from_db(context: &Context, chat_id: ChatId) -> Result<Self> {
+        let sql = format!("{}WHERE c.id=?;", Self::DB_SELECT_FROM);
+        let mut chat = context
+            .sql
+            .query_row(&sql, (chat_id,), Self::from_db_row)
+            .await
+            .context(format!("Failed loading chat {chat_id} from database"))?;
+        Self::post_load_from_db(context, &mut chat).await;
+        Ok(chat)
+    }
+
+    const DB_SELECT_FROM: &str = "SELECT c.type, c.name, c.grpid, c.param, c.archived,
+                    c.blocked, c.locations_send_until, c.muted_until, c.id
+             FROM chats c
+             ";
+
+    fn from_db_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Chat {
+            id: row.get(8)?,
+            typ: row.get(0)?,
+            name: row.get::<_, String>(1)?,
+            grpid: row.get::<_, String>(2)?,
+            param: row.get::<_, String>(3)?.parse().unwrap_or_default(),
+            visibility: row.get(4)?,
+            blocked: row.get::<_, Option<_>>(5)?.unwrap_or_default(),
+            is_sending_locations: row.get(6)?,
+            mute_duration: row.get(7)?,
+        })
+    }
+
+    async fn post_load_from_db(context: &Context, chat: &mut Self) {
+        if chat.id.is_archived_link() {
+            chat.name = stock_str::archived_chats(context);
+        } else {
+            if chat.typ == Chattype::Single && chat.name.is_empty() {
+                // chat.name is set to contact.display_name on changes,
+                // however, if things went wrong somehow, we do this here explicitly.
+                let mut chat_name = "Err [Name not found]".to_owned();
+                match get_chat_contacts(context, chat.id).await {
+                    Ok(contacts) => {
+                        if let Some(contact_id) = contacts.first()
+                            && let Ok(contact) = Contact::get_by_id(context, *contact_id).await
+                        {
+                            contact.get_display_name().clone_into(&mut chat_name);
+                        }
+                    }
+                    Err(err) => {
+                        error!(
+                            context,
+                            "Failed to load contacts for {}: {:#}.", chat.id, err
+                        );
+                    }
+                }
+                chat.name = chat_name;
+            }
+            if chat.param.exists(Param::Selftalk) {
+                chat.name = stock_str::saved_messages(context);
+            } else if chat.param.exists(Param::Devicetalk) {
+                chat.name = stock_str::device_messages(context);
+            }
+        }
+    }
+
+    /// Loads several chats with one query per chunk; missing ids are omitted.
+    pub(crate) async fn load_many_from_db(
+        context: &Context,
+        chat_ids: &[ChatId],
+    ) -> Result<HashMap<ChatId, Self>> {
+        let mut out = HashMap::new();
+        for chunk in chat_ids.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let sql = format!("{}WHERE c.id IN ({marks})", Self::DB_SELECT_FROM);
+            let mut chats: Vec<Chat> = context
+                .sql
+                .query_map_vec(
+                    &sql,
+                    rusqlite::params_from_iter(chunk.iter().copied()),
+                    |row| Ok(Self::from_db_row(row)?),
+                )
+                .await?;
+            for chat in &mut chats {
+                Self::post_load_from_db(context, chat).await;
+            }
+            for chat in chats {
+                out.insert(chat.id, chat);
+            }
+        }
+        Ok(out)
+    }
+
+""",
+    ),
+
+
+    dict(
+        id='#799 message batch load (message.rs)',
+        file='core/src/message.rs',
+        applied='pub(crate) async fn load_many_from_db(',
+        anchor=r"""    pub async fn load_from_db_optional(context: &Context, id: MsgId) -> Result<Option<Message>> {
+        ensure!(
+            !id.is_special(),
+            "Can not load special message ID {id} from DB"
+        );
+        let mut msg = context
+            .sql
+            .query_row_optional(
+                "SELECT
+                    m.id AS id,
+                    rfc724_mid AS rfc724mid,
+                    pre_rfc724_mid AS pre_rfc724mid,
+                    m.mime_in_reply_to AS mime_in_reply_to,
+                    m.chat_id AS chat_id,
+                    m.from_id AS from_id,
+                    m.to_id AS to_id,
+                    m.timestamp AS timestamp,
+                    m.timestamp_sent AS timestamp_sent,
+                    m.timestamp_rcvd AS timestamp_rcvd,
+                    m.ephemeral_timer AS ephemeral_timer,
+                    m.ephemeral_timestamp AS ephemeral_timestamp,
+                    m.type AS type,
+                    m.state AS state,
+                    mdns.msg_id AS mdn_msg_id,
+                    m.download_state AS download_state,
+                    m.error AS error,
+                    m.starred AS original_msg_id,
+                    m.pinned AS pinned,
+                    m.mime_modified AS mime_modified,
+                    m.txt AS txt,
+                    m.subject AS subject,
+                    m.param AS param,
+                    m.hidden AS hidden,
+                    m.location_id AS location,
+                    c.archived AS visibility,
+                    c.blocked AS blocked
+                 FROM msgs m
+                 LEFT JOIN chats c ON c.id=m.chat_id
+                 LEFT JOIN msgs_mdns mdns ON mdns.msg_id=m.id
+                 WHERE m.id=? AND chat_id!=3 -- ChatId::TRASH
+                 LIMIT 1",
+                (id,),
+                |row| {
+                    let state: MessageState = row.get("state")?;
+                    let mdn_msg_id: Option<MsgId> = row.get("mdn_msg_id")?;
+                    let text = match row.get_ref("txt")? {
+                        rusqlite::types::ValueRef::Text(buf) => {
+                            match String::from_utf8(buf.to_vec()) {
+                                Ok(t) => t,
+                                Err(_) => {
+                                    warn!(
+                                        context,
+                                        concat!(
+                                            "dc_msg_load_from_db: could not get ",
+                                            "text column as non-lossy utf8 id {}"
+                                        ),
+                                        id
+                                    );
+                                    String::from_utf8_lossy(buf).into_owned()
+                                }
+                            }
+                        }
+                        _ => String::new(),
+                    };
+                    let msg = Message {
+                        id: row.get("id")?,
+                        rfc724_mid: row.get::<_, String>("rfc724mid")?,
+                        pre_rfc724_mid: row.get::<_, String>("pre_rfc724mid")?,
+                        in_reply_to: row
+                            .get::<_, Option<String>>("mime_in_reply_to")?
+                            .and_then(|in_reply_to| parse_message_id(&in_reply_to).ok()),
+                        chat_id: row.get("chat_id")?,
+                        from_id: row.get("from_id")?,
+                        to_id: row.get("to_id")?,
+                        timestamp_sort: row.get("timestamp")?,
+                        timestamp_sent: row.get("timestamp_sent")?,
+                        timestamp_rcvd: row.get("timestamp_rcvd")?,
+                        ephemeral_timer: row.get("ephemeral_timer")?,
+                        ephemeral_timestamp: row.get("ephemeral_timestamp")?,
+                        viewtype: row.get("type").unwrap_or_default(),
+                        state: state.with_mdns(mdn_msg_id.is_some()),
+                        download_state: row.get("download_state")?,
+                        error: Some(row.get::<_, String>("error")?)
+                            .filter(|error| !error.is_empty()),
+                        original_msg_id: row.get("original_msg_id")?,
+                        pinned: row.get("pinned")?,
+                        mime_modified: row.get("mime_modified")?,
+                        text,
+                        truncated_text: None,
+                        additional_text: String::new(),
+                        subject: row.get("subject")?,
+                        param: row.get::<_, String>("param")?.parse().unwrap_or_default(),
+                        hidden: row.get("hidden")?,
+                        location_id: row.get("location")?,
+                        chat_visibility: row.get::<_, Option<_>>("visibility")?.unwrap_or_default(),
+                        chat_blocked: row
+                            .get::<_, Option<Blocked>>("blocked")?
+                            .unwrap_or_default(),
+                    };
+                    Ok(msg)
+                },
+            )
+            .await
+            .with_context(|| format!("failed to load message {id} from the database"))?;
+
+        if let Some(msg) = &mut msg {
+            // Don't truncate drafts, so that the user can edit the full text.
+            // Don't truncate outgoing edited messages, since truncating them
+            // would mean that they are not editable anymore.
+            if msg.state != MessageState::OutDraft
+                && !(msg.is_edited() && msg.from_id == ContactId::SELF)
+            {
+                let (truncated_text, was_truncated) =
+                    truncate_msg_text(context, msg.text.clone()).await?;
+                if was_truncated {
+                    msg.truncated_text = Some(truncated_text);
+                }
+            }
+
+            msg.additional_text =
+                Self::get_additional_text(context, msg.download_state, &msg.param);
+        }
+
+        Ok(msg)
+    }
+
+""",
+        where='replace',
+        text=r"""    pub async fn load_from_db_optional(context: &Context, id: MsgId) -> Result<Option<Message>> {
+        ensure!(
+            !id.is_special(),
+            "Can not load special message ID {id} from DB"
+        );
+        let sql = format!(
+            "{}WHERE m.id=? AND chat_id!=3 -- ChatId::TRASH\n                 LIMIT 1",
+            Self::DB_SELECT_FROM
+        );
+        let mut msg = context
+            .sql
+            .query_row_optional(&sql, (id,), |row| Self::from_db_row(context, row))
+            .await
+            .with_context(|| format!("failed to load message {id} from the database"))?;
+
+        if let Some(msg) = &mut msg {
+            Self::post_load_from_db(context, msg).await?;
+        }
+
+        Ok(msg)
+    }
+
+    const DB_SELECT_FROM: &str = "SELECT
+                    m.id AS id,
+                    rfc724_mid AS rfc724mid,
+                    pre_rfc724_mid AS pre_rfc724mid,
+                    m.mime_in_reply_to AS mime_in_reply_to,
+                    m.chat_id AS chat_id,
+                    m.from_id AS from_id,
+                    m.to_id AS to_id,
+                    m.timestamp AS timestamp,
+                    m.timestamp_sent AS timestamp_sent,
+                    m.timestamp_rcvd AS timestamp_rcvd,
+                    m.ephemeral_timer AS ephemeral_timer,
+                    m.ephemeral_timestamp AS ephemeral_timestamp,
+                    m.type AS type,
+                    m.state AS state,
+                    mdns.msg_id AS mdn_msg_id,
+                    m.download_state AS download_state,
+                    m.error AS error,
+                    m.starred AS original_msg_id,
+                    m.pinned AS pinned,
+                    m.mime_modified AS mime_modified,
+                    m.txt AS txt,
+                    m.subject AS subject,
+                    m.param AS param,
+                    m.hidden AS hidden,
+                    m.location_id AS location,
+                    c.archived AS visibility,
+                    c.blocked AS blocked
+                 FROM msgs m
+                 LEFT JOIN chats c ON c.id=m.chat_id
+                 LEFT JOIN msgs_mdns mdns ON mdns.msg_id=m.id
+                 ";
+
+    fn from_db_row(context: &Context, row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        let id: MsgId = row.get("id")?;
+        let state: MessageState = row.get("state")?;
+        let mdn_msg_id: Option<MsgId> = row.get("mdn_msg_id")?;
+        let text = match row.get_ref("txt")? {
+            rusqlite::types::ValueRef::Text(buf) => match String::from_utf8(buf.to_vec()) {
+                Ok(t) => t,
+                Err(_) => {
+                    warn!(
+                        context,
+                        concat!(
+                            "dc_msg_load_from_db: could not get ",
+                            "text column as non-lossy utf8 id {}"
+                        ),
+                        id
+                    );
+                    String::from_utf8_lossy(buf).into_owned()
+                }
+            },
+            _ => String::new(),
+        };
+        Ok(Message {
+            id,
+            rfc724_mid: row.get::<_, String>("rfc724mid")?,
+            pre_rfc724_mid: row.get::<_, String>("pre_rfc724mid")?,
+            in_reply_to: row
+                .get::<_, Option<String>>("mime_in_reply_to")?
+                .and_then(|in_reply_to| parse_message_id(&in_reply_to).ok()),
+            chat_id: row.get("chat_id")?,
+            from_id: row.get("from_id")?,
+            to_id: row.get("to_id")?,
+            timestamp_sort: row.get("timestamp")?,
+            timestamp_sent: row.get("timestamp_sent")?,
+            timestamp_rcvd: row.get("timestamp_rcvd")?,
+            ephemeral_timer: row.get("ephemeral_timer")?,
+            ephemeral_timestamp: row.get("ephemeral_timestamp")?,
+            viewtype: row.get("type").unwrap_or_default(),
+            state: state.with_mdns(mdn_msg_id.is_some()),
+            download_state: row.get("download_state")?,
+            error: Some(row.get::<_, String>("error")?).filter(|error| !error.is_empty()),
+            original_msg_id: row.get("original_msg_id")?,
+            pinned: row.get("pinned")?,
+            mime_modified: row.get("mime_modified")?,
+            text,
+            truncated_text: None,
+            additional_text: String::new(),
+            subject: row.get("subject")?,
+            param: row.get::<_, String>("param")?.parse().unwrap_or_default(),
+            hidden: row.get("hidden")?,
+            location_id: row.get("location")?,
+            chat_visibility: row.get::<_, Option<_>>("visibility")?.unwrap_or_default(),
+            chat_blocked: row
+                .get::<_, Option<Blocked>>("blocked")?
+                .unwrap_or_default(),
+        })
+    }
+
+    async fn post_load_from_db(context: &Context, msg: &mut Self) -> Result<()> {
+        // Don't truncate drafts, so that the user can edit the full text.
+        // Don't truncate outgoing edited messages, since truncating them
+        // would mean that they are not editable anymore.
+        if msg.state != MessageState::OutDraft
+            && !(msg.is_edited() && msg.from_id == ContactId::SELF)
+        {
+            let (truncated_text, was_truncated) =
+                truncate_msg_text(context, msg.text.clone()).await?;
+            if was_truncated {
+                msg.truncated_text = Some(truncated_text);
+            }
+        }
+
+        msg.additional_text = Self::get_additional_text(context, msg.download_state, &msg.param);
+        Ok(())
+    }
+
+    /// Loads messages by id in one query per chunk; missing or trashed ids are omitted.
+    pub(crate) async fn load_many_from_db(
+        context: &Context,
+        ids: &[MsgId],
+    ) -> Result<std::collections::HashMap<MsgId, Self>> {
+        let mut out = std::collections::HashMap::new();
+        for chunk in ids.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "{}WHERE m.id IN ({marks}) AND chat_id!=3",
+                Self::DB_SELECT_FROM
+            );
+            let mut msgs: Vec<Message> = context
+                .sql
+                .query_map_vec(
+                    &sql,
+                    rusqlite::params_from_iter(chunk.iter().copied()),
+                    |row| Ok(Self::from_db_row(context, row)?),
+                )
+                .await?;
+            for msg in &mut msgs {
+                Self::post_load_from_db(context, msg).await?;
+            }
+            for msg in msgs {
+                out.insert(msg.id, msg);
+            }
+        }
+        Ok(out)
+    }
+
+""",
+    ),
+
+
+    dict(
+        id='#799 contact batch load (contact.rs)',
+        file='core/src/contact.rs',
+        applied='pub(crate) async fn get_many_by_id(',
+        anchor=r"""    pub async fn get_by_id_optional(
+        context: &Context,
+        contact_id: ContactId,
+    ) -> Result<Option<Self>> {
+        if let Some(mut contact) = context
+            .sql
+            .query_row_optional(
+                "SELECT c.name, c.addr, c.origin, c.blocked, c.last_seen,
+                c.authname, c.param, c.status, c.is_bot, c.fingerprint
+               FROM contacts c
+              WHERE c.id=?;",
+                (contact_id,),
+                |row| {
+                    let name: String = row.get(0)?;
+                    let addr: String = row.get(1)?;
+                    let origin: Origin = row.get(2)?;
+                    let blocked: Option<bool> = row.get(3)?;
+                    let last_seen: i64 = row.get(4)?;
+                    let authname: String = row.get(5)?;
+                    let param: String = row.get(6)?;
+                    let status: Option<String> = row.get(7)?;
+                    let is_bot: bool = row.get(8)?;
+                    let fingerprint: Option<String> =
+                        Some(row.get(9)?).filter(|s: &String| !s.is_empty());
+                    let contact = Self {
+                        id: contact_id,
+                        name,
+                        authname,
+                        addr,
+                        fingerprint,
+                        blocked: blocked.unwrap_or_default(),
+                        last_seen,
+                        origin,
+                        param: param.parse().unwrap_or_default(),
+                        status: status.unwrap_or_default(),
+                        is_bot,
+                    };
+                    Ok(contact)
+                },
+            )
+            .await?
+        {
+            if contact_id == ContactId::SELF {
+                contact.name = stock_str::self_msg(context);
+                contact.authname = context
+                    .get_config(Config::Displayname)
+                    .await?
+                    .unwrap_or_default();
+                contact.addr = context
+                    .get_primary_self_addr()
+                    .await
+                    .context("Cannot get address for self-contact")?;
+                if let Some(self_fp) = self_fingerprint_opt(context).await? {
+                    contact.fingerprint = Some(self_fp.to_string());
+                }
+                contact.status = context
+                    .get_config(Config::Selfstatus)
+                    .await?
+                    .unwrap_or_default();
+            } else if contact_id == ContactId::DEVICE {
+                contact.name = stock_str::device_messages(context);
+                contact.addr = ContactId::DEVICE_ADDR.to_string();
+                contact.status = stock_str::device_messages_hint(context);
+            }
+            Ok(Some(contact))
+        } else {
+            Ok(None)
+        }
+    }
+
+""",
+        where='replace',
+        text=r"""    pub async fn get_by_id_optional(
+        context: &Context,
+        contact_id: ContactId,
+    ) -> Result<Option<Self>> {
+        let sql = format!("{}WHERE c.id=?;", Self::DB_SELECT_FROM);
+        if let Some(mut contact) = context
+            .sql
+            .query_row_optional(&sql, (contact_id,), Self::from_db_row)
+            .await?
+        {
+            Self::post_load_from_db(context, &mut contact).await?;
+            Ok(Some(contact))
+        } else {
+            Ok(None)
+        }
+    }
+
+    const DB_SELECT_FROM: &str = "SELECT c.name, c.addr, c.origin, c.blocked, c.last_seen,
+                c.authname, c.param, c.status, c.is_bot, c.fingerprint, c.id
+               FROM contacts c
+              ";
+
+    fn from_db_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        let id: ContactId = row.get(10)?;
+        let name: String = row.get(0)?;
+        let addr: String = row.get(1)?;
+        let origin: Origin = row.get(2)?;
+        let blocked: Option<bool> = row.get(3)?;
+        let last_seen: i64 = row.get(4)?;
+        let authname: String = row.get(5)?;
+        let param: String = row.get(6)?;
+        let status: Option<String> = row.get(7)?;
+        let is_bot: bool = row.get(8)?;
+        let fingerprint: Option<String> = Some(row.get(9)?).filter(|s: &String| !s.is_empty());
+        Ok(Self {
+            id,
+            name,
+            authname,
+            addr,
+            fingerprint,
+            blocked: blocked.unwrap_or_default(),
+            last_seen,
+            origin,
+            param: param.parse().unwrap_or_default(),
+            status: status.unwrap_or_default(),
+            is_bot,
+        })
+    }
+
+    async fn post_load_from_db(context: &Context, contact: &mut Self) -> Result<()> {
+        let contact_id = contact.id;
+        if contact_id == ContactId::SELF {
+            contact.name = stock_str::self_msg(context);
+            contact.authname = context
+                .get_config(Config::Displayname)
+                .await?
+                .unwrap_or_default();
+            contact.addr = context
+                .get_primary_self_addr()
+                .await
+                .context("Cannot get address for self-contact")?;
+            if let Some(self_fp) = self_fingerprint_opt(context).await? {
+                contact.fingerprint = Some(self_fp.to_string());
+            }
+            contact.status = context
+                .get_config(Config::Selfstatus)
+                .await?
+                .unwrap_or_default();
+        } else if contact_id == ContactId::DEVICE {
+            contact.name = stock_str::device_messages(context);
+            contact.addr = ContactId::DEVICE_ADDR.to_string();
+            contact.status = stock_str::device_messages_hint(context);
+        }
+        Ok(())
+    }
+
+    /// Loads contacts by id in one query per chunk; missing ids are omitted.
+    pub(crate) async fn get_many_by_id(
+        context: &Context,
+        contact_ids: &[ContactId],
+    ) -> Result<std::collections::HashMap<ContactId, Self>> {
+        let mut out = std::collections::HashMap::new();
+        let mut normal = Vec::with_capacity(contact_ids.len());
+        for &contact_id in contact_ids {
+            if contact_id.is_special() {
+                if let Some(contact) = Self::get_by_id_optional(context, contact_id).await? {
+                    out.insert(contact_id, contact);
+                }
+            } else {
+                normal.push(contact_id);
+            }
+        }
+        for chunk in normal.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let sql = format!("{}WHERE c.id IN ({marks})", Self::DB_SELECT_FROM);
+            let contacts: Vec<Self> = context
+                .sql
+                .query_map_vec(
+                    &sql,
+                    rusqlite::params_from_iter(chunk.iter().copied()),
+                    |row| Ok(Self::from_db_row(row)?),
+                )
+                .await?;
+            for contact in contacts {
+                out.insert(contact.id, contact);
+            }
+        }
+        Ok(out)
+    }
+
+""",
+    ),
+
+
+    dict(
+        id='#799 summary with preloaded message (chatlist.rs)',
+        file='core/src/chatlist.rs',
+        applied='pub async fn get_summary_loaded(',
+        anchor=r"""    /// Returns a summary for a given chatlist item.
+    pub async fn get_summary2(
+        context: &Context,
+        chat_id: ChatId,
+        lastmsg_id: Option<MsgId>,
+        chat: Option<&Chat>,
+    ) -> Result<Summary> {
+        let chat_loaded: Chat;
+        let chat = if let Some(chat) = chat {
+            chat
+        } else {
+            let chat = Chat::load_from_db(context, chat_id).await?;
+            chat_loaded = chat;
+            &chat_loaded
+        };
+
+        let lastmsg = if let Some(lastmsg_id) = lastmsg_id {
+            // Message may be deleted by the time we try to load it,
+            // so use `load_from_db_optional` instead of `load_from_db`.
+            Message::load_from_db_optional(context, lastmsg_id)
+                .await
+                .context("Loading message failed")?
+        } else {
+            None
+        };
+
+        let lastcontact = if let Some(lastmsg) = &lastmsg {
+            if lastmsg.from_id == ContactId::SELF {
+                None
+            } else if chat.typ == Chattype::Group || chat.is_self_talk() {
+                let lastcontact = Contact::get_by_id(context, lastmsg.from_id)
+                    .await
+                    .context("loading contact failed")?;
+                Some(lastcontact)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if chat.id.is_archived_link() {
+            Ok(Default::default())
+        } else if let Some(lastmsg) = lastmsg.filter(|msg| msg.from_id != ContactId::UNDEFINED) {
+            Summary::new_with_reaction_details(context, &lastmsg, chat, lastcontact.as_ref()).await
+        } else {
+            Ok(Summary {
+                text: stock_str::no_messages(context),
+                ..Default::default()
+            })
+        }
+    }
+
+""",
+        where='replace',
+        text=r"""    /// Returns a summary for a given chatlist item.
+    pub async fn get_summary2(
+        context: &Context,
+        chat_id: ChatId,
+        lastmsg_id: Option<MsgId>,
+        chat: Option<&Chat>,
+    ) -> Result<Summary> {
+        let chat_loaded: Chat;
+        let chat = if let Some(chat) = chat {
+            chat
+        } else {
+            let chat = Chat::load_from_db(context, chat_id).await?;
+            chat_loaded = chat;
+            &chat_loaded
+        };
+
+        let lastmsg = if let Some(lastmsg_id) = lastmsg_id {
+            // Message may be deleted by the time we try to load it,
+            // so use `load_from_db_optional` instead of `load_from_db`.
+            Message::load_from_db_optional(context, lastmsg_id)
+                .await
+                .context("Loading message failed")?
+        } else {
+            None
+        };
+
+        let lastcontact = if let Some(lastmsg) = &lastmsg {
+            if lastmsg.from_id == ContactId::SELF {
+                None
+            } else if chat.typ == Chattype::Group || chat.is_self_talk() {
+                let lastcontact = Contact::get_by_id(context, lastmsg.from_id)
+                    .await
+                    .context("loading contact failed")?;
+                Some(lastcontact)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Self::get_summary_loaded(context, lastmsg.as_ref(), lastcontact.as_ref(), chat).await
+    }
+
+    /// Builds a chatlist summary from already-loaded last message and sender contact.
+    pub async fn get_summary_loaded(
+        context: &Context,
+        lastmsg: Option<&Message>,
+        lastcontact: Option<&Contact>,
+        chat: &Chat,
+    ) -> Result<Summary> {
+        if chat.id.is_archived_link() {
+            Ok(Default::default())
+        } else if let Some(lastmsg) = lastmsg.filter(|msg| msg.from_id != ContactId::UNDEFINED) {
+            Summary::new_with_reaction_details(context, lastmsg, chat, lastcontact).await
+        } else {
+            Ok(Summary {
+                text: stock_str::no_messages(context),
+                ..Default::default()
+            })
+        }
+    }
+
+""",
+    ),
+
+
+    dict(
+        id='#799 chatlist batch preload (chatlist.rs)',
+        file='core/src/chatlist.rs',
+        applied='pub async fn load_chatlist_item_batch(',
+        anchor=r"""/// Returns the number of archived chats
+pub async fn get_archived_cnt(context: &Context) -> Result<usize> {
+""",
+        where='before',
+        text=r"""/// Preloaded inputs for one chat-list item, assembled without per-chat SQL lookups.
+#[derive(Debug)]
+pub struct ChatlistItemBatchEntry {
+    /// Chat id.
+    pub chat_id: ChatId,
+    /// Fresh incoming message count.
+    pub fresh_message_counter: usize,
+    /// Loaded chat, `None` when the chat row is missing.
+    pub chat: Option<Chat>,
+    /// Last message id for the chat.
+    pub last_msgid: Option<MsgId>,
+    /// Last message loaded once, `None` when absent or trashed.
+    pub last_msg: Option<Message>,
+    /// Preloaded sender contact for the summary, if needed.
+    pub last_contact: Option<std::sync::Arc<Contact>>,
+    /// First chat contact id (`get_chat_contacts().first()`), if any.
+    pub dm_contact_id: Option<ContactId>,
+    /// Preloaded first chat contact, if found.
+    pub dm_contact: Option<std::sync::Arc<Contact>>,
+    /// `Chat::is_self_in_chat` computed in bulk.
+    pub is_self_in_chat: bool,
+}
+
+/// Loads batch inputs for non-archive-link chats with constant SQL round trips per chunk.
+///
+/// Output has one entry per distinct non-archive-link id in first-seen order.
+pub async fn load_chatlist_item_batch(
+    context: &Context,
+    chat_ids: &[ChatId],
+) -> Result<Vec<(ChatId, Result<ChatlistItemBatchEntry>)>> {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+
+    let mut seen = HashSet::new();
+    let unique: Vec<ChatId> = chat_ids
+        .iter()
+        .copied()
+        .filter(|id| !id.is_archived_link() && seen.insert(*id))
+        .collect();
+
+    let mut out = Vec::with_capacity(unique.len());
+    for chunk in unique.chunks(400) {
+        if chunk.is_empty() {
+            continue;
+        }
+        use num_traits::ToPrimitive;
+        use rusqlite::types::Value;
+
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let mut chats_map = Chat::load_many_from_db(context, chunk).await?;
+
+        let mut id_params = Vec::with_capacity(chunk.len().saturating_add(1));
+        for id in chunk {
+            id_params.push(Value::from(i64::from(id.to_u32())));
+        }
+
+        let mut fresh_params = Vec::with_capacity(chunk.len().saturating_add(1));
+        fresh_params.push(Value::from(
+            MessageState::InFresh.to_i64().unwrap_or_default(),
+        ));
+        fresh_params.extend(id_params.iter().cloned());
+        let fresh_rows: Vec<(ChatId, i64)> = context
+            .sql
+            .query_map_vec(
+                &format!(
+                    "SELECT chat_id, COUNT(*) FROM msgs WHERE state=? AND hidden=0 AND chat_id IN ({marks}) GROUP BY chat_id"
+                ),
+                rusqlite::params_from_iter(fresh_params),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .await?;
+        let mut fresh_map: HashMap<ChatId, usize> = HashMap::with_capacity(chunk.len());
+        for (cid, count) in fresh_rows {
+            fresh_map.insert(cid, usize::try_from(count)?);
+        }
+
+        let mut last_params = Vec::with_capacity(chunk.len().saturating_add(1));
+        last_params.push(Value::from(
+            MessageState::OutDraft.to_i64().unwrap_or_default(),
+        ));
+        last_params.extend(id_params.iter().cloned());
+        let last_rows: Vec<(ChatId, MsgId)> = context
+            .sql
+            .query_map_vec(
+                &format!(
+                    "SELECT chat_id, id FROM (
+                       SELECT chat_id, id,
+                              ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY timestamp DESC, id DESC) AS rn
+                       FROM msgs
+                       WHERE (hidden=0 OR state=?) AND chat_id IN ({marks})
+                     ) WHERE rn=1"
+                ),
+                rusqlite::params_from_iter(last_params),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .await?;
+        let last_id_map: HashMap<ChatId, MsgId> = last_rows.into_iter().collect();
+
+        let contact_rows: Vec<(ChatId, ContactId)> = context
+            .sql
+            .query_map_vec(
+                &format!(
+                    "SELECT cc.chat_id, cc.contact_id
+                       FROM chats_contacts cc
+                       LEFT JOIN contacts c ON c.id=cc.contact_id
+                      WHERE cc.chat_id IN ({marks}) AND cc.add_timestamp >= cc.remove_timestamp
+                      ORDER BY cc.chat_id, c.id=1, c.last_seen DESC, c.id DESC"
+                ),
+                rusqlite::params_from_iter(id_params),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .await?;
+        let mut first_contact: HashMap<ChatId, ContactId> = HashMap::new();
+        let mut self_members: HashSet<ChatId> = HashSet::new();
+        for (cid, contact_id) in contact_rows {
+            if contact_id == ContactId::SELF {
+                self_members.insert(cid);
+            }
+            first_contact.entry(cid).or_insert(contact_id);
+        }
+
+        let mut scalars = Vec::with_capacity(chunk.len());
+        for chat_id in chunk {
+            let is_self_in_chat = match chats_map.get(chat_id).map(|c| c.typ) {
+                Some(Chattype::Single | Chattype::OutBroadcast) => true,
+                Some(_) => self_members.contains(chat_id),
+                None => false,
+            };
+            scalars.push((
+                *chat_id,
+                fresh_map.get(chat_id).copied().unwrap_or(0),
+                last_id_map.get(chat_id).copied(),
+                first_contact.get(chat_id).copied(),
+                is_self_in_chat,
+            ));
+        }
+
+        let mut last_ids: Vec<MsgId> = Vec::new();
+        for (_, _, last_msgid, _, _) in &scalars {
+            if let Some(mid) = last_msgid {
+                last_ids.push(*mid);
+            }
+        }
+        let mut msg_map = Message::load_many_from_db(context, &last_ids).await?;
+
+        let mut contact_ids: Vec<ContactId> = Vec::new();
+        let mut last_msgs: HashMap<ChatId, (Option<MsgId>, Option<Message>)> = HashMap::new();
+        for (chat_id, _, last_msgid, dm_contact_id, _) in &scalars {
+            if let Some(chat) = chats_map.get(chat_id)
+                && chat.typ == Chattype::Single
+                && let Some(cid) = dm_contact_id
+            {
+                contact_ids.push(*cid);
+            }
+            let last_msg = last_msgid.and_then(|mid| msg_map.remove(&mid));
+            if let Some(m) = &last_msg
+                && m.from_id != ContactId::SELF
+                && chats_map
+                    .get(chat_id)
+                    .is_some_and(|c| c.typ == Chattype::Group || c.is_self_talk())
+            {
+                contact_ids.push(m.from_id);
+            }
+            last_msgs.insert(*chat_id, (*last_msgid, last_msg));
+        }
+
+        let contact_map: HashMap<ContactId, Arc<Contact>> =
+            Contact::get_many_by_id(context, &contact_ids)
+                .await?
+                .into_iter()
+                .map(|(k, v)| (k, Arc::new(v)))
+                .collect();
+
+        for (chat_id, fresh_message_counter, _, dm_contact_id, is_self_in_chat) in scalars {
+            let row_res: Result<ChatlistItemBatchEntry> = async {
+                let chat = chats_map.remove(&chat_id);
+                let (last_msgid, last_msg) = last_msgs.remove(&chat_id).unwrap_or((None, None));
+                let last_contact_id = last_msg.as_ref().and_then(|m| {
+                    if m.from_id != ContactId::SELF
+                        && chat
+                            .as_ref()
+                            .is_some_and(|c| c.typ == Chattype::Group || c.is_self_talk())
+                    {
+                        Some(m.from_id)
+                    } else {
+                        None
+                    }
+                });
+                let last_contact = match last_contact_id {
+                    Some(cid) => match contact_map.get(&cid) {
+                        Some(c) => Some(Arc::clone(c)),
+                        None => Some(Arc::new(
+                            Contact::get_by_id(context, cid)
+                                .await
+                                .context("loading contact failed")?,
+                        )),
+                    },
+                    None => None,
+                };
+                let dm_contact =
+                    dm_contact_id.and_then(|cid| contact_map.get(&cid).map(Arc::clone));
+                Ok(ChatlistItemBatchEntry {
+                    chat_id,
+                    fresh_message_counter,
+                    chat,
+                    last_msgid,
+                    last_msg,
+                    last_contact,
+                    dm_contact_id,
+                    dm_contact,
+                    is_self_in_chat,
+                })
+            }
+            .await;
+            out.push((chat_id, row_res));
+        }
+    }
+    Ok(out)
+}
+
+""",
+    ),
+
+
+    dict(
+        id='#799 chat list batch imports (chat_list.rs)',
+        file='core/deltachat-jsonrpc/src/api/types/chat_list.rs',
+        applied='load_chatlist_item_batch',
+        anchor=r"""use anyhow::{Context, Result};
+use deltachat::chat::{Chat, ChatId};
+use deltachat::chatlist::get_last_message_for_chat;
+use deltachat::constants::*;
+use deltachat::contact::Contact;
+use deltachat::{
+    chat::{ChatVisibility, get_chat_contacts},
+    chatlist::Chatlist,
+};
+use num_traits::cast::ToPrimitive;
+use serde::Serialize;
+use typescript_type_def::TypeDef;
+
+use crate::api::types::contact::ContactFreshness;""",
+        where='replace',
+        text=r"""use std::collections::HashMap;
+
+use anyhow::{Context, Result};
+use deltachat::chat::{Chat, ChatId, ChatVisibility};
+use deltachat::chatlist::{Chatlist, ChatlistItemBatchEntry, load_chatlist_item_batch};
+use deltachat::constants::*;
+use deltachat::contact::Contact;
+use num_traits::cast::ToPrimitive;
+use serde::Serialize;
+use typescript_type_def::TypeDef;
+
+use crate::api::types::contact::ContactFreshness;""",
+    ),
+
+
+    dict(
+        id='#799 batched chat list item loader (chat_list.rs)',
+        file='core/deltachat-jsonrpc/src/api/types/chat_list.rs',
+        applied='pub(crate) async fn get_chat_list_items_batch(',
+        anchor=r"""pub(crate) async fn get_chat_list_item_by_id(
+    ctx: &deltachat::context::Context,
+    entry: u32,
+) -> Result<ChatListItemFetchResult> {
+    let chat_id = ChatId::new(entry);
+    let fresh_message_counter = chat_id.get_fresh_msg_cnt(ctx).await?;
+
+    if chat_id.is_archived_link() {
+        return Ok(ChatListItemFetchResult::ArchiveLink {
+            fresh_message_counter,
+        });
+    }
+
+    let last_msgid = get_last_message_for_chat(ctx, chat_id).await?;
+
+    let chat = Chat::load_from_db(ctx, chat_id).await.context("chat")?;
+    let summary = Chatlist::get_summary2(ctx, chat_id, last_msgid, Some(&chat))
+        .await
+        .context("summary")?;
+
+    let summary_text1 = summary.prefix.map_or_else(String::new, |s| s.to_string());
+    let summary_text2 = summary.text.to_owned();
+
+    let visibility = chat.get_visibility();
+
+    let profile_image = chat
+        .get_profile_image(ctx)
+        .await?
+        .map(|path| path.to_str().unwrap_or("invalid/path").to_owned());
+
+    let (last_updated, message_type) = match last_msgid {
+        Some(id) => {
+            if let Some(last_message) =
+                deltachat::message::Message::load_from_db_optional(ctx, id).await?
+            {
+                (
+                    Some(last_message.get_timestamp() * 1000),
+                    Some(last_message.get_viewtype().into()),
+                )
+            } else {
+                // Message may be deleted by the time we try to load it.
+                (None, None)
+            }
+        }
+        None => (None, None),
+    };
+
+    let (dm_chat_contact, freshness) = if chat.get_type() == Chattype::Single {
+        let chat_contacts = get_chat_contacts(ctx, chat_id).await?;
+        let contact = chat_contacts.first();
+        let freshness = match contact {
+            Some(contact) => Contact::get_by_id(ctx, *contact)
+                .await
+                .context("contact")?
+                .get_freshness()
+                .into(),
+            None => ContactFreshness::Normal,
+        };
+        (contact.map(|contact_id| contact_id.to_u32()), freshness)
+    } else {
+        (None, ContactFreshness::Normal)
+    };
+
+    let color = color_int_to_hex_string(chat.get_color(ctx).await?);
+
+    Ok(ChatListItemFetchResult::ChatListItem {
+        id: chat_id.to_u32(),
+        name: chat.get_name().to_owned(),
+        profile_image: profile_image.clone(),
+        avatar_path: profile_image.clone(),
+        color,
+        chat_type: chat.get_type().into(),
+        last_updated,
+        summary_text1,
+        summary_text2,
+        summary_status: summary.state.to_u32().expect("impossible"), // idea and a function to transform the constant to strings? or return string enum
+        is_group: chat.get_type() == Chattype::Group,
+        fresh_message_counter,
+        is_self_talk: chat.is_self_talk(),
+        is_device_talk: chat.is_device_talk(),
+        is_self_in_group: chat.is_self_in_chat(ctx).await?,
+        is_sending_location: chat.is_sending_locations(),
+        archived: visibility == ChatVisibility::Archived,
+        is_archived: visibility == ChatVisibility::Archived,
+        pinned: visibility == ChatVisibility::Pinned,
+        is_pinned: visibility == ChatVisibility::Pinned,
+        is_muted: chat.is_muted(),
+        is_contact_request: chat.is_contact_request(),
+        dm_chat_contact,
+        freshness,
+        last_message_type: message_type,
+        last_message_id: last_msgid.map(|id| id.to_u32()),
+    })
+}
+""",
+        where='replace',
+        text=r"""/// Default number of leading chat ids hydrated by `get_chatlist_page` (#799).
+pub(crate) const CHATLIST_FIRST_SCREEN: usize = 50;
+
+/// Loads chat list rows for `entries` in bounded SQL batches per chunk.
+///
+/// Keys match the distinct input `entries`; order is carried by `get_chatlist_page`'s `ids`.
+pub(crate) async fn get_chat_list_items_batch(
+    ctx: &deltachat::context::Context,
+    entries: &[u32],
+) -> HashMap<u32, ChatListItemFetchResult> {
+    let mut result: HashMap<u32, ChatListItemFetchResult> = HashMap::with_capacity(entries.len());
+    for chunk in entries.chunks(400) {
+        let mut real_ids: Vec<ChatId> = Vec::with_capacity(chunk.len());
+        for &entry in chunk {
+            let chat_id = ChatId::new(entry);
+            if chat_id.is_archived_link() {
+                let res = chat_id
+                    .get_fresh_msg_cnt(ctx)
+                    .await
+                    .map(
+                        |fresh_message_counter| ChatListItemFetchResult::ArchiveLink {
+                            fresh_message_counter,
+                        },
+                    )
+                    .unwrap_or_else(|err| ChatListItemFetchResult::Error {
+                        id: entry,
+                        error: format!("{err:#}"),
+                    });
+                result.insert(entry, res);
+            } else {
+                real_ids.push(chat_id);
+            }
+        }
+        if real_ids.is_empty() {
+            continue;
+        }
+        match load_chatlist_item_batch(ctx, &real_ids).await {
+            Ok(rows) => {
+                for (chat_id, row) in rows {
+                    let id = chat_id.to_u32();
+                    let item = match build_chat_list_item(ctx, row).await {
+                        Ok(item) => item,
+                        Err(err) => ChatListItemFetchResult::Error {
+                            id,
+                            error: format!("{err:#}"),
+                        },
+                    };
+                    result.insert(id, item);
+                }
+            }
+            Err(err) => {
+                let error = format!("{err:#}");
+                for chat_id in real_ids {
+                    let id = chat_id.to_u32();
+                    result.insert(
+                        id,
+                        ChatListItemFetchResult::Error {
+                            id,
+                            error: error.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+    result
+}
+
+async fn build_chat_list_item(
+    ctx: &deltachat::context::Context,
+    row: Result<ChatlistItemBatchEntry>,
+) -> Result<ChatListItemFetchResult> {
+    let row = row.map_err(|err| err.context("summary"))?;
+    let chat_id = row.chat_id;
+    let chat = match row.chat {
+        Some(chat) => chat,
+        None => Chat::load_from_db(ctx, chat_id).await.context("chat")?,
+    };
+    let visibility = chat.get_visibility();
+
+    let summary = Chatlist::get_summary_loaded(
+        ctx,
+        row.last_msg.as_ref(),
+        row.last_contact.as_deref(),
+        &chat,
+    )
+    .await
+    .context("summary")?;
+    let summary_text1 = summary.prefix.map_or_else(String::new, |s| s.to_string());
+    let summary_text2 = summary.text.to_owned();
+
+    let profile_image =
+        if chat.is_device_talk() || chat.is_self_talk() || chat.get_type() != Chattype::Single {
+            chat.get_profile_image(ctx).await?
+        } else {
+            match row.dm_contact.as_deref() {
+                Some(contact) => contact.get_profile_image(ctx).await?,
+                None => match row.dm_contact_id {
+                    Some(cid) => {
+                        Contact::get_by_id(ctx, cid)
+                            .await?
+                            .get_profile_image(ctx)
+                            .await?
+                    }
+                    None => None,
+                },
+            }
+        };
+
+    let profile_image =
+        profile_image.map(|path| path.to_str().unwrap_or("invalid/path").to_owned());
+
+    let (last_updated, message_type) = match &row.last_msg {
+        Some(last_message) => (
+            Some(last_message.get_timestamp() * 1000),
+            Some(last_message.get_viewtype().into()),
+        ),
+        None => (None, None),
+    };
+
+    let dm_contact = if chat.get_type() == Chattype::Single {
+        match row.dm_contact {
+            Some(c) => Some(c),
+            None => match row.dm_contact_id {
+                Some(cid) => Some(std::sync::Arc::new(
+                    Contact::get_by_id(ctx, cid).await.context("contact")?,
+                )),
+                None => None,
+            },
+        }
+    } else {
+        None
+    };
+    let (dm_chat_contact, freshness) = if chat.get_type() == Chattype::Single {
+        let freshness = match dm_contact.as_deref() {
+            Some(contact) => contact.get_freshness().into(),
+            None => ContactFreshness::Normal,
+        };
+        (dm_contact.as_ref().map(|c| c.id.to_u32()), freshness)
+    } else {
+        (None, ContactFreshness::Normal)
+    };
+
+    let color = if chat.get_type() == Chattype::Single {
+        dm_contact.as_ref().map(|c| c.get_color()).unwrap_or(0)
+    } else {
+        chat.get_color(ctx).await?
+    };
+    let color = color_int_to_hex_string(color);
+
+    Ok(ChatListItemFetchResult::ChatListItem {
+        id: chat_id.to_u32(),
+        name: chat.get_name().to_owned(),
+        profile_image: profile_image.clone(),
+        avatar_path: profile_image,
+        color,
+        chat_type: chat.get_type().into(),
+        last_updated,
+        summary_text1,
+        summary_text2,
+        summary_status: summary.state.to_u32().expect("impossible"), // idea and a function to transform the constant to strings? or return string enum
+        is_group: chat.get_type() == Chattype::Group,
+        fresh_message_counter: row.fresh_message_counter,
+        is_self_talk: chat.is_self_talk(),
+        is_device_talk: chat.is_device_talk(),
+        is_self_in_group: row.is_self_in_chat,
+        is_sending_location: chat.is_sending_locations(),
+        archived: visibility == ChatVisibility::Archived,
+        is_archived: visibility == ChatVisibility::Archived,
+        pinned: visibility == ChatVisibility::Pinned,
+        is_pinned: visibility == ChatVisibility::Pinned,
+        is_muted: chat.is_muted(),
+        is_contact_request: chat.is_contact_request(),
+        dm_chat_contact,
+        freshness,
+        last_message_type: message_type,
+        last_message_id: row.last_msgid.map(|id| id.to_u32()),
+    })
+}
+""",
+    ),
+
+
+    dict(
+        id='#799 chat list batch api imports (api.rs)',
+        file='core/deltachat-jsonrpc/src/api.rs',
+        applied='CHATLIST_FIRST_SCREEN, ChatListItemFetchResult',
+        anchor=r"""use crate::api::types::chat_list::{ChatListItemFetchResult, get_chat_list_item_by_id};""",
+        where='replace',
+        text=r"""use crate::api::types::chat_list::{
+    CHATLIST_FIRST_SCREEN, ChatListItemFetchResult, get_chat_list_items_batch,
+};""",
+    ),
+
+
+    dict(
+        id='#799 batched chatlist items by entries (api.rs)',
+        file='core/deltachat-jsonrpc/src/api.rs',
+        applied='Ok(get_chat_list_items_batch(&ctx, &entries).await)',
+        anchor=r"""    async fn get_chatlist_items_by_entries(
+        &self,
+        account_id: u32,
+        entries: Vec<u32>,
+    ) -> Result<HashMap<u32, ChatListItemFetchResult>> {
+        let ctx = self.get_context(account_id).await?;
+        let mut result: HashMap<u32, ChatListItemFetchResult> =
+            HashMap::with_capacity(entries.len());
+        for &entry in entries.iter() {
+            result.insert(
+                entry,
+                match get_chat_list_item_by_id(&ctx, entry).await {
+                    Ok(res) => res,
+                    Err(err) => ChatListItemFetchResult::Error {
+                        id: entry,
+                        error: format!("{err:#}"),
+                    },
+                },
+            );
+        }
+        Ok(result)
+    }
+
+""",
+        where='replace',
+        text=r"""    /// Chat list rows for the given entry ids, loaded with batched SQL per chunk (#799).
+    async fn get_chatlist_items_by_entries(
+        &self,
+        account_id: u32,
+        entries: Vec<u32>,
+    ) -> Result<HashMap<u32, ChatListItemFetchResult>> {
+        let ctx = self.get_context(account_id).await?;
+        Ok(get_chat_list_items_batch(&ctx, &entries).await)
+    }
+
+""",
+    ),
+
+
+    dict(
+        id='#799 chat list batch tests (jsonrpc lib.rs)',
+        file='core/deltachat-jsonrpc/src/lib.rs',
+        applied='test_chatlist_page_first_screen_and_batched_items',
+        anchor=r"""        assert_ne!(
+            code, -32602,
+            "send_reaction_with_note params must deserialize: {resp}"
+        );
+
+        Ok(())
+    }
+}
+""",
+        where='replace',
+        text=r"""        assert_ne!(
+            code, -32602,
+            "send_reaction_with_note params must deserialize: {resp}"
+        );
+
+        Ok(())
+    }
+
+    use crate::api::types::chat_list::{CHATLIST_FIRST_SCREEN, ChatListItemFetchResult};
+    use crate::api::types::color_int_to_hex_string;
+    use crate::api::types::contact::ContactFreshness;
+    use deltachat::chat::{Chat, ChatId, ChatVisibility, get_chat_contacts};
+    use deltachat::chatlist::{Chatlist, get_last_message_for_chat};
+    use deltachat::constants::Chattype;
+    use deltachat::contact::Contact;
+    use deltachat::context::Context as CoreContext;
+    use num_traits::cast::ToPrimitive;
+    use std::collections::HashMap;
+
+    async fn reference_chat_list_item(
+        ctx: &CoreContext,
+        entry: u32,
+    ) -> anyhow::Result<ChatListItemFetchResult> {
+        use anyhow::Context as _;
+        let chat_id = ChatId::new(entry);
+        let fresh_message_counter = chat_id.get_fresh_msg_cnt(ctx).await?;
+
+        if chat_id.is_archived_link() {
+            return Ok(ChatListItemFetchResult::ArchiveLink {
+                fresh_message_counter,
+            });
+        }
+
+        let last_msgid = get_last_message_for_chat(ctx, chat_id).await?;
+
+        let chat = Chat::load_from_db(ctx, chat_id).await.context("chat")?;
+        let summary = Chatlist::get_summary2(ctx, chat_id, last_msgid, Some(&chat))
+            .await
+            .context("summary")?;
+
+        let summary_text1 = summary.prefix.map_or_else(String::new, |s| s.to_string());
+        let summary_text2 = summary.text.to_owned();
+
+        let visibility = chat.get_visibility();
+
+        let profile_image = chat
+            .get_profile_image(ctx)
+            .await?
+            .map(|path| path.to_str().unwrap_or("invalid/path").to_owned());
+
+        let (last_updated, message_type) = match last_msgid {
+            Some(id) => {
+                if let Some(last_message) =
+                    deltachat::message::Message::load_from_db_optional(ctx, id).await?
+                {
+                    (
+                        Some(last_message.get_timestamp() * 1000),
+                        Some(last_message.get_viewtype().into()),
+                    )
+                } else {
+                    (None, None)
+                }
+            }
+            None => (None, None),
+        };
+
+        let (dm_chat_contact, freshness) = if chat.get_type() == Chattype::Single {
+            let chat_contacts = get_chat_contacts(ctx, chat_id).await?;
+            let contact = chat_contacts.first();
+            let freshness = match contact {
+                Some(contact) => Contact::get_by_id(ctx, *contact)
+                    .await
+                    .context("contact")?
+                    .get_freshness()
+                    .into(),
+                None => ContactFreshness::Normal,
+            };
+            (contact.map(|contact_id| contact_id.to_u32()), freshness)
+        } else {
+            (None, ContactFreshness::Normal)
+        };
+
+        let color = color_int_to_hex_string(chat.get_color(ctx).await?);
+
+        Ok(ChatListItemFetchResult::ChatListItem {
+            id: chat_id.to_u32(),
+            name: chat.get_name().to_owned(),
+            profile_image: profile_image.clone(),
+            avatar_path: profile_image,
+            color,
+            chat_type: chat.get_type().into(),
+            last_updated,
+            summary_text1,
+            summary_text2,
+            summary_status: summary.state.to_u32().expect("impossible"),
+            is_group: chat.get_type() == Chattype::Group,
+            fresh_message_counter,
+            is_self_talk: chat.is_self_talk(),
+            is_device_talk: chat.is_device_talk(),
+            is_self_in_group: chat.is_self_in_chat(ctx).await?,
+            is_sending_location: chat.is_sending_locations(),
+            archived: visibility == ChatVisibility::Archived,
+            is_archived: visibility == ChatVisibility::Archived,
+            pinned: visibility == ChatVisibility::Pinned,
+            is_pinned: visibility == ChatVisibility::Pinned,
+            is_muted: chat.is_muted(),
+            is_contact_request: chat.is_contact_request(),
+            dm_chat_contact,
+            freshness,
+            last_message_type: message_type,
+            last_message_id: last_msgid.map(|id| id.to_u32()),
+        })
+    }
+
+    async fn rpc_call(
+        session: &RpcSession<CommandApi>,
+        receiver: &async_channel::Receiver<String>,
+        id: u64,
+        method: &str,
+        params: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+            "id": id,
+        })
+        .to_string();
+        session.handle_incoming(&req).await;
+        let resp: serde_json::Value = serde_json::from_str(&receiver.recv().await?)?;
+        anyhow::ensure!(resp.get("error").is_none(), "RPC {method} failed: {resp}");
+        Ok(resp["result"].clone())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_fixture_msg(
+        ctx: &CoreContext,
+        chat_id: ChatId,
+        from_id: deltachat::contact::ContactId,
+        ts: i64,
+        state: deltachat::message::MessageState,
+        hidden: bool,
+        viewtype: deltachat::message::Viewtype,
+        text: &str,
+    ) -> anyhow::Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let n = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let mid = format!("fixture-{n}@example.test");
+        ctx.sql()
+            .execute(
+                "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, hidden, txt, rfc724_mid)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                (
+                    chat_id,
+                    from_id,
+                    deltachat::contact::ContactId::SELF,
+                    ts,
+                    viewtype,
+                    state,
+                    hidden,
+                    text,
+                    mid,
+                ),
+            )
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_chatlist_page_first_screen_and_batched_items() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+
+        let tmp_dir = TempDir::new().unwrap().path().into();
+        let mut accounts = Accounts::new(tmp_dir, true).await?;
+        let acc_id = accounts.add_account().await?;
+        let ctx = accounts.get_account(acc_id).context("account context")?;
+        use deltachat::contact::ContactId;
+        use deltachat::message::{MessageState, Viewtype};
+
+        let mut contact_ids = Vec::new();
+        let mut dm_chat_ids = Vec::new();
+        for i in 0..65u32 {
+            let cid = Contact::create(&ctx, &format!("User {i}"), &format!("user{i}@example.test"))
+                .await?;
+            contact_ids.push(cid);
+            dm_chat_ids.push(ChatId::create_for_contact(&ctx, cid).await?);
+        }
+        let base_ts = 1_700_000_000i64;
+        for (i, &chat_id) in dm_chat_ids.iter().take(25).enumerate() {
+            let cid = contact_ids[i];
+            let ts = base_ts + i64::try_from(i)? * 100;
+            insert_fixture_msg(
+                &ctx,
+                chat_id,
+                cid,
+                ts,
+                MessageState::InFresh,
+                false,
+                Viewtype::Text,
+                "incoming fresh",
+            )
+            .await?;
+            let last_state = if i % 3 == 0 {
+                MessageState::OutPending
+            } else {
+                MessageState::InNoticed
+            };
+            insert_fixture_msg(
+                &ctx,
+                chat_id,
+                if i % 3 == 0 { ContactId::SELF } else { cid },
+                ts + 1,
+                last_state,
+                false,
+                if i % 5 == 0 {
+                    Viewtype::Image
+                } else {
+                    Viewtype::Text
+                },
+                "second message",
+            )
+            .await?;
+            insert_fixture_msg(
+                &ctx,
+                chat_id,
+                cid,
+                ts + 50,
+                MessageState::InSeen,
+                true,
+                Viewtype::Text,
+                "hidden newer",
+            )
+            .await?;
+        }
+        let draft_chat = dm_chat_ids[30];
+        insert_fixture_msg(
+            &ctx,
+            draft_chat,
+            ContactId::SELF,
+            base_ts + 50_000,
+            MessageState::OutDraft,
+            true,
+            Viewtype::Text,
+            "draft text",
+        )
+        .await?;
+        let tie_chat = dm_chat_ids[31];
+        insert_fixture_msg(
+            &ctx,
+            tie_chat,
+            ContactId::SELF,
+            base_ts + 60_000,
+            MessageState::OutPending,
+            false,
+            Viewtype::File,
+            "tie a",
+        )
+        .await?;
+        insert_fixture_msg(
+            &ctx,
+            tie_chat,
+            ContactId::SELF,
+            base_ts + 60_000,
+            MessageState::OutPending,
+            false,
+            Viewtype::File,
+            "tie b",
+        )
+        .await?;
+
+        let group_id = deltachat::chat::create_group(&ctx, "Test Group").await?;
+        insert_fixture_msg(
+            &ctx,
+            group_id,
+            contact_ids[0],
+            base_ts + 70_000,
+            MessageState::InFresh,
+            false,
+            Viewtype::Text,
+            "group incoming",
+        )
+        .await?;
+
+        let group_self = deltachat::chat::create_group(&ctx, "Self Last Group").await?;
+        insert_fixture_msg(
+            &ctx,
+            group_self,
+            ContactId::SELF,
+            base_ts + 80_000,
+            MessageState::OutPending,
+            false,
+            Viewtype::Text,
+            "self last",
+        )
+        .await?;
+
+        dm_chat_ids[0]
+            .set_visibility(&ctx, ChatVisibility::Archived)
+            .await?;
+
+        let api = CommandApi::new(accounts);
+        let (sender, receiver) = unbounded::<String>();
+        let (client, mut rx) = RpcClient::new();
+        let session = RpcSession::new(client, api);
+        tokio::spawn(async move {
+            while let Some(message) = rx.next().await {
+                let message = serde_json::to_string(&message)?;
+                sender.send(message).await?;
+            }
+            Ok::<(), anyhow::Error>(())
+        });
+
+        for list_flags in [None, Some(1u32)] {
+            let flag_val = match list_flags {
+                Some(f) => serde_json::json!(f),
+                None => serde_json::Value::Null,
+            };
+            let ids_val = rpc_call(
+                &session,
+                &receiver,
+                100 + u64::from(list_flags.is_some()),
+                "get_chatlist_entries",
+                serde_json::json!([acc_id, flag_val, null, null]),
+            )
+            .await?;
+            let ids: Vec<u32> = serde_json::from_value(ids_val)?;
+            assert!(!ids.is_empty());
+            if list_flags.is_none() {
+                assert!(ids.len() > CHATLIST_FIRST_SCREEN);
+            }
+
+            let mut entries = ids.clone();
+            entries.push(999_999);
+
+            let mut expected_map = HashMap::new();
+            for &entry in &entries {
+                let item = match reference_chat_list_item(&ctx, entry).await {
+                    Ok(item) => item,
+                    Err(err) => ChatListItemFetchResult::Error {
+                        id: entry,
+                        error: format!("{err:#}"),
+                    },
+                };
+                expected_map.insert(entry, serde_json::to_value(item)?);
+            }
+
+            let batch_val = rpc_call(
+                &session,
+                &receiver,
+                200 + u64::from(list_flags.is_some()),
+                "get_chatlist_items_by_entries",
+                serde_json::json!([acc_id, entries]),
+            )
+            .await?;
+            let batch_obj = batch_val.as_object().context("items map")?;
+            assert_eq!(batch_obj.len(), expected_map.len());
+            for &entry in &entries {
+                let exp = &expected_map[&entry];
+                let got = batch_obj.get(&entry.to_string()).context("entry key")?;
+                if exp["kind"] == "Error" {
+                    assert_eq!(got["kind"], "Error");
+                    assert_eq!(got["id"], entry);
+                } else {
+                    assert_eq!(got, exp, "item mismatch for chat {entry}");
+                }
+            }
+
+            let page_val = rpc_call(
+                &session,
+                &receiver,
+                300 + u64::from(list_flags.is_some()),
+                "get_chatlist_page",
+                serde_json::json!([acc_id, flag_val, null, null]),
+            )
+            .await?;
+            let page_ids: Vec<u32> =
+                serde_json::from_value(page_val["ids"].clone()).context("page ids")?;
+            assert_eq!(page_ids, ids, "page ids must be ordered chatlist ids");
+            let page_items = page_val["items"].as_object().context("page items")?;
+            assert_eq!(page_items.len(), CHATLIST_FIRST_SCREEN.min(ids.len()));
+            for (idx, id) in page_ids.iter().enumerate() {
+                let got = page_items.get(&id.to_string());
+                if idx < CHATLIST_FIRST_SCREEN {
+                    assert_eq!(got, expected_map.get(id), "first-screen item {id}");
+                } else {
+                    assert!(
+                        got.is_none(),
+                        "row {idx} beyond first screen must not be hydrated"
+                    );
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+""",
+    ),
+
+
+    dict(
+        id='#799 jsonrpc tests deltachat internals (Cargo.toml)',
+        file='core/deltachat-jsonrpc/Cargo.toml',
+        applied='deltachat = { workspace = true, features = ["internals"] }',
+        anchor=r"""[dev-dependencies]
+tokio = { workspace = true, features = ["full", "rt-multi-thread"] }
+""",
+        where='replace',
+        text=r"""[dev-dependencies]
+deltachat = { workspace = true, features = ["internals"] }
+tokio = { workspace = true, features = ["full", "rt-multi-thread"] }
+""",
+    ),
+
+
+    dict(
+        id="#1161 group chat reference helpers (chat.rs)",
+        file="core/src/chat.rs",
+        applied="pub fn chat_ref_hex(grpid: &str) -> Option<String> {",
+        anchor="""#[cfg(test)]
+mod chat_tests;
+""",
+        where="before",
+        text="""/// Velta #1161: cross-device reference of a group chat for "#C<8hex>" group
+/// mentions. First 4 bytes (8 lowercase hex chars) of SHA-256 over
+/// `"velta-chat-ref:" + grpid` (domain-separated from "#V" message refs),
+/// which every member of the group stores identically (unlike `chats.id`).
+/// `None` when `grpid` is empty.
+pub fn chat_ref_hex(grpid: &str) -> Option<String> {
+    if grpid.is_empty() {
+        return None;
+    }
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(format!("velta-chat-ref:{grpid}").as_bytes());
+    Some(hex::encode(&digest[..4]))
+}
+
+/// Velta #1161: accepts "3f9a1c02", "#C3F9A1C02" or "#c3f9a1c02" and returns
+/// the lowercase 8 hex chars; `None` otherwise. A bare `c` prefix is not
+/// stripped because `c` is itself a hex digit.
+pub fn normalize_chat_ref(ref_hex: &str) -> Option<String> {
+    let s = ref_hex.trim();
+    let s = s
+        .strip_prefix("#C")
+        .or_else(|| s.strip_prefix("#c"))
+        .unwrap_or(s);
+    if s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(s.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Velta #1161: bare 8 hex reference of one non-blocked group chat, or `None`
+/// for a missing, trashed, blocked or non-group chat.
+pub async fn get_chat_ref(context: &Context, chat_id: ChatId) -> Result<Option<String>> {
+    if chat_id == ChatId::TRASH {
+        return Ok(None);
+    }
+    let grpid: Option<String> = context
+        .sql
+        .query_row_optional(
+            "SELECT grpid FROM chats WHERE id=? AND type=? AND blocked=0",
+            (chat_id, Chattype::Group),
+            |row| row.get(0),
+        )
+        .await?;
+    Ok(grpid.as_deref().and_then(chat_ref_hex))
+}
+
+/// Velta #1161: local id of the non-blocked group chat of this account whose
+/// `grpid` hashes to `ref_hex`, or `None`. Group refs are account-wide, not
+/// chat-scoped. On the rare 32-bit collision the oldest group (lowest id) wins.
+pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option<ChatId>> {
+    let Some(want) = normalize_chat_ref(ref_hex) else {
+        return Ok(None);
+    };
+    let rows: Vec<(ChatId, String)> = context
+        .sql
+        .query_map_vec(
+            "SELECT id, grpid FROM chats
+              WHERE grpid != '' AND blocked = 0 AND type = ?
+              ORDER BY id",
+            (Chattype::Group,),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .find(|(_, grpid)| chat_ref_hex(grpid).as_deref() == Some(want.as_str()))
+        .map(|(id, _)| id))
+}
+
+""",
+    ),
+
+
+    dict(
+        id="#1161 get_chat_ref + find_chat_by_ref (jsonrpc api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="async fn find_chat_by_ref(",
+        anchor="""            message::find_message_by_ref(&ctx, ChatId::new(chat_id), &ref_hex)
+                .await?
+                .map(|id| id.to_u32()),
+        )
+    }
+""",
+        where="after",
+        text="""
+    /// Velta #1161: bare 8 hex reference of a group chat for "#C<8hex>" group
+    /// mentions, or `null` for a missing/blocked/non-group chat.
+    async fn get_chat_ref(&self, account_id: u32, chat_id: u32) -> Result<Option<String>> {
+        let ctx = self.get_context(account_id).await?;
+        chat::get_chat_ref(&ctx, ChatId::new(chat_id)).await
+    }
+
+    /// Velta #1161: local id of the group in this account matching the group
+    /// reference (`#C<8hex>`, case-insensitive), or `null`. Resolves across
+    /// all non-blocked groups of the account, never outside it.
+    async fn find_chat_by_ref(&self, account_id: u32, ref_hex: String) -> Result<Option<u32>> {
+        let ctx = self.get_context(account_id).await?;
+        Ok(chat::find_chat_by_ref(&ctx, &ref_hex)
+            .await?
+            .map(|id| id.to_u32()))
+    }
+""",
+    ),
+
+
+    dict(
+        id="#1161 group chat reference test (chat_tests.rs)",
+        file="core/src/chat/chat_tests.rs",
+        applied="async fn test_velta_group_chat_ref()",
+        anchor="""    assert_eq!(
+        get_first_unread_msg_id(&bob, bob_chat_id).await?,
+        Some(m5.id)
+    );
+    Ok(())
+}
+""",
+        where="after",
+        text="""
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_group_chat_ref() -> Result<()> {
+    assert_eq!(chat_ref_hex(""), None);
+    assert_eq!(chat_ref_hex("grp-test-123"), Some("57f4222d".to_string()));
+    assert_ne!(
+        chat_ref_hex("57f4222d"),
+        crate::message::message_ref_hex("57f4222d")
+    );
+    assert_ne!(chat_ref_hex("grp-test-123"), chat_ref_hex("grp-test-124"));
+    assert_eq!(
+        normalize_chat_ref("#C57F4222D"),
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(
+        normalize_chat_ref("#c57f4222d"),
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(normalize_chat_ref("57f4222d"), Some("57f4222d".to_string()));
+    assert_eq!(normalize_chat_ref("c57f4222"), Some("c57f4222".to_string()));
+    for bad in [
+        "#V57f4222d",
+        "#m57f4222d",
+        "57f4222",
+        "57f4222dd",
+        "c57f4222d",
+    ] {
+        assert_eq!(normalize_chat_ref(bad), None, "{bad}");
+    }
+
+    let alice = TestContext::new().await;
+    let bob = TestContext::new().await;
+    let a_grp = create_group(&alice, "Shared group").await?;
+    let _bob_other = create_group(&bob, "Bob other group").await?;
+    let b_grp = create_group(&bob, "Shared group").await?;
+    assert_ne!(a_grp, b_grp);
+    alice
+        .sql
+        .execute(
+            "UPDATE chats SET grpid=? WHERE id=?",
+            ("grp-test-123", a_grp),
+        )
+        .await?;
+    bob.sql
+        .execute(
+            "UPDATE chats SET grpid=? WHERE id=?",
+            ("grp-test-123", b_grp),
+        )
+        .await?;
+
+    assert_eq!(
+        get_chat_ref(&alice, a_grp).await?,
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(
+        get_chat_ref(&bob, b_grp).await?,
+        Some("57f4222d".to_string())
+    );
+    assert_eq!(find_chat_by_ref(&alice, "#C57F4222D").await?, Some(a_grp));
+    assert_eq!(find_chat_by_ref(&bob, "#c57f4222d").await?, Some(b_grp));
+
+    let peer = Contact::create(&alice, "", "peer@example.org").await?;
+    let one_to_one = ChatId::create_for_contact(&alice, peer).await?;
+    assert_eq!(get_chat_ref(&alice, one_to_one).await?, None);
+    assert_eq!(get_chat_ref(&alice, ChatId::TRASH).await?, None);
+    assert_eq!(find_chat_by_ref(&alice, "57f4222e").await?, None);
+    assert_eq!(find_chat_by_ref(&alice, "#V57f4222d").await?, None);
+
+    bob.sql
+        .execute("UPDATE chats SET blocked=1 WHERE id=?", (b_grp,))
+        .await?;
+    assert_eq!(get_chat_ref(&bob, b_grp).await?, None);
+    assert_eq!(find_chat_by_ref(&bob, "#C57f4222d").await?, None);
+    Ok(())
+}
+""",
+    ),
+
+
+    dict(
+        id="#1164 rendered message for the connected relay (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied=r"""struct VeltaRendered<'a> {""",
+        anchor=r"""/// On a relay-class rejection, connect the next transport and send this
+""",
+        where="before",
+        text=r"""/// Velta #1164: a queued message rendered for one relay. Immediate failover
+/// (#391) resends it through another relay, so it is rendered again for that
+/// relay's address; the Message-ID is the stored `rfc724_mid` and stays.
+struct VeltaRendered<'a> {
+    queued_mail: &'a QueuedMail,
+    public_key: &'a key::SignedPublicKey,
+    secret_key: &'a key::SignedSecretKey,
+    /// Address `body` was rendered for.
+    from: String,
+    body: String,
+}
+
+impl VeltaRendered<'_> {
+    fn for_connection(&mut self, smtp: &Smtp) -> Result<()> {
+        let Some(connection) = smtp.connection.as_ref() else {
+            // Not connected: smtp_send returns Retry without sending.
+            return Ok(());
+        };
+        let from = connection.from.to_string();
+        if from != self.from {
+            let rendered = mimefactory::render_queued_mail(
+                self.queued_mail.clone(),
+                self.public_key,
+                self.secret_key,
+                from.clone(),
+            )?;
+            self.body = rendered.message;
+            self.from = from;
+        }
+        Ok(())
+    }
+}
+
+""",
+    ),
+
+
+    dict(
+        id="#1164 re-render before each failover attempt (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied=r"""rendered: &mut VeltaRendered<'_>,""",
+        anchor=r"""/// keeps the message queued for the next wake.
+async fn velta_send_trying_relays(
+    context: &Context,
+    recipients: &[async_smtp::EmailAddress],
+    message: &str,
+    smtp: &mut Smtp,
+    msg_id: MsgId,
+) -> SendResult {
+    let mut rotation = VeltaRotation::new();
+    loop {
+        let status = smtp_send(context, recipients, message, smtp, Some(msg_id)).await;""",
+        where="replace",
+        text=r"""/// keeps the message queued for the next wake.
+///
+/// Velta #1164: `rendered` is re-rendered for the connected relay before
+/// each attempt, keeping the stored Message-ID.
+async fn velta_send_trying_relays(
+    context: &Context,
+    recipients: &[async_smtp::EmailAddress],
+    rendered: &mut VeltaRendered<'_>,
+    smtp: &mut Smtp,
+    msg_id: MsgId,
+) -> SendResult {
+    let mut rotation = VeltaRotation::new();
+    loop {
+        // Velta #1164: failover connects another relay, whose address must be
+        // in the From and Autocrypt headers, or it rejects with Invalid FROM.
+        if let Err(err) = rendered.for_connection(smtp) {
+            velta_fail_queued_msg(context, msg_id, &err).await;
+            return SendResult::Failure(err);
+        }
+        let status = smtp_send(context, recipients, &rendered.body, smtp, Some(msg_id)).await;""",
+    ),
+
+
+    dict(
+        id="#1164 keep the queued mail for re-rendering (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied=r"""// Velta #1164: kept so a failover can render it again for the next relay.""",
+        anchor=r"""    let rendered_mail =
+        mimefactory::render_queued_mail(queued_mail, &public_key, &secret_key, from_addr.clone())?;
+    let body = rendered_mail.message;
+""",
+        where="replace",
+        text=r"""    let rendered_mail = mimefactory::render_queued_mail(
+        queued_mail.clone(),
+        &public_key,
+        &secret_key,
+        from_addr.clone(),
+    )?;
+    // Velta #1164: kept so a failover can render it again for the next relay.
+    let mut rendered = VeltaRendered {
+        queued_mail: &queued_mail,
+        public_key: &public_key,
+        secret_key: &secret_key,
+        from: from_addr,
+        body: rendered_mail.message,
+    };
+""",
+    ),
+
+
+    dict(
+        id="#1164 pass the rendered message to failover (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied=r"""let status = velta_send_trying_relays(context, chunk, &mut rendered, smtp, msg_id).await;""",
+        anchor=r"""        let status = velta_send_trying_relays(context, chunk, body.as_str(), smtp, msg_id).await;""",
+        where="replace",
+        text=r"""        let status = velta_send_trying_relays(context, chunk, &mut rendered, smtp, msg_id).await;""",
+    ),
+
+
+    dict(
+        id="#1164 sent log uses the rendered body (smtp.rs)",
+        file="core/src/smtp.rs",
+        applied=r"""                "Message len={} was SMTP-sent to {sent_to_len} recipients.",
+                rendered.body.len()""",
+        anchor=r"""            let info_msg = format!(
+                "Message len={} was SMTP-sent to {sent_to_len} recipients.",
+                body.len()
+            );""",
+        where="replace",
+        text=r"""            let info_msg = format!(
+                "Message len={} was SMTP-sent to {sent_to_len} recipients.",
+                rendered.body.len()
+            );""",
+    ),
+
+
+    dict(
+        id="#1164 failover re-render regression test (smtp_tests.rs)",
+        file="core/src/smtp/smtp_tests.rs",
+        applied=r"""async fn test_velta_failover_rerenders_from_for_next_relay()""",
+        anchor=r"""/// Velta #1122: backoff expiry never drops a healthy live bound connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_reconnect_for_pin_keeps_live_bound() -> Result<()> {
+    let now = crate::tools::Time::now();
+    let long_ago = now - super::VELTA_PIN_BACKOFF - std::time::Duration::from_secs(1);
+    let mut failed = std::collections::BTreeMap::new();
+
+    assert!(super::velta_reconnect_for_pin(2, 1, &failed));
+    assert!(!super::velta_reconnect_for_pin(2, 2, &failed));
+
+    failed.insert(2, now);
+    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
+
+    failed.insert(2, long_ago);
+    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
+    Ok(())
+}
+""",
+        where="after",
+        text=r"""
+// Velta #1164: a relay-class rejection makes the send fail over to the next
+// relay inside the same wake. The resent message must be rendered for that
+// relay: its From and Autocrypt headers, outer and protected, while the
+// Message-ID stays the one rendered for the first relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_failover_rerenders_from_for_next_relay() -> Result<()> {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// Minimal plaintext SMTP server. Records each received message with its
+    /// MAIL FROM. When rejecting, answers the end of DATA with 550 5.7.1.
+    async fn fake_relay(reject: bool) -> Result<(u16, Arc<Mutex<Vec<(String, String)>>>)> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let sink = received.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let sink = sink.clone();
+                tokio::spawn(async move {
+                    let (read, mut write) = stream.into_split();
+                    let mut lines = BufReader::new(read).lines();
+                    if write.write_all(b"220 fake ESMTP\r\n").await.is_err() {
+                        return;
+                    }
+                    let mut mail_from = String::new();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let upper = line.to_ascii_uppercase();
+                        let reply: &[u8] = if upper.starts_with("EHLO") || upper.starts_with("HELO")
+                        {
+                            b"250-fake\r\n250 8BITMIME\r\n"
+                        } else if upper.starts_with("MAIL FROM") {
+                            mail_from = line.clone();
+                            b"250 2.1.0 ok\r\n"
+                        } else if upper.starts_with("RCPT TO") {
+                            b"250 2.1.5 ok\r\n"
+                        } else if upper.starts_with("DATA") {
+                            if write.write_all(b"354 go\r\n").await.is_err() {
+                                return;
+                            }
+                            let mut data = String::new();
+                            while let Ok(Some(l)) = lines.next_line().await {
+                                if l == "." {
+                                    break;
+                                }
+                                data.push_str(&l);
+                                data.push_str("\r\n");
+                            }
+                            sink.lock().unwrap().push((mail_from.clone(), data));
+                            if reject {
+                                b"550 5.7.1 Invalid FROM\r\n"
+                            } else {
+                                b"250 2.0.0 queued\r\n"
+                            }
+                        } else if upper.starts_with("QUIT") {
+                            let _ = write.write_all(b"221 bye\r\n").await;
+                            return;
+                        } else {
+                            b"250 2.0.0 ok\r\n"
+                        };
+                        if write.write_all(reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Ok((port, received))
+    }
+
+    fn header_values(raw: &str, name: &str) -> Vec<String> {
+        let (headers, _) = mailparse::parse_headers(raw.as_bytes()).unwrap();
+        headers
+            .iter()
+            .filter(|h| h.get_key().eq_ignore_ascii_case(name))
+            .map(|h| h.get_value())
+            .collect()
+    }
+
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+
+    let (port_a, got_a) = fake_relay(true).await?;
+    let (port_b, got_b) = fake_relay(false).await?;
+    let set_smtp = |port: u16| {
+        format!(
+            r#"[{{"connection":{{"host":"127.0.0.1","port":{port},"security":"Plain"}},"user":"x"}}]"#
+        )
+    };
+    alice
+        .sql
+        .execute(
+            "UPDATE transports SET configured_param=json_set(configured_param, '$.smtp', json(?)) WHERE addr='alice@example.org'",
+            (set_smtp(port_a),),
+        )
+        .await?;
+    transport::add_pseudo_transport(alice, "alice2@example.net").await?;
+    alice
+        .sql
+        .execute(
+            "UPDATE transports SET configured_param=json_set(configured_param, '$.smtp', json(?)) WHERE addr='alice2@example.net'",
+            (set_smtp(port_b),),
+        )
+        .await?;
+    alice
+        .set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("alice@example.org"))
+        .await?;
+
+    // Bob knows alice, so alice sends an encrypted message.
+    let chat_b = bob.create_chat_id(alice).await;
+    let mut hello = crate::message::Message::new_text("hello".to_string());
+    bob.send_msg(chat_b, &mut hello).await;
+    let chat_a = alice.create_chat_id(bob).await;
+    let mut msg = crate::message::Message::new_text("failover".to_string());
+    crate::chat::send_msg(alice, chat_a, &mut msg).await?;
+    let rowid: i64 = alice
+        .sql
+        .query_row("SELECT id FROM smtp2 WHERE msg_id=?", (msg.id,), |row| {
+            row.get(0)
+        })
+        .await?;
+
+    let mut smtp = super::Smtp::new();
+    let outcome = super::send_msg_to_smtp(alice, &mut smtp, rowid).await?;
+    assert!(matches!(outcome, super::SendOutcome::Sent), "{outcome:?}");
+
+    let a = got_a.lock().unwrap().clone();
+    let b = got_b.lock().unwrap().clone();
+    assert_eq!(a.len(), 1, "first relay gets one attempt");
+    assert_eq!(b.len(), 1, "second relay gets the failover resend");
+    assert!(a[0].0.contains("alice@example.org"), "{}", a[0].0);
+    assert!(b[0].0.contains("alice2@example.net"), "{}", b[0].0);
+
+    let first = &a[0].1;
+    let resent = &b[0].1;
+    let first_mid = header_values(first, "Message-ID");
+    assert_eq!(first_mid.len(), 1);
+    assert_eq!(header_values(resent, "Message-ID"), first_mid);
+    let outer_from = header_values(resent, "From");
+    assert_eq!(outer_from.len(), 1);
+    assert!(
+        outer_from[0].contains("alice2@example.net"),
+        "{outer_from:?}"
+    );
+    assert!(
+        !resent.contains("alice@example.org"),
+        "stale From/Autocrypt left:\n{resent}"
+    );
+
+    // Protected headers, decrypted by the sender.
+    let inner = crate::mimeparser::MimeMessage::from_bytes(alice, resent.as_bytes()).await?;
+    use crate::headerdef::HeaderDef;
+    let inner_from = inner.get_header(HeaderDef::From_).unwrap_or_default();
+    assert!(inner_from.contains("alice2@example.net"), "{inner_from}");
+    let autocrypt = inner.get_header(HeaderDef::Autocrypt).unwrap_or_default();
+    assert!(autocrypt.contains("alice2@example.net"), "{autocrypt}");
+    assert!(!autocrypt.contains("alice@example.org"), "{autocrypt}");
+    let inner_mid = inner.get_header(HeaderDef::MessageId).unwrap_or_default();
+    assert_eq!(
+        inner_mid.trim_matches(['<', '>']),
+        first_mid[0].trim_matches(['<', '>'])
+    );
+
+    // The recipient can still read it.
+    let received = crate::receive_imf::receive_imf(bob, resent.as_bytes(), false).await?;
+    assert!(
+        received.is_some(),
+        "bob could not receive the resent message"
+    );
+    Ok(())
+}
+""",
+    ),
+
+
+    dict(
+        id="#1186 webxdc get_blob bounded read and entry caps (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="const MAX_WEBXDC_BLOB_BYTES: usize",
+        anchor="""async fn get_blob(archive: &mut BlobZipReader, name: &str) -> Result<Vec<u8>> {
+    let (i, _) =
+        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;
+    let mut reader = archive.reader_with_entry(i).await?;
+    let mut buf = Vec::new();
+    reader.read_to_end_checked(&mut buf).await?;
+    Ok(buf)
+}
+
+""",
+        where="replace",
+        text="""// #1186: hard caps on decompressed entry sizes read into memory before base64
+// encoding (read_to_end_checked is unbounded read_to_end + CRC32).
+const MAX_WEBXDC_BLOB_BYTES: usize = 32 * 1024 * 1024;
+const MAX_WEBXDC_MANIFEST_BYTES: usize = 1024 * 1024;
+
+async fn get_blob(archive: &mut BlobZipReader, name: &str, max_bytes: usize) -> Result<Vec<u8>> {
+    let (i, _) =
+        find_zip_entry(archive.file(), name).ok_or_else(|| anyhow!("no entry found for {name}"))?;
+    let mut reader = archive.reader_with_entry(i).await?;
+    let expected_crc = reader.entry().crc32();
+    let mut buf = Vec::new();
+    {
+        let limit = u64::try_from(max_bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let mut limited = futures_lite::io::AsyncReadExt::take(&mut reader, limit);
+        futures_lite::io::AsyncReadExt::read_to_end(&mut limited, &mut buf).await?;
+    }
+    ensure!(
+        buf.len() <= max_bytes,
+        "webxdc entry {name} exceeds {max_bytes} byte limit"
+    );
+    ensure!(
+        reader.compute_hash() == expected_crc,
+        "webxdc entry {name} CRC32 check failed"
+    );
+    Ok(buf)
+}
+
+""",
+    ),
+    dict(
+        id="#1186 get_webxdc_blob passes blob cap (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="get_blob(&mut archive, name, MAX_WEBXDC_BLOB_BYTES)",
+        anchor="""    pub async fn get_webxdc_blob(&self, context: &Context, name: &str) -> Result<Vec<u8>> {
+        ensure!(self.viewtype == Viewtype::Webxdc, "No webxdc instance.");
+
+        if name == WEBXDC_DEFAULT_ICON {
+            return Ok(webxdc_default_icon_vec());
+        }
+
+        // ignore first slash.
+        // this way, files can be accessed absolutely (`/index.html`) as well as relatively (`index.html`)
+        let name = if name.starts_with('/') {
+            name.split_at(1).1
+        } else {
+            name
+        };
+
+        let mut archive = self.get_webxdc_archive(context).await?;
+
+        if name == "index.html"
+            && let Ok(bytes) = get_blob(&mut archive, "manifest.toml").await
+            && let Ok(manifest) = parse_webxdc_manifest(&bytes)
+            && let Some(min_api) = manifest.min_api
+            && min_api > WEBXDC_API_VERSION
+        {
+            return Ok(Vec::from(
+                "<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.",
+            ));
+        }
+
+        let blob = get_blob(&mut archive, name).await?;
+        if name == "icon.png" || name == "icon.jpg" {
+            let image_reader = ImageReader::new(Cursor::new(&blob))
+                .with_guessed_format()
+                .context("Reading from Cursor must never fail")?;
+            match image_reader.format() {
+                None => {
+                    warn!(context, "Unable to determine image format.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+                Some(ImageFormat::Png) | Some(ImageFormat::Jpeg) => {
+                    // We accept PNG named icon.jpg and JPEG named icon.png
+                    // to avoid incompatibilities, but no unexpected formats like GIF.
+                }
+                Some(format) => {
+                    warn!(context, "Unexpected icon format {format:?}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+            match image_reader.into_dimensions() {
+                Ok((width, height)) => {
+                    if width > 4096 || height > 4096 {
+                        warn!(context, "Icon is too large.");
+                        return Ok(webxdc_default_icon_vec());
+                    }
+                }
+                Err(err) => {
+                    warn!(context, "Failed to determine icon dimensions: {err:#}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+        }
+        Ok(blob)
+    }
+
+""",
+        where="replace",
+        text="""    pub async fn get_webxdc_blob(&self, context: &Context, name: &str) -> Result<Vec<u8>> {
+        ensure!(self.viewtype == Viewtype::Webxdc, "No webxdc instance.");
+
+        if name == WEBXDC_DEFAULT_ICON {
+            return Ok(webxdc_default_icon_vec());
+        }
+
+        // ignore first slash.
+        // this way, files can be accessed absolutely (`/index.html`) as well as relatively (`index.html`)
+        let name = if name.starts_with('/') {
+            name.split_at(1).1
+        } else {
+            name
+        };
+
+        let mut archive = self.get_webxdc_archive(context).await?;
+
+        if name == "index.html"
+            && let Ok(bytes) =
+                get_blob(&mut archive, "manifest.toml", MAX_WEBXDC_MANIFEST_BYTES).await
+            && let Ok(manifest) = parse_webxdc_manifest(&bytes)
+            && let Some(min_api) = manifest.min_api
+            && min_api > WEBXDC_API_VERSION
+        {
+            return Ok(Vec::from(
+                "<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.",
+            ));
+        }
+
+        let blob = get_blob(&mut archive, name, MAX_WEBXDC_BLOB_BYTES).await?;
+        if name == "icon.png" || name == "icon.jpg" {
+            let image_reader = ImageReader::new(Cursor::new(&blob))
+                .with_guessed_format()
+                .context("Reading from Cursor must never fail")?;
+            match image_reader.format() {
+                None => {
+                    warn!(context, "Unable to determine image format.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+                Some(ImageFormat::Png) | Some(ImageFormat::Jpeg) => {
+                    // We accept PNG named icon.jpg and JPEG named icon.png
+                    // to avoid incompatibilities, but no unexpected formats like GIF.
+                }
+                Some(format) => {
+                    warn!(context, "Unexpected icon format {format:?}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+            match image_reader.into_dimensions() {
+                Ok((width, height)) => {
+                    if width > 4096 || height > 4096 {
+                        warn!(context, "Icon is too large.");
+                        return Ok(webxdc_default_icon_vec());
+                    }
+                }
+                Err(err) => {
+                    warn!(context, "Failed to determine icon dimensions: {err:#}.");
+                    return Ok(webxdc_default_icon_vec());
+                }
+            }
+        }
+        Ok(blob)
+    }
+
+""",
+    ),
+    dict(
+        id="#1186 get_webxdc_info manifest cap (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="        let mut manifest = get_blob(&mut archive, \"manifest.toml\", MAX_WEBXDC_MANIFEST_BYTES)",
+        anchor="""        let mut manifest = get_blob(&mut archive, "manifest.toml")
+            .await""",
+        where="replace",
+        text="""        let mut manifest = get_blob(&mut archive, "manifest.toml", MAX_WEBXDC_MANIFEST_BYTES)
+            .await""",
+    ),
+    dict(
+        id="#1186 webxdc cap tests (webxdc.rs)",
+        file="core/src/webxdc.rs",
+        applied="mod velta_webxdc_cap_tests",
+        anchor="""#[cfg(test)]
+mod webxdc_tests;""",
+        where="after",
+        text="""
+
+#[cfg(test)]
+mod velta_webxdc_cap_tests {
+    use super::*;
+    use async_zip::tokio::write::ZipFileWriter;
+    use async_zip::{Compression, ZipEntryBuilder};
+    use futures::io::Cursor as FuturesCursor;
+    use tokio_util::compat::FuturesAsyncWriteCompatExt;
+
+    async fn make_zip(entry: &str, data: &[u8]) -> Vec<u8> {
+        let mut buffer = FuturesCursor::new(Vec::new()).compat_write();
+        let mut writer = ZipFileWriter::with_tokio(&mut buffer);
+        writer
+            .write_entry_whole(
+                ZipEntryBuilder::new(entry.into(), Compression::Deflate),
+                data,
+            )
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+        buffer.into_inner().into_inner()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_webxdc_blob_rejects_over_limit_entry() {
+        // Highly compressible 256 KiB entry: must fail at 1 KiB cap after
+        // reading only 1 KiB + 1 of decompressed stream, not all 256 KiB.
+        let zip = make_zip("icon.png", &vec![0u8; 256 * 1024]).await;
+        let mut archive = SeekZipFileReader::with_tokio(Cursor::new(zip))
+            .await
+            .unwrap();
+        let err = get_blob(&mut archive, "icon.png", 1024).await.unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{err:#}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_webxdc_blob_keeps_valid_entry_with_crc() {
+        let data: Vec<u8> = (0..100u8).collect();
+        let zip = make_zip("small.bin", &data).await;
+        let mut archive = SeekZipFileReader::with_tokio(Cursor::new(zip))
+            .await
+            .unwrap();
+        assert_eq!(
+            get_blob(&mut archive, "small.bin", 1024).await.unwrap(),
+            data
+        );
+    }
+}""",
+    ),
+    dict(
+        id="#1186 http fetch_url bounded variant and read_url_blob_capped (net/http.rs)",
+        file="core/src/net/http.rs",
+        applied="pub async fn read_url_blob_capped",
+        anchor="""/// Fetches URL and updates the cache.
+///
+/// URL is fetched regardless of whether there is an existing result in the cache.
+async fn fetch_url(context: &Context, original_url: &str, strict_tls: bool) -> Result<Response> {
+    let mut url = original_url.to_string();
+
+    // Follow up to 10 http-redirects
+    for _i in 0..10 {
+        let parsed_url = url
+            .parse::<hyper::Uri>()
+            .with_context(|| format!("Failed to parse URL {url:?}"))?;
+
+        let mut sender = get_http_sender(context, parsed_url.clone(), strict_tls).await?;
+        let authority = parsed_url
+            .authority()
+            .context("URL has no authority")?
+            .clone();
+
+        let req = hyper::Request::builder().uri(origin_form(&parsed_url));
+
+        // OSM usage policy requires
+        // that User-Agent is set for HTTP GET requests
+        // to tile servers:
+        // <https://operations.osmfoundation.org/policies/tiles/>
+        // Same for vectory tiles
+        // at <https://operations.osmfoundation.org/policies/vector/>.
+        let req =
+            if authority == "tile.openstreetmap.org" || authority == "vector.openstreetmap.org" {
+                req.header("User-Agent", USER_AGENT)
+            } else {
+                req
+            };
+
+        let req = req
+            .header(hyper::header::HOST, authority.as_str())
+            .body(http_body_util::Empty::<Bytes>::new())?;
+        let response = sender.send_request(req).await?;
+
+        if response.status().is_redirection() {
+            let header = response
+                .headers()
+                .get_all("location")
+                .iter()
+                .next_back()
+                .ok_or_else(|| anyhow!("Redirection doesn't have a target location"))?
+                .to_str()?;
+            info!(context, "Following redirect to {}", header);
+            url = header.to_string();
+            continue;
+        }
+
+        if !response.status().is_success() {
+            return Err(anyhow!(
+                "The server returned a non-successful response code: {}{}",
+                response.status().as_u16(),
+                response
+                    .status()
+                    .canonical_reason()
+                    .map(|s| format!(" {s}"))
+                    .unwrap_or("".to_string())
+            ));
+        }
+
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<Mime>().ok());
+        let mimetype = content_type
+            .as_ref()
+            .map(|mime| mime.essence_str().to_string());
+        let encoding = content_type.as_ref().and_then(|mime| {
+            mime.get_param(mime::CHARSET)
+                .map(|charset| charset.as_str().to_string())
+        });
+        let body = response.collect().await?.to_bytes();
+        let blob: Vec<u8> = body.to_vec();
+        let response = Response {
+            blob,
+            mimetype,
+            encoding,
+        };
+        if strict_tls {
+            info!(context, "Inserting {original_url:?} into cache.");
+            http_cache_put(context, &url, &response).await?;
+        }
+        return Ok(response);
+    }
+
+    Err(anyhow!("Followed 10 redirections"))
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+pub async fn read_url_blob(context: &Context, url: &str) -> Result<Response> {
+    read_url_blob_with_tls(context, url, true).await
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+""",
+        where="replace",
+        text="""/// Fetches URL and updates the cache.
+///
+/// URL is fetched regardless of whether there is an existing result in the cache.
+async fn fetch_url(context: &Context, original_url: &str, strict_tls: bool) -> Result<Response> {
+    fetch_url_with_limit(context, original_url, strict_tls, None).await
+}
+
+/// Like `fetch_url`, but when `max_bytes` is `Some`, enforces the byte cap on
+/// Content-Length and while streaming frames (never buffering more than the
+/// cap) and does not write the response to `http_cache`.
+async fn fetch_url_with_limit(
+    context: &Context,
+    original_url: &str,
+    strict_tls: bool,
+    max_bytes: Option<usize>,
+) -> Result<Response> {
+    let mut url = original_url.to_string();
+
+    // Follow up to 10 http-redirects
+    for _i in 0..10 {
+        let parsed_url = url
+            .parse::<hyper::Uri>()
+            .with_context(|| format!("Failed to parse URL {url:?}"))?;
+
+        let mut sender = get_http_sender(context, parsed_url.clone(), strict_tls).await?;
+        let authority = parsed_url
+            .authority()
+            .context("URL has no authority")?
+            .clone();
+
+        let req = hyper::Request::builder().uri(origin_form(&parsed_url));
+
+        // OSM usage policy requires
+        // that User-Agent is set for HTTP GET requests
+        // to tile servers:
+        // <https://operations.osmfoundation.org/policies/tiles/>
+        // Same for vectory tiles
+        // at <https://operations.osmfoundation.org/policies/vector/>.
+        let req =
+            if authority == "tile.openstreetmap.org" || authority == "vector.openstreetmap.org" {
+                req.header("User-Agent", USER_AGENT)
+            } else {
+                req
+            };
+
+        let req = req
+            .header(hyper::header::HOST, authority.as_str())
+            .body(http_body_util::Empty::<Bytes>::new())?;
+        let response = sender.send_request(req).await?;
+
+        if response.status().is_redirection() {
+            let header = response
+                .headers()
+                .get_all("location")
+                .iter()
+                .next_back()
+                .ok_or_else(|| anyhow!("Redirection doesn't have a target location"))?
+                .to_str()?;
+            info!(context, "Following redirect to {}", header);
+            url = header.to_string();
+            continue;
+        }
+
+        if !response.status().is_success() {
+            return Err(anyhow!(
+                "The server returned a non-successful response code: {}{}",
+                response.status().as_u16(),
+                response
+                    .status()
+                    .canonical_reason()
+                    .map(|s| format!(" {s}"))
+                    .unwrap_or("".to_string())
+            ));
+        }
+
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<Mime>().ok());
+        let mimetype = content_type
+            .as_ref()
+            .map(|mime| mime.essence_str().to_string());
+        let encoding = content_type.as_ref().and_then(|mime| {
+            mime.get_param(mime::CHARSET)
+                .map(|charset| charset.as_str().to_string())
+        });
+        let blob: Vec<u8> = match max_bytes {
+            None => response.collect().await?.to_bytes().to_vec(),
+            Some(max) => {
+                if let Some(len) = response
+                    .headers()
+                    .get(hyper::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<usize>().ok())
+                    && len > max
+                {
+                    bail!("HTTP response exceeds {max} byte limit");
+                }
+                let mut body = response.into_body();
+                let mut buf = Vec::new();
+                while let Some(frame) = body.frame().await {
+                    let frame = frame.context("Failed to read response body")?;
+                    if let Ok(data) = frame.into_data() {
+                        if buf.len().saturating_add(data.len()) > max {
+                            bail!("HTTP response exceeds {max} byte limit");
+                        }
+                        buf.extend_from_slice(&data);
+                    }
+                }
+                buf
+            }
+        };
+        let response = Response {
+            blob,
+            mimetype,
+            encoding,
+        };
+        if strict_tls && max_bytes.is_none() {
+            info!(context, "Inserting {original_url:?} into cache.");
+            http_cache_put(context, &url, &response).await?;
+        }
+        return Ok(response);
+    }
+
+    Err(anyhow!("Followed 10 redirections"))
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+pub async fn read_url_blob(context: &Context, url: &str) -> Result<Response> {
+    read_url_blob_with_tls(context, url, true).await
+}
+
+/// Bounded, uncached HTTP GET for `get_http_response` (#1186): enforces
+/// `max_bytes` on Content-Length and while reading the body, never buffers
+/// more than `max_bytes`, and neither reads nor populates `http_cache`.
+pub async fn read_url_blob_capped(
+    context: &Context,
+    url: &str,
+    max_bytes: usize,
+) -> Result<Response> {
+    fetch_url_with_limit(context, url, true, Some(max_bytes)).await
+}
+
+/// Retrieves the binary contents of URL using HTTP GET request.
+""",
+    ),
+    dict(
+        id="#1186 http cap tests (net/http.rs)",
+        file="core/src/net/http.rs",
+        applied="mod velta_http_cap_tests",
+        anchor="""        t.assert_warn("os error 2").await;
+        Ok(())
+    }
+}""",
+        where="after",
+        text="\n\n#[cfg(test)]\nmod velta_http_cap_tests {\n    use super::*;\n    use crate::test_utils::TestContext;\n    use tokio::io::{AsyncReadExt, AsyncWriteExt};\n    use tokio::net::TcpListener;\n\n    async fn serve_headers_and_body(head: &str, body: Vec<u8>, hold_open: bool) -> String {\n        let listener = TcpListener::bind(\"127.0.0.1:0\").await.unwrap();\n        let addr = listener.local_addr().unwrap();\n        let head_owned = head.to_string();\n        tokio::spawn(async move {\n            if let Ok((mut sock, _)) = listener.accept().await {\n                let mut req = [0u8; 2048];\n                let _ = sock.read(&mut req).await;\n                if sock.write_all(head_owned.as_bytes()).await.is_err() {\n                    return;\n                }\n                if hold_open {\n                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;\n                    return;\n                }\n                for part in body.chunks(1024) {\n                    if sock.write_all(part).await.is_err() {\n                        return;\n                    }\n                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;\n                }\n            }\n        });\n        format!(\"http://{addr}/cap\")\n    }\n\n    #[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\n    async fn test_velta_capped_http_rejects_content_length_before_reading_body() -> Result<()> {\n        let url = serve_headers_and_body(\n            \"HTTP/1.1 200 OK\\r\\nContent-Length: 1000000\\r\\nConnection: close\\r\\n\\r\\n\",\n            Vec::new(),\n            true,\n        )\n        .await;\n        let ctx = TestContext::new().await;\n        let res = tokio::time::timeout(\n            std::time::Duration::from_secs(3),\n            read_url_blob_capped(&ctx, &url, 4096),\n        )\n        .await\n        .expect(\"Content-Length over cap must be rejected without waiting for body\");\n        let err = res.unwrap_err().to_string();\n        assert!(err.contains(\"exceeds\"), \"{err}\");\n        Ok(())\n    }\n\n    #[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\n    async fn test_velta_capped_http_rejects_stream_over_limit_without_length() -> Result<()> {\n        let url = serve_headers_and_body(\n            \"HTTP/1.1 200 OK\\r\\nConnection: close\\r\\n\\r\\n\",\n            vec![b'x'; 64 * 1024],\n            false,\n        )\n        .await;\n        let ctx = TestContext::new().await;\n        let res = tokio::time::timeout(\n            std::time::Duration::from_secs(5),\n            read_url_blob_capped(&ctx, &url, 4096),\n        )\n        .await\n        .expect(\"stream must be aborted at cap, not read to completion\");\n        assert!(res.is_err());\n        Ok(())\n    }\n\n    #[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\n    async fn test_velta_capped_http_accepts_within_limit() -> Result<()> {\n        let url = serve_headers_and_body(\n            \"HTTP/1.1 200 OK\\r\\nContent-Length: 9\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\n\\r\\n\",\n            b\"hello cap\".to_vec(),\n            false,\n        )\n        .await;\n        let ctx = TestContext::new().await;\n        let resp = read_url_blob_capped(&ctx, &url, 4096).await?;\n        assert_eq!(resp.blob, b\"hello cap\");\n        Ok(())\n    }\n}",
+    ),
+    dict(
+        id="#1186 get_http_response bounded body cap (api.rs)",
+        file="core/deltachat-jsonrpc/src/api.rs",
+        applied="deltachat::net::read_url_blob_capped",
+        anchor="""    /// Makes an HTTP GET request and returns a response.
+    ///
+    /// `url` is the HTTP or HTTPS URL.
+    async fn get_http_response(&self, account_id: u32, url: String) -> Result<HttpResponse> {
+        let ctx = self.get_context(account_id).await?;
+        let response = deltachat::net::read_url_blob(&ctx, &url).await?.into();
+        Ok(response)
+    }
+
+""",
+        where="replace",
+        text="""    /// Makes an HTTP GET request and returns a response.
+    ///
+    /// `url` is the HTTP or HTTPS URL. Bodies over 32 MiB are rejected while streaming.
+    async fn get_http_response(&self, account_id: u32, url: String) -> Result<HttpResponse> {
+        const MAX_GET_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+        let ctx = self.get_context(account_id).await?;
+        let response =
+            deltachat::net::read_url_blob_capped(&ctx, &url, MAX_GET_HTTP_RESPONSE_BYTES).await?;
+        Ok(response.into())
+    }
+
+""",
+    ),
+    dict(
+        id="#1186 re-export read_url_blob_capped (net.rs)",
+        file="core/src/net.rs",
+        applied="pub use http::{Response as HttpResponse, read_url, read_url_blob, read_url_blob_capped};",
+        anchor="pub use http::{Response as HttpResponse, read_url, read_url_blob};",
+        where="replace",
+        text="pub use http::{Response as HttpResponse, read_url, read_url_blob, read_url_blob_capped};",
     ),
 ]
 

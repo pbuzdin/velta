@@ -45,7 +45,9 @@ test("wrong length or glued tokens stay plain", () => {
 test("renders a focusable chip, not a hashtag", () => {
   const html = renderMarkdown("see #V3F9A1C02 please");
   assert.match(html, /<button type="button" class="msg-ref" data-msg-ref="3f9a1c02"/);
-  assert.match(html, />#V3F9A1C02<\/button>/);
+  assert.match(html, /title="Go to mentioned message"/);
+  assert.match(html, /aria-label="Go to mentioned message #V3F9A1C02"/);
+  assert.match(html, /<svg class="msg-ref-ico"[^>]*aria-hidden="true"[^>]*>.*<\/svg>#V3F9A1C02<\/button>/);
   assert.doesNotMatch(html, /data-hashtag/);
   assert.match(renderMarkdown("#velta"), /data-hashtag="#velta"/);
   assert.doesNotMatch(renderMarkdown("#Vitalik"), /data-msg-ref/);
@@ -102,4 +104,6 @@ test("chip is a mention-sized outline pill on the bare bubble, no underline", ()
   assert.doesNotMatch(body, /underline/);
   assert.match(css, /\.msg-row\.out \.msg-text \.msg-ref \{ color: var\(--out-link\); \}/);
   assert.match(css, /html\[data-theme="brutal"\] \.msg-text \.msg-ref \{ box-shadow: inset 0 0 0 1\.5px currentColor; border-radius: 4px; \}/);
+  assert.match(css, /\.msg-text \.msg-ref \.msg-ref-ico \{[^}]*display: inline-block[^}]*width: \.82em/);
+  assert.match(css, /\.msg-text \.msg-ref:hover \{ box-shadow: inset 0 0 0 1\.5px currentColor; \}/);
 });
