@@ -15,6 +15,8 @@ packages. Latest published release is `cli-v1.0.3`; on master the crate
 version is `1.0.4` (untagged — draft notes at
 `.github/release-notes/cli-v1.0.4.md`).
 
+**Unreleased in 1.0.4 on master (summary):** `velta update` now requires and verifies a minisign Ed25519 signature (`SHA256SUMS.txt.minisig`) on `SHA256SUMS.txt` before installing anything (unsigned releases and pre-signing `--version` pins refused); `--db-key-file` and per-user `db.key` fallback (#1010); safer update staging/rollback and masked relay credentials with `--relay-stdin` (#1092); TUI Help/cursor/wrap/preview/empty-state polish (#1071–#1075) and LAN sender-aware prompts (#1005); `versions.txt` publish serialization and retry (#1142). Full details below and in the draft notes.
+
 ### macOS and Linux: Homebrew formula
 
 `pbuzdin/homebrew-velta` has the formula `velta-cli` for macOS Apple Silicon
@@ -360,6 +362,9 @@ and non-explicit updates never downgrade (`version > current` is required).
   uploads `out/*`. An empty or mismatched secret fails
   the job before any release upload, and `Update cli-latest versions.txt` only
   runs afterwards — so channel pointers never move to an unsigned release.
+- **Channel pointer race guard (#1142):** tag publishes share one
+  non-cancelling concurrency queue, seed missing `versions.txt` channels from
+  published releases and retry transient `versions.txt` upload failures.
 - **Key rotation is breaking.** Installed binaries trust only the compiled
   `SUMS_PUBLIC_KEY`; rotating to a new keypair makes existing installs reject
   releases signed by the new key. Keep the key backed up and do not rotate

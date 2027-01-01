@@ -53,6 +53,9 @@ don't — run `assembleRelease` locally before shipping build-file changes.
 - Shim VLTA blob readers (`readBlob`, `unsealBlobToFile`, Dash, Loop) use `session_db_key()`, never `env::var("VELTA_DB_KEY")` (#1114). `stopCoreOnce()` wipes unsealed scratch (`unsealed-blobs`, `open-docs`, `edits`) after `stopCore()` and bumps the `BlobUnseal` wipe generation so late in-flight unseals discard output (#1116, [docs/agent-protocol.md](docs/agent-protocol.md)).
 - `.so` files are NEVER committed (`jniLibs/**` gitignored; same rule as the
   Tauri `binaries/`). Build per machine/CI.
+- External `dclogin:`/`dcaccount:`/`dcbackup:` VIEW intents and shares only pre-fill (`external = true`); user taps Continue/Pair — never auto-import/login/pair (#1169). Loop `VELTAP2P1:` opens prefilled paste dialog; camera scans still auto-submit.
+- `connect()` on an already-unlocked, connected/connecting session reuses it — rotation and background sync must not re-lock an unlocked user; cold start and auto-lock timeout still lock (#1158).
+- Pool choices are per device and never synced — Relays UI says so explicitly (#1190). Desktop pool online gate uses OS link-up interfaces via `poolNetworkAvailableHint()` (default `null` on Android, #1187).
 - Repo-wide: no private relay hostnames/IPs in tracked files or issues.
 - GPLv3 reuse: code from deltachat-android or ArcaneChat Android (both
   GPLv3) may be reused. Keep their copyright headers, add an upstream
@@ -93,6 +96,8 @@ current directory basename); verify `NAME` is not empty before running.
 `ANDROID_HOME` above is the **Linux SDK** (`$HOME/Android/Sdk`, platform
 android-36 with ELF `aapt`). Pointing WSL Gradle at Windows SDK (`/mnt/c/...`) sees
 `aapt.exe` and reports build-tools corrupted. **Do not commit `local.properties`.**
+
+Shared pool vectors note: `RelayPoolVectorsTest` reads `../tests/vectors/relay-pool-vectors.json`. Isolated `~/velta-kmp-build-<name>` tar copies contain only `velta-kmp/`, so export `VELTA_POOL_VECTORS_FILE=/path/to/relay-pool-vectors.json` for local runs (full checkouts find it by walking up from `user.dir`).
 
 Full local gate = `desktopTest` + `assembleDebug` + `packageDistributionForCurrentOS`,
 then CI green (`gh run list --workflow build-kmp.yml`). Since #507 `build` also

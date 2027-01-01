@@ -198,9 +198,19 @@ relevant section here when changing DEK custody, wraps, storage migration or CSP
   or wrong key; legacy blobs migrate one atomic replacement at a time. Deduplication
   hashes plaintext, default TAR backups contain standard plaintext entries, and imports
   encrypt under the destination key. The optional fully encrypted backup
-  (`export_encrypted_backup` / `ImexMode::ExportEncryptedBackup`, #1179) wraps the
-  backup stream in an Argon2id + AES-256-GCM authenticated chunk container so
-  attachments are encrypted too; `import_backup` auto-detects both formats. PWA keeps its whole-snapshot protection
+  (`export_encrypted_backup` / `ImexMode::ExportEncryptedBackup`, #1179, UI checkbox
+  on Tauri desktop/Android default unchecked, hidden on PWA) wraps the standard
+  inner SQLCipher TAR in an outer Argon2id (19 MiB, t=2, p=1) + AES-256-GCM
+  container using 64 KiB authenticated chunks with a LAST flag and AAD binding
+  header/index/flags so attachments are encrypted too; inner TAR is piped
+  straight into encryption so plaintext TAR/blobs never touch disk, and
+  `import_backup` auto-detects both formats (first-chunk AEAD auth before inner
+  import). On native core (`#1174`/`#1176`), `import_backup_stream` stages
+  unpack, `sql.import`, version check and migrations in a separate temporary
+  staging `Context`, then `commit_staged_backup` copies blobs under
+  `attachment_migration` lock and imports into the already-open live pool
+  (`sqlcipher_export` into `main` keeps the live key; pool never reopened with
+  `""`), so a failed import keeps DB encryption and original blobs intact. PWA keeps its whole-snapshot protection
   (no raw DEK reaches WASM); the separate large-file/Lufi staging path is not
   VLTA-encrypted. OS notifications omit encrypted avatar images rather than
   writing plaintext copies. The desktop thumbnail cache is still wiped in

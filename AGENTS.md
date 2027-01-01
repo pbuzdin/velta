@@ -311,7 +311,7 @@ Main crate `deltachat` modules (`accounts.rs`, `chat.rs`/`chatlist.rs`, `contact
 
 ### 5.3 JSON-RPC bridge (`core/deltachat-jsonrpc/`)
 
-JSON-RPC surface in `src/api.rs` over `yerpc` (`deltachat-rpc-server --openrpc` dumps full API spec); consumed by Velta PWA, Python `deltachat-rpc-client`, `deltachat-rpc-server`.
+JSON-RPC surface in `src/api.rs` over `yerpc` (`deltachat-rpc-server --openrpc` dumps full API spec); consumed by Velta PWA, Python `deltachat-rpc-client`, `deltachat-rpc-server`. Trace logs omit payloads (#1177).
 
 ### 5.4 Local chat, serverless P2P (`packages/velta-p2p` + `velta-app/src-tauri/src/p2p.rs` glue + `app/js/p2p.js` + `app/js/local-chat.js`)
 
@@ -616,7 +616,7 @@ Scanner triage policy: [docs/agents/security-triage.md](docs/agents/security-tri
   other apps on shared `webxdc.localhost`). `webxdc_serve` gates non-icon blobs on
   `<account>/<msg>` set ONLY by `webxdc_begin` command (not index request), only
   `icon.*` exempt; keep ACAO `*` + instance gate. Keep `WEBXDC_CSP` on every webxdc
-  response (NO `webrtc 'block'` token — WebRTC stubbed in `webxdc-shim.js`).
+  response (NO `webrtc 'block'` token — WebRTC stubbed in `webxdc-shim.js`). Entry/HTTP body caps 32 MiB (#1186).
   Circle trusted by SHA-256 append-only (`trusted-xdc.js`).
 - **Origins/paths/escaping:** `media_cors` sends no ACAO `*` and refuses foreign
   Origin (incl. `null`); media token 128-bit `OsRng`. `is_safe_transfer_id` on peer

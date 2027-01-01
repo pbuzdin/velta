@@ -324,6 +324,14 @@ Rules the caches live by — break one and the failure mode is below:
   run after the change is a cold run that re-saves under the new key; the
   second run proves the hit path plus the identity checks.
 
+## Core, wasm and Android JVM CI gates (2027-01-01 sync, #1188/#1195/#1196)
+
+- **`tests.yml` `tauri-android-unit`:** runs `bash tools/run-tauri-android-unit-tests.sh` on PRs for pure-JVM tests under `velta-app/src-tauri/gen/android/app/src/test` (`BackgroundPolicyTest`, `P2pMulticastLockLifecycleTest`) without compiling Rust or Tauri Android Gradle tasks (`build-android.yml` itself does not run on PRs).
+- **`core-patches.yml` `wasm-series-status` is blocking (no `continue-on-error`):** on every `core/**` / quilt-tool / attachment-crypto PR it runs `lock-status`, `apply-on-copy` + `verify-copy` and `cargo check --locked -p deltachat --lib --target wasm32-unknown-unknown --no-default-features` on pinned `nightly-2026-08-01` with `clang` (`timeout-minutes: 15`). Previously it ran only `lock-status` (hash inputs) with `continue-on-error: true`, which let series context drift and `http_wasm.rs` symbol breaks merge green.
+- **`wasm-core-opt-in.yml` triggers on `core/**` too:** `pull_request` and `push` (`wasm-core/**` branches) `paths` include `core/**`, `packages/attachment-crypto/**` and `tools/apply-core-patches.py` alongside series/wrapper paths, because `apply-on-copy` starts from quilted master `core/`. Job `timeout-minutes: 45` (full cold run ~12–15 min; bounds hangs well below GitHub's 6 h default) and job-level `continue-on-error` stays off. It produces `wasm-dist-no-opt` and `dist-pwa` artifacts used by `pwa-web.yml`.
+- **Hang fail-fast in backup e2e:** `scripts/e2e-velta-wasm-backup.mjs` bounds every RPC inside `page.evaluate` with a 90 s `Promise.race` timer (cleaned up in `.finally`); a panicking core task that never replies now fails the step with `<method>: timed out after 90000 ms` instead of hanging for hours.
+- **Required-check caveat:** both `core-patches.yml` and `wasm-core-opt-in.yml` filter `pull_request.paths`, and `master` has no branch protection. Making a path-filtered check required in GitHub settings without an unfiltered aggregate gate blocks PRs that don't touch those paths (the gate jobs never report).
+
 ## F-Droid repository (pbuzdin/velta-fdroid, 2026-12-01)
 
 Android users can install and update Velta from our own F-Droid repository,

@@ -7,6 +7,19 @@ frontend codebase.
 **Current stable version:** `1.5.18` (copied from `src-tauri/tauri.conf.json`)
 **Bundled core:** `deltachat-core-rust 2.73.0` (copied from `../core/Cargo.toml`)
 
+**Release status:** `1.5.18` above is the bumped version on master — the latest published GitHub release is still **v1.5.17** (2026-12-27). No `v1.5.18` tag or release has been cut yet.
+
+## Unreleased on master (for 1.5.18)
+
+- **Fully encrypted backups and safer restore:** optional **Fully encrypt backup (database and attachments)** checkbox (Argon2id + AES-256-GCM chunked outer encryption, default standard TAR kept); native restore stages into a temporary context so failed imports keep DB encryption and original data (#1176, #1180).
+- **Faster search, chat list and history:** SQLCipher FTS5 trigram pre-filter for literal global search (#1185), batch chat-list first-screen hydration (#1175), bounded `(timestamp, id)` history seeks (#1173).
+- **Group `#C<8hex>` permalinks on web/Tauri and clearer `#V` chips:** copyable group reference in Group info and clickable chips (#1163); `#V` chips get a jump icon and tooltip (#1162).
+- **Relay failover and pool clarity:** failover re-renders `From`/`Autocrypt` for the next relay (`Invalid FROM` fix, #1165); pool hints state choices stay on this device and do not sync (#1190); IO restarts for paused-transport toggles are atomic (#1159).
+- **Android (Tauri shell):** chat notifications bundle per account under a silent summary (#1166), foreground sync card stays separate (#1153); push settings warn about battery/background restriction on Velta or the UnifiedPush distributor with OEM background-settings shortcuts (#1168); UnifiedPush `PushFetchJob` wakes finish fetches under a wake lock and stamp push health after fetch (#999); `BackgroundPolicyTest` runs in CI (`tests.yml` `tauri-android-unit`).
+- **Hardening and perf:** core webxdc/HTTP byte caps (32 MiB / 1 MiB manifest, #1189); payload-free sidecar RPC trace logs (#1178); legacy profile deletion off main thread (#1170); unused `list_folder_files` IPC command removed (#1171); `zbus` 5.19.3 / `zvariant` 5.15.2 lock updates.
+
+Full draft user notes: [../.github/release-notes/v1.5.18.md](../.github/release-notes/v1.5.18.md). Other tracks in the same release wave: KMP `1.1.3` and CLI `1.0.4` (both untagged on master).
+
 ## In 1.5.5
 
 - **Liquid glass composer** (off by default) — Chat appearance, Windows and
