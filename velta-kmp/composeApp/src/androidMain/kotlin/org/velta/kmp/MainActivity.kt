@@ -392,6 +392,8 @@ class MainActivity : FragmentActivity() {
                 )
             } catch (e: android.content.ActivityNotFoundException) {
                 android.util.Log.w("velta-kmp", "app details unavailable", e)
+            } catch (e: SecurityException) {
+                android.util.Log.w("velta-kmp", "app details blocked", e)
             }
         }
         model.openOemBackgroundSettings = {

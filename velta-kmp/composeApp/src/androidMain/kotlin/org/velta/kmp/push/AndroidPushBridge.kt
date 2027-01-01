@@ -38,8 +38,10 @@ class AndroidPushBridge(private val context: Context) : PushBridge {
             lastPush = p.getLong(KEY_LAST_PUSH, 0L),
             registration = pushRegistration(p.getLong(KEY_LAST_ENDPOINT, 0L), failed),
             registrationError = failed,
-            savedExempt = saved?.takeIf { it.isNotEmpty() }?.let {
-                context.getSystemService(android.os.PowerManager::class.java)?.isIgnoringBatteryOptimizations(it)
+            savedExempt = saved?.takeIf { it.isNotEmpty() }?.let { pkg ->
+                runCatching {
+                    context.getSystemService(android.os.PowerManager::class.java)?.isIgnoringBatteryOptimizations(pkg)
+                }.getOrNull()
             },
             backgroundRestricted = android.os.Build.VERSION.SDK_INT >= 28 &&
                 context.getSystemService(android.app.ActivityManager::class.java)?.isBackgroundRestricted == true,
