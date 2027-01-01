@@ -69,26 +69,48 @@ jobs:
       - name: Quilt + send-relay pin JS tests
         run: node --test tests/apply-core-patches.test.mjs tests/send-relay-pin.test.mjs
 
-  # #260: the wasm forward-port series has no CI of its own that reacts to
-  # core/** changes — the 2.66 re-vendor (patch #22 rewrote blob.rs) broke
-  # 0006/0007/0009 silently and left the pinned locks stale, so the PWA
-  # rebuild path rots unnoticed. This job screams on every core change
-  # until the re-port lands (#260 step 15); continue-on-error keeps it
-  # from blocking core development while it is red BY DESIGN.
+  # Blocking wasm series gate on every core/quilt PR: lock-status alone only
+  # hashes lock/manifest inputs and never runs `git apply`, so patches whose
+  # context drifted on master core/ passed green (#0003/#0008 style), and
+  # http_wasm.rs symbol drift failed only after merge (#1186/#1189).
+  # Full browser build/e2e for the same changes runs in wasm-core-opt-in.yml
+  # (triggered on core/** too). Toolchain pin MUST match wasm-core-opt-in.yml.
   wasm-series-status:
     name: wasm forward-port series status
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    continue-on-error: true
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang pkg-config libssl-dev make
+
+      - name: Install Rust (nightly pin for wasm cfg_select)
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (moving branch, Dependabot updates)
+        with:
+          toolchain: nightly-2026-08-01
+          targets: wasm32-unknown-unknown
 
       - name: Pinned-lock status
         run: |
           if ! python3 tools/apply-wasm-core-patches.py lock-status; then
-            echo "::error::wasm forward-port series is STALE against core/ — re-port 0006/0007/0009 onto the rewritten blob.rs, then run refresh-lock (#260 step 15)"
+            echo "::error::wasm forward-port pinned locks are STALE — re-anchor stale series patches if needed, then run python3 tools/apply-wasm-core-patches.py refresh-lock on Linux and commit locks/PROVENANCE"
             exit 1
           fi
+
+      - name: Apply wasm series onto a copy + verify
+        run: |
+          python3 tools/apply-wasm-core-patches.py apply-on-copy --dest "$RUNNER_TEMP/velta-wasm-gate"
+          python3 tools/apply-wasm-core-patches.py verify-copy --dest "$RUNNER_TEMP/velta-wasm-gate"
+
+      - name: cargo check wasm lib
+        working-directory: ${{ runner.temp }}/velta-wasm-gate/core
+        env:
+          CC: clang
+          CARGO_BUILD_JOBS: "2"
+        run: cargo check --locked -p deltachat --lib --target wasm32-unknown-unknown --no-default-features
 
   core:
     name: cargo check + patched-module tests

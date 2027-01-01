@@ -14,6 +14,10 @@ import { chromium } from 'playwright'
 const root = process.env.PACKAGE_ROOT
   ? process.env.PACKAGE_ROOT
   : fileURLToPath(new URL('../packages/velta-wasm', import.meta.url))
+// Bound each RPC inside page.evaluate: a core task panic/abort without a
+// reply otherwise leaves page.evaluate awaiting forever (no Playwright
+// timeout applies to an async function that never settles).
+const RPC_TIMEOUT_MS = 90_000
 const types = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -89,9 +93,18 @@ try {
   if (bootErr) throw new Error(`boot failed: ${bootErr}`)
   console.log('core booted; running backup import cases…')
 
-  const result = await page.evaluate(async ({ plain, enc }) => {
+  const result = await page.evaluate(async ({ plain, enc, rpcTimeoutMs }) => {
+    const rpcOnce = (method, params) => {
+      let timer
+      return Promise.race([
+        window.rpc.request(method, params),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`timed out after ${rpcTimeoutMs} ms`)), rpcTimeoutMs)
+        }),
+      ]).finally(() => clearTimeout(timer))
+    }
     const rpc = (method, params) =>
-      window.rpc.request(method, params).catch((e) => {
+      rpcOnce(method, params).catch((e) => {
         const msg = e?.message || (typeof e === 'string' ? e : JSON.stringify(e))
         const err = new Error(`${method}: ${msg}`)
         err.cause = e
@@ -144,7 +157,7 @@ try {
     }
 
     return { passphraseErr, encryptedErr, plainOk, plainErr, exportErr }
-  }, { plain: plainTar.toString('base64'), enc: encTar.toString('base64') })
+  }, { plain: plainTar.toString('base64'), enc: encTar.toString('base64'), rpcTimeoutMs: RPC_TIMEOUT_MS })
 
   const bad = (name, msg, pred) => {
     if (!pred) {

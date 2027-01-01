@@ -99,7 +99,12 @@ quilt file, extra or missing files all fail. CI: `.github/workflows/
 core-patches.yml` runs self-test + verify + tree-check, the quilt/pin node
 tests, then rustfmt, `cargo check` and the patched modules' nextest
 (smtp/scheduler/connectivity/context/imap) on every push/PR touching
-`core/**`, the tool, or rpc-core.js. COREUPDATE.md §0 has the re-vendor
+`core/**`, the tool, or rpc-core.js. Its `wasm-series-status` job is blocking
+(no `continue-on-error`): `lock-status`, `apply-on-copy` + `verify-copy` and
+wasm32 `cargo check` on `nightly-2026-08-01` run on every `core/**`/quilt PR so
+wasm series apply or `http_wasm` compile breaks fail on the PR. The full
+`wasm-core-opt-in.yml` build + browser smoke + backup e2e also triggers on
+`core/**` and `apply-core-patches.py` PRs. COREUPDATE.md §0 has the re-vendor
 steps. What the #10 exposure buys (docs/agents/relays.md has the
 mechanics): the relay line's envelope + send dashes key to the transport
 the SMTP loop is ACTUALLY bound to, through core rotations and failovers

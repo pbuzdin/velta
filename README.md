@@ -2127,7 +2127,7 @@ Pre-configured workflows live in `.github/workflows/`:
 | `build-windows.yml` | Windows installer on `windows-latest`, compiling the sidecar natively (needs Perl + NASM) |
 | `build-macos.yml` | Universal macOS `.app` + DMG + updater tarball on `macos-14`, sidecars for both architectures merged with `lipo`; ad-hoc signed (Developer ID signing/notarization switch on via the `APPLE_*` secrets) |
 | `build-linux.yml` | x86_64 Linux `.deb`, AppImage, and Arch package on a Debian 12 base (glibc 2.36+) |
-| `wasm-core-opt-in.yml` | WebAssembly core for the PWA (`packages/velta-wasm`): artifacts `wasm-dist-no-opt` and `dist-pwa` |
+| `wasm-core-opt-in.yml` | WebAssembly core for the PWA (`packages/velta-wasm`): artifacts `wasm-dist-no-opt` and `dist-pwa`; also a blocking gate on PRs touching `core/**`, quilt tool or `attachment-crypto` |
 | `build-windows-cross.yml` | Windows installer where the sidecar is cross-compiled on Ubuntu to avoid installing Perl/NASM on Windows |
 
 The Android and cross-compiled Windows workflows are the easiest starting points if you just want an artifact.
