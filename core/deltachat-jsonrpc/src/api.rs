@@ -2264,6 +2264,28 @@ impl CommandApi {
         .await
     }
 
+    /// Export a fully encrypted backup with non-empty `passphrase` (#1179).
+    ///
+    /// Unlike `export_backup` (interoperable TAR with plaintext attachments),
+    /// the whole archive — database and attachments — is encrypted and
+    /// authenticated with `passphrase`. Restore with `import_backup` and the
+    /// same passphrase; `import_backup` auto-detects both formats.
+    async fn export_encrypted_backup(
+        &self,
+        account_id: u32,
+        destination: String,
+        passphrase: String,
+    ) -> Result<()> {
+        let ctx = self.get_context(account_id).await?;
+        imex::imex(
+            &ctx,
+            imex::ImexMode::ExportEncryptedBackup,
+            destination.as_ref(),
+            Some(passphrase),
+        )
+        .await
+    }
+
     async fn import_backup(
         &self,
         account_id: u32,

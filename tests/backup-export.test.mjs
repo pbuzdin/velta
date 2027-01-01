@@ -31,6 +31,14 @@ test("export pane: wasm branch gates on the wasm backend and downloads; desktop 
   assert.ok(stripped.includes("Backup export needs the desktop app or the Velta PWA"), "dead-end case explains itself");
 });
 
+test("export pane offers optional fully encrypted backup and keeps standard TAR", () => {
+  assert.ok(stripped.includes("data-encrypt-all"), "checkbox in export pane");
+  assert.ok(stripped.includes("await core.exportEncryptedBackup(dest, pass || \"\")"), "desktop encrypted path");
+  assert.ok(stripped.includes("if (encryptAll) await core.exportEncryptedBackup(dir, pass || \"\")"), "Android encrypted path");
+  assert.ok(stripped.includes("await core.exportBackup(dest, pass || null)"), "standard TAR path retained");
+  assert.ok(stripped.includes("encryptAll && !pass"), "empty passphrase blocked");
+});
+
 test("gzip: CompressionStream round-trips, output carries the gzip magic", async () => {
   const bytes = new TextEncoder().encode("velta-backup-payload ".repeat(2000));
   const gz = await gzipBytes(bytes);

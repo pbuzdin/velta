@@ -2803,6 +2803,12 @@ export class JsonRpcCore extends EventTarget {
     await this._withoutShellProxy(() => this._callWithTimeout(180000, "export_backup", this.accountId, destination, passphrase));
   }
 
+  // Fully encrypted backup (ImexMode::ExportEncryptedBackup, #1179): database
+  // and attachments encrypted with passphrase; import via importBackup.
+  async exportEncryptedBackup(destination, passphrase) {
+    await this._withoutShellProxy(() => this._callWithTimeout(180000, "export_encrypted_backup", this.accountId, destination, passphrase));
+  }
+
   // New device: receive a profile from another device's backup QR. Imports
   // into a fresh account (reuses the current one if still unconfigured) and
   // starts IO on it. The transfer itself runs fire-and-forget — it can take
