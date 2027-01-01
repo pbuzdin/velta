@@ -1332,6 +1332,64 @@ ORDER BY m.timestamp DESC,m.id DESC",
         }
         let str_like_in_text = format!("%{real_query}%");
 
+        // Velta patch (#1183): trigram FTS index inside SQLCipher accelerates
+        // >=3-character literal substrings. Keep the exact LIKE predicate on
+        // msgs so case semantics are identical, keep LIMIT/ordering unchanged,
+        // and fall back to the legacy scan if the index is unavailable.
+        let use_substring_index =
+            real_query.chars().count() >= 3 && !real_query.contains(['%', '_']);
+        if use_substring_index {
+            let indexed = if let Some(chat_id) = chat_id {
+                self.sql
+                    .query_map_vec(
+                        "SELECT m.id AS id
+                     FROM msgs_velta_search_fts f
+                     JOIN msgs m ON m.id = f.rowid
+                     LEFT JOIN contacts ct
+                            ON m.from_id=ct.id
+                     WHERE f.txt LIKE ?
+                       AND m.chat_id=?
+                       AND m.hidden=0
+                       AND ct.blocked=0
+                       AND IFNULL(m.txt_normalized, m.txt) LIKE ?
+                     ORDER BY m.timestamp,m.id;",
+                        (str_like_in_text.clone(), chat_id, str_like_in_text.clone()),
+                        |row| {
+                            let msg_id: MsgId = row.get("id")?;
+                            Ok(msg_id)
+                        },
+                    )
+                    .await
+            } else {
+                self.sql
+                    .query_map_vec(
+                        "SELECT m.id AS id
+                     FROM msgs_velta_search_fts f
+                     JOIN msgs m ON m.id = f.rowid
+                     LEFT JOIN contacts ct
+                            ON m.from_id=ct.id
+                     LEFT JOIN chats c
+                            ON m.chat_id=c.id
+                     WHERE f.txt LIKE ?
+                       AND m.chat_id>9
+                       AND m.hidden=0
+                       AND c.blocked!=1
+                       AND ct.blocked=0
+                       AND IFNULL(m.txt_normalized, m.txt) LIKE ?
+                     ORDER BY m.id DESC LIMIT 1000",
+                        (str_like_in_text.clone(), str_like_in_text.clone()),
+                        |row| {
+                            let msg_id: MsgId = row.get("id")?;
+                            Ok(msg_id)
+                        },
+                    )
+                    .await
+            };
+            if let Ok(list) = indexed {
+                return Ok(list);
+            }
+        }
+
         let list = if let Some(chat_id) = chat_id {
             self.sql
                 .query_map_vec(
