@@ -19,6 +19,17 @@ test("export runs between detaching and re-attaching the shell proxy", () => wit
   assert.deepEqual(calls[0][1], { accountId: 7 });
 }));
 
+test("fully encrypted backup export detaches proxy and passes passphrase", () => withShell(async (calls) => {
+  const seen = [];
+  const self = { accountId: 7, _callWithTimeout: async (...a) => { seen.push(a); } };
+  self._withoutShellProxy = JsonRpcCore.prototype._withoutShellProxy;
+  await JsonRpcCore.prototype.exportEncryptedBackup.call(self, "/tmp/enc", "pw123456");
+  await new Promise(r => setTimeout(r, 0));
+  assert.deepEqual(calls.map(c => c[0]), ["proxy_backup_begin", "proxy_backup_end"]);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0], [180000, "export_encrypted_backup", 7, "/tmp/enc", "pw123456"]);
+}));
+
 test("a failed transfer still re-attaches the proxy", () => withShell(async (calls) => {
   const self = { accountId: 3, _callWithTimeout: async () => { throw new Error("cancelled"); } };
   self._withoutShellProxy = JsonRpcCore.prototype._withoutShellProxy;

@@ -1,7 +1,10 @@
 package org.velta
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -165,7 +168,7 @@ object UnifiedPushBridge {
         pkg
     }
 
-    /** JSON: {distributors:[{pkg,label}], saved, savedLabel, optedOut, lastPush, lastEndpoint, registration, registrationError} */
+    /** JSON: {distributors:[{pkg,label}], saved, savedLabel, optedOut, lastPush, lastEndpoint, registration, registrationError, savedExempt?, backgroundRestricted?} */
     @JvmStatic
     fun status(context: Context): String {
         val out = JSONObject()
@@ -197,6 +200,19 @@ object UnifiedPushBridge {
         }
         out.put("registration", registration)
         out.put("registrationError", failed)
+        // The distributor holds the push socket: OEM battery savers (vivo,
+        // Xiaomi, ...) kill it unless it is exempt too.
+        if (!saved.isNullOrEmpty()) {
+            try {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                out.put("savedExempt", pm.isIgnoringBatteryOptimizations(saved))
+            } catch (_: RuntimeException) {
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            out.put("backgroundRestricted", am.isBackgroundRestricted)
+        }
         return out.toString()
     }
 

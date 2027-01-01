@@ -84,7 +84,11 @@ The network callback and reconnect kicker run only in fallback mode; healthy
 push does not duplicate those checks. A one-shot job watches the six-hour
 push-freshness deadline, then restores periodic fallback when delivery goes
 stale. The page asks for the battery-optimization exemption once and
-remembers the answer because Doze can still suspend networking.
+remembers the answer because Doze can still suspend networking. Pure-JVM
+`gen/android/app/src/test` unit tests (`BackgroundPolicyTest`,
+`P2pMulticastLockLifecycleTest`) run in CI via `tests.yml`
+`tauri-android-unit` (`tools/run-tauri-android-unit-tests.sh`, kotlinc +
+JUnit 4; required `javascript-and-browser` gate needs it).
 
 Notification titles: `bg_notify_incoming` defaults the title to "Velta" and
 replaces it with the chat name via `get_basic_chat_info` — the RPC surface
@@ -372,8 +376,14 @@ title/body notification. Receiver-type confusion against
 `android.app.Notification.Builder` means the compat inner class did not
 resolve — import `androidx.core.app.NotificationCompat.MessagingStyle`
 explicitly.
-Grouping: message cards set group `velta-msg.<accountId>` with no summary of
-their own; `CoreService`'s ongoing sync card uses its own group `velta-sync`
+Grouping: message cards set group `velta-msg.<accountId>` and
+`GROUP_ALERT_CHILDREN`, and `show` posts a silent per-account summary
+(`setGroupSummary(true)`, tag `velta-msg.<accountId>`, id 30000) so the shade
+bundles them (KMP #906 parity; #433 set the group but posted no summary, so
+the cards stayed unbundled). Each card's `deleteIntent`
+(`MessageGroupDismissReceiver`) and `MainActivity.onResume` call
+`Notifications.dropEmptySummaries`, which cancels a summary whose group has
+no chat card left. `CoreService`'s ongoing sync card uses its own group `velta-sync`
 and `setGroupSummary(true)` so the message bundle never adopts the sync card
 into/onto the chat bundle (KMP #905 parity).
 **Notification taps open the chat (issue #20):** the contract is the link
@@ -492,7 +502,12 @@ docs/agents/android-shell.md.
   (`app/js/battery-prompt.js`, localStorage `velta-battery-opt-dismissed`
   remembers any answer), with a link to the dontkillmyapp.com page for the
   phone's maker (`device_maker` → `Battery.maker()` = Build.MANUFACTURER);
-  the drawer keeps the same link under "Force background connection".
+  the drawer keeps the same link under "Force background connection", plus
+  "Open phone's background settings" (`open_background_settings` →
+  `Battery.openSettings`: maker auto-start / background-power screens from
+  `BackgroundPolicy.oemBackgroundSettings` — vivo/iQOO first — else Velta's
+  app details; `package:"self"` = Velta's app details, another package =
+  that app's details).
   Event-batch requests (ids `bg-ev-`, `src/bg_events.rs`) are never timed
   out: a parked request cannot be cancelled in the core, and the old 60 s
   timeout left it parked, so its next batch went to a caller that was gone

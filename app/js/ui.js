@@ -1657,7 +1657,8 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
             <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="bg"${notifyChecked("velta-notify-bg") ? " checked" : ""}><span>${t("Use background connection")}</span></label>
             <label class="scale-opt"><input type="checkbox" role="switch" data-notify-key="bgforce"${notifyChecked("velta-notify-bgforce") ? " checked" : ""}><span>${t("Force background connection")}</span></label>
             <div class="bar-opts-hint">${t("Force keeps background fetching alive under battery restrictions (asks Android for exemption).")}</div>
-            <div class="bar-opts-hint"><a class="bat-dkma" href="https://dontkillmyapp.com/" data-dkma>${t("Phone still stops Velta? Extra steps for your phone")}</a></div>` : ""}
+            <div class="bar-opts-hint"><a class="bat-dkma" href="https://dontkillmyapp.com/" data-dkma>${t("Phone still stops Velta? Extra steps for your phone")}</a></div>
+            <div class="bar-opts-hint"><button type="button" class="btn-text" data-oem-bg>${t("Open phone's background settings")}</button></div>` : ""}
           </fieldset>
           <div class="bar-opts-hint">${t("Per-chat muting lives in each chat's info sheet.")}</div>
         </details>
@@ -1839,6 +1840,11 @@ export function buildDrawer({ account, onProfileManagement, onPrivacySecurity = 
     const { dontKillMyAppUrl } = await import("./battery-prompt.js");
     const { openInAppBrowser } = await import("./inapp-browser.js");
     openInAppBrowser(dontKillMyAppUrl(maker));
+  });
+  // Maker auto-start / background-power screen (vivo, Xiaomi, ...), else
+  // Velta's app details (Battery.openSettings).
+  drawer.querySelector("[data-oem-bg]")?.addEventListener("click", () => {
+    tauriInvoke()?.("open_background_settings", { package: null })?.catch?.(() => toast(t("Couldn't open settings")));
   });
   drawer.querySelector("[data-notify-opts]")?.addEventListener("change", e => {
     const key = e.target?.dataset?.notifyKey;

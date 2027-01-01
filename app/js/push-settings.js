@@ -30,7 +30,27 @@ export function parsePushStatus(raw) {
     lastPush: Number(v.lastPush) > 0 ? Number(v.lastPush) : 0,
     registration,
     registrationError: typeof v.registrationError === "string" ? v.registrationError : "",
+    savedExempt: typeof v.savedExempt === "boolean" ? v.savedExempt : null,
+    backgroundRestricted: v.backgroundRestricted === true,
   };
+}
+
+/**
+ * What still stops pushes on OEM ROMs (vivo, Xiaomi, ...): Velta restricted
+ * in the background, or the distributor — which holds the push socket — not
+ * exempt from battery optimization. { text, pkg, button } for the fix
+ * button (pkg "self" = Velta's own app details), or null.
+ */
+export function pushHealthWarning(s) {
+  if (s.backgroundRestricted) {
+    return { text: t("Android restricts Velta in the background. Allow background activity for Velta."), pkg: "self", button: t("Open Velta settings") };
+  }
+  if (s.saved && s.savedExempt === false) {
+    const d = s.distributors.find(x => x.pkg === s.saved);
+    const app = d ? d.label : (s.savedLabel || s.saved);
+    return { text: t("{app} may be stopped by battery saver. Set its battery usage to Unrestricted.", { app }), pkg: s.saved, button: t("Open {app} settings", { app }) };
+  }
+  return null;
 }
 
 /** Which picker value is selected: a package, OFF_VALUE, or "" (none). */
@@ -80,8 +100,10 @@ export function pushBodyHtml(s, { relayLine = "" } = {}) {
   const sel = selectedValue(s);
   const opts = s.distributors.map(d => [d.pkg, d.label]);
   if (opts.length) opts.push([OFF_VALUE, t("Off")]);
+  const warn = pushHealthWarning(s);
   return `
     <div class="bar-opts-hint" data-push-state role="status" aria-live="polite">${esc(describePushState(s))}</div>
+    ${warn ? `<div class="bar-opts-hint" data-push-warn>${esc(warn.text)} <button type="button" class="btn-text" data-push-fix="${esc(warn.pkg)}">${esc(warn.button)}</button></div>` : ""}
     ${opts.length ? `<fieldset class="scale-opts" data-push-opts>
       <legend class="vh">${escapeHtml(t("Push app"))}</legend>
       ${opts.map(([v, label]) => `<label class="scale-opt"><input type="radio" name="push-distributor" value="${esc(v)}"${v === sel ? " checked" : ""}><span>${esc(label)}</span></label>`).join("")}
@@ -108,7 +130,22 @@ export function wirePushSection(details, { invoke, getRelayAddrs, openUrl, toast
     if (summary) summary.textContent = t("{label}: {state}", { label: t("Push notifications"), state: t(s.saved ? "on" : "off") });
   };
   details.addEventListener("toggle", () => { if (details.open) paint(); });
+  // Back from Android settings (battery fix button): <details> is still open,
+  // so no toggle fires — re-read status when the page becomes visible again.
+  if (typeof document !== "undefined") {
+    const onVis = () => {
+      if (details.isConnected === false) { document.removeEventListener("visibilitychange", onVis); return; }
+      if (!document.hidden && details.open) paint();
+    };
+    document.addEventListener("visibilitychange", onVis);
+  }
   body.addEventListener("click", e => {
+    const fix = e.target.closest?.("[data-push-fix]");
+    if (fix) {
+      invoke("open_background_settings", { package: fix.dataset.pushFix || null })
+        .catch(err => errToast?.(t("Couldn't open settings: ") + (err?.message || err)));
+      return;
+    }
     const a = e.target.closest?.("[data-push-get]");
     if (!a) return;
     e.preventDefault();

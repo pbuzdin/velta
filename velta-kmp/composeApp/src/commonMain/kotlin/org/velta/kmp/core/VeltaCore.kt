@@ -944,9 +944,10 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
     }
 
     /**
-     * #799. Ids plus items in one call. Null when this core has no
-     * `get_chatlist_page` (callers use [chatlistEntries] + [chatlistItems]).
-     * A real RPC error still throws. Order is the core's chatlist order.
+     * #799. Ordered ids plus first-screen items in one call, then missing
+     * rows in one batched `get_chatlist_items_by_entries` call. Null when this
+     * core has no `get_chatlist_page` (callers use [chatlistEntries] +
+     * [chatlistItems]). A real RPC error still throws. Core chatlist order.
      */
     suspend fun chatlistPage(accountId: Long, listFlags: Int? = null): List<ChatListItem>? {
         if (chatlistPageMissing) return null
@@ -970,10 +971,23 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
             (it as? JsonPrimitive)?.content?.toLongOrNull()
         } ?: emptyList()
         val items = obj["items"] as? JsonObject ?: return emptyList()
-        return ids.mapNotNull { id ->
-            val value = items[id.toString()] ?: return@mapNotNull null
-            decodeChatListItem(id.toString(), value)
+        val byId = HashMap<Long, ChatListItem>()
+        val missing = ArrayList<Long>()
+        for (id in ids) {
+            val key = id.toString()
+            if (!items.containsKey(key)) {
+                missing.add(id)
+            } else {
+                val value = items[key]
+                if (value != null) decodeChatListItem(key, value)?.let { byId[id] = it }
+            }
         }
+        if (missing.isNotEmpty()) {
+            for (item in chatlistItems(accountId, missing)) {
+                byId[item.id] = item
+            }
+        }
+        return ids.mapNotNull { byId[it] }
     }
 
     private fun decodeChatListItem(

@@ -203,6 +203,7 @@ test("slow-by-design RPCs (network, backup) do not raise the banner", () => {
   core.pending.set(-1, { method: "add_or_update_transport", started: t0, resolve() {}, reject() {} });
   core.pending.set(-2, { method: "get_http_response", started: t0, resolve() {}, reject() {} });
   assert.equal(core.oldestInFlight(t0 + 30000, { skip: LONG_RPC_METHODS }), null);
+  assert.ok(LONG_RPC_METHODS.has("export_encrypted_backup"));
   assert.equal(core.oldestInFlight(t0 + 30000).method, "add_or_update_transport");
 });
 

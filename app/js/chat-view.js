@@ -3794,6 +3794,15 @@ export class ChatView {
         this._jumpToMessageRef(refBtn.dataset.msgRef);
         return;
       }
+      // #1161: tap a "#C<8hex>" group mention to open that group.
+      const chatRefBtn = e.target.closest("button[data-chat-ref]");
+      if (chatRefBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (Date.now() - (this._swipedAt || 0) < 400) return;
+        this._jumpToChatRef(chatRefBtn.dataset.chatRef);
+        return;
+      }
       // #156: tap a `code` span to copy its text.
       const copyBtn = e.target.closest("button[data-copy-code]");
       if (copyBtn) {
@@ -7586,6 +7595,30 @@ export class ChatView {
       return;
     }
     return this._jumpToMessage(Number(id));
+  }
+
+  // #1161: "#C<8hex>" group mentions resolve across this account's groups
+  // (any group the user is a member of, not just the current chat).
+  async _jumpToChatRef(ref) {
+    const session = this._session;
+    if (!this._isCurrent(session)) return;
+    if (typeof this.core.findChatByRef !== "function") {
+      toast(t("Group not available on this device"));
+      return;
+    }
+    let chatId = null;
+    try {
+      chatId = await this.core.findChatByRef(ref);
+    } catch {
+      chatId = null;
+    }
+    if (!this._isCurrent(session)) return;
+    if (!(Number(chatId) > 0)) {
+      toast(t("Group not available on this device"));
+      return;
+    }
+    if (Number(this.chat?.id) === Number(chatId)) return;
+    await this.onOpenChat?.(Number(chatId));
   }
 
   // #924: copy "#V<8hex>" for this message, computed by core from its

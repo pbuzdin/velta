@@ -4,6 +4,7 @@
 // to run against the real core.
 
 import { pageBounds } from "./format.js";
+import { normalizeChatRef } from "./chat-refs.js";
 import { qrSvg } from "./qr-encode.js";
 import { VELTA_WELCOME } from "./velta-strings.js";
 
@@ -16,6 +17,14 @@ export function mockFingerprint(addr) {
     out += h.toString(16).toUpperCase().padStart(8, "0");
   }
   return out.slice(0, 40);
+}
+
+// #1161: same formula as core's chat_ref_hex (first 4 bytes of
+// SHA-256("velta-chat-ref:" + grpid)) via WebCrypto.
+export async function mockChatRefHex(grpid) {
+  if (!grpid) return "";
+  const buf = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode("velta-chat-ref:" + grpid));
+  return [...new Uint8Array(buf)].slice(0, 4).map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
 const CONTACTS = [
@@ -160,6 +169,10 @@ export class MockCore extends EventTarget {
       // A 1:1 bot chat so the #57 "Bots" category has a demo entry.
       mk({ id: 22, name: "Delta Bot", contactId: 7, muted: true }),
     ];
+
+    for (const chat of this.chats) {
+      if (chat.kind === "group") chat.grpid = "mock-grpid-" + chat.id;
+    }
 
     // Per-chat message history. Chat 15 gets a huge history to showcase
     // the virtual scroller; others get a couple of screens worth.
@@ -632,6 +645,22 @@ export class MockCore extends EventTarget {
       avatarColor: this._chatColor(c),
       avatar: c.avatar || this._contactAvatar(c),
     };
+  }
+
+  // #1161: mock counterparts of get_chat_ref / find_chat_by_ref.
+  async getChatRef(chatId) {
+    const c = this.chats.find(x => x.id === chatId && x.kind === "group" && !x.blocked);
+    return c ? mockChatRefHex(c.grpid) : "";
+  }
+
+  async findChatByRef(ref) {
+    const want = normalizeChatRef(ref);
+    if (!want) return null;
+    for (const c of this.chats) {
+      if (c.kind !== "group" || c.blocked || !c.grpid) continue;
+      if ((await mockChatRefHex(c.grpid)) === want) return c.id;
+    }
+    return null;
   }
 
   // Demo group membership — deterministic per chat (self is always a member)
