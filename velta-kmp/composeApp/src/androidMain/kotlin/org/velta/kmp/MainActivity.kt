@@ -505,7 +505,7 @@ class MainActivity : FragmentActivity() {
         intent.action = null
         val items = ArrayList<org.velta.kmp.ui.ShareItem>()
         when (val routed = text?.let { org.velta.kmp.ui.classifySharedText(it) }) {
-            is org.velta.kmp.ui.SharedText.Link -> model.onQrScanned(routed.link)
+            is org.velta.kmp.ui.SharedText.Link -> model.onQrScanned(routed.link, external = true)
             is org.velta.kmp.ui.SharedText.Text -> items += org.velta.kmp.ui.ShareItem(text = routed.text)
             else -> Unit
         }
@@ -542,7 +542,7 @@ class MainActivity : FragmentActivity() {
         if (intent?.action != Intent.ACTION_VIEW) return
         val link = intent.dataString ?: return
         intent.data = null
-        model.onQrScanned(link)
+        model.onQrScanned(link, external = true)
     }
 
     /** A notification tap carries the account + chat; the model switches
