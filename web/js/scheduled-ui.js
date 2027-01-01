@@ -1,191 +1,20 @@
-// Scheduled messages UI: "Send later" sheet (presets + datetime-local),
-// the per-chat list and the global list. Logic lives in scheduled.js.
-import { showModal, confirmModal, toast } from "./ui.js";
-import { escapeHtml } from "./components.js";
-import { ICON } from "./icons.js";
-import { t, currentLang } from "./i18n.js";
-import { PRESETS, presetTime, toLocalInput, fromLocalInput, itemsFor } from "./scheduled.js";
-
-const PRESET_LABEL = { hour: "In 1 hour", tonight: "Tonight", tomorrow: "Tomorrow morning", monday: "Monday morning" };
-
-const fmtCache = new Map();
-function fmt(ms, withDay = true) {
-  const key = currentLang() + withDay;
-  let f = fmtCache.get(key);
-  if (!f) {
-    f = new Intl.DateTimeFormat(currentLang(), withDay
-      ? { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }
-      : { hour: "2-digit", minute: "2-digit" });
-    fmtCache.set(key, f);
-  }
-  return f.format(new Date(ms));
-}
-export const formatDue = ms => fmt(ms, true);
-
-function tzName() {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; }
-}
-
-/** "Send later" sheet. Resolves the chosen UTC ms, or null. `initial`
- *  pre-fills the picker (Edit time). `browserOnly` adds the PWA note. */
-export function pickSendTime({ title = t("Send later"), initial = null, browserOnly = false, now = Date.now() } = {}) {
-  return new Promise(resolve => {
-    let done = false;
-    const finish = v => { if (!done) { done = true; resolve(v); } };
-    const body = document.createElement("div");
-    body.className = "sched-pick";
-    const presets = PRESETS.map(k => [k, presetTime(k, now)]).filter(([, v]) => v != null);
-    const minVal = toLocalInput(now + 60_000);
-    const startVal = toLocalInput(initial && initial > now ? initial : (presets[0]?.[1] ?? now + 3_600_000));
-    body.innerHTML = `
-      <div class="sched-presets" role="group" aria-label="${escapeHtml(t("Quick choices"))}">
-        ${presets.map(([k, v]) => `<button type="button" class="ctx-item sched-preset" data-at="${v}">${ICON.clock}<span class="sched-preset-l">${escapeHtml(t(PRESET_LABEL[k]))}</span><span class="sched-preset-t">${escapeHtml(fmt(v, k !== "hour"))}</span></button>`).join("")}
+import{showModal as y,confirmModal as T,toast as v}from"./ui.js";import{escapeHtml as l}from"./components.js";import{ICON as C}from"./icons.js";import{t,currentLang as L}from"./i18n.js";import{PRESETS as A,presetTime as D,toLocalInput as S,fromLocalInput as M,itemsFor as I}from"./scheduled.js";const _={hour:"In 1 hour",tonight:"Tonight",tomorrow:"Tomorrow morning",monday:"Monday morning"},k=new Map;function N(e,o=!0){const a=L()+o;let s=k.get(a);return s||(s=new Intl.DateTimeFormat(L(),o?{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}:{hour:"2-digit",minute:"2-digit"}),k.set(a,s)),s.format(new Date(e))}export const formatDue=e=>N(e,!0);function q(){try{return Intl.DateTimeFormat().resolvedOptions().timeZone||""}catch{return""}}export function pickSendTime({title:e=t("Send later"),initial:o=null,browserOnly:a=!1,now:s=Date.now()}={}){return new Promise(r=>{let i=!1;const c=d=>{i||(i=!0,r(d))},n=document.createElement("div");n.className="sched-pick";const u=A.map(d=>[d,D(d,s)]).filter(([,d])=>d!=null),x=S(s+6e4),f=S(o&&o>s?o:u[0]?.[1]??s+36e5);n.innerHTML=`
+      <div class="sched-presets" role="group" aria-label="${l(t("Quick choices"))}">
+        ${u.map(([d,$])=>`<button type="button" class="ctx-item sched-preset" data-at="${$}">${C.clock}<span class="sched-preset-l">${l(t(_[d]))}</span><span class="sched-preset-t">${l(N($,d!=="hour"))}</span></button>`).join("")}
       </div>
-      <label class="sched-custom-l" for="sched-dt">${escapeHtml(t("Pick date and time"))}</label>
-      <input id="sched-dt" class="sched-dt" type="datetime-local" min="${minVal}" value="${startVal}" required>
-      <p class="sched-hint">${escapeHtml(t("Your time zone: {tz}", { tz: tzName() }))}</p>
-      ${browserOnly ? `<p class="sched-hint">${escapeHtml(t("In the browser, scheduled messages are sent only while Velta is open."))}</p>` : ""}
-      <p class="sched-err" role="alert" hidden></p>`;
-    const foot = document.createElement("div");
-    const cancel = document.createElement("button");
-    cancel.type = "button"; cancel.className = "btn-text"; cancel.textContent = t("Cancel");
-    const ok = document.createElement("button");
-    ok.type = "submit"; ok.className = "btn-text"; ok.textContent = t("Schedule");
-    foot.append(cancel, ok);
-    const { close, form } = showModal({ title, body, foot, compact: true, form: true, onClose: () => finish(null) });
-    const input = body.querySelector("#sched-dt");
-    const err = body.querySelector(".sched-err");
-    for (const b of body.querySelectorAll(".sched-preset")) {
-      b.addEventListener("click", () => { finish(Number(b.dataset.at)); close(); });
-    }
-    cancel.addEventListener("click", close);
-    form.addEventListener("submit", () => {
-      const at = fromLocalInput(input.value);
-      if (at == null || at <= Date.now()) {
-        err.textContent = t("Pick a time in the future");
-        err.hidden = false;
-        input.focus();
-        return;
-      }
-      finish(at);
-      close();
-    });
-    (initial ? input : body.querySelector(".sched-preset") || input).focus();
-  });
-}
-
-function editText(item) {
-  return new Promise(resolve => {
-    let done = false;
-    const finish = v => { if (!done) { done = true; resolve(v); } };
-    const body = document.createElement("div");
-    body.innerHTML = `<label class="sched-custom-l" for="sched-text">${escapeHtml(t("Message"))}</label><textarea id="sched-text" class="sched-text" rows="5"></textarea>`;
-    const ta = body.querySelector("textarea");
-    ta.value = item.text;
-    const foot = document.createElement("div");
-    const cancel = document.createElement("button");
-    cancel.type = "button"; cancel.className = "btn-text"; cancel.textContent = t("Cancel");
-    const ok = document.createElement("button");
-    ok.type = "button"; ok.className = "btn-text"; ok.textContent = t("Save");
-    foot.append(cancel, ok);
-    const { close } = showModal({ title: "Edit scheduled message", body, foot, compact: true, onClose: () => finish(null) });
-    cancel.addEventListener("click", close);
-    ok.addEventListener("click", () => { const v = ta.value.trim(); if (v) { finish(v); close(); } });
-    ta.focus();
-  });
-}
-
-function statusLine(it) {
-  if (it.status === "sending") return t("Sending…");
-  if (it.status === "error") {
-    return it.uncertain
-      ? t("Not sure it was sent: {error}", { error: t(it.error || "") })
-      : t("Failed, will retry: {error}", { error: t(it.error || "") });
-  }
-  return t("Scheduled for {time}", { time: formatDue(it.dueAt) });
-}
-
-/** Render the list into `root`. Exported for tests. */
-export function renderScheduledList(root, items, { chatName = null } = {}) {
-  if (!items.length) {
-    root.innerHTML = `<p class="sched-empty">${escapeHtml(t("No scheduled messages"))}</p>`;
-    return;
-  }
-  root.innerHTML = `<ul class="sched-list">${items.map(it => `
-    <li class="sched-row${it.status === "error" ? " sched-row-err" : ""}" data-id="${escapeHtml(it.id)}">
-      ${chatName ? `<div class="sched-chat">${escapeHtml(chatName(it) || "")}</div>` : ""}
-      <div class="sched-when">${ICON.clock}<span>${escapeHtml(statusLine(it))}</span></div>
-      <div class="sched-body">${escapeHtml(it.text)}</div>
+      <label class="sched-custom-l" for="sched-dt">${l(t("Pick date and time"))}</label>
+      <input id="sched-dt" class="sched-dt" type="datetime-local" min="${x}" value="${f}" required>
+      <p class="sched-hint">${l(t("Your time zone: {tz}",{tz:q()}))}</p>
+      ${a?`<p class="sched-hint">${l(t("In the browser, scheduled messages are sent only while Velta is open."))}</p>`:""}
+      <p class="sched-err" role="alert" hidden></p>`;const h=document.createElement("div"),g=document.createElement("button");g.type="button",g.className="btn-text",g.textContent=t("Cancel");const p=document.createElement("button");p.type="submit",p.className="btn-text",p.textContent=t("Schedule"),h.append(g,p);const{close:w,form:b}=y({title:e,body:n,foot:h,compact:!0,form:!0,onClose:()=>c(null)}),m=n.querySelector("#sched-dt"),E=n.querySelector(".sched-err");for(const d of n.querySelectorAll(".sched-preset"))d.addEventListener("click",()=>{c(Number(d.dataset.at)),w()});g.addEventListener("click",w),b.addEventListener("submit",()=>{const d=M(m.value);if(d==null||d<=Date.now()){E.textContent=t("Pick a time in the future"),E.hidden=!1,m.focus();return}c(d),w()}),(o?m:n.querySelector(".sched-preset")||m).focus()})}function P(e){return new Promise(o=>{let a=!1;const s=f=>{a||(a=!0,o(f))},r=document.createElement("div");r.innerHTML=`<label class="sched-custom-l" for="sched-text">${l(t("Message"))}</label><textarea id="sched-text" class="sched-text" rows="5"></textarea>`;const i=r.querySelector("textarea");i.value=e.text;const c=document.createElement("div"),n=document.createElement("button");n.type="button",n.className="btn-text",n.textContent=t("Cancel");const u=document.createElement("button");u.type="button",u.className="btn-text",u.textContent=t("Save"),c.append(n,u);const{close:x}=y({title:"Edit scheduled message",body:r,foot:c,compact:!0,onClose:()=>s(null)});n.addEventListener("click",x),u.addEventListener("click",()=>{const f=i.value.trim();f&&(s(f),x())}),i.focus()})}function z(e){return e.status==="sending"?t("Sending\u2026"):e.status==="error"?e.uncertain?t("Not sure it was sent: {error}",{error:t(e.error||"")}):t("Failed, will retry: {error}",{error:t(e.error||"")}):t("Scheduled for {time}",{time:formatDue(e.dueAt)})}export function renderScheduledList(e,o,{chatName:a=null}={}){if(!o.length){e.innerHTML=`<p class="sched-empty">${l(t("No scheduled messages"))}</p>`;return}e.innerHTML=`<ul class="sched-list">${o.map(s=>`
+    <li class="sched-row${s.status==="error"?" sched-row-err":""}" data-id="${l(s.id)}">
+      ${a?`<div class="sched-chat">${l(a(s)||"")}</div>`:""}
+      <div class="sched-when">${C.clock}<span>${l(z(s))}</span></div>
+      <div class="sched-body">${l(s.text)}</div>
       <div class="sched-acts">
-        <button type="button" class="btn-text" data-act="now"${it.status === "sending" ? " disabled" : ""}>${escapeHtml(t("Send now"))}</button>
-        <button type="button" class="btn-text" data-act="time"${it.status === "sending" ? " disabled" : ""}>${escapeHtml(t("Edit time"))}</button>
-        <button type="button" class="btn-text" data-act="text"${it.status === "sending" ? " disabled" : ""}>${escapeHtml(t("Edit text"))}</button>
-        <button type="button" class="btn-text sched-del" data-act="del"${it.status === "sending" ? " disabled" : ""}>${escapeHtml(t("Delete"))}</button>
+        <button type="button" class="btn-text" data-act="now"${s.status==="sending"?" disabled":""}>${l(t("Send now"))}</button>
+        <button type="button" class="btn-text" data-act="time"${s.status==="sending"?" disabled":""}>${l(t("Edit time"))}</button>
+        <button type="button" class="btn-text" data-act="text"${s.status==="sending"?" disabled":""}>${l(t("Edit text"))}</button>
+        <button type="button" class="btn-text sched-del" data-act="del"${s.status==="sending"?" disabled":""}>${l(t("Delete"))}</button>
       </div>
-    </li>`).join("")}</ul>`;
-}
-
-/** Per-chat (accountId + chatId) or global (chatId null) list modal. */
-export function openScheduledList({ runner, accountId, chatId = null, chatName = null, browserOnly = false, title = t("Scheduled messages") }) {
-  const body = document.createElement("div");
-  body.className = "sched-sheet";
-  const list = document.createElement("div");
-  body.append(list);
-  if (browserOnly) {
-    const p = document.createElement("p");
-    p.className = "sched-hint";
-    p.textContent = t("In the browser, scheduled messages are sent only while Velta is open.");
-    body.append(p);
-  }
-  const draw = () => renderScheduledList(list, itemsFor(runner.doc, accountId, chatId), { chatName: chatId == null ? chatName : null });
-  let open = true;
-  const prev = runner.onChange;
-  runner.onChange = doc => { prev(doc); if (open) draw(); };
-  showModal({ title, body, onClose: () => { open = false; runner.onChange = prev; } });
-  draw();
-  list.addEventListener("click", async e => {
-    const btn = e.target.closest("button[data-act]");
-    const id = btn?.closest("[data-id]")?.dataset.id;
-    const it = id && runner.doc.items.find(x => x.id === id);
-    if (!it) return;
-    const act = btn.dataset.act;
-    if (act === "now") {
-      if (await runner.op({ op: "update", id, dueAt: Date.now() })) runner.run(true);
-    } else if (act === "time") {
-      const at = await pickSendTime({ title: t("Edit time"), initial: it.dueAt, browserOnly });
-      if (at != null && !(await runner.op({ op: "update", id, dueAt: at }))) toast(t("Can't change it while it is being sent"));
-    } else if (act === "text") {
-      const v = await editText(it);
-      if (v != null && !(await runner.op({ op: "update", id, text: v }))) toast(t("Can't change it while it is being sent"));
-    } else if (act === "del") {
-      if (await confirmModal(t("Delete scheduled message?"), t("It will not be sent."), t("Delete"))) {
-        if (!(await runner.op({ op: "remove", id }))) toast(t("Can't change it while it is being sent"));
-      }
-    }
-    // A nested modal replaced this one; reopen the list when it closed.
-    if ((act === "time" || act === "text" || act === "del") && !open) {
-      openScheduledList({ runner, accountId, chatId, chatName, browserOnly, title });
-    }
-  });
-}
-
-/** One-time Android prompt: exact alarms are optional. */
-export async function maybeAskExactAlarm(invoke, storage = globalThis.localStorage) {
-  const KEY = "velta-sched-exact-asked";
-  try {
-    if (storage.getItem(KEY)) return;
-    const st = await invoke("scheduled_exact_status");
-    if (st?.exact) return;
-    storage.setItem(KEY, "1");
-  } catch { return; }
-  const body = `<p class="sched-hint" style="font-size:15px">${escapeHtml(t("Optional: allow “Alarms & reminders” so scheduled messages go out on time. Without it, Android may send them about 10–15 minutes late while the phone is idle."))}</p>`;
-  const foot = document.createElement("div");
-  const later = document.createElement("button");
-  later.type = "button"; later.className = "btn-text"; later.textContent = t("Not now");
-  const open = document.createElement("button");
-  open.type = "button"; open.className = "btn-text"; open.textContent = t("Open settings");
-  foot.append(later, open);
-  const { close } = showModal({ title: "Exact timing", body, foot, compact: true });
-  later.addEventListener("click", close);
-  open.addEventListener("click", () => { close(); invoke("scheduled_exact_request").catch(() => {}); });
-}
+    </li>`).join("")}</ul>`}export function openScheduledList({runner:e,accountId:o,chatId:a=null,chatName:s=null,browserOnly:r=!1,title:i=t("Scheduled messages")}){const c=document.createElement("div");c.className="sched-sheet";const n=document.createElement("div");if(c.append(n),r){const h=document.createElement("p");h.className="sched-hint",h.textContent=t("In the browser, scheduled messages are sent only while Velta is open."),c.append(h)}const u=()=>renderScheduledList(n,I(e.doc,o,a),{chatName:a==null?s:null});let x=!0;const f=e.onChange;e.onChange=h=>{f(h),x&&u()},y({title:i,body:c,onClose:()=>{x=!1,e.onChange=f}}),u(),n.addEventListener("click",async h=>{const g=h.target.closest("button[data-act]"),p=g?.closest("[data-id]")?.dataset.id,w=p&&e.doc.items.find(m=>m.id===p);if(!w)return;const b=g.dataset.act;if(b==="now")await e.op({op:"update",id:p,dueAt:Date.now()})&&e.run(!0);else if(b==="time"){const m=await pickSendTime({title:t("Edit time"),initial:w.dueAt,browserOnly:r});m!=null&&!await e.op({op:"update",id:p,dueAt:m})&&v(t("Can't change it while it is being sent"))}else if(b==="text"){const m=await P(w);m!=null&&!await e.op({op:"update",id:p,text:m})&&v(t("Can't change it while it is being sent"))}else b==="del"&&await T(t("Delete scheduled message?"),t("It will not be sent."),t("Delete"))&&(await e.op({op:"remove",id:p})||v(t("Can't change it while it is being sent")));(b==="time"||b==="text"||b==="del")&&!x&&openScheduledList({runner:e,accountId:o,chatId:a,chatName:s,browserOnly:r,title:i})})}export async function maybeAskExactAlarm(e,o=globalThis.localStorage){const a="velta-sched-exact-asked";try{if(o.getItem(a)||(await e("scheduled_exact_status"))?.exact)return;o.setItem(a,"1")}catch{return}const s=`<p class="sched-hint" style="font-size:15px">${l(t("Optional: allow \u201CAlarms & reminders\u201D so scheduled messages go out on time. Without it, Android may send them about 10\u201315 minutes late while the phone is idle."))}</p>`,r=document.createElement("div"),i=document.createElement("button");i.type="button",i.className="btn-text",i.textContent=t("Not now");const c=document.createElement("button");c.type="button",c.className="btn-text",c.textContent=t("Open settings"),r.append(i,c);const{close:n}=y({title:"Exact timing",body:s,foot:r,compact:!0});i.addEventListener("click",n),c.addEventListener("click",()=>{n(),e("scheduled_exact_request").catch(()=>{})})}

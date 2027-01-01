@@ -1,0 +1,1 @@
+export function normalizeRelayProbe(e){if(typeof e=="boolean")return{ok:e,health:null,updatedAt:null};if(!e||typeof e!="object")return{ok:!1,health:null,updatedAt:null};const t=!!e.reachable,l=e.health==="ok"||e.health==="degraded"?e.health:null,u=e.updated_at!=null&&Number.isFinite(Number(e.updated_at))?Number(e.updated_at):null;return{ok:t,health:t?l:null,updatedAt:t?u:null}}

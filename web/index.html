@@ -16,7 +16,7 @@
 <!-- CSP for the browser/PWA path (no Tauri header there). Keep in sync with
      velta-app/src-tauri/tauri.conf.json "security.csp" — the Tauri-only
      scheme tokens (ipc:, asset:, …) are inert in a plain browser. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-8g+JKwDwKdYL2n4VrSU5f2pYq799ckvbz9HvJpfpNF8=' 'wasm-unsafe-eval'; connect-src 'self' wss: ipc: http://ipc.localhost http://127.0.0.1:* http://blobfile.localhost blobfile: https: wss:; frame-src 'self' https: http://webxdc.localhost webxdc: http://127.0.0.1:* http://blobfile.localhost blobfile:; img-src 'self' data: blob: file: asset: blobfile: http://blobfile.localhost http://asset.localhost http://127.0.0.1:* http://webxdc.localhost; media-src 'self' blob: asset: blobfile: http://blobfile.localhost http://asset.localhost http://127.0.0.1:*; style-src 'self' 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-8g+JKwDwKdYL2n4VrSU5f2pYq799ckvbz9HvJpfpNF8=' 'wasm-unsafe-eval'; connect-src 'self' wss: ipc: http://ipc.localhost http://127.0.0.1:* http://blobfile.localhost blobfile: https: wss: ws://127.0.0.1:* ws://localhost:* ws://[::1]:*; frame-src 'self' https: http://webxdc.localhost webxdc: http://127.0.0.1:* http://blobfile.localhost blobfile:; img-src 'self' data: blob: file: asset: blobfile: http://blobfile.localhost http://asset.localhost http://127.0.0.1:* http://webxdc.localhost; media-src 'self' blob: asset: blobfile: http://blobfile.localhost http://asset.localhost http://127.0.0.1:*; style-src 'self' 'unsafe-inline'">
 <script src="js/ui-scale.js"></script>
 <script src="js/chat-appearance.js"></script>
 <script src="js/boot-net.js"></script>
@@ -46,6 +46,7 @@
     </button>
     <div class="relay-zone">
       <div id="relay-line" class="relay-line" data-state="connecting" role="status"></div>
+      <button type="button" id="relay-standby" class="relay-standby-badge" hidden></button>
       <div id="relay-detail" class="relay-detail"></div>
     </div>
     <div id="chat-categories" class="chat-cats" role="toolbar" aria-label="Chat categories" data-i18n-aria="Chat categories" hidden>
@@ -212,10 +213,6 @@
           <label class="diag-switch"><input type="checkbox" data-diag-level="warning" checked> <span aria-hidden="true">⚠️</span> <span data-i18n="Warnings">Warnings</span></label>
           <label class="diag-switch"><input type="checkbox" data-diag-level="info" checked> <span aria-hidden="true">ℹ️</span> <span data-i18n="Info">Info</span></label>
         </div>
-        <button id="btn-diag-copy" class="btn-text" type="button" data-i18n="Copy">Copy</button>
-        <button id="btn-diag-link" class="btn-text" type="button" data-i18n="Copy link">Copy link</button>
-        <label class="diag-switch"><input type="checkbox" id="sw-logging"> <span data-i18n="Logging">Logging</span></label>
-        <label class="diag-switch"><input type="checkbox" id="sw-devtools"> <span data-i18n="DevTools">DevTools</span></label>
         <div class="btn-group" role="group" aria-label="Restart" data-i18n-aria="Restart">
           <span class="btn-group-label" data-i18n="Restart:">Restart:</span>
           <button id="btn-restart-core" class="btn-text" type="button" data-i18n="Core">Core</button>
@@ -224,7 +221,8 @@
       </div>
 
       <!-- One flex row at every width: attach, field, send. Apps, Commands,
-           Send later and Stickers open from the attach menu. -->
+           Send later and Stickers open from the attach menu. The other-relay
+           button stays hidden until an own send has been pending for 20s. -->
       <footer id="main-composer" class="composer">
         <button type="button" id="btn-attach" class="icon-btn" title="Attach" aria-label="Attach" data-i18n-label="Attach">
           <svg data-icon="attach"></svg>
@@ -232,6 +230,9 @@
         <div class="composer-input-wrap">
           <textarea id="composer-input" rows="1" placeholder="Message" aria-label="Message" data-i18n-placeholder="Message" data-i18n-aria="Message" enterkeyhint="send" autocapitalize="sentences" autocomplete="off"></textarea>
         </div>
+        <button type="button" id="btn-other-relay" class="icon-btn" hidden title="Retry with another relay" aria-label="Retry with another relay" data-i18n-label="Retry with another relay">
+          <svg data-icon="wsTransport"></svg>
+        </button>
         <button type="button" id="btn-send" class="icon-btn send-btn" title="Send" aria-label="Send" data-i18n-label="Send">
           <svg data-icon="send"></svg>
         </button>
