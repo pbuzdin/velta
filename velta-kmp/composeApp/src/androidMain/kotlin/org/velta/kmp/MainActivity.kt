@@ -21,6 +21,7 @@ import org.velta.kmp.ui.App
 import org.velta.kmp.ui.AppModel
 import org.velta.kmp.ui.L
 import org.velta.kmp.ui.LockPolicy
+import org.velta.kmp.ui.oemBackgroundSettings
 import java.io.File
 
 /**
@@ -383,6 +384,31 @@ class MainActivity : FragmentActivity() {
                 ),
             )
         }
+        model.openAppDetails = { pkg ->
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${pkg.ifEmpty { packageName }}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            } catch (e: android.content.ActivityNotFoundException) {
+                android.util.Log.w("velta-kmp", "app details unavailable", e)
+            } catch (e: SecurityException) {
+                android.util.Log.w("velta-kmp", "app details blocked", e)
+            }
+        }
+        model.openOemBackgroundSettings = {
+            val opened = oemBackgroundSettings(Build.MANUFACTURER).any { (pkg, cls) ->
+                try {
+                    startActivity(Intent().setClassName(pkg, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                } catch (_: android.content.ActivityNotFoundException) {
+                    false
+                } catch (_: SecurityException) {
+                    false
+                }
+            }
+            if (!opened) model.openAppDetails?.invoke("")
+        }
         model.backgroundCapable = true
         model.deviceMaker = Build.MANUFACTURER ?: ""
         model.pushBridge = org.velta.kmp.push.AndroidPushBridge(applicationContext)
@@ -479,7 +505,7 @@ class MainActivity : FragmentActivity() {
         intent.action = null
         val items = ArrayList<org.velta.kmp.ui.ShareItem>()
         when (val routed = text?.let { org.velta.kmp.ui.classifySharedText(it) }) {
-            is org.velta.kmp.ui.SharedText.Link -> model.onQrScanned(routed.link)
+            is org.velta.kmp.ui.SharedText.Link -> model.onQrScanned(routed.link, external = true)
             is org.velta.kmp.ui.SharedText.Text -> items += org.velta.kmp.ui.ShareItem(text = routed.text)
             else -> Unit
         }
@@ -516,7 +542,7 @@ class MainActivity : FragmentActivity() {
         if (intent?.action != Intent.ACTION_VIEW) return
         val link = intent.dataString ?: return
         intent.data = null
-        model.onQrScanned(link)
+        model.onQrScanned(link, external = true)
     }
 
     /** A notification tap carries the account + chat; the model switches

@@ -29,6 +29,15 @@ interface CorePlatform {
     fun connectHint(): String = "core not available on this platform"
 
     /**
+     * Optional OS link-up hint for relay-pool online gating on platforms
+     * without a network callback (desktop JVM checks non-loopback interfaces).
+     * Null = platform uses its own callback (Android) or supplies no hint.
+     * Link-up only, not internet reachability — matches Android's
+     * `cm.activeNetwork != null` heuristic.
+     */
+    fun poolNetworkAvailableHint(): Boolean? = null
+
+    /**
      * Tear the core down (shim: stop accept loop, close databases; sidecar
      * platforms: nothing — the process ends with its transport). The next
      * [spawnRpcServer] must start fresh.

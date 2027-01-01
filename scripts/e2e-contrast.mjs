@@ -184,10 +184,11 @@ const inviteCards = async page => {
 // incoming and outgoing bubbles, so custom accents are audited on them.
 const chipGallery = async page => {
   await openChat(page, 'Ada Byron')
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
+    const { renderMarkdown } = await import('./js/markdown.js')
     const chips = '<span class="mention" title="Ada">@Ada</span> ' +
       '<span class="mention mention-me" title="Pavel">@Pavel</span> ' +
-      '<button type="button" class="msg-ref" data-msg-ref="3f9a1c02">#V3f9a1c02</button>'
+      renderMarkdown('#V3f9a1c02')
     const html = `Hi ${chips} ping again ${chips}`
     const history = document.createElement('div')
     history.className = 'history'
