@@ -5473,11 +5473,13 @@ pub struct ChatListPage {
     // ---------------------------------------------
 """,
         where='before',
-        text="""    /// Ids plus chat-list items in one call (#799).
+        text="""    /// Ordered ids plus first-screen chat-list items in one call (#799).
     ///
-    /// Same load as `get_chatlist_entries` followed by
-    /// `get_chatlist_items_by_entries`. Incremental callers keep those two
-    /// methods and fetch only the ids that changed.
+    /// `ids` holds all matching chat ids in chatlist order. `items` hydrates only
+    /// the first `CHATLIST_FIRST_SCREEN` entries; callers batch-load subsequent
+    /// rows with `get_chatlist_items_by_entries` (batched SQL per chunk), or fetch
+    /// screens on demand. Incremental callers keep `get_chatlist_entries` and
+    /// `get_chatlist_items_by_entries` and fetch only the ids that changed.
     async fn get_chatlist_page(
         &self,
         account_id: u32,
@@ -5497,19 +5499,8 @@ pub struct ChatListPage {
         for i in 0..list.len() {
             ids.push(list.get_chat_id(i)?.to_u32());
         }
-        let mut items: HashMap<u32, ChatListItemFetchResult> = HashMap::with_capacity(ids.len());
-        for &entry in &ids {
-            items.insert(
-                entry,
-                match get_chat_list_item_by_id(&ctx, entry).await {
-                    Ok(res) => res,
-                    Err(err) => ChatListItemFetchResult::Error {
-                        id: entry,
-                        error: format!("{err:#}"),
-                    },
-                },
-            );
-        }
+        let first: Vec<u32> = ids.iter().copied().take(CHATLIST_FIRST_SCREEN).collect();
+        let items = get_chat_list_items_batch(&ctx, &first).await;
         Ok(ChatListPage { ids, items })
     }
 
@@ -19159,6 +19150,1800 @@ mod velta_io_apply_tests {
         Ok(())
     }
 }""",
+    ),
+    dict(
+        id='#799 chat batch load (chat.rs)',
+        file='core/src/chat.rs',
+        applied='pub(crate) async fn load_many_from_db(',
+        anchor=r"""    pub async fn load_from_db(context: &Context, chat_id: ChatId) -> Result<Self> {
+        let mut chat = context
+            .sql
+            .query_row(
+                "SELECT c.type, c.name, c.grpid, c.param, c.archived,
+                    c.blocked, c.locations_send_until, c.muted_until
+             FROM chats c
+             WHERE c.id=?;",
+                (chat_id,),
+                |row| {
+                    let c = Chat {
+                        id: chat_id,
+                        typ: row.get(0)?,
+                        name: row.get::<_, String>(1)?,
+                        grpid: row.get::<_, String>(2)?,
+                        param: row.get::<_, String>(3)?.parse().unwrap_or_default(),
+                        visibility: row.get(4)?,
+                        blocked: row.get::<_, Option<_>>(5)?.unwrap_or_default(),
+                        is_sending_locations: row.get(6)?,
+                        mute_duration: row.get(7)?,
+                    };
+                    Ok(c)
+                },
+            )
+            .await
+            .context(format!("Failed loading chat {chat_id} from database"))?;
+
+        if chat.id.is_archived_link() {
+            chat.name = stock_str::archived_chats(context);
+        } else {
+            if chat.typ == Chattype::Single && chat.name.is_empty() {
+                // chat.name is set to contact.display_name on changes,
+                // however, if things went wrong somehow, we do this here explicitly.
+                let mut chat_name = "Err [Name not found]".to_owned();
+                match get_chat_contacts(context, chat.id).await {
+                    Ok(contacts) => {
+                        if let Some(contact_id) = contacts.first()
+                            && let Ok(contact) = Contact::get_by_id(context, *contact_id).await
+                        {
+                            contact.get_display_name().clone_into(&mut chat_name);
+                        }
+                    }
+                    Err(err) => {
+                        error!(
+                            context,
+                            "Failed to load contacts for {}: {:#}.", chat.id, err
+                        );
+                    }
+                }
+                chat.name = chat_name;
+            }
+            if chat.param.exists(Param::Selftalk) {
+                chat.name = stock_str::saved_messages(context);
+            } else if chat.param.exists(Param::Devicetalk) {
+                chat.name = stock_str::device_messages(context);
+            }
+        }
+
+        Ok(chat)
+    }
+
+""",
+        where='replace',
+        text=r"""    pub async fn load_from_db(context: &Context, chat_id: ChatId) -> Result<Self> {
+        let sql = format!("{}WHERE c.id=?;", Self::DB_SELECT_FROM);
+        let mut chat = context
+            .sql
+            .query_row(&sql, (chat_id,), Self::from_db_row)
+            .await
+            .context(format!("Failed loading chat {chat_id} from database"))?;
+        Self::post_load_from_db(context, &mut chat).await;
+        Ok(chat)
+    }
+
+    const DB_SELECT_FROM: &str = "SELECT c.type, c.name, c.grpid, c.param, c.archived,
+                    c.blocked, c.locations_send_until, c.muted_until, c.id
+             FROM chats c
+             ";
+
+    fn from_db_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Chat {
+            id: row.get(8)?,
+            typ: row.get(0)?,
+            name: row.get::<_, String>(1)?,
+            grpid: row.get::<_, String>(2)?,
+            param: row.get::<_, String>(3)?.parse().unwrap_or_default(),
+            visibility: row.get(4)?,
+            blocked: row.get::<_, Option<_>>(5)?.unwrap_or_default(),
+            is_sending_locations: row.get(6)?,
+            mute_duration: row.get(7)?,
+        })
+    }
+
+    async fn post_load_from_db(context: &Context, chat: &mut Self) {
+        if chat.id.is_archived_link() {
+            chat.name = stock_str::archived_chats(context);
+        } else {
+            if chat.typ == Chattype::Single && chat.name.is_empty() {
+                // chat.name is set to contact.display_name on changes,
+                // however, if things went wrong somehow, we do this here explicitly.
+                let mut chat_name = "Err [Name not found]".to_owned();
+                match get_chat_contacts(context, chat.id).await {
+                    Ok(contacts) => {
+                        if let Some(contact_id) = contacts.first()
+                            && let Ok(contact) = Contact::get_by_id(context, *contact_id).await
+                        {
+                            contact.get_display_name().clone_into(&mut chat_name);
+                        }
+                    }
+                    Err(err) => {
+                        error!(
+                            context,
+                            "Failed to load contacts for {}: {:#}.", chat.id, err
+                        );
+                    }
+                }
+                chat.name = chat_name;
+            }
+            if chat.param.exists(Param::Selftalk) {
+                chat.name = stock_str::saved_messages(context);
+            } else if chat.param.exists(Param::Devicetalk) {
+                chat.name = stock_str::device_messages(context);
+            }
+        }
+    }
+
+    /// Loads several chats with one query per chunk; missing ids are omitted.
+    pub(crate) async fn load_many_from_db(
+        context: &Context,
+        chat_ids: &[ChatId],
+    ) -> Result<HashMap<ChatId, Self>> {
+        let mut out = HashMap::new();
+        for chunk in chat_ids.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let sql = format!("{}WHERE c.id IN ({marks})", Self::DB_SELECT_FROM);
+            let mut chats: Vec<Chat> = context
+                .sql
+                .query_map_vec(
+                    &sql,
+                    rusqlite::params_from_iter(chunk.iter().copied()),
+                    |row| Ok(Self::from_db_row(row)?),
+                )
+                .await?;
+            for chat in &mut chats {
+                Self::post_load_from_db(context, chat).await;
+            }
+            for chat in chats {
+                out.insert(chat.id, chat);
+            }
+        }
+        Ok(out)
+    }
+
+""",
+    ),
+    dict(
+        id='#799 message batch load (message.rs)',
+        file='core/src/message.rs',
+        applied='pub(crate) async fn load_many_from_db(',
+        anchor=r"""    pub async fn load_from_db_optional(context: &Context, id: MsgId) -> Result<Option<Message>> {
+        ensure!(
+            !id.is_special(),
+            "Can not load special message ID {id} from DB"
+        );
+        let mut msg = context
+            .sql
+            .query_row_optional(
+                "SELECT
+                    m.id AS id,
+                    rfc724_mid AS rfc724mid,
+                    pre_rfc724_mid AS pre_rfc724mid,
+                    m.mime_in_reply_to AS mime_in_reply_to,
+                    m.chat_id AS chat_id,
+                    m.from_id AS from_id,
+                    m.to_id AS to_id,
+                    m.timestamp AS timestamp,
+                    m.timestamp_sent AS timestamp_sent,
+                    m.timestamp_rcvd AS timestamp_rcvd,
+                    m.ephemeral_timer AS ephemeral_timer,
+                    m.ephemeral_timestamp AS ephemeral_timestamp,
+                    m.type AS type,
+                    m.state AS state,
+                    mdns.msg_id AS mdn_msg_id,
+                    m.download_state AS download_state,
+                    m.error AS error,
+                    m.starred AS original_msg_id,
+                    m.pinned AS pinned,
+                    m.mime_modified AS mime_modified,
+                    m.txt AS txt,
+                    m.subject AS subject,
+                    m.param AS param,
+                    m.hidden AS hidden,
+                    m.location_id AS location,
+                    c.archived AS visibility,
+                    c.blocked AS blocked
+                 FROM msgs m
+                 LEFT JOIN chats c ON c.id=m.chat_id
+                 LEFT JOIN msgs_mdns mdns ON mdns.msg_id=m.id
+                 WHERE m.id=? AND chat_id!=3 -- ChatId::TRASH
+                 LIMIT 1",
+                (id,),
+                |row| {
+                    let state: MessageState = row.get("state")?;
+                    let mdn_msg_id: Option<MsgId> = row.get("mdn_msg_id")?;
+                    let text = match row.get_ref("txt")? {
+                        rusqlite::types::ValueRef::Text(buf) => {
+                            match String::from_utf8(buf.to_vec()) {
+                                Ok(t) => t,
+                                Err(_) => {
+                                    warn!(
+                                        context,
+                                        concat!(
+                                            "dc_msg_load_from_db: could not get ",
+                                            "text column as non-lossy utf8 id {}"
+                                        ),
+                                        id
+                                    );
+                                    String::from_utf8_lossy(buf).into_owned()
+                                }
+                            }
+                        }
+                        _ => String::new(),
+                    };
+                    let msg = Message {
+                        id: row.get("id")?,
+                        rfc724_mid: row.get::<_, String>("rfc724mid")?,
+                        pre_rfc724_mid: row.get::<_, String>("pre_rfc724mid")?,
+                        in_reply_to: row
+                            .get::<_, Option<String>>("mime_in_reply_to")?
+                            .and_then(|in_reply_to| parse_message_id(&in_reply_to).ok()),
+                        chat_id: row.get("chat_id")?,
+                        from_id: row.get("from_id")?,
+                        to_id: row.get("to_id")?,
+                        timestamp_sort: row.get("timestamp")?,
+                        timestamp_sent: row.get("timestamp_sent")?,
+                        timestamp_rcvd: row.get("timestamp_rcvd")?,
+                        ephemeral_timer: row.get("ephemeral_timer")?,
+                        ephemeral_timestamp: row.get("ephemeral_timestamp")?,
+                        viewtype: row.get("type").unwrap_or_default(),
+                        state: state.with_mdns(mdn_msg_id.is_some()),
+                        download_state: row.get("download_state")?,
+                        error: Some(row.get::<_, String>("error")?)
+                            .filter(|error| !error.is_empty()),
+                        original_msg_id: row.get("original_msg_id")?,
+                        pinned: row.get("pinned")?,
+                        mime_modified: row.get("mime_modified")?,
+                        text,
+                        truncated_text: None,
+                        additional_text: String::new(),
+                        subject: row.get("subject")?,
+                        param: row.get::<_, String>("param")?.parse().unwrap_or_default(),
+                        hidden: row.get("hidden")?,
+                        location_id: row.get("location")?,
+                        chat_visibility: row.get::<_, Option<_>>("visibility")?.unwrap_or_default(),
+                        chat_blocked: row
+                            .get::<_, Option<Blocked>>("blocked")?
+                            .unwrap_or_default(),
+                    };
+                    Ok(msg)
+                },
+            )
+            .await
+            .with_context(|| format!("failed to load message {id} from the database"))?;
+
+        if let Some(msg) = &mut msg {
+            // Don't truncate drafts, so that the user can edit the full text.
+            // Don't truncate outgoing edited messages, since truncating them
+            // would mean that they are not editable anymore.
+            if msg.state != MessageState::OutDraft
+                && !(msg.is_edited() && msg.from_id == ContactId::SELF)
+            {
+                let (truncated_text, was_truncated) =
+                    truncate_msg_text(context, msg.text.clone()).await?;
+                if was_truncated {
+                    msg.truncated_text = Some(truncated_text);
+                }
+            }
+
+            msg.additional_text =
+                Self::get_additional_text(context, msg.download_state, &msg.param);
+        }
+
+        Ok(msg)
+    }
+
+""",
+        where='replace',
+        text=r"""    pub async fn load_from_db_optional(context: &Context, id: MsgId) -> Result<Option<Message>> {
+        ensure!(
+            !id.is_special(),
+            "Can not load special message ID {id} from DB"
+        );
+        let sql = format!(
+            "{}WHERE m.id=? AND chat_id!=3 -- ChatId::TRASH\n                 LIMIT 1",
+            Self::DB_SELECT_FROM
+        );
+        let mut msg = context
+            .sql
+            .query_row_optional(&sql, (id,), |row| Self::from_db_row(context, row))
+            .await
+            .with_context(|| format!("failed to load message {id} from the database"))?;
+
+        if let Some(msg) = &mut msg {
+            Self::post_load_from_db(context, msg).await?;
+        }
+
+        Ok(msg)
+    }
+
+    const DB_SELECT_FROM: &str = "SELECT
+                    m.id AS id,
+                    rfc724_mid AS rfc724mid,
+                    pre_rfc724_mid AS pre_rfc724mid,
+                    m.mime_in_reply_to AS mime_in_reply_to,
+                    m.chat_id AS chat_id,
+                    m.from_id AS from_id,
+                    m.to_id AS to_id,
+                    m.timestamp AS timestamp,
+                    m.timestamp_sent AS timestamp_sent,
+                    m.timestamp_rcvd AS timestamp_rcvd,
+                    m.ephemeral_timer AS ephemeral_timer,
+                    m.ephemeral_timestamp AS ephemeral_timestamp,
+                    m.type AS type,
+                    m.state AS state,
+                    mdns.msg_id AS mdn_msg_id,
+                    m.download_state AS download_state,
+                    m.error AS error,
+                    m.starred AS original_msg_id,
+                    m.pinned AS pinned,
+                    m.mime_modified AS mime_modified,
+                    m.txt AS txt,
+                    m.subject AS subject,
+                    m.param AS param,
+                    m.hidden AS hidden,
+                    m.location_id AS location,
+                    c.archived AS visibility,
+                    c.blocked AS blocked
+                 FROM msgs m
+                 LEFT JOIN chats c ON c.id=m.chat_id
+                 LEFT JOIN msgs_mdns mdns ON mdns.msg_id=m.id
+                 ";
+
+    fn from_db_row(context: &Context, row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        let id: MsgId = row.get("id")?;
+        let state: MessageState = row.get("state")?;
+        let mdn_msg_id: Option<MsgId> = row.get("mdn_msg_id")?;
+        let text = match row.get_ref("txt")? {
+            rusqlite::types::ValueRef::Text(buf) => match String::from_utf8(buf.to_vec()) {
+                Ok(t) => t,
+                Err(_) => {
+                    warn!(
+                        context,
+                        concat!(
+                            "dc_msg_load_from_db: could not get ",
+                            "text column as non-lossy utf8 id {}"
+                        ),
+                        id
+                    );
+                    String::from_utf8_lossy(buf).into_owned()
+                }
+            },
+            _ => String::new(),
+        };
+        Ok(Message {
+            id,
+            rfc724_mid: row.get::<_, String>("rfc724mid")?,
+            pre_rfc724_mid: row.get::<_, String>("pre_rfc724mid")?,
+            in_reply_to: row
+                .get::<_, Option<String>>("mime_in_reply_to")?
+                .and_then(|in_reply_to| parse_message_id(&in_reply_to).ok()),
+            chat_id: row.get("chat_id")?,
+            from_id: row.get("from_id")?,
+            to_id: row.get("to_id")?,
+            timestamp_sort: row.get("timestamp")?,
+            timestamp_sent: row.get("timestamp_sent")?,
+            timestamp_rcvd: row.get("timestamp_rcvd")?,
+            ephemeral_timer: row.get("ephemeral_timer")?,
+            ephemeral_timestamp: row.get("ephemeral_timestamp")?,
+            viewtype: row.get("type").unwrap_or_default(),
+            state: state.with_mdns(mdn_msg_id.is_some()),
+            download_state: row.get("download_state")?,
+            error: Some(row.get::<_, String>("error")?).filter(|error| !error.is_empty()),
+            original_msg_id: row.get("original_msg_id")?,
+            pinned: row.get("pinned")?,
+            mime_modified: row.get("mime_modified")?,
+            text,
+            truncated_text: None,
+            additional_text: String::new(),
+            subject: row.get("subject")?,
+            param: row.get::<_, String>("param")?.parse().unwrap_or_default(),
+            hidden: row.get("hidden")?,
+            location_id: row.get("location")?,
+            chat_visibility: row.get::<_, Option<_>>("visibility")?.unwrap_or_default(),
+            chat_blocked: row
+                .get::<_, Option<Blocked>>("blocked")?
+                .unwrap_or_default(),
+        })
+    }
+
+    async fn post_load_from_db(context: &Context, msg: &mut Self) -> Result<()> {
+        // Don't truncate drafts, so that the user can edit the full text.
+        // Don't truncate outgoing edited messages, since truncating them
+        // would mean that they are not editable anymore.
+        if msg.state != MessageState::OutDraft
+            && !(msg.is_edited() && msg.from_id == ContactId::SELF)
+        {
+            let (truncated_text, was_truncated) =
+                truncate_msg_text(context, msg.text.clone()).await?;
+            if was_truncated {
+                msg.truncated_text = Some(truncated_text);
+            }
+        }
+
+        msg.additional_text = Self::get_additional_text(context, msg.download_state, &msg.param);
+        Ok(())
+    }
+
+    /// Loads messages by id in one query per chunk; missing or trashed ids are omitted.
+    pub(crate) async fn load_many_from_db(
+        context: &Context,
+        ids: &[MsgId],
+    ) -> Result<std::collections::HashMap<MsgId, Self>> {
+        let mut out = std::collections::HashMap::new();
+        for chunk in ids.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "{}WHERE m.id IN ({marks}) AND chat_id!=3",
+                Self::DB_SELECT_FROM
+            );
+            let mut msgs: Vec<Message> = context
+                .sql
+                .query_map_vec(
+                    &sql,
+                    rusqlite::params_from_iter(chunk.iter().copied()),
+                    |row| Ok(Self::from_db_row(context, row)?),
+                )
+                .await?;
+            for msg in &mut msgs {
+                Self::post_load_from_db(context, msg).await?;
+            }
+            for msg in msgs {
+                out.insert(msg.id, msg);
+            }
+        }
+        Ok(out)
+    }
+
+""",
+    ),
+    dict(
+        id='#799 contact batch load (contact.rs)',
+        file='core/src/contact.rs',
+        applied='pub(crate) async fn get_many_by_id(',
+        anchor=r"""    pub async fn get_by_id_optional(
+        context: &Context,
+        contact_id: ContactId,
+    ) -> Result<Option<Self>> {
+        if let Some(mut contact) = context
+            .sql
+            .query_row_optional(
+                "SELECT c.name, c.addr, c.origin, c.blocked, c.last_seen,
+                c.authname, c.param, c.status, c.is_bot, c.fingerprint
+               FROM contacts c
+              WHERE c.id=?;",
+                (contact_id,),
+                |row| {
+                    let name: String = row.get(0)?;
+                    let addr: String = row.get(1)?;
+                    let origin: Origin = row.get(2)?;
+                    let blocked: Option<bool> = row.get(3)?;
+                    let last_seen: i64 = row.get(4)?;
+                    let authname: String = row.get(5)?;
+                    let param: String = row.get(6)?;
+                    let status: Option<String> = row.get(7)?;
+                    let is_bot: bool = row.get(8)?;
+                    let fingerprint: Option<String> =
+                        Some(row.get(9)?).filter(|s: &String| !s.is_empty());
+                    let contact = Self {
+                        id: contact_id,
+                        name,
+                        authname,
+                        addr,
+                        fingerprint,
+                        blocked: blocked.unwrap_or_default(),
+                        last_seen,
+                        origin,
+                        param: param.parse().unwrap_or_default(),
+                        status: status.unwrap_or_default(),
+                        is_bot,
+                    };
+                    Ok(contact)
+                },
+            )
+            .await?
+        {
+            if contact_id == ContactId::SELF {
+                contact.name = stock_str::self_msg(context);
+                contact.authname = context
+                    .get_config(Config::Displayname)
+                    .await?
+                    .unwrap_or_default();
+                contact.addr = context
+                    .get_primary_self_addr()
+                    .await
+                    .context("Cannot get address for self-contact")?;
+                if let Some(self_fp) = self_fingerprint_opt(context).await? {
+                    contact.fingerprint = Some(self_fp.to_string());
+                }
+                contact.status = context
+                    .get_config(Config::Selfstatus)
+                    .await?
+                    .unwrap_or_default();
+            } else if contact_id == ContactId::DEVICE {
+                contact.name = stock_str::device_messages(context);
+                contact.addr = ContactId::DEVICE_ADDR.to_string();
+                contact.status = stock_str::device_messages_hint(context);
+            }
+            Ok(Some(contact))
+        } else {
+            Ok(None)
+        }
+    }
+
+""",
+        where='replace',
+        text=r"""    pub async fn get_by_id_optional(
+        context: &Context,
+        contact_id: ContactId,
+    ) -> Result<Option<Self>> {
+        let sql = format!("{}WHERE c.id=?;", Self::DB_SELECT_FROM);
+        if let Some(mut contact) = context
+            .sql
+            .query_row_optional(&sql, (contact_id,), Self::from_db_row)
+            .await?
+        {
+            Self::post_load_from_db(context, &mut contact).await?;
+            Ok(Some(contact))
+        } else {
+            Ok(None)
+        }
+    }
+
+    const DB_SELECT_FROM: &str = "SELECT c.name, c.addr, c.origin, c.blocked, c.last_seen,
+                c.authname, c.param, c.status, c.is_bot, c.fingerprint, c.id
+               FROM contacts c
+              ";
+
+    fn from_db_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        let id: ContactId = row.get(10)?;
+        let name: String = row.get(0)?;
+        let addr: String = row.get(1)?;
+        let origin: Origin = row.get(2)?;
+        let blocked: Option<bool> = row.get(3)?;
+        let last_seen: i64 = row.get(4)?;
+        let authname: String = row.get(5)?;
+        let param: String = row.get(6)?;
+        let status: Option<String> = row.get(7)?;
+        let is_bot: bool = row.get(8)?;
+        let fingerprint: Option<String> = Some(row.get(9)?).filter(|s: &String| !s.is_empty());
+        Ok(Self {
+            id,
+            name,
+            authname,
+            addr,
+            fingerprint,
+            blocked: blocked.unwrap_or_default(),
+            last_seen,
+            origin,
+            param: param.parse().unwrap_or_default(),
+            status: status.unwrap_or_default(),
+            is_bot,
+        })
+    }
+
+    async fn post_load_from_db(context: &Context, contact: &mut Self) -> Result<()> {
+        let contact_id = contact.id;
+        if contact_id == ContactId::SELF {
+            contact.name = stock_str::self_msg(context);
+            contact.authname = context
+                .get_config(Config::Displayname)
+                .await?
+                .unwrap_or_default();
+            contact.addr = context
+                .get_primary_self_addr()
+                .await
+                .context("Cannot get address for self-contact")?;
+            if let Some(self_fp) = self_fingerprint_opt(context).await? {
+                contact.fingerprint = Some(self_fp.to_string());
+            }
+            contact.status = context
+                .get_config(Config::Selfstatus)
+                .await?
+                .unwrap_or_default();
+        } else if contact_id == ContactId::DEVICE {
+            contact.name = stock_str::device_messages(context);
+            contact.addr = ContactId::DEVICE_ADDR.to_string();
+            contact.status = stock_str::device_messages_hint(context);
+        }
+        Ok(())
+    }
+
+    /// Loads contacts by id in one query per chunk; missing ids are omitted.
+    pub(crate) async fn get_many_by_id(
+        context: &Context,
+        contact_ids: &[ContactId],
+    ) -> Result<std::collections::HashMap<ContactId, Self>> {
+        let mut out = std::collections::HashMap::new();
+        let mut normal = Vec::with_capacity(contact_ids.len());
+        for &contact_id in contact_ids {
+            if contact_id.is_special() {
+                if let Some(contact) = Self::get_by_id_optional(context, contact_id).await? {
+                    out.insert(contact_id, contact);
+                }
+            } else {
+                normal.push(contact_id);
+            }
+        }
+        for chunk in normal.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let sql = format!("{}WHERE c.id IN ({marks})", Self::DB_SELECT_FROM);
+            let contacts: Vec<Self> = context
+                .sql
+                .query_map_vec(
+                    &sql,
+                    rusqlite::params_from_iter(chunk.iter().copied()),
+                    |row| Ok(Self::from_db_row(row)?),
+                )
+                .await?;
+            for contact in contacts {
+                out.insert(contact.id, contact);
+            }
+        }
+        Ok(out)
+    }
+
+""",
+    ),
+    dict(
+        id='#799 summary with preloaded message (chatlist.rs)',
+        file='core/src/chatlist.rs',
+        applied='pub async fn get_summary_loaded(',
+        anchor=r"""    /// Returns a summary for a given chatlist item.
+    pub async fn get_summary2(
+        context: &Context,
+        chat_id: ChatId,
+        lastmsg_id: Option<MsgId>,
+        chat: Option<&Chat>,
+    ) -> Result<Summary> {
+        let chat_loaded: Chat;
+        let chat = if let Some(chat) = chat {
+            chat
+        } else {
+            let chat = Chat::load_from_db(context, chat_id).await?;
+            chat_loaded = chat;
+            &chat_loaded
+        };
+
+        let lastmsg = if let Some(lastmsg_id) = lastmsg_id {
+            // Message may be deleted by the time we try to load it,
+            // so use `load_from_db_optional` instead of `load_from_db`.
+            Message::load_from_db_optional(context, lastmsg_id)
+                .await
+                .context("Loading message failed")?
+        } else {
+            None
+        };
+
+        let lastcontact = if let Some(lastmsg) = &lastmsg {
+            if lastmsg.from_id == ContactId::SELF {
+                None
+            } else if chat.typ == Chattype::Group || chat.is_self_talk() {
+                let lastcontact = Contact::get_by_id(context, lastmsg.from_id)
+                    .await
+                    .context("loading contact failed")?;
+                Some(lastcontact)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if chat.id.is_archived_link() {
+            Ok(Default::default())
+        } else if let Some(lastmsg) = lastmsg.filter(|msg| msg.from_id != ContactId::UNDEFINED) {
+            Summary::new_with_reaction_details(context, &lastmsg, chat, lastcontact.as_ref()).await
+        } else {
+            Ok(Summary {
+                text: stock_str::no_messages(context),
+                ..Default::default()
+            })
+        }
+    }
+
+""",
+        where='replace',
+        text=r"""    /// Returns a summary for a given chatlist item.
+    pub async fn get_summary2(
+        context: &Context,
+        chat_id: ChatId,
+        lastmsg_id: Option<MsgId>,
+        chat: Option<&Chat>,
+    ) -> Result<Summary> {
+        let chat_loaded: Chat;
+        let chat = if let Some(chat) = chat {
+            chat
+        } else {
+            let chat = Chat::load_from_db(context, chat_id).await?;
+            chat_loaded = chat;
+            &chat_loaded
+        };
+
+        let lastmsg = if let Some(lastmsg_id) = lastmsg_id {
+            // Message may be deleted by the time we try to load it,
+            // so use `load_from_db_optional` instead of `load_from_db`.
+            Message::load_from_db_optional(context, lastmsg_id)
+                .await
+                .context("Loading message failed")?
+        } else {
+            None
+        };
+
+        let lastcontact = if let Some(lastmsg) = &lastmsg {
+            if lastmsg.from_id == ContactId::SELF {
+                None
+            } else if chat.typ == Chattype::Group || chat.is_self_talk() {
+                let lastcontact = Contact::get_by_id(context, lastmsg.from_id)
+                    .await
+                    .context("loading contact failed")?;
+                Some(lastcontact)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Self::get_summary_loaded(context, lastmsg.as_ref(), lastcontact.as_ref(), chat).await
+    }
+
+    /// Builds a chatlist summary from already-loaded last message and sender contact.
+    pub async fn get_summary_loaded(
+        context: &Context,
+        lastmsg: Option<&Message>,
+        lastcontact: Option<&Contact>,
+        chat: &Chat,
+    ) -> Result<Summary> {
+        if chat.id.is_archived_link() {
+            Ok(Default::default())
+        } else if let Some(lastmsg) = lastmsg.filter(|msg| msg.from_id != ContactId::UNDEFINED) {
+            Summary::new_with_reaction_details(context, lastmsg, chat, lastcontact).await
+        } else {
+            Ok(Summary {
+                text: stock_str::no_messages(context),
+                ..Default::default()
+            })
+        }
+    }
+
+""",
+    ),
+    dict(
+        id='#799 chatlist batch preload (chatlist.rs)',
+        file='core/src/chatlist.rs',
+        applied='pub async fn load_chatlist_item_batch(',
+        anchor=r"""/// Returns the number of archived chats
+pub async fn get_archived_cnt(context: &Context) -> Result<usize> {
+""",
+        where='before',
+        text=r"""/// Preloaded inputs for one chat-list item, assembled without per-chat SQL lookups.
+#[derive(Debug)]
+pub struct ChatlistItemBatchEntry {
+    /// Chat id.
+    pub chat_id: ChatId,
+    /// Fresh incoming message count.
+    pub fresh_message_counter: usize,
+    /// Loaded chat, `None` when the chat row is missing.
+    pub chat: Option<Chat>,
+    /// Last message id for the chat.
+    pub last_msgid: Option<MsgId>,
+    /// Last message loaded once, `None` when absent or trashed.
+    pub last_msg: Option<Message>,
+    /// Preloaded sender contact for the summary, if needed.
+    pub last_contact: Option<std::sync::Arc<Contact>>,
+    /// First chat contact id (`get_chat_contacts().first()`), if any.
+    pub dm_contact_id: Option<ContactId>,
+    /// Preloaded first chat contact, if found.
+    pub dm_contact: Option<std::sync::Arc<Contact>>,
+    /// `Chat::is_self_in_chat` computed in bulk.
+    pub is_self_in_chat: bool,
+}
+
+/// Loads batch inputs for non-archive-link chats with constant SQL round trips per chunk.
+///
+/// Output has one entry per distinct non-archive-link id in first-seen order.
+pub async fn load_chatlist_item_batch(
+    context: &Context,
+    chat_ids: &[ChatId],
+) -> Result<Vec<(ChatId, Result<ChatlistItemBatchEntry>)>> {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+
+    let mut seen = HashSet::new();
+    let unique: Vec<ChatId> = chat_ids
+        .iter()
+        .copied()
+        .filter(|id| !id.is_archived_link() && seen.insert(*id))
+        .collect();
+
+    let mut out = Vec::with_capacity(unique.len());
+    for chunk in unique.chunks(400) {
+        if chunk.is_empty() {
+            continue;
+        }
+        use num_traits::ToPrimitive;
+        use rusqlite::types::Value;
+
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let mut chats_map = Chat::load_many_from_db(context, chunk).await?;
+
+        let mut id_params = Vec::with_capacity(chunk.len().saturating_add(1));
+        for id in chunk {
+            id_params.push(Value::from(i64::from(id.to_u32())));
+        }
+
+        let mut fresh_params = Vec::with_capacity(chunk.len().saturating_add(1));
+        fresh_params.push(Value::from(
+            MessageState::InFresh.to_i64().unwrap_or_default(),
+        ));
+        fresh_params.extend(id_params.iter().cloned());
+        let fresh_rows: Vec<(ChatId, i64)> = context
+            .sql
+            .query_map_vec(
+                &format!(
+                    "SELECT chat_id, COUNT(*) FROM msgs WHERE state=? AND hidden=0 AND chat_id IN ({marks}) GROUP BY chat_id"
+                ),
+                rusqlite::params_from_iter(fresh_params),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .await?;
+        let mut fresh_map: HashMap<ChatId, usize> = HashMap::with_capacity(chunk.len());
+        for (cid, count) in fresh_rows {
+            fresh_map.insert(cid, usize::try_from(count)?);
+        }
+
+        let mut last_params = Vec::with_capacity(chunk.len().saturating_add(1));
+        last_params.push(Value::from(
+            MessageState::OutDraft.to_i64().unwrap_or_default(),
+        ));
+        last_params.extend(id_params.iter().cloned());
+        let last_rows: Vec<(ChatId, MsgId)> = context
+            .sql
+            .query_map_vec(
+                &format!(
+                    "SELECT chat_id, id FROM (
+                       SELECT chat_id, id,
+                              ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY timestamp DESC, id DESC) AS rn
+                       FROM msgs
+                       WHERE (hidden=0 OR state=?) AND chat_id IN ({marks})
+                     ) WHERE rn=1"
+                ),
+                rusqlite::params_from_iter(last_params),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .await?;
+        let last_id_map: HashMap<ChatId, MsgId> = last_rows.into_iter().collect();
+
+        let contact_rows: Vec<(ChatId, ContactId)> = context
+            .sql
+            .query_map_vec(
+                &format!(
+                    "SELECT cc.chat_id, cc.contact_id
+                       FROM chats_contacts cc
+                       LEFT JOIN contacts c ON c.id=cc.contact_id
+                      WHERE cc.chat_id IN ({marks}) AND cc.add_timestamp >= cc.remove_timestamp
+                      ORDER BY cc.chat_id, c.id=1, c.last_seen DESC, c.id DESC"
+                ),
+                rusqlite::params_from_iter(id_params),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .await?;
+        let mut first_contact: HashMap<ChatId, ContactId> = HashMap::new();
+        let mut self_members: HashSet<ChatId> = HashSet::new();
+        for (cid, contact_id) in contact_rows {
+            if contact_id == ContactId::SELF {
+                self_members.insert(cid);
+            }
+            first_contact.entry(cid).or_insert(contact_id);
+        }
+
+        let mut scalars = Vec::with_capacity(chunk.len());
+        for chat_id in chunk {
+            let is_self_in_chat = match chats_map.get(chat_id).map(|c| c.typ) {
+                Some(Chattype::Single | Chattype::OutBroadcast) => true,
+                Some(_) => self_members.contains(chat_id),
+                None => false,
+            };
+            scalars.push((
+                *chat_id,
+                fresh_map.get(chat_id).copied().unwrap_or(0),
+                last_id_map.get(chat_id).copied(),
+                first_contact.get(chat_id).copied(),
+                is_self_in_chat,
+            ));
+        }
+
+        let mut last_ids: Vec<MsgId> = Vec::new();
+        for (_, _, last_msgid, _, _) in &scalars {
+            if let Some(mid) = last_msgid {
+                last_ids.push(*mid);
+            }
+        }
+        let mut msg_map = Message::load_many_from_db(context, &last_ids).await?;
+
+        let mut contact_ids: Vec<ContactId> = Vec::new();
+        let mut last_msgs: HashMap<ChatId, (Option<MsgId>, Option<Message>)> = HashMap::new();
+        for (chat_id, _, last_msgid, dm_contact_id, _) in &scalars {
+            if let Some(chat) = chats_map.get(chat_id)
+                && chat.typ == Chattype::Single
+                && let Some(cid) = dm_contact_id
+            {
+                contact_ids.push(*cid);
+            }
+            let last_msg = last_msgid.and_then(|mid| msg_map.remove(&mid));
+            if let Some(m) = &last_msg
+                && m.from_id != ContactId::SELF
+                && chats_map
+                    .get(chat_id)
+                    .is_some_and(|c| c.typ == Chattype::Group || c.is_self_talk())
+            {
+                contact_ids.push(m.from_id);
+            }
+            last_msgs.insert(*chat_id, (*last_msgid, last_msg));
+        }
+
+        let contact_map: HashMap<ContactId, Arc<Contact>> =
+            Contact::get_many_by_id(context, &contact_ids)
+                .await?
+                .into_iter()
+                .map(|(k, v)| (k, Arc::new(v)))
+                .collect();
+
+        for (chat_id, fresh_message_counter, _, dm_contact_id, is_self_in_chat) in scalars {
+            let row_res: Result<ChatlistItemBatchEntry> = async {
+                let chat = chats_map.remove(&chat_id);
+                let (last_msgid, last_msg) = last_msgs.remove(&chat_id).unwrap_or((None, None));
+                let last_contact_id = last_msg.as_ref().and_then(|m| {
+                    if m.from_id != ContactId::SELF
+                        && chat
+                            .as_ref()
+                            .is_some_and(|c| c.typ == Chattype::Group || c.is_self_talk())
+                    {
+                        Some(m.from_id)
+                    } else {
+                        None
+                    }
+                });
+                let last_contact = match last_contact_id {
+                    Some(cid) => match contact_map.get(&cid) {
+                        Some(c) => Some(Arc::clone(c)),
+                        None => Some(Arc::new(
+                            Contact::get_by_id(context, cid)
+                                .await
+                                .context("loading contact failed")?,
+                        )),
+                    },
+                    None => None,
+                };
+                let dm_contact =
+                    dm_contact_id.and_then(|cid| contact_map.get(&cid).map(Arc::clone));
+                Ok(ChatlistItemBatchEntry {
+                    chat_id,
+                    fresh_message_counter,
+                    chat,
+                    last_msgid,
+                    last_msg,
+                    last_contact,
+                    dm_contact_id,
+                    dm_contact,
+                    is_self_in_chat,
+                })
+            }
+            .await;
+            out.push((chat_id, row_res));
+        }
+    }
+    Ok(out)
+}
+
+""",
+    ),
+    dict(
+        id='#799 chat list batch imports (chat_list.rs)',
+        file='core/deltachat-jsonrpc/src/api/types/chat_list.rs',
+        applied='load_chatlist_item_batch',
+        anchor=r"""use anyhow::{Context, Result};
+use deltachat::chat::{Chat, ChatId};
+use deltachat::chatlist::get_last_message_for_chat;
+use deltachat::constants::*;
+use deltachat::contact::Contact;
+use deltachat::{
+    chat::{ChatVisibility, get_chat_contacts},
+    chatlist::Chatlist,
+};
+use num_traits::cast::ToPrimitive;
+use serde::Serialize;
+use typescript_type_def::TypeDef;
+
+use crate::api::types::contact::ContactFreshness;""",
+        where='replace',
+        text=r"""use std::collections::HashMap;
+
+use anyhow::{Context, Result};
+use deltachat::chat::{Chat, ChatId, ChatVisibility};
+use deltachat::chatlist::{Chatlist, ChatlistItemBatchEntry, load_chatlist_item_batch};
+use deltachat::constants::*;
+use deltachat::contact::Contact;
+use num_traits::cast::ToPrimitive;
+use serde::Serialize;
+use typescript_type_def::TypeDef;
+
+use crate::api::types::contact::ContactFreshness;""",
+    ),
+    dict(
+        id='#799 batched chat list item loader (chat_list.rs)',
+        file='core/deltachat-jsonrpc/src/api/types/chat_list.rs',
+        applied='pub(crate) async fn get_chat_list_items_batch(',
+        anchor=r"""pub(crate) async fn get_chat_list_item_by_id(
+    ctx: &deltachat::context::Context,
+    entry: u32,
+) -> Result<ChatListItemFetchResult> {
+    let chat_id = ChatId::new(entry);
+    let fresh_message_counter = chat_id.get_fresh_msg_cnt(ctx).await?;
+
+    if chat_id.is_archived_link() {
+        return Ok(ChatListItemFetchResult::ArchiveLink {
+            fresh_message_counter,
+        });
+    }
+
+    let last_msgid = get_last_message_for_chat(ctx, chat_id).await?;
+
+    let chat = Chat::load_from_db(ctx, chat_id).await.context("chat")?;
+    let summary = Chatlist::get_summary2(ctx, chat_id, last_msgid, Some(&chat))
+        .await
+        .context("summary")?;
+
+    let summary_text1 = summary.prefix.map_or_else(String::new, |s| s.to_string());
+    let summary_text2 = summary.text.to_owned();
+
+    let visibility = chat.get_visibility();
+
+    let profile_image = chat
+        .get_profile_image(ctx)
+        .await?
+        .map(|path| path.to_str().unwrap_or("invalid/path").to_owned());
+
+    let (last_updated, message_type) = match last_msgid {
+        Some(id) => {
+            if let Some(last_message) =
+                deltachat::message::Message::load_from_db_optional(ctx, id).await?
+            {
+                (
+                    Some(last_message.get_timestamp() * 1000),
+                    Some(last_message.get_viewtype().into()),
+                )
+            } else {
+                // Message may be deleted by the time we try to load it.
+                (None, None)
+            }
+        }
+        None => (None, None),
+    };
+
+    let (dm_chat_contact, freshness) = if chat.get_type() == Chattype::Single {
+        let chat_contacts = get_chat_contacts(ctx, chat_id).await?;
+        let contact = chat_contacts.first();
+        let freshness = match contact {
+            Some(contact) => Contact::get_by_id(ctx, *contact)
+                .await
+                .context("contact")?
+                .get_freshness()
+                .into(),
+            None => ContactFreshness::Normal,
+        };
+        (contact.map(|contact_id| contact_id.to_u32()), freshness)
+    } else {
+        (None, ContactFreshness::Normal)
+    };
+
+    let color = color_int_to_hex_string(chat.get_color(ctx).await?);
+
+    Ok(ChatListItemFetchResult::ChatListItem {
+        id: chat_id.to_u32(),
+        name: chat.get_name().to_owned(),
+        profile_image: profile_image.clone(),
+        avatar_path: profile_image.clone(),
+        color,
+        chat_type: chat.get_type().into(),
+        last_updated,
+        summary_text1,
+        summary_text2,
+        summary_status: summary.state.to_u32().expect("impossible"), // idea and a function to transform the constant to strings? or return string enum
+        is_group: chat.get_type() == Chattype::Group,
+        fresh_message_counter,
+        is_self_talk: chat.is_self_talk(),
+        is_device_talk: chat.is_device_talk(),
+        is_self_in_group: chat.is_self_in_chat(ctx).await?,
+        is_sending_location: chat.is_sending_locations(),
+        archived: visibility == ChatVisibility::Archived,
+        is_archived: visibility == ChatVisibility::Archived,
+        pinned: visibility == ChatVisibility::Pinned,
+        is_pinned: visibility == ChatVisibility::Pinned,
+        is_muted: chat.is_muted(),
+        is_contact_request: chat.is_contact_request(),
+        dm_chat_contact,
+        freshness,
+        last_message_type: message_type,
+        last_message_id: last_msgid.map(|id| id.to_u32()),
+    })
+}
+""",
+        where='replace',
+        text=r"""/// Default number of leading chat ids hydrated by `get_chatlist_page` (#799).
+pub(crate) const CHATLIST_FIRST_SCREEN: usize = 50;
+
+/// Loads chat list rows for `entries` in bounded SQL batches per chunk.
+///
+/// Keys match the distinct input `entries`; order is carried by `get_chatlist_page`'s `ids`.
+pub(crate) async fn get_chat_list_items_batch(
+    ctx: &deltachat::context::Context,
+    entries: &[u32],
+) -> HashMap<u32, ChatListItemFetchResult> {
+    let mut result: HashMap<u32, ChatListItemFetchResult> = HashMap::with_capacity(entries.len());
+    for chunk in entries.chunks(400) {
+        let mut real_ids: Vec<ChatId> = Vec::with_capacity(chunk.len());
+        for &entry in chunk {
+            let chat_id = ChatId::new(entry);
+            if chat_id.is_archived_link() {
+                let res = chat_id
+                    .get_fresh_msg_cnt(ctx)
+                    .await
+                    .map(
+                        |fresh_message_counter| ChatListItemFetchResult::ArchiveLink {
+                            fresh_message_counter,
+                        },
+                    )
+                    .unwrap_or_else(|err| ChatListItemFetchResult::Error {
+                        id: entry,
+                        error: format!("{err:#}"),
+                    });
+                result.insert(entry, res);
+            } else {
+                real_ids.push(chat_id);
+            }
+        }
+        if real_ids.is_empty() {
+            continue;
+        }
+        match load_chatlist_item_batch(ctx, &real_ids).await {
+            Ok(rows) => {
+                for (chat_id, row) in rows {
+                    let id = chat_id.to_u32();
+                    let item = match build_chat_list_item(ctx, row).await {
+                        Ok(item) => item,
+                        Err(err) => ChatListItemFetchResult::Error {
+                            id,
+                            error: format!("{err:#}"),
+                        },
+                    };
+                    result.insert(id, item);
+                }
+            }
+            Err(err) => {
+                let error = format!("{err:#}");
+                for chat_id in real_ids {
+                    let id = chat_id.to_u32();
+                    result.insert(
+                        id,
+                        ChatListItemFetchResult::Error {
+                            id,
+                            error: error.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+    result
+}
+
+async fn build_chat_list_item(
+    ctx: &deltachat::context::Context,
+    row: Result<ChatlistItemBatchEntry>,
+) -> Result<ChatListItemFetchResult> {
+    let row = row.map_err(|err| err.context("summary"))?;
+    let chat_id = row.chat_id;
+    let chat = match row.chat {
+        Some(chat) => chat,
+        None => Chat::load_from_db(ctx, chat_id).await.context("chat")?,
+    };
+    let visibility = chat.get_visibility();
+
+    let summary = Chatlist::get_summary_loaded(
+        ctx,
+        row.last_msg.as_ref(),
+        row.last_contact.as_deref(),
+        &chat,
+    )
+    .await
+    .context("summary")?;
+    let summary_text1 = summary.prefix.map_or_else(String::new, |s| s.to_string());
+    let summary_text2 = summary.text.to_owned();
+
+    let profile_image =
+        if chat.is_device_talk() || chat.is_self_talk() || chat.get_type() != Chattype::Single {
+            chat.get_profile_image(ctx).await?
+        } else {
+            match row.dm_contact.as_deref() {
+                Some(contact) => contact.get_profile_image(ctx).await?,
+                None => match row.dm_contact_id {
+                    Some(cid) => {
+                        Contact::get_by_id(ctx, cid)
+                            .await?
+                            .get_profile_image(ctx)
+                            .await?
+                    }
+                    None => None,
+                },
+            }
+        };
+
+    let profile_image =
+        profile_image.map(|path| path.to_str().unwrap_or("invalid/path").to_owned());
+
+    let (last_updated, message_type) = match &row.last_msg {
+        Some(last_message) => (
+            Some(last_message.get_timestamp() * 1000),
+            Some(last_message.get_viewtype().into()),
+        ),
+        None => (None, None),
+    };
+
+    let dm_contact = if chat.get_type() == Chattype::Single {
+        match row.dm_contact {
+            Some(c) => Some(c),
+            None => match row.dm_contact_id {
+                Some(cid) => Some(std::sync::Arc::new(
+                    Contact::get_by_id(ctx, cid).await.context("contact")?,
+                )),
+                None => None,
+            },
+        }
+    } else {
+        None
+    };
+    let (dm_chat_contact, freshness) = if chat.get_type() == Chattype::Single {
+        let freshness = match dm_contact.as_deref() {
+            Some(contact) => contact.get_freshness().into(),
+            None => ContactFreshness::Normal,
+        };
+        (dm_contact.as_ref().map(|c| c.id.to_u32()), freshness)
+    } else {
+        (None, ContactFreshness::Normal)
+    };
+
+    let color = if chat.get_type() == Chattype::Single {
+        dm_contact.as_ref().map(|c| c.get_color()).unwrap_or(0)
+    } else {
+        chat.get_color(ctx).await?
+    };
+    let color = color_int_to_hex_string(color);
+
+    Ok(ChatListItemFetchResult::ChatListItem {
+        id: chat_id.to_u32(),
+        name: chat.get_name().to_owned(),
+        profile_image: profile_image.clone(),
+        avatar_path: profile_image,
+        color,
+        chat_type: chat.get_type().into(),
+        last_updated,
+        summary_text1,
+        summary_text2,
+        summary_status: summary.state.to_u32().expect("impossible"), // idea and a function to transform the constant to strings? or return string enum
+        is_group: chat.get_type() == Chattype::Group,
+        fresh_message_counter: row.fresh_message_counter,
+        is_self_talk: chat.is_self_talk(),
+        is_device_talk: chat.is_device_talk(),
+        is_self_in_group: row.is_self_in_chat,
+        is_sending_location: chat.is_sending_locations(),
+        archived: visibility == ChatVisibility::Archived,
+        is_archived: visibility == ChatVisibility::Archived,
+        pinned: visibility == ChatVisibility::Pinned,
+        is_pinned: visibility == ChatVisibility::Pinned,
+        is_muted: chat.is_muted(),
+        is_contact_request: chat.is_contact_request(),
+        dm_chat_contact,
+        freshness,
+        last_message_type: message_type,
+        last_message_id: row.last_msgid.map(|id| id.to_u32()),
+    })
+}
+""",
+    ),
+    dict(
+        id='#799 chat list batch api imports (api.rs)',
+        file='core/deltachat-jsonrpc/src/api.rs',
+        applied='CHATLIST_FIRST_SCREEN, ChatListItemFetchResult',
+        anchor=r"""use crate::api::types::chat_list::{ChatListItemFetchResult, get_chat_list_item_by_id};""",
+        where='replace',
+        text=r"""use crate::api::types::chat_list::{
+    CHATLIST_FIRST_SCREEN, ChatListItemFetchResult, get_chat_list_items_batch,
+};""",
+    ),
+    dict(
+        id='#799 batched chatlist items by entries (api.rs)',
+        file='core/deltachat-jsonrpc/src/api.rs',
+        applied='Ok(get_chat_list_items_batch(&ctx, &entries).await)',
+        anchor=r"""    async fn get_chatlist_items_by_entries(
+        &self,
+        account_id: u32,
+        entries: Vec<u32>,
+    ) -> Result<HashMap<u32, ChatListItemFetchResult>> {
+        let ctx = self.get_context(account_id).await?;
+        let mut result: HashMap<u32, ChatListItemFetchResult> =
+            HashMap::with_capacity(entries.len());
+        for &entry in entries.iter() {
+            result.insert(
+                entry,
+                match get_chat_list_item_by_id(&ctx, entry).await {
+                    Ok(res) => res,
+                    Err(err) => ChatListItemFetchResult::Error {
+                        id: entry,
+                        error: format!("{err:#}"),
+                    },
+                },
+            );
+        }
+        Ok(result)
+    }
+
+""",
+        where='replace',
+        text=r"""    /// Chat list rows for the given entry ids, loaded with batched SQL per chunk (#799).
+    async fn get_chatlist_items_by_entries(
+        &self,
+        account_id: u32,
+        entries: Vec<u32>,
+    ) -> Result<HashMap<u32, ChatListItemFetchResult>> {
+        let ctx = self.get_context(account_id).await?;
+        Ok(get_chat_list_items_batch(&ctx, &entries).await)
+    }
+
+""",
+    ),
+    dict(
+        id='#799 chat list batch tests (jsonrpc lib.rs)',
+        file='core/deltachat-jsonrpc/src/lib.rs',
+        applied='test_chatlist_page_first_screen_and_batched_items',
+        anchor=r"""        assert_ne!(
+            code, -32602,
+            "send_reaction_with_note params must deserialize: {resp}"
+        );
+
+        Ok(())
+    }
+}
+""",
+        where='replace',
+        text=r"""        assert_ne!(
+            code, -32602,
+            "send_reaction_with_note params must deserialize: {resp}"
+        );
+
+        Ok(())
+    }
+
+    use crate::api::types::chat_list::{CHATLIST_FIRST_SCREEN, ChatListItemFetchResult};
+    use crate::api::types::color_int_to_hex_string;
+    use crate::api::types::contact::ContactFreshness;
+    use deltachat::chat::{Chat, ChatId, ChatVisibility, get_chat_contacts};
+    use deltachat::chatlist::{Chatlist, get_last_message_for_chat};
+    use deltachat::constants::Chattype;
+    use deltachat::contact::Contact;
+    use deltachat::context::Context as CoreContext;
+    use num_traits::cast::ToPrimitive;
+    use std::collections::HashMap;
+
+    async fn reference_chat_list_item(
+        ctx: &CoreContext,
+        entry: u32,
+    ) -> anyhow::Result<ChatListItemFetchResult> {
+        use anyhow::Context as _;
+        let chat_id = ChatId::new(entry);
+        let fresh_message_counter = chat_id.get_fresh_msg_cnt(ctx).await?;
+
+        if chat_id.is_archived_link() {
+            return Ok(ChatListItemFetchResult::ArchiveLink {
+                fresh_message_counter,
+            });
+        }
+
+        let last_msgid = get_last_message_for_chat(ctx, chat_id).await?;
+
+        let chat = Chat::load_from_db(ctx, chat_id).await.context("chat")?;
+        let summary = Chatlist::get_summary2(ctx, chat_id, last_msgid, Some(&chat))
+            .await
+            .context("summary")?;
+
+        let summary_text1 = summary.prefix.map_or_else(String::new, |s| s.to_string());
+        let summary_text2 = summary.text.to_owned();
+
+        let visibility = chat.get_visibility();
+
+        let profile_image = chat
+            .get_profile_image(ctx)
+            .await?
+            .map(|path| path.to_str().unwrap_or("invalid/path").to_owned());
+
+        let (last_updated, message_type) = match last_msgid {
+            Some(id) => {
+                if let Some(last_message) =
+                    deltachat::message::Message::load_from_db_optional(ctx, id).await?
+                {
+                    (
+                        Some(last_message.get_timestamp() * 1000),
+                        Some(last_message.get_viewtype().into()),
+                    )
+                } else {
+                    (None, None)
+                }
+            }
+            None => (None, None),
+        };
+
+        let (dm_chat_contact, freshness) = if chat.get_type() == Chattype::Single {
+            let chat_contacts = get_chat_contacts(ctx, chat_id).await?;
+            let contact = chat_contacts.first();
+            let freshness = match contact {
+                Some(contact) => Contact::get_by_id(ctx, *contact)
+                    .await
+                    .context("contact")?
+                    .get_freshness()
+                    .into(),
+                None => ContactFreshness::Normal,
+            };
+            (contact.map(|contact_id| contact_id.to_u32()), freshness)
+        } else {
+            (None, ContactFreshness::Normal)
+        };
+
+        let color = color_int_to_hex_string(chat.get_color(ctx).await?);
+
+        Ok(ChatListItemFetchResult::ChatListItem {
+            id: chat_id.to_u32(),
+            name: chat.get_name().to_owned(),
+            profile_image: profile_image.clone(),
+            avatar_path: profile_image,
+            color,
+            chat_type: chat.get_type().into(),
+            last_updated,
+            summary_text1,
+            summary_text2,
+            summary_status: summary.state.to_u32().expect("impossible"),
+            is_group: chat.get_type() == Chattype::Group,
+            fresh_message_counter,
+            is_self_talk: chat.is_self_talk(),
+            is_device_talk: chat.is_device_talk(),
+            is_self_in_group: chat.is_self_in_chat(ctx).await?,
+            is_sending_location: chat.is_sending_locations(),
+            archived: visibility == ChatVisibility::Archived,
+            is_archived: visibility == ChatVisibility::Archived,
+            pinned: visibility == ChatVisibility::Pinned,
+            is_pinned: visibility == ChatVisibility::Pinned,
+            is_muted: chat.is_muted(),
+            is_contact_request: chat.is_contact_request(),
+            dm_chat_contact,
+            freshness,
+            last_message_type: message_type,
+            last_message_id: last_msgid.map(|id| id.to_u32()),
+        })
+    }
+
+    async fn rpc_call(
+        session: &RpcSession<CommandApi>,
+        receiver: &async_channel::Receiver<String>,
+        id: u64,
+        method: &str,
+        params: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+            "id": id,
+        })
+        .to_string();
+        session.handle_incoming(&req).await;
+        let resp: serde_json::Value = serde_json::from_str(&receiver.recv().await?)?;
+        anyhow::ensure!(resp.get("error").is_none(), "RPC {method} failed: {resp}");
+        Ok(resp["result"].clone())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_fixture_msg(
+        ctx: &CoreContext,
+        chat_id: ChatId,
+        from_id: deltachat::contact::ContactId,
+        ts: i64,
+        state: deltachat::message::MessageState,
+        hidden: bool,
+        viewtype: deltachat::message::Viewtype,
+        text: &str,
+    ) -> anyhow::Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let n = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let mid = format!("fixture-{n}@example.test");
+        ctx.sql()
+            .execute(
+                "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, hidden, txt, rfc724_mid)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                (
+                    chat_id,
+                    from_id,
+                    deltachat::contact::ContactId::SELF,
+                    ts,
+                    viewtype,
+                    state,
+                    hidden,
+                    text,
+                    mid,
+                ),
+            )
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_chatlist_page_first_screen_and_batched_items() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+
+        let tmp_dir = TempDir::new().unwrap().path().into();
+        let mut accounts = Accounts::new(tmp_dir, true).await?;
+        let acc_id = accounts.add_account().await?;
+        let ctx = accounts.get_account(acc_id).context("account context")?;
+        use deltachat::contact::ContactId;
+        use deltachat::message::{MessageState, Viewtype};
+
+        let mut contact_ids = Vec::new();
+        let mut dm_chat_ids = Vec::new();
+        for i in 0..65u32 {
+            let cid = Contact::create(&ctx, &format!("User {i}"), &format!("user{i}@example.test"))
+                .await?;
+            contact_ids.push(cid);
+            dm_chat_ids.push(ChatId::create_for_contact(&ctx, cid).await?);
+        }
+        let base_ts = 1_700_000_000i64;
+        for (i, &chat_id) in dm_chat_ids.iter().take(25).enumerate() {
+            let cid = contact_ids[i];
+            let ts = base_ts + i64::try_from(i)? * 100;
+            insert_fixture_msg(
+                &ctx,
+                chat_id,
+                cid,
+                ts,
+                MessageState::InFresh,
+                false,
+                Viewtype::Text,
+                "incoming fresh",
+            )
+            .await?;
+            let last_state = if i % 3 == 0 {
+                MessageState::OutPending
+            } else {
+                MessageState::InNoticed
+            };
+            insert_fixture_msg(
+                &ctx,
+                chat_id,
+                if i % 3 == 0 { ContactId::SELF } else { cid },
+                ts + 1,
+                last_state,
+                false,
+                if i % 5 == 0 {
+                    Viewtype::Image
+                } else {
+                    Viewtype::Text
+                },
+                "second message",
+            )
+            .await?;
+            insert_fixture_msg(
+                &ctx,
+                chat_id,
+                cid,
+                ts + 50,
+                MessageState::InSeen,
+                true,
+                Viewtype::Text,
+                "hidden newer",
+            )
+            .await?;
+        }
+        let draft_chat = dm_chat_ids[30];
+        insert_fixture_msg(
+            &ctx,
+            draft_chat,
+            ContactId::SELF,
+            base_ts + 50_000,
+            MessageState::OutDraft,
+            true,
+            Viewtype::Text,
+            "draft text",
+        )
+        .await?;
+        let tie_chat = dm_chat_ids[31];
+        insert_fixture_msg(
+            &ctx,
+            tie_chat,
+            ContactId::SELF,
+            base_ts + 60_000,
+            MessageState::OutPending,
+            false,
+            Viewtype::File,
+            "tie a",
+        )
+        .await?;
+        insert_fixture_msg(
+            &ctx,
+            tie_chat,
+            ContactId::SELF,
+            base_ts + 60_000,
+            MessageState::OutPending,
+            false,
+            Viewtype::File,
+            "tie b",
+        )
+        .await?;
+
+        let group_id = deltachat::chat::create_group(&ctx, "Test Group").await?;
+        insert_fixture_msg(
+            &ctx,
+            group_id,
+            contact_ids[0],
+            base_ts + 70_000,
+            MessageState::InFresh,
+            false,
+            Viewtype::Text,
+            "group incoming",
+        )
+        .await?;
+
+        let group_self = deltachat::chat::create_group(&ctx, "Self Last Group").await?;
+        insert_fixture_msg(
+            &ctx,
+            group_self,
+            ContactId::SELF,
+            base_ts + 80_000,
+            MessageState::OutPending,
+            false,
+            Viewtype::Text,
+            "self last",
+        )
+        .await?;
+
+        dm_chat_ids[0]
+            .set_visibility(&ctx, ChatVisibility::Archived)
+            .await?;
+
+        let api = CommandApi::new(accounts);
+        let (sender, receiver) = unbounded::<String>();
+        let (client, mut rx) = RpcClient::new();
+        let session = RpcSession::new(client, api);
+        tokio::spawn(async move {
+            while let Some(message) = rx.next().await {
+                let message = serde_json::to_string(&message)?;
+                sender.send(message).await?;
+            }
+            Ok::<(), anyhow::Error>(())
+        });
+
+        for list_flags in [None, Some(1u32)] {
+            let flag_val = match list_flags {
+                Some(f) => serde_json::json!(f),
+                None => serde_json::Value::Null,
+            };
+            let ids_val = rpc_call(
+                &session,
+                &receiver,
+                100 + u64::from(list_flags.is_some()),
+                "get_chatlist_entries",
+                serde_json::json!([acc_id, flag_val, null, null]),
+            )
+            .await?;
+            let ids: Vec<u32> = serde_json::from_value(ids_val)?;
+            assert!(!ids.is_empty());
+            if list_flags.is_none() {
+                assert!(ids.len() > CHATLIST_FIRST_SCREEN);
+            }
+
+            let mut entries = ids.clone();
+            entries.push(999_999);
+
+            let mut expected_map = HashMap::new();
+            for &entry in &entries {
+                let item = match reference_chat_list_item(&ctx, entry).await {
+                    Ok(item) => item,
+                    Err(err) => ChatListItemFetchResult::Error {
+                        id: entry,
+                        error: format!("{err:#}"),
+                    },
+                };
+                expected_map.insert(entry, serde_json::to_value(item)?);
+            }
+
+            let batch_val = rpc_call(
+                &session,
+                &receiver,
+                200 + u64::from(list_flags.is_some()),
+                "get_chatlist_items_by_entries",
+                serde_json::json!([acc_id, entries]),
+            )
+            .await?;
+            let batch_obj = batch_val.as_object().context("items map")?;
+            assert_eq!(batch_obj.len(), expected_map.len());
+            for &entry in &entries {
+                let exp = &expected_map[&entry];
+                let got = batch_obj.get(&entry.to_string()).context("entry key")?;
+                if exp["kind"] == "Error" {
+                    assert_eq!(got["kind"], "Error");
+                    assert_eq!(got["id"], entry);
+                } else {
+                    assert_eq!(got, exp, "item mismatch for chat {entry}");
+                }
+            }
+
+            let page_val = rpc_call(
+                &session,
+                &receiver,
+                300 + u64::from(list_flags.is_some()),
+                "get_chatlist_page",
+                serde_json::json!([acc_id, flag_val, null, null]),
+            )
+            .await?;
+            let page_ids: Vec<u32> =
+                serde_json::from_value(page_val["ids"].clone()).context("page ids")?;
+            assert_eq!(page_ids, ids, "page ids must be ordered chatlist ids");
+            let page_items = page_val["items"].as_object().context("page items")?;
+            assert_eq!(page_items.len(), CHATLIST_FIRST_SCREEN.min(ids.len()));
+            for (idx, id) in page_ids.iter().enumerate() {
+                let got = page_items.get(&id.to_string());
+                if idx < CHATLIST_FIRST_SCREEN {
+                    assert_eq!(got, expected_map.get(id), "first-screen item {id}");
+                } else {
+                    assert!(
+                        got.is_none(),
+                        "row {idx} beyond first screen must not be hydrated"
+                    );
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+""",
+    ),
+    dict(
+        id='#799 jsonrpc tests deltachat internals (Cargo.toml)',
+        file='core/deltachat-jsonrpc/Cargo.toml',
+        applied='deltachat = { workspace = true, features = ["internals"] }',
+        anchor=r"""[dev-dependencies]
+tokio = { workspace = true, features = ["full", "rt-multi-thread"] }
+""",
+        where='replace',
+        text=r"""[dev-dependencies]
+deltachat = { workspace = true, features = ["internals"] }
+tokio = { workspace = true, features = ["full", "rt-multi-thread"] }
+""",
     ),
 ]
 

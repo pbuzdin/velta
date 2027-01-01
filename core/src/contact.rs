@@ -685,70 +685,113 @@ impl Contact {
         context: &Context,
         contact_id: ContactId,
     ) -> Result<Option<Self>> {
+        let sql = format!("{}WHERE c.id=?;", Self::DB_SELECT_FROM);
         if let Some(mut contact) = context
             .sql
-            .query_row_optional(
-                "SELECT c.name, c.addr, c.origin, c.blocked, c.last_seen,
-                c.authname, c.param, c.status, c.is_bot, c.fingerprint
-               FROM contacts c
-              WHERE c.id=?;",
-                (contact_id,),
-                |row| {
-                    let name: String = row.get(0)?;
-                    let addr: String = row.get(1)?;
-                    let origin: Origin = row.get(2)?;
-                    let blocked: Option<bool> = row.get(3)?;
-                    let last_seen: i64 = row.get(4)?;
-                    let authname: String = row.get(5)?;
-                    let param: String = row.get(6)?;
-                    let status: Option<String> = row.get(7)?;
-                    let is_bot: bool = row.get(8)?;
-                    let fingerprint: Option<String> =
-                        Some(row.get(9)?).filter(|s: &String| !s.is_empty());
-                    let contact = Self {
-                        id: contact_id,
-                        name,
-                        authname,
-                        addr,
-                        fingerprint,
-                        blocked: blocked.unwrap_or_default(),
-                        last_seen,
-                        origin,
-                        param: param.parse().unwrap_or_default(),
-                        status: status.unwrap_or_default(),
-                        is_bot,
-                    };
-                    Ok(contact)
-                },
-            )
+            .query_row_optional(&sql, (contact_id,), Self::from_db_row)
             .await?
         {
-            if contact_id == ContactId::SELF {
-                contact.name = stock_str::self_msg(context);
-                contact.authname = context
-                    .get_config(Config::Displayname)
-                    .await?
-                    .unwrap_or_default();
-                contact.addr = context
-                    .get_primary_self_addr()
-                    .await
-                    .context("Cannot get address for self-contact")?;
-                if let Some(self_fp) = self_fingerprint_opt(context).await? {
-                    contact.fingerprint = Some(self_fp.to_string());
-                }
-                contact.status = context
-                    .get_config(Config::Selfstatus)
-                    .await?
-                    .unwrap_or_default();
-            } else if contact_id == ContactId::DEVICE {
-                contact.name = stock_str::device_messages(context);
-                contact.addr = ContactId::DEVICE_ADDR.to_string();
-                contact.status = stock_str::device_messages_hint(context);
-            }
+            Self::post_load_from_db(context, &mut contact).await?;
             Ok(Some(contact))
         } else {
             Ok(None)
         }
+    }
+
+    const DB_SELECT_FROM: &str = "SELECT c.name, c.addr, c.origin, c.blocked, c.last_seen,
+                c.authname, c.param, c.status, c.is_bot, c.fingerprint, c.id
+               FROM contacts c
+              ";
+
+    fn from_db_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        let id: ContactId = row.get(10)?;
+        let name: String = row.get(0)?;
+        let addr: String = row.get(1)?;
+        let origin: Origin = row.get(2)?;
+        let blocked: Option<bool> = row.get(3)?;
+        let last_seen: i64 = row.get(4)?;
+        let authname: String = row.get(5)?;
+        let param: String = row.get(6)?;
+        let status: Option<String> = row.get(7)?;
+        let is_bot: bool = row.get(8)?;
+        let fingerprint: Option<String> = Some(row.get(9)?).filter(|s: &String| !s.is_empty());
+        Ok(Self {
+            id,
+            name,
+            authname,
+            addr,
+            fingerprint,
+            blocked: blocked.unwrap_or_default(),
+            last_seen,
+            origin,
+            param: param.parse().unwrap_or_default(),
+            status: status.unwrap_or_default(),
+            is_bot,
+        })
+    }
+
+    async fn post_load_from_db(context: &Context, contact: &mut Self) -> Result<()> {
+        let contact_id = contact.id;
+        if contact_id == ContactId::SELF {
+            contact.name = stock_str::self_msg(context);
+            contact.authname = context
+                .get_config(Config::Displayname)
+                .await?
+                .unwrap_or_default();
+            contact.addr = context
+                .get_primary_self_addr()
+                .await
+                .context("Cannot get address for self-contact")?;
+            if let Some(self_fp) = self_fingerprint_opt(context).await? {
+                contact.fingerprint = Some(self_fp.to_string());
+            }
+            contact.status = context
+                .get_config(Config::Selfstatus)
+                .await?
+                .unwrap_or_default();
+        } else if contact_id == ContactId::DEVICE {
+            contact.name = stock_str::device_messages(context);
+            contact.addr = ContactId::DEVICE_ADDR.to_string();
+            contact.status = stock_str::device_messages_hint(context);
+        }
+        Ok(())
+    }
+
+    /// Loads contacts by id in one query per chunk; missing ids are omitted.
+    pub(crate) async fn get_many_by_id(
+        context: &Context,
+        contact_ids: &[ContactId],
+    ) -> Result<std::collections::HashMap<ContactId, Self>> {
+        let mut out = std::collections::HashMap::new();
+        let mut normal = Vec::with_capacity(contact_ids.len());
+        for &contact_id in contact_ids {
+            if contact_id.is_special() {
+                if let Some(contact) = Self::get_by_id_optional(context, contact_id).await? {
+                    out.insert(contact_id, contact);
+                }
+            } else {
+                normal.push(contact_id);
+            }
+        }
+        for chunk in normal.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let sql = format!("{}WHERE c.id IN ({marks})", Self::DB_SELECT_FROM);
+            let contacts: Vec<Self> = context
+                .sql
+                .query_map_vec(
+                    &sql,
+                    rusqlite::params_from_iter(chunk.iter().copied()),
+                    |row| Ok(Self::from_db_row(row)?),
+                )
+                .await?;
+            for contact in contacts {
+                out.insert(contact.id, contact);
+            }
+        }
+        Ok(out)
     }
 
     /// Returns `true` if this contact is blocked.

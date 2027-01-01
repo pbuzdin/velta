@@ -367,10 +367,20 @@ ORDER BY timestamp DESC, id DESC LIMIT 1)"
             None
         };
 
+        Self::get_summary_loaded(context, lastmsg.as_ref(), lastcontact.as_ref(), chat).await
+    }
+
+    /// Builds a chatlist summary from already-loaded last message and sender contact.
+    pub async fn get_summary_loaded(
+        context: &Context,
+        lastmsg: Option<&Message>,
+        lastcontact: Option<&Contact>,
+        chat: &Chat,
+    ) -> Result<Summary> {
         if chat.id.is_archived_link() {
             Ok(Default::default())
         } else if let Some(lastmsg) = lastmsg.filter(|msg| msg.from_id != ContactId::UNDEFINED) {
-            Summary::new_with_reaction_details(context, &lastmsg, chat, lastcontact.as_ref()).await
+            Summary::new_with_reaction_details(context, lastmsg, chat, lastcontact).await
         } else {
             Ok(Summary {
                 text: stock_str::no_messages(context),
@@ -388,6 +398,226 @@ ORDER BY timestamp DESC, id DESC LIMIT 1)"
     pub fn iter(&self) -> impl Iterator<Item = &(ChatId, Option<MsgId>)> {
         self.ids.iter()
     }
+}
+
+/// Preloaded inputs for one chat-list item, assembled without per-chat SQL lookups.
+#[derive(Debug)]
+pub struct ChatlistItemBatchEntry {
+    /// Chat id.
+    pub chat_id: ChatId,
+    /// Fresh incoming message count.
+    pub fresh_message_counter: usize,
+    /// Loaded chat, `None` when the chat row is missing.
+    pub chat: Option<Chat>,
+    /// Last message id for the chat.
+    pub last_msgid: Option<MsgId>,
+    /// Last message loaded once, `None` when absent or trashed.
+    pub last_msg: Option<Message>,
+    /// Preloaded sender contact for the summary, if needed.
+    pub last_contact: Option<std::sync::Arc<Contact>>,
+    /// First chat contact id (`get_chat_contacts().first()`), if any.
+    pub dm_contact_id: Option<ContactId>,
+    /// Preloaded first chat contact, if found.
+    pub dm_contact: Option<std::sync::Arc<Contact>>,
+    /// `Chat::is_self_in_chat` computed in bulk.
+    pub is_self_in_chat: bool,
+}
+
+/// Loads batch inputs for non-archive-link chats with constant SQL round trips per chunk.
+///
+/// Output has one entry per distinct non-archive-link id in first-seen order.
+pub async fn load_chatlist_item_batch(
+    context: &Context,
+    chat_ids: &[ChatId],
+) -> Result<Vec<(ChatId, Result<ChatlistItemBatchEntry>)>> {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+
+    let mut seen = HashSet::new();
+    let unique: Vec<ChatId> = chat_ids
+        .iter()
+        .copied()
+        .filter(|id| !id.is_archived_link() && seen.insert(*id))
+        .collect();
+
+    let mut out = Vec::with_capacity(unique.len());
+    for chunk in unique.chunks(400) {
+        if chunk.is_empty() {
+            continue;
+        }
+        use num_traits::ToPrimitive;
+        use rusqlite::types::Value;
+
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let mut chats_map = Chat::load_many_from_db(context, chunk).await?;
+
+        let mut id_params = Vec::with_capacity(chunk.len().saturating_add(1));
+        for id in chunk {
+            id_params.push(Value::from(i64::from(id.to_u32())));
+        }
+
+        let mut fresh_params = Vec::with_capacity(chunk.len().saturating_add(1));
+        fresh_params.push(Value::from(
+            MessageState::InFresh.to_i64().unwrap_or_default(),
+        ));
+        fresh_params.extend(id_params.iter().cloned());
+        let fresh_rows: Vec<(ChatId, i64)> = context
+            .sql
+            .query_map_vec(
+                &format!(
+                    "SELECT chat_id, COUNT(*) FROM msgs WHERE state=? AND hidden=0 AND chat_id IN ({marks}) GROUP BY chat_id"
+                ),
+                rusqlite::params_from_iter(fresh_params),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .await?;
+        let mut fresh_map: HashMap<ChatId, usize> = HashMap::with_capacity(chunk.len());
+        for (cid, count) in fresh_rows {
+            fresh_map.insert(cid, usize::try_from(count)?);
+        }
+
+        let mut last_params = Vec::with_capacity(chunk.len().saturating_add(1));
+        last_params.push(Value::from(
+            MessageState::OutDraft.to_i64().unwrap_or_default(),
+        ));
+        last_params.extend(id_params.iter().cloned());
+        let last_rows: Vec<(ChatId, MsgId)> = context
+            .sql
+            .query_map_vec(
+                &format!(
+                    "SELECT chat_id, id FROM (
+                       SELECT chat_id, id,
+                              ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY timestamp DESC, id DESC) AS rn
+                       FROM msgs
+                       WHERE (hidden=0 OR state=?) AND chat_id IN ({marks})
+                     ) WHERE rn=1"
+                ),
+                rusqlite::params_from_iter(last_params),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .await?;
+        let last_id_map: HashMap<ChatId, MsgId> = last_rows.into_iter().collect();
+
+        let contact_rows: Vec<(ChatId, ContactId)> = context
+            .sql
+            .query_map_vec(
+                &format!(
+                    "SELECT cc.chat_id, cc.contact_id
+                       FROM chats_contacts cc
+                       LEFT JOIN contacts c ON c.id=cc.contact_id
+                      WHERE cc.chat_id IN ({marks}) AND cc.add_timestamp >= cc.remove_timestamp
+                      ORDER BY cc.chat_id, c.id=1, c.last_seen DESC, c.id DESC"
+                ),
+                rusqlite::params_from_iter(id_params),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .await?;
+        let mut first_contact: HashMap<ChatId, ContactId> = HashMap::new();
+        let mut self_members: HashSet<ChatId> = HashSet::new();
+        for (cid, contact_id) in contact_rows {
+            if contact_id == ContactId::SELF {
+                self_members.insert(cid);
+            }
+            first_contact.entry(cid).or_insert(contact_id);
+        }
+
+        let mut scalars = Vec::with_capacity(chunk.len());
+        for chat_id in chunk {
+            let is_self_in_chat = match chats_map.get(chat_id).map(|c| c.typ) {
+                Some(Chattype::Single | Chattype::OutBroadcast) => true,
+                Some(_) => self_members.contains(chat_id),
+                None => false,
+            };
+            scalars.push((
+                *chat_id,
+                fresh_map.get(chat_id).copied().unwrap_or(0),
+                last_id_map.get(chat_id).copied(),
+                first_contact.get(chat_id).copied(),
+                is_self_in_chat,
+            ));
+        }
+
+        let mut last_ids: Vec<MsgId> = Vec::new();
+        for (_, _, last_msgid, _, _) in &scalars {
+            if let Some(mid) = last_msgid {
+                last_ids.push(*mid);
+            }
+        }
+        let mut msg_map = Message::load_many_from_db(context, &last_ids).await?;
+
+        let mut contact_ids: Vec<ContactId> = Vec::new();
+        let mut last_msgs: HashMap<ChatId, (Option<MsgId>, Option<Message>)> = HashMap::new();
+        for (chat_id, _, last_msgid, dm_contact_id, _) in &scalars {
+            if let Some(chat) = chats_map.get(chat_id)
+                && chat.typ == Chattype::Single
+                && let Some(cid) = dm_contact_id
+            {
+                contact_ids.push(*cid);
+            }
+            let last_msg = last_msgid.and_then(|mid| msg_map.remove(&mid));
+            if let Some(m) = &last_msg
+                && m.from_id != ContactId::SELF
+                && chats_map
+                    .get(chat_id)
+                    .is_some_and(|c| c.typ == Chattype::Group || c.is_self_talk())
+            {
+                contact_ids.push(m.from_id);
+            }
+            last_msgs.insert(*chat_id, (*last_msgid, last_msg));
+        }
+
+        let contact_map: HashMap<ContactId, Arc<Contact>> =
+            Contact::get_many_by_id(context, &contact_ids)
+                .await?
+                .into_iter()
+                .map(|(k, v)| (k, Arc::new(v)))
+                .collect();
+
+        for (chat_id, fresh_message_counter, _, dm_contact_id, is_self_in_chat) in scalars {
+            let row_res: Result<ChatlistItemBatchEntry> = async {
+                let chat = chats_map.remove(&chat_id);
+                let (last_msgid, last_msg) = last_msgs.remove(&chat_id).unwrap_or((None, None));
+                let last_contact_id = last_msg.as_ref().and_then(|m| {
+                    if m.from_id != ContactId::SELF
+                        && chat
+                            .as_ref()
+                            .is_some_and(|c| c.typ == Chattype::Group || c.is_self_talk())
+                    {
+                        Some(m.from_id)
+                    } else {
+                        None
+                    }
+                });
+                let last_contact = match last_contact_id {
+                    Some(cid) => match contact_map.get(&cid) {
+                        Some(c) => Some(Arc::clone(c)),
+                        None => Some(Arc::new(
+                            Contact::get_by_id(context, cid)
+                                .await
+                                .context("loading contact failed")?,
+                        )),
+                    },
+                    None => None,
+                };
+                let dm_contact =
+                    dm_contact_id.and_then(|cid| contact_map.get(&cid).map(Arc::clone));
+                Ok(ChatlistItemBatchEntry {
+                    chat_id,
+                    fresh_message_counter,
+                    chat,
+                    last_msgid,
+                    last_msg,
+                    last_contact,
+                    dm_contact_id,
+                    dm_contact,
+                    is_self_in_chat,
+                })
+            }
+            .await;
+            out.push((chat_id, row_res));
+        }
+    }
+    Ok(out)
 }
 
 /// Returns the number of archived chats

@@ -66,7 +66,9 @@ use self::types::{
     },
 };
 use crate::api::types::appversions::JsonrpcAppSource;
-use crate::api::types::chat_list::{ChatListItemFetchResult, get_chat_list_item_by_id};
+use crate::api::types::chat_list::{
+    CHATLIST_FIRST_SCREEN, ChatListItemFetchResult, get_chat_list_items_batch,
+};
 use crate::api::types::qr::{QrObject, SecurejoinSource, SecurejoinUiPath};
 
 #[derive(Debug)]
@@ -910,34 +912,23 @@ impl CommandApi {
         Ok(l)
     }
 
+    /// Chat list rows for the given entry ids, loaded with batched SQL per chunk (#799).
     async fn get_chatlist_items_by_entries(
         &self,
         account_id: u32,
         entries: Vec<u32>,
     ) -> Result<HashMap<u32, ChatListItemFetchResult>> {
         let ctx = self.get_context(account_id).await?;
-        let mut result: HashMap<u32, ChatListItemFetchResult> =
-            HashMap::with_capacity(entries.len());
-        for &entry in entries.iter() {
-            result.insert(
-                entry,
-                match get_chat_list_item_by_id(&ctx, entry).await {
-                    Ok(res) => res,
-                    Err(err) => ChatListItemFetchResult::Error {
-                        id: entry,
-                        error: format!("{err:#}"),
-                    },
-                },
-            );
-        }
-        Ok(result)
+        Ok(get_chat_list_items_batch(&ctx, &entries).await)
     }
 
-    /// Ids plus chat-list items in one call (#799).
+    /// Ordered ids plus first-screen chat-list items in one call (#799).
     ///
-    /// Same load as `get_chatlist_entries` followed by
-    /// `get_chatlist_items_by_entries`. Incremental callers keep those two
-    /// methods and fetch only the ids that changed.
+    /// `ids` holds all matching chat ids in chatlist order. `items` hydrates only
+    /// the first `CHATLIST_FIRST_SCREEN` entries; callers batch-load subsequent
+    /// rows with `get_chatlist_items_by_entries` (batched SQL per chunk), or fetch
+    /// screens on demand. Incremental callers keep `get_chatlist_entries` and
+    /// `get_chatlist_items_by_entries` and fetch only the ids that changed.
     async fn get_chatlist_page(
         &self,
         account_id: u32,
@@ -957,19 +948,8 @@ impl CommandApi {
         for i in 0..list.len() {
             ids.push(list.get_chat_id(i)?.to_u32());
         }
-        let mut items: HashMap<u32, ChatListItemFetchResult> = HashMap::with_capacity(ids.len());
-        for &entry in &ids {
-            items.insert(
-                entry,
-                match get_chat_list_item_by_id(&ctx, entry).await {
-                    Ok(res) => res,
-                    Err(err) => ChatListItemFetchResult::Error {
-                        id: entry,
-                        error: format!("{err:#}"),
-                    },
-                },
-            );
-        }
+        let first: Vec<u32> = ids.iter().copied().take(CHATLIST_FIRST_SCREEN).collect();
+        let items = get_chat_list_items_batch(&ctx, &first).await;
         Ok(ChatListPage { ids, items })
     }
 

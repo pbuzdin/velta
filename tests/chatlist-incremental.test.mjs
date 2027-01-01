@@ -66,6 +66,60 @@ test("getChatList uses get_chatlist_page and skips the two-call path (#799)", as
   assert.deepEqual(calls, [["get_chatlist_page", 7, 1, null, null]]);
 });
 
+test("getChatList batch-loads rows not hydrated in get_chatlist_page items", async () => {
+  const calls = [];
+  class Probe extends JsonRpcCore {
+    async _call(method, ...args) {
+      calls.push([method, ...args]);
+      if (method === "get_chatlist_page") {
+        return {
+          ids: [3, 1, 2, 8],
+          items: {
+            3: listItem(3, "three"),
+            8: { kind: "ArchiveLink" },
+          },
+        };
+      }
+      if (method === "get_chatlist_items_by_entries") {
+        return { 1: listItem(1, "one"), 2: listItem(2, "two") };
+      }
+      return null;
+    }
+  }
+  const core = new Probe();
+  core.accountId = 7;
+  const list = await core.getChatList({});
+  assert.deepEqual(list.map(c => c.name), ["three", "one", "two"]);
+  assert.deepEqual(list.map(c => c.id), [3, 1, 2]);
+  assert.deepEqual(calls, [
+    ["get_chatlist_page", 7, null, null, null],
+    ["get_chatlist_items_by_entries", 7, [1, 2]],
+  ], "ArchiveLink already in items is not refetched; only missing ids batched");
+});
+
+test("getChatList does not refetch first-screen error rows", async () => {
+  const calls = [];
+  class Probe extends JsonRpcCore {
+    async _call(method, ...args) {
+      calls.push([method, ...args]);
+      if (method === "get_chatlist_page") {
+        return {
+          ids: [3, 6],
+          items: { 6: { kind: "Error", id: 6, error: "boom" } },
+        };
+      }
+      if (method === "get_chatlist_items_by_entries") {
+        return { 3: listItem(3, "three") };
+      }
+      return null;
+    }
+  }
+  const core = new Probe();
+  core.accountId = 7;
+  assert.deepEqual((await core.getChatList()).map(c => c.id), [3]);
+  assert.deepEqual(calls[1], ["get_chatlist_items_by_entries", 7, [3]]);
+});
+
 test("getChatList falls back when get_chatlist_page is missing", async () => {
   const { core, calls } = probe({ 1: listItem(1, "one"), 2: listItem(2, "two"), 3: listItem(3, "three") });
   core._call = async (method, ...args) => {
