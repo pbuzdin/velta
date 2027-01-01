@@ -428,6 +428,11 @@ test("wasm series 0015 and wrapper expose bounded zero-base64 byte methods witho
   assert.match(lib, /pub async fn http_get_bytes\(/);
   assert.match(lib, /pub async fn webxdc_blob_bytes\(/);
   assert.match(lib, /read_url_blob_capped\(&ctx, &url, MAX_HTTP_GET_BYTES\)/);
+  const n16 = "0016-wasm-imex-direct-restore-without-tempfile-staging.patch";
+  assert.ok(series.includes(n16));
+  const p16 = read(`docs/research/wasm-patches/series/${n16}`);
+  assert.match(p16, /import_backup_stream_inner\(context, context,/);
+  assert.match(p16, /!bytes\.starts_with\(SQLITE_PLAIN_HEADER\)/);
 });
 
 test("CI browser smoke exercises direct http_get_bytes and webxdc_blob_bytes methods", () => {

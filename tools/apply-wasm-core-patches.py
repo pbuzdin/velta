@@ -7,13 +7,14 @@ Velta-owned forward-port of chatmail/core 2.62+ for wasm32. Reuses MPL patch
 Relationship to tools/apply-core-patches.py:
   - apply-core-patches.py  → Velta's production quilt (Android/desktop;
                               200 ops across 37 files at core 2.66.0).
-  - THIS script            → 14 opt-in wasm32 patches: 0001–0008, 0010–0015.
+  - THIS script            → 15 opt-in wasm32 patches: 0001–0008, 0010–0016.
                               The 0009 gap is intentional (retired at 2.66.0);
                               0011 carries the attachment-compatible memfs port;
                               0012 is the #331 plaintext backup path (VACUUM INTO);
                               0013 is the #331 blob loop without a Tokio runtime.
                               0014 gates iroh/peer_channels/backup-transfer;
-                              0015 adds bounded read_url_blob_capped (#1189).
+                              0015 adds bounded read_url_blob_capped (#1189);
+                              0016 ports staged restore off tempfile (#1176).
                               Pinned PROVENANCE selects wasm-bindgen 0.2.128.
                               This series MUST stay opt-in.
 

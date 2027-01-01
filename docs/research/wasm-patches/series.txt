@@ -45,3 +45,9 @@
 # get_http_response reference it unconditionally. Adds the bounded wasm
 # reader (Content-Length pre-check + ReadableStream chunked abort, no new
 # Cargo features or lock changes). Native path unchanged.
+
+0016-wasm-imex-direct-restore-without-tempfile-staging.patch
+# 0016 (#1176 follow-up): staged restore called tempfile::tempdir() (std::fs,
+# panics on wasm32 -> hung import_backup and leaked ongoing state). On wasm32
+# restore directly via import_backup_stream_inner into the open pool and
+# check SQLite header before closing pool in sql.import. Native unchanged.

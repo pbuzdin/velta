@@ -174,6 +174,7 @@ See [`series.txt`](series.txt). Rough mapping to inventory WASM-CORE ids:
 | 0012 `wasm(imex,sql)` | #331: `VACUUM INTO` + MemVfs↔memfs copy for unencrypted backup export/import; clear error for passphrase / SQLCipher files |
 | 0013–0014 `wasm(imex)` / `wasm(iroh)` | #331 blob loop without Tokio runtime; #1077 compile-gate iroh / peer_channels / backup-transfer |
 | 0015 `wasm(net)` | bounded `read_url_blob_capped` in `http_wasm.rs` (#1189 parity — unbreaks wasm32 `net.rs` re-export and `get_http_response`, caps browser `fetch` streams at 32 MiB via Content-Length pre-check + `ReadableStream` abort) |
+| 0016 `wasm(imex)` | #1176 staged-restore port off `tempfile`/`std::fs` for wasm32: restore directly via `import_backup_stream_inner` into open pool; `sql.import` checks SQLite header before closing pool so failed import keeps live DB open |
 
 Day 10 hygiene: subjects carry WASM-CORE ids + a "Native impact" line;
 0 warnings (wasm + native), no new rustfmt diffs. Gating audit and the
