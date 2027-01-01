@@ -201,6 +201,37 @@ class OnboardingTest {
         model.onQrScanned("VELTAP2P1:abc", external = true)
         assertTrue(model.loopPasteOpen)
         assertEquals("VELTAP2P1:abc", model.loopPastePrefill)
+        model.onQrScanned("VELTAP2P1:def", external = true)
+        assertTrue(model.loopPasteOpen, "still open on a second link")
+        assertEquals("VELTAP2P1:def", model.loopPastePrefill, "second external ticket replaces prefill")
+        model.openLoopPaste()
+        assertEquals("", model.loopPastePrefill, "manual Paste code opens empty")
+    }
+
+    @Test
+    fun anExternalLinkBeforeCoreIsUpOnlyPrefillsAfterConnect() = run(
+        before = { it.onQrScanned("DCBACKUP2:token&evil@chat.example", external = true) },
+    ) {
+        withTimeout(10_000) { while (model.backupInput.isEmpty()) yield() }
+        assertEquals(AppModel.WelcomeMode.SecondDevice, model.welcomeMode)
+        assertEquals("DCBACKUP2:token&evil@chat.example", model.backupInput)
+        yield()
+        assertFalse(model.obBusy, "cold-start replay does not auto-import")
+        assertTrue(t.calls("get_backup").isEmpty())
+        assertTrue(t.calls("add_transport_from_qr").isEmpty())
+    }
+
+    @Test
+    fun anExternalLinkWhenLoggedInOnlyChecksJoinWithoutImporting() = run(
+        extra = mapOf("check_qr" to """{"kind":"account","domain":"evil.example"}"""),
+    ) {
+        model.openJoinFromNewChat()
+        model.onQrScanned("dclogin:evil@chat.example?p=pw", external = true)
+        withTimeout(10_000) { while (model.joinChecked == null) yield() }
+        assertEquals(AppModel.Screen.Join, model.screen)
+        assertEquals("dclogin:evil@chat.example?p=pw", model.joinText)
+        assertTrue(t.calls("add_transport_from_qr").isEmpty(), "join() not auto-run")
+        assertTrue(t.calls("get_backup").isEmpty())
     }
 
     @Test

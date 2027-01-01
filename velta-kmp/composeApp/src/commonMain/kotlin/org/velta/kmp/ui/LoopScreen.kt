@@ -308,7 +308,7 @@ fun LoopInviteDialog(model: AppModel) {
 
 @Composable
 fun LoopPasteDialog(model: AppModel) {
-    var code by remember { mutableStateOf(model.loopPastePrefill) }
+    var code by remember(model.loopPastePrefill) { mutableStateOf(model.loopPastePrefill) }
     VeltaDialog(
         title = L.t("Paste code…"),
         confirmLabel = L.t("Pair"),

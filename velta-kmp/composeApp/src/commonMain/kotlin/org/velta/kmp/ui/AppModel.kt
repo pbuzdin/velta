@@ -2907,7 +2907,7 @@ class AppModel(
     var loopPasteOpen by mutableStateOf(false)
         private set
     /** Code an external link put in the paste dialog; the user still taps Pair. */
-    var loopPastePrefill = ""
+    var loopPastePrefill by mutableStateOf("")
         private set
     var loopPair by mutableStateOf<Pair<String, String>?>(null)
         private set
