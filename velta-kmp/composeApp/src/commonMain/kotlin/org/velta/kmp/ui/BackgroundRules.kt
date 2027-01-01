@@ -146,6 +146,39 @@ fun dontKillMyAppUrl(maker: String?): String =
 fun makerLabel(maker: String?): String =
     maker.orEmpty().trim().replaceFirstChar { it.uppercase() }
 
+// ponytail: component names are community-sourced (dontkillmyapp / AutoStarter),
+// unverified per ROM version; callers try each and fall back to app details.
+// Upgrade path: maintain this list as device reports come in.
+private val VIVO_BG = listOf(
+    "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+    "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
+    "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
+    "com.vivo.abe" to "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity",
+)
+private val XIAOMI_BG = listOf(
+    "com.miui.securitycenter" to "com.miui.permcenter.autostart.AutoStartManagementActivity",
+)
+private val OPPO_BG = listOf(
+    "com.coloros.safecenter" to "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+    "com.coloros.safecenter" to "com.coloros.safecenter.startupapp.StartupAppListActivity",
+    "com.oplus.safecenter" to "com.oplus.safecenter.permission.startup.StartupAppListActivity",
+)
+private val HUAWEI_BG = listOf(
+    "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+    "com.huawei.systemmanager" to "com.huawei.systemmanager.optimize.process.ProtectActivity",
+)
+
+/** OEM auto-start / background-power screens (package, activity) for a
+ *  Build.MANUFACTURER value, in try order; empty = use app details. */
+fun oemBackgroundSettings(maker: String?): List<Pair<String, String>> =
+    when (maker.orEmpty().trim().lowercase()) {
+        "vivo", "iqoo" -> VIVO_BG
+        "xiaomi", "redmi", "poco" -> XIAOMI_BG
+        "oppo", "realme", "oneplus" -> OPPO_BG
+        "huawei", "honor" -> HUAWEI_BG
+        else -> emptyList()
+    }
+
 /** Notification permission (Android 13+): asked once, not on every launch. */
 const val NOTIFY_PERMISSION_ASKED_KEY = "velta-notify-permission-asked"
 

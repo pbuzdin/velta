@@ -117,7 +117,7 @@ core patches by their **GitHub tracker issue** (e.g. `#250 (quilt #29)`), never
 by bare quilt op number (collides with old issues); closed tracker issues can
 still own live quilt ops (#178 → quilt #20/#22-attachment, #189 → #24).
 Machine source of truth for ops is `tools/apply-core-patches.py`. Full per-op
-table (all 426 ops / 56 files at last count), migration-169 downgrade warning,
+table (all 450 ops / 61 files at last count), migration-169 downgrade warning,
 #10/#11 relay details and upstream-status posture:
 [docs/agents/quilt-ops.md](docs/agents/quilt-ops.md) · re-vendor steps `COREUPDATE.md` §0.
 
@@ -643,7 +643,7 @@ Scanner triage policy: [docs/agents/security-triage.md](docs/agents/security-tri
   "Use PIN" over running core verifies via `verifyAppPin` (no DEK handover, shared
   backoff, never `hideLock()`). App-locked cold starts (push/job) stay down.
   App lock controls on Privacy & security / Storage screen only (web + KMP). KMP lock/unlock vs `connect` guards: `connectGen`/`coreGate` (attach, publish, `shutdownCore` stop) and `lockSeq`/`lockGate` (one owning lock teardown) — never stop an unlocked core or attach a superseded core (#1138). VLTA on blobs/uploads/thumbs when DEK
-  present (fail closed on wrong key; dedup plaintext, backups plaintext); `#621`
+  present (fail closed on wrong key; dedup plaintext, default TAR backups plaintext, #1179 full-enc option); `#621`
   sealed shell stores never read/written while locked; KMP desktop keyless +
   `VELTA_ACCOUNTS_DIR` required. i18n test checks all Kotlin `R.string.*` in ALL locales.
 - **Zero telemetry/analytics.** Prebuilt binaries static (vendored OpenSSL/SQLite

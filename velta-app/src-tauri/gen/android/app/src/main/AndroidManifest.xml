@@ -233,6 +233,11 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- Swiping the last chat card drops that account's group summary (#433). -->
+        <receiver
+            android:name=".MessageGroupDismissReceiver"
+            android:exported="false" />
+
         <!-- Scheduled messages: the send alarm and every re-arm trigger. -->
         <receiver
             android:name=".ScheduledAlarmReceiver"

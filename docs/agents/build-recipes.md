@@ -515,7 +515,7 @@ right after a pick, which adds that path to the plugin's runtime scope
 (`tauri_plugin_fs::FsExt`) only with `picked::user_pick` evidence (dialog
 pick, drop, or OS "Open with") — never just because it sits in app data.
 Non-plugin commands gated by `picked::check` (`lufi_open_file`, `p2p_send_*`,
-`stage_upload`, `prep_backup`, `list_folder_files`) follow
+`stage_upload`, `prep_backup`) follow
 `path_allowed_without_pick`: inside `AppLocalData` ONLY `local_media_allowed`
 decides, and cache/temp/pick evidence count only outside it — on Windows
 `app_cache_dir()` equals `app_local_data_dir()` (#1143; pinned by

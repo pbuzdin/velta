@@ -12,6 +12,8 @@ created yet:** Tauri/PWA `1.5.18` (`bump.mjs` + `velta-app/README.md` pin +
 `1.1.3` / desktop `packageVersion` `1.1.3` (`build.gradle.kts`), CLI `1.0.4`
 (`packages/velta-cli/Cargo.toml` + `Cargo.lock`), core `2.73.0` with quilt **426 ops
 across 56 files**. Latest published GitHub releases remain `v1.5.17`,
+(`packages/velta-cli/Cargo.toml` + `Cargo.lock`), core `2.73.0` with quilt **428 ops
+across 57 files**. Latest published GitHub releases remain `v1.5.17`,
 `kmp-1.1.2-preview` and `cli-v1.0.3` (tags `v1.5.18`, `kmp-1.1.3`, `cli-v1.0.4` NOT
 pushed). Draft release notes files and what CI actually reads:
 

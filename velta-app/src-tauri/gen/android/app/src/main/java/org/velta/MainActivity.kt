@@ -112,6 +112,9 @@ class MainActivity : TauriActivity() {
     super.onResume()
     // #178 phase 4: auto-lock — returning after N minutes hidden re-prompts.
     VeltaLock.onActivityResumed(this)
+    // Tapping a chat card cancels it without a deleteIntent: drop a summary
+    // left with no cards.
+    Notifications.dropEmptySummaries(this)
   }
 
   override fun onStop() {

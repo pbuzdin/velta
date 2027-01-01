@@ -2,8 +2,9 @@
 //!
 //! Velta CLI releases are published independently of the desktop app under
 //! `cli-v*` tags. This module finds the newest such release on GitHub,
-//! caches the result for a day, verifies a downloaded binary against the
-//! release's `SHA256SUMS.txt` and swaps it in atomically.
+//! caches the result for a day, verifies the minisign signature on the
+//! release's `SHA256SUMS.txt`, checks the downloaded binary against it and
+//! swaps it in atomically.
 //!
 //! Nothing here opens the profile or needs the database key.
 
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
+use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -30,6 +32,12 @@ const MAX_RELEASE_PAGES: u32 = 10;
 const RELEASE_BY_TAG_URL: &str = "https://api.github.com/repos/pbuzdin/velta/releases/tags/";
 const TAG_PREFIX: &str = "cli-v";
 const SUMS_ASSET: &str = "SHA256SUMS.txt";
+const SUMS_SIG_ASSET: &str = "SHA256SUMS.txt.minisig";
+/// Base64 Ed25519 minisign public key for `SHA256SUMS.txt`. The private half
+/// lives in the `CLI_MINISIGN_SECRET_KEY` secret of the tag-scoped `cli-release`
+/// GitHub Environment and signs sums in `velta-cli.yml` with trusted comment
+/// `Velta CLI <tag> SHA256SUMS.txt` (binds the sums to one release tag).
+pub const SUMS_PUBLIC_KEY: &str = "RWRoYwFcm2hzck0fHeuT0bl86VBKwoQi2venmAskcI14w9SVJw0Ya2pM";
 /// Rolling versions.txt (stable= / preview= lines) on the cli-latest
 /// pre-release, rewritten by velta-cli.yml on every cli-v* release. A plain
 /// github.com download, so update checks do not spend the API rate limit.
@@ -44,6 +52,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 /// Upper bounds on downloaded bodies.
 const MAX_SUMS_BYTES: usize = 64 * 1024;
+const MAX_SIG_BYTES: usize = 4 * 1024;
 const MAX_BINARY_BYTES: usize = 256 * 1024 * 1024;
 const MAX_NOTES_CHARS: usize = 4000;
 
@@ -306,10 +315,16 @@ pub fn parse_versions_txt(text: &str) -> (Option<String>, Option<String>) {
 /// releases/download/<tag>/<asset> layout, so no API call is needed.
 /// Release notes are not available this way.
 fn release_from_tag(tag: &str, version: Version) -> Release {
-    let mut assets = vec![(
-        SUMS_ASSET.to_string(),
-        format!("{DOWNLOAD_BASE}{tag}/{SUMS_ASSET}"),
-    )];
+    let mut assets = vec![
+        (
+            SUMS_ASSET.to_string(),
+            format!("{DOWNLOAD_BASE}{tag}/{SUMS_ASSET}"),
+        ),
+        (
+            SUMS_SIG_ASSET.to_string(),
+            format!("{DOWNLOAD_BASE}{tag}/{SUMS_SIG_ASSET}"),
+        ),
+    ];
     for platform in [
         "linux-x86_64",
         "macos-arm64",
@@ -711,6 +726,35 @@ pub fn expected_sha256(sums: &str, name: &str) -> Result<String> {
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Verify the detached minisign signature over the exact bytes of
+/// `SHA256SUMS.txt` for release `tag`. Only prehashed Ed25519 signatures are
+/// accepted (legacy mode off); key id and the global signature over the
+/// trusted comment are checked, and the authenticated trusted comment must
+/// name `tag` so signed files from another release cannot be replayed here.
+pub fn verify_sums_signature(sums: &[u8], sig_text: &str, tag: &str) -> Result<()> {
+    verify_sums_signature_with(sums, sig_text, tag, SUMS_PUBLIC_KEY)
+}
+
+fn verify_sums_signature_with(
+    sums: &[u8],
+    sig_text: &str,
+    tag: &str,
+    pubkey_b64: &str,
+) -> Result<()> {
+    let key = PublicKey::from_base64(pubkey_b64).context("invalid embedded minisign public key")?;
+    let sig = Signature::decode(sig_text).context("invalid SHA256SUMS.txt.minisig file")?;
+    key.verify(sums, &sig, false).map_err(|e| {
+        anyhow!("SHA256SUMS.txt signature verification failed ({e}). Nothing was changed.")
+    })?;
+    let expected_comment = format!("Velta CLI {tag} SHA256SUMS.txt");
+    if sig.trusted_comment() != expected_comment {
+        bail!(
+            "SHA256SUMS.txt.minisig trusted comment does not match release {tag} (expected '{expected_comment}'). Nothing was changed."
+        );
+    }
+    Ok(())
 }
 
 /// Check `bytes` against the `name` entry of `sums`.
@@ -1129,13 +1173,24 @@ pub async fn install_release(
     let sums_url = release
         .asset_url(SUMS_ASSET)
         .ok_or_else(|| anyhow!("release {} has no {SUMS_ASSET}", release.tag_name))?;
+    let sig_url = release.asset_url(SUMS_SIG_ASSET).ok_or_else(|| {
+        anyhow!(
+            "release {} has no {SUMS_SIG_ASSET}; refusing to install an unsigned release",
+            release.tag_name
+        )
+    })?;
     let bin_url = release
         .asset_url(&name)
         .ok_or_else(|| anyhow!("release {} has no asset {name}", release.tag_name))?;
 
     progress(Stage::Downloading);
-    let sums = download(sums_url, MAX_SUMS_BYTES).await?;
-    let sums = String::from_utf8(sums).context("SHA256SUMS.txt is not text")?;
+    let sig_bytes = download(sig_url, MAX_SIG_BYTES).await?;
+    let sig_text =
+        std::str::from_utf8(&sig_bytes).context("SHA256SUMS.txt.minisig is not UTF-8 text")?;
+    let sums_bytes = download(sums_url, MAX_SUMS_BYTES).await?;
+    // Authenticate the sums before parsing them or downloading the binary.
+    verify_sums_signature(&sums_bytes, sig_text, &release.tag_name)?;
+    let sums = String::from_utf8(sums_bytes).context("SHA256SUMS.txt is not text")?;
     // Fail early if the entry is missing, before fetching the binary.
     expected_sha256(&sums, &name)?;
     let bytes = download(bin_url, MAX_BINARY_BYTES).await?;
@@ -2274,6 +2329,10 @@ mod tests {
             Some("https://github.com/pbuzdin/velta/releases/download/cli-v1.0.1/SHA256SUMS.txt")
         );
         assert_eq!(
+            r.asset_url(SUMS_SIG_ASSET),
+            Some("https://github.com/pbuzdin/velta/releases/download/cli-v1.0.1/SHA256SUMS.txt.minisig")
+        );
+        assert_eq!(
             r.asset_url("velta-graphics-windows-x86_64.exe"),
             Some("https://github.com/pbuzdin/velta/releases/download/cli-v1.0.1/velta-graphics-windows-x86_64.exe")
         );
@@ -2281,5 +2340,144 @@ mod tests {
             r.html_url,
             "https://github.com/pbuzdin/velta/releases/tag/cli-v1.0.1"
         );
+    }
+
+    // Vectors below were produced by minisign 0.12 (`-G -W` Ed25519 key, `-S -H`
+    // prehashed signature, `-S -l` legacy signature) and cross-checked with
+    // `minisign -V -H` in the velta-cli CI test job.
+    const TEST_PUBLIC_KEY: &str = "RWQzip1RNgDZsd9PryCDh5nnFHSoJ9KMXyjjcvJxi9X3xDMZkCxRjAl8";
+    const FIXTURE_TAG: &str = "cli-v1.0.4";
+    const FIXTURE_SUMS: &str = include_str!("../tests/fixtures/SHA256SUMS.txt");
+    const FIXTURE_SIG: &str = include_str!("../tests/fixtures/SHA256SUMS.txt.minisig");
+    const LEGACY_FIXTURE_SIG: &str =
+        include_str!("../tests/fixtures/SHA256SUMS-legacy.txt.minisig");
+
+    #[test]
+    fn minisign_signature_verifies_exact_sums_bytes() {
+        assert!(PublicKey::from_base64(SUMS_PUBLIC_KEY).is_ok());
+        assert!(verify_sums_signature_with(
+            FIXTURE_SUMS.as_bytes(),
+            FIXTURE_SIG,
+            FIXTURE_TAG,
+            TEST_PUBLIC_KEY
+        )
+        .is_ok());
+        // CRLF line endings in the signature file itself are accepted.
+        let crlf_sig = FIXTURE_SIG.replace("\r\n", "\n").replace('\n', "\r\n");
+        assert!(verify_sums_signature_with(
+            FIXTURE_SUMS.as_bytes(),
+            &crlf_sig,
+            FIXTURE_TAG,
+            TEST_PUBLIC_KEY
+        )
+        .is_ok());
+
+        for tampered in [
+            FIXTURE_SUMS.replace("2cf2", "2cf3"),
+            format!("{FIXTURE_SUMS}\n"),
+            FIXTURE_SUMS.replace('\n', "\r\n"),
+            String::new(),
+        ] {
+            assert!(
+                verify_sums_signature_with(
+                    tampered.as_bytes(),
+                    FIXTURE_SIG,
+                    FIXTURE_TAG,
+                    TEST_PUBLIC_KEY
+                )
+                .is_err(),
+                "tampered sums accepted: {tampered:?}"
+            );
+        }
+
+        // Valid signature checked with the wrong public key, or checked by
+        // the embedded production verifier against a test-key signature.
+        let other_pubkey = "RWSoZTciI73P2HgP8j3F7uFxI3Hxp1KBf5TmdKNXBlzDQXCrzJU9qHPu";
+        assert!(verify_sums_signature_with(
+            FIXTURE_SUMS.as_bytes(),
+            FIXTURE_SIG,
+            FIXTURE_TAG,
+            other_pubkey
+        )
+        .is_err());
+        assert!(verify_sums_signature(FIXTURE_SUMS.as_bytes(), FIXTURE_SIG, FIXTURE_TAG).is_err());
+
+        // Cross-tag replay: a valid signature for cli-v1.0.4 must not verify
+        // for cli-v1.0.5, and editing the comment breaks its global signature.
+        assert!(verify_sums_signature_with(
+            FIXTURE_SUMS.as_bytes(),
+            FIXTURE_SIG,
+            "cli-v1.0.5",
+            TEST_PUBLIC_KEY
+        )
+        .is_err());
+        let edited_comment = FIXTURE_SIG.replace(
+            "trusted comment: Velta CLI cli-v1.0.4",
+            "trusted comment: Velta CLI cli-v1.0.5",
+        );
+        assert_ne!(edited_comment, FIXTURE_SIG);
+        assert!(verify_sums_signature_with(
+            FIXTURE_SUMS.as_bytes(),
+            &edited_comment,
+            "cli-v1.0.5",
+            TEST_PUBLIC_KEY
+        )
+        .is_err());
+
+        // Legacy non-prehashed signatures are refused (allow_legacy = false),
+        // including a genuine legacy signature over the exact fixture bytes.
+        assert!(verify_sums_signature_with(
+            FIXTURE_SUMS.as_bytes(),
+            LEGACY_FIXTURE_SIG,
+            FIXTURE_TAG,
+            TEST_PUBLIC_KEY
+        )
+        .is_err());
+
+        let prefix = &FIXTURE_SIG[..FIXTURE_SIG.len() / 2];
+        for bad in [
+            "",
+            "not a signature",
+            FIXTURE_SIG.lines().next().unwrap(),
+            prefix,
+        ] {
+            assert!(
+                verify_sums_signature_with(
+                    FIXTURE_SUMS.as_bytes(),
+                    bad,
+                    FIXTURE_TAG,
+                    TEST_PUBLIC_KEY
+                )
+                .is_err(),
+                "malformed signature accepted: {bad:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn install_refuses_release_without_signature_asset() {
+        let Ok(name) = current_asset_name() else {
+            return;
+        };
+        let release = Release {
+            version: v("9.9.9"),
+            tag_name: "cli-v9.9.9".to_string(),
+            notes: String::new(),
+            html_url: String::new(),
+            assets: vec![
+                (
+                    SUMS_ASSET.to_string(),
+                    "https://github.com/pbuzdin/velta/releases/download/cli-v9.9.9/SHA256SUMS.txt"
+                        .to_string(),
+                ),
+                (name, "https://example.invalid/velta".to_string()),
+            ],
+        };
+        let err = install_release(&release, true, &|_| {})
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(SUMS_SIG_ASSET), "{err}");
+        assert!(err.contains("unsigned"), "{err}");
     }
 }
