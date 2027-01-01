@@ -2019,5 +2019,12 @@
   "Let pool manage": "Управление пулом",
   "Set as sender": "Назначить отправителем",
   "Copy address": "Копировать адрес",
-  "More actions": "Другие действия"
+  "More actions": "Другие действия",
+  "Android restricts Velta in the background. Allow background activity for Velta.": "Android ограничивает Velta в фоне. Разрешите Velta фоновую активность.",
+  "Open Velta settings": "Открыть настройки Velta",
+  "{app} may be stopped by battery saver. Set its battery usage to Unrestricted.": "Экономия заряда может остановить {app}. Установите для него расход батареи «Без ограничений».",
+  "Open {app} settings": "Открыть настройки {app}",
+  "Couldn't open settings: ": "Не удалось открыть настройки: ",
+  "Couldn't open settings": "Не удалось открыть настройки",
+  "Open phone's background settings": "Открыть фоновые настройки телефона"
 }

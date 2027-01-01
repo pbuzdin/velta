@@ -2019,5 +2019,12 @@
   "Let pool manage": "Laisser le pool gérer",
   "Set as sender": "Choisir pour l'envoi",
   "Copy address": "Copier l'adresse",
-  "More actions": "Plus d'actions"
+  "More actions": "Plus d'actions",
+  "Android restricts Velta in the background. Allow background activity for Velta.": "Android limite Velta en arrière-plan. Autorisez l’activité en arrière-plan pour Velta.",
+  "Open Velta settings": "Ouvrir les paramètres de Velta",
+  "{app} may be stopped by battery saver. Set its battery usage to Unrestricted.": "L’économiseur de batterie peut arrêter {app}. Réglez son utilisation de la batterie sur Non restreinte.",
+  "Open {app} settings": "Ouvrir les paramètres de {app}",
+  "Couldn't open settings: ": "Impossible d’ouvrir les paramètres : ",
+  "Couldn't open settings": "Impossible d’ouvrir les paramètres",
+  "Open phone's background settings": "Ouvrir les réglages d’arrière-plan du téléphone"
 }

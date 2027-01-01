@@ -227,7 +227,10 @@ talks to Google.
   `<details class="drawer-details" data-push-section>` in the drawer
   (`app/js/push-settings.js`, filled on every `toggle` open). Shell
   commands `push_status` (JSON: distributors+labels, saved, optedOut,
-  lastPush ms, registration ok|failed|none + registrationError — #204)
+  lastPush ms, registration ok|failed|none + registrationError — #204,
+  savedExempt = distributor battery-exempt, backgroundRestricted = API 28+
+  `ActivityManager.isBackgroundRestricted`; `pushHealthWarning` shows a fix
+  button → `open_background_settings`)
   / `push_select{package}` / `push_off` (push.rs) call
   `UnifiedPushBridge.kt` via the cached-class JNI pattern. Prefs file
   `velta_push`: `opted_out` (explicit Off — `maybeRegister` returns early,

@@ -1,14 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { parsePushStatus, selectedValue, describePushState, describeRelaySupport, describeLastPush, pushBodyHtml, OFF_VALUE, PUSH_APP_URL } from "../app/js/push-settings.js";
+import { parsePushStatus, selectedValue, describePushState, describeRelaySupport, describeLastPush, pushBodyHtml, pushHealthWarning, OFF_VALUE, PUSH_APP_URL } from "../app/js/push-settings.js";
+
+test("pushHealthWarning: background restriction first, then non-exempt distributor", () => {
+  const base = { distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }], saved: "io.heckel.ntfy" };
+  assert.equal(pushHealthWarning(parsePushStatus({ ...base, savedExempt: true })), null);
+  assert.equal(pushHealthWarning(parsePushStatus({ ...base })), null);
+  assert.equal(pushHealthWarning(parsePushStatus({ savedExempt: false })), null);
+  const d = pushHealthWarning(parsePushStatus({ ...base, savedExempt: false }));
+  assert.equal(d.pkg, "io.heckel.ntfy");
+  assert.match(d.text, /ntfy/);
+  assert.equal(pushHealthWarning(parsePushStatus({ ...base, savedExempt: false, backgroundRestricted: true })).pkg, "self");
+  const html = pushBodyHtml(parsePushStatus({ ...base, savedExempt: false }));
+  assert.match(html, /data-push-fix="io\.heckel\.ntfy"/);
+  assert.doesNotMatch(pushBodyHtml(parsePushStatus({ ...base, savedExempt: true })), /data-push-fix/);
+});
 
 const mem = (o = {}) => { const m = new Map(Object.entries(o)); return { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; };
 const ntfy = { pkg: "io.heckel.ntfy", label: "ntfy" };
 const np = { pkg: "org.unifiedpush.nextpush", label: "NextPush" };
 
 test("parsePushStatus tolerates junk", () => {
-  assert.deepEqual(parsePushStatus("not json"), { distributors: [], saved: "", savedLabel: "", optedOut: false, lastPush: 0, registration: "none", registrationError: "" });
+  assert.deepEqual(parsePushStatus("not json"), { distributors: [], saved: "", savedLabel: "", optedOut: false, lastPush: 0, registration: "none", registrationError: "", savedExempt: null, backgroundRestricted: false });
   const s = parsePushStatus(JSON.stringify({ distributors: [ntfy, { pkg: "" }, null], saved: "io.heckel.ntfy", optedOut: true, lastPush: 5 }));
   assert.equal(s.distributors.length, 1);
   assert.equal(s.lastPush, 5);
@@ -88,7 +102,7 @@ test("drawer section is a native <details>, Android-only, wired in app.js; shell
   const app = readFileSync(new URL("../app/js/app.js", import.meta.url), "utf8");
   assert.match(app, /onPushSection: \(el\) => loadPushSettings\(\)\.then\(\(\{ wirePushSection \}\) => wirePushSection\(/);
   const lib = readFileSync(new URL("../velta-app/src-tauri/src/lib.rs", import.meta.url), "utf8");
-  for (const c of ["push_status", "push_select", "push_off"]) assert.match(lib, new RegExp(`\\b${c}\\b.*share_text`));
+  for (const c of ["push_status", "push_select", "push_off", "open_background_settings"]) assert.match(lib, new RegExp(`\\b${c}\\b.*share_text`));
   const svc = readFileSync(new URL("../velta-app/src-tauri/gen/android/app/src/main/java/org/velta/UnifiedPushService.kt", import.meta.url), "utf8");
   const bridge = readFileSync(new URL("../velta-app/src-tauri/gen/android/app/src/main/java/org/velta/UnifiedPushBridge.kt", import.meta.url), "utf8");
   assert.match(svc, /UnifiedPushBridge\.optedOut\(context\)/);

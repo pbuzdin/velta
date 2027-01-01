@@ -1,5 +1,6 @@
 package org.velta
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -29,6 +30,30 @@ object Battery {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    // Empty pkg: the maker's auto-start / background-power screen, else
+    // Velta's app details. "self": Velta's app details (background
+    // restriction lives there). Another pkg (the push distributor): that
+    // app's details, where its battery usage is set to Unrestricted.
+    @JvmStatic
+    fun openSettings(context: Context, pkg: String): Boolean {
+        if (pkg.isEmpty()) {
+            for ((p, cls) in BackgroundPolicy.oemBackgroundSettings(maker())) {
+                if (launch(context, Intent().setClassName(p, cls))) return true
+            }
+        }
+        val target = if (pkg.isEmpty() || pkg == "self") context.packageName else pkg
+        return launch(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$target")))
+    }
+
+    private fun launch(context: Context, intent: Intent): Boolean = try {
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (e: ActivityNotFoundException) {
+        false
+    } catch (e: SecurityException) {
+        false
     }
 
     // #83: battery level + charging state for the low-battery marker

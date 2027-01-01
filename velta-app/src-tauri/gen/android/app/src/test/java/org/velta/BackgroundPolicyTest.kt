@@ -1,11 +1,21 @@
 package org.velta
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackgroundPolicyTest {
     private val now = 1_800_000_000_000L
+
+    @Test
+    fun oemSettingsKeyedByMaker() {
+        assertEquals("com.vivo.permissionmanager", BackgroundPolicy.oemBackgroundSettings(" vivo ").first().first)
+        assertEquals(BackgroundPolicy.oemBackgroundSettings("vivo"), BackgroundPolicy.oemBackgroundSettings("iQOO"))
+        assertEquals("com.miui.securitycenter", BackgroundPolicy.oemBackgroundSettings("Xiaomi").first().first)
+        assertTrue(BackgroundPolicy.oemBackgroundSettings("Google").isEmpty())
+        assertTrue(BackgroundPolicy.oemBackgroundSettings(null).isEmpty())
+    }
 
     @Test
     fun healthyPushSuppressesFallback() {

@@ -492,7 +492,12 @@ docs/agents/android-shell.md.
   (`app/js/battery-prompt.js`, localStorage `velta-battery-opt-dismissed`
   remembers any answer), with a link to the dontkillmyapp.com page for the
   phone's maker (`device_maker` → `Battery.maker()` = Build.MANUFACTURER);
-  the drawer keeps the same link under "Force background connection".
+  the drawer keeps the same link under "Force background connection", plus
+  "Open phone's background settings" (`open_background_settings` →
+  `Battery.openSettings`: maker auto-start / background-power screens from
+  `BackgroundPolicy.oemBackgroundSettings` — vivo/iQOO first — else Velta's
+  app details; `package:"self"` = Velta's app details, another package =
+  that app's details).
   Event-batch requests (ids `bg-ev-`, `src/bg_events.rs`) are never timed
   out: a parked request cannot be cancelled in the core, and the old 60 s
   timeout left it parked, so its next batch went to a caller that was gone
