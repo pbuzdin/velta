@@ -2077,7 +2077,7 @@ mod velta_in_memory_key_tests {
     dict(
         id="#22 attachment encryption (core/src/imex.rs, hunk 21)",
         file='core/src/imex.rs',
-        applied='            .ok();\n    }\n    if res.is_ok() {\n        crate::blob::migrate_plaintext_blobs(context)\n            .await\n            .log_err(context)\n            .ok();\n    }\n    if res.is_ok() {\n        delete_and_reset_all_device_msgs(context)\n            .await\n            .log_err(context)\n',
+        applied='crate::blob::migrate_plaintext_blobs(context)',
         anchor='            .ok();\n    }\n    if res.is_ok() {\n        delete_and_reset_all_device_msgs(context)\n            .await\n            .log_err(context)\n',
         where="replace",
         text='            .ok();\n    }\n    if res.is_ok() {\n        crate::blob::migrate_plaintext_blobs(context)\n            .await\n            .log_err(context)\n            .ok();\n    }\n    if res.is_ok() {\n        delete_and_reset_all_device_msgs(context)\n            .await\n            .log_err(context)\n',
@@ -19159,6 +19159,651 @@ mod velta_io_apply_tests {
         Ok(())
     }
 }""",
+    ),
+    dict(
+        id="#1174 import ContextBuilder (imex.rs)",
+        file="core/src/imex.rs",
+        applied="use crate::context::{Context, ContextBuilder};",
+        anchor="""use crate::context::Context;""",
+        where="replace",
+        text="""use crate::context::{Context, ContextBuilder};""",
+    ),
+    dict(
+        id="#1174 import_backup doc failure note (imex.rs)",
+        file="core/src/imex.rs",
+        applied="/// On success the contents of the currently open database are replaced;",
+        anchor="""/// Imports backup into the currently open database.
+///
+/// The contents of the currently open database will be lost.""",
+        where="replace",
+        text="""/// Imports backup into the currently open database.
+///
+/// On success the contents of the currently open database are replaced;
+/// on failure the open database and its blobs are left unchanged.""",
+    ),
+    dict(
+        id="#1174 stage restore and commit to live pool (imex.rs)",
+        file="core/src/imex.rs",
+        applied="async fn commit_staged_backup(",
+        anchor="""pub(crate) async fn import_backup_stream<R: tokio::io::AsyncRead + Unpin>(
+    context: &Context,
+    backup_file: R,
+    file_size: u64,
+    passphrase: String,
+) -> Result<()> {
+    ensure!(
+        !context.is_configured().await?,
+        "Cannot import backups to accounts in use"
+    );
+    ensure!(
+        !context.scheduler.is_running().await,
+        "Cannot import backup, IO is running"
+    );
+
+    import_backup_stream_inner(context, backup_file, file_size, passphrase)
+        .await
+        .0
+}
+
+/// Reader that emits progress events as bytes are read from it.
+#[pin_project]
+struct ProgressReader<R> {
+    /// Wrapped reader.
+    #[pin]
+    inner: R,
+
+    /// Number of bytes successfully read from the internal reader.
+    read: u64,
+
+    /// Total size of the backup .tar file expected to be read from the reader.
+    /// Used to calculate the progress.
+    file_size: u64,
+
+    /// Last progress emitted to avoid emitting the same progress value twice.
+    last_progress: u16,
+
+    /// Context for emitting progress events.
+    context: Context,
+}
+
+impl<R> ProgressReader<R> {
+    fn new(r: R, context: Context, file_size: u64) -> Self {
+        Self {
+            inner: r,
+            read: 0,
+            file_size,
+            last_progress: 1,
+            context,
+        }
+    }
+}
+
+impl<R> AsyncRead for ProgressReader<R>
+where
+    R: AsyncRead,
+{
+    #[expect(clippy::arithmetic_side_effects)]
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.project();
+        let before = buf.filled().len();
+        let res = this.inner.poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(())) = res {
+            *this.read = this
+                .read
+                .saturating_add(usize_to_u64(buf.filled().len() - before));
+
+            let progress = imex_permille(*this.read, *this.file_size);
+            if progress > *this.last_progress {
+                this.context.emit_event(EventType::ImexProgress(progress));
+                *this.last_progress = progress;
+            }
+        }
+        res
+    }
+}
+
+// This function returns a tuple (Result<()>,) rather than Result<()>
+// so that we don't accidentally early-return with `?`
+// and forget to cleanup.
+async fn import_backup_stream_inner<R: tokio::io::AsyncRead + Unpin>(
+    context: &Context,
+    backup_file: R,
+    file_size: u64,
+    passphrase: String,
+) -> (Result<()>,) {
+    let backup_file = ProgressReader::new(backup_file, context.clone(), file_size);
+    let mut archive = Archive::new(backup_file);
+
+    let mut entries = match archive.entries() {
+        Ok(entries) => entries,
+        Err(e) => return (Err(e).context("Failed to get archive entries"),),
+    };
+    let mut blobs = Vec::new();
+    let mut res: Result<()> = loop {
+        let mut f = match entries.try_next().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break Ok(()),
+            Err(e) => break Err(e).context("Failed to get next entry"),
+        };
+
+        let path = match f.path() {
+            Ok(path) => path.to_path_buf(),
+            Err(e) => break Err(e).context("Failed to get entry path"),
+        };
+        if let Err(e) = f.unpack_in(context.get_blobdir()).await {
+            break Err(e).context("Failed to unpack file");
+        }
+        if path.file_name() == Some(OsStr::new(DBFILE_BACKUP_NAME)) {
+            continue;
+        }
+        // async_tar unpacked to $BLOBDIR/BLOBS_BACKUP_NAME/, so we move the file afterwards.
+        let from_path = context.get_blobdir().join(&path);
+        if from_path.is_file() {
+            if let Some(name) = from_path.file_name() {
+                let to_path = context.get_blobdir().join(name);
+                if let Err(e) = fs::rename(&from_path, &to_path).await {
+                    blobs.push(from_path);
+                    break Err(e).context("Failed to move file to blobdir");
+                }
+                blobs.push(to_path);
+            } else {
+                warn!(context, "No file name");
+            }
+        }
+    };
+
+    let unpacked_database = context.get_blobdir().join(DBFILE_BACKUP_NAME);
+    if res.is_ok() {
+        res = context
+            .sql
+            .import(&unpacked_database, passphrase.clone())
+            .await
+            .context("cannot import unpacked database");
+    }
+    if res.is_ok() {
+        res = check_backup_version(context).await;
+    }
+    fs::remove_file(unpacked_database)
+        .await
+        .context("cannot remove unpacked database")
+        .log_err(context)
+        .ok();
+    if res.is_ok() {
+        context.emit_event(EventType::ImexProgress(999));
+        res = context.sql.run_migrations(context).await;
+        context.emit_event(EventType::AccountsItemChanged);
+    }
+    if res.is_err() {
+        context.sql.close().await;
+        fs::remove_file(context.sql.dbfile.as_path())
+            .await
+            .log_err(context)
+            .ok();
+        for blob in blobs {
+            fs::remove_file(&blob).await.log_err(context).ok();
+        }
+        context
+            .sql
+            .open(context, "".to_string())
+            .await
+            .log_err(context)
+            .ok();
+    }
+    if res.is_ok() {
+        crate::blob::migrate_plaintext_blobs(context)
+            .await
+            .log_err(context)
+            .ok();
+    }
+    if res.is_ok() {
+        delete_and_reset_all_device_msgs(context)
+            .await
+            .log_err(context)
+            .ok();
+
+        autocrypt2::ratchet_after_import(context, pgp_time())
+            .await
+            .log_err(context)
+            .ok();
+    }
+    (res,)
+}
+
+""",
+        where="replace",
+        text="""pub(crate) async fn import_backup_stream<R: tokio::io::AsyncRead + Unpin>(
+    context: &Context,
+    backup_file: R,
+    file_size: u64,
+    passphrase: String,
+) -> Result<()> {
+    ensure!(
+        !context.is_configured().await?,
+        "Cannot import backups to accounts in use"
+    );
+    ensure!(
+        !context.scheduler.is_running().await,
+        "Cannot import backup, IO is running"
+    );
+
+    // Restore into a separate temporary context first. The live pool is
+    // never closed or reopened without the profile's key, and the live DB
+    // file and blobs are untouched unless staging fully succeeds.
+    let staging_dir = tempfile::tempdir().context("Failed to create staging directory")?;
+    let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
+        .build()
+        .await
+        .context("Failed to create staging context")?;
+    staging.sql.open(&staging, "".to_string()).await?;
+
+    let staged =
+        import_backup_stream_inner(context, &staging, backup_file, file_size, passphrase).await;
+    staging.sql.close().await;
+    let staging_blobdir = staging.get_blobdir().to_path_buf();
+    let staging_db = staging.get_dbfile().to_path_buf();
+    drop(staging);
+
+    let res = match staged {
+        Err(e) => Err(e),
+        Ok(blobs) => commit_staged_backup(context, &staging_blobdir, &staging_db, &blobs).await,
+    };
+    staging_dir.close().log_err(context).ok();
+    res
+}
+
+/// Reader that emits progress events as bytes are read from it.
+#[pin_project]
+struct ProgressReader<R> {
+    /// Wrapped reader.
+    #[pin]
+    inner: R,
+
+    /// Number of bytes successfully read from the internal reader.
+    read: u64,
+
+    /// Total size of the backup .tar file expected to be read from the reader.
+    /// Used to calculate the progress.
+    file_size: u64,
+
+    /// Last progress emitted to avoid emitting the same progress value twice.
+    last_progress: u16,
+
+    /// Context for emitting progress events.
+    context: Context,
+}
+
+impl<R> ProgressReader<R> {
+    fn new(r: R, context: Context, file_size: u64) -> Self {
+        Self {
+            inner: r,
+            read: 0,
+            file_size,
+            last_progress: 1,
+            context,
+        }
+    }
+}
+
+impl<R> AsyncRead for ProgressReader<R>
+where
+    R: AsyncRead,
+{
+    #[expect(clippy::arithmetic_side_effects)]
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.project();
+        let before = buf.filled().len();
+        let res = this.inner.poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(())) = res {
+            *this.read = this
+                .read
+                .saturating_add(usize_to_u64(buf.filled().len() - before));
+
+            let progress = imex_permille(*this.read, *this.file_size);
+            if progress > *this.last_progress {
+                this.context.emit_event(EventType::ImexProgress(progress));
+                *this.last_progress = progress;
+            }
+        }
+        res
+    }
+}
+
+/// Unpacks and imports the backup into `staging`, checking version and running
+/// migrations there. Progress events go to `context` (the live profile).
+/// Cleanup is the caller's: dropping the staging context's temp dir after
+/// closing its pool removes every staged file on success and failure alike.
+async fn import_backup_stream_inner<R: tokio::io::AsyncRead + Unpin>(
+    context: &Context,
+    staging: &Context,
+    backup_file: R,
+    file_size: u64,
+    passphrase: String,
+) -> Result<Vec<PathBuf>> {
+    let backup_file = ProgressReader::new(backup_file, context.clone(), file_size);
+    let mut archive = Archive::new(backup_file);
+
+    let mut entries = archive.entries().context("Failed to get archive entries")?;
+    let unpack_dir = staging.get_blobdir();
+    let mut staged_blobs = Vec::new();
+    while let Some(mut f) = entries
+        .try_next()
+        .await
+        .context("Failed to get next entry")?
+    {
+        let path = f.path().context("Failed to get entry path")?.to_path_buf();
+        f.unpack_in(unpack_dir)
+            .await
+            .context("Failed to unpack file")?;
+        if path.file_name() == Some(OsStr::new(DBFILE_BACKUP_NAME)) {
+            continue;
+        }
+        // async_tar unpacked to $BLOBDIR/BLOBS_BACKUP_NAME/, so we move the file afterwards.
+        let from_path = unpack_dir.join(&path);
+        if from_path.is_file() {
+            if let Some(name) = from_path.file_name() {
+                let to_path = unpack_dir.join(name);
+                fs::rename(&from_path, &to_path)
+                    .await
+                    .context("Failed to move file to blobdir")?;
+                staged_blobs.push(PathBuf::from(name));
+            } else {
+                warn!(context, "No file name");
+            }
+        }
+    }
+
+    let unpacked_database = unpack_dir.join(DBFILE_BACKUP_NAME);
+    staging
+        .sql
+        .import(&unpacked_database, passphrase)
+        .await
+        .context("cannot import unpacked database")?;
+    check_backup_version(staging).await?;
+    fs::remove_file(&unpacked_database)
+        .await
+        .context("cannot remove unpacked database")
+        .log_err(context)
+        .ok();
+    staging.sql.run_migrations(staging).await?;
+    Ok(staged_blobs)
+}
+
+/// Commits a validated staging restore to the live profile. Importing the
+/// staged DB through the already-open live pool keeps its original key (and
+/// encryption state) without needing to know or reopen with that key.
+async fn commit_staged_backup(
+    context: &Context,
+    staging_blobdir: &Path,
+    staging_db: &Path,
+    blobs: &[PathBuf],
+) -> Result<()> {
+    let target_blobdir = context.get_blobdir();
+    let mut added_blobs = Vec::new();
+    let committed: Result<()> = async {
+        // Serialize with any background plaintext-blob migration started at
+        // open, or it could encrypt an old blob over the committed copy.
+        let _migration = context.attachment_migration.lock().await;
+        for rel in blobs {
+            let to = target_blobdir.join(rel);
+            let existed = fs::try_exists(&to).await?;
+            let tmp = TempPathGuard::new(
+                target_blobdir.join(format!("tmp-imex-{}", rand::random::<u64>())),
+            );
+            fs::copy(staging_blobdir.join(rel), &*tmp)
+                .await
+                .context("Failed to copy staged blob")?;
+            fs::rename(&*tmp, &to)
+                .await
+                .context("Failed to move file to blobdir")?;
+            if !existed {
+                added_blobs.push(to);
+            }
+        }
+        context
+            .sql
+            .import(staging_db, String::new())
+            .await
+            .context("cannot import staged database")?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = committed {
+        for added in &added_blobs {
+            fs::remove_file(added).await.log_err(context).ok();
+        }
+        return Err(e);
+    }
+
+    context.emit_event(EventType::ImexProgress(999));
+    let migrated = context.sql.run_migrations(context).await;
+    context.emit_event(EventType::AccountsItemChanged);
+    migrated?;
+
+    crate::blob::migrate_plaintext_blobs(context)
+        .await
+        .log_err(context)
+        .ok();
+
+    delete_and_reset_all_device_msgs(context)
+        .await
+        .log_err(context)
+        .ok();
+
+    autocrypt2::ratchet_after_import(context, pgp_time())
+        .await
+        .log_err(context)
+        .ok();
+    Ok(())
+}
+
+""",
+    ),
+    dict(
+        id="#1174 failed restore encryption regression tests (imex.rs)",
+        file="core/src/imex.rs",
+        applied="async fn test_velta_failed_import_keeps_encryption_and_retry",
+        anchor="""    async fn test_import_ancient_backup() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let context = &tcm.unconfigured().await;
+
+        let backup_path = Path::new("test-data/core-1.86.0-backup.tar");
+        imex(context, ImexMode::ImportBackup, backup_path, None).await?;
+
+        Ok(())
+    }""",
+        where="after",
+        text="""
+
+    fn velta_test_db_key() -> String {
+        format!("x'{}'", "ab".repeat(32))
+    }
+
+    #[allow(deprecated)]
+    async fn new_velta_encrypted_unconfigured(dir: &Path) -> Result<Context> {
+        let ctx = crate::context::ContextBuilder::new(dir.join("db.sqlite"))
+            .build()
+            .await?;
+        assert!(ctx.open(velta_test_db_key()).await?);
+        assert_eq!(ctx.sql.is_encrypted().await, Some(true));
+        Ok(ctx)
+    }
+
+    fn assert_db_file_unreadable_without_key(dbfile: &Path) {
+        let conn = rusqlite::Connection::open(dbfile).unwrap();
+        assert!(
+            conn.query_row("SELECT count(*) FROM sqlite_master", [], |_row| Ok(()))
+                .is_err(),
+            "database file must still be encrypted on disk"
+        );
+    }
+
+    fn read_plaintext_blob(ctx: &Context, name: &str) -> Result<Vec<u8>> {
+        let path = ctx.get_blobdir().join(name);
+        crate::blob::BlobObject::from_path(ctx, &path)?.read_bytes(ctx)
+    }
+
+    async fn export_alice_with_avatar() -> Result<(tempfile::TempDir, PathBuf, String, Vec<u8>)> {
+        let alice = TestContext::new_alice().await;
+        alice
+            .set_config(Config::Displayname, Some("Velta Restore Alice"))
+            .await?;
+        let src_dir = tempfile::tempdir()?;
+        let avatar_src = src_dir.path().join("avatar.png");
+        fs::write(&avatar_src, crate::test_utils::AVATAR_64x64_BYTES).await?;
+        alice
+            .set_config(Config::Selfavatar, Some(avatar_src.to_str().unwrap()))
+            .await?;
+
+        let backup_dir = tempfile::tempdir()?;
+        imex(&alice, ImexMode::ExportBackup, backup_dir.path(), None).await?;
+        let backup = PathBuf::from(has_backup(&alice, backup_dir.path()).await?);
+
+        let mut entries = fs::read_dir(alice.get_blobdir()).await?;
+        let mut found = None;
+        while let Some(entry) = entries.next_entry().await? {
+            if entry.file_type().await?.is_file() {
+                found = Some(entry);
+                break;
+            }
+        }
+        let entry = found.expect("avatar blob in alice blobdir");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let bytes = fs::read(entry.path()).await?;
+        Ok((backup_dir, backup, name, bytes))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_failed_import_keeps_encryption_and_retry() -> Result<()> {
+        let (_backup_dir, backup, blob_name, backup_blob) = export_alice_with_avatar().await?;
+        let expected_name = Some("Velta Restore Alice".to_string());
+
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+        target
+            .sql
+            .set_raw_config("pre_import_marker", Some("before"))
+            .await?;
+        fs::write(
+            target.get_blobdir().join(&blob_name),
+            b"original target blob",
+        )
+        .await?;
+        assert!(!target.is_configured().await?);
+
+        let failed = imex(
+            &target,
+            ImexMode::ImportBackup,
+            &backup,
+            Some("wrong-backup-passphrase".to_string()),
+        )
+        .await;
+        assert!(failed.is_err());
+        assert!(target.sql.is_open().await);
+        assert_eq!(target.sql.is_encrypted().await, Some(true));
+        assert_eq!(
+            target.sql.get_raw_config("pre_import_marker").await?,
+            Some("before".to_string())
+        );
+        assert_eq!(
+            read_plaintext_blob(&target, &blob_name)?,
+            b"original target blob"
+        );
+        assert_db_file_unreadable_without_key(target.get_dbfile());
+
+        // The original encrypted DB must still open with its original key.
+        target.sql.close().await;
+        target.sql.open(&target, velta_test_db_key()).await?;
+        assert_eq!(
+            target.sql.get_raw_config("pre_import_marker").await?,
+            Some("before".to_string())
+        );
+
+        // Retry into the same profile: data restores AND storage stays encrypted.
+        imex(&target, ImexMode::ImportBackup, &backup, None).await?;
+        assert!(target.is_configured().await?);
+        assert_eq!(
+            target.get_config(Config::Displayname).await?,
+            expected_name.clone()
+        );
+        assert_eq!(target.sql.is_encrypted().await, Some(true));
+        assert_eq!(read_plaintext_blob(&target, &blob_name)?, backup_blob);
+        assert_db_file_unreadable_without_key(target.get_dbfile());
+
+        target.sql.close().await;
+        target.sql.open(&target, velta_test_db_key()).await?;
+        assert!(target.is_configured().await?);
+        assert_eq!(target.get_config(Config::Displayname).await?, expected_name);
+        assert_eq!(target.sql.is_encrypted().await, Some(true));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_failed_import_keeps_original_db_and_blobs() -> Result<()> {
+        let (backup_dir, backup, blob_name, _blob_bytes) = export_alice_with_avatar().await?;
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+
+        // Failure AFTER sql.import would run (backup_version too new).
+        let unpack_dir = tempfile::tempdir()?;
+        let mut ar = Archive::new(File::open(&backup).await?);
+        ar.unpack(unpack_dir.path()).await?;
+        let backup_sql = sql::Sql::new(unpack_dir.path().join(DBFILE_BACKUP_NAME));
+        backup_sql.open(&target, "".to_string()).await?;
+        backup_sql
+            .set_raw_config_int("backup_version", DCBACKUP_VERSION + 1)
+            .await?;
+        backup_sql.close().await;
+
+        let modified_backup = backup_dir.path().join("future-backup.tar");
+        {
+            let file = File::create(&modified_backup).await?;
+            let mut builder = tokio_tar::Builder::new(file);
+            builder.append_dir_all("", unpack_dir.path()).await?;
+            builder.finish().await?;
+        }
+        target
+            .sql
+            .set_raw_config("pre_import_marker", Some("before"))
+            .await?;
+        fs::write(
+            target.get_blobdir().join(&blob_name),
+            b"original target blob",
+        )
+        .await?;
+
+        let err = imex(&target, ImexMode::ImportBackup, &modified_backup, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("newer version of Delta Chat"));
+
+        assert!(!target.is_configured().await?);
+        assert_eq!(target.sql.is_encrypted().await, Some(true));
+        assert_eq!(
+            target.sql.get_raw_config("pre_import_marker").await?,
+            Some("before".to_string())
+        );
+        assert_eq!(
+            read_plaintext_blob(&target, &blob_name)?,
+            b"original target blob"
+        );
+        assert_db_file_unreadable_without_key(target.get_dbfile());
+
+        target.sql.close().await;
+        target.sql.open(&target, velta_test_db_key()).await?;
+        assert_eq!(
+            target.sql.get_raw_config("pre_import_marker").await?,
+            Some("before".to_string())
+        );
+        Ok(())
+    }""",
     ),
 ]
 
