@@ -5509,5 +5509,75 @@ impl Context {
     }
 }
 
+/// Velta #1161: cross-device reference of a group chat for "#C<8hex>" group
+/// mentions. First 4 bytes (8 lowercase hex chars) of SHA-256 over
+/// `"velta-chat-ref:" + grpid` (domain-separated from "#V" message refs),
+/// which every member of the group stores identically (unlike `chats.id`).
+/// `None` when `grpid` is empty.
+pub fn chat_ref_hex(grpid: &str) -> Option<String> {
+    if grpid.is_empty() {
+        return None;
+    }
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(format!("velta-chat-ref:{grpid}").as_bytes());
+    Some(hex::encode(&digest[..4]))
+}
+
+/// Velta #1161: accepts "3f9a1c02", "#C3F9A1C02" or "#c3f9a1c02" and returns
+/// the lowercase 8 hex chars; `None` otherwise. A bare `c` prefix is not
+/// stripped because `c` is itself a hex digit.
+pub fn normalize_chat_ref(ref_hex: &str) -> Option<String> {
+    let s = ref_hex.trim();
+    let s = s
+        .strip_prefix("#C")
+        .or_else(|| s.strip_prefix("#c"))
+        .unwrap_or(s);
+    if s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(s.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Velta #1161: bare 8 hex reference of one non-blocked group chat, or `None`
+/// for a missing, trashed, blocked or non-group chat.
+pub async fn get_chat_ref(context: &Context, chat_id: ChatId) -> Result<Option<String>> {
+    if chat_id == ChatId::TRASH {
+        return Ok(None);
+    }
+    let grpid: Option<String> = context
+        .sql
+        .query_row_optional(
+            "SELECT grpid FROM chats WHERE id=? AND type=? AND blocked=0",
+            (chat_id, Chattype::Group),
+            |row| row.get(0),
+        )
+        .await?;
+    Ok(grpid.as_deref().and_then(chat_ref_hex))
+}
+
+/// Velta #1161: local id of the non-blocked group chat of this account whose
+/// `grpid` hashes to `ref_hex`, or `None`. Group refs are account-wide, not
+/// chat-scoped. On the rare 32-bit collision the oldest group (lowest id) wins.
+pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option<ChatId>> {
+    let Some(want) = normalize_chat_ref(ref_hex) else {
+        return Ok(None);
+    };
+    let rows: Vec<(ChatId, String)> = context
+        .sql
+        .query_map_vec(
+            "SELECT id, grpid FROM chats
+              WHERE grpid != '' AND blocked = 0 AND type = ?
+              ORDER BY id",
+            (Chattype::Group,),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .find(|(_, grpid)| chat_ref_hex(grpid).as_deref() == Some(want.as_str()))
+        .map(|(id, _)| id))
+}
+
 #[cfg(test)]
 mod chat_tests;
