@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Eight core pull requests merged on pbuzdin/velta-core and 23 on Velta master, taking the native quilt from 420 to 469 operations. Measured before and after numbers, and what changes for Velta compared with Delta Chat.">
+  <title>Velta Core at 469 patches: faster history, chat lists and search, encrypted backups — Velta</title>
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+<header>
+  <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+  <nav aria-label="Sections">
+    <a href="/#product">Product</a>
+    <a href="/#features">Features</a>
+    <a href="/#privacy">Privacy</a>
+    <a href="/#platforms">Platforms</a>
+    <a href="/#help">Help</a>
+    <a href="/#support">Support</a>
+    <a href="/news" aria-current="page">News</a>
+    <a href="/web/">Web app</a>
+  </nav>
+  <a href="/#download"><span>Get</span><span>Download</span></a>
+  <details>
+    <summary>Menu</summary>
+    <nav aria-label="Mobile">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+  </details>
+</header>
+  <main id="content" class="page">
+<!-- CMS:START -->
+<p><a href="/news">News</a></p>
+<p class="kicker">Engineering</p>
+<h1>Velta Core at 469 patches: faster history, chat lists and search, encrypted backups</h1>
+<p><time datetime="2027-01-01">1 January 2027</time> · 9 min read</p>
+<p>Eight core pull requests merged on pbuzdin/velta-core and 23 on Velta master, taking the native quilt from 420 to 469 operations. Measured before and after numbers, and what changes for Velta compared with Delta Chat.</p>
+<div class="body">
+<p>Today we merged all eight open pull requests on <a href="https://github.com/pbuzdin/velta-core">pbuzdin/velta-core</a> (its <code>velta</code> branch now sits at <code>425cfa5e</code>) and all 23 open pull requests on <a href="https://github.com/pbuzdin/velta">Velta</a> <code>master</code> (now at <code>b6d644a8</code>). The native quilt on <code>core/</code> grew from <strong>420 operations across 56 files to 469 operations across 64 files</strong>: 49 new quilt operations, 8 new quilted files, zero retired, and six existing operations updated to match the new behavior. The quilt checker proves <code>core/</code> equals upstream chatmail core 2.73.0 plus exactly those 469 operations (<code>verify</code> 469/469, <code>tree-check</code> clean).</p>
+<p><strong>Where this is shipped.</strong> Everything below is merged on <code>master</code> and, for the standalone subset, on <code>velta-core</code>’s <code>velta</code> branch, with green CI on the merged trees. It is <em>not</em> in a tagged download yet: the latest tagged desktop and Android release is still <a href="/news/v1-5-17.html">Velta 1.5.17</a> (27 December 2026, 398 quilt operations). The bumped-but-untagged versions on <code>master</code> remain 1.5.18 (Tauri/PWA), KMP 1.1.3 and CLI 1.0.4. The standalone <code>velta-core</code> branch carries the eight standalone PRs (#4–#11); two core changes listed at the end (group permalinks and failover header re-render) merged only in monorepo <code>core/</code> and are not in that standalone snapshot yet. We also refreshed the <a href="/core/">Velta Core map</a> to match.</p>
+
+<h2>1. Opening a chat and jumping inside it: bounded index seeks</h2>
+<p>Velta’s history RPC <code>get_chat_history_page</code> (quilt #799, <a href="https://github.com/pbuzdin/velta-core/pull/4">velta-core PR #4</a> / <a href="https://github.com/pbuzdin/velta/pull/1173">monorepo PR #1173</a>) now runs its windows as bounded <code>(timestamp, id)</code> index seeks on the existing <code>msgs_velta_chat_ts_index (chat_id, timestamp, id)</code> index. No schema change and no new index.</p>
+<ul>
+<li><strong>Before:</strong> jumping to a message (<code>around_id</code>) ran two <code>COUNT(*)</code> scans plus a <code>LIMIT … OFFSET …</code> scan. Windowing from an id (<code>from_id</code>) computed <code>has_older</code> through <code>sql.exists</code>, which delegates to a full <code>COUNT(*)</code> instead of stopping at the first row.</li>
+<li><strong>After:</strong> two bounded index seeks on either side of the anchor with explicit <code>(timestamp, id)</code> row-value comparisons, and <code>SELECT 1 … LIMIT 1</code> existence probes that stop at the first row. <code>EXPLAIN QUERY PLAN</code> shows index seeks on <code>msgs_velta_chat_ts_index</code> with no full table scan and no temp B-tree.</li>
+<li><strong>Measured (100,000-message chat in a real <code>Context</code> database, debug profile, median of 55 runs):</strong> jump around a message (<code>around_id</code>, <code>before=20</code>) went from <strong>22.255 ms to 0.157 ms</strong> (about 142× faster); <code>before=80</code> went from 23.147 ms to 0.170 ms; <code>from_id</code> went from <strong>6.601 ms to 0.067 ms</strong> (about 98× faster). Plain <code>before_id</code> paging was already about 0.1 ms on our bundled SQLCipher (SQLite 3.54.1) and stays at 0.095 ms. Correctness swept hidden rows, nonexistent anchors and heavy timestamp ties against exact list slices (157/157 chat tests passed).</li>
+<li><strong>Velta vs Delta Chat upstream:</strong> stock chatmail core 2.73.0 has no <code>get_chat_history_page</code> window RPC — it is our quilt’s #799 addition. Upstream clients page through <code>get_message_ids</code> or <code>get_chat_msgs</code> paths and upstream <code>sql.exists</code> still routes through <code>COUNT(*)</code>. On large chats Velta now pays index-seek cost proportional to page size rather than position from the start of the chat.</li>
+</ul>
+
+<h2>2. Chat list: first-screen hydration and batched row loads</h2>
+<p>The chat-list page and entry loaders (<a href="https://github.com/pbuzdin/velta-core/pull/6">velta-core PR #6</a> / <a href="https://github.com/pbuzdin/velta/pull/1175">monorepo PR #1175</a>) stop looping per-chat item hydration.</p>
+<ul>
+<li><strong>Before:</strong> <code>get_chatlist_page</code> hydrated every chat in one serial loop of <code>get_chat_list_item_by_id</code> — 11 SQL reads per 1:1 chat, loading each last message twice and its contact up to three times. <code>get_chatlist_items_by_entries</code> looped over the same per-entry loader.</li>
+<li><strong>After:</strong> <code>get_chatlist_page</code> returns every matching chat id in order and hydrates only the first 50 (<code>CHATLIST_FIRST_SCREEN</code>) using a batch loader that issues about 6 grouped SQL statements per chunk of up to 400 chats. <code>get_chatlist_items_by_entries</code> uses the same batch loader, each last message and contact loaded once. Returned JSON matches the old per-item oracle field for field, including drafts, hidden rows, archive link and per-entry error objects.</li>
+<li><strong>Measured (1,000 populated 1:1 chats, exact SQL call counter, debug median):</strong> <code>get_chatlist_page</code> dropped from <strong>11,002 SQL round trips to 8</strong> and from <strong>330.19 ms to 5.74 ms</strong> median. Loading all 1,000 items through batched <code>get_chatlist_items_by_entries</code> dropped from <strong>11,000 to 18 round trips</strong> (329.82 ms to 45.39 ms). A full client load (page plus remaining 950 rows) drops from <strong>21,452 to 26 SQL round trips</strong>. Round-trip counts do not depend on build profile.</li>
+<li><strong>Velta vs Delta Chat upstream:</strong> the batch entry API’s inner per-item loader came from shared Delta Chat core code, so upstream callers of <code>get_chatlist_items_by_entries</code> still pay the per-chat SQL loop (11 reads per chat). Velta keeps the same RPC signature and field shapes while replacing the loop with batched SQL, and adds the first-screen-only page option on top.</li>
+</ul>
+
+<h2>3. Global search: trigram substring index inside SQLCipher</h2>
+<p>Global and per-chat message search (<code>search_msgs</code>, <a href="https://github.com/pbuzdin/velta/issues/1183">issue #1183</a>, <a href="https://github.com/pbuzdin/velta/pull/1185">monorepo PR #1185</a> / <a href="https://github.com/pbuzdin/velta-core/pull/10">velta-core PR #10</a>) now has an experimental substring index.</p>
+<ul>
+<li><strong>Before:</strong> search ran <code>IFNULL(txt_normalized, txt) LIKE '%query%'</code> with no index. The 1000-result cap limited output rows, not scanned rows, so a zero-match query had to examine every message.</li>
+<li><strong>After:</strong> an FTS5 <code>trigram</code> virtual table lives <em>inside</em> the SQLCipher database file, maintained by triggers and backfilled once in a transaction without touching upstream schema versioning. Because it lives inside the database, its pages get SQLCipher page encryption — there is no plaintext search index file on disk. Queries of 3 or more characters without <code>%</code>/<code>_</code> wildcards use the index to pre-filter candidates while still applying the exact original <code>LIKE</code> predicate, ordering and 1000 cap. Shorter or wildcard queries use the original SQL, and any index error falls back to it.</li>
+<li><strong>Measured (1,000,000 messages in native SQLCipher, same binary and database file, debug profile):</strong> zero-match median went from <strong>170.59 ms to 0.440 ms</strong> (about 390× faster); a rare one-match search went from <strong>184.58 ms to 1.854 ms</strong> (about 100× faster). Earlier issue text quoted a 69 ms zero-match baseline from a separate in-memory harness; the numbers here are measured head-to-head on the same SQLCipher database. Tests also check raw encrypted file and WAL bytes contain none of a secret needle, reopen and backup round-trips keep results identical across all pooled connections.</li>
+<li><strong>Velta vs Delta Chat upstream:</strong> upstream <code>search_msgs</code> runs the same unindexed <code>LIKE</code> scan and ships no FTS table for messages. Because Velta’s profiles open SQLCipher with a profile key, an index inside the database inherits that encryption at rest.</li>
+<li><strong>Prototype cost, stated plainly:</strong> the trigram index stores index and text shadow tables inside the database, increasing database size, and builds synchronously on the first open after upgrade, which can take several seconds on a million-message profile. One- and two-character searches keep the old scan. We are shipping it as a prototype with the fallback path in place, and will trim index size and move initial backfill off the open path before calling it finished.</li>
+</ul>
+
+<h2>4. Backups: failed restore keeps encryption, plus an option to encrypt attachments</h2>
+<p>Two independent backup gaps are closed together — one a data-loss/encryption regression on failed import, one a confidentiality limit of TAR archives.</p>
+<ul>
+<li><strong>Staged restore (<a href="https://github.com/pbuzdin/velta/issues/1174">#1174</a>, <a href="https://github.com/pbuzdin/velta/pull/1176">PR #1176</a> / <a href="https://github.com/pbuzdin/velta-core/pull/5">velta-core #5</a>) — Before:</strong> import unpacked attachments into the live blob directory and imported into the live database before checking backup version or running migrations. If anything failed, cleanup closed the database, deleted the database file and reopened it with an empty passphrase. On a Velta profile protected by a raw SQLCipher key, that recreated an <strong>unencrypted</strong> database (measured <code>is_encrypted</code> going from <code>true</code> to <code>false</code> in regression tests), and a retry could write restored messages into plaintext storage.</li>
+<li><strong>Staged restore — After:</strong> everything is unpacked, decrypted, version-checked and migrated in a temporary staging context. Only when staging fully succeeds do attachments move atomically into place (serialized against background attachment migration) and the staged database get exported into the already-open live connection pool with <code>sqlcipher_export</code>, which preserves the live pool’s encryption key. The pool is never closed or reopened with an empty key, and a failed restore leaves the original database, attachments and key intact. The new regression tests failed on the old code and pass now.</li>
+<li><strong>Fully encrypted backup option (<a href="https://github.com/pbuzdin/velta/issues/1179">#1179</a>, <a href="https://github.com/pbuzdin/velta/pull/1180">PR #1180</a> / <a href="https://github.com/pbuzdin/velta-core/pull/8">velta-core #8</a>) — Before:</strong> a backup passphrase encrypted the SQLCipher database inside the TAR, but attachments were still written as plaintext entries next to it (by design, for cross-client TAR compatibility). Velta’s UI warned users to encrypt the archive externally.</li>
+<li><strong>Fully encrypted backup option — After:</strong> a new opt-in “Fully encrypt backup (database and attachments)” checkbox (default off) and <code>export_encrypted_backup</code> RPC wrap the standard inner backup TAR in an outer encrypted container: Argon2id key derivation (19 MiB memory, 2 passes, 1 lane) plus AES-256-GCM in 64 KiB authenticated chunks with per-chunk index and last-record flag bound into authenticated data. Plaintext TAR and attachment bytes never touch disk (only a temporary SQLCipher-encrypted database file, removed afterwards). Import auto-detects either format, and authenticating the first chunk fails wrong passphrases before staging begins. Standard TAR is unchanged and still works with stock Delta Chat.</li>
+<li><strong>Velta vs Delta Chat upstream:</strong> upstream Delta Chat deprecated passphrase-encrypted database open and closed locked-account JSON-RPC support, and its TAR backups leave attachments plaintext. Velta keeps passphrase backup import plus profile SQLCipher and attachment encryption by default, and now adds built-in archive-wide encryption. Trade-off: the fully encrypted outer container is Velta-specific — stock Delta Chat can still import Velta’s default standard TAR, but cannot read the outer container of the new option.</li>
+</ul>
+
+<h2>5. Fewer leaks in logs and less memory amplification over RPC</h2>
+<ul>
+<li><strong>RPC trace logs (<a href="https://github.com/pbuzdin/velta/issues/1177">#1177</a>, <a href="https://github.com/pbuzdin/velta/pull/1178">PR #1178</a> / <a href="https://github.com/pbuzdin/velta-core/pull/7">velta-core #7</a>):</strong> before, turning on <code>trace</code> logging in the sidecar wrote full RPC request and response bodies to disk — including backup passphrases and message text. Now trace logs record method name, duration and result status. Delta Chat’s upstream sidecar still prints full payloads at trace level; Velta deliberately diverges here.</li>
+<li><strong>Byte caps on HTTP and webxdc bodies (<a href="https://github.com/pbuzdin/velta/issues/1186">#1186</a>, <a href="https://github.com/pbuzdin/velta/pull/1189">PR #1189</a> / <a href="https://github.com/pbuzdin/velta-core/pull/11">velta-core #11</a>):</strong> before, <code>get_http_response</code> read an entire HTTP response without a limit and base64-encoded it into JSON (a 32 MB binary becomes roughly 43 MB of base64 before JSON overhead), and webxdc entry reads used unbounded <code>read_to_end</code> before checking CRC — so a small zip archive could inflate into gigabytes in memory. After, <code>get_http_response</code> caps bodies at <strong>32 MiB</strong> (rejects an over-cap <code>Content-Length</code> before reading, stops chunked bodies over cap without an index cache write), webxdc entry blobs cap at <strong>32 MiB</strong> and manifests at <strong>1 MiB</strong>, checked at <code>max_bytes + 1</code> bytes before allocation growth and CRC. Uncapped internal <code>fetch_url</code> callers keep their existing behavior.</li>
+<li><strong>PWA binary transport (<a href="https://github.com/pbuzdin/velta/pull/1191">PR #1191</a>, monorepo client side):</strong> on the browser PWA, <code>get_http_response</code> and <code>get_webxdc_blob</code> bodies now cross the worker-to-page boundary as binary <code>Uint8Array</code> buffers instead of base64 JSON strings, removing multi-megabyte <code>JSON.parse</code> and base64-decode peaks on the main thread. Core JSON-RPC inside the worker stays unchanged.</li>
+</ul>
+
+<h2>6. Core fixes and identifiers merged on monorepo master</h2>
+<ul>
+<li><strong>Failover re-renders headers for the next relay (<a href="https://github.com/pbuzdin/velta/pull/1165">PR #1165</a>):</strong> when immediate relay failover dialed another relay after a relay-class rejection, it used to re-send bytes already rendered with the old relay’s <code>From</code> and Autocrypt headers. Now each relay attempt renders its own envelope-consistent outer <code>From</code>, protected <code>From</code> and <code>Autocrypt</code> headers, so the next relay is not rejected with <code>Invalid FROM</code>. This sits on Velta’s multi-relay failover loop, which stock Delta Chat does not have.</li>
+<li><strong>Group chat permalinks in core (<a href="https://github.com/pbuzdin/velta/issues/1161">#1161</a>, <a href="https://github.com/pbuzdin/velta/pull/1163">PR #1163</a>):</strong> new <code>get_chat_ref</code> and <code>find_chat_by_ref</code> RPCs compute and resolve <code>#C&lt;8hex&gt;</code> tokens derived from the group’s shared <code>Chat-Group-Id</code> rather than a device-local numeric chat id, so a group link points to the same group on every member’s device. It uses existing group headers on the wire, so it interoperates with Delta Chat clients in the group even though only Velta resolves the token.</li>
+</ul>
+
+<h2>7. Dependency hygiene between dependency changes</h2>
+<ul>
+<li><strong>Scheduled <code>cargo-deny</code> (<a href="https://github.com/pbuzdin/velta/issues/1181">#1181</a>, <a href="https://github.com/pbuzdin/velta/pull/1182">PR #1182</a> / <a href="https://github.com/pbuzdin/velta-core/pull/9">velta-core #9</a>):</strong> our <code>deny.yml</code> had no schedule and its push trigger watched <code>main</code> while the default branch is <code>velta</code>, so pushes never ran it. It now runs on pushes to <code>velta</code>, daily at 05:37 UTC, on manual dispatch and on PRs touching <code>deny.yml</code>. All 22 Iroh-related advisory exceptions were reviewed and each proved still individually required under <code>cargo-deny</code> 0.22.2; with <code>-Dwarnings</code>, its <code>error[patched]</code> check fails CI once an exception becomes patchable in range.</li>
+<li><strong><code>zbus</code> / <code>zvariant</code> advisories cleared in lockfiles (<a href="https://github.com/pbuzdin/velta/pull/1184">PR #1184</a> and lock syncs):</strong> bumped in the Tauri lockfile to patched versions (zbus 5.19.3, zvariant 5.15.2) so <code>cargo-audit</code> passes without adding new entries to <code>audit-allowlist.txt</code>.</li>
+</ul>
+
+<h2>How to read the numbers and what is next</h2>
+<ul>
+<li><strong>Benchmark setup:</strong> timing figures above are medians in debug-profile test builds on synthetic datasets on the same machine and database for before and after runs — release builds run faster on both sides. SQL round-trip counts are exact counts from an instrumented SQL wrapper and do not change with optimization level.</li>
+<li><strong>What we deliberately did not break:</strong> standard backup TAR remains the default and interoperable with Delta Chat; exact <code>LIKE</code> search semantics and the 1000-result cap are unchanged; <code>get_chatlist_items_by_entries</code> returns the same types and error shapes; byte caps leave uncapped internal fetch helpers untouched.</li>
+<li><strong>Known prototype follow-ups:</strong> slimming the search trigram index (we measured smaller <code>detail='none'</code> layouts on proxy data) and moving first-open backfill off the database-open path; reviewing remaining per-message SQL in batch message and contact RPCs; and reducing per-message write transactions during IMAP backlog catch-up.</li>
+<li><strong>Release status:</strong> these patches are on <code>master</code> and in the standalone fork’s <code>velta</code> branch today. App downloads stay on <a href="/news/v1-5-17.html">v1.5.17</a> until the 1.5.18, KMP 1.1.3 and CLI 1.0.4 tags are pushed and built.</li>
+</ul>
+    </div>
+    <aside>
+      <h2>Where to read more</h2>
+      <p>The live map lists each patch’s problem, mechanism and tracker link.</p>
+      <p><strong><a href="/core/">Velta Core map — 469 operations</a></strong></p>
+      <p><strong><a href="https://github.com/pbuzdin/velta/tree/master/tools/apply-core-patches.py">The quilt source of truth on GitHub</a></strong></p>
+      <p><strong><a href="https://github.com/pbuzdin/velta-core">Standalone pbuzdin/velta-core repository</a></strong></p>
+      <p><strong><a href="/news/velta-core-420.html">Previous overview: Velta Core at 420 patches</a></strong></p>
+    </aside>
+<!-- CMS:END -->
+  </main>
+<footer>
+  <div>
+    <div>
+      <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+      <p class="motto">V for Velta</p>
+      <p>Encrypted chat through relays you choose, or straight across, device to device, when it should not sit on a server.</p>
+    </div>
+    <div>
+      <h2>On this site</h2>
+      <ul>
+        <li><a href="/#download">Download</a></li>
+        <li><a href="/#privacy">Privacy</a></li>
+        <li><a href="/#support">Support</a></li>
+        <li><a href="/#help">Help</a></li>
+        <li><a href="/news">News</a></li>
+        <li><a href="/about.html">About</a></li>
+        <li><a href="/developing.html">Developing</a></li>
+        <li><a href="/comparison.html">Compare</a></li>
+        <li><a href="/core/">Core</a></li>
+        <li><a href="/relay/">Relay</a></li>
+      </ul>
+    </div>
+    <div>
+      <h2>Project</h2>
+      <ul>
+        <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+        <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+        <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+        <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+        <li><a href="/admin/">Edit site</a></li>
+      </ul>
+    </div>
+  </div>
+  <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+</footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
