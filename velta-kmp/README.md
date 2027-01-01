@@ -7,7 +7,7 @@ Kotlin Multiplatform + Compose Multiplatform.
 Velta's shipping Android app. On master this client's Android `versionName` is
 **1.1.3** (untagged — the latest published prerelease is `kmp-1.1.2-preview`).
 It installs beside the Tauri app (`org.velta.kmp`),
-not over it. N1–N3 and the **#321 visual shell** are complete, and the
+not over it. Draft user-facing unreleased notes: `../.github/release-notes/kmp-1.1.3.md`. N1–N3 and the **#321 visual shell** are complete, and the
 0.9.0 / #358 wave is in: pin tray, read position, disappearing timer,
 own-profile editor, auto-download / text-only settings, background
 catch-up / boot / toggle / UnifiedPush settings, swipe motion, attach
@@ -73,6 +73,15 @@ not part of this client.
 | PWA (`../app`) | build-less web UI | flagship, unchanged |
 | Tauri shell (`../velta-app`) | wraps the PWA | the shipping desktop and Android app |
 | **KMP client (this dir)** | Compose UI + JSON-RPC core bridge | **work in progress**, issue #192 |
+
+## Unreleased on master (1.1.3, since `kmp-1.1.2-preview`)
+
+- **Android security and data hygiene:** external `dclogin:`/`dcaccount:`/`dcbackup:` links and shares only pre-fill and require user confirmation (#1169); locked core stop, message deletion and process start wipe decrypted/unsealed caches (#1120, #1148, #1132); attachment saving/opening/video/voice/`.html` preview unseal VLTA blobs with the session key (#1087, #1118, #1136); failed DB-key rollback never prunes an unverified `plain.bak` (#1144).
+- **Push and OEM battery reliability:** UnifiedPush wake-ups run in `JobScheduler` `PushFetchJob` past connector unbind and with background connection off (#998, #1000); push settings warn on Velta or distributor battery/background restrictions and open OEM auto-start/background settings with App-info fallback (#1167).
+- **App lock and session behavior:** lock controls on Privacy & security (#1113); lock/unlock connect race guards (#1138); unlocked sessions stay open across rotation and background sync reconnect while auto-lock still works (#1158).
+- **Webxdc, chat and UI:** Android app bubbles/screens show icon and name, header Back/Close and preserved chat scroll (#1154); background Dash sends avoid clobbering drafts and restore failed sends only to their own chat (#1137); older-page loads guard against account switches (#1149); subscriber counts on owned channels (#1051); light theme and icon/translation updates.
+- **Relays:** smart pool with probation, `coreKarma` blend and transition freeze (#1058, #1122, #1128); pool health gates and non-promotion of unhealthy pins (#1110); desktop OS link-state hint into pool online gate (#1187); explicit per-device non-sync hint (#1190); shared JS/Kotlin pool test vectors in `desktopTest` (#1188, set `VELTA_POOL_VECTORS_FILE` for isolated `velta-kmp`-only build dirs).
+- **Core updates (2.73.0):** shared quilt now 475 ops across 64 files — batch chat-list first screen (#1175), bounded history seeks (#1173), SQLCipher FTS5 trigram search index (#1185), SMTP failover `From` re-render (#1165), staged native restore preserving DB encryption (#1176), fully encrypted backup auto-detect on import (#1180), byte caps (#1189), non-fresh `MsgsChanged` batch flush (#1194).
 
 ## What works today
 
