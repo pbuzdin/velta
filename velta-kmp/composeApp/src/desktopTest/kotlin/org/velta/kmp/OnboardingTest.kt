@@ -183,6 +183,27 @@ class OnboardingTest {
     }
 
     @Test
+    fun anExternalLinkOnlyPrefillsTheWelcomeForm() = run {
+        model.onQrScanned("DCBACKUP2:token&evil@chat.example", external = true)
+        assertEquals(AppModel.WelcomeMode.SecondDevice, model.welcomeMode)
+        assertEquals("DCBACKUP2:token&evil@chat.example", model.backupInput)
+        model.onQrScanned("dclogin:evil@chat.example?p=pw", external = true)
+        assertEquals(AppModel.WelcomeMode.Create, model.welcomeMode)
+        assertEquals("dclogin:evil@chat.example?p=pw", model.relayInput)
+        yield()
+        assertFalse(model.obBusy, "nothing runs until the user taps Continue")
+        assertTrue(t.calls("get_backup").isEmpty())
+        assertTrue(t.calls("add_transport_from_qr").isEmpty())
+    }
+
+    @Test
+    fun anExternalLoopTicketOpensThePasteDialog() = run {
+        model.onQrScanned("VELTAP2P1:abc", external = true)
+        assertTrue(model.loopPasteOpen)
+        assertEquals("VELTAP2P1:abc", model.loopPastePrefill)
+    }
+
+    @Test
     fun aLinkBeforeTheCoreIsUpWaitsForIt() = run(before = { it.onQrScanned("nine.testrun.org") }) {
         awaitNickname()
         assertEquals(listOf("[1,\"dcaccount:https://nine.testrun.org/new\"]"), t.calls("add_transport_from_qr"))
