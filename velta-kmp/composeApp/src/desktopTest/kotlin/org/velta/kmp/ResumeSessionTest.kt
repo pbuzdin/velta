@@ -318,6 +318,40 @@ class ResumeSessionTest {
         }
     }
 
+    /** #799: page returns first-screen items; KMP batch-loads remaining rows in order. */
+    @Test
+    fun chatListPageBatchLoadsRowsBeyondFirstScreen() = runBlocking {
+        val item5 = """{"kind":"ChatListItem","id":5,"name":"Five","summaryText2":"x","lastUpdated":10,"freshMessageCounter":0}"""
+        val item6 = """{"kind":"ChatListItem","id":6,"name":"Six","summaryText2":"y","lastUpdated":20,"freshMessageCounter":0}"""
+        val page = """{"ids":[6,5],"items":{"5":$item5}}"""
+        val batch = """{"6":$item6}"""
+        val transport = ScriptedRpcTransport(
+            CONNECT_CHAT_SCRIPT + mapOf(
+                "get_chatlist_page" to page,
+                "get_chatlist_items_by_entries" to batch,
+            ),
+        )
+        val platform = object : CorePlatform {
+            override fun accountsDir(): String = "/tmp/velta-kmp-chatlist-page-batch"
+            override fun spawnRpcServer(accountsDir: String): RpcTransport = transport
+        }
+        val scope = testScope()
+        val model = AppModel(platform, scope)
+        try {
+            model.connect()
+            withTimeout(10_000) {
+                while (model.chats.size < 2) yield()
+            }
+            assertEquals(listOf(6L, 5L), model.chats.map { it.id })
+            assertEquals(listOf("Six", "Five"), model.chats.map { it.name })
+            val batchCalls = transport.requests.filter { "\"get_chatlist_items_by_entries\"" in it }
+            assertEquals(1, batchCalls.size)
+            assertTrue("[6]" in batchCalls.single())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     /** #799: a core with get_chatlist_page loads the list in that one call. */
     @Test
     fun chatListUsesOnePageCallWhenTheCoreHasIt() = runBlocking {

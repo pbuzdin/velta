@@ -130,7 +130,7 @@ trips, so a change that adds one fails.
 
 | Screen (web + Tauri data calls) | Core with the paging ops | Core without them |
 |---|---|---|
-| Chat list, full load (200 / 5000 chats) | 1 round trip, 116 KB / 2.9 MB | 3, same bytes (a failed probe, then `get_chatlist_entries` + `get_chatlist_items_by_entries`) |
+| Chat list, full load (200 / 5000 chats) | 2 round trips: `get_chatlist_page` (ordered ids + 50 items, 30 KB / 53 KB) then one batched `get_chatlist_items_by_entries`; ~116 KB / ~2.9 MB total | 3, same bytes (a failed probe, then `get_chatlist_entries` + `get_chatlist_items_by_entries`) |
 | Chat list, one chat changed | 2, 24 KB (ids + the changed item) | 2 |
 | Open chat, newest 50 of 50,000 | 1, 50 KB | 3, 338 KB: 289 KB of it is the full id list |
 | 5 older pages | 5, 248 KB | 5, 246 KB (the id list is cached) |
@@ -141,6 +141,16 @@ trips, so a change that adds one fails.
   `get_message_ids` + `get_messages` and `get_chatlist_entries` +
   `get_chatlist_items_by_entries` when the method is missing; the failed
   probe costs one round trip per session and method.
+- `get_chatlist_page` hydrates only `CHATLIST_FIRST_SCREEN` (50) rows into
+  `items` while `ids` keeps the whole ordered chatlist. `getChatList` and KMP
+  `chatlistPage` map the first-screen rows and fetch any ids missing from
+  `items` in one `get_chatlist_items_by_entries` call (an older core that
+  already hydrates all ids gets no second call). In core,
+  `get_chatlist_items_by_entries` loads chunks of 400 with bulk `IN` SQL
+  instead of ~10 serial queries and a double last-message load per chat.
+  Measured on 1,000 populated 1:1 chats (debug core): `get_chatlist_page`
+  went from 11,002 SQL round trips / 330 ms to 8 / 5.7 ms; remaining 950 rows
+  via `get_chatlist_items_by_entries` went from 10,450 / 313 ms to 18 / 42 ms.
 - The web app's default chat list does not use `get_chatlist_page`:
   `incrementalChatList` in `app.js` fetches every id and full items only
   for the first screen, which is smaller than a full page for large lists.

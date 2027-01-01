@@ -1259,32 +1259,36 @@ pub struct Chat {
 impl Chat {
     /// Loads chat from the database by its ID.
     pub async fn load_from_db(context: &Context, chat_id: ChatId) -> Result<Self> {
+        let sql = format!("{}WHERE c.id=?;", Self::DB_SELECT_FROM);
         let mut chat = context
             .sql
-            .query_row(
-                "SELECT c.type, c.name, c.grpid, c.param, c.archived,
-                    c.blocked, c.locations_send_until, c.muted_until
-             FROM chats c
-             WHERE c.id=?;",
-                (chat_id,),
-                |row| {
-                    let c = Chat {
-                        id: chat_id,
-                        typ: row.get(0)?,
-                        name: row.get::<_, String>(1)?,
-                        grpid: row.get::<_, String>(2)?,
-                        param: row.get::<_, String>(3)?.parse().unwrap_or_default(),
-                        visibility: row.get(4)?,
-                        blocked: row.get::<_, Option<_>>(5)?.unwrap_or_default(),
-                        is_sending_locations: row.get(6)?,
-                        mute_duration: row.get(7)?,
-                    };
-                    Ok(c)
-                },
-            )
+            .query_row(&sql, (chat_id,), Self::from_db_row)
             .await
             .context(format!("Failed loading chat {chat_id} from database"))?;
+        Self::post_load_from_db(context, &mut chat).await;
+        Ok(chat)
+    }
 
+    const DB_SELECT_FROM: &str = "SELECT c.type, c.name, c.grpid, c.param, c.archived,
+                    c.blocked, c.locations_send_until, c.muted_until, c.id
+             FROM chats c
+             ";
+
+    fn from_db_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Chat {
+            id: row.get(8)?,
+            typ: row.get(0)?,
+            name: row.get::<_, String>(1)?,
+            grpid: row.get::<_, String>(2)?,
+            param: row.get::<_, String>(3)?.parse().unwrap_or_default(),
+            visibility: row.get(4)?,
+            blocked: row.get::<_, Option<_>>(5)?.unwrap_or_default(),
+            is_sending_locations: row.get(6)?,
+            mute_duration: row.get(7)?,
+        })
+    }
+
+    async fn post_load_from_db(context: &Context, chat: &mut Self) {
         if chat.id.is_archived_link() {
             chat.name = stock_str::archived_chats(context);
         } else {
@@ -1315,8 +1319,36 @@ impl Chat {
                 chat.name = stock_str::device_messages(context);
             }
         }
+    }
 
-        Ok(chat)
+    /// Loads several chats with one query per chunk; missing ids are omitted.
+    pub(crate) async fn load_many_from_db(
+        context: &Context,
+        chat_ids: &[ChatId],
+    ) -> Result<HashMap<ChatId, Self>> {
+        let mut out = HashMap::new();
+        for chunk in chat_ids.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let sql = format!("{}WHERE c.id IN ({marks})", Self::DB_SELECT_FROM);
+            let mut chats: Vec<Chat> = context
+                .sql
+                .query_map_vec(
+                    &sql,
+                    rusqlite::params_from_iter(chunk.iter().copied()),
+                    |row| Ok(Self::from_db_row(row)?),
+                )
+                .await?;
+            for chat in &mut chats {
+                Self::post_load_from_db(context, chat).await;
+            }
+            for chat in chats {
+                out.insert(chat.id, chat);
+            }
+        }
+        Ok(out)
     }
 
     /// Returns whether this is the `saved messages` chat

@@ -14,13 +14,21 @@ const chats200 = makeChatWorld(200);
 const chats5000 = makeChatWorld(5000);
 const msgs = makeMessageWorld(50_000);
 
-test("chat-list full load, new mode: exactly one get_chatlist_page", async () => {
+test("chat-list full load, new mode: first-screen page + one batched row call", async () => {
   for (const world of [chats200, chats5000]) {
     const m = await runScenario({ mode: "new", world, driver: drivers.chatListFull });
-    assert.equal(m.roundTrips, 1);
-    assert.deepEqual(m.perMethod, { get_chatlist_page: 1 });
+    assert.equal(m.roundTrips, 2);
+    assert.deepEqual(m.perMethod, { get_chatlist_page: 1, get_chatlist_items_by_entries: 1 });
     assert.equal(m.detail.chats, world.chatCount, "all mapped chats come back");
   }
+});
+
+test("chat-list small list, new mode: one get_chatlist_page, no row batch call", async () => {
+  const world = makeChatWorld(20);
+  const m = await runScenario({ mode: "new", world, driver: drivers.chatListFull });
+  assert.equal(m.roundTrips, 1);
+  assert.deepEqual(m.perMethod, { get_chatlist_page: 1 });
+  assert.equal(m.detail.chats, 20);
 });
 
 test("chat-list full load, old mode: probe + entries + items = 3 round trips", async () => {

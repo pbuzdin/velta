@@ -202,6 +202,9 @@ function makeMessageWorld(count, chatId = CHAT) {
 
 /* ---------------- scripted fake core ---------------- */
 
+// Matches core CHATLIST_FIRST_SCREEN in api/types/chat_list.rs.
+const CHATLIST_FIRST_SCREEN = 50;
+
 function makeHandlers(mode, world) {
   const old = mode === "old";
   const h = {
@@ -217,10 +220,12 @@ function makeHandlers(mode, world) {
   };
   if (world.kind === "chats") {
     // get_chatlist_page(account_id, list_flags, query, contact_id)
-    // (client call rpc-core.js:1758-1760)
+    // returns all ordered ids plus only the first-screen items hydrated.
     h.get_chatlist_page = () => {
       if (old) throw NOT_FOUND;
-      return { ids: world.order, items: world.items };
+      const firstIds = world.order.slice(0, CHATLIST_FIRST_SCREEN);
+      const items = Object.fromEntries(firstIds.map(id => [String(id), world.items[String(id)]]));
+      return { ids: world.order, items };
     };
   } else {
     h.get_first_unread_message_of_chat = ([accountId, chatId]) => world.firstUnread;
