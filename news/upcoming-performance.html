@@ -8,7 +8,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <link rel="stylesheet" href="/css/velta.css?v=24">
   <script type="speculationrules">
 {
   "prerender": [{
@@ -67,25 +67,6 @@
 
 <h2>The numbers</h2>
 <p>Times are medians. Where a cell lists several values separated by slashes, they follow the workloads named in the same row, in the same order.</p>
-<style>
-/* Six-column benchmark table: keep columns readable and let the table scroll sideways inside the post column. */
-main.page .perf-scroll { overflow-x: auto; max-width: 100%; margin: 1.25rem 0; }
-main.page .perf-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-main.page .perf-scroll table.perf { display: table; width: 68rem; min-width: 68rem; margin: 0; }
-main.page table.perf th[scope="row"] code, main.page table.perf td code { overflow-wrap: break-word; }
-main.page table.perf caption { caption-side: top; text-align: left; color: var(--muted); font-size: 0.9rem; padding: 0 0 0.5rem; }
-main.page table.perf th[scope="row"] { font-weight: 600; min-width: 13rem; }
-main.page table.perf th[scope="rowgroup"] { text-align: left; }
-main.page table.perf th[scope="rowgroup"] span { position: sticky; left: 0.7rem; display: inline-block; }
-@media (min-width: 48rem) {
-  main.page table.perf th[scope="row"], main.page table.perf thead th:first-child { position: sticky; left: 0; z-index: 1; }
-  main.page table.perf thead th:first-child { background: var(--surface-2); }
-  main.page table.perf th[scope="row"] { background: var(--surface-2); box-shadow: 1px 0 0 var(--line); }
-}
-main.page table.perf td:nth-child(3), main.page table.perf td:nth-child(4), main.page table.perf td:nth-child(5) { font-variant-numeric: tabular-nums; }
-main.page table.perf td:nth-child(2) { min-width: 11rem; }
-main.page table.perf td:nth-child(6) { min-width: 14rem; }
-</style>
 <div class="perf-scroll" role="region" aria-label="Performance measurements, scroll sideways to see every column" tabindex="0">
 <table class="perf">
 <caption>Before-and-after measurements for unreleased performance work</caption>
@@ -181,6 +162,6 @@ main.page table.perf td:nth-child(6) { min-width: 14rem; }
   </div>
   <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
 </footer>
-  <script defer src="/js/site.js?v=9"></script>
+  <script defer src="/js/site.js?v=10"></script>
 </body>
 </html>
