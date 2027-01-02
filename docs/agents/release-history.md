@@ -11,7 +11,7 @@ created yet:** Tauri/PWA `1.5.18` (`bump.mjs` + `velta-app/README.md` pin +
 `gen-design-tokens.mjs` / `gen-design-components.mjs` restamp), KMP `versionName`
 `1.1.3` / desktop `packageVersion` `1.1.3` (`build.gradle.kts`), CLI `1.0.4`
 (`packages/velta-cli/Cargo.toml` + `Cargo.lock`), core `2.73.0` with quilt
-**475 ops across 64 files** (computed from `tools/apply-core-patches.py` at the
+**484 ops across 64 files** (computed from `tools/apply-core-patches.py` at the
 2027-01-01 sync below; grew from 398 ops / 55 files at `v1.5.17`). Latest published
 GitHub releases remain `v1.5.17` (2026-12-27), `kmp-1.1.2-preview` and `cli-v1.0.3`
 (verified with `gh release list` on 2027-01-01; tags `v1.5.18`, `kmp-1.1.3`, `cli-v1.0.4`
