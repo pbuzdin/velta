@@ -34,11 +34,14 @@ pub struct ReceiveSession {
     pub qr_blocks: String,
     pub device_name: String,
     pub lan_active: bool,
+    /// Whether UDP discovery beacons were live at start (so resume restores
+    /// lan_active only when beacons can actually advertise us).
+    pub lan_beacons_live: bool,
     pub acceptor: Option<BackupAcceptor>,
     pub lan_host: Option<ReceiverHost>,
     pub tap_rx: Option<mpsc::Receiver<IncomingTap>>,
-    /// Turns true if the LAN receiver stops itself after too many handshakes
-    /// that saw the 6-digit code without finishing (code grinding).
+    /// Flips true while LAN challenge offers are paused by anti-grinding
+    /// cooldown and back to false when they auto-resume.
     pub lan_stopped: Option<tokio::sync::watch::Receiver<bool>>,
     pub events: EventEmitter,
 }
@@ -109,6 +112,7 @@ impl ReceiveSession {
             qr_blocks,
             device_name: label,
             lan_active,
+            lan_beacons_live: lan_active,
             acceptor: Some(acceptor),
             lan_host,
             tap_rx,
@@ -232,7 +236,7 @@ async fn run_cli_with_stdin(
     let mut pending_sender = String::new();
     // Once stdin reaches EOF nobody can answer a LAN confirmation any more.
     let mut stdin_closed = false;
-    let mut lan_stop_reported = false;
+    let mut lan_watch_open = session.lan_stopped.is_some();
     let outcome: Result<()> = loop {
         let has_tap = pending_tap.is_some();
         let remote_cancel_fut = async {
@@ -261,20 +265,16 @@ async fn run_cli_with_stdin(
             }
         };
 
-        let lan_stopped_fut = async {
+        let lan_watch_fut = async {
             match session.lan_stopped.as_mut() {
-                Some(rx) if !lan_stop_reported => {
-                    if *rx.borrow() {
-                        return;
+                Some(rx) if lan_watch_open => {
+                    if rx.changed().await.is_err() {
+                        None
+                    } else {
+                        Some(*rx.borrow())
                     }
-                    while rx.changed().await.is_ok() {
-                        if *rx.borrow() {
-                            return;
-                        }
-                    }
-                    std::future::pending::<()>().await;
                 }
-                _ => std::future::pending::<()>().await,
+                _ => std::future::pending::<Option<bool>>().await,
             }
         };
         tokio::select! {
@@ -284,16 +284,32 @@ async fn run_cli_with_stdin(
             _ = tokio::signal::ctrl_c() => {
                 break Err(anyhow!("transfer cancelled"));
             }
-            _ = lan_stopped_fut => {
-                // The LAN receiver stopped itself after several unfinished
-                // handshakes. Warn, and keep waiting for the QR scan.
-                lan_stop_reported = true;
-                session.lan_active = false;
-                let warning = velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED;
-                if cli.json {
-                    println!("{}", json!({"status": "lan_stopped", "reason": warning}));
-                } else {
-                    eprintln!("\nWarning: {warning}");
+            change = lan_watch_fut => {
+                match change {
+                    Some(true) => {
+                        // Cooldown pause after several unfinished handshakes:
+                        // warn, keep QR open, stay subscribed for resume.
+                        session.lan_active = false;
+                        let warning = velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED;
+                        if cli.json {
+                            println!("{}", json!({"status": "lan_stopped", "reason": warning}));
+                        } else {
+                            eprintln!("\nWarning: {warning}");
+                        }
+                    }
+                    Some(false) => {
+                        session.lan_active = session.lan_beacons_live;
+                        let note = velta_transfer::LAN_RESUMED_AFTER_PAUSE;
+                        if cli.json {
+                            println!("{}", json!({"status": "lan_resumed", "reason": note}));
+                        } else {
+                            eprintln!("\n{note}");
+                        }
+                    }
+                    None => {
+                        // Watch sender dropped: stop polling closed receiver.
+                        lan_watch_open = false;
+                    }
                 }
             }
             ev = session.events.recv() => {

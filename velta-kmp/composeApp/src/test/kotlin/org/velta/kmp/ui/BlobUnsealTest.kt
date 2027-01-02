@@ -44,32 +44,103 @@ class BlobUnsealTest {
     }
 
     @Test
-    fun failedUnsealNeverFallsBackToSourceBytesAndDeletesPartialCache() = withTempDir { dir ->
-        val src = File(dir, "sealed.bin").apply { writeBytes("VLTA-ciphertext-bytes".toByteArray()) }
-        val cache = File(dir, "cache")
+    fun writeToStreamStreamsDirectlyWithoutIntermediateCacheAndNeverWritesSourceRaw() = withTempDir { dir ->
+        val rawCipher = "VLTA-ciphertext-bytes".toByteArray()
+        val src = File(dir, "sealed.bin").apply { writeBytes(rawCipher) }
 
-        // Simulates a writer that leaves partial bytes on failure.
-        val badUnseal: (String, String) -> Boolean = { _, d ->
-            File(d).writeBytes("PARTIAL".toByteArray())
+        // Failed streaming returns an error (caller deletes target URI).
+        val outFail = ByteArrayOutputStream()
+        val err = BlobUnseal.writeToStream(src.absolutePath, outFail, { _, os ->
+            os.write("PARTIAL".toByteArray())
             false
-        }
-        val out = ByteArrayOutputStream()
-        val err = BlobUnseal.writeToStream(src.absolutePath, out, cache, badUnseal)
+        })
         assertNotNull(err)
-        assertEquals("nothing from raw source or partial unseal may be written on failure", 0, out.size())
-        assertTrue(cache.listFiles().orEmpty().none { it.isFile && it.length() > 0L })
+        assertFalse("raw source ciphertext never written to stream", outFail.toByteArray().contentEquals(rawCipher))
 
-        // Cache is not poisoned: next attempt runs unseal again and succeeds.
-        val goodUnseal: (String, String) -> Boolean = { _, d ->
-            File(d).writeBytes("full plaintext".toByteArray())
+        // Large stream writes straight to target with zero intermediate files on disk.
+        val big = ByteArray(1024 * 1024 + 37) { (it % 251).toByte() }
+        val outOk = ByteArrayOutputStream()
+        val errOk = BlobUnseal.writeToStream(src.absolutePath, outOk, { s, os ->
+            assertEquals(src.absolutePath, s)
+            var off = 0
+            while (off < big.size) {
+                val n = minOf(8192, big.size - off)
+                os.write(big, off, n)
+                off += n
+            }
             true
-        }
-        val out2 = ByteArrayOutputStream()
-        val err2 = BlobUnseal.writeToStream(src.absolutePath, out2, cache, goodUnseal)
-        assertNull(err2)
-        assertTrue(out2.toByteArray().contentEquals("full plaintext".toByteArray()))
+        })
+        assertNull(errOk)
+        assertTrue(outOk.toByteArray().contentEquals(big))
+        assertTrue("no intermediate cache file written", dir.listFiles().orEmpty().none { it.isFile && it.name != "sealed.bin" })
+
+        // Exception from stream writer also reported as error string.
+        val errEx = BlobUnseal.writeToStream(src.absolutePath, ByteArrayOutputStream(), { _, _ ->
+            throw java.io.IOException("disk full")
+        })
+        assertEquals("disk full", errEx)
     }
 
+    @Test
+    fun cachedFileKeyTracksSourceLenAndMtimeAndHitDoesNotTouchMtime() = withTempDir { dir ->
+        val src = File(dir, "src.bin").apply { writeBytes("one".toByteArray()) }
+        src.setLastModified(1_000_000L)
+        val cache = File(dir, "cache")
+        var calls = 0
+        val unseal: (String, String) -> Boolean = { s, d ->
+            calls++
+            File(d).writeBytes(File(s).readBytes())
+            true
+        }
+        val f1 = BlobUnseal.cachedFile(src.absolutePath, cache, unseal)!!
+        assertNotNull(f1)
+        assertEquals(1, calls)
+        f1.setLastModified(12345L)
+        val hit = BlobUnseal.cachedFile(src.absolutePath, cache, unseal)!!
+        assertEquals(f1.absolutePath, hit.absolutePath)
+        assertEquals("RAM index cache hit needs no re-unseal", 1, calls)
+        assertEquals("cache hit does not write mtime to disk", 12345L, hit.lastModified())
+
+        // Source replaced (length + mtime changed) -> different key -> re-unseal.
+        src.writeBytes("second version".toByteArray())
+        src.setLastModified(2_000_000L)
+        val f2 = BlobUnseal.cachedFile(src.absolutePath, cache, unseal)!!
+        assertEquals("changed source length/mtime invalidates cache key", 2, calls)
+        assertFalse(f1.absolutePath == f2.absolutePath)
+        assertTrue(f2.readText() == "second version")
+    }
+
+    @Test
+    fun cachedFileByteBoundedLruEvictsLeastRecentlyUsed() = withTempDir { dir ->
+        val cache = File(dir, "cache")
+        val sA = File(dir, "a.bin").apply { writeBytes("A".repeat(600).toByteArray()) }
+        val sB = File(dir, "b.bin").apply { writeBytes("B".repeat(600).toByteArray()) }
+        val sC = File(dir, "c.bin").apply { writeBytes("C".repeat(600).toByteArray()) }
+        var unsealCalls = 0
+        val unseal: (String, String) -> Boolean = { s, d ->
+            unsealCalls++
+            File(d).writeBytes(File(s).readBytes())
+            true
+        }
+        // Two 600-byte files fit under 1300; three (1800) do not.
+        val fA = BlobUnseal.cachedFile(sA.absolutePath, cache, unseal, maxBytes = 1300L)!!
+        val fB = BlobUnseal.cachedFile(sB.absolutePath, cache, unseal, maxBytes = 1300L)!!
+        assertTrue("A and B both fit within 1300 bytes", fA.exists() && fB.exists())
+        assertEquals(2, unsealCalls)
+
+        // Touch A so A becomes MRU and B is LRU (RAM hit, no unseal call).
+        val fAHit = BlobUnseal.cachedFile(sA.absolutePath, cache, unseal, maxBytes = 1300L)!!
+        assertEquals(fA.absolutePath, fAHit.absolutePath)
+        assertEquals(2, unsealCalls)
+
+        // Add C -> LRU B evicted; MRU A and new C survive, total <= cap.
+        val fC = BlobUnseal.cachedFile(sC.absolutePath, cache, unseal, maxBytes = 1300L)!!
+        assertFalse("LRU B evicted", fB.exists())
+        assertTrue("MRU A and new C survive", fA.exists() && fC.exists())
+        assertEquals(3, unsealCalls)
+        val totalBytes = cache.listFiles()!!.filter { it.isFile }.sumOf { it.length() }
+        assertEquals("total cache bytes <= maxBytes", 1200L, totalBytes)
+    }
     @Test
     fun unsealToFileWritesPlainOrUnsealedOnly() = withTempDir { dir ->
         val src = File(dir, "plain.bin").apply { writeBytes("plain payload".toByteArray()) }

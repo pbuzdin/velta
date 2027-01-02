@@ -4038,6 +4038,9 @@ html[data-theme="brutal"] .call-local-video { border: 2px solid var(--nb-ink); b
    Text colors are tokens verified on this exact card surface (--bg-hover
    over the bubble), never opacity on inherited bubble text. */
 .webxdc-widget { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 4px; color: var(--text); }
+.webxdc-widget[data-untrusted="true"] { border: 1px dashed var(--border); border-radius: 8px; padding: 6px; }
+.webxdc-widget-source { font-size: 11px; color: var(--lp-in-desc); }
+.msg-row.out .webxdc-widget-source { color: var(--lp-out-desc); }
 .msg-row.out .webxdc-widget { color: var(--lp-out-title); }
 .webxdc-widget-title { font-size: 13px; font-weight: 600; }
 .webxdc-widget-opt {

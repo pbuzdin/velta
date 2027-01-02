@@ -352,6 +352,8 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
             if (t.message?.contains("unknown key", ignoreCase = true) != true) throw t
         }
         setConfig(accountId, SEND_TRANSPORT_KEY, addr)
+        // Unpause pinned sender so pool/pause cannot keep it disabled (#1110).
+        runCatching { setTransportEnabled(accountId, addr, true) }
     }
 
     /** Pause or resume one relay (core patch #189). */

@@ -222,18 +222,370 @@ fn rpc_trace_clean_method(method: &str) -> String {
     method.chars().take(RPC_TRACE_MAX_METHOD_CHARS).collect()
 }
 
+/// The only parts of a JSON-RPC envelope the trace looks at.
+///
+/// Parameters, results, the error message and data, and every other member are
+/// skipped without being materialized, so tracing a multi-MB payload does not
+/// build a JSON tree of it. Only a number or string id is kept (as the same
+/// serde_json::Value the pending map is keyed by).
+#[derive(Debug, Default)]
+struct RpcTraceEnvelope {
+    /// Some only when method is a string.
+    method: Option<String>,
+    /// Whether an id member is present (even if null).
+    has_id: bool,
+    /// Some only when id is a number or a string.
+    id: Option<serde_json::Value>,
+    /// Whether error is present and not null.
+    is_error: bool,
+    /// error.code when error is an object whose code is an integer fitting i64.
+    error_code: Option<i64>,
+}
+
+fn rpc_trace_skip_seq<'de, A: serde::de::SeqAccess<'de>>(seq: &mut A) -> Result<(), A::Error> {
+    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+fn rpc_trace_skip_map<'de, A: serde::de::MapAccess<'de>>(map: &mut A) -> Result<(), A::Error> {
+    while map
+        .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+        .is_some()
+    {}
+    Ok(())
+}
+
+/// A method member: keeps strings, skips anything else.
+#[derive(Default)]
+struct RpcTraceMethod(Option<String>);
+
+impl<'de> serde::Deserialize<'de> for RpcTraceMethod {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceMethod;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(Some(v.to_owned())))
+            }
+            fn visit_string<E>(self, v: String) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(Some(v)))
+            }
+            fn visit_unit<E>(self) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_none<E>(self) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<RpcTraceMethod, A::Error> {
+                rpc_trace_skip_seq(&mut seq)?;
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RpcTraceMethod, A::Error> {
+                rpc_trace_skip_map(&mut map)?;
+                Ok(RpcTraceMethod(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// An id member: keeps numbers and strings as serde_json::Value, skips anything else.
+#[derive(Default)]
+struct RpcTraceId(Option<serde_json::Value>);
+
+impl<'de> serde::Deserialize<'de> for RpcTraceId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceId;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(Some(serde_json::Value::String(v.to_owned()))))
+            }
+            fn visit_string<E>(self, v: String) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(Some(serde_json::Value::String(v))))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(Some(serde_json::Value::from(v))))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(Some(serde_json::Value::from(v))))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(
+                    serde_json::Number::from_f64(v).map(serde_json::Value::Number),
+                ))
+            }
+            fn visit_unit<E>(self) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(None))
+            }
+            fn visit_none<E>(self) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<RpcTraceId, A::Error> {
+                rpc_trace_skip_seq(&mut seq)?;
+                Ok(RpcTraceId(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RpcTraceId, A::Error> {
+                rpc_trace_skip_map(&mut map)?;
+                Ok(RpcTraceId(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// An integer code member: keeps integers fitting i64, like Value::as_i64.
+#[derive(Default)]
+struct RpcTraceCode(Option<i64>);
+
+impl<'de> serde::Deserialize<'de> for RpcTraceCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceCode;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(Some(v)))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(i64::try_from(v).ok()))
+            }
+            fn visit_unit<E>(self) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_none<E>(self) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_string<E>(self, _: String) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<RpcTraceCode, A::Error> {
+                rpc_trace_skip_seq(&mut seq)?;
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RpcTraceCode, A::Error> {
+                rpc_trace_skip_map(&mut map)?;
+                Ok(RpcTraceCode(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// An error member: present and non-null means an error; reads code from objects.
+#[derive(Default)]
+struct RpcTraceError {
+    is_error: bool,
+    code: Option<i64>,
+}
+
+impl RpcTraceError {
+    fn present() -> Self {
+        RpcTraceError {
+            is_error: true,
+            code: None,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RpcTraceError {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceError;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_unit<E>(self) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::default())
+            }
+            fn visit_none<E>(self) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::default())
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_str<E>(self, _: &str) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_string<E>(self, _: String) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<RpcTraceError, A::Error> {
+                rpc_trace_skip_seq(&mut seq)?;
+                Ok(RpcTraceError::present())
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RpcTraceError, A::Error> {
+                let mut code = None;
+                while let Some(key) = map.next_key::<RpcTraceKey>()? {
+                    if key.0 == RpcTraceKeyKind::Code {
+                        code = map.next_value::<RpcTraceCode>()?.0;
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(RpcTraceError {
+                    is_error: true,
+                    code,
+                })
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+#[derive(PartialEq)]
+enum RpcTraceKeyKind {
+    Method,
+    Id,
+    Error,
+    Code,
+    Other,
+}
+
+struct RpcTraceKey(RpcTraceKeyKind);
+
+impl<'de> serde::Deserialize<'de> for RpcTraceKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object key")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<RpcTraceKey, E> {
+                Ok(RpcTraceKey(match v {
+                    "method" => RpcTraceKeyKind::Method,
+                    "id" => RpcTraceKeyKind::Id,
+                    "error" => RpcTraceKeyKind::Error,
+                    "code" => RpcTraceKeyKind::Code,
+                    _ => RpcTraceKeyKind::Other,
+                }))
+            }
+        }
+        deserializer.deserialize_str(V)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RpcTraceEnvelope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceEnvelope;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON-RPC object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RpcTraceEnvelope, A::Error> {
+                let mut env = RpcTraceEnvelope::default();
+                // Duplicate members: the last one wins, as in serde_json::Value.
+                while let Some(key) = map.next_key::<RpcTraceKey>()? {
+                    match key.0 {
+                        RpcTraceKeyKind::Method => {
+                            env.method = map.next_value::<RpcTraceMethod>()?.0;
+                        }
+                        RpcTraceKeyKind::Id => {
+                            env.has_id = true;
+                            env.id = map.next_value::<RpcTraceId>()?.0;
+                        }
+                        RpcTraceKeyKind::Error => {
+                            let error = map.next_value::<RpcTraceError>()?;
+                            env.is_error = error.is_error;
+                            env.error_code = error.code;
+                        }
+                        RpcTraceKeyKind::Code | RpcTraceKeyKind::Other => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(env)
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
+}
+
+/// Parses only the envelope fields the trace needs; None for invalid JSON or non-objects.
+fn rpc_trace_parse(raw: &str) -> Option<RpcTraceEnvelope> {
+    serde_json::from_str::<RpcTraceEnvelope>(raw).ok()
+}
+
 /// Records a request's method and start time for completion logging, never its params.
 fn rpc_trace_on_recv(state: &RpcTraceState, raw: &str) {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+    let Some(env) = rpc_trace_parse(raw) else {
         return;
     };
-    let Some(method) = value.get("method").and_then(|m| m.as_str()) else {
+    let Some(method) = env.method else {
         return;
     };
-    let Some(id) = value
-        .get("id")
-        .filter(|id| id.is_number() || id.is_string())
-    else {
+    let Some(id) = env.id else {
         return;
     };
     let Ok(mut pending) = state.pending.lock() else {
@@ -243,32 +595,25 @@ fn rpc_trace_on_recv(state: &RpcTraceState, raw: &str) {
         return;
     }
     pending.insert(
-        id.clone(),
-        (rpc_trace_clean_method(method), std::time::Instant::now()),
+        id,
+        (rpc_trace_clean_method(&method), std::time::Instant::now()),
     );
 }
 
 /// Builds a payload-free completion log line: method, duration and result status.
 ///
-/// Error responses log only the numeric code, never `error.message`. Server-initiated
-/// messages log only their method and status. Returns `None` when nothing safe to log.
+/// Error responses log only the numeric code, never the error message. Server-initiated
+/// messages log only their method and status. Returns None when nothing safe to log.
 fn rpc_trace_on_send(state: &RpcTraceState, raw: &str) -> Option<String> {
-    let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
-    let obj = value.as_object()?;
+    let env = rpc_trace_parse(raw)?;
 
-    if let Some(method) = obj.get("method").and_then(|m| m.as_str()) {
+    if let Some(method) = env.method.as_deref() {
         let method = rpc_trace_clean_method(method);
         return Some(format!("RPC method={method:?} status=server_message"));
     }
 
-    let is_error = obj.get("error").is_some_and(|e| !e.is_null());
-    let code = obj
-        .get("error")
-        .and_then(|e| e.get("code"))
-        .and_then(|c| c.as_i64());
-    let id = obj.get("id");
-    let entry = match (id, state.pending.lock()) {
-        (Some(id), Ok(mut pending)) => pending.remove(id),
+    let entry = match (env.has_id, state.pending.lock()) {
+        (true, Ok(mut pending)) => env.id.as_ref().and_then(|id| pending.remove(id)),
         _ => None,
     };
     let (method_field, duration_field) = match entry {
@@ -281,7 +626,7 @@ fn rpc_trace_on_send(state: &RpcTraceState, raw: &str) -> Option<String> {
         }
         None => ("\"<untracked>\"".to_string(), String::new()),
     };
-    match (is_error, code) {
+    match (env.is_error, env.error_code) {
         (true, Some(code)) => Some(format!(
             "RPC method={method_field}{duration_field} status=error code={code}"
         )),
@@ -432,6 +777,204 @@ mod rpc_trace_tests {
             "{line}"
         );
         assert!(line.contains("status=ok"), "{line}");
+    }
+
+    /// The previous serde_json::Value-based implementation, kept as an oracle.
+    mod legacy {
+        use super::super::*;
+
+        pub fn on_recv(state: &RpcTraceState, raw: &str) {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+                return;
+            };
+            let Some(method) = value.get("method").and_then(|m| m.as_str()) else {
+                return;
+            };
+            let Some(id) = value
+                .get("id")
+                .filter(|id| id.is_number() || id.is_string())
+            else {
+                return;
+            };
+            let Ok(mut pending) = state.pending.lock() else {
+                return;
+            };
+            if pending.len() >= RPC_TRACE_MAX_PENDING {
+                return;
+            }
+            pending.insert(
+                id.clone(),
+                (rpc_trace_clean_method(method), std::time::Instant::now()),
+            );
+        }
+
+        pub fn on_send(state: &RpcTraceState, raw: &str) -> Option<String> {
+            let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+            let obj = value.as_object()?;
+            if let Some(method) = obj.get("method").and_then(|m| m.as_str()) {
+                let method = rpc_trace_clean_method(method);
+                return Some(format!("RPC method={method:?} status=server_message"));
+            }
+            let is_error = obj.get("error").is_some_and(|e| !e.is_null());
+            let code = obj
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|c| c.as_i64());
+            let id = obj.get("id");
+            let entry = match (id, state.pending.lock()) {
+                (Some(id), Ok(mut pending)) => pending.remove(id),
+                _ => None,
+            };
+            let (method_field, duration_field) = match entry {
+                Some((method, _started)) => (format!("{method:?}"), String::new()),
+                None => ("\"<untracked>\"".to_string(), String::new()),
+            };
+            match (is_error, code) {
+                (true, Some(code)) => Some(format!(
+                    "RPC method={method_field}{duration_field} status=error code={code}"
+                )),
+                (true, None) => Some(format!(
+                    "RPC method={method_field}{duration_field} status=error"
+                )),
+                (false, _) => Some(format!(
+                    "RPC method={method_field}{duration_field} status=ok"
+                )),
+            }
+        }
+    }
+
+    fn pending_keys(state: &RpcTraceState) -> Vec<String> {
+        let mut keys: Vec<String> = state
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, (m, _))| format!("{k}={m}"))
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    fn strip_duration(line: Option<String>) -> Option<String> {
+        line.map(|l| match (l.find(" duration_ms="), l.find(" status=")) {
+            (Some(a), Some(b)) if a < b => format!("{}{}", &l[..a], &l[b..]),
+            _ => l,
+        })
+    }
+
+    #[test]
+    fn test_rpc_trace_minimal_parse_matches_value_parse() {
+        let big = "x".repeat(200_000);
+        let cases: Vec<String> = vec![
+            r#"{"jsonrpc":"2.0","id":1,"method":"get_config","params":[1,"a"]}"#.into(),
+            r#"{"jsonrpc":"2.0","id":"abc","method":"m","params":[]}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1.5,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1.0,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":-7,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":18446744073709551615,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1e3,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":null,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":true,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":[1],"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":{"a":1},"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"method":5}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"method":null}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"method":["m"]}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"method":{"m":1}}"#.into(),
+            r#"{"id":1,"method":"first","method":"second"}"#.into(),
+            r#"{"id":1,"method":"first","method":3}"#.into(),
+            r#"{"id":1,"id":"two","method":"m"}"#.into(),
+            r#"{"id":1,"id":null,"method":"m"}"#.into(),
+            r#"{"id":1,"meth\u006fd":"escaped-key"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"result":null}"#.into(),
+            r#"{"jsonrpc":"2.0","id":"abc","result":{"x":[1,2,{"y":null}]}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1.5,"result":1}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1.0,"result":1}"#.into(),
+            r#"{"jsonrpc":"2.0","id":null,"result":1}"#.into(),
+            r#"{"jsonrpc":"2.0","id":[1],"result":1}"#.into(),
+            r#"{"jsonrpc":"2.0","result":1}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad"}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":"abc","error":{"code":1.5}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":18446744073709551615}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":"x"}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-1,"code":-2}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"message":"m","data":{"code":3}}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":null}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":"str"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":5}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":[]}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-1},"error":null}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":null,"error":{"code":-3}}"#.into(),
+            r#"{"jsonrpc":"2.0","method":"Event","params":{"a":1},"id":1}"#.into(),
+            r#"{"jsonrpc":"2.0","method":null,"id":1,"result":2}"#.into(),
+            r#"{}"#.into(),
+            r#"[]"#.into(),
+            r#"[1,2]"#.into(),
+            r#"null"#.into(),
+            r#""str""#.into(),
+            r#"5"#.into(),
+            r#"not json"#.into(),
+            r#"{"id":1,"method":"m"} trailing"#.into(),
+            r#"{"id":1,"method":"m""#.into(),
+            format!(r#"{{"id":2,"method":"big","params":["{big}"]}}"#),
+            format!(r#"{{"id":2,"result":"{big}"}}"#),
+            format!(r#"{{"id":"abc","error":{{"code":-32000,"message":"{big}"}}}}"#),
+            format!(r#"{{"method":"Event","params":{{"blob":"{big}"}}}}"#),
+        ];
+        for req in &cases {
+            for res in &cases {
+                let new_state = RpcTraceState::default();
+                let old_state = RpcTraceState::default();
+                rpc_trace_on_recv(&new_state, req);
+                legacy::on_recv(&old_state, req);
+                assert_eq!(
+                    pending_keys(&new_state),
+                    pending_keys(&old_state),
+                    "recv {req:.80}"
+                );
+                let new_line = strip_duration(rpc_trace_on_send(&new_state, res));
+                let old_line = strip_duration(legacy::on_send(&old_state, res));
+                assert_eq!(new_line, old_line, "send req={req:.80} res={res:.80}");
+                assert_eq!(
+                    pending_keys(&new_state),
+                    pending_keys(&old_state),
+                    "after send"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_rpc_trace_large_params_and_result_ignored() {
+        let state = RpcTraceState::default();
+        let big = "BLOBDATA".repeat(500_000); // ~4 MB
+        let req = format!(
+            r#"{{"jsonrpc":"2.0","id":"big-1","method":"send_msg","params":[1,{{"file":"{big}"}}]}}"#
+        );
+        rpc_trace_on_recv(&state, &req);
+        assert_eq!(
+            pending_keys(&state),
+            vec![r#""big-1"=send_msg"#.to_string()]
+        );
+        let res = format!(r#"{{"jsonrpc":"2.0","id":"big-1","result":"{big}"}}"#);
+        let line = rpc_trace_on_send(&state, &res).expect("completion line");
+        assert!(
+            line.starts_with(r#"RPC method="send_msg" duration_ms="#),
+            "{line:.200}"
+        );
+        assert!(line.ends_with(" status=ok"), "{line:.200}");
+        assert!(!line.contains("BLOBDATA"));
+
+        rpc_trace_on_recv(&state, r#"{"jsonrpc":"2.0","id":9,"method":"get_backup"}"#);
+        let err = format!(
+            r#"{{"jsonrpc":"2.0","id":9,"error":{{"code":-32001,"message":"{big}","data":"{big}"}}}}"#
+        );
+        let line = rpc_trace_on_send(&state, &err).expect("error line");
+        assert!(line.contains(r#"method="get_backup""#), "{line:.200}");
+        assert!(line.ends_with(" status=error code=-32001"), "{line:.200}");
+        assert!(!line.contains("BLOBDATA"));
+        assert!(state.pending.lock().unwrap().is_empty());
     }
 }
 """,
@@ -19969,13 +20512,22 @@ async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
 
     # ---- #1011: remaining round trips (KMP jump index, chat storage sum) ----
     dict(
-        id='#1011 chat message index and storage bytes (chat.rs)',
-        file='core/src/chat.rs',
-        applied='pub async fn get_chat_message_index(',
-        anchor="""/// One visible-message window in `(timestamp, id)` order (#799).
-""",
-        where='before',
-        text="""/// Position of a visible message in its chat's `(timestamp, id)` order,
+        id=r"""#1011 chat message index and storage bytes (chat.rs)""",
+        file=r"""core/src/chat.rs""",
+        applied=r"""pub async fn get_chat_message_index(""",
+        anchor=r""";
+    ids.reverse();
+    Ok(ids)
+}
+
+/// """,
+        where=r"""replace""",
+        text=r""";
+    ids.reverse();
+    Ok(ids)
+}
+
+/// Position of a visible message in its chat's `(timestamp, id)` order,
 /// plus the chat's visible message count (#1011).
 ///
 /// `index` is `None` when the message is not a visible row of this chat.
@@ -20024,27 +20576,53 @@ pub async fn get_chat_message_index(
 /// be read is skipped, as `get_messages` reports it as a loading error and
 /// callers drop it.
 pub async fn get_chat_storage_bytes(context: &Context, chat_id: ChatId) -> Result<u64> {
-    let ids: Vec<MsgId> = context
+    // Velta #1011 perf: one filtered query instead of N Message::load_from_db
+    // round trips; blob opens run together off the async executor thread.
+    let rows: Vec<(String, DownloadState)> = context
         .sql
         .query_map_vec(
-            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0",
-            (chat_id,),
-            |row| Ok(row.get(0)?),
+            "SELECT param, download_state FROM msgs \
+             WHERE chat_id=?1 AND hidden=0 \
+             AND (substr(param, 1, 2)=?2 OR instr(param, ?3)>0 \
+                  OR substr(param, 1, 2)=?4 OR instr(param, ?5)>0)",
+            (chat_id, "f=", "\nf=", "9=", "\n9="),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .await?;
-    let mut total: u64 = 0;
-    for msg_id in ids {
-        let Ok(message) = Message::load_from_db(context, msg_id).await else {
+    let mut announced_total: u64 = 0;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for (raw_param, download_state) in rows {
+        let Ok(param) = raw_param.parse::<Params>() else {
             continue;
         };
-        if let Ok(Some(bytes)) = message.get_filebytes(context).await {
-            total = total.saturating_add(bytes);
+        if download_state != DownloadState::Done
+            && let Some(file_size) = param
+                .get(Param::PostMessageFileBytes)
+                .and_then(|s| s.parse::<u64>().ok())
+        {
+            announced_total = announced_total.saturating_add(file_size);
+            continue;
+        }
+        if let Ok(Some(path)) = param.get_file_path(context) {
+            paths.push(path);
         }
     }
-    Ok(total)
+    let ctx_b = context.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut total = announced_total;
+        for path in paths {
+            let path_abs = get_abs_path(&ctx_b, &path);
+            if let Ok(blob) = crate::blob::open_blob(&ctx_b, &path_abs) {
+                total = total.saturating_add(blob.len());
+            }
+        }
+        total
+    })
+    .await
+    .map_err(Into::into)
 }
 
-""",
+/// """,
     ),
     dict(
         id='#1011 chat message index type (jsonrpc api.rs)',
@@ -20176,25 +20754,98 @@ fn velta_reconnect_for_pin(
 """,
     ),
     dict(
-        id="#1122 pin reconnect skips prior-failed pin (smtp.rs)",
-        file="core/src/smtp.rs",
-        applied="&& velta_reconnect_for_pin(pin, bound, &self.velta_connect_failed)",
-        anchor="""        if let (Some(pin), Some(bound)) = (velta_pin, bound)
+        id=r"""#1122 pin reconnect skips prior-failed pin (smtp.rs)""",
+        file=r"""core/src/smtp.rs""",
+        applied=r"""            && velta_reconnect_for_pin(pin, bound, &self.velta_connect_failed)""",
+        anchor=r"""d)) = (velta_pin, bound)
             && pin != bound
             && !velta_pin_backed_off(&self.velta_connect_failed, pin)
         {
-""",
-        where="replace",
-        text="""        if let (Some(pin), Some(bound)) = (velta_pin, bound)
+            info!(
+                context,
+                "Pinned send transport {pin} differs from bound transport {bound}, reconnecting."
+            );
+            self.disconnect();
+        }
+
+        // Velta patch (#24, #189): paused transports never send. If every
+        // transport is paused, sending fails — the profile is offline by
+        // choice.
+        let velta_disabled = crate::transport::velta_disabled_transports(context).await?;
+        // Velta patch (#30, #286): "Only send via the pinned relay".
+        let velta_strict = velta_pin.is_some()
+            && context
+                .get_ui_config(VELTA_SEND_STRICT_KEY)
+                .await?
+                .is_some_and(|v| v.trim() == "1");
+        if velta_strict
+            && let (Some(pin), Some(bound)) =
+                (velta_pin, self.connection.as_ref().map(|c| c.transport_id))
+            && pin != bound""",
+        where=r"""replace""",
+        text=r"""d)) = (velta_pin, bound)
             && velta_reconnect_for_pin(pin, bound, &self.velta_connect_failed)
         {
-""",
+            info!(
+                context,
+                "Pinned send transport {pin} differs from bound transport {bound}, reconnecting."
+            );
+            self.disconnect();
+        }
+
+        // Velta patch (#24, #189): paused transports never send. If every
+        // transport is paused, sending fails — the profile is offline by
+        // choice.
+        let velta_disabled = crate::transport::velta_disabled_transports(context).await?;
+        // Velta patch (#30, #286): "Only send via the pinned relay".
+        let velta_strict = velta_pin.is_some()
+            && context
+                .get_ui_config(VELTA_SEND_STRICT_KEY)
+                .await?
+                .is_some_and(|v| v.trim() == "1");
+        // Strict also holds while a configured pin is paused: no other relay
+        // may reuse its live connection or be dialed instead of the pin.
+        let velta_strict = velta_strict
+            || (context
+                .get_ui_config(VELTA_SEND_TRANSPORT_KEY)
+                .await?
+                .is_some_and(|addr| !addr.trim().is_empty())
+                && context
+                    .get_ui_config(VELTA_SEND_STRICT_KEY)
+                    .await?
+                    .is_some_and(|v| v.trim() == "1"));
+        if velta_strict
+            && let Some(bound) = self.connection.as_ref().map(|c| c.transport_id)
+            && velta_pin != Some(bound)""",
     ),
     dict(
-        id="#1122 other-relay skips cooled (smtp.rs)",
-        file="core/src/smtp.rs",
-        applied="Velta #1122: skip cooled relays while another candidate remains",
-        anchor="""/// Velta patch (#394): the next relay after `failed_addr`, in send order.
+        id=r"""#1122 other-relay skips cooled (smtp.rs)""",
+        file=r"""core/src/smtp.rs""",
+        applied=r"""    // Velta strict-pin fix: resolve the pin id without the disabled-transport""",
+        anchor=r"""e out.
+/// Strict pin keeps only the pin. Pin backoff matches `connect_configured`.
+pub(crate) async fn velta_send_candidates(
+    context: &Context,
+) -> Result<Vec<(u32, ConfiguredLoginParam)>> {
+    let disabled = crate::transport::velta_disabled_transports(context).await?;
+    let mut transports = upstream_sorted_transports(context).await?;
+    transports.retain(|(_, lp)| !disabled.contains(&lp.addr.to_lowercase()));
+    let pin = velta_pinned_transport(context).await?;
+    let mut failed = std::collections::BTreeMap::new();
+    velta_seed_send_failure(context, pin, &mut failed).await?;
+    velta_pin_first(&mut transports, pin, &failed);
+    let strict = pin.is_some()
+        && context
+            .get_ui_config(VELTA_SEND_STRICT_KEY)
+            .await?
+            .is_some_and(|v| v.trim() == "1");
+    if strict {
+        transports.retain(|(id, _)| Some(*id) == pin);
+    }
+    Ok(transports)
+}
+
+/// Velta patch (#394): the next relay after `failed_addr`, in send order.
 /// Strict pin has no other relay. With no failed address, skip the relay a
 /// normal retry would use first.
 pub(crate) async fn velta_other_relay(
@@ -20213,16 +20864,49 @@ pub(crate) async fn velta_other_relay(
     if !failed.is_empty() {
         transports.retain(|(_, lp)| !lp.addr.eq_ignore_ascii_case(&failed));
     } else if transports.len() > 1 {
-        transports.remove(0);
+        transports.remove(0);""",
+        where=r"""replace""",
+        text=r"""e out.
+/// Strict pin keeps only the pin — or nothing while the pin itself is paused,
+/// never an unpinned fallback relay. Pin backoff matches `connect_configured`.
+pub(crate) async fn velta_send_candidates(
+    context: &Context,
+) -> Result<Vec<(u32, ConfiguredLoginParam)>> {
+    let disabled = crate::transport::velta_disabled_transports(context).await?;
+    let mut transports = upstream_sorted_transports(context).await?;
+    transports.retain(|(_, lp)| !disabled.contains(&lp.addr.to_lowercase()));
+    // Velta strict-pin fix: resolve the pin id without the disabled-transport
+    // filter so `send_strict=1` still binds to the pin while it is paused.
+    let raw_pin_addr = context
+        .get_ui_config(VELTA_SEND_TRANSPORT_KEY)
+        .await?
+        .map(|addr| addr.trim().to_lowercase())
+        .filter(|addr| !addr.is_empty());
+    let raw_pin: Option<u32> = match raw_pin_addr.as_deref() {
+        Some(addr) => {
+            context
+                .sql
+                .query_get_value("SELECT id FROM transports WHERE addr=?", (addr,))
+                .await?
+        }
+        None => None,
+    };
+    let pin = velta_pinned_transport(context).await?;
+    let mut failed = std::collections::BTreeMap::new();
+    velta_seed_send_failure(context, pin, &mut failed).await?;
+    velta_pin_first(&mut transports, pin, &failed);
+    let strict = raw_pin.is_some()
+        && context
+            .get_ui_config(VELTA_SEND_STRICT_KEY)
+            .await?
+            .is_some_and(|v| v.trim() == "1");
+    if strict {
+        transports.retain(|(id, _)| Some(*id) == raw_pin);
     }
-    transports
-        .first()
-        .map(|(_, lp)| lp.addr.clone())
-        .context("No other relay is available.")
+    Ok(transports)
 }
-""",
-        where="replace",
-        text="""/// Velta patch (#394): the next relay after `failed_addr`, in send order.
+
+/// Velta patch (#394): the next relay after `failed_addr`, in send order.
 /// Strict pin has no other relay. With no failed address, skip the relay a
 /// normal retry would use first. Skips cooled relays while an uncooled
 /// candidate remains (#1122).
@@ -20259,14 +20943,7 @@ pub(crate) async fn velta_other_relay(
             .collect();
         if !kept.is_empty() {
             transports = kept;
-        }
-    }
-    transports
-        .first()
-        .map(|(_, lp)| lp.addr.clone())
-        .context("No other relay is available.")
-}
-""",
+        }""",
     ),
     dict(
         id="#1122 karma/cooldown/pin tests (smtp_tests.rs)",
@@ -23264,18 +23941,20 @@ pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option
 
 
     dict(
-        id="#1161 group chat reference test (chat_tests.rs)",
-        file="core/src/chat/chat_tests.rs",
-        applied="async fn test_velta_group_chat_ref()",
-        anchor="""    assert_eq!(
-        get_first_unread_msg_id(&bob, bob_chat_id).await?,
-        Some(m5.id)
+        id=r"""#1161 group chat reference test (chat_tests.rs)""",
+        file=r"""core/src/chat/chat_tests.rs""",
+        applied=r"""async fn test_velta_group_chat_ref() -> Result<()> {""",
+        anchor=r"""        Some(m5.id)
     );
     Ok(())
 }
 """,
-        where="after",
-        text="""
+        where=r"""replace""",
+        text=r"""        Some(m5.id)
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_velta_group_chat_ref() -> Result<()> {
     assert_eq!(chat_ref_hex(""), None);
@@ -23348,6 +24027,88 @@ async fn test_velta_group_chat_ref() -> Result<()> {
         .await?;
     assert_eq!(get_chat_ref(&bob, b_grp).await?, None);
     assert_eq!(find_chat_by_ref(&bob, "#C57f4222d").await?, None);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_chat_storage_bytes_single_query_parity() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+    let other_chat = create_group(&alice, "other storage chat").await?;
+    let blobdir = alice.get_blobdir();
+
+    tokio::fs::write(blobdir.join("store_a.bin"), vec![1u8; 120]).await?;
+    tokio::fs::write(blobdir.join("store_b.bin"), vec![2u8; 50]).await?;
+    tokio::fs::write(blobdir.join("store_c.bin"), vec![3u8; 80]).await?;
+    tokio::fs::write(blobdir.join("store_d.bin"), vec![4u8; 33]).await?;
+    tokio::fs::write(blobdir.join("store_hidden.bin"), vec![5u8; 500]).await?;
+
+    let mut announced_b = "f=$BLOBDIR/store_b.bin".parse::<Params>()?;
+    announced_b.set(Param::PostMessageFileBytes, "777");
+    let mut done_c = "f=$BLOBDIR/store_c.bin".parse::<Params>()?;
+    done_c.set(Param::PostMessageFileBytes, "999");
+    let done_ds = i64::from(DownloadState::Done as u32);
+    let avail_ds = i64::from(DownloadState::Available as u32);
+
+    let rows = [
+        (chat_id, 0, done_ds, "f=$BLOBDIR/store_a.bin".to_string()),
+        (chat_id, 0, done_ds, "f=$BLOBDIR/missing.bin".to_string()),
+        (chat_id, 0, avail_ds, announced_b.to_string()),
+        (chat_id, 0, done_ds, done_c.to_string()),
+        (chat_id, 0, avail_ds, "9=456".to_string()),
+        (chat_id, 0, avail_ds, "f=$BLOBDIR/store_d.bin".to_string()),
+        (
+            chat_id,
+            1,
+            done_ds,
+            "f=$BLOBDIR/store_hidden.bin".to_string(),
+        ),
+        (
+            other_chat,
+            0,
+            done_ds,
+            "f=$BLOBDIR/store_hidden.bin".to_string(),
+        ),
+        (chat_id, 0, done_ds, "garbage-no-equals".to_string()),
+        (chat_id, 0, done_ds, "k=text-only".to_string()),
+        (chat_id, 0, done_ds, "f=not-a-blobdir/path.bin".to_string()),
+    ];
+    for (cid, hidden, ds, param) in rows {
+        alice
+            .sql
+            .execute(
+                "INSERT INTO msgs (chat_id, timestamp, hidden, state, download_state, param) \
+                 VALUES (?1, 1700000000, ?2, 10, ?3, ?4)",
+                (cid, hidden, ds, param),
+            )
+            .await?;
+    }
+
+    // Reference: the previous per-message Message::load_from_db + get_filebytes loop.
+    let ids: Vec<MsgId> = alice
+        .sql
+        .query_map_vec(
+            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0",
+            (chat_id,),
+            |row| Ok(row.get(0)?),
+        )
+        .await?;
+    let mut reference: u64 = 0;
+    for id in ids {
+        let Ok(msg) = Message::load_from_db(&alice, id).await else {
+            continue;
+        };
+        if let Ok(Some(bytes)) = msg.get_filebytes(&alice).await {
+            reference = reference.saturating_add(bytes);
+        }
+    }
+
+    let fast = get_chat_storage_bytes(&alice, chat_id).await?;
+    assert_eq!(fast, reference);
+    assert_eq!(fast, 120 + 777 + 80 + 456 + 33);
+    assert_eq!(get_chat_storage_bytes(&alice, other_chat).await?, 500);
     Ok(())
 }
 """,
@@ -23492,29 +24253,18 @@ async fn velta_send_trying_relays(
 
 
     dict(
-        id="#1164 failover re-render regression test (smtp_tests.rs)",
-        file="core/src/smtp/smtp_tests.rs",
-        applied=r"""async fn test_velta_failover_rerenders_from_for_next_relay()""",
-        anchor=r"""/// Velta #1122: backoff expiry never drops a healthy live bound connection.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_velta_reconnect_for_pin_keeps_live_bound() -> Result<()> {
-    let now = crate::tools::Time::now();
-    let long_ago = now - super::VELTA_PIN_BACKOFF - std::time::Duration::from_secs(1);
-    let mut failed = std::collections::BTreeMap::new();
-
-    assert!(super::velta_reconnect_for_pin(2, 1, &failed));
-    assert!(!super::velta_reconnect_for_pin(2, 2, &failed));
-
-    failed.insert(2, now);
-    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
-
-    failed.insert(2, long_ago);
-    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
+        id=r"""#1164 failover re-render regression test (smtp_tests.rs)""",
+        file=r"""core/src/smtp/smtp_tests.rs""",
+        applied=r"""// Velta #1164: a relay-class rejection makes the send fail over to the next""",
+        anchor=r"""t_for_pin(2, 1, &failed));
     Ok(())
 }
 """,
-        where="after",
-        text=r"""
+        where=r"""replace""",
+        text=r"""t_for_pin(2, 1, &failed));
+    Ok(())
+}
+
 // Velta #1164: a relay-class rejection makes the send fail over to the next
 // relay inside the same wake. The resent message must be rendered for that
 // relay: its From and Autocrypt headers, outer and protected, while the
@@ -23685,6 +24435,54 @@ async fn test_velta_failover_rerenders_from_for_next_relay() -> Result<()> {
         received.is_some(),
         "bob could not receive the resent message"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_strict_pin_paused_uses_no_other_relay() -> Result<()> {
+    let t = TestContext::new().await;
+    transport::add_pseudo_transport(&t, "foo@example.net").await?;
+    transport::add_pseudo_transport(&t, "bar@example.net").await?;
+    transport::add_pseudo_transport(&t, "baz@example.net").await?;
+
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("Foo@Example.net"))
+        .await?;
+    t.set_ui_config(super::VELTA_SEND_STRICT_KEY, Some("1"))
+        .await?;
+
+    let ids = |v: Vec<(u32, crate::transport::ConfiguredLoginParam)>| {
+        v.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    let active_ids = ids(super::velta_send_candidates(&t).await?);
+    assert_eq!(active_ids.len(), 1);
+
+    // Pause the pinned relay: strict pin must not fall over to bar/baz.
+    transport::velta_set_transport_enabled(&t, "foo@example.net", false).await?;
+    assert!(super::velta_pinned_transport(&t).await?.is_none());
+    let paused_cands = super::velta_send_candidates(&t).await?;
+    assert!(
+        paused_cands.is_empty(),
+        "strict pin leaked paused pin into unpinned candidates: {paused_cands:?}"
+    );
+
+    let mut smtp = super::Smtp::new();
+    assert!(smtp.connect_configured(&t).await.is_err());
+    assert_eq!(
+        smtp.velta_connect_attempts, 0,
+        "strict pin with paused pin dialed other relays"
+    );
+
+    // Resume the pinned relay: it is the single candidate again.
+    transport::velta_set_transport_enabled(&t, "foo@example.net", true).await?;
+    assert_eq!(ids(super::velta_send_candidates(&t).await?), active_ids);
+
+    // A pin naming a removed transport is ignored, so strict is inert without a pin.
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("gone@example.net"))
+        .await?;
+    assert_eq!(super::velta_send_candidates(&t).await?.len(), 3);
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, None)
+        .await?;
+    assert_eq!(super::velta_send_candidates(&t).await?.len(), 3);
     Ok(())
 }
 """,
@@ -24277,9 +25075,14 @@ pub async fn read_url_blob_capped(
     dict(
         id="#1174 staged restore over encrypted backup hunk 2 (imex.rs)",
         file=r"""core/src/imex.rs""",
-        applied=r"""/// Unpacks and imports the backup into `staging`, checking version and running
-""",
-        anchor=r"""// This function returns a tuple (Result<()>,) rather than Result<()>
+        applied=r"""    let mut entries = archive.entries().context("Failed to get archive entries")?;""",
+        anchor=r"""     }
+        }
+        res
+    }
+}
+
+// This function returns a tuple (Result<()>,) rather than Result<()>
 // so that we don't accidentally early-return with `?`
 // and forget to cleanup.
 async fn import_backup_stream_inner<R: tokio::io::AsyncRead + Unpin>(
@@ -24383,10 +25186,15 @@ async fn import_backup_stream_inner<R: tokio::io::AsyncRead + Unpin>(
             .log_err(context)
             .ok();
     }
-    (res,)
-""",
+    (res,""",
         where=r"""replace""",
-        text=r"""/// Unpacks and imports the backup into `staging`, checking version and running
+        text=r"""     }
+        }
+        res
+    }
+}
+
+/// Unpacks and imports the backup into `staging`, checking version and running
 /// migrations there. Progress events go to `context` (the live profile).
 /// Cleanup is the caller's: dropping the staging context's temp dir after
 /// closing its pool removes every staged file on success and failure alike.
@@ -24403,6 +25211,8 @@ async fn import_backup_stream_inner<R: tokio::io::AsyncRead + Unpin>(
     let mut entries = archive.entries().context("Failed to get archive entries")?;
     let unpack_dir = staging.get_blobdir();
     let mut staged_blobs = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
+    let mut unpacked_db_path: Option<PathBuf> = None;
     while let Some(mut f) = entries
         .try_next()
         .await
@@ -24512,7 +25322,159 @@ async fn commit_staged_backup(
         .log_err(context)
         .ok();
     Ok(())
-""",
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn import_backup_stream_wasm<R: tokio::io::AsyncRead + Unpin>(
+    context: &Context,
+    backup_file: R,
+    file_size: u64,
+    passphrase: String,
+) -> Result<()> {
+    // Never pass live `context` as staging. Staging has its OWN MemVfs DB name
+    // and its OWN blobdir in tokio shim fs; live pool, live MemVfs DB and live
+    // blobdir are untouched until staging passes unpack, DB header/passphrase
+    // checks, backup_version check and migrations.
+    let tag = format!("{:016x}", rand::random::<u64>());
+    let staging_db_name = format!("velta-imex-staging-{tag}.sqlite");
+    let staging = ContextBuilder::new(PathBuf::from(&staging_db_name))
+        .build()
+        .await
+        .context("Failed to create wasm staging context")?;
+    let staging_blobdir = staging.get_blobdir().to_path_buf();
+    let work_dir = PathBuf::from(format!(".velta-imex-work-{tag}"));
+    tokio::fs::create_dir_all(&work_dir).await.ok();
+
+    let res = run_wasm_staged_restore(
+        context,
+        &staging,
+        &staging_db_name,
+        &work_dir,
+        backup_file,
+        file_size,
+        passphrase,
+    )
+    .await;
+
+    staging.sql.close().await;
+    sql::wasm_sqlite_drop(&staging_db_name);
+    tokio::fs::remove_dir_all(&staging_blobdir).await.ok();
+    tokio::fs::remove_dir_all(&work_dir).await.ok();
+    res
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn run_wasm_staged_restore<R: tokio::io::AsyncRead + Unpin>(
+    context: &Context,
+    staging: &Context,
+    staging_db_name: &str,
+    work_dir: &Path,
+    backup_file: R,
+    file_size: u64,
+    passphrase: String,
+) -> Result<()> {
+    let blobs = import_backup_stream_inner(context, staging, backup_file, file_size, passphrase)
+        .await
+        .context("wasm backup staging failed")?;
+
+    // Validated + migrated staging DB snapshot (plain SQLite via VACUUM INTO,
+    // no config mutation). Also snapshot current live DB from its open pool so
+    // even an unexpected live pool reopen failure can be rolled back.
+    let staged_bytes = wasm_vacuum_snapshot_to_bytes(&staging.sql, work_dir).await?;
+    let live_bytes = wasm_vacuum_snapshot_to_bytes(&context.sql, work_dir).await?;
+
+    // Pre-write both snapshot files to tokio shim fs BEFORE touching live so
+    // rollback never has to write a new file after a failure.
+    let staged_shim_db = work_dir.join("staged.sqlite");
+    let live_rollback_shim = work_dir.join("live-rollback.sqlite");
+    tokio::fs::write(&staged_shim_db, &staged_bytes)
+        .await
+        .context("Failed to write staged wasm snapshot")?;
+    tokio::fs::write(&live_rollback_shim, &live_bytes)
+        .await
+        .context("Failed to write live rollback snapshot")?;
+    drop(staged_bytes);
+    drop(live_bytes);
+
+    let target_blobdir = context.get_blobdir().to_path_buf();
+    let staging_blobdir = staging.get_blobdir().to_path_buf();
+    let rollback_dir = work_dir.join(format!("blob-rollback-{staging_db_name}"));
+    // Keep blob rollback dir inside work_dir's sibling storage: blobdir parent
+    // (shim fs root) is fine for in-memory shim fs renames on wasm; place it in
+    // work_dir? rollback_dir must be on same fs — tokio shim fs is ONE in-memory
+    // store, so work_dir is same filesystem as target_blobdir.
+    commit_blobs_with_rollback(
+        context,
+        &target_blobdir,
+        &staging_blobdir,
+        &rollback_dir,
+        &blobs,
+        async || {
+            if let Err(e) = context.sql.import(&staged_shim_db, String::new()).await {
+                // Restore prior live MemVfs DB from pre-written snapshot and
+                // reopen pool on it; commit_blobs_with_rollback then restores blobs.
+                if let Err(re) = context.sql.import(&live_rollback_shim, String::new()).await {
+                    warn!(
+                        context,
+                        "wasm live DB rollback after failed import failed: {re:#}"
+                    );
+                }
+                return Err(e).context("cannot import staged database");
+            }
+            Ok(())
+        },
+    )
+    .await?;
+
+    // Nothing fallible runs after commit (migrations already ran on staging).
+    context.emit_event(EventType::ImexProgress(999));
+    context.emit_event(EventType::AccountsItemChanged);
+
+    crate::blob::migrate_plaintext_blobs(context)
+        .await
+        .log_err(context)
+        .ok();
+
+    delete_and_reset_all_device_msgs(context)
+        .await
+        .log_err(context)
+        .ok();
+
+    autocrypt2::ratchet_after_import(context, pgp_time())
+        .await
+        .log_err(context)
+        .ok();
+    Ok(())
+}
+
+/// Consistent plain-SQLite snapshot of an open `Sql` pool into bytes. Uses
+/// `VACUUM INTO` on a fresh MemVfs name (never reads main file bypassing WAL),
+/// then `sql::wasm_sqlite_export_to_memfs` moves it out of MemVfs into tokio
+/// shim fs where it is read into memory and removed from both filesystems.
+#[cfg(target_arch = "wasm32")]
+async fn wasm_vacuum_snapshot_to_bytes(db: &sql::Sql, work_dir: &Path) -> Result<Vec<u8>> {
+    tokio::fs::create_dir_all(work_dir)
+        .await
+        .context("Failed to create wasm snapshot directory")?;
+    let vac_name = format!(
+        "{}/vac-{:016x}.sqlite",
+        work_dir.to_string_lossy(),
+        rand::random::<u64>()
+    );
+    let dest = vac_name.clone();
+    db.call(false, move |conn| {
+        conn.execute("VACUUM INTO ?", (dest,))
+            .context("failed to vacuum into wasm snapshot")?;
+        Ok(())
+    })
+    .await?;
+    sql::wasm_sqlite_export_to_memfs(&vac_name)?;
+    let bytes = tokio::fs::read(&vac_name)
+        .await
+        .with_context(|| format!("failed to read wasm snapshot {vac_name}"))?;
+    tokio::fs::remove_file(&vac_name).await.ok();
+    sql::wasm_sqlite_drop(&vac_name);
+    Ok(bytes""",
     ),
 
     dict(
@@ -25091,6 +26053,875 @@ async fn test_velta_fetch_batch_flushes_non_fresh_msgs_changed() {
         vec![(ChatId::new(20), MsgId::new(0))]
     );
 }
+""",
+    ),
+
+    dict(
+        id="#1200 #1201 stage restore in profile parent with encrypted staging DB (imex.rs)",
+        file=r"""core/src/imex.rs""",
+        applied=r"""        let parent_dir = staging_parent_dir(context)?;""",
+        anchor=r"""rPlainReader::Plain(reader)
+    };
+
+    // Restore into a separate temporary context first. The live pool is
+    // never closed or reopened without the profile's key, and the live DB
+    // file and blobs are untouched unless staging fully succeeds.
+    let staging_dir = tempfile::tempdir().context("Failed to create staging directory")?;
+    let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
+        .build()
+        .await
+        .context("Failed to create staging context")?;
+    staging.sql.open(&staging, "".to_string()).await?;
+
+    let staged =
+        import_backup_stream_inner(context, &staging, backup_file, file_size, passphrase).await;
+    staging.sql.close().await;
+    let staging_blobdir = staging.get_blobdir().to_path_buf();
+    let staging_db = staging.get_dbfile().to_path_buf();
+    drop(staging);
+
+    let res = match staged {
+        Err(e) => Err(e),
+        Ok(blobs) => commit_staged_backup(context, &staging_blobdir, &staging_db, &blobs).await,
+    };
+    staging_dir.close().log_err(context).ok();
+    res""",
+        where="replace",
+        text=r"""rPlainReader::Plain(reader)
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Restore into a separate temporary context first. The live pool is
+        // never closed or reopened without the profile's key, and the live DB
+        // file and blobs are untouched unless staging fully succeeds. Stage inside
+        // the profile's own parent directory (writable app-private storage on
+        // Android <=12, same filesystem as blobdir for O(1) rename) and encrypt
+        // the staging DB with an ephemeral random passphrase so plaintext DB bytes
+        // are never written to disk.
+        let parent_dir = staging_parent_dir(context)?;
+        fs::create_dir_all(&parent_dir)
+            .await
+            .with_context(|| format!("Failed to create staging parent directory {parent_dir:?}"))?;
+        cleanup_stale_staging_dirs(context, &parent_dir).await;
+
+        let staging_dir = tempfile::Builder::new()
+            .prefix(STAGING_DIR_PREFIX)
+            .tempdir_in(&parent_dir)
+            .with_context(|| format!("Failed to create staging directory in {parent_dir:?}"))?;
+        let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
+            .build()
+            .await
+            .context("Failed to create staging context")?;
+        let staging_passphrase = StagingPassphrase::generate();
+        staging
+            .sql
+            .open(&staging, staging_passphrase.as_str().to_string())
+            .await?;
+
+        let staged =
+            import_backup_stream_inner(context, &staging, backup_file, file_size, passphrase).await;
+        staging.sql.close().await;
+        let staging_blobdir = staging.get_blobdir().to_path_buf();
+        let staging_db = staging.get_dbfile().to_path_buf();
+        drop(staging);
+
+        let res = match staged {
+            Err(e) => Err(e),
+            Ok(blobs) => {
+                commit_staged_backup(
+                    context,
+                    &staging_blobdir,
+                    &staging_db,
+                    staging_passphrase.as_str(),
+                    &blobs,
+                )
+                .await
+            }
+        };
+        drop(staging_passphrase);
+        staging_dir.close().log_err(context).ok();
+        res
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        import_backup_stream_wasm(context, backup_file, file_size, passphrase).await
+    }""",
+    ),
+
+    dict(
+        id="#1200 #1201 staging helpers, ephemeral key and rename-first blob commit (imex.rs)",
+        file=r"""core/src/imex.rs""",
+        applied=r"""        let Some(name) = unpacked.file_name().map(OsStr::to_os_string) else {""",
+        anchor=r"""iled to get next entry")?
+    {
+        let path = f.path().context("Failed to get entry path")?.to_path_buf();
+        f.unpack_in(unpack_dir)
+            .await
+            .context("Failed to unpack file")?;
+        if path.file_name() == Some(OsStr::new(DBFILE_BACKUP_NAME)) {
+            continue;
+        }
+        // async_tar unpacked to $BLOBDIR/BLOBS_BACKUP_NAME/, so we move the file afterwards.
+        let from_path = unpack_dir.join(&path);
+        if from_path.is_file() {
+            if let Some(name) = from_path.file_name() {
+                let to_path = unpack_dir.join(name);
+                fs::rename(&from_path, &to_path)
+                    .await
+                    .context("Failed to move file to blobdir")?;
+                staged_blobs.push(PathBuf::from(name));
+            } else {
+                warn!(context, "No file name");
+            }
+        }
+    }
+
+    let unpacked_database = unpack_dir.join(DBFILE_BACKUP_NAME);
+    staging
+        .sql
+        .import(&unpacked_database, passphrase)
+        .await
+        .context("cannot import unpacked database")?;
+    check_backup_version(staging).await?;
+    fs::remove_file(&unpacked_database)
+        .await
+        .context("cannot remove unpacked database")
+        .log_err(context)
+        .ok();
+    staging.sql.run_migrations(staging).await?;
+    Ok(staged_blobs)
+}
+
+/// Commits a validated staging restore to the live profile. Importing the
+/// staged DB through the already-open live pool keeps its original key (and
+/// encryption state) without needing to know or reopen with that key.
+async fn commit_staged_backup(
+    context: &Context,
+    staging_blobdir: &Path,
+    staging_db: &Path,
+    blobs: &[PathBuf],
+) -> Result<()> {
+    let target_blobdir = context.get_blobdir();
+    let mut added_blobs = Vec::new();
+    let committed: Result<()> = async {
+        // Serialize with any background plaintext-blob migration started at
+        // open, or it could encrypt an old blob over the committed copy.
+        let _migration = context.attachment_migration.lock().await;
+        for rel in blobs {
+            let to = target_blobdir.join(rel);
+            let existed = fs::try_exists(&to).await?;
+            let tmp = TempPathGuard::new(
+                target_blobdir.join(format!("tmp-imex-{}", rand::random::<u64>())),
+            );
+            fs::copy(staging_blobdir.join(rel), &*tmp)
+                .await
+                .context("Failed to copy staged blob")?;
+            fs::rename(&*tmp, &to)
+                .await
+                .context("Failed to move file to blobdir")?;
+            if !existed {
+                added_blobs.push(to);
+            }
+        }
+        context
+            .sql
+            .import(staging_db, String::new())
+            .await
+            .context("cannot import staged database")?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = committed {
+        for added in &added_blobs {
+            fs::remove_file(added).await.log_err(context).ok();
+        }
+        return Err(e);
+    }
+
+    context.emit_event(EventType::ImexProgress(999));
+    let migrated = context.sql.run_migrations(context).await;
+    context.emit_event(EventType::AccountsItemChanged);
+    migrated?""",
+        where="replace",
+        text=r"""iled to get next entry")?
+    {
+        // Regular files only: skip symlinks, hardlinks, directories and special
+        // entries BEFORE unpack so no link or device node is ever created.
+        if !f.header().entry_type().is_file() {
+            continue;
+        }
+        // Use ONLY the sanitized path returned by unpack_in (None = skipped,
+        // e.g. `..` traversal). Never join raw header `path` onto unpack_dir.
+        let Some(unpacked) = f
+            .unpack_in(unpack_dir)
+            .await
+            .context("Failed to unpack file")?
+        else {
+            continue;
+        };
+        if unpacked.file_name() == Some(OsStr::new(DBFILE_BACKUP_NAME)) {
+            ensure!(unpacked_db_path.is_none(), "Duplicate database in backup");
+            unpacked_db_path = Some(unpacked.clone());
+            continue;
+        }
+        // async_tar unpacked to $BLOBDIR/BLOBS_BACKUP_NAME/, so we move the file afterwards.
+        let Some(name) = unpacked.file_name().map(OsStr::to_os_string) else {
+            warn!(context, "No file name");
+            continue;
+        };
+        ensure!(
+            seen_names.insert(name.clone()),
+            "Duplicate file name in backup archive: {}",
+            name.to_string_lossy()
+        );
+        let to_path = unpack_dir.join(&name);
+        if unpacked != to_path {
+            fs::rename(&unpacked, &to_path)
+                .await
+                .context("Failed to move file to blobdir")?;
+        }
+        staged_blobs.push(PathBuf::from(name));
+    }
+
+    let unpacked_database = unpacked_db_path.unwrap_or_else(|| unpack_dir.join(DBFILE_BACKUP_NAME));
+    staging
+        .sql
+        .import(&unpacked_database, passphrase)
+        .await
+        .context("cannot import unpacked database")?;
+    check_backup_version(staging).await?;
+    fs::remove_file(&unpacked_database)
+        .await
+        .context("cannot remove unpacked database")
+        .log_err(context)
+        .ok();
+    staging.sql.run_migrations(staging).await?;
+    Ok(staged_blobs)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const STAGING_DIR_PREFIX: &str = ".velta-restore-staging-";
+
+/// Ephemeral random passphrase for the restore staging SQLite database.
+/// Overwrites its backing buffer on drop so the key does not linger in memory.
+#[cfg(not(target_arch = "wasm32"))]
+struct StagingPassphrase(String);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StagingPassphrase {
+    fn generate() -> Self {
+        let mut raw: [u8; 32] = rand::random();
+        let encoded = hex::encode(raw);
+        raw.fill(0);
+        std::hint::black_box(&raw);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        Self(encoded)
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for StagingPassphrase {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        bytes.fill(0);
+        std::hint::black_box(&bytes);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn staging_parent_dir(context: &Context) -> Result<PathBuf> {
+    match context.get_dbfile().parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => Ok(parent.to_path_buf()),
+        _ => std::env::current_dir().context("Failed to determine staging parent directory"),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn cleanup_stale_staging_dirs(context: &Context, parent_dir: &Path) {
+    let mut entries = match fs::read_dir(parent_dir).await {
+        Ok(entries) => entries,
+        Err(e) => {
+            warn!(
+                context,
+                "Failed to scan {parent_dir:?} for stale restore staging dirs: {e:#}"
+            );
+            return;
+        }
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with(STAGING_DIR_PREFIX) {
+            continue;
+        }
+        if entry
+            .file_type()
+            .await
+            .map(|ft| ft.is_dir())
+            .unwrap_or(false)
+        {
+            fs::remove_dir_all(entry.path()).await.log_err(context).ok();
+        }
+    }
+}
+
+async fn move_staged_blob(from: &Path, to: &Path, target_blobdir: &Path) -> Result<()> {
+    match fs::rename(from, to).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            let tmp = TempPathGuard::new(
+                target_blobdir.join(format!("tmp-imex-{}", rand::random::<u64>())),
+            );
+            fs::copy(from, &*tmp)
+                .await
+                .context("Failed to copy staged blob")?;
+            fs::rename(&*tmp, to)
+                .await
+                .context("Failed to move file to blobdir")?;
+            fs::remove_file(from).await.ok();
+            Ok(())
+        }
+        Err(e) => Err(e).context("Failed to move staged blob to blobdir"),
+    }
+}
+
+/// Moves staged blobs into `target_blobdir` and runs `import_db` under the
+/// `attachment_migration` lock. Any existing live target blob is first renamed
+/// aside into `rollback_dir` (zero copy on the same filesystem), and every
+/// installed new blob is tracked. On ANY error from blob moves or `import_db`,
+/// installed blobs are removed and all aside originals are renamed back, so the
+/// live blob set matches the pre-commit state. `rollback_dir` is removed on both
+/// success and failure.
+async fn commit_blobs_with_rollback<F, Fut>(
+    context: &Context,
+    target_blobdir: &Path,
+    staging_blobdir: &Path,
+    rollback_dir: &Path,
+    blobs: &[PathBuf],
+    import_db: F,
+) -> Result<()>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    // Serialize with any background plaintext-blob migration started at
+    // open, or it could encrypt an old blob over the committed copy.
+    let _migration = context.attachment_migration.lock().await;
+    if fs::try_exists(rollback_dir).await? {
+        fs::remove_dir_all(rollback_dir).await.ok();
+    }
+    fs::create_dir_all(rollback_dir)
+        .await
+        .context("Failed to create blob rollback directory")?;
+
+    let mut installed: Vec<PathBuf> = Vec::new();
+    let mut moved_aside: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut seen_targets = std::collections::HashSet::new();
+
+    let committed: Result<()> = async {
+        for rel in blobs {
+            ensure!(
+                rel.components().count() == 1 && rel.file_name().is_some(),
+                "Unexpected staged blob path: {rel:?}"
+            );
+            ensure!(
+                seen_targets.insert(rel.clone()),
+                "Duplicate staged blob target: {rel:?}"
+            );
+            let from = staging_blobdir.join(rel);
+            let to = target_blobdir.join(rel);
+            if fs::try_exists(&to).await? {
+                let aside = rollback_dir.join(format!("aside-{}", moved_aside.len()));
+                fs::rename(&to, &aside)
+                    .await
+                    .context("Failed to set existing blob aside")?;
+                moved_aside.push((aside, to.clone()));
+            }
+            move_staged_blob(&from, &to, target_blobdir).await?;
+            installed.push(to);
+        }
+        import_db().await
+    }
+    .await;
+
+    if let Err(e) = committed {
+        for path in installed.iter().rev() {
+            if let Err(re) = fs::remove_file(path).await {
+                if re.kind() != std::io::ErrorKind::NotFound {
+                    warn!(context, "Rollback failed to remove new blob {path:?}: {re}");
+                }
+            }
+        }
+        for (aside, to) in moved_aside.iter().rev() {
+            if let Err(re) = fs::rename(aside, to).await {
+                warn!(context, "Rollback failed to restore blob {to:?}: {re}");
+            }
+        }
+        fs::remove_dir_all(rollback_dir).await.log_err(context).ok();
+        return Err(e);
+    }
+
+    fs::remove_dir_all(rollback_dir).await.log_err(context).ok();
+    Ok(())
+}
+
+/// Commits a validated staging restore to the live profile. Importing the
+/// staged DB through the already-open live pool keeps its original key (and
+/// encryption state) without needing to know or reopen with that key. Staging
+/// already ran `run_migrations` and `sqlcipher_export` copied its schema and
+/// `dbversion`, so nothing fallible runs after the live DB is replaced.
+#[cfg(not(target_arch = "wasm32"))]
+async fn commit_staged_backup(
+    context: &Context,
+    staging_blobdir: &Path,
+    staging_db: &Path,
+    staging_passphrase: &str,
+    blobs: &[PathBuf],
+) -> Result<()> {
+    let target_blobdir = context.get_blobdir().to_path_buf();
+    // Named with STAGING_DIR_PREFIX so cleanup_stale_staging_dirs also sweeps
+    // crash-leftover rollback dirs on the next restore; same filesystem as
+    // blobdir (staging parent dir), so `fs::rename` aside is zero-copy.
+    let rollback_dir = staging_parent_dir(context)?.join(format!(
+        "{STAGING_DIR_PREFIX}rollback-{:016x}",
+        rand::random::<u64>()
+    ));
+    commit_blobs_with_rollback(
+        context,
+        &target_blobdir,
+        staging_blobdir,
+        &rollback_dir,
+        blobs,
+        async || {
+            context
+                .sql
+                .import(staging_db, staging_passphrase.to_string())
+                .await
+                .context("cannot import staged database")
+        },
+    )
+    .await?;
+
+    // After sql.import replaced main via VACUUM + sqlcipher_export, bump the
+    // schema_version cookie outside a transaction so all pooled connections
+    // reload virtual-table schema (standalone #1174/#1200 restore no longer
+    // runs live run_migrations which used to do this). Non-fallible after commit.
+    context
+        .sql
+        .call(false, |conn| {
+            let cur: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            conn.pragma_update(None, "schema_version", cur.wrapping_add(1))?;
+            Ok(())
+        })
+        .await
+        .log_err(context)
+        .ok();
+
+    context.emit_event(EventType::ImexProgress(999));
+    context.emit_event(EventType::AccountsItemChanged)""",
+    ),
+
+    dict(
+        id="#1200 #1201 staging dir, encryption and blob move regression tests (imex.rs)",
+        file=r"""core/src/imex.rs""",
+        applied=r"""    async fn test_velta_staging_dir_in_profile_parent_and_cleans_stale() -> Result<()> {""",
+        anchor=r"""ring())
+        );
+        Ok(())
+    }
+""",
+        where="replace",
+        text=r"""ring())
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_staging_dir_in_profile_parent_and_cleans_stale() -> Result<()> {
+        let (_backup_dir, backup, blob_name, backup_blob) = export_alice_with_avatar().await?;
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+
+        let parent_dir = staging_parent_dir(&target)?;
+        assert_eq!(parent_dir, target_dir.path());
+
+        let stale_dir = parent_dir.join(format!("{STAGING_DIR_PREFIX}stale-crash"));
+        fs::create_dir_all(&stale_dir).await?;
+        fs::write(stale_dir.join("leftover.sqlite"), b"stale").await?;
+        let keep_dir = parent_dir.join("keep-sibling-dir");
+        fs::create_dir_all(&keep_dir).await?;
+
+        imex(&target, ImexMode::ImportBackup, &backup, None).await?;
+
+        assert!(target.is_configured().await?);
+        assert_eq!(read_plaintext_blob(&target, &blob_name)?, backup_blob);
+        assert_db_file_unreadable_without_key(target.get_dbfile());
+        assert!(
+            !fs::try_exists(&stale_dir).await?,
+            "stale staging dir must be removed before restore"
+        );
+        assert!(
+            fs::try_exists(&keep_dir).await?,
+            "unrelated sibling dir must not be removed"
+        );
+
+        let mut entries = fs::read_dir(&parent_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let name = entry.file_name();
+            assert!(
+                !name.to_string_lossy().starts_with(STAGING_DIR_PREFIX),
+                "no staging directory should remain after restore: {name:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_staging_db_encrypted_and_blobs_moved() -> Result<()> {
+        let (_backup_dir, backup, blob_name, backup_blob) = export_alice_with_avatar().await?;
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+
+        let parent_dir = staging_parent_dir(&target)?;
+        let staging_dir = tempfile::Builder::new()
+            .prefix(STAGING_DIR_PREFIX)
+            .tempdir_in(&parent_dir)?;
+        assert_eq!(staging_dir.path().parent(), Some(target_dir.path()));
+
+        let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
+            .build()
+            .await?;
+        let pass1 = StagingPassphrase::generate();
+        let pass2 = StagingPassphrase::generate();
+        assert_eq!(pass1.as_str().len(), 64);
+        assert_ne!(pass1.as_str(), pass2.as_str());
+        drop(pass2);
+
+        staging
+            .sql
+            .open(&staging, pass1.as_str().to_string())
+            .await?;
+        let backup_file = File::open(&backup).await?;
+        let file_size = backup_file.metadata().await?.len();
+        let blobs =
+            import_backup_stream_inner(&target, &staging, backup_file, file_size, String::new())
+                .await?;
+        staging.sql.close().await;
+        let staging_blobdir = staging.get_blobdir().to_path_buf();
+        let staging_db = staging.get_dbfile().to_path_buf();
+        drop(staging);
+
+        // Staged DB on disk must be SQLCipher-encrypted (not plaintext SQLite).
+        assert_db_file_unreadable_without_key(&staging_db);
+        let raw_db = fs::read(&staging_db).await?;
+        assert!(
+            !raw_db.starts_with(b"SQLite format 3\0"),
+            "staging DB must not have plaintext SQLite header"
+        );
+        assert!(
+            !raw_db
+                .windows("Velta Restore Alice".len())
+                .any(|w| w == b"Velta Restore Alice"),
+            "staging DB must not contain plaintext backup contents on disk"
+        );
+
+        let staged_blob_path = staging_blobdir.join(&blob_name);
+        assert!(fs::try_exists(&staged_blob_path).await?);
+
+        commit_staged_backup(
+            &target,
+            &staging_blobdir,
+            &staging_db,
+            pass1.as_str(),
+            &blobs,
+        )
+        .await?;
+
+        // Same-filesystem rename moves the blob instead of leaving a duplicate copy.
+        assert!(
+            !fs::try_exists(&staged_blob_path).await?,
+            "staged blob should have been moved via rename"
+        );
+        assert!(target.is_configured().await?);
+        assert_eq!(
+            target.get_config(Config::Displayname).await?,
+            Some("Velta Restore Alice".to_string())
+        );
+        assert_eq!(read_plaintext_blob(&target, &blob_name)?, backup_blob);
+        assert_db_file_unreadable_without_key(target.get_dbfile());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_unpack_ignores_traversal_and_symlink_entries() -> Result<()> {
+        let (_backup_dir, backup, _blob_name, _backup_blob) = export_alice_with_avatar().await?;
+        let src_unpack = tempfile::tempdir()?;
+        let mut ar = Archive::new(File::open(&backup).await?);
+        ar.unpack(src_unpack.path()).await?;
+        let db_bytes = fs::read(src_unpack.path().join(DBFILE_BACKUP_NAME)).await?;
+
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+        let staging_dir = tempfile::tempdir()?;
+        let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
+            .build()
+            .await?;
+        let staging_pass = StagingPassphrase::generate();
+        staging
+            .sql
+            .open(&staging, staging_pass.as_str().to_string())
+            .await?;
+        let unpack_dir = staging.get_blobdir().to_path_buf();
+        // File OUTSIDE unpack_dir that a `../` raw header path would reach under the
+        // old unpack_dir.join(raw_header_path) code:
+        let outside_path = staging_dir.path().join("outside_sentinel.bin");
+        let secret_bytes = b"ORIGINAL OUTSIDE SECRET BYTES";
+        fs::write(&outside_path, secret_bytes).await?;
+
+        let crafted_dir = tempfile::tempdir()?;
+        let crafted_tar = crafted_dir.path().join("crafted.tar");
+        {
+            let file = File::create(&crafted_tar).await?;
+            let mut builder = tokio_tar::Builder::new(file);
+
+            // 1. Real backup DB at tar root.
+            let mut h_db = tokio_tar::Header::new_gnu();
+            h_db.set_mode(0o644);
+            h_db.set_size(db_bytes.len() as u64);
+            builder
+                .append_data(&mut h_db, DBFILE_BACKUP_NAME, &db_bytes[..])
+                .await?;
+
+            // 2. Traversal regular-file entry `../outside_sentinel.bin` via raw header name bytes.
+            let trav_name = b"../outside_sentinel.bin";
+            let evil_body = b"ATTACKER PAYLOAD";
+            let mut h_trav = tokio_tar::Header::new_gnu();
+            {
+                let b = h_trav.as_mut_bytes();
+                b[..100].fill(0);
+                b[..trav_name.len()].copy_from_slice(trav_name);
+                b[156] = b'0'; // regular file
+            }
+            h_trav.set_mode(0o644);
+            h_trav.set_size(evil_body.len() as u64);
+            h_trav.set_cksum();
+            builder.append(&h_trav, &evil_body[..]).await?;
+
+            // 3. Symlink entry inside blobs_backup pointing outside.
+            let sym_name = b"blobs_backup/evil_link.bin";
+            let mut h_sym = tokio_tar::Header::new_gnu();
+            {
+                let b = h_sym.as_mut_bytes();
+                b[..100].fill(0);
+                b[..sym_name.len()].copy_from_slice(sym_name);
+                b[156] = b'2'; // symlink
+            }
+            h_sym.set_link_name("outside_sentinel.bin")?;
+            h_sym.set_mode(0o644);
+            h_sym.set_size(0);
+            h_sym.set_cksum();
+            builder.append(&h_sym, &[][..]).await?;
+
+            // 4. One legitimate blob that MUST still be imported.
+            let mut h_good = tokio_tar::Header::new_gnu();
+            h_good.set_mode(0o644);
+            h_good.set_size(b"good blob".len() as u64);
+            builder
+                .append_data(
+                    &mut h_good,
+                    format!("{BLOBS_BACKUP_NAME}/good_keep.bin"),
+                    &b"good blob"[..],
+                )
+                .await?;
+
+            builder.finish().await?;
+        }
+
+        let file = File::open(&crafted_tar).await?;
+        let size = file.metadata().await?.len();
+        let blobs =
+            import_backup_stream_inner(&target, &staging, file, size, String::new()).await?;
+
+        assert_eq!(blobs, vec![PathBuf::from("good_keep.bin")]);
+        assert_eq!(
+            fs::read(unpack_dir.join("good_keep.bin")).await?,
+            b"good blob".to_vec()
+        );
+        // Outside file untouched at original location, not moved or deleted.
+        assert_eq!(fs::read(&outside_path).await?, secret_bytes.to_vec());
+        // Symlink entry never created any filesystem node in staging blobdir.
+        assert!(
+            fs::symlink_metadata(unpack_dir.join("evil_link.bin"))
+                .await
+                .is_err()
+        );
+        assert!(
+            fs::symlink_metadata(unpack_dir.join("outside_sentinel.bin"))
+                .await
+                .is_err()
+        );
+
+        staging.sql.close().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_unpack_rejects_duplicate_blob_basenames() -> Result<()> {
+        let (_backup_dir, backup, _blob_name, _backup_blob) = export_alice_with_avatar().await?;
+        let src_unpack = tempfile::tempdir()?;
+        let mut ar = Archive::new(File::open(&backup).await?);
+        ar.unpack(src_unpack.path()).await?;
+        let db_bytes = fs::read(src_unpack.path().join(DBFILE_BACKUP_NAME)).await?;
+
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+        target
+            .sql
+            .set_raw_config("pre_import_marker", Some("before"))
+            .await?;
+        fs::write(target.get_blobdir().join("shared.bin"), b"ORIGINAL SHARED").await?;
+
+        let dup_dir = tempfile::tempdir()?;
+        let dup_tar = dup_dir.path().join("dup.tar");
+        {
+            let file = File::create(&dup_tar).await?;
+            let mut builder = tokio_tar::Builder::new(file);
+            let mut h_db = tokio_tar::Header::new_gnu();
+            h_db.set_mode(0o644);
+            h_db.set_size(db_bytes.len() as u64);
+            builder
+                .append_data(&mut h_db, DBFILE_BACKUP_NAME, &db_bytes[..])
+                .await?;
+            for sub in ["dir_a", "dir_b"] {
+                let mut h = tokio_tar::Header::new_gnu();
+                h.set_mode(0o644);
+                h.set_size(b"payload".len() as u64);
+                builder
+                    .append_data(
+                        &mut h,
+                        format!("{BLOBS_BACKUP_NAME}/{sub}/shared.bin"),
+                        &b"payload"[..],
+                    )
+                    .await?;
+            }
+            builder.finish().await?;
+        }
+
+        let err = imex(&target, ImexMode::ImportBackup, &dup_tar, None)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Duplicate file name"),
+            "expected duplicate rejection, got: {err:#}"
+        );
+        assert_eq!(
+            read_plaintext_blob(&target, "shared.bin")?,
+            b"ORIGINAL SHARED".to_vec()
+        );
+        assert_eq!(
+            target.sql.get_raw_config("pre_import_marker").await?,
+            Some("before".to_string())
+        );
+        assert!(!target.is_configured().await?);
+        assert!(target.sql.is_open().await);
+
+        let parent_dir = staging_parent_dir(&target)?;
+        let mut entries = fs::read_dir(&parent_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            assert!(
+                !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(STAGING_DIR_PREFIX),
+                "no staging/rollback directory may remain after failed restore: {entry:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_commit_rollback_restores_overwritten_blobs_on_db_failure() -> Result<()> {
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+        target
+            .sql
+            .set_raw_config("pre_import_marker", Some("before"))
+            .await?;
+
+        fs::write(target.get_blobdir().join("victim.bin"), b"OLD VICTIM").await?;
+        fs::write(target.get_blobdir().join("second.bin"), b"OLD SECOND").await?;
+        assert_eq!(
+            read_plaintext_blob(&target, "victim.bin")?,
+            b"OLD VICTIM".to_vec()
+        );
+
+        let staged_dir = tempfile::tempdir_in(target_dir.path())?;
+        fs::write(staged_dir.path().join("victim.bin"), b"NEW VICTIM").await?;
+        fs::write(staged_dir.path().join("second.bin"), b"NEW SECOND").await?;
+        fs::write(staged_dir.path().join("added.bin"), b"NEW ADDED").await?;
+        let staged_blobdir = staged_dir.path().to_path_buf();
+        // Nonexistent parent dir -> ATTACH in sql.import fails BEFORE resetting live DB.
+        let missing_staging_db = target_dir
+            .path()
+            .join("no-such-staging-subdir")
+            .join("staging.sqlite");
+
+        let err = commit_staged_backup(
+            &target,
+            &staged_blobdir,
+            &missing_staging_db,
+            "staging-pass",
+            &[
+                PathBuf::from("victim.bin"),
+                PathBuf::from("second.bin"),
+                PathBuf::from("added.bin"),
+            ],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("cannot import staged database"),
+            "unexpected error: {err:#}"
+        );
+
+        assert_eq!(
+            read_plaintext_blob(&target, "victim.bin")?,
+            b"OLD VICTIM".to_vec()
+        );
+        assert_eq!(
+            read_plaintext_blob(&target, "second.bin")?,
+            b"OLD SECOND".to_vec()
+        );
+        assert!(!fs::try_exists(target.get_blobdir().join("added.bin")).await?);
+        assert!(target.sql.is_open().await);
+        assert_eq!(
+            target.sql.get_raw_config("pre_import_marker").await?,
+            Some("before".to_string())
+        );
+
+        drop(staged_dir);
+        let parent_dir = staging_parent_dir(&target)?;
+        let mut entries = fs::read_dir(&parent_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            assert!(
+                !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(STAGING_DIR_PREFIX),
+                "rollback directory must be cleaned up: {entry:?}"
+            );
+        }
+        Ok(())
+    }
 """,
     ),
 

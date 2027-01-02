@@ -117,7 +117,7 @@ core patches by their **GitHub tracker issue** (e.g. `#250 (quilt #29)`), never
 by bare quilt op number (collides with old issues); closed tracker issues can
 still own live quilt ops (#178 → quilt #20/#22-attachment, #189 → #24).
 Machine source of truth for ops is `tools/apply-core-patches.py`. Full per-op
-table (all 477 ops / 64 files at last count), migration-169 downgrade warning,
+table (all 480 ops / 64 files at last count), migration-169 downgrade warning,
 #10/#11 relay details and upstream-status posture:
 [docs/agents/quilt-ops.md](docs/agents/quilt-ops.md) · re-vendor steps `COREUPDATE.md` §0.
 
@@ -311,7 +311,7 @@ Main crate `deltachat` modules (`accounts.rs`, `chat.rs`/`chatlist.rs`, `contact
 
 ### 5.3 JSON-RPC bridge (`core/deltachat-jsonrpc/`)
 
-JSON-RPC surface in `src/api.rs` over `yerpc` (`deltachat-rpc-server --openrpc` dumps full API spec); consumed by Velta PWA, Python `deltachat-rpc-client`, `deltachat-rpc-server`. Trace logs omit payloads (#1177).
+JSON-RPC surface in `src/api.rs` over `yerpc` (`deltachat-rpc-server --openrpc` dumps full API spec); consumed by Velta PWA, Python `deltachat-rpc-client`, `deltachat-rpc-server`. Trace logs omit payloads (#1177) and parse only `method`, `id` and `error.code` instead of the full JSON tree (Refs #1178).
 
 ### 5.4 Local chat, serverless P2P (`packages/velta-p2p` + `velta-app/src-tauri/src/p2p.rs` glue + `app/js/p2p.js` + `app/js/local-chat.js`)
 

@@ -70,6 +70,7 @@ fi
 MAIN_FILES=(
   "$SRC_DIR/BackgroundPolicy.kt"
   "$SRC_DIR/P2pMulticastLock.kt"
+  "$SRC_DIR/PushJobGate.kt"
 )
 mapfile -t TEST_FILES < <(find "$TEST_DIR" -type f -name '*Test.kt' | sort)
 if [ "${#TEST_FILES[@]}" -eq 0 ]; then

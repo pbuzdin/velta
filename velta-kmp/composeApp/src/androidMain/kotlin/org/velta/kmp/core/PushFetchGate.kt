@@ -30,6 +30,7 @@ internal class PushFetchGate {
         job: Job,
         maxPasses: Int,
         onFinished: (reschedule: Boolean) -> Unit,
+        beforeComplete: suspend () -> Unit = {},
         pass: suspend () -> Unit,
     ) {
         var passes = 0
@@ -39,10 +40,16 @@ internal class PushFetchGate {
                 pass()
                 passes++
             } while (passes < maxPasses && synchronized(lock) { rerunRequested })
+            // Once after the last pass, OUTSIDE lock and BEFORE complete() ->
+            // jobFinished releases job slot / wake lock. Skipped on cancellation.
+            beforeComplete()
         } finally {
             complete(job, onFinished)
         }
     }
+
+    /** True while [job] still owns the gate's active slot (not stopped by onStopJob). */
+    fun isCurrent(job: Job): Boolean = synchronized(lock) { activeJob === job }
 
     // maxPasses caps in-process passes only: a push that still asked for a
     // rerun goes to the system job. onFinished (jobFinished) runs under the

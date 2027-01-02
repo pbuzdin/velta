@@ -128,17 +128,21 @@ test("push wake stamps after fetch, drops protection before service sync, and ke
   assert.match(job, /"velta-push-wake"/);
   assert.match(job, /const val JOB_ID = 0x564E/);
   assert.doesNotMatch(read("BackgroundFetchJob.kt"), /0x564E/);
-  // Bursts coalesce into a follow-up pass, bounded by MAX_PASSES.
-  assert.match(job, /if \(active\) \{\s*rerunRequested = true\s*return true/);
+  // Bursts coalesce via PushJobGate; no service-shared stopped flag reset per run.
+  assert.match(job, /gate\.requestPush \{/);
   assert.match(job, /MAX_PASSES = 3/);
+  assert.doesNotMatch(job, /stopped\.set\(false\)|private val stopped = AtomicBoolean/);
   // Expedited on API 31+, plain fallback.
   assert.match(job, /SDK_INT >= 31[\s\S]*setExpedited\(true\)[\s\S]*catch \(t: RuntimeException\)[\s\S]*setOverrideDeadline\(0\)/);
-  // The finish-window race: a rerun requested after the loop's last check
-  // is picked up in finally and passed to jobFinished.
+  // Completion runs jobFinished inside the gate lock shared with stop/schedule;
+  // grace runs once in finally via event-driven waitPollDrain, not per-pass sleep.
   const tail = job.slice(fin, job.indexOf("override fun onStopJob"));
-  assert.match(tail, /synchronized\(lock\) \{[\s\S]*rerunRequested && passes < MAX_PASSES/);
-  assert.match(tail, /jobFinished\(params, needsReschedule\)/);
+  assert.match(tail, /gate\.complete\(run\) \{ reschedule ->/);
+  assert.match(tail, /jobFinished\(params, reschedule\)/);
+  assert.match(tail, /waitPollDrain\(lastPollSeq, PUSH_NOTIFY_GRACE_MS\.toInt\(\)\)/);
+  assert.ok(tail.indexOf("waitPollDrain(") < tail.indexOf("UnifiedPushBridge.endWake(appCtx, anyDone)"), "grace runs before endWake while wake lock held");
   const stop = job.slice(job.indexOf("override fun onStopJob"));
+  assert.match(stop, /gate\.stopCurrent\(\)/);
   assert.match(stop, /stopFetch\(\)/);
   assert.match(stop, /interrupt\(\)/);
   assert.match(stop, /return true/);
@@ -148,9 +152,12 @@ test("push wake stamps after fetch, drops protection before service sync, and ke
   assert.match(bridge, /context\.applicationContext\.getSystemService\(Context\.POWER_SERVICE\)/);
 
   const rust = rs("push.rs");
-  const fetchFn = rust.slice(rust.indexOf("fn Java_org_velta_PushFetchJob_pushFetchBlocking"), rust.indexOf("Java_org_velta_PushFetchJob_stopFetch"));
+  const fetchFn = rust.slice(rust.indexOf("fn Java_org_velta_PushFetchJob_pushFetchBlocking"), rust.indexOf("fn Java_org_velta_PushFetchJob_pollDrainSeq"));
   assert.ok(fetchFn.length > 0, "push fetch JNI lives on PushFetchJob");
   assert.match(fetchFn, /tokio::time::timeout\(max, crate::background_fetch_once\(true\)\)/);
+  assert.doesNotMatch(fetchFn, /time::sleep/, "pushFetchBlocking has no fixed sleep per pass");
+  assert.match(rust, /fn Java_org_velta_PushFetchJob_waitPollDrain/);
+  assert.match(rs("lib.rs"), /PollBatchDrainGuard/);
   assert.match(rust, /fn Java_org_velta_PushFetchJob_stopFetch[\s\S]*stop_background_fetch\(\)/);
   assert.doesNotMatch(rust, /Java_org_velta_UnifiedPushService_pushFetchBlocking/);
   assert.doesNotMatch(rust, /push_wakeup_impl|Java_org_velta_UnifiedPushService_pushWakeup/);
