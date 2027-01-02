@@ -415,6 +415,118 @@ test("direct binding string rejection, timeout late-drop and size guard post cle
   }
 });
 
+// Direct byte calls (http_get_bytes / webxdc_blob_bytes) share the fallback
+// path's 64-in-flight cap; each can buffer up to 32 MiB.
+function deferredBinary() {
+  const pending = [];
+  const fn = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+  return { fn, pending };
+}
+const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+const tooMany = (w) => w.posted.filter((p) => p.msg.type === "binary-error" && /too many binary requests in flight/.test(p.msg.error));
+
+async function sendBinary(w, id, kind) {
+  const d = kind === "http"
+    ? { type: "binary-call", id, kind, accountId: 5, url: `https://cdn.example.org/${id}.bin`, timeoutMs: 60000 }
+    : { type: "binary-call", id, kind, accountId: 5, msgId: 12, path: `f${id}.bin`, timeoutMs: 60000 };
+  await w.self.onmessage({ data: d });
+}
+
+for (const kind of ["http", "webxdc"]) {
+  test(`direct ${kind} binary calls are capped at 64 in flight and free slots once settled`, async () => {
+    const http = deferredBinary();
+    const webxdc = deferredBinary();
+    const w = await makeWorker({
+      onCoreLine: () => assert.fail("dc.receive must not be called on direct path"),
+      directMethods: { http_get_bytes: http.fn, webxdc_blob_bytes: webxdc.fn },
+    });
+    const started = kind === "http" ? http.pending : webxdc.pending;
+    try {
+      for (let i = 1; i <= 70; i++) await sendBinary(w, i, kind);
+      await tick();
+      assert.equal(started.length, 64, "only 64 direct calls reach the wasm binding");
+      assert.equal(tooMany(w).length, 6, "requests past the cap are rejected");
+
+      // Resolve 3 and reject 2: five slots free up, a sixth new call is refused.
+      for (let i = 0; i < 3; i++) started[i].resolve(kind === "http" ? [new Uint8Array([1]), "text/plain"] : new Uint8Array([1]));
+      started[3].reject(new Error("boom"));
+      started[4].reject(new Error("boom"));
+      await tick();
+      for (let i = 71; i <= 76; i++) await sendBinary(w, i, kind);
+      await tick();
+      assert.equal(started.length, 69, "five settled calls freed five slots");
+      assert.equal(tooMany(w).length, 7, "the sixth new call is refused again");
+    } finally {
+      w.cleanup();
+    }
+  });
+}
+
+test("direct and fallback binary calls share one 64-in-flight cap", async () => {
+  const http = deferredBinary();
+  const w = await makeWorker({
+    // No webxdc_blob_bytes export: webxdc calls take the JSON-RPC fallback path.
+    directMethods: { http_get_bytes: http.fn },
+    onCoreLine: () => {}, // fallback requests stay pending
+  });
+  try {
+    for (let i = 1; i <= 40; i++) await sendBinary(w, i, "http");
+    await tick();
+    assert.equal(http.pending.length, 40);
+    for (let i = 41; i <= 70; i++) await sendBinary(w, i, "webxdc");
+    await tick();
+    assert.equal(w.calls.length, 24, "fallback calls fill the remaining 24 slots");
+    assert.equal(tooMany(w).length, 6, "mixed direct + fallback requests past 64 are rejected");
+
+    await sendBinary(w, 71, "http");
+    await tick();
+    assert.equal(http.pending.length, 40, "direct call refused while fallback calls hold slots");
+    assert.equal(tooMany(w).length, 7);
+
+    http.pending[0].resolve([new Uint8Array([1]), "text/plain"]);
+    await tick();
+    await sendBinary(w, 72, "webxdc");
+    await tick();
+    assert.equal(w.calls.length, 25, "settled direct call frees a slot for a fallback call");
+    assert.equal(tooMany(w).length, 7);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("timed-out direct binary calls keep their slot until the wasm promise settles", async () => {
+  const http = deferredBinary();
+  const w = await makeWorker({
+    directMethods: { http_get_bytes: http.fn },
+  });
+  try {
+    for (let i = 1; i <= 64; i++) {
+      await w.self.onmessage({ data: { type: "binary-call", id: i, kind: "http", accountId: 5, url: `https://cdn.example.org/${i}.bin`, timeoutMs: 30 } });
+    }
+    await tick(80);
+    assert.equal(http.pending.length, 64);
+    assert.equal(w.posted.filter((p) => p.msg.type === "binary-error" && /rpc timeout/.test(p.msg.error)).length, 64);
+
+    // Still running inside wasm after the timeout: no new slot may open.
+    await sendBinary(w, 100, "http");
+    await tick();
+    assert.equal(http.pending.length, 64, "timed-out but unsettled calls still count");
+    assert.equal(tooMany(w).length, 1);
+
+    // Late settlement releases each slot exactly once.
+    for (let i = 0; i < 10; i++) http.pending[i].resolve([new Uint8Array([1]), "text/plain"]);
+    for (let i = 10; i < 20; i++) http.pending[i].reject(new Error("late failure"));
+    await tick();
+    for (let i = 101; i <= 121; i++) await sendBinary(w, i, "http");
+    await tick();
+    assert.equal(http.pending.length, 84, "20 late settlements freed exactly 20 slots");
+    assert.equal(tooMany(w).length, 2);
+    assert.equal(w.posted.filter((p) => p.msg.type === "binary-ok").length, 0, "late results never posted");
+  } finally {
+    w.cleanup();
+  }
+});
+
 test("wasm series 0015 and wrapper expose bounded zero-base64 byte methods without Cargo.toml edits", () => {
   const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
   const series = read("docs/research/wasm-patches/series.txt");
