@@ -979,13 +979,6 @@ mod rpc_trace_tests {
 }
 """,
     ),
-    # ---- VENDORISSUES #7 (animated WebP) RETIRED at core 2.63.0: upstream
-    # chatmail/core#8777 (in 2.63.0) keeps animated WebPs byte-exact via the
-    # real decoder's has_animation() (avatars still flatten — deliberate).
-    # Do not re-add.
-
-    # ---- VENDORISSUES #10 (#79): expose the SMTP loop's bound transport ----
-    # Temporary until chatmail/core#8798 ships a client-facing API.
     dict(
         id="#10 Smtp struct field (smtp.rs)",
         file="core/src/smtp.rs",
@@ -1156,13 +1149,6 @@ async fn test_velta_disconnect_clears_sending_transport() -> Result<()> {
 }
 """,
     ),
-
-    # ---- VENDORISSUES #11: user-pinned send transport ("Use for sending") ----
-    # Keyed by the Velta-owned ui config `ui.velta.send_transport` (transport
-    # addr), NOT configured_addr — chatmail/core#8711 removes ConfiguredAddr.
-    # Pinned transport first, then upstream's most-recently-successful order
-    # (#8771) as failover; a pin that failed to connect within
-    # VELTA_PIN_BACKOFF drops behind the most recently successful transport.
     dict(
         id="#11 Smtp remembers connect failures (smtp.rs)",
         file="core/src/smtp.rs",
@@ -1537,7 +1523,6 @@ async fn test_velta_pin_yields_to_send_failure() -> Result<()> {
 }
 """,
     ),
-
     dict(
         id="#11 send rejection backs the pin off (smtp.rs)",
         file="core/src/smtp.rs",
@@ -1558,10 +1543,6 @@ async fn test_velta_pin_yields_to_send_failure() -> Result<()> {
 
 """,
     ),
-
-    # ---- VENDORISSUES #12 (#42/#25 P8): bounded background_fetch ----
-    # Originally 78df479; silently dropped by the 2.63.0 re-vendor (2aac743)
-    # because it never was a quilt op. Restored here.
     dict(
         id="#12 background_fetch bounds the wait and restarts I/O (context.rs)",
         file="core/src/context.rs",
@@ -1604,8 +1585,6 @@ async fn test_velta_pin_yields_to_send_failure() -> Result<()> {
             }
 """,
     ),
-
-    # ---- #225 UnifiedPush clear and lifecycle sync ----
     dict(
         id="#225 explicit push subscriber state (push.rs)",
         file="core/src/push.rs",
@@ -1913,10 +1892,6 @@ pub(crate) struct PushDeviceTokenUpdate {
         self.push_token_revision = Some(update.revision);
 """,
     ),
-
-    # ---- VENDORISSUES #13 (UnifiedPush diagnostics): push-token events ----
-    # Originally f133237; silently dropped by the 2.63.0 re-vendor (2aac743).
-    # app.js's Diagnostics chat matches these Info/Warning texts.
     dict(
         id="#13 register_token emits accepted/rejected events (imap.rs)",
         file="core/src/imap.rs",
@@ -1946,8 +1921,6 @@ pub(crate) struct PushDeviceTokenUpdate {
         }
 """,
     ),
-
-    # ---- VENDORISSUES #13 / #110: transport id -> addr for the push events ----
     dict(
         id="#13 velta_transport_addr helper (imap.rs)",
         file="core/src/imap.rs",
@@ -1968,8 +1941,6 @@ async fn velta_transport_addr(context: &Context, transport_id: u32) -> String {
 
 """,
     ),
-    # ---- VENDORISSUES #14: reply-thread queries (chat view N-replies chip
-    # ---- + thread overlay). SQL lives in chat.rs; api.rs wraps it.
     dict(
         id="#14 reply-thread queries (chat.rs)",
         file="core/src/chat.rs",
@@ -2078,14 +2049,6 @@ pub async fn get_reply_counts(context: &Context, chat_id: ChatId) -> Result<Vec<
 
 """,
     ),
-    # ---- VENDORISSUES #15: per-transport relay capabilities for the UI ----
-    # The scheduler already fetches per-transport IMAP METADATA
-    # (/shared/vendor/deltachat/turn + /appversions): TURN credentials for
-    # calls, the relay's iroh relay URL, supports_push, app_versions.
-    # Nothing exposed it — clients cannot show which relay does calls /
-    # push / iroh / web (cmcall detects the same TURN signal behaviorally).
-    # Exposes it keyed by the transport's email address (the key JS already
-    # holds from list_transports).
     dict(
         id="#15 BTreeMap import (transport.rs)",
         file="core/src/transport.rs",
@@ -2303,12 +2266,6 @@ pub struct JsonrpcTransportServerMetadata {
 }
 """,
     ),
-    # ---- VENDORISSUES #16: IDLE / COMPRESS / recipient limit per relay ----
-    # Extends #15 (must stay after its ops: the transport/api/login_param
-    # anchors are #15's own inserted text). The IMAP capabilities are only
-    # known per session, so update_metadata (runs after every IMAP connect)
-    # records them into ServerMetadata; None until the first connection.
-    # max_smtp_rcpt_to was already parsed by upstream, just never exposed.
     dict(
         id="#16 ServerMetadata IMAP capability fields (imap.rs)",
         file="core/src/imap.rs",
@@ -2448,11 +2405,6 @@ pub struct JsonrpcTransportServerMetadata {
     }
 """,
     ),
-    # ---- VENDORISSUES #18 (#176): scheduler interrupts skip a held lock ----
-    # An IO stop/restart holds the scheduler write lock while tasks wind
-    # down (30 s each); send_msg and markseen_msgs queued behind it and the
-    # UI froze (rpc timeout: send_msg, chats would not open). A starting
-    # scheduler fetches and sends anyway; a stopping one ignores the signal.
     dict(
         id="#18 interrupt_inbox does not wait behind an IO restart (scheduler.rs)",
         file="core/src/scheduler.rs",
@@ -2493,17 +2445,6 @@ pub struct JsonrpcTransportServerMetadata {
         where="replace",
         text='    #[allow(clippy::unused_async)] // Velta #18: try_read() removed the only await; upstream callers .await this\n    pub(crate) async fn interrupt_recently_seen(&self, contact_id: ContactId, timestamp: i64) {\n        // Velta #18 (interrupt_recently_seen): never wait behind an IO start/stop (#176).\n        let Ok(inner) = self.inner.try_read() else {\n            return;\n        };\n        if let InnerSchedulerState::Started(ref scheduler) = *inner {\n            scheduler.interrupt_recently_seen(contact_id, timestamp);\n        }\n    }\n',
     ),
-    # ---- VENDORISSUES #19 (#177): admin groups — DISABLED and ARCHIVED at core
-    # 2.71.0 (2026-12-16). Upstream 2.71 (chatmail/core#9006) removed
-    # FullChat.mailing_list_address / Chat::get_mailinglist_addr(), the anchors
-    # of the jsonrpc `groupAdminId` ops, and the feature is disabled for now
-    # rather than re-anchored. The 42 enforcement / creation / jsonrpc / test
-    # ops moved verbatim to archive/admin-groups/core-patch-ops.py (restore
-    # notes in archive/admin-groups/README.md). Only the group-ID compat ops
-    # below stay: they keep Chat-Group-ID `ADMINFINGERPRINT:randomid` valid so
-    # admin groups created before 2.71 keep routing as ORDINARY groups (no
-    # admin enforcement). Without them upstream's validate_id rejects those IDs
-    # and their messages would fall out of the group.
     dict(
         id="#19 grpid compat 1 (tools.rs)",
         file="core/src/tools.rs",
@@ -2536,17 +2477,6 @@ pub struct JsonrpcTransportServerMetadata {
         where="replace",
         text="    let buf = create_id();\n    assert_eq!(buf.len(), 24);\n}\n\n#[test]\nfn test_velta_validate_group_id() {\n    // Velta #19 (admin groups): FINGERPRINT:base_id.\n    let id = create_id();\n    assert!(validate_group_id(&id));\n    let fpr = \"0123456789ABCDEF0123456789ABCDEF01234567\";\n    assert!(validate_group_id(&format!(\"{fpr}:{id}\")));\n    assert!(!validate_group_id(&format!(\"{}:{id}\", fpr.to_lowercase())));\n    assert!(!validate_group_id(&format!(\"{fpr}:short\")));\n    assert!(!validate_group_id(&format!(\"{fpr}:{id}:{id}\")));\n    assert!(!validate_group_id(&format!(\":{id}\")));\n    assert!(!validate_group_id(\"a b:aaaaaaaaaaaa\"));\n}\n\n",
     ),
-
-    # ---- VENDORISSUES #20 (#178): database encryption at rest ----
-    # Accounts::new/load_accounts and add_account opened every database with
-    # an empty passphrase, so a SQLCipher-encrypted dc.db stayed closed and a
-    # fresh one was created plaintext. When the embedding app provides a raw
-    # key (in-memory set_velta_db_key or VELTA_DB_KEY, format x'<64 hex>'),
-    # open with it instead: existing encrypted databases unlock, fresh ones
-    # are encrypted at creation. A plaintext database + nonempty key returns
-    # Ok(false) (account stays closed) -- the app must migrate plaintext files
-    # BEFORE handing the key over (velta-app db_key::startup does, pre-spawn).
-    # Unset key and env keeps upstream behavior byte-for-byte.
     dict(
         id="#20 keyed open at startup (accounts.rs, load_accounts)",
         file="core/src/accounts.rs",
@@ -2611,7 +2541,6 @@ mod velta_in_memory_key_tests {
 
 ''',
     ),
-
     dict(
         id="#20 keyed-open guard test (accounts.rs tests)",
         file="core/src/accounts.rs",
@@ -2654,17 +2583,6 @@ mod velta_in_memory_key_tests {
 
 """
     ),
-
-    # ---- VENDORISSUES #21 (#176): IO start/stop for all accounts without
-    # the account manager write lock. start_io_for_all_accounts and
-    # stop_io_for_all_accounts awaited every scheduler start/stop while
-    # holding accounts.write(); Scheduler::stop waits up to 30 s per IMAP/SMTP
-    # task, so EVERY other RPC (get_context takes accounts.read()) froze for
-    # N x 30 s: get_chat / get_chatlist_items_by_entries hit the UI's 30 s
-    # timeout. The ops snapshot the contexts under a read lock and start/stop
-    # them (stop in parallel) with no account manager lock held. A test-only
-    # env hook (VELTA_TEST_STOP_IO_DELAY_MS) stretches Scheduler::stop so
-    # tests/core-stall/stop_io_stall.py can reproduce the stall for real.
     dict(
         id="#21 start/stop_io_for_all_accounts release the account lock (api.rs)",
         file="core/deltachat-jsonrpc/src/api.rs",
@@ -2744,12 +2662,6 @@ mod velta_in_memory_key_tests {
         let timeout_duration = std::time::Duration::from_secs(30);
 """,
     ),
-
-
-    # #18 follow-up (#176): interrupt_inbox_idle (maybe_network, background
-    # fetch) and maybe_network_lost still awaited the scheduler read lock;
-    # the stop_io_stall harness showed maybe_network blocked for the whole
-    # IO stop. Same rule as the other #18 ops: skip while a start/stop holds it.
     dict(
         id="#18 interrupt_inbox_idle does not wait behind an IO restart (scheduler.rs)",
         file="core/src/scheduler.rs",
@@ -2766,8 +2678,6 @@ mod velta_in_memory_key_tests {
         where="replace",
         text="    #[allow(clippy::unused_async)] // Velta #18: try_read() removed the only await; upstream callers .await this\n    pub(crate) async fn maybe_network_lost(&self, context: &Context) {\n        // Velta #18 (maybe_network_lost): never wait behind an IO start/stop (#176).\n        let Ok(inner) = self.inner.try_read() else {\n            return;\n        };\n",
     ),
-
-    # ---- Velta #22 (#178): seekable attachment encryption at rest ----
     dict(
         id="#22 attachment encryption (core/Cargo.lock, hunk 1)",
         file='core/Cargo.lock',
@@ -3169,8 +3079,6 @@ mod velta_in_memory_key_tests {
         where="replace",
         text='    async fn get_webxdc_archive(&self, context: &Context) -> Result<BlobZipReader> {\n        let path = self\n            .get_file(context)\n            .ok_or_else(|| format_err!("No webxdc instance file."))?;\n        let path_abs = get_abs_path(context, &path);\n        let archive = open_zip(context, &path_abs).await?;\n        Ok(archive)\n    }\n\n',
     ),
-
-    # ---- Velta #23 (#relays): automatic relay onboarding is opt-in ----
     dict(
         id="#23 autorelay opt-in (core/src/configure.rs, hunk 1)",
         file='core/src/configure.rs',
@@ -3179,8 +3087,6 @@ mod velta_in_memory_key_tests {
         where="replace",
         text='        // Velta #23 (#relays): automatic relay onboarding is opt-in — the\n        // user picks relays; the Relays modal toggles it back on.\n        self.set_config_bool(Config::Autorelay, false).await?;\n        emit_progress(self, 1000);',
     ),
-
-    # ---- Velta #24 (#189): per-relay enable/disable (pause without delete) ----
     dict(
         id="#24 disabled-transport helpers (transport.rs)",
         file="core/src/transport.rs",
@@ -3261,19 +3167,6 @@ mod velta_in_memory_key_tests {
         where="replace",
         text="    // Empty = unset.\n    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some(\"\"))\n        .await?;\n    assert_eq!(super::velta_pinned_transport(t).await?, None);\n    Ok(())\n}\n\n// Velta patch (#24, #189): pausing a transport hides it from the send\n// order and voids the pin; the roundtrip is case-insensitive and unknown\n// addresses are stored but stay inert.\n#[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\nasync fn test_velta_transport_enabled() -> Result<()> {\n    let t = TestContext::new().await;\n    transport::add_pseudo_transport(&t, \"foo@example.net\").await?;\n    transport::add_pseudo_transport(&t, \"bar@example.net\").await?;\n    transport::add_pseudo_transport(&t, \"baz@example.net\").await?;\n\n    // Nothing paused initially.\n    assert!(\n        crate::transport::velta_disabled_transports(&t)\n            .await?\n            .is_empty()\n    );\n    let addrs = |v: Vec<(u32, crate::transport::ConfiguredLoginParam)>| {\n        v.into_iter()\n            .map(|(_, lp)| lp.addr.to_lowercase())\n            .collect::<Vec<_>>()\n    };\n    let before = addrs(super::sorted_transports(&t).await?);\n    assert_eq!(before.len(), 3);\n\n    // Pause one: it drops out of the send order, case-insensitively.\n    crate::transport::velta_set_transport_enabled(&t, \"Bar@Example.net\", false).await?;\n    assert!(\n        crate::transport::velta_disabled_transports(&t)\n            .await?\n            .contains(&\"bar@example.net\".to_string())\n    );\n    let after = addrs(super::sorted_transports(&t).await?);\n    assert_eq!(after, vec![\"foo@example.net\", \"baz@example.net\"]);\n\n    // A pin on a paused transport is ignored.\n    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some(\"bar@example.net\"))\n        .await?;\n    assert_eq!(super::velta_pinned_transport(&t).await?, None);\n\n    // Clear the pin before re-checking the order: it still names bar.\n    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some(\"\"))\n        .await?;\n\n    // Resume: the transport is back. Unpausing an unknown address is a\n    // no-op that must not error.\n    crate::transport::velta_set_transport_enabled(&t, \"bar@example.net\", true).await?;\n    assert_eq!(addrs(super::sorted_transports(&t).await?), before);\n    crate::transport::velta_set_transport_enabled(&t, \"gone@example.net\", true).await?;\n    assert!(\n        crate::transport::velta_disabled_transports(&t)\n            .await?\n            .is_empty()\n    );\n    Ok(())\n}\n",
     ),
-
-    # ---- VENDORISSUES #22: config cache lock held across SQL awaits ----
-    # Sql::set_raw_config held config_cache.write() across its INSERT, and a
-    # cache miss in get_raw_config held it across the SELECT. Both wait for a
-    # pool connection / the write permit; while a long SQL holder (receive,
-    # housekeeping, a heavy chatlist query on a big encrypted db) keeps them
-    # waiting, the queued writer on the fair RwLock blocks EVERY config read
-    # -- and nearly every RPC reads config (get_config, chatlist items,
-    # get_chat): the whole app froze ("rpc timeout: get_config") until the
-    # SQL holder finished. A separate config_mtx now serializes setters and
-    # cache fills; the cache lock is only taken for the in-memory get/insert.
-    # Plus slow-SQL diagnostics: Sql::call records pool waits and connection
-    # holds >= 2 s, drained into velta.log by the Android shell.
     dict(
         id="#22 config_mtx field (sql.rs)",
         file="core/src/sql.rs",
@@ -3508,7 +3401,6 @@ async fn test_velta_config_read_not_blocked_by_sql_holder() -> Result<()> {
 
 """,
     ),
-
     dict(
         id="#22 public drain for slow SQL diagnostics (lib.rs)",
         file="core/src/lib.rs",
@@ -3517,10 +3409,6 @@ async fn test_velta_config_read_not_blocked_by_sql_holder() -> Result<()> {
         where="before",
         text="/// Velta #22 diagnostics: drain slow SQL records (`sql` is private).\npub fn velta_take_slow_sql_log() -> Vec<String> {\n    sql::Sql::take_slow_sql_log()\n}\n\n",
     ),
-
-
-    # ---- #25-#28 (#241): stall follow-ups. Ops anchor on the patched
-    # tree, so they stay last.
     dict(
         id='#25 update_metadata refresh path without the metadata lock (imap.rs)',
         file='core/src/imap.rs',
@@ -3681,9 +3569,6 @@ async fn test_velta_config_read_not_blocked_by_sql_holder() -> Result<()> {
         where='replace',
         text='/// Velta #26 (#241): an UNCACHED config read must not queue behind a\n/// setter that waits for the write connection; and a cache-miss read that\n/// raced a write never leaves the old value in the cache.\n#[tokio::test(flavor = "multi_thread", worker_threads = 4)]\nasync fn test_velta_uncached_config_read_not_blocked_by_setter() -> Result<()> {\n    let t = TestContext::new_alice().await;\n    t.sql.set_raw_config("velta_cold", Some("1")).await?;\n    t.sql.uncache_raw_config("velta_cold").await;\n    let holder = {\n        let ctx = t.ctx.clone();\n        tokio::spawn(async move {\n            ctx.sql\n                .call_write(|_conn| {\n                    std::thread::sleep(std::time::Duration::from_secs(3));\n                    Ok(())\n                })\n                .await\n        })\n    };\n    tokio::time::sleep(std::time::Duration::from_millis(200)).await;\n    let setter = {\n        let ctx = t.ctx.clone();\n        tokio::spawn(async move { ctx.sql.set_raw_config("velta_cold2", Some("2")).await })\n    };\n    tokio::time::sleep(std::time::Duration::from_millis(200)).await;\n    let started = std::time::Instant::now();\n    let v = t.sql.get_raw_config("velta_cold").await?;\n    let took = started.elapsed();\n    assert_eq!(v.as_deref(), Some("1"));\n    assert!(\n        took < std::time::Duration::from_millis(500),\n        "uncached config read waited {took:?}"\n    );\n    holder.await??;\n    setter.await??;\n\n    // A write that lands after a cache-miss read started wins.\n    t.sql.uncache_raw_config("velta_cold").await;\n    let generation = t.sql.config_gen.load(std::sync::atomic::Ordering::SeqCst);\n    t.sql.set_raw_config("velta_cold", Some("3")).await?;\n    assert_ne!(\n        generation,\n        t.sql.config_gen.load(std::sync::atomic::Ordering::SeqCst)\n    );\n    assert_eq!(\n        t.sql.get_raw_config("velta_cold").await?.as_deref(),\n        Some("3")\n    );\n    for _ in 0..50 {\n        let (a, b) = tokio::join!(\n            t.sql.get_raw_config("velta_race"),\n            t.sql.set_raw_config("velta_race", Some("new"))\n        );\n        a?;\n        b?;\n        assert_eq!(\n            t.sql.get_raw_config("velta_race").await?.as_deref(),\n            Some("new")\n        );\n        t.sql.set_raw_config("velta_race", None).await?;\n        t.sql.uncache_raw_config("velta_race").await;\n    }\n    Ok(())\n}\n\n/// Velta #22: a long SQL holder plus a queued set_config must not block\n',
     ),
-    # ---- #29 (#250, Refs #249): get_reply_counts was O(n^2) per chat — the
-    # planner used the chat_id index for both sides of the self-join, so a big
-    # chat held a pool connection for minutes and wedged the account DB.
     dict(
         id='#29 get_reply_counts looks up the quoted message by rfc724_mid (chat.rs)',
         file='core/src/chat.rs',
@@ -3692,11 +3577,6 @@ async fn test_velta_config_read_not_blocked_by_sql_holder() -> Result<()> {
         where='replace',
         text="             CROSS JOIN msgs quoted ON quoted.rfc724_mid = TRIM(replies.mime_in_reply_to, '<> ') \\\n             WHERE replies.chat_id=? AND +quoted.chat_id=? AND",
     ),
-    # ---- #22 (#260): change_passphrase re-derives the attachment key.
-    # #22 derives AttachmentKey from the DB key inside open(); the
-    # passphrase-change path re-keyed SQLCipher without re-deriving, so new
-    # blobs encrypted under the stale pre-change key and failed closed
-    # (header auth) after the next restart.
     dict(
         id='#22 change_passphrase re-derives the attachment key (context.rs)',
         file='core/src/context.rs',
@@ -3705,10 +3585,6 @@ async fn test_velta_config_read_not_blocked_by_sql_holder() -> Result<()> {
         where='replace',
         text='    pub async fn change_passphrase(&self, passphrase: String) -> Result<()> {\n        self.sql.change_passphrase(passphrase.clone()).await?;\n        // Velta #22 (#260): the attachment key is derived from the DB key,\n        // so a passphrase change must re-derive it — the stale pre-change\n        // key would encrypt new blobs in a way the next restart (which\n        // derives from the new key) cannot open. shortcut: blobs written\n        // under the previous passphrase key are not re-wrapped yet; a\n        // caller of change_passphrase (none today: the jsonrpc API does not\n        // expose it) must ship the re-wrap migration with its feature.\n        let key = AttachmentKey::from_db_key(&passphrase)?;\n        *self.attachment_key.write() = key;\n        Ok(())\n    }',
     ),
-    # ---- #24 (#260): pausing a relay closes its live SMTP connection. The
-    # candidate filter below only stops NEW connects; a connected relay kept
-    # sending until the 60 s stale-connection timeout closed it — exactly the
-    # "stop a misbehaving relay now" case the feature was built for.
     dict(
         id='#24 pause closes a connected relay (smtp.rs)',
         file='core/src/smtp.rs',
@@ -3717,12 +3593,6 @@ async fn test_velta_config_read_not_blocked_by_sql_holder() -> Result<()> {
         where='replace',
         text='        // Velta patch (#24, #189): paused transports never send. If every\n        // transport is paused, sending fails — the profile is offline by\n        // choice.\n        let velta_disabled = crate::transport::velta_disabled_transports(context).await?;\n        // Velta patch (#24, #260): pausing a relay closes its LIVE connection\n        // too — the candidate filter below only stops new connects, so\n        // queued mail kept flowing through the paused relay until the\n        // stale-connection timeout (60 s of no successful send) closed it.\n        let bound_addr = upstream_sorted_transports(context)\n            .await?\n            .into_iter()\n            .find(|(id, _)| {\n                self.connection\n                    .as_ref()\n                    .is_some_and(|c| c.transport_id == *id)\n            })\n            .map(|(_, lp)| lp.addr.to_lowercase());\n        if self.is_connected()\n            && let Some(addr) = bound_addr\n            && velta_disabled.contains(&addr)\n        {\n            info!(\n                context,\n                "Velta: bound send transport is paused, closing the connection."\n            );\n            self.disconnect();\n        }\n        if self.is_connected() {\n            return Ok(());\n        }\n\n        self.connectivity.set_connecting(context);\n        let proxy_config = ProxyConfig::load(context).await?;\n        // Velta patch (#11): pinned transport first unless backing off.\n        let mut transports = upstream_sorted_transports(context).await?;\n        transports.retain(|(_, lp)| !velta_disabled.contains(&lp.addr.to_lowercase()));',
     ),
-    # ---- #26 (#260): set_raw_config re-checks config_gen before caching.
-    # The setter inserted its value unconditionally after the SQL write; an
-    # uncache_raw_config()/Sql::import that ran meanwhile had bumped the
-    # generation and cleared the cache, and the late insert permanently
-    # cached the stale value (upstream serialized this with the old
-    # config_cache write lock held across the write).
     dict(
         id='#26 set_raw_config only caches an uninvalidated value (sql.rs)',
         file='core/src/sql.rs',
@@ -3731,11 +3601,6 @@ async fn test_velta_config_read_not_blocked_by_sql_holder() -> Result<()> {
         where='replace',
         text='        // Velta #26 (#260): only cache when no uncache_raw_config()/import\n        // bumped config_gen while the SQL write ran — an unconditional\n        // insert could resurrect a value the invalidation just cleared and\n        // keep a stale value cached for good. Re-checked while holding the\n        // cache write lock, same pattern as the #26 read path.\n        let generation = self.config_gen.load(std::sync::atomic::Ordering::SeqCst);\n        let mut cache = self.config_cache.write().await;\n        if self.config_gen.load(std::sync::atomic::Ordering::SeqCst) == generation {\n            cache.insert(key.to_string(), value.map(|s| s.to_string()));\n        }\n\n        Ok(())',
     ),
-    # ---- #27 (#260): the three remaining #18 try_read guards remember their
-    # skipped wake too (ephemeral/location/recently_seen), and the #27 start
-    # arms deliver interrupt_ephemeral_task — a disappearing-message timer
-    # shortened exactly during an IO restart no longer waits for the next
-    # unrelated interrupt.
     dict(
         id='#27 start delivers a skipped ephemeral wake (scheduler.rs)',
         file='core/src/scheduler.rs',
@@ -3776,11 +3641,6 @@ async fn test_velta_config_read_not_blocked_by_sql_holder() -> Result<()> {
         where='replace',
         text='        // Velta #18 (interrupt_recently_seen): never wait behind an IO start/stop (#176).\n        let Ok(inner) = self.inner.try_read() else {\n            // Velta #27 (interrupt_recently_seen): remember the wake for the next start.\n            self.velta_wake_pending.store(true, Ordering::SeqCst);\n            return;\n        };',
     ),
-
-    # ---- VENDORISSUES #30 (#286): strict pinned send relay ----
-    # `ui.velta.send_strict` = "1": with a pin set, sending uses ONLY the
-    # pinned transport (no failover); receiving is untouched. Ops must stay
-    # after #11 and #24 (they anchor on their text).
     dict(
         id="#30 strict pin drops a foreign bound connection (smtp.rs)",
         file="core/src/smtp.rs",
@@ -3843,11 +3703,6 @@ async fn test_velta_config_read_not_blocked_by_sql_holder() -> Result<()> {
 pub(crate) const VELTA_SEND_STRICT_KEY: &str = "ui.velta.send_strict";
 """,
     ),
-
-    # ---- VENDORISSUES #31 (#470): Velta file-transfer capability header ----
-    # A Velta client that can fetch iroh file tickets says so in its
-    # encrypted mail; the sender only routes large files over iroh to
-    # key-contacts that sent it in a signed message.
     dict(
         id="#31 Chat-Velta-Xfer header name (headerdef.rs)",
         file="core/src/headerdef.rs",
@@ -3998,15 +3853,6 @@ async fn test_velta_xfer_capability_echo() -> Result<()> {
 
 """,
     ),
-    # ---- VENDORISSUES #32 (#547): sealed vCards break parse/import ----
-    # Attachment sealing encrypts blobs in place (default on), but the
-    # jsonrpc vCard paths read the files with raw fs::read — ciphertext
-    # failed from_utf8 ("invalid utf-8 sequence of 1 bytes from index 7";
-    # byte 7 is the 0x80 in the VLTA magic), the shared-contact card fell
-    # back to the message summary as its name, and Import errored out.
-    # The read now yields a String, so the parse_vcard call takes `&vcard`;
-    # the op covers that line too (#547 left it outside, and tree-check
-    # reported api.rs as drift).
     dict(
         id="#32 parse_vcard reads sealed blobs (jsonrpc api.rs)",
         file="core/deltachat-jsonrpc/src/api.rs",
@@ -4023,10 +3869,6 @@ async fn test_velta_xfer_capability_echo() -> Result<()> {
         where="replace",
         text='        let ctx = self.get_context(account_id).await?;\n        // Velta patch (#547): seal-aware read — see parse_vcard above.\n        let vcard = String::from_utf8(deltachat::blob::open_blob(&ctx, Path::new(&path))?.read_all()?)?;\n        Ok(deltachat::contact::import_vcard(&ctx, &vcard)\n',
     ),
-
-    # ---- #391: SMTP connect failures — persist the demotion only after
-    # VELTA_CONNECT_DEMOTE_AFTER in a row (one flaky connect must not make core
-    # forget a working relay or back the pin off for 300 s after a restart).
     dict(
         id="#391 Smtp counts consecutive connect failures (smtp.rs)",
         file="core/src/smtp.rs",
@@ -4194,13 +4036,6 @@ async fn test_velta_connect_failure_demotes_after_streak() -> Result<()> {
 
 """,
     ),
-
-    # ---- #478: sync timing log — one line per folder fetch run (transport,
-    # folder, message count, wall time). The measure-first instrument for the
-    # sync-speed track (#478-#483): the cold-open backlog cost becomes
-    # visible in Diagnostics without a debugger, before any reordering lands
-    # (#479/#480 will need the same anchor family). Clock is tools::SystemTime:
-    # Instant::now() panics on wasm32 (#331).
     dict(
         id="#478 sync timing log (imap.rs)",
         file="core/src/imap.rs",
@@ -4237,16 +4072,6 @@ async fn test_velta_connect_failure_demotes_after_streak() -> Result<()> {
         }
 """,
     ),
-
-    # ---- #479: sync backlog newest-first after cold open (core/src/imap.rs,
-    # core/src/imap/session.rs). When the persisted watermark (imap_sync
-    # uid_next) trails the mailbox by more than one batch, fetch_new_msg_batch
-    # prefetches the NEWEST window first and walks down to the watermark, so
-    # the most recent chat fills in during the first batch. The persisted
-    # watermark does not move until the whole backlog is covered (the cursor is
-    # in memory only), so a crash or restart mid-walk loses nothing: the walk
-    # starts again and already-known messages are skipped by prefetch. A failed
-    # batch keeps the cursor. Pure fetch scheduling — nothing upstream.
     dict(
         id="#479 Imap newest_first cursors (imap.rs)",
         file="core/src/imap.rs",
@@ -4617,16 +4442,6 @@ async fn test_newest_first_walk_survives_restart_and_failure() {
 }
 """,
     ),
-
-    # ---- #480: one SQLite transaction for the imap rows of a fetch batch
-    # (core/src/imap.rs). The per-message `INSERT INTO imap ... ON CONFLICT`
-    # (one autocommit per message: 500 for a 500-message backlog) becomes a
-    # first pass that parses every prefetch response and collects its imap row,
-    # one transaction that writes all rows, and a second pass that runs the
-    # unchanged download decisions. The rows must exist BEFORE the second pass
-    # and before fetch_many_msgs: prefetch_should_download ->
-    # markseen_on_imap_table and receive_imf's `UPDATE imap SET target=...,
-    # rfc724_mid=...` both read/update the row of the message being handled.
     dict(
         id="#480 first pass collects imap rows (imap.rs)",
         file="core/src/imap.rs",
@@ -4835,11 +4650,6 @@ async fn test_insert_imap_rows_batch() -> Result<()> {
 }
 """,
     ),
-
-    # ---- #479: "Sync latest messages first" switch + group-state ordering
-    # safety. Newest-first delivers newer messages to receive_imf before older
-    # ones; an explicit ephemeral-timer change that equals the current value
-    # used to leave no timestamp, so an older change arriving later won.
     dict(
         id="#479 switch helpers (imap.rs)",
         file="core/src/imap.rs",
@@ -5216,16 +5026,6 @@ async fn test_out_of_order_group_avatar() -> anyhow::Result<()> {
 }
 """,
     ),
-
-
-    # ---- #483: blob-less second-device backup transfer (core/src/imex.rs,
-    # core/src/imex/transfer.rs). Opt-in only: `BackupProvider::prepare` is
-    # unchanged (blobs included), `prepare_with(context, true)` ships the
-    # database only. export_backup_stream and the file export are NOT touched
-    # (the wasm series 0013 patches that loop); the blob-less stream is a
-    # separate small exporter with the same tar layout, so the receiver's
-    # import_backup_stream takes it unchanged. These ops anchor on text the
-    # #22 attachment-encryption hunks produce, so they stay after them.
     dict(
         id="#483 export_database_stream (imex.rs)",
         file="core/src/imex.rs",
@@ -5430,9 +5230,6 @@ where
     }
 """,
     ),
-
-    # ---- empty backup import: 1000 * read / file_size panics on 0, and the
-    # UI treats a missing ImexProgress(0) as "keep the new profile".
     dict(
         id="#33 empty backup file bails before the stream (imex.rs)",
         file="core/src/imex.rs",
@@ -5495,12 +5292,6 @@ fn imex_permille(done: u64, total: u64) -> u16 {
 
 """,
     ),
-    # ---- #659: Chat-Velta-Client hint ("sent from Velta" logo) ----
-    # Encrypted mail only: render_headers output lands in the protected inner
-    # part, and the outer copy list (chat-is-post-message/subject/to) does not
-    # include it. The receiver trusts it only from a signed+encrypted message.
-    # `ui.velta.client_marker` = "0" stops sending it (default: send).
-    # A hint, not proof: any client can set it.
     dict(
         id="#659 Chat-Velta-Client header name (headerdef.rs)",
         file="core/src/headerdef.rs",
@@ -5677,14 +5468,6 @@ forged\\r\\n";
 
 """,
     ),
-
-    # ---- #683 (perf review #682, P2): msgs(chat_id, timestamp, id) index ----
-    # No dbversion step on purpose: a local migration number would collide
-    # with upstream's next migration on re-vendor. The op runs
-    # CREATE INDEX IF NOT EXISTS at the end of migrations::run, so it applies
-    # to fresh and existing databases on every open, and upstream numbering
-    # stays untouched. Deliberately NOT named msgs_index9: an upstream
-    # migration adding its own msgs_index9 must not collide with this one.
     dict(
         id="#683 msgs(chat_id,timestamp,id) index (migrations.rs)",
         file="core/src/sql/migrations.rs",
@@ -5707,13 +5490,6 @@ forged\\r\\n";
 
 """,
     ),
-
-    # ---- #684 (#682 P3): get_first_unread_message_of_chat in one SQL query.
-    # The jsonrpc endpoint loaded every chat item and ran one get_state query
-    # per message walking back to the last seen incoming message (528 ms on a
-    # 50k-message chat). core gains chat::get_first_unread_msg_id() — one
-    # indexed SELECT with the old walk's exact semantics — and the jsonrpc
-    # body becomes a single call.
     dict(
         id="#684 first-unread SQL query (chat.rs)",
         file="core/src/chat.rs",
@@ -5906,8 +5682,6 @@ async fn test_velta_first_unread_single_query() -> Result<()> {
 }
 """,
     ),
-
-    # ---- #741: bounded tail IDs for the live-refresh safety net.
     dict(
         id="#741 last-message IDs (chat.rs)",
         file="core/src/chat.rs",
@@ -6722,7 +6496,6 @@ fn main() {
 }
 """,
     ),
-    # ---- #393: relay karma. 10h window, per network, behind the pin. ----
     dict(
         id="#393 relay karma (smtp.rs)",
         file="core/src/smtp.rs",
@@ -7832,7 +7605,6 @@ permissions: {}""",
 permissions:
   contents: read""",
     ),
-
     dict(
         id=r"""#1181 reviewed Iroh advisory exception notes (deny.toml)""",
         file=r"""core/deny.toml""",
@@ -7988,7 +7760,6 @@ permissions:
     # <https://rustsec.org/advisories/RUSTSEC-2026-0491>
     "RUSTSEC-2026-0491",""",
     ),
-
     dict(
         id="#391 clear relay error on connect (smtp.rs)",
         file="core/src/smtp.rs",
@@ -9175,7 +8946,6 @@ async fn test_velta_rotation_failure_fails_the_message() -> Result<()> {
 }
 """,
     ),
-
     dict(
         id="#480 fetch-batch slot (context.rs)",
         file="core/src/context.rs",
@@ -9200,9 +8970,6 @@ tokio::task_local! {
 
 """,
     ),
-
-
-
     dict(
         id="#480 hold and flush helpers (context.rs)",
         file="core/src/context.rs",
@@ -9272,9 +9039,6 @@ tokio::task_local! {
 
 """,
     ),
-
-
-
     dict(
         id='#480 hold msgs-changed without ids (context.rs)',
         file='core/src/context.rs',
@@ -9370,9 +9134,6 @@ tokio::task_local! {
         }
 """,
     ),
-
-
-
     dict(
         id="#480 flush guard (imap.rs)",
         file="core/src/imap.rs",
@@ -9395,10 +9156,6 @@ impl Drop for VeltaFetchCoalesce<'_> {
 
 """,
     ),
-
-
-
-
     dict(
         id="#480 coalesce event test (imap_tests.rs)",
         file="core/src/imap/imap_tests.rs",
@@ -9520,14 +9277,6 @@ async fn test_velta_coalesce_fetch_events() {
 }
 """,
     ),
-
-    # ---- VENDORISSUES #851: ui.velta.reaction_preview gates the chatlist
-    # reaction overlay. Reactions never reorder or badge (hidden rows), the
-    # only list surfacing is Summary::new_with_reaction_details rewriting the
-    # preview to "X reacted 👍 to …" while LastReactionTimestamp is fresher
-    # than the last message. The gate sits before the lookup so the whole
-    # overlay path is skipped when the switch is off. Web + KMP mirror the
-    # key via set_config (client_marker #659 precedent).
     dict(
         id="#851 helper key + fn (summary.rs)",
         file="core/src/summary.rs",
@@ -9567,8 +9316,6 @@ pub(crate) async fn velta_reaction_preview_enabled(context: &Context) -> Result<
                 .await?
 """,
     ),
-    # ConfigSynced.key is the Config enum, so a ui.* write cannot emit it.
-    # ChatlistChanged only refreshes order; None rerenders every visible row.
     dict(
         id="#851 refresh chatlist on reaction_preview (config.rs)",
         file="core/src/config.rs",
@@ -9709,9 +9456,6 @@ pub(crate) async fn velta_reaction_preview_enabled(context: &Context) -> Result<
         }
 """,
     ),
-    # ---- identity backup: 2.72.0 removed export_self_keys / import_self_keys.
-    # Velta still exports and imports the armored self keys through those RPCs
-    # (app/js/identity-backup.js). Restore the 2.71 behavior as quilt ops.
     dict(
         id="#selfkeys imex key import (imex.rs)",
         file="core/src/imex.rs",
@@ -10272,7 +10016,6 @@ pub(crate) async fn write_file(
 
 """,
     ),
-
     dict(
         id='#accept core/src/imex.rs #1',
         file='core/src/imex.rs',
@@ -11043,7 +10786,6 @@ impl Default for AccountState {
         text="""                Qr::AcceptBackup { .. } => Default::default(),
 """,
     ),
-
     dict(
         id="#889 Velta-specific encrypted storage guidance (core/src/context.rs)",
         file="core/src/context.rs",
@@ -11052,10 +10794,6 @@ impl Default for AccountState {
         where="replace",
         text='                // Velta patch (#889, updated for #916): replace upstream\'s misleading experimental\n                // DB encryption warning with Velta-specific guidance.\n                let mut msg = Message::new_text(\n                    "ℹ️ This profile uses Velta-only encrypted storage (SQLCipher database + encrypted attachments).\\n\\n\\\n                     Velta still supports and opens this profile, and recommends keeping a recent full backup.\\n\\n\\\n                     Because Velta-only encrypted storage is not directly readable by stock Delta Chat, moving this profile to another client requires backup/restore migration."\n                        .to_string(),\n                );\n                // Velta #916: plaintext "standard" storage and its convert button are\n                // retired, so the notice no longer points at that flow. Profiles that\n                // stored the older notice (which named the retired convert button)\n                // get it rewritten in place; the label keeps it posted only once.\n                if chat::was_device_msg_ever_added(self, "encrypted-db-unsupported")\n                    .await\n                    .unwrap_or(false)\n                {\n                    let guidance = msg.get_text();\n                    self.sql\n                        .execute(\n                            "UPDATE msgs SET txt=?, txt_normalized=? \\\n                             WHERE from_id=? AND txt LIKE ?",\n                            (\n                                guidance.as_str(),\n                                tools::normalize_text(&guidance),\n                                ContactId::DEVICE,\n                                "%Convert to upstream-compatible storage%",\n                            ),\n                        )\n                        .await\n                        .log_err(self)\n                        .ok();\n                }'
     ),
-
-
-
-    # ---- #896: karma picks the relay, the message clock decides when to give up. ----
     dict(
         id='#896 core/deltachat-jsonrpc/src/api.rs #1',
         file='core/deltachat-jsonrpc/src/api.rs',
@@ -15734,7 +15472,7 @@ async fn send_mdn_rfc724_mid(
         .from
         .to_string();
     let rendered_msg =
-        mimefactory::render_queued_mail(queued_mdn, &public_key, &secret_key, from.clone())?;
+        mimefactory::render_queued_mail(&queued_mdn, &public_key, &secret_key, from.clone())?;
     let body = rendered_msg.message;
 
     if bcc_self {
@@ -16400,10 +16138,6 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
 
 """,
     ),
-
-
-
-    # ── #852 Reaction with short text note ("super-reaction") ──
     dict(
         id="#852 Param::VeltaReactionNote (param.rs)",
         file="core/src/param.rs",
@@ -16723,7 +16457,6 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
         let list = if let Some(chat_id) = chat_id {
 """,
     ),
-
     dict(
         id=r"""#1183 search trigram FTS index DDL and backfill (migrations.rs)""",
         file=r"""core/src/sql/migrations.rs""",
@@ -16802,7 +16535,6 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
 
 """,
     ),
-
     dict(
         id=r"""#1183 search substring index tests and 1M benchmark (context_tests.rs)""",
         file=r"""core/src/context/context_tests.rs""",
@@ -17231,7 +16963,6 @@ async fn bench_search_msgs_substring_index_1m() -> Result<()> {
 }
 """,
     ),
-
     dict(
         id="#852 reaction note helpers & Reactions.notes_by_contact (reaction.rs)",
         file="core/src/reaction.rs",
@@ -19168,8 +18899,6 @@ impl From<Reactions> for JsonrpcReactions {
 }
 """,
     ),
-
-    # ---- #924: "#V<8hex>" message mentions — chat-scoped Message-ID reference lookup.
     dict(
         id="#924 message reference helpers (message.rs)",
         file="core/src/message.rs",
@@ -19385,9 +19114,6 @@ async fn test_velta_find_message_by_ref() -> Result<()> {
 }
 """,
     ),
-
-    # ---- #898 follow-up: the SMTP queue sleeps through an IMAP outage, and a
-    # row that fails locally holds up the rows behind it. ----
     dict(
         id="#898 offline pass keeps a timer while something is queued (smtp.rs)",
         file="core/src/smtp.rs",
@@ -19652,7 +19378,6 @@ async fn test_velta_imap_reconnect_wakes_smtp() -> Result<()> {
 
 """,
     ),
-
     dict(
         id="#898 a local failure does not end the pass (smtp.rs)",
         file="core/src/smtp.rs",
@@ -19784,7 +19509,6 @@ async fn test_velta_local_failure_does_not_block_the_queue() -> Result<()> {
 
 """,
     ),
-
     dict(
         id="#898 add the retry columns together (smtp.rs)",
         file="core/src/smtp.rs",
@@ -19914,7 +19638,6 @@ async fn test_velta_retry_cols_complete_a_partial_upgrade() -> Result<()> {
 
 """,
     ),
-
     dict(
         id="#898 no-relay state fields (smtp.rs)",
         file="core/src/smtp.rs",
@@ -20153,9 +19876,6 @@ async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
 
 """,
     ),
-    # #1095: display truncation puts the shortened preview in truncated_text
-    # while msg.text (DB txt) keeps full text; has_html() covers both, so only
-    # mime_modified belongs in the HTML-edit refusal.
     dict(
         id="#1095 edit truncated plain text (chat.rs send_edit_request)",
         file="core/src/chat.rs",
@@ -20255,9 +19975,6 @@ async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
 
 ''',
     ),
-
-
-    # ---- #1011: remaining round trips (KMP jump index, chat storage sum) ----
     dict(
         id=r"""#1011 chat message index and storage bytes (chat.rs)""",
         file=r"""core/src/chat.rs""",
@@ -20421,8 +20138,6 @@ pub struct ChatMessageIndex {
 
 """,
     ),
-
-    # ---- #1122: relay health/karma follow-ups (Refs #1122). ----
     dict(
         id="#1122 network-unreachable karma weight (smtp.rs)",
         file="core/src/smtp.rs",
@@ -20790,7 +20505,6 @@ async fn test_velta_reconnect_for_pin_keeps_live_bound() -> Result<()> {
 }
 """,
     ),
-    # ---- Velta #1128 (Refs #1122, #1106): apply paused-transport toggles to running IO
     dict(
         id="#1128 SchedulerState debounce generation (scheduler.rs)",
         file="core/src/scheduler.rs",
@@ -20976,7 +20690,6 @@ mod velta_io_apply_tests {
     }
 }""",
     ),
-    # ---- Velta #1128 follow-up: atomic restart + accurate IO-apply docs
     dict(
         id="#1128 SchedulerState::restart atomic under one write lock (scheduler.rs)",
         file="core/src/scheduler.rs",
@@ -21539,8 +21252,6 @@ num_cpus = "1.17"
         where="replace",
         text="""use crate::context::{Context, ContextBuilder};""",
     ),
-
-
     dict(
         id="#1174 import_backup doc failure note (imex.rs)",
         file="core/src/imex.rs",
@@ -21554,8 +21265,6 @@ num_cpus = "1.17"
 /// On success the contents of the currently open database are replaced;
 /// on failure the open database and its blobs are left unchanged.""",
     ),
-
-
     dict(
         id="#1174 failed restore encryption regression tests (imex.rs)",
         file="core/src/imex.rs",
@@ -21755,8 +21464,6 @@ num_cpus = "1.17"
         Ok(())
     }""",
     ),
-
-
     dict(
         id='#799 chat batch load (chat.rs)',
         file='core/src/chat.rs',
@@ -21919,8 +21626,6 @@ num_cpus = "1.17"
 
 """,
     ),
-
-
     dict(
         id='#799 message batch load (message.rs)',
         file='core/src/message.rs',
@@ -22218,8 +21923,6 @@ num_cpus = "1.17"
 
 """,
     ),
-
-
     dict(
         id='#799 contact batch load (contact.rs)',
         file='core/src/contact.rs',
@@ -22411,8 +22114,6 @@ num_cpus = "1.17"
 
 """,
     ),
-
-
     dict(
         id='#799 summary with preloaded message (chatlist.rs)',
         file='core/src/chatlist.rs',
@@ -22537,8 +22238,6 @@ num_cpus = "1.17"
 
 """,
     ),
-
-
     dict(
         id='#799 chatlist batch preload (chatlist.rs)',
         file='core/src/chatlist.rs',
@@ -22769,8 +22468,6 @@ pub async fn load_chatlist_item_batch(
 
 """,
     ),
-
-
     dict(
         id='#799 chat list batch imports (chat_list.rs)',
         file='core/deltachat-jsonrpc/src/api/types/chat_list.rs',
@@ -22803,8 +22500,6 @@ use typescript_type_def::TypeDef;
 
 use crate::api::types::contact::ContactFreshness;""",
     ),
-
-
     dict(
         id='#799 batched chat list item loader (chat_list.rs)',
         file='core/deltachat-jsonrpc/src/api/types/chat_list.rs',
@@ -23086,8 +22781,6 @@ async fn build_chat_list_item(
 }
 """,
     ),
-
-
     dict(
         id='#799 chat list batch api imports (api.rs)',
         file='core/deltachat-jsonrpc/src/api.rs',
@@ -23098,8 +22791,6 @@ async fn build_chat_list_item(
     CHATLIST_FIRST_SCREEN, ChatListItemFetchResult, get_chat_list_items_batch,
 };""",
     ),
-
-
     dict(
         id='#799 batched chatlist items by entries (api.rs)',
         file='core/deltachat-jsonrpc/src/api.rs',
@@ -23141,8 +22832,6 @@ async fn build_chat_list_item(
 
 """,
     ),
-
-
     dict(
         id='#799 chat list batch tests (jsonrpc lib.rs)',
         file='core/deltachat-jsonrpc/src/lib.rs',
@@ -23556,8 +23245,6 @@ async fn build_chat_list_item(
 }
 """,
     ),
-
-
     dict(
         id='#799 jsonrpc tests deltachat internals (Cargo.toml)',
         file='core/deltachat-jsonrpc/Cargo.toml',
@@ -23571,8 +23258,6 @@ deltachat = { workspace = true, features = ["internals"] }
 tokio = { workspace = true, features = ["full", "rt-multi-thread"] }
 """,
     ),
-
-
     dict(
         id="#1161 group chat reference helpers (chat.rs)",
         file="core/src/chat.rs",
@@ -23653,8 +23338,6 @@ pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option
 
 """,
     ),
-
-
     dict(
         id="#1161 get_chat_ref + find_chat_by_ref (jsonrpc api.rs)",
         file="core/deltachat-jsonrpc/src/api.rs",
@@ -23685,8 +23368,6 @@ pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option
     }
 """,
     ),
-
-
     dict(
         id=r"""#1161 group chat reference test (chat_tests.rs)""",
         file=r"""core/src/chat/chat_tests.rs""",
@@ -23860,8 +23541,6 @@ async fn test_velta_chat_storage_bytes_single_query_parity() -> Result<()> {
 }
 """,
     ),
-
-
     dict(
         id="#1164 rendered message for the connected relay (smtp.rs)",
         file="core/src/smtp.rs",
@@ -23890,7 +23569,7 @@ impl VeltaRendered<'_> {
         let from = connection.from.to_string();
         if from != self.from {
             let rendered = mimefactory::render_queued_mail(
-                self.queued_mail.clone(),
+                self.queued_mail,
                 self.public_key,
                 self.secret_key,
                 from.clone(),
@@ -23904,8 +23583,6 @@ impl VeltaRendered<'_> {
 
 """,
     ),
-
-
     dict(
         id="#1164 re-render before each failover attempt (smtp.rs)",
         file="core/src/smtp.rs",
@@ -23943,8 +23620,6 @@ async fn velta_send_trying_relays(
         }
         let status = smtp_send(context, recipients, &rendered.body, smtp, Some(msg_id)).await;""",
     ),
-
-
     dict(
         id="#1164 keep the queued mail for re-rendering (smtp.rs)",
         file="core/src/smtp.rs",
@@ -23954,12 +23629,8 @@ async fn velta_send_trying_relays(
     let body = rendered_mail.message;
 """,
         where="replace",
-        text=r"""    let rendered_mail = mimefactory::render_queued_mail(
-        queued_mail.clone(),
-        &public_key,
-        &secret_key,
-        from_addr.clone(),
-    )?;
+        text=r"""    let rendered_mail =
+        mimefactory::render_queued_mail(&queued_mail, &public_key, &secret_key, from_addr.clone())?;
     // Velta #1164: kept so a failover can render it again for the next relay.
     let mut rendered = VeltaRendered {
         queued_mail: &queued_mail,
@@ -23970,8 +23641,6 @@ async fn velta_send_trying_relays(
     };
 """,
     ),
-
-
     dict(
         id="#1164 pass the rendered message to failover (smtp.rs)",
         file="core/src/smtp.rs",
@@ -23980,8 +23649,6 @@ async fn velta_send_trying_relays(
         where="replace",
         text=r"""        let status = velta_send_trying_relays(context, chunk, &mut rendered, smtp, msg_id).await;""",
     ),
-
-
     dict(
         id="#1164 sent log uses the rendered body (smtp.rs)",
         file="core/src/smtp.rs",
@@ -23997,8 +23664,6 @@ async fn velta_send_trying_relays(
                 rendered.body.len()
             );""",
     ),
-
-
     dict(
         id=r"""#1164 failover re-render regression test (smtp_tests.rs)""",
         file=r"""core/src/smtp/smtp_tests.rs""",
@@ -24234,8 +23899,6 @@ async fn test_velta_strict_pin_paused_uses_no_other_relay() -> Result<()> {
 }
 """,
     ),
-
-
     dict(
         id="#1186 webxdc get_blob bounded read and entry caps (webxdc.rs)",
         file="core/src/webxdc.rs",
@@ -24782,7 +24445,6 @@ pub async fn read_url_blob_capped(
         where="replace",
         text="pub use http::{Response as HttpResponse, read_url, read_url_blob, read_url_blob_capped};",
     ),
-
     dict(
         id="#1174 stage restore and commit to live pool (imex.rs)",
         file=r"""core/src/imex.rs""",
@@ -24818,7 +24480,6 @@ pub async fn read_url_blob_capped(
     res
 """,
     ),
-
     dict(
         id="#1174 staged restore over encrypted backup hunk 2 (imex.rs)",
         file=r"""core/src/imex.rs""",
@@ -25223,7 +24884,6 @@ async fn wasm_vacuum_snapshot_to_bytes(db: &sql::Sql, work_dir: &Path) -> Result
     sql::wasm_sqlite_drop(&vac_name);
     Ok(bytes""",
     ),
-
     dict(
         id="#1193 import BTreeSet for batch msgs_changed (context.rs)",
         file=r"""core/src/context.rs""",
@@ -25234,7 +24894,6 @@ async fn wasm_vacuum_snapshot_to_bytes(db: &sql::Sql, work_dir: &Path) -> Result
         text=r"""use std::collections::{BTreeMap, BTreeSet, HashMap};
 """,
     ),
-
     dict(
         id="#1193 VeltaFetchBatch msgs_changed field (context.rs)",
         file=r"""core/src/context.rs""",
@@ -25258,7 +24917,6 @@ async fn wasm_vacuum_snapshot_to_bytes(db: &sql::Sql, work_dir: &Path) -> Result
 }
 """,
     ),
-
     dict(
         id="#1193 velta_note_msgs_changed helper (context.rs)",
         file=r"""core/src/context.rs""",
@@ -25298,7 +24956,6 @@ async fn wasm_vacuum_snapshot_to_bytes(db: &sql::Sql, work_dir: &Path) -> Result
     }
 """,
     ),
-
     dict(
         id="#1193 flush coalesced MsgsChanged for non-fresh chats (context.rs)",
         file=r"""core/src/context.rs""",
@@ -25347,7 +25004,6 @@ async fn wasm_vacuum_snapshot_to_bytes(db: &sql::Sql, work_dir: &Path) -> Result
     }
 """,
     ),
-
     dict(
         id="#1193 record suppressed chat ids in MsgsChanged emitters (context.rs)",
         file=r"""core/src/context.rs""",
@@ -25466,7 +25122,6 @@ async fn wasm_vacuum_snapshot_to_bytes(db: &sql::Sql, work_dir: &Path) -> Result
     }
 """,
     ),
-
     dict(
         id="#1193 coalesce and non-fresh flush regression tests (imap_tests.rs)",
         file=r"""core/src/imap/imap_tests.rs""",
@@ -25802,7 +25457,93 @@ async fn test_velta_fetch_batch_flushes_non_fresh_msgs_changed() {
 }
 """,
     ),
-
+    dict(
+        id="#1164 render_queued_mail borrows the queued mail (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""    queued_mail: &QueuedMail,""",
+        anchor=r"""pub(crate) fn render_queued_mail(
+    queued_mail: QueuedMail,
+""",
+        where="replace",
+        text=r"""pub(crate) fn render_queued_mail(
+    queued_mail: &QueuedMail,
+""",
+    ),
+    dict(
+        id="#1164 copy the borrowed render flags (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""    let (should_attach_pubkey, should_compress, should_sign) =""",
+        anchor=r"""        bcc_self: _,
+    } = queued_mail;
+""",
+        where="after",
+        text=r"""    let (should_attach_pubkey, should_compress, should_sign) =
+        (*should_attach_pubkey, *should_compress, *should_sign);
+""",
+    ),
+    dict(
+        id="#1164 borrowed display name for the From header (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""    let from_header = new_address_with_name(display_name, from_addr.clone());""",
+        anchor=r"""    let from_header = new_address_with_name(&display_name, from_addr.clone());""",
+        where="replace",
+        text=r"""    let from_header = new_address_with_name(display_name, from_addr.clone());""",
+    ),
+    dict(
+        id="#1164 borrowed raw message for outer headers (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""        let (parsed_headers, _index) = mailparse::parse_headers(raw_message)?;""",
+        anchor=r"""        let (parsed_headers, _index) = mailparse::parse_headers(&raw_message)?;""",
+        where="replace",
+        text=r"""        let (parsed_headers, _index) = mailparse::parse_headers(raw_message)?;""",
+    ),
+    dict(
+        id="#1164 unencrypted render copies the borrowed raw message (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""        QueuedEncryption::No => raw_message.clone(),""",
+        anchor=r"""        QueuedEncryption::No => raw_message,""",
+        where="replace",
+        text=r"""        QueuedEncryption::No => raw_message.clone(),""",
+    ),
+    dict(
+        id="#1164 borrowed recipient keys for the encryption keyring (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""            encryption_keyring.extend(encryption_pubkeys.iter().cloned());""",
+        anchor=r"""            encryption_keyring.extend(encryption_pubkeys);""",
+        where="replace",
+        text=r"""            encryption_keyring.extend(encryption_pubkeys.iter().cloned());""",
+    ),
+    dict(
+        id="#1164 borrowed shared secret for symmetric encryption (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""                shared_secret.clone(),
+                should_compress,""",
+        anchor=r"""                shared_secret,
+                should_compress,""",
+        where="replace",
+        text=r"""                shared_secret.clone(),
+                should_compress,""",
+    ),
+    dict(
+        id="#1164 borrowed Message-ID in the rendered mail (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""        rfc724_mid: rfc724_mid.clone(),""",
+        anchor=r"""        rfc724_mid,
+    })
+""",
+        where="replace",
+        text=r"""        rfc724_mid: rfc724_mid.clone(),
+    })
+""",
+    ),
+    dict(
+        id="#1164 test helper renders the borrowed queued mail (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""    let rendered_mail = render_queued_mail(&queued_mail, &public_key, &secret_key, from_addr)?;""",
+        anchor=r"""    let rendered_mail = render_queued_mail(queued_mail, &public_key, &secret_key, from_addr)?;""",
+        where="replace",
+        text=r"""    let rendered_mail = render_queued_mail(&queued_mail, &public_key, &secret_key, from_addr)?;""",
+    ),
     dict(
         id="#1200 #1201 stage restore in profile parent with encrypted staging DB (imex.rs)",
         file=r"""core/src/imex.rs""",
@@ -25896,7 +25637,6 @@ async fn test_velta_fetch_batch_flushes_non_fresh_msgs_changed() {
         import_backup_stream_wasm(context, backup_file, file_size, passphrase).await
     }""",
     ),
-
     dict(
         id="#1200 #1201 staging helpers, ephemeral key and rename-first blob commit (imex.rs)",
         file=r"""core/src/imex.rs""",
@@ -26276,7 +26016,6 @@ async fn commit_staged_backup(
     context.emit_event(EventType::ImexProgress(999));
     context.emit_event(EventType::AccountsItemChanged)""",
     ),
-
     dict(
         id="#1200 #1201 staging dir, encryption and blob move regression tests (imex.rs)",
         file=r"""core/src/imex.rs""",
@@ -26671,7 +26410,6 @@ async fn commit_staged_backup(
     }
 """,
     ),
-
 ]
 
 

@@ -428,7 +428,7 @@ impl VeltaRendered<'_> {
         let from = connection.from.to_string();
         if from != self.from {
             let rendered = mimefactory::render_queued_mail(
-                self.queued_mail.clone(),
+                self.queued_mail,
                 self.public_key,
                 self.secret_key,
                 from.clone(),
@@ -2163,12 +2163,8 @@ pub(crate) async fn send_msg_to_smtp(
         .await?
         .max(1);
 
-    let rendered_mail = mimefactory::render_queued_mail(
-        queued_mail.clone(),
-        &public_key,
-        &secret_key,
-        from_addr.clone(),
-    )?;
+    let rendered_mail =
+        mimefactory::render_queued_mail(&queued_mail, &public_key, &secret_key, from_addr.clone())?;
     // Velta #1164: kept so a failover can render it again for the next relay.
     let mut rendered = VeltaRendered {
         queued_mail: &queued_mail,
@@ -2576,7 +2572,7 @@ async fn send_mdn_rfc724_mid(
         .from
         .to_string();
     let rendered_msg =
-        mimefactory::render_queued_mail(queued_mdn, &public_key, &secret_key, from.clone())?;
+        mimefactory::render_queued_mail(&queued_mdn, &public_key, &secret_key, from.clone())?;
     let body = rendered_msg.message;
 
     if bcc_self {
