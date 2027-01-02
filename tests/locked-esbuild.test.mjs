@@ -1,17 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, existsSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { extractNpmTarball, installLockedEsbuild, verifySriIntegrity } from '../scripts/locked-esbuild.mjs'
 
-function tarEntry(name, body, type = '0') {
+function tarEntry(name, body, type = '0', mode = '0000644\0') {
   const data = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8')
   const h = Buffer.alloc(512, 0)
   h.write(name, 0, 'utf8')
-  h.write('0000644\0', 100, 'latin1')
+  h.write(mode, 100, 'latin1')
   h.write('0000000\0', 108, 'latin1')
   h.write('0000000\0', 116, 'latin1')
   h.write(sizeOctal(data.length), 124, 'latin1')
@@ -134,4 +134,23 @@ test('build-pwa uses integrity-locked fallback without npm install shell command
   assert.match(src, /installLockedEsbuild/)
   assert.doesNotMatch(src, /execFileSync\('npm'/)
   assert.doesNotMatch(src, /--no-package-lock/)
+})
+
+test('extractNpmTarball preserves executable mode on package binaries (EACCES fix)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'velta-esbuild-mode-'))
+  try {
+    const tgz = gzipSync(Buffer.concat([
+      tarEntry('package/bin/esbuild', 'ELF-fake-binary', '0', '0000755\0'),
+      tarEntry('package/index.js', 'module.exports = {}\n', '0', '0000644\0'),
+      Buffer.alloc(1024, 0),
+    ]))
+    extractNpmTarball(tgz, dir)
+    assert.ok(existsSync(join(dir, 'bin/esbuild')))
+    if (process.platform !== 'win32') {
+      const mode = statSync(join(dir, 'bin/esbuild')).mode & 0o777
+      assert.equal(mode, 0o755, `esbuild binary must keep 0755 mode, got ${mode.toString(8)}`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

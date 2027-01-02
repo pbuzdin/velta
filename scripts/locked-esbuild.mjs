@@ -5,7 +5,7 @@
 // and never spawns npm (no npm lifecycle scripts, no lockfile resolution, no
 // Windows npm.cmd lookup failure).
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, posix, resolve, sep } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -85,6 +85,12 @@ export function extractNpmTarball(tgz, destDir) {
     } else {
       mkdirSync(dirname(outPath), { recursive: true })
       writeFileSync(outPath, data)
+      // Preserve tar file mode (npm platform esbuild bin is 0o755) — writeFileSync
+      // alone creates 0o666 & ~umask which drops +x and makes spawn fail EACCES.
+      const modeField = h.subarray(100, 108).toString('latin1').replace(/\0.*$/, '').trim()
+      const parsedMode = modeField ? Number.parseInt(modeField, 8) : 0o644
+      const fileMode = Number.isFinite(parsedMode) ? (parsedMode & 0o777) : 0o644
+      chmodSync(outPath, fileMode)
     }
   }
 }
