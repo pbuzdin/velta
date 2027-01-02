@@ -33,6 +33,10 @@ const serials = new Map(); // msgId -> last delivered serial
 // Bounded (lru.js): 100 apps / 2 MB; a miss just re-asks the core.
 const infoCache = new LruCache({ maxItems: 100, maxBytes: 2 * 1024 * 1024,
   sizeOf: (v) => JSON.stringify(v || {}).length * 2 }); // msgId -> info object
+// Concurrent callers for the same msgId share one in-flight RPC; failed RPCs
+// are never cached and never pinned in this map (deleted on settle).
+const infoInflight = new Map();
+let infoCacheEpoch = 0;
 
 // Wasm PWA host (no Tauri shell): apps run through the service worker's
 // webxdc route (app/webxdc-host/sw-route.js + frame.js, Step A of
@@ -85,6 +89,8 @@ export function initWebxdc(coreInstance) {
     closeWebxdc();
     serials.clear();
     infoCache.clear(); // msg ids are per-account
+    infoInflight.clear();
+    infoCacheEpoch++;
     trustCache.clear(); // so is the trust verdict keyed by msg id
   });
 }
@@ -460,7 +466,10 @@ export function realtimeBytes(data) {
 }
 
 async function getInfo(msgId) {
-  if (!infoCache.has(msgId)) {
+  if (infoCache.has(msgId)) return infoCache.get(msgId);
+  if (infoInflight.has(msgId)) return infoInflight.get(msgId);
+  const token = infoCacheEpoch;
+  const run = (async () => {
     let info = { name: t("Webxdc app"), icon: "", summary: "", sourceCodeUrl: "",
       internetAccess: false, selfAddr: "", selfName: "",
       sendUpdateInterval: 1000, sendUpdateMaxSize: 0 };
@@ -471,10 +480,16 @@ async function getInfo(msgId) {
       // retries the fetch instead of serving the generic fallback forever.
       if (!fetched) return info;
       info = { ...info, ...fetched };
-      infoCache.set(msgId, info);
+      if (token === infoCacheEpoch) infoCache.set(msgId, info);
     } catch { return info; }
+    return info;
+  })();
+  infoInflight.set(msgId, run);
+  try {
+    return await run;
+  } finally {
+    if (infoInflight.get(msgId) === run) infoInflight.delete(msgId);
   }
-  return infoCache.get(msgId);
 }
 
 export function infoFor(msgId) {
