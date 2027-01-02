@@ -19716,13 +19716,22 @@ async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
 
     # ---- #1011: remaining round trips (KMP jump index, chat storage sum) ----
     dict(
-        id='#1011 chat message index and storage bytes (chat.rs)',
-        file='core/src/chat.rs',
-        applied='pub async fn get_chat_message_index(',
-        anchor="""/// One visible-message window in `(timestamp, id)` order (#799).
-""",
-        where='before',
-        text="""/// Position of a visible message in its chat's `(timestamp, id)` order,
+        id=r"""#1011 chat message index and storage bytes (chat.rs)""",
+        file=r"""core/src/chat.rs""",
+        applied=r"""pub async fn get_chat_message_index(""",
+        anchor=r""";
+    ids.reverse();
+    Ok(ids)
+}
+
+/// """,
+        where=r"""replace""",
+        text=r""";
+    ids.reverse();
+    Ok(ids)
+}
+
+/// Position of a visible message in its chat's `(timestamp, id)` order,
 /// plus the chat's visible message count (#1011).
 ///
 /// `index` is `None` when the message is not a visible row of this chat.
@@ -19771,27 +19780,53 @@ pub async fn get_chat_message_index(
 /// be read is skipped, as `get_messages` reports it as a loading error and
 /// callers drop it.
 pub async fn get_chat_storage_bytes(context: &Context, chat_id: ChatId) -> Result<u64> {
-    let ids: Vec<MsgId> = context
+    // Velta #1011 perf: one filtered query instead of N Message::load_from_db
+    // round trips; blob opens run together off the async executor thread.
+    let rows: Vec<(String, DownloadState)> = context
         .sql
         .query_map_vec(
-            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0",
-            (chat_id,),
-            |row| Ok(row.get(0)?),
+            "SELECT param, download_state FROM msgs \
+             WHERE chat_id=?1 AND hidden=0 \
+             AND (substr(param, 1, 2)=?2 OR instr(param, ?3)>0 \
+                  OR substr(param, 1, 2)=?4 OR instr(param, ?5)>0)",
+            (chat_id, "f=", "\nf=", "9=", "\n9="),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .await?;
-    let mut total: u64 = 0;
-    for msg_id in ids {
-        let Ok(message) = Message::load_from_db(context, msg_id).await else {
+    let mut announced_total: u64 = 0;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for (raw_param, download_state) in rows {
+        let Ok(param) = raw_param.parse::<Params>() else {
             continue;
         };
-        if let Ok(Some(bytes)) = message.get_filebytes(context).await {
-            total = total.saturating_add(bytes);
+        if download_state != DownloadState::Done
+            && let Some(file_size) = param
+                .get(Param::PostMessageFileBytes)
+                .and_then(|s| s.parse::<u64>().ok())
+        {
+            announced_total = announced_total.saturating_add(file_size);
+            continue;
+        }
+        if let Ok(Some(path)) = param.get_file_path(context) {
+            paths.push(path);
         }
     }
-    Ok(total)
+    let ctx_b = context.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut total = announced_total;
+        for path in paths {
+            let path_abs = get_abs_path(&ctx_b, &path);
+            if let Ok(blob) = crate::blob::open_blob(&ctx_b, &path_abs) {
+                total = total.saturating_add(blob.len());
+            }
+        }
+        total
+    })
+    .await
+    .map_err(Into::into)
 }
 
-""",
+/// """,
     ),
     dict(
         id='#1011 chat message index type (jsonrpc api.rs)',
@@ -19923,25 +19958,98 @@ fn velta_reconnect_for_pin(
 """,
     ),
     dict(
-        id="#1122 pin reconnect skips prior-failed pin (smtp.rs)",
-        file="core/src/smtp.rs",
-        applied="&& velta_reconnect_for_pin(pin, bound, &self.velta_connect_failed)",
-        anchor="""        if let (Some(pin), Some(bound)) = (velta_pin, bound)
+        id=r"""#1122 pin reconnect skips prior-failed pin (smtp.rs)""",
+        file=r"""core/src/smtp.rs""",
+        applied=r"""            && velta_reconnect_for_pin(pin, bound, &self.velta_connect_failed)""",
+        anchor=r"""d)) = (velta_pin, bound)
             && pin != bound
             && !velta_pin_backed_off(&self.velta_connect_failed, pin)
         {
-""",
-        where="replace",
-        text="""        if let (Some(pin), Some(bound)) = (velta_pin, bound)
+            info!(
+                context,
+                "Pinned send transport {pin} differs from bound transport {bound}, reconnecting."
+            );
+            self.disconnect();
+        }
+
+        // Velta patch (#24, #189): paused transports never send. If every
+        // transport is paused, sending fails — the profile is offline by
+        // choice.
+        let velta_disabled = crate::transport::velta_disabled_transports(context).await?;
+        // Velta patch (#30, #286): "Only send via the pinned relay".
+        let velta_strict = velta_pin.is_some()
+            && context
+                .get_ui_config(VELTA_SEND_STRICT_KEY)
+                .await?
+                .is_some_and(|v| v.trim() == "1");
+        if velta_strict
+            && let (Some(pin), Some(bound)) =
+                (velta_pin, self.connection.as_ref().map(|c| c.transport_id))
+            && pin != bound""",
+        where=r"""replace""",
+        text=r"""d)) = (velta_pin, bound)
             && velta_reconnect_for_pin(pin, bound, &self.velta_connect_failed)
         {
-""",
+            info!(
+                context,
+                "Pinned send transport {pin} differs from bound transport {bound}, reconnecting."
+            );
+            self.disconnect();
+        }
+
+        // Velta patch (#24, #189): paused transports never send. If every
+        // transport is paused, sending fails — the profile is offline by
+        // choice.
+        let velta_disabled = crate::transport::velta_disabled_transports(context).await?;
+        // Velta patch (#30, #286): "Only send via the pinned relay".
+        let velta_strict = velta_pin.is_some()
+            && context
+                .get_ui_config(VELTA_SEND_STRICT_KEY)
+                .await?
+                .is_some_and(|v| v.trim() == "1");
+        // Strict also holds while a configured pin is paused: no other relay
+        // may reuse its live connection or be dialed instead of the pin.
+        let velta_strict = velta_strict
+            || (context
+                .get_ui_config(VELTA_SEND_TRANSPORT_KEY)
+                .await?
+                .is_some_and(|addr| !addr.trim().is_empty())
+                && context
+                    .get_ui_config(VELTA_SEND_STRICT_KEY)
+                    .await?
+                    .is_some_and(|v| v.trim() == "1"));
+        if velta_strict
+            && let Some(bound) = self.connection.as_ref().map(|c| c.transport_id)
+            && velta_pin != Some(bound)""",
     ),
     dict(
-        id="#1122 other-relay skips cooled (smtp.rs)",
-        file="core/src/smtp.rs",
-        applied="Velta #1122: skip cooled relays while another candidate remains",
-        anchor="""/// Velta patch (#394): the next relay after `failed_addr`, in send order.
+        id=r"""#1122 other-relay skips cooled (smtp.rs)""",
+        file=r"""core/src/smtp.rs""",
+        applied=r"""    // Velta strict-pin fix: resolve the pin id without the disabled-transport""",
+        anchor=r"""e out.
+/// Strict pin keeps only the pin. Pin backoff matches `connect_configured`.
+pub(crate) async fn velta_send_candidates(
+    context: &Context,
+) -> Result<Vec<(u32, ConfiguredLoginParam)>> {
+    let disabled = crate::transport::velta_disabled_transports(context).await?;
+    let mut transports = upstream_sorted_transports(context).await?;
+    transports.retain(|(_, lp)| !disabled.contains(&lp.addr.to_lowercase()));
+    let pin = velta_pinned_transport(context).await?;
+    let mut failed = std::collections::BTreeMap::new();
+    velta_seed_send_failure(context, pin, &mut failed).await?;
+    velta_pin_first(&mut transports, pin, &failed);
+    let strict = pin.is_some()
+        && context
+            .get_ui_config(VELTA_SEND_STRICT_KEY)
+            .await?
+            .is_some_and(|v| v.trim() == "1");
+    if strict {
+        transports.retain(|(id, _)| Some(*id) == pin);
+    }
+    Ok(transports)
+}
+
+/// Velta patch (#394): the next relay after `failed_addr`, in send order.
 /// Strict pin has no other relay. With no failed address, skip the relay a
 /// normal retry would use first.
 pub(crate) async fn velta_other_relay(
@@ -19960,16 +20068,49 @@ pub(crate) async fn velta_other_relay(
     if !failed.is_empty() {
         transports.retain(|(_, lp)| !lp.addr.eq_ignore_ascii_case(&failed));
     } else if transports.len() > 1 {
-        transports.remove(0);
+        transports.remove(0);""",
+        where=r"""replace""",
+        text=r"""e out.
+/// Strict pin keeps only the pin — or nothing while the pin itself is paused,
+/// never an unpinned fallback relay. Pin backoff matches `connect_configured`.
+pub(crate) async fn velta_send_candidates(
+    context: &Context,
+) -> Result<Vec<(u32, ConfiguredLoginParam)>> {
+    let disabled = crate::transport::velta_disabled_transports(context).await?;
+    let mut transports = upstream_sorted_transports(context).await?;
+    transports.retain(|(_, lp)| !disabled.contains(&lp.addr.to_lowercase()));
+    // Velta strict-pin fix: resolve the pin id without the disabled-transport
+    // filter so `send_strict=1` still binds to the pin while it is paused.
+    let raw_pin_addr = context
+        .get_ui_config(VELTA_SEND_TRANSPORT_KEY)
+        .await?
+        .map(|addr| addr.trim().to_lowercase())
+        .filter(|addr| !addr.is_empty());
+    let raw_pin: Option<u32> = match raw_pin_addr.as_deref() {
+        Some(addr) => {
+            context
+                .sql
+                .query_get_value("SELECT id FROM transports WHERE addr=?", (addr,))
+                .await?
+        }
+        None => None,
+    };
+    let pin = velta_pinned_transport(context).await?;
+    let mut failed = std::collections::BTreeMap::new();
+    velta_seed_send_failure(context, pin, &mut failed).await?;
+    velta_pin_first(&mut transports, pin, &failed);
+    let strict = raw_pin.is_some()
+        && context
+            .get_ui_config(VELTA_SEND_STRICT_KEY)
+            .await?
+            .is_some_and(|v| v.trim() == "1");
+    if strict {
+        transports.retain(|(id, _)| Some(*id) == raw_pin);
     }
-    transports
-        .first()
-        .map(|(_, lp)| lp.addr.clone())
-        .context("No other relay is available.")
+    Ok(transports)
 }
-""",
-        where="replace",
-        text="""/// Velta patch (#394): the next relay after `failed_addr`, in send order.
+
+/// Velta patch (#394): the next relay after `failed_addr`, in send order.
 /// Strict pin has no other relay. With no failed address, skip the relay a
 /// normal retry would use first. Skips cooled relays while an uncooled
 /// candidate remains (#1122).
@@ -20006,14 +20147,7 @@ pub(crate) async fn velta_other_relay(
             .collect();
         if !kept.is_empty() {
             transports = kept;
-        }
-    }
-    transports
-        .first()
-        .map(|(_, lp)| lp.addr.clone())
-        .context("No other relay is available.")
-}
-""",
+        }""",
     ),
     dict(
         id="#1122 karma/cooldown/pin tests (smtp_tests.rs)",
@@ -23011,18 +23145,20 @@ pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option
 
 
     dict(
-        id="#1161 group chat reference test (chat_tests.rs)",
-        file="core/src/chat/chat_tests.rs",
-        applied="async fn test_velta_group_chat_ref()",
-        anchor="""    assert_eq!(
-        get_first_unread_msg_id(&bob, bob_chat_id).await?,
-        Some(m5.id)
+        id=r"""#1161 group chat reference test (chat_tests.rs)""",
+        file=r"""core/src/chat/chat_tests.rs""",
+        applied=r"""async fn test_velta_group_chat_ref() -> Result<()> {""",
+        anchor=r"""        Some(m5.id)
     );
     Ok(())
 }
 """,
-        where="after",
-        text="""
+        where=r"""replace""",
+        text=r"""        Some(m5.id)
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_velta_group_chat_ref() -> Result<()> {
     assert_eq!(chat_ref_hex(""), None);
@@ -23095,6 +23231,88 @@ async fn test_velta_group_chat_ref() -> Result<()> {
         .await?;
     assert_eq!(get_chat_ref(&bob, b_grp).await?, None);
     assert_eq!(find_chat_by_ref(&bob, "#C57f4222d").await?, None);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_chat_storage_bytes_single_query_parity() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+    let other_chat = create_group(&alice, "other storage chat").await?;
+    let blobdir = alice.get_blobdir();
+
+    tokio::fs::write(blobdir.join("store_a.bin"), vec![1u8; 120]).await?;
+    tokio::fs::write(blobdir.join("store_b.bin"), vec![2u8; 50]).await?;
+    tokio::fs::write(blobdir.join("store_c.bin"), vec![3u8; 80]).await?;
+    tokio::fs::write(blobdir.join("store_d.bin"), vec![4u8; 33]).await?;
+    tokio::fs::write(blobdir.join("store_hidden.bin"), vec![5u8; 500]).await?;
+
+    let mut announced_b = "f=$BLOBDIR/store_b.bin".parse::<Params>()?;
+    announced_b.set(Param::PostMessageFileBytes, "777");
+    let mut done_c = "f=$BLOBDIR/store_c.bin".parse::<Params>()?;
+    done_c.set(Param::PostMessageFileBytes, "999");
+    let done_ds = i64::from(DownloadState::Done as u32);
+    let avail_ds = i64::from(DownloadState::Available as u32);
+
+    let rows = [
+        (chat_id, 0, done_ds, "f=$BLOBDIR/store_a.bin".to_string()),
+        (chat_id, 0, done_ds, "f=$BLOBDIR/missing.bin".to_string()),
+        (chat_id, 0, avail_ds, announced_b.to_string()),
+        (chat_id, 0, done_ds, done_c.to_string()),
+        (chat_id, 0, avail_ds, "9=456".to_string()),
+        (chat_id, 0, avail_ds, "f=$BLOBDIR/store_d.bin".to_string()),
+        (
+            chat_id,
+            1,
+            done_ds,
+            "f=$BLOBDIR/store_hidden.bin".to_string(),
+        ),
+        (
+            other_chat,
+            0,
+            done_ds,
+            "f=$BLOBDIR/store_hidden.bin".to_string(),
+        ),
+        (chat_id, 0, done_ds, "garbage-no-equals".to_string()),
+        (chat_id, 0, done_ds, "k=text-only".to_string()),
+        (chat_id, 0, done_ds, "f=not-a-blobdir/path.bin".to_string()),
+    ];
+    for (cid, hidden, ds, param) in rows {
+        alice
+            .sql
+            .execute(
+                "INSERT INTO msgs (chat_id, timestamp, hidden, state, download_state, param) \
+                 VALUES (?1, 1700000000, ?2, 10, ?3, ?4)",
+                (cid, hidden, ds, param),
+            )
+            .await?;
+    }
+
+    // Reference: the previous per-message Message::load_from_db + get_filebytes loop.
+    let ids: Vec<MsgId> = alice
+        .sql
+        .query_map_vec(
+            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0",
+            (chat_id,),
+            |row| Ok(row.get(0)?),
+        )
+        .await?;
+    let mut reference: u64 = 0;
+    for id in ids {
+        let Ok(msg) = Message::load_from_db(&alice, id).await else {
+            continue;
+        };
+        if let Ok(Some(bytes)) = msg.get_filebytes(&alice).await {
+            reference = reference.saturating_add(bytes);
+        }
+    }
+
+    let fast = get_chat_storage_bytes(&alice, chat_id).await?;
+    assert_eq!(fast, reference);
+    assert_eq!(fast, 120 + 777 + 80 + 456 + 33);
+    assert_eq!(get_chat_storage_bytes(&alice, other_chat).await?, 500);
     Ok(())
 }
 """,
@@ -23239,29 +23457,18 @@ async fn velta_send_trying_relays(
 
 
     dict(
-        id="#1164 failover re-render regression test (smtp_tests.rs)",
-        file="core/src/smtp/smtp_tests.rs",
-        applied=r"""async fn test_velta_failover_rerenders_from_for_next_relay()""",
-        anchor=r"""/// Velta #1122: backoff expiry never drops a healthy live bound connection.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_velta_reconnect_for_pin_keeps_live_bound() -> Result<()> {
-    let now = crate::tools::Time::now();
-    let long_ago = now - super::VELTA_PIN_BACKOFF - std::time::Duration::from_secs(1);
-    let mut failed = std::collections::BTreeMap::new();
-
-    assert!(super::velta_reconnect_for_pin(2, 1, &failed));
-    assert!(!super::velta_reconnect_for_pin(2, 2, &failed));
-
-    failed.insert(2, now);
-    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
-
-    failed.insert(2, long_ago);
-    assert!(!super::velta_reconnect_for_pin(2, 1, &failed));
+        id=r"""#1164 failover re-render regression test (smtp_tests.rs)""",
+        file=r"""core/src/smtp/smtp_tests.rs""",
+        applied=r"""// Velta #1164: a relay-class rejection makes the send fail over to the next""",
+        anchor=r"""t_for_pin(2, 1, &failed));
     Ok(())
 }
 """,
-        where="after",
-        text=r"""
+        where=r"""replace""",
+        text=r"""t_for_pin(2, 1, &failed));
+    Ok(())
+}
+
 // Velta #1164: a relay-class rejection makes the send fail over to the next
 // relay inside the same wake. The resent message must be rendered for that
 // relay: its From and Autocrypt headers, outer and protected, while the
@@ -23432,6 +23639,54 @@ async fn test_velta_failover_rerenders_from_for_next_relay() -> Result<()> {
         received.is_some(),
         "bob could not receive the resent message"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_strict_pin_paused_uses_no_other_relay() -> Result<()> {
+    let t = TestContext::new().await;
+    transport::add_pseudo_transport(&t, "foo@example.net").await?;
+    transport::add_pseudo_transport(&t, "bar@example.net").await?;
+    transport::add_pseudo_transport(&t, "baz@example.net").await?;
+
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("Foo@Example.net"))
+        .await?;
+    t.set_ui_config(super::VELTA_SEND_STRICT_KEY, Some("1"))
+        .await?;
+
+    let ids = |v: Vec<(u32, crate::transport::ConfiguredLoginParam)>| {
+        v.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    let active_ids = ids(super::velta_send_candidates(&t).await?);
+    assert_eq!(active_ids.len(), 1);
+
+    // Pause the pinned relay: strict pin must not fall over to bar/baz.
+    transport::velta_set_transport_enabled(&t, "foo@example.net", false).await?;
+    assert!(super::velta_pinned_transport(&t).await?.is_none());
+    let paused_cands = super::velta_send_candidates(&t).await?;
+    assert!(
+        paused_cands.is_empty(),
+        "strict pin leaked paused pin into unpinned candidates: {paused_cands:?}"
+    );
+
+    let mut smtp = super::Smtp::new();
+    assert!(smtp.connect_configured(&t).await.is_err());
+    assert_eq!(
+        smtp.velta_connect_attempts, 0,
+        "strict pin with paused pin dialed other relays"
+    );
+
+    // Resume the pinned relay: it is the single candidate again.
+    transport::velta_set_transport_enabled(&t, "foo@example.net", true).await?;
+    assert_eq!(ids(super::velta_send_candidates(&t).await?), active_ids);
+
+    // A pin naming a removed transport is ignored, so strict is inert without a pin.
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("gone@example.net"))
+        .await?;
+    assert_eq!(super::velta_send_candidates(&t).await?.len(), 3);
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, None)
+        .await?;
+    assert_eq!(super::velta_send_candidates(&t).await?.len(), 3);
     Ok(())
 }
 """,
