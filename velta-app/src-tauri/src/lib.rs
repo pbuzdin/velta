@@ -475,6 +475,8 @@ async fn lock_now(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(parent) = accounts_dir(&app).parent() {
         let _ = std::fs::remove_dir_all(parent.join("thumbs"));
     }
+    // Decrypted webxdc archive kept in RAM must not survive lock either.
+    webxdc_serve::clear_archive_cache();
     // Decrypted copies handed to other apps (open_document) must not sit
     // at rest while the session is locked either.
     purge_open_docs(&app);
@@ -1531,6 +1533,7 @@ fn webxdc_begin(account: u32, msg: u32) {
 #[tauri::command]
 fn webxdc_end(account: u32, msg: u32) {
     webxdc_serve::clear_open_app(account, msg);
+    webxdc_serve::clear_archive_cache();
 }
 
 /// V-07/#65: fs plugin file access is scoped — there is no fs:read-all
