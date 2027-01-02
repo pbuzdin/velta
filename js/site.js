@@ -178,3 +178,116 @@ if (window.customElements && !customElements.get("velta-news-pager")) {
     });
   }
 })();
+// Benchmark table (.perf) "Expand table" button + full-viewport <dialog>.
+// Button is created by JS only (no dead controls without JS, same contract
+// as <velta-share>). Moves the live .perf-scroll node into the dialog's
+// scroll body and returns it to its exact slot on close; native <dialog>
+// handles Escape, top layer and background interaction blocking.
+(function () {
+  var probe = document.createElement("dialog");
+  if (typeof probe.showModal !== "function") return;
+
+  var candidates = document.querySelectorAll(".perf-scroll");
+  var targets = [];
+  for (var i = 0; i < candidates.length; i++) {
+    if (candidates[i].querySelector("table.perf") && !candidates[i].getAttribute("data-perf-expand")) {
+      targets.push(candidates[i]);
+    }
+  }
+  if (!targets.length) return;
+
+  var ICON = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 3H3v5"/><path d="M3 3l6 6"/><path d="M16 3h5v5"/><path d="M21 3l-6 6"/><path d="M8 21H3v-5"/><path d="M3 21l6-6"/><path d="M16 21h5v-5"/><path d="M21 21l-6-6"/></svg>';
+
+  var dlg = null, bodyWrap = null, titleEl = null, closeBtn = null;
+  var activeScroller = null, activeBtn = null, marker = null, prevOverflow = "";
+
+  function ensureDialog() {
+    if (dlg) return dlg;
+    dlg = document.createElement("dialog");
+    dlg.className = "perf-dialog";
+    dlg.setAttribute("aria-labelledby", "velta-perf-dialog-title");
+
+    var head = document.createElement("div");
+    head.className = "perf-dialog-head";
+    titleEl = document.createElement("p");
+    titleEl.className = "perf-dialog-title";
+    titleEl.id = "velta-perf-dialog-title";
+    closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "perf-btn perf-close-btn";
+    closeBtn.textContent = "Close";
+    closeBtn.setAttribute("title", "Close (Esc)");
+    head.appendChild(titleEl);
+    head.appendChild(closeBtn);
+
+    bodyWrap = document.createElement("div");
+    bodyWrap.className = "perf-dialog-body";
+
+    dlg.appendChild(head);
+    dlg.appendChild(bodyWrap);
+    document.body.appendChild(dlg);
+
+    closeBtn.addEventListener("click", function () {
+      if (dlg && dlg.open) dlg.close();
+    });
+    dlg.addEventListener("close", function () {
+      var btn = activeBtn, scroller = activeScroller, slot = marker;
+      activeBtn = null;
+      activeScroller = null;
+      marker = null;
+      document.documentElement.style.overflow = prevOverflow;
+      if (btn) btn.setAttribute("aria-expanded", "false");
+      if (scroller && slot && slot.parentNode) slot.parentNode.replaceChild(scroller, slot);
+      if (btn) btn.focus();
+    });
+    return dlg;
+  }
+
+  function openTable(scroller, btn) {
+    var d = ensureDialog();
+    if (d.open || activeScroller) return;
+    activeScroller = scroller;
+    activeBtn = btn;
+    btn.setAttribute("aria-expanded", "true");
+    var caption = scroller.querySelector("table.perf caption");
+    titleEl.textContent = caption ? caption.textContent.replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "") : "Performance table";
+
+    marker = document.createComment("perf-table-slot");
+    scroller.parentNode.replaceChild(marker, scroller);
+    bodyWrap.appendChild(scroller);
+
+    prevOverflow = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = "hidden";
+    try {
+      d.showModal();
+      closeBtn.focus();
+    } catch (err) {
+      // Restore immediately if the dialog failed to open.
+      if (marker && marker.parentNode) marker.parentNode.replaceChild(scroller, marker);
+      marker = null;
+      activeScroller = null;
+      activeBtn = null;
+      document.documentElement.style.overflow = prevOverflow;
+      btn.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  for (var j = 0; j < targets.length; j++) {
+    (function (scroller) {
+      var tools = document.createElement("div");
+      tools.className = "perf-tools";
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "perf-btn perf-expand-btn";
+      btn.setAttribute("aria-haspopup", "dialog");
+      btn.setAttribute("aria-expanded", "false");
+      var caption = scroller.querySelector("table.perf caption");
+      if (caption && caption.textContent) btn.setAttribute("title", caption.textContent.replace(/\s+/g, " "));
+      btn.innerHTML = ICON + "<span>Expand table</span>";
+      btn.addEventListener("click", function () { openTable(scroller, btn); });
+      tools.appendChild(btn);
+      scroller.setAttribute("data-perf-expand", "1");
+      scroller.parentNode.insertBefore(tools, scroller);
+    })(targets[j]);
+  }
+})();

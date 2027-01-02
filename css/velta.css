@@ -934,3 +934,69 @@ velta-share { display: inline-flex; align-items: center; vertical-align: middle;
 /* label + contrast (pill = --link 10% over --bg): text --fg 14.2:1 light /
    15.0:1 dark; icon --link 4.1:1 / 6.2:1 (hover 16%: 13.1/13.6, icon 3.8/5.6) */
 .share-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Benchmark tables (.perf): shared page + full-viewport dialog styles.
+   Scoped to .perf-scroll (not main.page) so moving the wrapper into the
+   modal <dialog> keeps every table rule intact. */
+.perf-scroll { overflow-x: auto; max-width: 100%; margin: 1.25rem 0; }
+.perf-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.perf-scroll table.perf { display: table; width: 68rem; min-width: 68rem; margin: 0; border-collapse: collapse; font-size: 0.95rem; }
+.perf-scroll table.perf th, .perf-scroll table.perf td { /* taste-skill-ignore: outlined-box - real table */ border: 1px solid var(--line); padding: 0.55rem 0.7rem; text-align: left; vertical-align: top; }
+.perf-scroll table.perf th { background: var(--surface-2); font-weight: 600; }
+.perf-scroll table.perf th[scope="row"] code, .perf-scroll table.perf td code { overflow-wrap: break-word; }
+.perf-scroll table.perf caption { caption-side: top; text-align: left; color: var(--muted); font-size: 0.9rem; padding: 0 0 0.5rem; }
+.perf-scroll table.perf th[scope="row"] { font-weight: 600; min-width: 13rem; }
+.perf-scroll table.perf th[scope="rowgroup"] { text-align: left; }
+.perf-scroll table.perf th[scope="rowgroup"] span { position: sticky; left: 0.7rem; display: inline-block; }
+.perf-scroll table.perf td:nth-child(3), .perf-scroll table.perf td:nth-child(4), .perf-scroll table.perf td:nth-child(5) { font-variant-numeric: tabular-nums; }
+.perf-scroll table.perf td:nth-child(2) { min-width: 11rem; }
+.perf-scroll table.perf td:nth-child(6) { min-width: 14rem; }
+@media (min-width: 48rem) {
+  .perf-scroll table.perf th[scope="row"], .perf-scroll table.perf thead th:first-child { position: sticky; left: 0; z-index: 1; }
+  .perf-scroll table.perf thead th:first-child { background: var(--surface-2); }
+  .perf-scroll table.perf th[scope="row"] { background: var(--surface-2); box-shadow: 1px 0 0 var(--line); }
+}
+
+/* Expand-to-viewport controls (injected by js/site.js only when <dialog> works). */
+.perf-tools { display: flex; justify-content: flex-end; margin: 1.25rem 0 0; }
+.perf-tools + .perf-scroll { margin-top: 0.5rem; }
+.perf-btn {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
+  margin: 0; padding: 0.25em 0.8em; border: 0; border-radius: 999px;
+  background: color-mix(in srgb, var(--link) 10%, var(--bg));
+  color: var(--fg); font: inherit; font-size: 0.875rem; line-height: 1.4; cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+/* 44px hit area (same pill recipe as .share-btn; --fg on --link 10% bg > 14:1). */
+.perf-btn::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+.perf-btn svg { color: var(--link); font-size: 1.1em; flex: none; }
+.perf-btn:hover { background: color-mix(in srgb, var(--link) 16%, var(--bg)); }
+.perf-btn:active { background: color-mix(in srgb, var(--link) 22%, var(--bg)); }
+.perf-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+
+dialog.perf-dialog {
+  width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--fg);
+}
+dialog.perf-dialog[open] { display: flex; flex-direction: column; }
+dialog.perf-dialog::backdrop { background: var(--bg); }
+.perf-dialog-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 0.6rem 1rem; border-bottom: 1px solid var(--line); background: var(--surface);
+}
+.perf-dialog-title { margin: 0; font-size: 1rem; font-weight: 600; color: var(--fg); }
+dialog.perf-dialog .perf-dialog-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+dialog.perf-dialog .perf-scroll { margin: 0; overflow: visible; max-width: none; }
+dialog.perf-dialog .perf-scroll table.perf { width: 100%; min-width: 62rem; margin: 0; }
+dialog.perf-dialog .perf-scroll table.perf thead th { position: sticky; top: 0; z-index: 3; background: var(--surface-2); }
+dialog.perf-dialog .perf-scroll table.perf thead th:first-child { z-index: 5; }
+@media (prefers-reduced-motion: reduce) {
+  .perf-btn { transition: none; }
+}
+/* Inside the full-view dialog the header carries the title text, so hide the
+   duplicate caption visually while keeping it for screen readers. */
+.perf-dialog-head .perf-btn { background: var(--surface-2); }
+dialog.perf-dialog .perf-scroll table.perf caption {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}

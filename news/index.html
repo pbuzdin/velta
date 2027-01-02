@@ -8,7 +8,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <link rel="stylesheet" href="/css/velta.css?v=24">
   <link rel="canonical" href="https://velta.cc/news/">
   <script type="speculationrules">
 {
@@ -60,6 +60,7 @@
 <h1>News</h1>
 <p>Release notes, guides, and engineering notes. No mailing list.</p>
 <ul class="news-list">
+  <li><a href="/news/ui-speed-pass.html"><span><h2>Up to 6× faster search and a smoother chat list: the next Velta UI speed pass<span class="news-arrow" aria-hidden="true"> →</span></h2><p class="news-meta"><time datetime="2027-01-02">2 January 2027</time> · <span class="news-tag">Engineering</span></p><p>Interface speed gains already on master, and measured before-and-after numbers for the next Velta release in open pull requests: faster chat search, a chat list that stops re-observing every row, cached storage readouts, and uploads that leave the UI responsive.</p></span></a></li>
   <li><a href="/news/upcoming-performance.html"><span><h2>Coming in the next Velta release: chat jumps ~142× faster, search up to ~388× faster<span class="news-arrow" aria-hidden="true">&nbsp;→</span></h2><p class="news-meta"><time datetime="2027-01-02">2 January 2027</time> · <span class="news-tag">Engineering</span></p><p>Measured before-and-after numbers for the performance work headed to the next Velta release: what is already on master, and what is still finishing review in open pull requests.</p></span></a></li>
   <li><a href="/news/velta-core-469.html"><span><h2>Velta Core at 469 patches: faster history, chat lists and search, encrypted backups<span class="news-arrow" aria-hidden="true"> →</span></h2><p class="news-meta"><time datetime="2027-01-01">1 January 2027</time> · <span class="news-tag">Engineering</span></p><p>Eight core pull requests merged on pbuzdin/velta-core and 23 on Velta master, taking the native quilt from 420 to 469 operations. Measured before and after numbers, and what changes for Velta compared with Delta Chat.</p></span></a></li>
   <li><a href="/news/velta-core-420.html"><span><h2>Velta Core at 420 patches: what it adds and what upstream misses<span class="news-arrow" aria-hidden="true"> →</span></h2><p class="news-meta"><time datetime="2026-12-31">31 December 2026</time> · <span class="news-tag">Engineering</span></p><p>Velta’s patch series on chatmail core 2.73.0 is now 420 operations across 56 files. What these patches do for users, what landed since 1.5.17, and where Delta Chat upstream takes a different road.</p></span></a></li>
@@ -69,7 +70,6 @@
   <li><a href="/news/v1-5-16.html"><span><h2>Velta 1.5.16: a computer shows a QR, the phone sends the profile<span class="news-arrow" aria-hidden="true"> →</span></h2><p class="news-meta"><time datetime="2026-12-18">18 December 2026</time> · <span class="news-tag">Release</span></p><p>A computer with no camera shows a QR code. The phone scans it and copies the profile across, then stays signed in. Chatmail core is 2.72.0, and a Kotlin preview installs beside the main app.</p></span></a></li>
   <li><a href="/news/astryx-concept.html"><span><h2>Astryx: a build-less design concept for Velta<span class="news-arrow" aria-hidden="true"> →</span></h2><p class="news-meta"><time datetime="2026-12-13">13 December 2026</time> · <span class="news-tag">Engineering</span></p><p>A full Velta interface concept — chat list, conversations, threads, settings, onboarding — as one build-less HTML file with no JavaScript and no dependencies, on the Astryx token system. Not a redesign promise: a working lab for interface ideas, now clickable at velta.cc/design/astryx.</p></span></a></li>
   <li><a href="/news/core-updates.html"><span><h2>Velta Core since 18 November: newest messages first, faster large chats<span class="news-arrow" aria-hidden="true"> →</span></h2><p class="news-meta"><time datetime="2026-12-11">11 December 2026</time> · <span class="news-tag">Engineering</span></p><p>Our patch series on the chatmail core grew from 200 to 271 operations. Newest messages sync first, large chats send faster, and there are new features and fixes. The updated velta.cc/core page lists them.</p></span></a></li>
-  <li><a href="/news/v1-5-15.html"><span><h2>Velta 1.5.15: tablets go two-pane, failed sends retry other relays, and the Android app catches up<span class="news-arrow" aria-hidden="true"> →</span></h2><p class="news-meta"><time datetime="2026-12-16">16 December 2026</time> · <span class="news-tag">Release</span></p><p>Tablets in portrait get the two-pane chat list, a failed message can retry on another relay right from the bubble, and the Kotlin app gains Send later, Velta Dash, link previews, and notification privacy.</p></span></a></li>
 </ul>
 <nav class="news-pager" aria-label="Older news" data-pages="5">
   <h2>Older news</h2>
@@ -113,6 +113,6 @@
   </div>
   <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
 </footer>
-  <script defer src="/js/site.js?v=9"></script>
+  <script defer src="/js/site.js?v=10"></script>
 </body>
 </html>

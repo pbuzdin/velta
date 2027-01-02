@@ -17,8 +17,9 @@ shipped here:
   describes the app.
 - **No required JavaScript.** Every page is a complete `.html` document
   that renders fully without JS. The only page script is `js/site.js`
-  (progressive enhancement: mirrors the news list onto the home page and
-  syncs the mobile browser-chrome color to the OS theme) — optional.
+  (progressive enhancement: mirrors the news list onto the home page,
+  updates `/version.txt`, `<velta-share>`, `<velta-news-pager>`, and the
+  `.perf` "Expand table" dialog button) — optional.
   Theming is pure `prefers-color-scheme`; there is no theme UI by choice.
   The CMS under `admin/` is a tool, not a page.
 - **Design provenance.** The look comes from a self-contained static
@@ -63,7 +64,7 @@ news/                            news index + posts (release notes, guide)
 _partials/                       nav.html, footer.html (chrome) + reusable blocks — source of truth
 css/velta.css                    the design (tokens, light/dark, layout) + generic content layer at the end
 fonts/                           self-hosted IBM Plex Sans + Newsreader (woff2)
-js/site.js                       news mirror — fills any empty .news-list (home, 404) (progressive enhancement)
+js/site.js                       progressive enhancement: news mirror, version.txt, velta-share, news pager, .perf Expand table dialog
 v-logo.svg beam-logo.svg favicon.svg
 admin/                           elena.js (vendored), backend-github.js (host adapter), admin.js (the CMS), admin.test.mjs
 cms/                             the CMS self-description: what it is + the four-operation backend contract
@@ -117,6 +118,11 @@ Consequences:
   so an over-wide table scrolls in place instead of stretching the page —
   but a phone still has to pan it. Prefer lists for host/option comparisons;
   keep tables to short cells, and put long code paths in `<pre>` blocks.
+- **Benchmark `.perf` tables** put `<table class="perf">` inside
+  `<div class="perf-scroll" tabindex="0">` (shared rules live in `css/velta.css`,
+  no per-post `<style>`). `js/site.js` injects an "Expand table" button on every
+  `.perf-scroll` holding a `table.perf`: opens the live node in a full-viewport
+  `<dialog>` with sticky column headers; Esc/Close restores it to its exact slot.
 - **Navigation speed comes from Speculation Rules, not JS routing.** Every
   page head (and the assembler template) carries a
   `<script type="speculationrules">` block that prerenders same-site links
