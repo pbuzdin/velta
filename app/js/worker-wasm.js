@@ -581,11 +581,20 @@ function runDirectBinaryCall(msgId, timeoutMs, maxBytes, label, invoke) {
     });
 }
 
+const BIN_LINE_ID_RE = /"id"\s*:\s*(-\d+)/;
+
 function handleBinaryLine(line) {
   if (pendingBinary.size === 0 || typeof line !== "string") return false;
+  // Cheap prefilter: fallback binary rpc ids are negative (< -1e9). Do not
+  // JSON.parse every core line while a binary call is pending; parse only
+  // lines naming a pending negative id, then confirm the outer id matches.
+  const m = BIN_LINE_ID_RE.exec(line);
+  if (!m) return false;
+  const candidateId = Number(m[1]);
+  if (!pendingBinary.has(candidateId)) return false;
   let obj;
   try { obj = JSON.parse(line); } catch { return false; }
-  if (!obj || obj.id === undefined || obj.id === null) return false;
+  if (!obj || obj.id !== candidateId) return false;
   const ent = pendingBinary.get(obj.id);
   if (!ent) return false;
   self.clearTimeout(ent.timer);
