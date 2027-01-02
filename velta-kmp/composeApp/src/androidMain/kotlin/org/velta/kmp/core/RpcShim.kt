@@ -40,8 +40,8 @@ object RpcShim {
     /** One Loop request line. 0 = queued, -1 = engine is not up. */
     external fun sendLoopLine(line: String): Int
 
-    /** Start the Dash engine. 1 = up, -1 = failed. No listening port. */
-    external fun startDash(accountsDir: String): Int
+    /** Start the Dash engine. 1 = up, -1 = failed. No listening port. [cacheDir] bounds staged attachment offers. */
+    external fun startDash(accountsDir: String, cacheDir: String): Int
 
     /** Stop the Dash engine. Idempotent; returns 0. */
     external fun stopDash(): Int
@@ -83,6 +83,31 @@ object RpcShim {
         if (available) unsealBlobToFile(src, dst) else false
     } catch (_: UnsatisfiedLinkError) {
         false
+    }
+
+    /**
+     * Stream unseal [src] directly into an OutputStream via native chunk loop
+     * (no intermediate disk file). False on failure, lock or missing symbol —
+     * caller deletes target document on false (pipe cannot be rolled back).
+     */
+    external fun unsealBlobToStream(src: String, out: java.io.OutputStream): Boolean
+
+    fun unsealStream(src: String, out: java.io.OutputStream): Boolean = try {
+        if (available) unsealBlobToStream(src, out) else false
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** Immediate host `velta-xfer` app-lock flag (blocks offers/unseal publish). */
+    external fun setAppLocked(locked: Boolean)
+
+    fun setAppLockedSafe(locked: Boolean) {
+        try {
+            if (available) setAppLocked(locked)
+        } catch (_: UnsatisfiedLinkError) {
+        }
     }
 
     @Volatile
@@ -260,12 +285,12 @@ object RpcShim {
     }
 
     /** One engine per process. A second call while it is up reuses it. */
-    fun startDashOnce(accountsDir: String): Int {
+    fun startDashOnce(accountsDir: String, cacheDir: String): Int {
         val seen = synchronized(this) {
             if (dashRunning) return 1
             dashGeneration
         }
-        val code = startDash(accountsDir)
+        val code = startDash(accountsDir, cacheDir)
         return synchronized(this) {
             if (code > 0 && dashGeneration == seen) {
                 dashRunning = true
