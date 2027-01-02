@@ -1017,7 +1017,8 @@ export class MockCore extends EventTarget {
 
   // Demo twin of rpc-core.searchMessages: substring filter over stored texts,
   // newest first, capped at `limit` per call.
-  async searchMessages(query, chatId = null, limit = 30) {
+  async searchMessages(query, chatId = null, limit = 30, { signal } = {}) {
+    if (signal?.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
     const q = query.trim().toLowerCase();
     if (q.length < 2) return [];
     const chats = chatId != null
