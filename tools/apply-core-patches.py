@@ -5145,10 +5145,34 @@ forged\\r\\n";
     dict(
         id="#683 msgs(chat_id,timestamp,id) index (migrations.rs)",
         file="core/src/sql/migrations.rs",
-        applied="msgs_velta_chat_ts_index",
-        anchor="    let new_version = sql\n        .get_raw_config_int(VERSION_CFG)\n",
-        where="before",
-        text="""    // Velta patch (#683, perf review #682): the parent-message lookup on
+        applied=r"""    // Velta patch (#683, perf review #682): the parent-message lookup on""",
+        anchor=r""",
+        )
+        .await?;
+    }
+
+    let new_version = sql
+        .get_raw_config_int(VERSION_CFG)
+        .await?
+        .unwrap_or_default();
+    if new_version != dbversion || !exists_before_update {
+        let created_db = if exists_before_update {
+            ""
+        } else {
+            "Created new database. "
+        };
+        info!(context, "{}Migration done from v{}.", created_db, dbversion);
+    }
+    info!(context, "Database version: v{new_version}.");
+
+    Ok(recode_avatar)""",
+        where=r"""replace""",
+        text=r""",
+        )
+        .await?;
+    }
+
+    // Velta patch (#683, perf review #682): the parent-message lookup on
     // send (chat::parent_query, ORDER BY timestamp DESC, id DESC LIMIT 1)
     // and the chat-list summaries otherwise build a temp B-tree over the
     // whole chat (only msgs_index2(chat_id) existed). IF NOT EXISTS on
@@ -5156,13 +5180,144 @@ forged\\r\\n";
     // numbering is untouched; the name avoids any future upstream
     // msgs_indexN collision.
     sql.execute(
-        "CREATE INDEX IF NOT EXISTS msgs_velta_chat_ts_index \\
+        "CREATE INDEX IF NOT EXISTS msgs_velta_chat_ts_index \
          ON msgs (chat_id, timestamp, id)",
         (),
     )
     .await?;
 
-""",
+    let new_version = sql
+        .get_raw_config_int(VERSION_CFG)
+        .await?
+        .unwrap_or_default();
+    if new_version != dbversion || !exists_before_update {
+        let created_db = if exists_before_update {
+            ""
+        } else {
+            "Created new database. "
+        };
+        info!(context, "{}Migration done from v{}.", created_db, dbversion);
+    }
+    info!(context, "Database version: v{new_version}.");
+
+    Ok(recode_avatar)
+}
+
+const SEARCH_BACKFILL_CHUNK: i64 = 1000;
+static SEARCH_BACKFILL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const SEARCH_IDX_TRIGGERS: &str = "
+DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
+DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
+DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
+CREATE TRIGGER msgs_velta_search_fts_ai AFTER INSERT ON msgs BEGIN
+    DELETE FROM msgs_velta_search_fts WHERE rowid = new.id;
+    INSERT INTO msgs_velta_search_fts(rowid, txt)
+    SELECT new.id, IFNULL(new.txt_normalized, new.txt) WHERE new.hidden=0;
+END;
+CREATE TRIGGER msgs_velta_search_fts_ad AFTER DELETE ON msgs BEGIN
+    DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER msgs_velta_search_fts_au
+AFTER UPDATE OF txt, txt_normalized, hidden ON msgs BEGIN
+    DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+    INSERT INTO msgs_velta_search_fts(rowid, txt)
+    SELECT new.id, IFNULL(new.txt_normalized, new.txt) WHERE new.hidden=0;
+END;";
+
+impl Context {
+    /// Spawn a background keyset-chunked backfill of the v2 search index.
+    /// Concurrent spawns serialize on a process-wide async mutex and re-check
+    /// the completion marker inside `backfill_search_index` after locking.
+    pub(crate) fn spawn_search_index_backfill(&self) {
+        let context = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = context.backfill_search_index().await {
+                if context.sql.is_open().await {
+                    // Log without emitting an EventType::Warning into context
+                    // events (background maintenance must not break event sinks).
+                    eprintln!("velta: search index backfill failed: {e:#}");
+                }
+            }
+        });
+    }
+
+    /// Runs keyset-paginated `INSERT OR REPLACE` backfill chunks, each in its
+    /// own short transaction, yielding between chunks so account open / UI
+    /// queries never wait on one giant write transaction. `contentless_delete=1`
+    /// makes `INSERT OR REPLACE` atomically replace any existing index entry for
+    /// that rowid, so retries and overlap with live triggers are idempotent.
+    /// Progress cursor saved per chunk; completion marker written atomically
+    /// with the final chunk. Never bumps `schema_version` (DML only).
+    pub(crate) async fn backfill_search_index(&self) -> Result<()> {
+        const DONE_KEY: &str = "velta_msgs_search_idx_v2";
+        const POS_KEY: &str = "velta_msgs_search_idx_v2_pos";
+        let _guard = SEARCH_BACKFILL_LOCK.lock().await;
+
+        let marker: Option<String> = self
+            .sql
+            .query_get_value("SELECT value FROM config WHERE keyname=?", (DONE_KEY,))
+            .await?;
+        if marker.as_deref() == Some("1") {
+            return Ok(());
+        }
+        let pos_str: Option<String> = self
+            .sql
+            .query_get_value("SELECT value FROM config WHERE keyname=?", (POS_KEY,))
+            .await?;
+        let mut last_id: i64 = pos_str.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+
+        loop {
+            if !self.sql.is_open().await {
+                return Ok(());
+            }
+            let (next_last, done): (i64, bool) = self
+                .sql
+                .transaction(|t| {
+                    t.execute(
+                        "INSERT OR REPLACE INTO msgs_velta_search_fts(rowid, txt)
+                         SELECT id, IFNULL(txt_normalized, txt) FROM msgs
+                         WHERE hidden=0 AND id > ?1 ORDER BY id LIMIT ?2",
+                        rusqlite::params![last_id, SEARCH_BACKFILL_CHUNK],
+                    )?;
+                    let next_last: i64 = t.query_row(
+                        "SELECT COALESCE(MAX(id), ?1) FROM (SELECT id FROM msgs WHERE hidden=0 AND id > ?1 ORDER BY id LIMIT ?2)",
+                        rusqlite::params![last_id, SEARCH_BACKFILL_CHUNK],
+                        |r| r.get(0),
+                    )?;
+                    // Count selected ids via cursor check: done when fewer than
+                    // CHUNK rows were present beyond last_id.
+                    let cnt: i64 = t.query_row(
+                        "SELECT COUNT(*) FROM (SELECT id FROM msgs WHERE hidden=0 AND id > ?1 ORDER BY id LIMIT ?2)",
+                        rusqlite::params![last_id, SEARCH_BACKFILL_CHUNK],
+                        |r| r.get(0),
+                    )?;
+                    let done = cnt < SEARCH_BACKFILL_CHUNK;
+                    if done {
+                        t.execute(
+                            "INSERT OR REPLACE INTO config(keyname, value) VALUES (?1, '1')",
+                            rusqlite::params![DONE_KEY],
+                        )?;
+                        t.execute(
+                            "DELETE FROM config WHERE keyname=?1",
+                            rusqlite::params![POS_KEY],
+                        )?;
+                    } else {
+                        t.execute(
+                            "INSERT OR REPLACE INTO config(keyname, value) VALUES (?1, ?2)",
+                            rusqlite::params![POS_KEY, next_last.to_string()],
+                        )?;
+                    }
+                    Ok((next_last, done))
+                })
+                .await?;
+            if done {
+                return Ok(());
+            }
+            last_id = next_last;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }""",
     ),
 
     # ---- #684 (#682 P3): get_first_unread_message_of_chat in one SQL query.
@@ -16110,14 +16265,12 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
     dict(
         id=r"""#1183 search_msgs substring index query path (context.rs)""",
         file=r"""core/src/context.rs""",
-        applied=r"""        // Velta patch (#1183): trigram FTS index inside SQLCipher accelerates
-""",
-        anchor=r"""        let str_like_in_text = format!("%{real_query}%");
+        applied=r"""        // Velta patch (#1183): trigram FTS index inside SQLCipher accelerates""",
+        anchor=r"""t = format!("%{real_query}%");
 
-        let list = if let Some(chat_id) = chat_id {
-""",
+        """,
         where='replace',
-        text=r"""        let str_like_in_text = format!("%{real_query}%");
+        text=r"""t = format!("%{real_query}%");
 
         // Velta patch (#1183): trigram FTS index inside SQLCipher accelerates
         // >=3-character literal substrings. Keep the exact LIKE predicate on
@@ -16126,175 +16279,202 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
         let use_substring_index =
             real_query.chars().count() >= 3 && !real_query.contains(['%', '_']);
         if use_substring_index {
-            let indexed = if let Some(chat_id) = chat_id {
-                self.sql
-                    .query_map_vec(
-                        "SELECT m.id AS id
-                     FROM msgs_velta_search_fts f
-                     JOIN msgs m ON m.id = f.rowid
-                     LEFT JOIN contacts ct
-                            ON m.from_id=ct.id
-                     WHERE f.txt LIKE ?
-                       AND m.chat_id=?
-                       AND m.hidden=0
-                       AND ct.blocked=0
-                       AND IFNULL(m.txt_normalized, m.txt) LIKE ?
-                     ORDER BY m.timestamp,m.id;",
-                        (str_like_in_text.clone(), chat_id, str_like_in_text.clone()),
-                        |row| {
-                            let msg_id: MsgId = row.get("id")?;
-                            Ok(msg_id)
-                        },
-                    )
-                    .await
+            // Use the index only once backfill completed: while backfilling
+            // (marker missing) serve exact legacy LIKE scan and spawn/resume
+            // background backfill, so partial indexes never drop matches.
+            let index_ready: Option<String> = self
+                .sql
+                .query_get_value(
+                    "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v2'",
+                    (),
+                )
+                .await
+                .ok()
+                .flatten();
+            if index_ready.as_deref() != Some("1") {
+                self.spawn_search_index_backfill();
             } else {
-                self.sql
-                    .query_map_vec(
-                        "SELECT m.id AS id
-                     FROM msgs_velta_search_fts f
-                     JOIN msgs m ON m.id = f.rowid
-                     LEFT JOIN contacts ct
-                            ON m.from_id=ct.id
-                     LEFT JOIN chats c
-                            ON m.chat_id=c.id
-                     WHERE f.txt LIKE ?
-                       AND m.chat_id>9
-                       AND m.hidden=0
-                       AND c.blocked!=1
-                       AND ct.blocked=0
-                       AND IFNULL(m.txt_normalized, m.txt) LIKE ?
-                     ORDER BY m.id DESC LIMIT 1000",
-                        (str_like_in_text.clone(), str_like_in_text.clone()),
-                        |row| {
-                            let msg_id: MsgId = row.get("id")?;
-                            Ok(msg_id)
-                        },
-                    )
-                    .await
-            };
-            if let Ok(list) = indexed {
-                return Ok(list);
+                // Contentless FTS has no materialized `txt` column: constrain
+                // via trigram index `MATCH` on an escaped phrase (`0:M` plan),
+                // never `f.txt LIKE` (which would compare NULL `f.txt`). Exact
+                // legacy `IFNULL(m.txt_normalized, m.txt) LIKE ?` on `m` below
+                // still filters every candidate row.
+                let match_phrase = format!("\"{}\"", real_query.replace('"', "\"\""));
+                let indexed = if let Some(chat_id) = chat_id {
+                    self.sql
+                        .query_map_vec(
+                            "SELECT m.id AS id
+                         FROM msgs_velta_search_fts f
+                         JOIN msgs m ON m.id = f.rowid
+                         LEFT JOIN contacts ct
+                                ON m.from_id=ct.id
+                         WHERE msgs_velta_search_fts MATCH ?
+                           AND m.chat_id=?
+                           AND m.hidden=0
+                           AND ct.blocked=0
+                           AND IFNULL(m.txt_normalized, m.txt) LIKE ?
+                         ORDER BY m.timestamp,m.id;",
+                            (match_phrase.clone(), chat_id, str_like_in_text.clone()),
+                            |row| {
+                                let msg_id: MsgId = row.get("id")?;
+                                Ok(msg_id)
+                            },
+                        )
+                        .await
+                } else {
+                    self.sql
+                        .query_map_vec(
+                            "SELECT m.id AS id
+                         FROM msgs_velta_search_fts f
+                         JOIN msgs m ON m.id = f.rowid
+                         LEFT JOIN contacts ct
+                                ON m.from_id=ct.id
+                         LEFT JOIN chats c
+                                ON m.chat_id=c.id
+                         WHERE msgs_velta_search_fts MATCH ?
+                           AND m.chat_id>9
+                           AND m.hidden=0
+                           AND c.blocked!=1
+                           AND ct.blocked=0
+                           AND IFNULL(m.txt_normalized, m.txt) LIKE ?
+                         ORDER BY m.id DESC LIMIT 1000",
+                            (match_phrase.clone(), str_like_in_text.clone()),
+                            |row| {
+                                let msg_id: MsgId = row.get("id")?;
+                                Ok(msg_id)
+                            },
+                        )
+                        .await
+                };
+                if let Ok(list) = indexed {
+                    return Ok(list);
+                }
             }
         }
 
-        let list = if let Some(chat_id) = chat_id {
-""",
+        """,
     ),
 
     dict(
         id=r"""#1183 search trigram FTS index DDL and backfill (migrations.rs)""",
         file=r"""core/src/sql/migrations.rs""",
-        applied=r"""    // Velta patch (#1183): trigram substring index for search_msgs inside the
-""",
-        anchor=r"""    let new_version = sql
-        .get_raw_config_int(VERSION_CFG)
-""",
-        where='before',
-        text=r"""    // Velta patch (#1183): trigram substring index for search_msgs inside the
-    // (SQLCipher-encrypted) database. No dbversion step, like #683 above.
-    // One-time transactional backfill guarded by a config marker AND presence
-    // of all FTS shadow tables (handles fresh, legacy, or partially copied
-    // databases; migrations also run after backup import).
+        applied=r"""    // Velta patch (#1183, contentless-delete v2): trigram FTS index with""",
+        anchor=r"""
+        })
+        .await?;
+    }
+
+    """,
+        where=r"""replace""",
+        text=r"""
+        })
+        .await?;
+    }
+
+    // Velta patch (#1183, contentless-delete v2): trigram FTS index with
+    // `content=''` and `contentless_delete=1` so message text is NOT duplicated
+    // in an FTS `_content` shadow table while `INSERT OR REPLACE` and `DELETE`
+    // by rowid replace/remove index terms cleanly (supported since SQLite 3.43).
+    // Only visible (`hidden=0`) rows are indexed; triggers keep the index in
+    // sync on INSERT/UPDATE/DELETE and hidden changes.
     //
-    // Only visible (hidden=0) messages are indexed: search_msgs filters
-    // hidden=0 anyway. The insert trigger drops any stale row for the id
-    // (INSERT OR REPLACE) and indexes only visible rows; the update trigger
-    // also fires on hidden changes, so a message that becomes visible is
-    // indexed and one that becomes hidden is removed. Databases built with the
-    // earlier triggers (which indexed hidden rows too) get the triggers
-    // replaced in place, without a backfill; leftover hidden rows in the index
-    // are harmless because every indexed query filters m.hidden=0.
+    // `migrations::run` (account open) runs ONLY fast DDL here — never a
+    // whole-table backfill transaction. Completion is tracked by config key
+    // `velta_msgs_search_idx_v2` = '1'; until then a throttled keyset-chunked
+    // background task backfills outside the open transaction, and `search_msgs`
+    // uses the legacy LIKE scan so partial indexes never serve queries.
     let search_idx_ready: Option<String> = sql
         .query_get_value(
-            "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v1'
-             AND (SELECT COUNT(*) FROM sqlite_master WHERE name IN (
-                 'msgs_velta_search_fts', 'msgs_velta_search_fts_content',
-                 'msgs_velta_search_fts_data', 'msgs_velta_search_fts_idx',
+            "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v2' AND value='1'
+             AND (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (
+                 'msgs_velta_search_fts', 'msgs_velta_search_fts_data', 'msgs_velta_search_fts_idx',
                  'msgs_velta_search_fts_docsize', 'msgs_velta_search_fts_config'
-             )) = 6",
+             )) = 5
+             AND (SELECT COUNT(*) FROM sqlite_master WHERE name='msgs_velta_search_fts_content') = 0
+             AND (SELECT COUNT(*) FROM sqlite_master WHERE type='table'
+                  AND name='msgs_velta_search_fts' AND instr(sql, 'contentless_delete') > 0) = 1",
             (),
         )
         .await?;
-    const SEARCH_IDX_TRIGGERS: &str = "
-        DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
-        DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
-        DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
-        CREATE TRIGGER msgs_velta_search_fts_ai AFTER INSERT ON msgs BEGIN
-            DELETE FROM msgs_velta_search_fts WHERE rowid = new.id;
-            INSERT INTO msgs_velta_search_fts(rowid, txt)
-            SELECT new.id, IFNULL(new.txt_normalized, new.txt) WHERE new.hidden=0;
-        END;
-        CREATE TRIGGER msgs_velta_search_fts_ad AFTER DELETE ON msgs BEGIN
-            DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
-        END;
-        CREATE TRIGGER msgs_velta_search_fts_au
-        AFTER UPDATE OF txt, txt_normalized, hidden ON msgs BEGIN
-            DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
-            INSERT INTO msgs_velta_search_fts(rowid, txt)
-            SELECT new.id, IFNULL(new.txt_normalized, new.txt) WHERE new.hidden=0;
-        END;";
     if search_idx_ready.as_deref() != Some("1") {
-        sql.transaction(|transaction| {
-            transaction.execute_batch(&format!(
-                "DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
-                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
-                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts_content;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts_data;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts_idx;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts_docsize;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts_config;
-                 CREATE VIRTUAL TABLE msgs_velta_search_fts
-                     USING fts5(txt, tokenize='trigram case_sensitive 0');
-                 {SEARCH_IDX_TRIGGERS}
-                 INSERT INTO msgs_velta_search_fts(rowid, txt)
-                     SELECT id, IFNULL(txt_normalized, txt) FROM msgs WHERE hidden=0;
-                 INSERT OR REPLACE INTO config(keyname, value)
-                     VALUES ('velta_msgs_search_idx_v1', '1');"
-            ))?;
-            Ok(())
-        })
-        .await?;
-    } else {
-        let triggers_current: Option<bool> = sql
+        let v2_schema_present: Option<bool> = sql
             .query_get_value(
-                "SELECT instr(sql, 'hidden') > 0 FROM sqlite_master
-                 WHERE type='trigger' AND name='msgs_velta_search_fts_au'",
+                "SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (
+                     'msgs_velta_search_fts', 'msgs_velta_search_fts_data', 'msgs_velta_search_fts_idx',
+                     'msgs_velta_search_fts_docsize', 'msgs_velta_search_fts_config'
+                 )) = 5
+                 AND (SELECT COUNT(*) FROM sqlite_master WHERE type='table'
+                      AND name='msgs_velta_search_fts' AND instr(sql, 'contentless_delete') > 0) = 1
+                 AND (SELECT COUNT(*) FROM sqlite_master WHERE name='msgs_velta_search_fts_content') = 0",
                 (),
             )
             .await?;
-        if triggers_current != Some(true) {
+        if v2_schema_present != Some(true) {
+            // Legacy v1 default-content table (`_content` shadow) or missing/
+            // partial schema: replace table + triggers with fast DDL only.
             sql.transaction(|transaction| {
-                transaction.execute_batch(SEARCH_IDX_TRIGGERS)?;
+                transaction.execute_batch(
+                    "DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
+                     DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
+                     DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts_content;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts_data;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts_idx;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts_docsize;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts_config;",
+                )?;
+                transaction.execute_batch(&format!(
+                    "CREATE VIRTUAL TABLE msgs_velta_search_fts
+                         USING fts5(txt, content='', contentless_delete=1, tokenize='trigram case_sensitive 0');
+                     {}
+                     DELETE FROM config WHERE keyname IN (
+                         'velta_msgs_search_idx_v1', 'velta_msgs_search_idx_v2', 'velta_msgs_search_idx_v2_pos'
+                     );",
+                    SEARCH_IDX_TRIGGERS
+                ))?;
                 Ok(())
             })
             .await?;
+        } else {
+            // Partial v2 backfill from an earlier open: keep table data, just
+            // ensure v2 hidden-aware triggers are installed.
+            let triggers_current: Option<bool> = sql
+                .query_get_value(
+                    "SELECT instr(sql, 'hidden') > 0 FROM sqlite_master
+                     WHERE type='trigger' AND name='msgs_velta_search_fts_au'",
+                    (),
+                )
+                .await?;
+            if triggers_current != Some(true) {
+                sql.transaction(|transaction| {
+                    transaction.execute_batch(SEARCH_IDX_TRIGGERS)?;
+                    Ok(())
+                })
+                .await?;
+            }
         }
+        context.spawn_search_index_backfill();
     }
     // The schema_version bump that makes every pooled connection reload its
     // schema after sql.import()'s VACUUM/sqlcipher_export now lives in
     // sql.import() itself, so normal opens do no schema_version write.
 
-""",
+    """,
     ),
 
     dict(
         id=r"""#1183 search substring index tests and 1M benchmark (context_tests.rs)""",
         file=r"""core/src/context/context_tests.rs""",
-        applied=r"""async fn reference_search_msgs(
-""",
-        anchor=r"""    let device_chat_id = ChatId::get_for_contact(&alice, ContactId::DEVICE).await?;
-    let res = alice.search_msgs(Some(device_chat_id), "foo").await?;
-    assert_eq!(res.len(), 1001);
+        applied=r"""async fn reference_search_msgs(""",
+        anchor=r"""rt_eq!(res.len(), 1001);
 
     Ok(())
 }
+
 """,
         where='replace',
-        text=r"""    let device_chat_id = ChatId::get_for_contact(&alice, ContactId::DEVICE).await?;
-    let res = alice.search_msgs(Some(device_chat_id), "foo").await?;
-    assert_eq!(res.len(), 1001);
+        text=r"""rt_eq!(res.len(), 1001);
 
     Ok(())
 }
@@ -16339,6 +16519,23 @@ async fn reference_search_msgs(
     }
 }
 
+/// Count of index entries returned by an FTS MATCH-only scan for `id`.
+/// On contentless FTS, MATCH reads only the index (never content table).
+async fn indexed_entry_count(t: &Context, match_term: &str, id: MsgId) -> Result<usize> {
+    let ids: Vec<MsgId> = t
+        .sql
+        .query_map_vec(
+            "SELECT rowid FROM msgs_velta_search_fts WHERE msgs_velta_search_fts MATCH ?",
+            (match_term,),
+            |row| {
+                let m: MsgId = row.get(0)?;
+                Ok(m)
+            },
+        )
+        .await?;
+    Ok(ids.into_iter().filter(|x| *x == id).count())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_search_msgs_substring_index_equivalence() -> Result<()> {
     let mut tcm = TestContextManager::new();
@@ -16361,6 +16558,8 @@ async fn test_search_msgs_substring_index_equivalence() -> Result<()> {
     for txt in texts {
         alice.send_text(chat_id, txt).await;
     }
+
+    alice.backfill_search_index().await?;
 
     let queries = [
         "RareSubstrXYZ",
@@ -16461,25 +16660,33 @@ async fn test_search_msgs_substring_index_equivalence() -> Result<()> {
         .await?;
     assert!(alice.search_msgs(None, "replaceword99").await?.is_empty());
 
-    // Backfill rebuild when marker is missing (legacy / imported DB).
-    alice
-        .sql
-        .execute("DELETE FROM msgs_velta_search_fts", ())
-        .await?;
+    // While completion marker is missing, search falls back to exact legacy
+    // scan; explicit backfill restores index and marker switches back to MATCH.
     alice
         .sql
         .execute(
-            "UPDATE config SET value='0' WHERE keyname='velta_msgs_search_idx_v1'",
+            "DELETE FROM config WHERE keyname='velta_msgs_search_idx_v2'",
             (),
         )
         .await?;
-    assert!(alice.search_msgs(None, "日本語").await?.is_empty());
-    alice.sql.run_migrations(&alice).await?;
     assert_eq!(
         alice.search_msgs(None, "日本語").await?,
         reference_search_msgs(&alice, None, "日本語").await?
     );
     assert!(!alice.search_msgs(None, "日本語").await?.is_empty());
+    alice.backfill_search_index().await?;
+    let marker_after: Option<String> = alice
+        .sql
+        .query_get_value(
+            "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v2'",
+            (),
+        )
+        .await?;
+    assert_eq!(marker_after.as_deref(), Some("1"));
+    assert_eq!(
+        alice.search_msgs(None, "日本語").await?,
+        reference_search_msgs(&alice, None, "日本語").await?
+    );
 
     // EXPLAIN QUERY PLAN drives from FTS index, not a full msgs scan.
     let plan: Vec<String> = alice
@@ -16489,14 +16696,15 @@ async fn test_search_msgs_substring_index_equivalence() -> Result<()> {
              SELECT m.id AS id
              FROM msgs_velta_search_fts f
              JOIN msgs m ON m.id = f.rowid
-             WHERE f.txt LIKE '%zzzzneedle%' AND m.chat_id>9
+             WHERE msgs_velta_search_fts MATCH ? AND m.chat_id>9
              ORDER BY m.id DESC LIMIT 1000",
-            (),
+            ("\"zzzzneedle\"",),
             |row| Ok(row.get(3)?),
         )
         .await?;
     let joined = plan.join("\n");
     assert!(joined.contains("VIRTUAL TABLE INDEX"), "plan: {joined}");
+    assert!(joined.contains("0:M"), "plan uses MATCH index: {joined}");
     assert!(joined.contains("INTEGER PRIMARY KEY"), "plan: {joined}");
     assert!(!joined.contains("SCAN m"), "plan: {joined}");
 
@@ -16586,10 +16794,11 @@ async fn test_search_msgs_substring_index_sqlcipher_at_rest_and_backup() -> Resu
     for r in concurrent {
         assert_eq!(r?.len(), 1);
     }
+    dst.backfill_search_index().await?;
     let fts_hits: i64 = dst
         .sql
         .query_get_value(
-            "SELECT COUNT(*) FROM msgs_velta_search_fts WHERE txt LIKE '%backupindexedneedle123%'",
+            "SELECT COUNT(*) FROM msgs_velta_search_fts WHERE msgs_velta_search_fts MATCH 'backupindexedneedle123'",
             (),
         )
         .await?
@@ -16631,6 +16840,7 @@ async fn bench_search_msgs_substring_index_1m() -> Result<()> {
             .await?;
     }
 
+    t.backfill_search_index().await?;
     // Baseline legacy SQL vs indexed search_msgs.
     let legacy_sql = "SELECT m.id AS id
          FROM msgs m
@@ -16705,6 +16915,7 @@ async fn bench_search_msgs_substring_index_1m() -> Result<()> {
     );
     Ok(())
 }
+
 """,
     ),
 
@@ -16736,15 +16947,19 @@ async fn bench_search_msgs_substring_index_1m() -> Result<()> {
         id=r"""#1183 search index startup perf tests (context_tests.rs)""",
         file=r"""core/src/context/context_tests.rs""",
         applied=r"""async fn test_search_index_schema_version_stable_on_reopen() -> Result<()> {""",
-        anchor=r"""::Displayname).await?,
-        Some("Alice 2".to_string())
+        anchor=r"""ce 2".to_string())
     );
 
     Ok(())
 }
 """,
-        where='after',
-        text=r"""
+        where=r"""replace""",
+        text=r"""ce 2".to_string())
+    );
+
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_search_index_schema_version_stable_on_reopen() -> Result<()> {
     let dir = tempdir()?;
@@ -16802,31 +17017,35 @@ async fn test_search_index_skips_hidden_and_tracks_hidden_changes() -> Result<()
         .sql
         .execute("UPDATE msgs SET hidden=1 WHERE id=?", (hidden,))
         .await?;
-
-    async fn indexed(alice: &Context, id: MsgId) -> Result<Option<i64>> {
-        alice
-            .sql
-            .query_get_value::<i64>(
-                "SELECT COUNT(*) FROM msgs_velta_search_fts WHERE rowid=?",
-                (id,),
-            )
-            .await
-    }
+    alice.backfill_search_index().await?;
 
     // Becoming hidden removes the row from the index (update trigger watches hidden).
-    assert_eq!(indexed(&alice, hidden).await?, Some(0));
+    assert_eq!(
+        indexed_entry_count(&alice, "hiddenfilterneedle", hidden).await?,
+        0
+    );
+    assert_eq!(
+        indexed_entry_count(&alice, "hiddenfilterneedle", visible).await?,
+        1
+    );
 
     // Backfill rebuild skips hidden rows.
     alice
         .sql
         .execute(
-            "UPDATE config SET value='0' WHERE keyname='velta_msgs_search_idx_v1'",
+            "DELETE FROM config WHERE keyname IN ('velta_msgs_search_idx_v2', 'velta_msgs_search_idx_v2_pos')",
             (),
         )
         .await?;
-    alice.sql.run_migrations(&alice).await?;
-    assert_eq!(indexed(&alice, visible).await?, Some(1));
-    assert_eq!(indexed(&alice, hidden).await?, Some(0));
+    alice.backfill_search_index().await?;
+    assert_eq!(
+        indexed_entry_count(&alice, "hiddenfilterneedle", visible).await?,
+        1
+    );
+    assert_eq!(
+        indexed_entry_count(&alice, "hiddenfilterneedle", hidden).await?,
+        0
+    );
     assert_eq!(
         alice.search_msgs(None, "hiddenfilterneedle").await?,
         vec![visible]
@@ -16849,7 +17068,10 @@ async fn test_search_index_skips_hidden_and_tracks_hidden_changes() -> Result<()
         )
         .await?
         .context("inserted row")?;
-    assert_eq!(indexed(&alice, inserted_hidden).await?, Some(0));
+    assert_eq!(
+        indexed_entry_count(&alice, "hiddenfilterneedle", inserted_hidden).await?,
+        0
+    );
 
     // INSERT OR REPLACE turning a visible row hidden drops it from the index.
     alice
@@ -16861,14 +17083,20 @@ async fn test_search_index_skips_hidden_and_tracks_hidden_changes() -> Result<()
             (visible,),
         )
         .await?;
-    assert_eq!(indexed(&alice, visible).await?, Some(0));
+    assert_eq!(
+        indexed_entry_count(&alice, "hiddenfilterneedle", visible).await?,
+        0
+    );
 
     // Becoming visible again indexes the row, and search finds it.
     alice
         .sql
         .execute("UPDATE msgs SET hidden=0 WHERE id=?", (hidden,))
         .await?;
-    assert_eq!(indexed(&alice, hidden).await?, Some(1));
+    assert_eq!(
+        indexed_entry_count(&alice, "hiddenfilterneedle", hidden).await?,
+        1
+    );
     assert_eq!(
         alice.search_msgs(None, "hiddenfilterneedle").await?,
         vec![hidden]
@@ -16885,32 +17113,31 @@ async fn test_search_index_skips_hidden_and_tracks_hidden_changes() -> Result<()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_search_index_upgrades_old_triggers_without_backfill() -> Result<()> {
+async fn test_search_index_v1_upgrade_to_contentless() -> Result<()> {
     let t = TestContext::new().await;
     let chat_id = crate::chat::create_group(&t, "UpgradeChat").await?;
-    t.sql
-        .execute(
-            "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param)
-             VALUES (?, 1, 1, 1, 10, 24, 'oldtriggerneedle body', 'old-trig@example.org', '')",
-            (chat_id,),
-        )
-        .await?;
-    // Simulate a DB created by the earlier #1183 code: triggers without hidden handling.
+    t.backfill_search_index().await?;
+
+    // Simulate a DB created by legacy v1 #1183: default-content FTS table with
+    // `_content` shadow table, `v1` marker and non-hidden triggers.
     t.sql
         .call_write(|conn| {
             conn.execute_batch(
-                "DROP TRIGGER msgs_velta_search_fts_ai;
-                 DROP TRIGGER msgs_velta_search_fts_ad;
-                 DROP TRIGGER msgs_velta_search_fts_au;
+                "DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
+                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
+                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts;
+                 DROP TABLE IF EXISTS msgs_velta_search_fts_content;
+                 CREATE VIRTUAL TABLE msgs_velta_search_fts
+                     USING fts5(txt, tokenize='trigram case_sensitive 0');
                  CREATE TRIGGER msgs_velta_search_fts_ai AFTER INSERT ON msgs BEGIN
-                     DELETE FROM msgs_velta_search_fts WHERE rowid = new.id;
                      INSERT INTO msgs_velta_search_fts(rowid, txt)
                      VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
                  END;
                  CREATE TRIGGER msgs_velta_search_fts_ad AFTER DELETE ON msgs BEGIN
                      DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
                  END;
-                 CREATE TRIGGER msgs_velta_search_fts_au AFTER UPDATE OF txt, txt_normalized ON msgs BEGIN
+                 CREATE TRIGGER msgs_velta_search_fts_au AFTER UPDATE OF txt ON msgs BEGIN
                      DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
                      INSERT INTO msgs_velta_search_fts(rowid, txt)
                      VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
@@ -16919,7 +17146,49 @@ async fn test_search_index_upgrades_old_triggers_without_backfill() -> Result<()
             Ok(())
         })
         .await?;
+    t.sql
+        .execute(
+            "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param)
+             VALUES (?, 1, 1, 1, 10, 24, 'oldtriggerneedle body', 'old-trig@example.org', '')",
+            (chat_id,),
+        )
+        .await?;
+    t.sql
+        .execute(
+            "INSERT OR REPLACE INTO config(keyname, value) VALUES ('velta_msgs_search_idx_v1', '1')",
+            (),
+        )
+        .await?;
+
+    // Migration swaps schema + triggers only (no inline backfill, no marker '1').
     t.sql.run_migrations(&t).await?;
+    let content_shadow: i64 = t
+        .sql
+        .query_get_value(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name='msgs_velta_search_fts_content'",
+            (),
+        )
+        .await?
+        .unwrap_or(1);
+    assert_eq!(
+        content_shadow, 0,
+        "v1 `_content` shadow table removed on upgrade"
+    );
+    let table_sql: Option<String> = t
+        .sql
+        .query_get_value(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='msgs_velta_search_fts'",
+            (),
+        )
+        .await?;
+    assert!(
+        table_sql.unwrap_or_default().contains("contentless_delete"),
+        "table is contentless-delete"
+    );
+    // Fallback still answers correctly before backfill.
+    assert_eq!(t.search_msgs(None, "oldtriggerneedle").await?.len(), 1);
+
+    t.backfill_search_index().await?;
     let au: Option<String> = t
         .sql
         .query_get_value(
@@ -16928,15 +17197,226 @@ async fn test_search_index_upgrades_old_triggers_without_backfill() -> Result<()
         )
         .await?;
     assert!(au.unwrap_or_default().contains("hidden"));
-    assert_eq!(t.search_msgs(None, "oldtriggerneedle").await?.len(), 1);
-    let marker: Option<String> = t
+    let v1_marker: Option<String> = t
         .sql
         .query_get_value(
             "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v1'",
             (),
         )
         .await?;
+    assert_eq!(v1_marker, None, "old v1 config marker cleaned up");
+    assert_eq!(t.search_msgs(None, "oldtriggerneedle").await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(deprecated)]
+async fn test_search_index_contentless_chunked_backfill_and_size() -> Result<()> {
+    // 1) Storage comparison on plain SQLCipher/rusqlite connections (no triggers
+    // or background tasks): v1 default-content vs v2 contentless-delete.
+    let dir = tempdir()?;
+    let base_path = dir.path().join("base.sqlite");
+    let base_pages = {
+        let c = rusqlite::Connection::open(&base_path)?;
+        c.execute_batch("CREATE TABLE msgs(id INTEGER PRIMARY KEY, txt TEXT, txt_normalized TEXT, hidden INTEGER DEFAULT 0);")?;
+        let tx = c.unchecked_transaction()?;
+        {
+            let mut st = tx
+                .prepare("INSERT INTO msgs(id, txt, txt_normalized, hidden) VALUES (?, ?, ?, 0)")?;
+            for i in 1..=20_000i64 {
+                let txt = format!(
+                    "Проверка сообщения номер {i}: разговор о планах, встречах, маршрутах и сроках поставки на следующую неделю."
+                );
+                let norm = crate::tools::normalize_text(&txt);
+                st.execute(rusqlite::params![i, txt, norm])?;
+            }
+        }
+        tx.commit()?;
+        c.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))?
+    };
+    let make_fts_pages = |name: &str, v1: bool| -> Result<i64> {
+        let p = dir.path().join(name);
+        std::fs::copy(&base_path, &p)?;
+        let c = rusqlite::Connection::open(&p)?;
+        if v1 {
+            c.execute_batch(
+                "CREATE VIRTUAL TABLE msgs_velta_search_fts USING fts5(txt, tokenize='trigram case_sensitive 0');
+                 INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     SELECT id, IFNULL(txt_normalized, txt) FROM msgs WHERE hidden=0;",
+            )?;
+            let shadows: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name GLOB 'msgs_velta_search_fts_*'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(shadows, 5, "v1 has 5 shadow tables including _content");
+        } else {
+            c.execute_batch(
+                "CREATE VIRTUAL TABLE msgs_velta_search_fts USING fts5(txt, content='', contentless_delete=1, tokenize='trigram case_sensitive 0');
+                 INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     SELECT id, IFNULL(txt_normalized, txt) FROM msgs WHERE hidden=0;",
+            )?;
+            let content_shadow: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='msgs_velta_search_fts_content'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(content_shadow, 0, "contentless v2 has NO _content table");
+            let shadows: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name GLOB 'msgs_velta_search_fts_*'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(shadows, 4, "v2 has only 4 index shadow tables");
+        }
+        Ok(c.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))?)
+    };
+    let pages_v1 = make_fts_pages("v1.sqlite", true)?;
+    let pages_v2 = make_fts_pages("v2.sqlite", false)?;
+    println!(
+        "FTS page counts for 20k msgs: base={base_pages}, v1={pages_v1} ({:.2}x), v2={pages_v2} ({:.2}x)",
+        pages_v1 as f64 / base_pages as f64,
+        pages_v2 as f64 / base_pages as f64
+    );
+    assert!(
+        pages_v2 < pages_v1,
+        "contentless v2 uses fewer pages than default-content v1: {pages_v2} < {pages_v1}"
+    );
+
+    // 2) Chunked backfill on real Context with > 2 chunks of rows.
+    let dir2 = tempdir()?;
+    let dbfile = dir2.path().join("ctx.sqlite");
+    let ctx = ContextBuilder::new(dbfile).with_id(9).build().await?;
+    assert!(ctx.open("chunk-pass".to_string()).await?);
+    let chat_id = crate::chat::create_group(&ctx, "ChunkChat").await?;
+    let total: i64 = 2 * 1_000 + 37;
+    ctx.sql
+        .transaction(|t| {
+            for i in 0..total {
+                let txt = if i == total - 5 {
+                    format!("最后特殊needle{i}尾部 text {i}")
+                } else {
+                    format!("chunked backfill row number {i} with enough words to index nicely")
+                };
+                t.execute(
+                    "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param)
+                     VALUES (?, 1, 1, ?, 10, 24, ?, ?, '')",
+                    rusqlite::params![chat_id, i, txt, format!("chunk-rfc-{i}@example.org")],
+                )?;
+            }
+            Ok(())
+        })
+        .await?;
+    ctx.sql
+        .execute(
+            "DELETE FROM config WHERE keyname='velta_msgs_search_idx_v2'",
+            (),
+        )
+        .await?;
+    ctx.sql
+        .execute(
+            "INSERT OR REPLACE INTO config(keyname, value) VALUES ('velta_msgs_search_idx_v2_pos', '5')",
+            (),
+        )
+        .await?;
+    ctx.sql.run_migrations(&ctx).await?;
+    let sv_before: i64 = ctx
+        .sql
+        .query_get_value("PRAGMA schema_version", ())
+        .await?
+        .unwrap_or(0);
+    ctx.backfill_search_index().await?;
+    let sv_after: i64 = ctx
+        .sql
+        .query_get_value("PRAGMA schema_version", ())
+        .await?
+        .unwrap_or(0);
+    assert_eq!(
+        sv_before, sv_after,
+        "chunked backfill DML must not bump schema_version"
+    );
+
+    let pos_left: Option<String> = ctx
+        .sql
+        .query_get_value(
+            "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v2_pos'",
+            (),
+        )
+        .await?;
+    assert_eq!(pos_left, None, "progress cursor cleared after completion");
+    let marker: Option<String> = ctx
+        .sql
+        .query_get_value(
+            "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v2'",
+            (),
+        )
+        .await?;
     assert_eq!(marker.as_deref(), Some("1"));
+    for q in ["number 2030", "needle", "最后特殊", "尾部"] {
+        assert_eq!(
+            ctx.search_msgs(Some(chat_id), q).await?,
+            reference_search_msgs(&ctx, Some(chat_id), q).await?,
+            "query {q}"
+        );
+    }
+    ctx.sql.close().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_search_index_non_ascii_and_special_match_equivalence() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+
+    let texts = [
+        "Привет Мир, как дела?",
+        "ПРИВЕТ друг",
+        "Größe Straße größe",
+        "foo-bar (baz): \"qux\" *star* [x]",
+        "Δ-Chat κρυφή λέξη",
+        "δ-chat κρυφή εδώ",
+        "日本語のテキスト部分一致",
+        "emoji 🚀 rocket sequence",
+        "double  space inner",
+    ];
+    for t in texts {
+        alice.send_text(chat_id, t).await;
+    }
+    alice.backfill_search_index().await?;
+
+    let queries = [
+        "привет",
+        "ПРИВЕТ",
+        "мир как",
+        "größe",
+        "GRÖSSE",
+        "straße",
+        "Δ-Chat",
+        "δ-chat",
+        "Δ-CHAT",
+        "κρυφή",
+        "κρυφή λέξ",
+        "日本語",
+        "🚀 roc",
+        "foo-bar",
+        "\"qux\"",
+        "*star*",
+        "baz):",
+        "double  space",
+        "space inn",
+    ];
+    for q in queries {
+        for cid in [None, Some(chat_id)] {
+            assert_eq!(
+                alice.search_msgs(cid, q).await?,
+                reference_search_msgs(&alice, cid, q).await?,
+                "query {q:?} chat {cid:?}"
+            );
+        }
+    }
+    assert!(!alice.search_msgs(Some(chat_id), "привет").await?.is_empty());
     Ok(())
 }
 """,
