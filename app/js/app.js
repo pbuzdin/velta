@@ -4861,34 +4861,43 @@ function bindChatHeadMenu() {
       : t("Nothing found.");
     // Core-backed fulltext search (FTS, all history — groups included).
     // P2P/local chats live in their own id space: filter loaded rows only.
-    const runSearch = async (q) => {
+    const runSearch = async (q, signal) => {
       if (q.length < 2) return [];
       if (p2p) {
         return chatView.items
           .filter(i => i.type === "msg" && i.msg.text?.toLowerCase().includes(q))
           .slice(-12).map(i => i.msg);
       }
-      return await core.searchMessages(q, chatId);
+      return await core.searchMessages(q, chatId, 30, { signal });
     };
     let timer = 0;
     let seq = 0;
+    let ctrl = null;
     const search = () => {
       clearTimeout(timer);
+      // Abort an in-flight search immediately on a new keystroke (#1214),
+      // not after the debounce, so stale requests do not overlap new ones.
+      ctrl?.abort();
+      ctrl = null;
       timer = setTimeout(async () => {
         const q = input.value.trim().toLowerCase();
         const mySeq = ++seq;
         results.replaceChildren();
         if (q.length < 2) { bar.removeAttribute("data-on"); return; }
         if (!p2p) bar.setAttribute("data-on", "");
+        const ac = new AbortController();
+        ctrl = ac;
         let hits = [];
         try {
-          hits = await runSearch(q);
+          hits = await runSearch(q, ac.signal);
         } catch (e) {
+          if (ac.signal.aborted || e?.name === "AbortError") return;
           if (mySeq !== seq) return; // a newer run owns the bar
           bar.removeAttribute("data-on");
           results.innerHTML = `<p style="color:var(--text-dim);font-size:14px;padding:8px 0">${escapeHtml(t("Search failed:"))} ${escapeHtml(String(e?.message || e))}</p>`;
           return;
         }
+        if (ac.signal.aborted) return;
         if (mySeq !== seq || !accountIsCurrent(epoch)) return;
         bar.removeAttribute("data-on");
         for (const m of hits) {
@@ -4903,7 +4912,16 @@ function bindChatHeadMenu() {
       }, 250);
     };
     input.addEventListener("input", search);
-    showModal({ title: "Search in chat", body: wrap });
+    showModal({
+      title: "Search in chat",
+      body: wrap,
+      onClose: () => {
+        seq++;
+        clearTimeout(timer);
+        ctrl?.abort();
+        ctrl = null;
+      },
+    });
     if (prefill) { input.value = prefill; search(); }
     setTimeout(() => input.focus(), 50);
   }

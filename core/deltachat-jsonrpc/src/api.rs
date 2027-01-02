@@ -1915,6 +1915,23 @@ impl CommandApi {
             .collect::<Vec<u32>>())
     }
 
+    // Velta patch (#1214): bounded newest-first search RPC for incremental UIs.
+    /// Returns at most `limit` (capped at 1000) newest matching message ids,
+    /// newest first, without materializing every match on the core side.
+    async fn search_messages_bounded(
+        &self,
+        account_id: u32,
+        query: String,
+        chat_id: Option<u32>,
+        limit: u32,
+    ) -> Result<Vec<u32>> {
+        let ctx = self.get_context(account_id).await?;
+        let messages = ctx
+            .search_msgs_bounded(chat_id.map(ChatId::new), &query, limit)
+            .await?;
+        Ok(messages.into_iter().map(|id| id.to_u32()).collect())
+    }
+
     async fn message_ids_to_search_results(
         &self,
         account_id: u32,
