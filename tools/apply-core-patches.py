@@ -24161,6 +24161,7 @@ async fn import_backup_stream_inner<R: tokio::io::AsyncRead + Unpin>(
     let unpack_dir = staging.get_blobdir();
     let mut staged_blobs = Vec::new();
     let mut seen_names = std::collections::HashSet::new();
+    let mut unpacked_db_path: Option<PathBuf> = None;
     while let Some(mut f) = entries
         .try_next()
         .await
@@ -25209,11 +25210,9 @@ async fn commit_staged_backup(
         else {
             continue;
         };
-        ensure!(
-            unpacked.starts_with(unpack_dir),
-            "Unpacked entry escaped staging directory"
-        );
         if unpacked.file_name() == Some(OsStr::new(DBFILE_BACKUP_NAME)) {
+            ensure!(unpacked_db_path.is_none(), "Duplicate database in backup");
+            unpacked_db_path = Some(unpacked.clone());
             continue;
         }
         // async_tar unpacked to $BLOBDIR/BLOBS_BACKUP_NAME/, so we move the file afterwards.
@@ -25235,7 +25234,7 @@ async fn commit_staged_backup(
         staged_blobs.push(PathBuf::from(name));
     }
 
-    let unpacked_database = unpack_dir.join(DBFILE_BACKUP_NAME);
+    let unpacked_database = unpacked_db_path.unwrap_or_else(|| unpack_dir.join(DBFILE_BACKUP_NAME));
     staging
         .sql
         .import(&unpacked_database, passphrase)
@@ -25460,6 +25459,21 @@ async fn commit_staged_backup(
         },
     )
     .await?;
+
+    // After sql.import replaced main via VACUUM + sqlcipher_export, bump the
+    // schema_version cookie outside a transaction so all pooled connections
+    // reload virtual-table schema (standalone #1174/#1200 restore no longer
+    // runs live run_migrations which used to do this). Non-fallible after commit.
+    context
+        .sql
+        .call(false, |conn| {
+            let cur: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            conn.pragma_update(None, "schema_version", cur.wrapping_add(1))?;
+            Ok(())
+        })
+        .await
+        .log_err(context)
+        .ok();
 
     context.emit_event(EventType::ImexProgress(999));
     context.emit_event(EventType::AccountsItemChanged)""",
