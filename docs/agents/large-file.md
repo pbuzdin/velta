@@ -68,8 +68,14 @@ new crates: rustls/webpki-roots/socks are ureq's own.
 
 - Android: content:// picks are copied to app storage first (big files
   double disk use briefly); progress modal on a phone.
-- The renderer encrypts on the main thread between awaits (UI stays
-  responsive per slice; a worker would be smoother for multi-GB files).
+- Slice encryption + frame JSON run in `app/js/lufi-worker.js` (pure codec in
+  `lufi-frame.js`, bundled standalone to `dist/js/lufi-worker.js` by
+  `scripts/build-tauri-frontend.mjs`). The page only reads slices by handle
+  (`lufi_read_slice`) and sends frames (`lufi_ws_send`), so multi-MB SJCL CCM
+  and JSON work never blocks the WebView main thread. One worker per upload;
+  it is terminated in `lufiUpload` `finally` (finish, cancel, or error), and
+  Cancel terminates it immediately via `signal`. Inline `encryptPartFrame`
+  runs only when no `Worker` global exists (node harness).
 - Receiving side has no special card yet: the link opens in the in-app
   browser, the Lufi page decrypts.
 

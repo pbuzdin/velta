@@ -1089,6 +1089,82 @@ async fn test_get_next_msgs() -> Result<()> {
     Ok(())
 }
 
+// Velta patch (#1214): bounded search limit/order/parity coverage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_search_msgs_bounded() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+    let other_chat = crate::chat::create_group(&alice, "OtherChat").await?;
+
+    alice
+        .sql
+        .transaction(|tx| {
+            for i in 0..40i64 {
+                let txt = format!("NEEDLE word ab row {i}");
+                tx.execute(
+                    "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param) VALUES (?, 1, 1, ?, 10, 24, ?, ?, '')",
+                    (chat_id, 1000 + i, &txt, format!("bnd-a-{i}@example.org")),
+                )?;
+            }
+            for i in 0..10i64 {
+                let txt = format!("unrelated tail {i}");
+                tx.execute(
+                    "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param) VALUES (?, 1, 1, ?, 10, 24, ?, ?, '')",
+                    (chat_id, 2000 + i, &txt, format!("bnd-tail-{i}@example.org")),
+                )?;
+            }
+            for i in 0..5i64 {
+                let txt = format!("needle other chat {i}");
+                tx.execute(
+                    "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param) VALUES (?, 1, 1, ?, 10, 24, ?, ?, '')",
+                    (other_chat, 5000 + i, &txt, format!("bnd-o-{i}@example.org")),
+                )?;
+            }
+            Ok(())
+        })
+        .await?;
+
+    for q in ["needle", "ab", "  NEEDLE  ", "10%"] {
+        for cid in [None, Some(chat_id)] {
+            let full = alice.search_msgs(cid, q).await?;
+            for want_limit in [1usize, 7, 50] {
+                let want: Vec<MsgId> = if cid.is_some() {
+                    full.iter().rev().take(want_limit).copied().collect()
+                } else {
+                    full.iter().take(want_limit).copied().collect()
+                };
+                let got = alice.search_msgs_bounded(cid, q, want_limit as u32).await?;
+                assert_eq!(got, want, "query {q:?} chat {cid:?} limit {want_limit}");
+            }
+        }
+    }
+
+    assert_eq!(
+        alice
+            .search_msgs_bounded(Some(chat_id), "ab", 7)
+            .await?
+            .len(),
+        7
+    );
+    assert_eq!(
+        alice
+            .search_msgs_bounded(Some(chat_id), "needle", 0)
+            .await?,
+        Vec::<MsgId>::new()
+    );
+    assert!(
+        alice
+            .search_msgs_bounded(Some(chat_id), "missing-zzz", 10)
+            .await?
+            .is_empty()
+    );
+    let capped = alice.search_msgs_bounded(None, "needle", 5000).await?;
+    assert_eq!(capped.len(), 45);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_cache_is_cleared_when_io_is_started() -> Result<()> {
     let alice = TestContext::new_alice().await;

@@ -6648,6 +6648,58 @@ async fn test_unpromoted_group_start_message() -> Result<()> {
 ///
 /// With RFC 9788 header protection all outer headers should be ignored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_find_chats_by_refs_batch() -> Result<()> {
+    let alice = TestContext::new().await;
+    let g1 = create_group(&alice, "Batch group one").await?;
+    let g2 = create_group(&alice, "Batch group two").await?;
+    let g_dup = create_group(&alice, "Batch group dup").await?;
+    for (g, grpid) in [
+        (g1, "grp-batch-1"),
+        (g2, "grp-batch-2"),
+        (g_dup, "grp-batch-1"),
+    ] {
+        alice
+            .sql
+            .execute("UPDATE chats SET grpid=? WHERE id=?", (grpid, g))
+            .await?;
+    }
+    let h1 = chat_ref_hex("grp-batch-1").unwrap();
+    let h2 = chat_ref_hex("grp-batch-2").unwrap();
+
+    let refs = vec![
+        format!("#C{}", h1.to_uppercase()),
+        h2.clone(),
+        h1.clone(),
+        "deadbeef".to_string(),
+        "#V57f4222d".to_string(),
+    ];
+    let got = find_chats_by_refs(&alice, &refs).await?;
+    assert_eq!(got.len(), 2);
+    assert_eq!(got.get(&h1), Some(&g1));
+    assert_eq!(got.get(&h2), Some(&g2));
+
+    assert!(find_chats_by_refs(&alice, &[]).await?.is_empty());
+    assert!(
+        find_chats_by_refs(&alice, &["bad".to_string()])
+            .await?
+            .is_empty()
+    );
+    assert_eq!(find_chat_by_ref(&alice, &h1).await?, Some(g1));
+
+    alice
+        .sql
+        .execute("UPDATE chats SET blocked=1 WHERE id=?", (g2,))
+        .await?;
+    let got2 = find_chats_by_refs(&alice, &refs).await?;
+    assert_eq!(got2.len(), 1);
+    assert!(
+        !got2.contains_key(&h2),
+        "blocked groups excluded from batch"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_broadcast_message_replaced_to() -> Result<()> {
     let mut tcm = TestContextManager::new();
     let alice = &tcm.alice().await;
@@ -7107,5 +7159,87 @@ async fn test_velta_group_chat_ref() -> Result<()> {
         .await?;
     assert_eq!(get_chat_ref(&bob, b_grp).await?, None);
     assert_eq!(find_chat_by_ref(&bob, "#C57f4222d").await?, None);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_chat_storage_bytes_single_query_parity() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+    let other_chat = create_group(&alice, "other storage chat").await?;
+    let blobdir = alice.get_blobdir();
+
+    tokio::fs::write(blobdir.join("store_a.bin"), vec![1u8; 120]).await?;
+    tokio::fs::write(blobdir.join("store_b.bin"), vec![2u8; 50]).await?;
+    tokio::fs::write(blobdir.join("store_c.bin"), vec![3u8; 80]).await?;
+    tokio::fs::write(blobdir.join("store_d.bin"), vec![4u8; 33]).await?;
+    tokio::fs::write(blobdir.join("store_hidden.bin"), vec![5u8; 500]).await?;
+
+    let mut announced_b = "f=$BLOBDIR/store_b.bin".parse::<Params>()?;
+    announced_b.set(Param::PostMessageFileBytes, "777");
+    let mut done_c = "f=$BLOBDIR/store_c.bin".parse::<Params>()?;
+    done_c.set(Param::PostMessageFileBytes, "999");
+    let done_ds = i64::from(DownloadState::Done as u32);
+    let avail_ds = i64::from(DownloadState::Available as u32);
+
+    let rows = [
+        (chat_id, 0, done_ds, "f=$BLOBDIR/store_a.bin".to_string()),
+        (chat_id, 0, done_ds, "f=$BLOBDIR/missing.bin".to_string()),
+        (chat_id, 0, avail_ds, announced_b.to_string()),
+        (chat_id, 0, done_ds, done_c.to_string()),
+        (chat_id, 0, avail_ds, "9=456".to_string()),
+        (chat_id, 0, avail_ds, "f=$BLOBDIR/store_d.bin".to_string()),
+        (
+            chat_id,
+            1,
+            done_ds,
+            "f=$BLOBDIR/store_hidden.bin".to_string(),
+        ),
+        (
+            other_chat,
+            0,
+            done_ds,
+            "f=$BLOBDIR/store_hidden.bin".to_string(),
+        ),
+        (chat_id, 0, done_ds, "garbage-no-equals".to_string()),
+        (chat_id, 0, done_ds, "k=text-only".to_string()),
+        (chat_id, 0, done_ds, "f=not-a-blobdir/path.bin".to_string()),
+    ];
+    for (cid, hidden, ds, param) in rows {
+        alice
+            .sql
+            .execute(
+                "INSERT INTO msgs (chat_id, timestamp, hidden, state, download_state, param) \
+                 VALUES (?1, 1700000000, ?2, 10, ?3, ?4)",
+                (cid, hidden, ds, param),
+            )
+            .await?;
+    }
+
+    // Reference: the previous per-message Message::load_from_db + get_filebytes loop.
+    let ids: Vec<MsgId> = alice
+        .sql
+        .query_map_vec(
+            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0",
+            (chat_id,),
+            |row| Ok(row.get(0)?),
+        )
+        .await?;
+    let mut reference: u64 = 0;
+    for id in ids {
+        let Ok(msg) = Message::load_from_db(&alice, id).await else {
+            continue;
+        };
+        if let Ok(Some(bytes)) = msg.get_filebytes(&alice).await {
+            reference = reference.saturating_add(bytes);
+        }
+    }
+
+    let fast = get_chat_storage_bytes(&alice, chat_id).await?;
+    assert_eq!(fast, reference);
+    assert_eq!(fast, 120 + 777 + 80 + 456 + 33);
+    assert_eq!(get_chat_storage_bytes(&alice, other_chat).await?, 500);
     Ok(())
 }

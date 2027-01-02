@@ -47,7 +47,7 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
     val raw: RpcClient get() = client
 
     private var historyPageMissing = false
-    private var chatlistPageMissing = false
+    private var chatlistAllMissing = false
 
     suspend fun systemInfo(): JsonObject =
         client.call("get_system_info").let { it as? JsonObject } ?: JsonObject(emptyMap())
@@ -352,6 +352,8 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
             if (t.message?.contains("unknown key", ignoreCase = true) != true) throw t
         }
         setConfig(accountId, SEND_TRANSPORT_KEY, addr)
+        // Unpause pinned sender so pool/pause cannot keep it disabled (#1110).
+        runCatching { setTransportEnabled(accountId, addr, true) }
     }
 
     /** Pause or resume one relay (core patch #189). */
@@ -944,16 +946,17 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
     }
 
     /**
-     * #799. Ordered ids plus first-screen items in one call, then missing
-     * rows in one batched `get_chatlist_items_by_entries` call. Null when this
-     * core has no `get_chatlist_page` (callers use [chatlistEntries] +
-     * [chatlistItems]). A real RPC error still throws. Core chatlist order.
+     * Full ordered chatlist with all rows hydrated in ONE `get_chatlist_all`
+     * call — no 50-item page pre-call plus an eager `missing` second round trip.
+     * Null when this core has no `get_chatlist_all` (callers fall back to
+     * [chatlistEntries] + one batched [chatlistItems]). A real RPC error still
+     * throws. Core chatlist order.
      */
-    suspend fun chatlistPage(accountId: Long, listFlags: Int? = null): List<ChatListItem>? {
-        if (chatlistPageMissing) return null
+    suspend fun chatlistAll(accountId: Long, listFlags: Int? = null): List<ChatListItem>? {
+        if (chatlistAllMissing) return null
         val result = try {
             client.call(
-                "get_chatlist_page",
+                "get_chatlist_all",
                 RpcClient.params(
                     RpcClient.param(accountId),
                     if (listFlags != null) RpcClient.param(listFlags) else RpcClient.nullParam(),
@@ -963,29 +966,19 @@ class VeltaCore(private val client: RpcClient) : AutoCloseable, CallCore {
             )
         } catch (e: RpcException) {
             if (!isMissingMethod(e)) throw e
-            chatlistPageMissing = true
+            chatlistAllMissing = true
             return null
         }
         val obj = result as? JsonObject ?: return emptyList()
         val ids = (obj["ids"] as? JsonArray)?.mapNotNull {
             (it as? JsonPrimitive)?.content?.toLongOrNull()
         } ?: emptyList()
-        val items = obj["items"] as? JsonObject ?: return emptyList()
+        val items = obj["items"] as? JsonObject
         val byId = HashMap<Long, ChatListItem>()
-        val missing = ArrayList<Long>()
         for (id in ids) {
             val key = id.toString()
-            if (!items.containsKey(key)) {
-                missing.add(id)
-            } else {
-                val value = items[key]
-                if (value != null) decodeChatListItem(key, value)?.let { byId[id] = it }
-            }
-        }
-        if (missing.isNotEmpty()) {
-            for (item in chatlistItems(accountId, missing)) {
-                byId[item.id] = item
-            }
+            val value = items?.get(key)
+            if (value != null) decodeChatListItem(key, value)?.let { byId[id] = it }
         }
         return ids.mapNotNull { byId[it] }
     }

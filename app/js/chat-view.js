@@ -2595,10 +2595,17 @@ export class ChatView {
       return sorted;
     }
     const newItems = this._annotateMessages(sorted, null);
-    const merged = [...this.items, ...newItems];
-    const msgItems = merged.filter(i => i.type === "msg").sort((a, b) => cmpMsgChrono(a.msg, b.msg));
-    let mi = 0;
-    for (let i = 0; i < merged.length; i++) if (merged[i].type === "msg") merged[i] = msgItems[mi++];
+    // Linear merge of two already-ordered sequences instead of concatenating
+    // and re-sorting the whole window (O(N) merge, not O(N log N) per late batch).
+    const merged = new Array(this.items.length + newItems.length);
+    let i = 0, j = 0, k = 0;
+    while (i < this.items.length && j < newItems.length) {
+      const a = this.items[i], b = newItems[j];
+      const takeOld = a.type !== "msg" || (b.type === "msg" && cmpMsgChrono(a.msg, b.msg) <= 0);
+      merged[k++] = takeOld ? this.items[i++] : newItems[j++];
+    }
+    while (i < this.items.length) merged[k++] = this.items[i++];
+    while (j < newItems.length) merged[k++] = newItems[j++];
     let lastDay = null;
     for (const it of merged) {
       if (it.type !== "msg") continue;
@@ -4905,17 +4912,36 @@ export class ChatView {
     document.getElementById("composer-input").focus();
   }
 
-  _setEdit(item) {
+  async _setEdit(item) {
     if (!this._isCurrent() || this.msgIndex.get(item.msg.id) !== item) return;
     // A staged attachment would make _send() post new media instead of the
     // edit; caption edits keep the ORIGINAL attachment (core edits text only).
     if (this.pendingMedia || !canEditMsg(item.msg, this.chat)) return;
+    let full = null;
+    if (item.msg.textTruncated) {
+      // Fetch full DB text on demand — never prefill the [...] preview.
+      const token = (this._editPrefillToken || 0) + 1;
+      this._editPrefillToken = token;
+      const session = this._session;
+      try {
+        full = typeof this.core.getMessageFullText === "function"
+          ? await this.core.getMessageFullText(item.msg.id)
+          : null;
+      } catch {
+        full = null;
+      }
+      if (token !== this._editPrefillToken || !this._isCurrent(session) || this.msgIndex.get(item.msg.id) !== item || this.pendingMedia) return;
+      if (typeof full !== "string" || !full) {
+        toast(t("Couldn't load."));
+        return;
+      }
+    }
     this.replyTo = null;
     this.replyFragment = null;
     this.editingMsg = item.msg;
     this._renderReplyPreview();
     const input = document.getElementById("composer-input");
-    input.value = editPrefillText(item.msg);
+    input.value = editPrefillText(item.msg, full);
     input.dispatchEvent(new Event("input", { bubbles: true })); // regrow textarea
     input.focus();
   }
@@ -7603,12 +7629,19 @@ export class ChatView {
     return this._jumpToMessage(Number(id));
   }
 
+  invalidateChatRefs() {
+    this._chatRefResolver?.clear();
+  }
+
   _chatRefs() {
     if (!this._chatRefResolver) {
       this._chatRefResolver = createChatRefResolver({
         findChatByRef: (ref) => typeof this.core.findChatByRef === "function" ? this.core.findChatByRef(ref) : null,
+        findChatsByRefs: typeof this.core.findChatsByRefs === "function" ? (refs) => this.core.findChatsByRefs(refs) : undefined,
         getChat: (id) => typeof this.core.getChat === "function" ? this.core.getChat(id) : null,
         resolveAvatar: (u) => fileUrl(u),
+        negativeMs: 300000,
+        maxItems: 512,
       });
     }
     return this._chatRefResolver;

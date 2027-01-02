@@ -47,6 +47,16 @@ impl Message {
         }
     }
 
+    /// Full DB plain text for on-demand Edit prefill (`get_message_full_text`):
+    /// `Some` for any non-HTML-modified message, `None` for `mime_modified`.
+    pub fn editable_full_text(&self) -> Option<&str> {
+        if self.mime_modified {
+            None
+        } else {
+            Some(self.text.as_str())
+        }
+    }
+
     /// Set HTML part of a message that is about to be sent.
     /// The HTML-part is written to the database before sending and
     /// used as the `text/html` part in the MIME-structure.
@@ -704,6 +714,7 @@ test some special html-characters as &lt; &gt; and &amp; but also &quot; and &#x
         assert!(m0.has_html());
         assert_eq!(m0.text, long_txt);
         assert_eq!(m0.untruncated_plain_text(), Some(m0.text.as_str()));
+        assert_eq!(m0.editable_full_text(), Some(m0.text.as_str()));
 
         let new_txt = format!("edited: {long_txt}");
         chat::send_edit_request(alice, m0.id, new_txt.clone()).await?;
@@ -712,6 +723,7 @@ test some special html-characters as &lt; &gt; and &amp; but also &quot; and &#x
         assert!(m1.is_edited());
         assert!(!m1.has_html());
         assert!(m1.untruncated_plain_text().is_none());
+        assert_eq!(m1.editable_full_text(), Some(m1.text.as_str()));
 
         let sent2 = alice.pop_sent_msg().await;
         let bob_m0 = bob.recv_msg(&sent1).await;
@@ -727,6 +739,7 @@ test some special html-characters as &lt; &gt; and &amp; but also &quot; and &#x
         let mut html_msg = Message::new_text("plain".to_string());
         html_msg.set_html(Some("<b>html</b>".to_string()));
         assert!(html_msg.untruncated_plain_text().is_none());
+        assert_eq!(html_msg.editable_full_text(), None);
         Ok(())
     }
 

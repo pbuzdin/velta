@@ -3038,24 +3038,50 @@ pub async fn get_chat_message_index(
 /// be read is skipped, as `get_messages` reports it as a loading error and
 /// callers drop it.
 pub async fn get_chat_storage_bytes(context: &Context, chat_id: ChatId) -> Result<u64> {
-    let ids: Vec<MsgId> = context
+    // Velta #1011 perf: one filtered query instead of N Message::load_from_db
+    // round trips; blob opens run together off the async executor thread.
+    let rows: Vec<(String, DownloadState)> = context
         .sql
         .query_map_vec(
-            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0",
-            (chat_id,),
-            |row| Ok(row.get(0)?),
+            "SELECT param, download_state FROM msgs \
+             WHERE chat_id=?1 AND hidden=0 \
+             AND (substr(param, 1, 2)=?2 OR instr(param, ?3)>0 \
+                  OR substr(param, 1, 2)=?4 OR instr(param, ?5)>0)",
+            (chat_id, "f=", "\nf=", "9=", "\n9="),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .await?;
-    let mut total: u64 = 0;
-    for msg_id in ids {
-        let Ok(message) = Message::load_from_db(context, msg_id).await else {
+    let mut announced_total: u64 = 0;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for (raw_param, download_state) in rows {
+        let Ok(param) = raw_param.parse::<Params>() else {
             continue;
         };
-        if let Ok(Some(bytes)) = message.get_filebytes(context).await {
-            total = total.saturating_add(bytes);
+        if download_state != DownloadState::Done
+            && let Some(file_size) = param
+                .get(Param::PostMessageFileBytes)
+                .and_then(|s| s.parse::<u64>().ok())
+        {
+            announced_total = announced_total.saturating_add(file_size);
+            continue;
+        }
+        if let Ok(Some(path)) = param.get_file_path(context) {
+            paths.push(path);
         }
     }
-    Ok(total)
+    let ctx_b = context.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut total = announced_total;
+        for path in paths {
+            let path_abs = get_abs_path(&ctx_b, &path);
+            if let Ok(blob) = crate::blob::open_blob(&ctx_b, &path_abs) {
+                total = total.saturating_add(blob.len());
+            }
+        }
+        total
+    })
+    .await
+    .map_err(Into::into)
 }
 
 /// One visible-message window in `(timestamp, id)` order (#799).
@@ -5592,9 +5618,26 @@ pub async fn get_chat_ref(context: &Context, chat_id: ChatId) -> Result<Option<S
 /// `grpid` hashes to `ref_hex`, or `None`. Group refs are account-wide, not
 /// chat-scoped. On the rare 32-bit collision the oldest group (lowest id) wins.
 pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option<ChatId>> {
-    let Some(want) = normalize_chat_ref(ref_hex) else {
-        return Ok(None);
-    };
+    let refs = [ref_hex.to_string()];
+    Ok(find_chats_by_refs(context, &refs)
+        .await?
+        .into_values()
+        .next())
+}
+
+/// Batch `find_chat_by_ref`: resolves many refs with ONE group query and ONE
+/// SHA-256 per distinct group `grpid` instead of scanning and hashing per ref.
+/// Map keys are normalized lowercase 8-hex strings; invalid inputs and misses
+/// are omitted. Invalid/empty input runs no SQL. Oldest id wins on hash collision.
+pub async fn find_chats_by_refs(
+    context: &Context,
+    refs: &[String],
+) -> Result<std::collections::HashMap<String, ChatId>> {
+    let want: std::collections::HashSet<String> =
+        refs.iter().filter_map(|r| normalize_chat_ref(r)).collect();
+    if want.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
     let rows: Vec<(ChatId, String)> = context
         .sql
         .query_map_vec(
@@ -5605,10 +5648,16 @@ pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .await?;
-    Ok(rows
+    let mut by_hash: std::collections::HashMap<String, ChatId> = std::collections::HashMap::new();
+    for (id, grpid) in rows {
+        if let Some(h) = chat_ref_hex(&grpid) {
+            by_hash.entry(h).or_insert(id);
+        }
+    }
+    Ok(want
         .into_iter()
-        .find(|(_, grpid)| chat_ref_hex(grpid).as_deref() == Some(want.as_str()))
-        .map(|(id, _)| id))
+        .filter_map(|h| by_hash.get(&h).copied().map(|id| (h, id)))
+        .collect())
 }
 
 #[cfg(test)]

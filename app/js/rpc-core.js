@@ -478,6 +478,15 @@ export class JsonRpcCore extends EventTarget {
   }
 
   _callWithTimeout(timeoutMs, method, ...params) {
+    return this._callWithSignal(timeoutMs, method, params, null);
+  }
+
+  // signal (optional): aborts only our local waiter (pending entry removed,
+  // response id unregistered so a late answer is ignored). Unlike timeout,
+  // an abort never moves the call to _timedOut and never touches _callEventPoll
+  // entries (Refs #25, #176).
+  _callWithSignal(timeoutMs, method, params, signal) {
+    if (signal?.aborted) return Promise.reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
     const id = nextId++;
     const line = JSON.stringify({ jsonrpc: "2.0", id, method, params });
     const started = Date.now();
@@ -486,13 +495,26 @@ export class JsonRpcCore extends EventTarget {
       // "rpc slow: METHOD took N ms"; one that times out is remembered so
       // its late answer logs "rpc late: METHOD answered after N ms" (a
       // stalled core) — no late line means the answer was lost.
+      let timer = 0;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
       const done = () => {
+        cleanup();
         const ms = Date.now() - started;
         this._perfRecord(method, ms);
         if (ms >= this.slowRpcMs) this._rpcLog(`rpc slow: ${method} took ${ms} ms`);
       };
       const resolve = v => { done(); resolve0(v); };
       const reject = e => { done(); reject0(e); };
+      const onAbort = () => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        cleanup();
+        reject0(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(id, { resolve, reject, method, started });
       try {
         const result = this.transport.send(line);
@@ -510,13 +532,15 @@ export class JsonRpcCore extends EventTarget {
         reject(e);
         return;
       }
-      setTimeout(() => {
+      if (signal?.aborted) { onAbort(); return; }
+      timer = setTimeout(() => {
         if (this.pending.has(id)) {
           this.pending.delete(id);
           this._timedOut.set(id, { method, started });
           this._perfRecord(method, Date.now() - started);
           if (this._timedOut.size > 200) this._timedOut.delete(this._timedOut.keys().next().value);
           this._rpcLog(`rpc timeout: ${method} after ${Date.now() - started} ms (${this.pending.size} still pending${this._inFlightSummary()})`);
+          cleanup();
           reject0(new Error("rpc timeout: " + method));
         }
       }, timeoutMs);
@@ -1104,9 +1128,9 @@ export class JsonRpcCore extends EventTarget {
       // Core has_html(): mime_modified (HTML/original stored) or display-truncated
       // plain text (truncated_text preview). False on forwarded copies.
       hasHtml: !!m.hasHtml,
-      // #1095: full plain text only when plain text was display-truncated (edit
-      // prefill); null otherwise so normal messages never duplicate text.
-      fullText: typeof m.fullText === "string" ? m.fullText : null,
+      // #1095: display-truncated plain text marker; full DB text is fetched on
+      // demand via getMessageFullText only when Edit is tapped.
+      textTruncated: m.textTruncated === true,
       // Core-reported pixel size of images (0 when unknown) — the chat view
       // uses these to reserve the exact image box before the file decodes.
       dimensionsWidth: m.dimensionsWidth > 0 ? m.dimensionsWidth : null,
@@ -1445,6 +1469,9 @@ export class JsonRpcCore extends EventTarget {
       if (!isUnknownConfigKey(err)) throw err;
     }
     await this._call("set_config", accountId, SEND_TRANSPORT_KEY, addr);
+    // Unpause the chosen relay in core so a pool/pause disable cannot keep it
+    // off while UI shows it as sender. Best effort on older cores.
+    try { await this.setTransportEnabled(addr, true); } catch { /* old core */ }
   }
 
   // Removes the relay immediately (core 2.60.0+). The core refuses only to
@@ -1783,61 +1810,52 @@ export class JsonRpcCore extends EventTarget {
   }
 
   async getChatList({ query = "", archived = false } = {}, accountId = this.accountId) {
-    // #799: get_chatlist_page returns ordered ids plus first-screen items
-    // (older cores hydrate all items); _chatListPage batch-loads any missing
-    // rows via get_chatlist_items_by_entries. Incremental refresh stays on
-    // getChatListIds + getChatListItems. A null answer is an old mock, not a
-    // missing method. Method-not-found sticks.
-    if (!this._noChatListPage) {
-      const page = await this._chatListPage({ query, archived }, accountId);
-      if (page) return page;
+    // Full-list consumers hydrate all rows in ONE get_chatlist_all call — no
+    // 50-row get_chatlist_page pre-call plus an eager `missing` second round
+    // trip. Cores without get_chatlist_all fall back once to
+    // get_chatlist_entries + one batched get_chatlist_items_by_entries.
+    // Method-not-found sticks. Incremental refresh stays on
+    // getChatListIds + getChatListItems.
+    if (!this._noChatListAll) {
+      try {
+        const raw = await this._call(
+          "get_chatlist_all", accountId, archived ? 1 : null, query || null, null,
+        );
+        if (raw && Array.isArray(raw.ids)) {
+          const rawItems = raw.items || {};
+          const byId = new Map();
+          const missing = [];
+          for (const id of raw.ids) {
+            const item = rawItems[id];
+            if (item === undefined) {
+              missing.push(id);
+            } else if (item?.kind === "ChatListItem") {
+              byId.set(id, this._mapChatListItem(item));
+            } else {
+              if (item?.kind === "Error") rustLog(`getChatList item error: ${JSON.stringify(item)}`);
+              byId.set(id, null);
+            }
+          }
+          if (missing.length) {
+            const fetched = await this.getChatListItems(missing, accountId);
+            for (const [id, chat] of fetched) byId.set(id, chat);
+          }
+          return raw.ids.map(id => byId.get(id)).filter(Boolean);
+        }
+      } catch (error) {
+        const msg = String(error?.message || error);
+        if (/method not found|-32601|unknown method|Unexpected RPC/i.test(msg)) {
+          this._noChatListAll = true;
+        } else {
+          throw error;
+        }
+      }
     }
     const ids = await this.getChatListIds({ query, archived }, accountId);
     if (!ids.length) return [];
     // keep the core's order (ids are already sorted by the chatlist)
     const items = await this.getChatListItems(ids, accountId);
     return ids.map(id => items.get(id)).filter(Boolean);
-  }
-
-  // #799. null = use get_chatlist_entries + get_chatlist_items_by_entries.
-  // A real RPC failure still throws.
-  async _chatListPage({ query = "", archived = false } = {}, accountId = this.accountId) {
-    if (this._noChatListPage) return null;
-    try {
-      const raw = await this._call(
-        "get_chatlist_page", accountId, archived ? 1 : null, query || null, null,
-      );
-      if (!raw || !Array.isArray(raw.ids)) return null;
-      const rawItems = raw.items || {};
-      const byId = new Map();
-      const missing = [];
-      for (const id of raw.ids) {
-        if (rawItems[id] === undefined) {
-          missing.push(id);
-          continue;
-        }
-        const item = rawItems[id];
-        if (item?.kind === "ChatListItem") {
-          byId.set(id, this._mapChatListItem(item));
-        } else {
-          if (item?.kind === "Error") rustLog(`getChatList item error: ${JSON.stringify(item)}`);
-          byId.set(id, null);
-        }
-      }
-      if (missing.length) {
-        // Subsequent rows load in one batched call (core batches SQL per chunk).
-        const fetched = await this.getChatListItems(missing, accountId);
-        for (const [id, chat] of fetched) byId.set(id, chat);
-      }
-      return raw.ids.map(id => byId.get(id)).filter(Boolean);
-    } catch (error) {
-      const msg = String(error?.message || error);
-      if (/method not found|-32601|unknown method|Unexpected RPC/i.test(msg)) {
-        this._noChatListPage = true;
-        return null;
-      }
-      throw error;
-    }
   }
 
   // Channels the member cannot post in (and other read-only chats) — the
@@ -2022,6 +2040,37 @@ export class JsonRpcCore extends EventTarget {
     return await this._call("get_chat_media", this.accountId, chatId, t1, t2, t3);
   }
 
+  // Stored attachment bytes of a chat (#1011): one core aggregation RPC
+  // instead of 500-message pages from the WebView. Falls back to paging on
+  // cores without get_chat_storage_bytes (e.g. older bundled sidecars).
+  async getChatStorageBytes(chatId, { onProgress = null, isCurrent = () => true } = {}) {
+    const { accountId, accountEpoch } = this;
+    if (!this._noChatStorageBytes) {
+      try {
+        const n = await this._call("get_chat_storage_bytes", accountId, chatId);
+        return Number(n) || 0;
+      } catch (error) {
+        const msg = String(error?.message || error);
+        if (!/method not found|-32601|unknown method|Unexpected RPC/i.test(msg)) throw error;
+        this._noChatStorageBytes = true;
+      }
+    }
+    let total = 0;
+    let beforeId = null;
+    let hasMore = true;
+    while (hasMore) {
+      if (!isCurrent() || !this._isCurrentAccount(accountEpoch)) break;
+      const page = await this.getMessages(chatId, { beforeId, limit: 500 });
+      const msgs = page.messages || [];
+      for (const m of msgs) total += m.fileSize || 0;
+      onProgress?.(total);
+      hasMore = !!page.hasMore && msgs.length > 0;
+      beforeId = msgs.length ? Math.min(...msgs.map(m => m.id)) : null;
+      if (beforeId == null) break;
+    }
+    return total;
+  }
+
   // ChatId of the 1:1 chat with the contact, or null when there is none.
   // Read-only — unlike get_by_contact_id it never creates the chat.
   async getChatIdByContactId(contactId) {
@@ -2046,15 +2095,40 @@ export class JsonRpcCore extends EventTarget {
   }
 
   // Core fulltext search (SQLite FTS) over message text — every chat type,
-  // groups included. With chatId: that chat only (unlimited results);
-  // without: all chats (core caps at 1000 ids). Returns mapped messages,
-  // newest first, at most `limit`.
-  async searchMessages(query, chatId = null, limit = 30) {
+  // groups included. With chatId: that chat only; without: all chats.
+  // Returns mapped messages, newest first, at most `limit` (capped at 1000).
+  // #1214: bounded core RPC returns one SQL LIMIT page; older cores fall back
+  // to search_messages. `signal` aborts local waiters and skips stale get_messages.
+  async searchMessages(query, chatId = null, limit = 30, { signal } = {}) {
     const { accountId } = this;
-    const ids = await this._call("search_messages", accountId, query, chatId);
-    const page = ids.slice(-limit).reverse();
+    const n = Number(limit);
+    const max = Number.isFinite(n) ? Math.max(1, Math.min(n, 1000)) : 30;
+    const send = (method, params) => signal
+      ? this._callWithSignal(30000, method, params, signal)
+      : this._call(method, ...params);
+    if (!this._noSearchBounded) {
+      try {
+        const ids = await send("search_messages_bounded", [accountId, query, chatId, max]);
+        return await this._searchPageMessages(accountId, (ids || []).slice(0, max), send, signal);
+      } catch (error) {
+        if (signal?.aborted || error?.name === "AbortError") throw error;
+        const msg = String(error?.message || error);
+        if (!/method not found|-32601|unknown method|Unexpected RPC/i.test(msg)) throw error;
+        this._noSearchBounded = true;
+      }
+    }
+    const ids = await send("search_messages", [accountId, query, chatId]);
+    // Fallback cores: chat results are oldest-first, global results newest-first.
+    const list = ids || [];
+    const page = chatId != null ? list.slice(-max).reverse() : list.slice(0, max);
+    return await this._searchPageMessages(accountId, page, send, signal);
+  }
+
+  async _searchPageMessages(accountId, page, send, signal) {
+    if (signal?.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
     if (!page.length) return [];
-    return this._mapLoaded(await this._call("get_messages", accountId, page), page);
+    const loaded = await send("get_messages", [accountId, page]);
+    return this._mapLoaded(loaded ?? {}, page);
   }
 
   // accountId: scheduled messages (scheduled.js) send for the profile they
@@ -2177,6 +2251,23 @@ export class JsonRpcCore extends EventTarget {
     const { accountId } = this;
     const id = await this._call("find_chat_by_ref", accountId, String(ref ?? ""));
     return Number(id) > 0 ? Number(id) : null;
+  }
+
+  // #1161 batch: resolves up to 256 refs in one RPC. Returns plain object
+  // mapping lowercase 8-hex -> local chat id for found groups only.
+  async findChatsByRefs(refs) {
+    if (!Array.isArray(refs) || !refs.length) return {};
+    const { accountId } = this;
+    const res = await this._call("find_chats_by_refs", accountId, refs.map(String).slice(0, 256));
+    return res && typeof res === "object" ? res : {};
+  }
+
+  // #1095: full DB plain text for Edit prefill, fetched on demand only for
+  // display-truncated rows (`textTruncated`); null for HTML-modified mail.
+  async getMessageFullText(msgId) {
+    const { accountId } = this;
+    const full = await this._call("get_message_full_text", accountId, Number(msgId));
+    return typeof full === "string" ? full : null;
   }
 
   // RFC 724 Message-ID and IMAP server locations. Not on the message object.
