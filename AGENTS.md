@@ -311,7 +311,7 @@ Main crate `deltachat` modules (`accounts.rs`, `chat.rs`/`chatlist.rs`, `contact
 
 ### 5.3 JSON-RPC bridge (`core/deltachat-jsonrpc/`)
 
-JSON-RPC surface in `src/api.rs` over `yerpc` (`deltachat-rpc-server --openrpc` dumps full API spec); consumed by Velta PWA, Python `deltachat-rpc-client`, `deltachat-rpc-server`. Trace logs omit payloads (#1177).
+JSON-RPC surface in `src/api.rs` over `yerpc` (`deltachat-rpc-server --openrpc` dumps full API spec); consumed by Velta PWA, Python `deltachat-rpc-client`, `deltachat-rpc-server`. Trace logs omit payloads (#1177) and parse only `method`, `id` and `error.code` instead of the full JSON tree (Refs #1178).
 
 ### 5.4 Local chat, serverless P2P (`packages/velta-p2p` + `velta-app/src-tauri/src/p2p.rs` glue + `app/js/p2p.js` + `app/js/local-chat.js`)
 

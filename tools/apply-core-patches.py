@@ -222,18 +222,370 @@ fn rpc_trace_clean_method(method: &str) -> String {
     method.chars().take(RPC_TRACE_MAX_METHOD_CHARS).collect()
 }
 
+/// The only parts of a JSON-RPC envelope the trace looks at.
+///
+/// Parameters, results, the error message and data, and every other member are
+/// skipped without being materialized, so tracing a multi-MB payload does not
+/// build a JSON tree of it. Only a number or string id is kept (as the same
+/// serde_json::Value the pending map is keyed by).
+#[derive(Debug, Default)]
+struct RpcTraceEnvelope {
+    /// Some only when method is a string.
+    method: Option<String>,
+    /// Whether an id member is present (even if null).
+    has_id: bool,
+    /// Some only when id is a number or a string.
+    id: Option<serde_json::Value>,
+    /// Whether error is present and not null.
+    is_error: bool,
+    /// error.code when error is an object whose code is an integer fitting i64.
+    error_code: Option<i64>,
+}
+
+fn rpc_trace_skip_seq<'de, A: serde::de::SeqAccess<'de>>(seq: &mut A) -> Result<(), A::Error> {
+    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+fn rpc_trace_skip_map<'de, A: serde::de::MapAccess<'de>>(map: &mut A) -> Result<(), A::Error> {
+    while map
+        .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+        .is_some()
+    {}
+    Ok(())
+}
+
+/// A method member: keeps strings, skips anything else.
+#[derive(Default)]
+struct RpcTraceMethod(Option<String>);
+
+impl<'de> serde::Deserialize<'de> for RpcTraceMethod {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceMethod;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(Some(v.to_owned())))
+            }
+            fn visit_string<E>(self, v: String) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(Some(v)))
+            }
+            fn visit_unit<E>(self) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_none<E>(self) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<RpcTraceMethod, E> {
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<RpcTraceMethod, A::Error> {
+                rpc_trace_skip_seq(&mut seq)?;
+                Ok(RpcTraceMethod(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RpcTraceMethod, A::Error> {
+                rpc_trace_skip_map(&mut map)?;
+                Ok(RpcTraceMethod(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// An id member: keeps numbers and strings as serde_json::Value, skips anything else.
+#[derive(Default)]
+struct RpcTraceId(Option<serde_json::Value>);
+
+impl<'de> serde::Deserialize<'de> for RpcTraceId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceId;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(Some(serde_json::Value::String(v.to_owned()))))
+            }
+            fn visit_string<E>(self, v: String) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(Some(serde_json::Value::String(v))))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(Some(serde_json::Value::from(v))))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(Some(serde_json::Value::from(v))))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(
+                    serde_json::Number::from_f64(v).map(serde_json::Value::Number),
+                ))
+            }
+            fn visit_unit<E>(self) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(None))
+            }
+            fn visit_none<E>(self) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<RpcTraceId, E> {
+                Ok(RpcTraceId(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<RpcTraceId, A::Error> {
+                rpc_trace_skip_seq(&mut seq)?;
+                Ok(RpcTraceId(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RpcTraceId, A::Error> {
+                rpc_trace_skip_map(&mut map)?;
+                Ok(RpcTraceId(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// An integer code member: keeps integers fitting i64, like Value::as_i64.
+#[derive(Default)]
+struct RpcTraceCode(Option<i64>);
+
+impl<'de> serde::Deserialize<'de> for RpcTraceCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceCode;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(Some(v)))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(i64::try_from(v).ok()))
+            }
+            fn visit_unit<E>(self) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_none<E>(self) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_string<E>(self, _: String) -> Result<RpcTraceCode, E> {
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<RpcTraceCode, A::Error> {
+                rpc_trace_skip_seq(&mut seq)?;
+                Ok(RpcTraceCode(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RpcTraceCode, A::Error> {
+                rpc_trace_skip_map(&mut map)?;
+                Ok(RpcTraceCode(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// An error member: present and non-null means an error; reads code from objects.
+#[derive(Default)]
+struct RpcTraceError {
+    is_error: bool,
+    code: Option<i64>,
+}
+
+impl RpcTraceError {
+    fn present() -> Self {
+        RpcTraceError {
+            is_error: true,
+            code: None,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RpcTraceError {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceError;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_unit<E>(self) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::default())
+            }
+            fn visit_none<E>(self) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::default())
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_str<E>(self, _: &str) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_string<E>(self, _: String) -> Result<RpcTraceError, E> {
+                Ok(RpcTraceError::present())
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<RpcTraceError, A::Error> {
+                rpc_trace_skip_seq(&mut seq)?;
+                Ok(RpcTraceError::present())
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RpcTraceError, A::Error> {
+                let mut code = None;
+                while let Some(key) = map.next_key::<RpcTraceKey>()? {
+                    if key.0 == RpcTraceKeyKind::Code {
+                        code = map.next_value::<RpcTraceCode>()?.0;
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(RpcTraceError {
+                    is_error: true,
+                    code,
+                })
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+#[derive(PartialEq)]
+enum RpcTraceKeyKind {
+    Method,
+    Id,
+    Error,
+    Code,
+    Other,
+}
+
+struct RpcTraceKey(RpcTraceKeyKind);
+
+impl<'de> serde::Deserialize<'de> for RpcTraceKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object key")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<RpcTraceKey, E> {
+                Ok(RpcTraceKey(match v {
+                    "method" => RpcTraceKeyKind::Method,
+                    "id" => RpcTraceKeyKind::Id,
+                    "error" => RpcTraceKeyKind::Error,
+                    "code" => RpcTraceKeyKind::Code,
+                    _ => RpcTraceKeyKind::Other,
+                }))
+            }
+        }
+        deserializer.deserialize_str(V)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RpcTraceEnvelope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RpcTraceEnvelope;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON-RPC object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RpcTraceEnvelope, A::Error> {
+                let mut env = RpcTraceEnvelope::default();
+                // Duplicate members: the last one wins, as in serde_json::Value.
+                while let Some(key) = map.next_key::<RpcTraceKey>()? {
+                    match key.0 {
+                        RpcTraceKeyKind::Method => {
+                            env.method = map.next_value::<RpcTraceMethod>()?.0;
+                        }
+                        RpcTraceKeyKind::Id => {
+                            env.has_id = true;
+                            env.id = map.next_value::<RpcTraceId>()?.0;
+                        }
+                        RpcTraceKeyKind::Error => {
+                            let error = map.next_value::<RpcTraceError>()?;
+                            env.is_error = error.is_error;
+                            env.error_code = error.code;
+                        }
+                        RpcTraceKeyKind::Code | RpcTraceKeyKind::Other => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(env)
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
+}
+
+/// Parses only the envelope fields the trace needs; None for invalid JSON or non-objects.
+fn rpc_trace_parse(raw: &str) -> Option<RpcTraceEnvelope> {
+    serde_json::from_str::<RpcTraceEnvelope>(raw).ok()
+}
+
 /// Records a request's method and start time for completion logging, never its params.
 fn rpc_trace_on_recv(state: &RpcTraceState, raw: &str) {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+    let Some(env) = rpc_trace_parse(raw) else {
         return;
     };
-    let Some(method) = value.get("method").and_then(|m| m.as_str()) else {
+    let Some(method) = env.method else {
         return;
     };
-    let Some(id) = value
-        .get("id")
-        .filter(|id| id.is_number() || id.is_string())
-    else {
+    let Some(id) = env.id else {
         return;
     };
     let Ok(mut pending) = state.pending.lock() else {
@@ -243,32 +595,25 @@ fn rpc_trace_on_recv(state: &RpcTraceState, raw: &str) {
         return;
     }
     pending.insert(
-        id.clone(),
-        (rpc_trace_clean_method(method), std::time::Instant::now()),
+        id,
+        (rpc_trace_clean_method(&method), std::time::Instant::now()),
     );
 }
 
 /// Builds a payload-free completion log line: method, duration and result status.
 ///
-/// Error responses log only the numeric code, never `error.message`. Server-initiated
-/// messages log only their method and status. Returns `None` when nothing safe to log.
+/// Error responses log only the numeric code, never the error message. Server-initiated
+/// messages log only their method and status. Returns None when nothing safe to log.
 fn rpc_trace_on_send(state: &RpcTraceState, raw: &str) -> Option<String> {
-    let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
-    let obj = value.as_object()?;
+    let env = rpc_trace_parse(raw)?;
 
-    if let Some(method) = obj.get("method").and_then(|m| m.as_str()) {
+    if let Some(method) = env.method.as_deref() {
         let method = rpc_trace_clean_method(method);
         return Some(format!("RPC method={method:?} status=server_message"));
     }
 
-    let is_error = obj.get("error").is_some_and(|e| !e.is_null());
-    let code = obj
-        .get("error")
-        .and_then(|e| e.get("code"))
-        .and_then(|c| c.as_i64());
-    let id = obj.get("id");
-    let entry = match (id, state.pending.lock()) {
-        (Some(id), Ok(mut pending)) => pending.remove(id),
+    let entry = match (env.has_id, state.pending.lock()) {
+        (true, Ok(mut pending)) => env.id.as_ref().and_then(|id| pending.remove(id)),
         _ => None,
     };
     let (method_field, duration_field) = match entry {
@@ -281,7 +626,7 @@ fn rpc_trace_on_send(state: &RpcTraceState, raw: &str) -> Option<String> {
         }
         None => ("\"<untracked>\"".to_string(), String::new()),
     };
-    match (is_error, code) {
+    match (env.is_error, env.error_code) {
         (true, Some(code)) => Some(format!(
             "RPC method={method_field}{duration_field} status=error code={code}"
         )),
@@ -432,6 +777,204 @@ mod rpc_trace_tests {
             "{line}"
         );
         assert!(line.contains("status=ok"), "{line}");
+    }
+
+    /// The previous serde_json::Value-based implementation, kept as an oracle.
+    mod legacy {
+        use super::super::*;
+
+        pub fn on_recv(state: &RpcTraceState, raw: &str) {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+                return;
+            };
+            let Some(method) = value.get("method").and_then(|m| m.as_str()) else {
+                return;
+            };
+            let Some(id) = value
+                .get("id")
+                .filter(|id| id.is_number() || id.is_string())
+            else {
+                return;
+            };
+            let Ok(mut pending) = state.pending.lock() else {
+                return;
+            };
+            if pending.len() >= RPC_TRACE_MAX_PENDING {
+                return;
+            }
+            pending.insert(
+                id.clone(),
+                (rpc_trace_clean_method(method), std::time::Instant::now()),
+            );
+        }
+
+        pub fn on_send(state: &RpcTraceState, raw: &str) -> Option<String> {
+            let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+            let obj = value.as_object()?;
+            if let Some(method) = obj.get("method").and_then(|m| m.as_str()) {
+                let method = rpc_trace_clean_method(method);
+                return Some(format!("RPC method={method:?} status=server_message"));
+            }
+            let is_error = obj.get("error").is_some_and(|e| !e.is_null());
+            let code = obj
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|c| c.as_i64());
+            let id = obj.get("id");
+            let entry = match (id, state.pending.lock()) {
+                (Some(id), Ok(mut pending)) => pending.remove(id),
+                _ => None,
+            };
+            let (method_field, duration_field) = match entry {
+                Some((method, _started)) => (format!("{method:?}"), String::new()),
+                None => ("\"<untracked>\"".to_string(), String::new()),
+            };
+            match (is_error, code) {
+                (true, Some(code)) => Some(format!(
+                    "RPC method={method_field}{duration_field} status=error code={code}"
+                )),
+                (true, None) => Some(format!(
+                    "RPC method={method_field}{duration_field} status=error"
+                )),
+                (false, _) => Some(format!(
+                    "RPC method={method_field}{duration_field} status=ok"
+                )),
+            }
+        }
+    }
+
+    fn pending_keys(state: &RpcTraceState) -> Vec<String> {
+        let mut keys: Vec<String> = state
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, (m, _))| format!("{k}={m}"))
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    fn strip_duration(line: Option<String>) -> Option<String> {
+        line.map(|l| match (l.find(" duration_ms="), l.find(" status=")) {
+            (Some(a), Some(b)) if a < b => format!("{}{}", &l[..a], &l[b..]),
+            _ => l,
+        })
+    }
+
+    #[test]
+    fn test_rpc_trace_minimal_parse_matches_value_parse() {
+        let big = "x".repeat(200_000);
+        let cases: Vec<String> = vec![
+            r#"{"jsonrpc":"2.0","id":1,"method":"get_config","params":[1,"a"]}"#.into(),
+            r#"{"jsonrpc":"2.0","id":"abc","method":"m","params":[]}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1.5,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1.0,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":-7,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":18446744073709551615,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1e3,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":null,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":true,"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":[1],"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":{"a":1},"method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","method":"m"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"method":5}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"method":null}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"method":["m"]}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"method":{"m":1}}"#.into(),
+            r#"{"id":1,"method":"first","method":"second"}"#.into(),
+            r#"{"id":1,"method":"first","method":3}"#.into(),
+            r#"{"id":1,"id":"two","method":"m"}"#.into(),
+            r#"{"id":1,"id":null,"method":"m"}"#.into(),
+            r#"{"id":1,"meth\u006fd":"escaped-key"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"result":null}"#.into(),
+            r#"{"jsonrpc":"2.0","id":"abc","result":{"x":[1,2,{"y":null}]}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1.5,"result":1}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1.0,"result":1}"#.into(),
+            r#"{"jsonrpc":"2.0","id":null,"result":1}"#.into(),
+            r#"{"jsonrpc":"2.0","id":[1],"result":1}"#.into(),
+            r#"{"jsonrpc":"2.0","result":1}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad"}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":"abc","error":{"code":1.5}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":18446744073709551615}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":"x"}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-1,"code":-2}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"message":"m","data":{"code":3}}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":null}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":"str"}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":5}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":[]}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-1},"error":null}"#.into(),
+            r#"{"jsonrpc":"2.0","id":1,"error":null,"error":{"code":-3}}"#.into(),
+            r#"{"jsonrpc":"2.0","method":"Event","params":{"a":1},"id":1}"#.into(),
+            r#"{"jsonrpc":"2.0","method":null,"id":1,"result":2}"#.into(),
+            r#"{}"#.into(),
+            r#"[]"#.into(),
+            r#"[1,2]"#.into(),
+            r#"null"#.into(),
+            r#""str""#.into(),
+            r#"5"#.into(),
+            r#"not json"#.into(),
+            r#"{"id":1,"method":"m"} trailing"#.into(),
+            r#"{"id":1,"method":"m""#.into(),
+            format!(r#"{{"id":2,"method":"big","params":["{big}"]}}"#),
+            format!(r#"{{"id":2,"result":"{big}"}}"#),
+            format!(r#"{{"id":"abc","error":{{"code":-32000,"message":"{big}"}}}}"#),
+            format!(r#"{{"method":"Event","params":{{"blob":"{big}"}}}}"#),
+        ];
+        for req in &cases {
+            for res in &cases {
+                let new_state = RpcTraceState::default();
+                let old_state = RpcTraceState::default();
+                rpc_trace_on_recv(&new_state, req);
+                legacy::on_recv(&old_state, req);
+                assert_eq!(
+                    pending_keys(&new_state),
+                    pending_keys(&old_state),
+                    "recv {req:.80}"
+                );
+                let new_line = strip_duration(rpc_trace_on_send(&new_state, res));
+                let old_line = strip_duration(legacy::on_send(&old_state, res));
+                assert_eq!(new_line, old_line, "send req={req:.80} res={res:.80}");
+                assert_eq!(
+                    pending_keys(&new_state),
+                    pending_keys(&old_state),
+                    "after send"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_rpc_trace_large_params_and_result_ignored() {
+        let state = RpcTraceState::default();
+        let big = "BLOBDATA".repeat(500_000); // ~4 MB
+        let req = format!(
+            r#"{{"jsonrpc":"2.0","id":"big-1","method":"send_msg","params":[1,{{"file":"{big}"}}]}}"#
+        );
+        rpc_trace_on_recv(&state, &req);
+        assert_eq!(
+            pending_keys(&state),
+            vec![r#""big-1"=send_msg"#.to_string()]
+        );
+        let res = format!(r#"{{"jsonrpc":"2.0","id":"big-1","result":"{big}"}}"#);
+        let line = rpc_trace_on_send(&state, &res).expect("completion line");
+        assert!(
+            line.starts_with(r#"RPC method="send_msg" duration_ms="#),
+            "{line:.200}"
+        );
+        assert!(line.ends_with(" status=ok"), "{line:.200}");
+        assert!(!line.contains("BLOBDATA"));
+
+        rpc_trace_on_recv(&state, r#"{"jsonrpc":"2.0","id":9,"method":"get_backup"}"#);
+        let err = format!(
+            r#"{{"jsonrpc":"2.0","id":9,"error":{{"code":-32001,"message":"{big}","data":"{big}"}}}}"#
+        );
+        let line = rpc_trace_on_send(&state, &err).expect("error line");
+        assert!(line.contains(r#"method="get_backup""#), "{line:.200}");
+        assert!(line.ends_with(" status=error code=-32001"), "{line:.200}");
+        assert!(!line.contains("BLOBDATA"));
+        assert!(state.pending.lock().unwrap().is_empty());
     }
 }
 """,
