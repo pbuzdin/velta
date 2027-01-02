@@ -593,7 +593,8 @@ struct ChallengeGuard {
 
 fn cooldown_for_round(base: Duration, rounds: u32) -> Duration {
     let shift = rounds.min(5);
-    base.saturating_mul(1u32 << shift).min(LAN_ABANDON_COOLDOWN_MAX)
+    base.saturating_mul(1u32 << shift)
+        .min(LAN_ABANDON_COOLDOWN_MAX)
 }
 
 impl ChallengeGuard {
@@ -1868,7 +1869,10 @@ mod tests {
         abandon_after_challenge(&addr).await;
         wait_until_lan_stopped(&host).await;
         assert!(host.lan_stopped());
-        assert!(host.beacons_live(), "beacons stay alive during cooldown pause");
+        assert!(
+            host.beacons_live(),
+            "beacons stay alive during cooldown pause"
+        );
 
         // During cooldown no challenge goes out to a new connection.
         assert!(
