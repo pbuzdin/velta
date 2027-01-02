@@ -15191,7 +15191,7 @@ async fn send_mdn_rfc724_mid(
         .from
         .to_string();
     let rendered_msg =
-        mimefactory::render_queued_mail(queued_mdn, &public_key, &secret_key, from.clone())?;
+        mimefactory::render_queued_mail(&queued_mdn, &public_key, &secret_key, from.clone())?;
     let body = rendered_msg.message;
 
     if bcc_self {
@@ -23129,7 +23129,7 @@ impl VeltaRendered<'_> {
         let from = connection.from.to_string();
         if from != self.from {
             let rendered = mimefactory::render_queued_mail(
-                self.queued_mail.clone(),
+                self.queued_mail,
                 self.public_key,
                 self.secret_key,
                 from.clone(),
@@ -23193,12 +23193,8 @@ async fn velta_send_trying_relays(
     let body = rendered_mail.message;
 """,
         where="replace",
-        text=r"""    let rendered_mail = mimefactory::render_queued_mail(
-        queued_mail.clone(),
-        &public_key,
-        &secret_key,
-        from_addr.clone(),
-    )?;
+        text=r"""    let rendered_mail =
+        mimefactory::render_queued_mail(&queued_mail, &public_key, &secret_key, from_addr.clone())?;
     // Velta #1164: kept so a failover can render it again for the next relay.
     let mut rendered = VeltaRendered {
         queued_mail: &queued_mail,
@@ -24839,6 +24835,113 @@ async fn test_velta_fetch_batch_flushes_non_fresh_msgs_changed() {
     );
 }
 """,
+    ),
+
+
+    # Refs #1165, #1164: render_queued_mail borrows the QueuedMail, so sending
+    # and failover re-rendering no longer clone the whole raw message.
+    dict(
+        id="#1164 render_queued_mail borrows the queued mail (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""    queued_mail: &QueuedMail,""",
+        anchor=r"""pub(crate) fn render_queued_mail(
+    queued_mail: QueuedMail,
+""",
+        where="replace",
+        text=r"""pub(crate) fn render_queued_mail(
+    queued_mail: &QueuedMail,
+""",
+    ),
+
+
+    dict(
+        id="#1164 copy the borrowed render flags (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""    let (should_attach_pubkey, should_compress, should_sign) =""",
+        anchor=r"""        bcc_self: _,
+    } = queued_mail;
+""",
+        where="after",
+        text=r"""    let (should_attach_pubkey, should_compress, should_sign) =
+        (*should_attach_pubkey, *should_compress, *should_sign);
+""",
+    ),
+
+
+    dict(
+        id="#1164 borrowed display name for the From header (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""    let from_header = new_address_with_name(display_name, from_addr.clone());""",
+        anchor=r"""    let from_header = new_address_with_name(&display_name, from_addr.clone());""",
+        where="replace",
+        text=r"""    let from_header = new_address_with_name(display_name, from_addr.clone());""",
+    ),
+
+
+    dict(
+        id="#1164 borrowed raw message for outer headers (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""        let (parsed_headers, _index) = mailparse::parse_headers(raw_message)?;""",
+        anchor=r"""        let (parsed_headers, _index) = mailparse::parse_headers(&raw_message)?;""",
+        where="replace",
+        text=r"""        let (parsed_headers, _index) = mailparse::parse_headers(raw_message)?;""",
+    ),
+
+
+    dict(
+        id="#1164 unencrypted render copies the borrowed raw message (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""        QueuedEncryption::No => raw_message.clone(),""",
+        anchor=r"""        QueuedEncryption::No => raw_message,""",
+        where="replace",
+        text=r"""        QueuedEncryption::No => raw_message.clone(),""",
+    ),
+
+
+    dict(
+        id="#1164 borrowed recipient keys for the encryption keyring (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""            encryption_keyring.extend(encryption_pubkeys.iter().cloned());""",
+        anchor=r"""            encryption_keyring.extend(encryption_pubkeys);""",
+        where="replace",
+        text=r"""            encryption_keyring.extend(encryption_pubkeys.iter().cloned());""",
+    ),
+
+
+    dict(
+        id="#1164 borrowed shared secret for symmetric encryption (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""                shared_secret.clone(),
+                should_compress,""",
+        anchor=r"""                shared_secret,
+                should_compress,""",
+        where="replace",
+        text=r"""                shared_secret.clone(),
+                should_compress,""",
+    ),
+
+
+    dict(
+        id="#1164 borrowed Message-ID in the rendered mail (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""        rfc724_mid: rfc724_mid.clone(),""",
+        anchor=r"""        rfc724_mid,
+    })
+""",
+        where="replace",
+        text=r"""        rfc724_mid: rfc724_mid.clone(),
+    })
+""",
+    ),
+
+
+    dict(
+        id="#1164 test helper renders the borrowed queued mail (mimefactory.rs)",
+        file="core/src/mimefactory.rs",
+        applied=r"""    let rendered_mail = render_queued_mail(&queued_mail, &public_key, &secret_key, from_addr)?;""",
+        anchor=r"""    let rendered_mail = render_queued_mail(queued_mail, &public_key, &secret_key, from_addr)?;""",
+        where="replace",
+        text=r"""    let rendered_mail = render_queued_mail(&queued_mail, &public_key, &secret_key, from_addr)?;""",
     ),
 
 ]
