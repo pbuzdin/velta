@@ -5841,7 +5841,6 @@ sys.exit(p.wait())
     }
 
     #[test]
-    #[test]
     fn wrap_row_cache_caps_and_evicts_per_entry_without_full_clear() {
         let mut app = sample_app();
         app.msgs.clear();
