@@ -42,7 +42,7 @@ test("unpack uses only unpack_in result, regular files only, rejects duplicate b
   assert.ok(!region.includes("unpack_dir.join(&path)"), "never join raw header path");
   assert.ok(!region.includes("f.path()"), "no raw header path used for filesystem paths");
   assert.match(region, /seen_names\.insert\(name\.clone\(\)\)/);
-  assert.match(region, /unpacked\.starts_with\(unpack_dir\)/);
+  assert.match(region, /unpacked_db_path = Some\(unpacked\.clone\(\)\)/);
 });
 
 test("commit renames colliding live blobs aside and rolls back on any failure; no post-commit migrations", () => {
@@ -81,4 +81,15 @@ test("browser wasm e2e covers failed-import non-destruction of live DB and pool"
     "futureLiveName === 'Live Original Name'",
     "nocfgLiveName === 'Live Original Name'",
   ]) assert.ok(e2e.includes(s), s);
+});
+
+test("commit bumps schema_version cookie non-fallibly after sql.import for pooled schema reload", () => {
+  const cStart = region.indexOf("async fn commit_staged_backup(");
+  assert.ok(cStart >= 0);
+  const commitFn = region.slice(cStart, region.indexOf("async fn import_backup_stream_wasm", cStart));
+  assert.ok(commitFn.includes("PRAGMA schema_version"));
+  assert.ok(commitFn.includes("cur.wrapping_add(1)"));
+  const bumpIdx = commitFn.indexOf("PRAGMA schema_version");
+  const emitIdx = commitFn.indexOf("emit_event(EventType::ImexProgress(999))");
+  assert.ok(bumpIdx > 0 && emitIdx > bumpIdx, "cookie bump runs after commit and before progress 999");
 });

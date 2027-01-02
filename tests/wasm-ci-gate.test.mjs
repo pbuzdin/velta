@@ -94,7 +94,7 @@ test("backup e2e wraps every page RPC in a bounded timer with cleanup and passes
   assert.match(backupE2e, /rpcOnce\(method, params\)\.catch\(\(e\) => \{/);
   assert.match(backupE2e, /\.finally\(\(\) => clearTimeout\(timer\)\)/);
   assert.match(backupE2e, /setTimeout\(\(\) => reject\(new Error\(`timed out after \$\{rpcTimeoutMs\} ms`\)\), rpcTimeoutMs\)/);
-  assert.match(backupE2e, /\{\s*plain:[^}]*rpcTimeoutMs:\s*RPC_TIMEOUT_MS\s*\}/);
+  assert.match(backupE2e, /\{\s*plain:[\s\S]*?rpcTimeoutMs:\s*RPC_TIMEOUT_MS,?\s*\}\)/);
 });
 
 test("timeout race rejects a never-settling RPC and resolves normal RPCs", async () => {
