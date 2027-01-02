@@ -1445,6 +1445,9 @@ export class JsonRpcCore extends EventTarget {
       if (!isUnknownConfigKey(err)) throw err;
     }
     await this._call("set_config", accountId, SEND_TRANSPORT_KEY, addr);
+    // Unpause the chosen relay in core so a pool/pause disable cannot keep it
+    // off while UI shows it as sender. Best effort on older cores.
+    try { await this.setTransportEnabled(addr, true); } catch { /* old core */ }
   }
 
   // Removes the relay immediately (core 2.60.0+). The core refuses only to
