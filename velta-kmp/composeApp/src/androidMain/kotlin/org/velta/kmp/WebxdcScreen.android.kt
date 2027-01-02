@@ -6,6 +6,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.runBlocking
@@ -26,6 +27,10 @@ actual fun WebxdcScreen(model: AppModel, screen: AppModel.Screen.Webxdc) {
     PlatformBackHandler { model.closeWebxdc() }
     // One origin per app instance (account + message): storage is not shared.
     val host = remember(screen.msgId) { webxdcHost(model.callAccountId() ?: 0L, screen.msgId) }
+    // Release the decrypted archive/index as soon as the screen leaves composition.
+    DisposableEffect(model.callAccountId(), screen.msgId) {
+        onDispose { clearCachedWebxdcArchive() }
+    }
     WebxdcScaffold(model, screen) { contentModifier ->
         AndroidView(
             modifier = contentModifier,
@@ -46,6 +51,7 @@ actual fun WebxdcScreen(model: AppModel, screen: AppModel.Screen.Webxdc) {
                 }
             },
             onRelease = {
+                clearCachedWebxdcArchive()
                 model.webxdcRealtimeSink = null
                 model.webxdcJoined = false
                 it.destroy()
@@ -280,11 +286,13 @@ private class WebxdcBridge(private val model: AppModel, private val msgId: Long)
     }
 }
 
-/** Decrypted archive of the open instance. */
-private class CachedArchive(val account: Long, val msgId: Long, val path: String, val mtime: Long, val size: Long, val bytes: ByteArray)
+/** Single-slot cache for the open instance's decrypted index; cleared on close/lock. */
+private val webxdcArchiveCache = WebxdcArchiveCache()
 
-@Volatile
-private var cachedArchive: CachedArchive? = null
+/** Drops the cached decrypted archive/index so plaintext bytes do not stay in RAM after close or lock. */
+internal fun clearCachedWebxdcArchive() {
+    webxdcArchiveCache.clear()
+}
 
 private fun coreBlobBytes(path: String): ByteArray? {
     val f = java.io.File(path)
@@ -292,49 +300,39 @@ private fun coreBlobBytes(path: String): ByteArray? {
     val n = runCatching { f.inputStream().use { it.read(head) } }.getOrDefault(0)
     if (n == 4 && head.contentEquals("VLTA".toByteArray())) {
         if (!org.velta.kmp.core.RpcShim.available) return null
-        return try {
-            org.velta.kmp.core.RpcShim.readBlob(path)
-        } catch (_: UnsatisfiedLinkError) {
-            null
-        }
+        // RpcShim.readBlob enforces its 32 MiB cap; larger VLTA archives fall back to core.
+        return runCatching { org.velta.kmp.core.RpcShim.readBlob(path) }.getOrNull()
     }
-    if (!f.isFile || f.length() > WebxdcArchive.MAX_ENTRY_BYTES) return null
+    if (!f.isFile || f.length() > WebxdcArchive.MAX_ARCHIVE_BYTES) return null
     return runCatching { f.readBytes() }.getOrNull()
 }
 
 /** Mirrors core Message::get_webxdc_blob where it can; Unsupported = let the core answer. */
 private suspend fun localWebxdcBlob(model: AppModel, msgId: Long, path: String): WebxdcArchive.Entry {
     val name = WebxdcArchive.normalize(path)
-    // Icons keep the core's format/size checks; skip local read entirely for them.
-    if (name == "__webxdc__/default-icon.png" || name == "icon.png" || name == "icon.jpg") {
+    // Icons keep core format/size checks. index.html always goes through core
+    // get_webxdc_blob so core's real TOML manifest min_api parser decides (one
+    // RPC per app open; static subassets never repeat RPCs on a warm cache).
+    if (name == "__webxdc__/default-icon.png" || name == "icon.png" || name == "icon.jpg" || name == "index.html") {
         return WebxdcArchive.Entry.Unsupported
     }
-    val core = model.callCore() ?: return WebxdcArchive.Entry.Unsupported
     val acc = model.callAccountId() ?: return WebxdcArchive.Entry.Unsupported
-    var archive = cachedArchive?.takeIf { it.account == acc && it.msgId == msgId }
+    // Warm hit: no core.messages RPC, just local file stat validation.
+    webxdcArchiveCache.fresh(acc, msgId)?.let { hit ->
+        return hit.index.readEntry(name)
+    }
+    val core = model.callCore() ?: return WebxdcArchive.Entry.Unsupported
     val msg = runCatching { core.messages(acc, listOf(msgId)).firstOrNull() }.getOrNull() ?: return WebxdcArchive.Entry.Unsupported
     if (msg.viewType != "Webxdc") return WebxdcArchive.Entry.Unsupported
     var file = msg.file ?: return WebxdcArchive.Entry.Unsupported
     if (!file.startsWith("/")) file = model.callAccountsDir().trimEnd('/') + "/" + file
     val f = java.io.File(file)
-    if (archive == null || archive.path != file || archive.mtime != f.lastModified() || archive.size != f.length()) {
-        val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { coreBlobBytes(file) }
-            ?: return WebxdcArchive.Entry.Unsupported
-        archive = CachedArchive(acc, msgId, file, f.lastModified(), f.length(), bytes)
-        cachedArchive = archive
+    if (!f.isFile || f.length() <= 0L || f.length() > WebxdcArchive.MAX_ARCHIVE_BYTES) {
+        return WebxdcArchive.Entry.Unsupported
     }
-    if (name == "index.html") {
-        val manifest = WebxdcArchive.readEntry(archive.bytes, "manifest.toml")
-        if (manifest is WebxdcArchive.Entry.Found && manifestMinApi(manifest.bytes) > 1) {
-            return WebxdcArchive.Entry.Found("<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.".toByteArray())
-        }
-    }
-    return WebxdcArchive.readEntry(archive.bytes, name)
-}
-
-private fun manifestMinApi(bytes: ByteArray): Long {
-    val line = String(bytes, Charsets.UTF_8).lineSequence().map(String::trim).firstOrNull {
-        it.startsWith("min_api") && it.removePrefix("min_api").trimStart().startsWith("=")
-    } ?: return 0L
-    return line.substringAfter('=').substringBefore('#').trim().toLongOrNull() ?: 0L
+    val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { coreBlobBytes(file) }
+        ?: return WebxdcArchive.Entry.Unsupported
+    val index = WebxdcArchive.index(bytes) ?: return WebxdcArchive.Entry.Unsupported
+    webxdcArchiveCache.put(WebxdcArchiveCache.Cached(acc, msgId, file, f.lastModified(), f.length(), index))
+    return index.readEntry(name)
 }

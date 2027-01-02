@@ -446,6 +446,7 @@ export class MockCore extends EventTarget {
   async setSendRelay(addr) {
     const domain = String(addr).includes("@") ? addr.split("@")[1] : addr;
     if (!this.relayDomains.includes(domain)) throw new Error("unknown relay");
+    this.pausedRelays = this.pausedRelays.filter(d => d !== domain);
     this.relayDomains = [domain, ...this.relayDomains.filter(d => d !== domain)];
     this.account.addr = `you@${domain}`;
     this.account.relay = domain;
@@ -887,6 +888,16 @@ export class MockCore extends EventTarget {
     const { start, end } = pageBounds(c.messages.map(m => m.id), opts);
     const slice = c.messages.slice(start, end).map(m => this._decorate(m));
     return { messages: slice, hasMore: start > 0, hasNewer: end < c.messages.length };
+  }
+
+  // Demo twin of rpc-core.getChatStorageBytes (#1011 core aggregate RPC):
+  // sum of stored attachment fileSize bytes in this chat.
+  async getChatStorageBytes(chatId, _opts = {}) {
+    const c = this.chats.find(x => x.id === chatId);
+    if (!c) return 0;
+    let total = 0;
+    for (const m of c.messages) total += m.fileSize || 0;
+    return total;
   }
 
   // Demo twin of rpc-core.getChatMedia (core viewtype names in, ids out,

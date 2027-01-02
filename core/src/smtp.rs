@@ -1107,24 +1107,41 @@ async fn record_failure(context: &Context, transport_id: u32) -> Result<()> {
 }
 
 /// Velta patch (#394): send order for one wake. Paused relays are out.
-/// Strict pin keeps only the pin. Pin backoff matches `connect_configured`.
+/// Strict pin keeps only the pin — or nothing while the pin itself is paused,
+/// never an unpinned fallback relay. Pin backoff matches `connect_configured`.
 pub(crate) async fn velta_send_candidates(
     context: &Context,
 ) -> Result<Vec<(u32, ConfiguredLoginParam)>> {
     let disabled = crate::transport::velta_disabled_transports(context).await?;
     let mut transports = upstream_sorted_transports(context).await?;
     transports.retain(|(_, lp)| !disabled.contains(&lp.addr.to_lowercase()));
+    // Velta strict-pin fix: resolve the pin id without the disabled-transport
+    // filter so `send_strict=1` still binds to the pin while it is paused.
+    let raw_pin_addr = context
+        .get_ui_config(VELTA_SEND_TRANSPORT_KEY)
+        .await?
+        .map(|addr| addr.trim().to_lowercase())
+        .filter(|addr| !addr.is_empty());
+    let raw_pin: Option<u32> = match raw_pin_addr.as_deref() {
+        Some(addr) => {
+            context
+                .sql
+                .query_get_value("SELECT id FROM transports WHERE addr=?", (addr,))
+                .await?
+        }
+        None => None,
+    };
     let pin = velta_pinned_transport(context).await?;
     let mut failed = std::collections::BTreeMap::new();
     velta_seed_send_failure(context, pin, &mut failed).await?;
     velta_pin_first(&mut transports, pin, &failed);
-    let strict = pin.is_some()
+    let strict = raw_pin.is_some()
         && context
             .get_ui_config(VELTA_SEND_STRICT_KEY)
             .await?
             .is_some_and(|v| v.trim() == "1");
     if strict {
-        transports.retain(|(id, _)| Some(*id) == pin);
+        transports.retain(|(id, _)| Some(*id) == raw_pin);
     }
     Ok(transports)
 }
@@ -1563,10 +1580,20 @@ impl Smtp {
                 .get_ui_config(VELTA_SEND_STRICT_KEY)
                 .await?
                 .is_some_and(|v| v.trim() == "1");
+        // Strict also holds while a configured pin is paused: no other relay
+        // may reuse its live connection or be dialed instead of the pin.
+        let velta_strict = velta_strict
+            || (context
+                .get_ui_config(VELTA_SEND_TRANSPORT_KEY)
+                .await?
+                .is_some_and(|addr| !addr.trim().is_empty())
+                && context
+                    .get_ui_config(VELTA_SEND_STRICT_KEY)
+                    .await?
+                    .is_some_and(|v| v.trim() == "1"));
         if velta_strict
-            && let (Some(pin), Some(bound)) =
-                (velta_pin, self.connection.as_ref().map(|c| c.transport_id))
-            && pin != bound
+            && let Some(bound) = self.connection.as_ref().map(|c| c.transport_id)
+            && velta_pin != Some(bound)
         {
             info!(
                 context,

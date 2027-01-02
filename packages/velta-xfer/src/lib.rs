@@ -77,6 +77,12 @@ const MAX_PROVIDER_CONNECTIONS_PER_NODE: usize = 2;
 /// for a per-node permit at once; further connections are closed immediately
 /// so a peer cannot spawn unbounded tasks waiting on its per-node semaphore.
 const MAX_PROVIDER_PENDING_PER_NODE: usize = MAX_PROVIDER_CONNECTIONS * 2;
+/// Global cap on post-handshake tasks queued waiting for provider slots across
+/// ALL remote NodeIds combined. Per-node `pending` caps are only secondary
+/// fairness (NodeId is self-certifying, so a sybil attacker gets fresh quotas
+/// per keypair); this hard global pool bounds pre-`serve` queued tasks even
+/// when every connection comes from a different NodeId.
+const MAX_PROVIDER_GLOBAL_PENDING: usize = MAX_PROVIDER_CONNECTIONS * 2;
 /// A provider connection that gets this many non-ok replies (unknown hash or
 /// wrong secret, expired offer, or out-of-range offset) is closed, so a
 /// stranger cannot sit on one of the [`MAX_PROVIDER_CONNECTIONS`] slots by
@@ -747,6 +753,10 @@ pub struct Xfer {
     active_provider_connections: AtomicUsize,
     #[cfg(test)]
     max_provider_connections: AtomicUsize,
+    #[cfg(test)]
+    queued_provider_waiters: AtomicUsize,
+    #[cfg(test)]
+    max_queued_provider_waiters: AtomicUsize,
 }
 
 impl Xfer {
@@ -811,6 +821,10 @@ impl Xfer {
             active_provider_connections: AtomicUsize::new(0),
             #[cfg(test)]
             max_provider_connections: AtomicUsize::new(0),
+            #[cfg(test)]
+            queued_provider_waiters: AtomicUsize::new(0),
+            #[cfg(test)]
+            max_queued_provider_waiters: AtomicUsize::new(0),
         });
         let me = x.clone();
         tokio::spawn(async move {
@@ -954,14 +968,37 @@ impl Xfer {
         dropped.len()
     }
 
+    /// Waits for per-node active permit and a global provider slot, bounded by
+    /// `wait_timeout` and aborting as soon as `conn` closes. On None all
+    /// partially acquired permits are already dropped.
+    async fn acquire_serve_permits(
+        &self,
+        conn: &Connection,
+        peer: &Arc<PeerLimit>,
+        slots: &Arc<tokio::sync::Semaphore>,
+        wait_timeout: Duration,
+    ) -> Option<(tokio::sync::OwnedSemaphorePermit, tokio::sync::OwnedSemaphorePermit)> {
+        let peer_permit = tokio::select! {
+            _ = conn.closed() => return None,
+            r = tokio::time::timeout(wait_timeout, peer.active.clone().acquire_owned()) => r.ok()?.ok()?,
+        };
+        let slot = tokio::select! {
+            _ = conn.closed() => return None,
+            r = tokio::time::timeout(wait_timeout, slots.clone().acquire_owned()) => r.ok()?.ok()?,
+        };
+        Some((peer_permit, slot))
+    }
+
     async fn accept_loop(self: Arc<Self>, slots: Arc<tokio::sync::Semaphore>) {
         // Bounds concurrent handshakes (and pre-slot tasks before per-node
         // queueing), released as soon as each handshake finishes.
         let handshakes = Arc::new(tokio::sync::Semaphore::new(MAX_PROVIDER_CONNECTIONS));
+        let global_pending = Arc::new(tokio::sync::Semaphore::new(MAX_PROVIDER_GLOBAL_PENDING));
         while let Some(incoming) = self.endpoint.accept().await {
             let Ok(hs_permit) = handshakes.clone().acquire_owned().await else { break };
             let me = self.clone();
             let slots = slots.clone();
+            let global_pending = global_pending.clone();
             tokio::spawn(async move {
                 let Ok(connecting) = incoming.accept() else { return };
                 // Bound the QUIC handshake too: a peer that starts one and
@@ -990,19 +1027,37 @@ impl Xfer {
                     cleanup_peer(&peer);
                     return;
                 };
-                let Ok(peer_permit) = peer.active.clone().acquire_owned().await else {
-                    conn.close(0u32.into(), b"provider closed");
+                // Global sybil-proof cap on queued pre-`serve` tasks, acquired
+                // with try_acquire AFTER per-node admission: excess tasks are
+                // closed immediately, never spawned into an unbounded queue.
+                let Ok(global_permit) = global_pending.clone().try_acquire_owned() else {
+                    conn.close(0u32.into(), b"global queue full");
                     drop(pending_permit);
                     cleanup_peer(&peer);
                     return;
                 };
-                let Ok(permit) = slots.acquire_owned().await else {
-                    conn.close(0u32.into(), b"provider closed");
-                    drop(peer_permit);
+
+                #[cfg(test)]
+                {
+                    let n = me.queued_provider_waiters.fetch_add(1, Ordering::Relaxed) + 1;
+                    me.max_queued_provider_waiters.fetch_max(n, Ordering::Relaxed);
+                }
+                // Bound permit waits by read_idle and abort immediately when the
+                // peer closes its connection (closed idle conns never squat).
+                let permits = me
+                    .acquire_serve_permits(&conn, &peer, &slots, me.read_idle())
+                    .await;
+                #[cfg(test)]
+                me.queued_provider_waiters.fetch_sub(1, Ordering::Relaxed);
+
+                let Some((peer_permit, permit)) = permits else {
+                    conn.close(0u32.into(), b"provider queue timeout");
+                    drop(global_permit);
                     drop(pending_permit);
                     cleanup_peer(&peer);
                     return;
                 };
+                drop(global_permit);
 
                 #[cfg(test)]
                 let active = {
@@ -2231,6 +2286,106 @@ mod tests {
         a.close().await;
         b.close().await;
         c.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sybil_node_ids_cannot_exceed_global_pending_queue_cap() {
+        let a = node("t-provider-global-cap-a", None).await;
+        let addr = a.endpoint.node_addr().await.unwrap();
+
+        // Six distinct self-certifying NodeIds, each BELOW its own per-node
+        // pending cap (10 < MAX_PROVIDER_PENDING_PER_NODE = 16), sending 60
+        // total idle connections: per-node caps alone queue all 60, only the
+        // global cap bounds them.
+        let mut endpoints = Vec::new();
+        for i in 0..6 {
+            endpoints.push(node(&format!("t-provider-global-cap-sybil-{i}"), None).await);
+        }
+        let mut conns = Vec::new();
+        let mut failed_or_closed = 0usize;
+        let mut pending_connects = Vec::new();
+        for ep in &endpoints {
+            for _ in 0..10 {
+                let ep = ep.clone();
+                let addr = addr.clone();
+                pending_connects.push(tokio::spawn(async move { ep.endpoint.connect(addr, ALPN).await }));
+            }
+        }
+        for h in pending_connects {
+            match h.await.unwrap() {
+                Ok(c) => conns.push(c),
+                Err(_) => failed_or_closed += 1,
+            }
+        }
+
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let active = a.active_provider_connections.load(Ordering::Relaxed);
+        let max_queued = a.max_queued_provider_waiters.load(Ordering::Relaxed);
+        assert!(active <= MAX_PROVIDER_CONNECTIONS, "active {active} exceeded {MAX_PROVIDER_CONNECTIONS}");
+        assert!(
+            max_queued <= MAX_PROVIDER_GLOBAL_PENDING,
+            "global queued waiters {max_queued} exceeded cap {MAX_PROVIDER_GLOBAL_PENDING}"
+        );
+        assert!(max_queued > 0, "test actually exercised queued waiters");
+
+        // Count connections the provider closed/rejected by now.
+        for c in &conns {
+            if tokio::time::timeout(Duration::from_millis(50), c.closed()).await.is_ok() {
+                failed_or_closed += 1;
+            }
+        }
+        assert!(
+            failed_or_closed >= 20,
+            "global cap must reject excess sybil connections: only {failed_or_closed} closed/rejected of {}",
+            conns.len() + failed_or_closed
+        );
+
+        for c in conns {
+            c.close(0u32.into(), b"done");
+        }
+        for ep in &endpoints {
+            ep.close().await;
+        }
+        a.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn provider_permit_waits_abort_on_close_and_timeout_without_leaks() {
+        let a = node("t-provider-permit-wait-unit", None).await;
+        let b = node("t-provider-permit-wait-client", None).await;
+        let addr = a.endpoint.node_addr().await.unwrap();
+
+        // Live connection, global slots full -> timeout after wait_timeout and
+        // releases the already-acquired per-node permit.
+        let live = b.endpoint.connect(addr.clone(), ALPN).await.unwrap();
+        let peer = Arc::new(PeerLimit::new());
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let _held_slot = slots.clone().acquire_owned().await.unwrap();
+
+        let t0 = std::time::Instant::now();
+        let out = a.acquire_serve_permits(&live, &peer, &slots, Duration::from_millis(90)).await;
+        assert!(out.is_none(), "no global slot free -> timed-out permit wait returns None");
+        assert!(t0.elapsed() < Duration::from_secs(2), "timeout fired promptly");
+        assert_eq!(
+            peer.active.available_permits(),
+            MAX_PROVIDER_CONNECTIONS_PER_NODE,
+            "partially acquired peer permit released on timeout"
+        );
+
+        // Closed connection -> immediate abort on conn.closed() even with long timeout.
+        let closed = b.endpoint.connect(addr.clone(), ALPN).await.unwrap();
+        closed.close(0u32.into(), b"bye");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let slots2 = Arc::new(tokio::sync::Semaphore::new(0));
+        let t1 = std::time::Instant::now();
+        let out2 = a.acquire_serve_permits(&closed, &peer, &slots2, Duration::from_secs(30)).await;
+        assert!(out2.is_none());
+        assert!(t1.elapsed() < Duration::from_secs(3), "conn.closed aborts without waiting 30s timeout");
+        assert_eq!(peer.active.available_permits(), MAX_PROVIDER_CONNECTIONS_PER_NODE);
+
+        live.close(0u32.into(), b"done");
+        a.close().await;
+        b.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

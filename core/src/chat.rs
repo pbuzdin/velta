@@ -3038,24 +3038,50 @@ pub async fn get_chat_message_index(
 /// be read is skipped, as `get_messages` reports it as a loading error and
 /// callers drop it.
 pub async fn get_chat_storage_bytes(context: &Context, chat_id: ChatId) -> Result<u64> {
-    let ids: Vec<MsgId> = context
+    // Velta #1011 perf: one filtered query instead of N Message::load_from_db
+    // round trips; blob opens run together off the async executor thread.
+    let rows: Vec<(String, DownloadState)> = context
         .sql
         .query_map_vec(
-            "SELECT id FROM msgs WHERE chat_id=?1 AND hidden=0",
-            (chat_id,),
-            |row| Ok(row.get(0)?),
+            "SELECT param, download_state FROM msgs \
+             WHERE chat_id=?1 AND hidden=0 \
+             AND (substr(param, 1, 2)=?2 OR instr(param, ?3)>0 \
+                  OR substr(param, 1, 2)=?4 OR instr(param, ?5)>0)",
+            (chat_id, "f=", "\nf=", "9=", "\n9="),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .await?;
-    let mut total: u64 = 0;
-    for msg_id in ids {
-        let Ok(message) = Message::load_from_db(context, msg_id).await else {
+    let mut announced_total: u64 = 0;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for (raw_param, download_state) in rows {
+        let Ok(param) = raw_param.parse::<Params>() else {
             continue;
         };
-        if let Ok(Some(bytes)) = message.get_filebytes(context).await {
-            total = total.saturating_add(bytes);
+        if download_state != DownloadState::Done
+            && let Some(file_size) = param
+                .get(Param::PostMessageFileBytes)
+                .and_then(|s| s.parse::<u64>().ok())
+        {
+            announced_total = announced_total.saturating_add(file_size);
+            continue;
+        }
+        if let Ok(Some(path)) = param.get_file_path(context) {
+            paths.push(path);
         }
     }
-    Ok(total)
+    let ctx_b = context.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut total = announced_total;
+        for path in paths {
+            let path_abs = get_abs_path(&ctx_b, &path);
+            if let Ok(blob) = crate::blob::open_blob(&ctx_b, &path_abs) {
+                total = total.saturating_add(blob.len());
+            }
+        }
+        total
+    })
+    .await
+    .map_err(Into::into)
 }
 
 /// One visible-message window in `(timestamp, id)` order (#799).

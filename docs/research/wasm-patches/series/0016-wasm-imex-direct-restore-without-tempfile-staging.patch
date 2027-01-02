@@ -1,137 +1,51 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: spike <spike@local>
-Date: Fri, 1 Jan 2027 16:49:16 +0300
-Subject: [PATCH] wasm(imex): run backup restore without tempfile staging on
- wasm32
+From 58174af8d1145dcefd314d59c1f978f7ff66df16 Mon Sep 17 00:00:00 2001
+From: Pavel <pbuzdin@gmail.com>
+Date: Sat, 2 Jan 2027 10:39:07 +0300
+Subject: [PATCH] wasm(sql): check SQLite header before pool close and add
+ MemVfs drop helper
 
-quilt #1176 staged restore calls tempfile::tempdir() (std::fs) which
-panics on wasm32 with 'no filesystem on this platform', killing the
-import_backup RPC task without a reply and leaking ongoing state. Also
-sql::import on wasm reads tokio shim fs while a staging Context's DB
-lives in sqlite MemVfs.
+Staged restore itself now lives in quilted src/imex.rs (separate MemVfs DB and
+staging blobdir per restore, blob rename-aside rollback, no live context as
+staging). 0016 hardens wasm Sql::import so non-SQLite bytes are rejected before
+closing the target pool, and adds wasm_sqlite_drop to clean staging MemVfs files.
 
-On wasm32 import directly via import_backup_stream_inner(context, context,
-...) into the open pool: tar unpack and temporary DB live in tokio shim fs
-and sql.import's wasm branch replaces MemVfs and reopens pool (checking
-passphrase/header). Native staging path unchanged.
-
-WASM-CORE: staged imex wasm port (#1176 follow-up). Native impact: none.
+WASM-CORE: staged imex wasm port (#1176 follow-up). Native impact: none (cfg(target_arch = "wasm32") only).
 ---
- src/imex.rs | 76 ++++++++++++++++++++++++++++++++++++-----------------
- src/sql.rs  |  7 +++++
- 2 files changed, 59 insertions(+), 24 deletions(-)
+ src/sql.rs | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
 
-diff --git a/src/imex.rs b/src/imex.rs
-index 226839c..a73d0c6 100644
---- a/src/imex.rs
-+++ b/src/imex.rs
-@@ -17,7 +17,9 @@
- use crate::blob::BlobDirContents;
- use crate::chat::delete_and_reset_all_device_msgs;
- use crate::config::Config;
--use crate::context::{Context, ContextBuilder};
-+use crate::context::Context;
-+#[cfg(not(target_arch = "wasm32"))]
-+use crate::context::ContextBuilder;
- use crate::events::EventType;
- use crate::key::{self, DcKey, SignedSecretKey, self_fingerprint};
- use crate::log::{LogExt, warn};
-@@ -287,29 +289,54 @@ pub(crate) async fn import_backup_stream<R: tokio::io::AsyncRead + Unpin>(
-         EncryptedOrPlainReader::Plain(reader)
-     };
- 
--    // Restore into a separate temporary context first. The live pool is
--    // never closed or reopened without the profile's key, and the live DB
--    // file and blobs are untouched unless staging fully succeeds.
--    let staging_dir = tempfile::tempdir().context("Failed to create staging directory")?;
--    let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
--        .build()
--        .await
--        .context("Failed to create staging context")?;
--    staging.sql.open(&staging, "".to_string()).await?;
--
--    let staged =
--        import_backup_stream_inner(context, &staging, backup_file, file_size, passphrase).await;
--    staging.sql.close().await;
--    let staging_blobdir = staging.get_blobdir().to_path_buf();
--    let staging_db = staging.get_dbfile().to_path_buf();
--    drop(staging);
--
--    let res = match staged {
--        Err(e) => Err(e),
--        Ok(blobs) => commit_staged_backup(context, &staging_blobdir, &staging_db, &blobs).await,
--    };
--    staging_dir.close().log_err(context).ok();
--    res
-+    // Native stages into a separate temporary directory/context so a failed
-+    // import leaves the live pool untouched. On wasm32 std::fs/tempfile
-+    // panics ("no filesystem on this platform") and staging DB lives in
-+    // sqlite MemVfs, not tokio's shim fs: import directly through the open
-+    // pool instead (sql.import replaces it in MemVfs on wasm).
-+    #[cfg(not(target_arch = "wasm32"))]
-+    {
-+        // Restore into a separate temporary context first. The live pool is
-+        // never closed or reopened without the profile's key, and the live DB
-+        // file and blobs are untouched unless staging fully succeeds.
-+        let staging_dir = tempfile::tempdir().context("Failed to create staging directory")?;
-+        let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
-+            .build()
-+            .await
-+            .context("Failed to create staging context")?;
-+        staging.sql.open(&staging, "".to_string()).await?;
-+
-+        let staged =
-+            import_backup_stream_inner(context, &staging, backup_file, file_size, passphrase).await;
-+        staging.sql.close().await;
-+        let staging_blobdir = staging.get_blobdir().to_path_buf();
-+        let staging_db = staging.get_dbfile().to_path_buf();
-+        drop(staging);
-+
-+        let res = match staged {
-+            Err(e) => Err(e),
-+            Ok(blobs) => commit_staged_backup(context, &staging_blobdir, &staging_db, &blobs).await,
-+        };
-+        staging_dir.close().log_err(context).ok();
-+        res
-+    }
-+
-+    #[cfg(target_arch = "wasm32")]
-+    {
-+        import_backup_stream_inner(context, context, backup_file, file_size, passphrase)
-+            .await
-+            .context("wasm backup import failed")?;
-+        delete_and_reset_all_device_msgs(context)
-+            .await
-+            .log_err(context)
-+            .ok();
-+        autocrypt2::ratchet_after_import(context, pgp_time())
-+            .await
-+            .log_err(context)
-+            .ok();
-+        context.emit_event(EventType::AccountsItemChanged);
-+        Ok(())
-+    }
- }
- 
- /// Reader that emits progress events as bytes are read from it.
-@@ -436,6 +463,7 @@ async fn import_backup_stream_inner<R: tokio::io::AsyncRead + Unpin>(
- /// Commits a validated staging restore to the live profile. Importing the
- /// staged DB through the already-open live pool keeps its original key (and
- /// encryption state) without needing to know or reopen with that key.
-+#[cfg(not(target_arch = "wasm32"))]
- async fn commit_staged_backup(
-     context: &Context,
-     staging_blobdir: &Path,
 diff --git a/src/sql.rs b/src/sql.rs
-index cfa55fe..9648269 100644
+index cfa55fe..ac0b8ef 100644
 --- a/src/sql.rs
 +++ b/src/sql.rs
-@@ -215,6 +215,13 @@ pub(crate) async fn import(&self, path: &Path, passphrase: String) -> Result<()>
+@@ -135,6 +135,21 @@ pub(crate) fn wasm_sqlite_replace_db(name: &str, data: &[u8]) -> Result<()> {
+     Ok(())
+ }
+ 
++
++/// Removes a database and its journal/WAL/SHM files from sqlite-wasm-rs's memory
++/// VFS. Used to clean staging MemVfs entries after import (success or failure).
++#[cfg(target_arch = "wasm32")]
++pub(crate) fn wasm_sqlite_drop(name: &str) {
++    for file in [
++        name.to_string(),
++        format!("{name}-wal"),
++        format!("{name}-shm"),
++        format!("{name}-journal"),
++    ] {
++        let _ = velta_wasm_memvfs::remove(&file);
++    }
++}
++
+ impl Sql {
+     /// Creates new SQL database.
+     pub fn new(dbfile: PathBuf) -> Sql {
+@@ -215,6 +230,13 @@ pub(crate) async fn import(&self, path: &Path, passphrase: String) -> Result<()>
              let bytes = tokio::fs::read(path)
                  .await
                  .with_context(|| format!("failed to read backup database {path:?}"))?;
-+            // Reject non-SQLite bytes before closing the live pool so a
-+            // failed import leaves the profile's database open and usable.
++            // Reject non-SQLite bytes before closing the pool so a failed import
++            // leaves the target database open and usable.
 +            if !bytes.starts_with(SQLITE_PLAIN_HEADER) {
 +                bail!(
 +                    "This backup is encrypted and cannot be imported in the browser. Restore it in the desktop or Android app, or export an unencrypted backup."
@@ -140,3 +54,6 @@ index cfa55fe..9648269 100644
              let dbfile = self
                  .dbfile
                  .to_str()
+-- 
+2.43.0
+
