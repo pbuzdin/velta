@@ -22980,10 +22980,156 @@ async fn bench_search_msgs_substring_index_1m() -> Result<()> {
     dict(
         id='#1214 bounded newest-first search SQL (context.rs)',
         file='core/src/context.rs',
-        applied='// Velta patch (#1214): bounded newest-first search for incremental UI search.',
-        anchor='    /// Searches for messages containing the query string case-insensitively.\n',
-        where='before',
-        text='    // Velta patch (#1214): bounded newest-first search for incremental UI search.\n    /// Like [`Self::search_msgs`], but returns at most `limit` (capped at 1000)\n    /// newest matching ids, newest first, using SQL LIMIT so chat searches stop\n    /// after one page instead of materializing every matching id. Queries of 3+\n    /// characters use the trigram index; shorter or wildcard queries scan\n    /// newest-first via (chat_id, timestamp, id) and stop at LIMIT.\n    pub async fn search_msgs_bounded(\n        &self,\n        chat_id: Option<ChatId>,\n        query: &str,\n        limit: u32,\n    ) -> Result<Vec<MsgId>> {\n        let limit = limit.min(1000) as i64;\n        let real_query = query.trim().to_lowercase();\n        if real_query.is_empty() || limit == 0 {\n            return Ok(Vec::new());\n        }\n        let str_like_in_text = format!("%{real_query}%");\n\n        let use_substring_index =\n            real_query.chars().count() >= 3 && !real_query.contains([\'%\', \'_\']);\n        if use_substring_index {\n            let indexed = if let Some(chat_id) = chat_id {\n                self.sql\n                    .query_map_vec(\n                        "SELECT m.id AS id\n                     FROM msgs_velta_search_fts f\n                     JOIN msgs m ON m.id = f.rowid\n                     LEFT JOIN contacts ct\n                            ON m.from_id=ct.id\n                     WHERE f.txt LIKE ?\n                       AND m.chat_id=?\n                       AND m.hidden=0\n                       AND ct.blocked=0\n                       AND IFNULL(m.txt_normalized, m.txt) LIKE ?\n                     ORDER BY m.timestamp DESC, m.id DESC LIMIT ?",\n                        (\n                            str_like_in_text.clone(),\n                            chat_id,\n                            str_like_in_text.clone(),\n                            limit,\n                        ),\n                        |row| {\n                            let msg_id: MsgId = row.get("id")?;\n                            Ok(msg_id)\n                        },\n                    )\n                    .await\n            } else {\n                self.sql\n                    .query_map_vec(\n                        "SELECT m.id AS id\n                     FROM msgs_velta_search_fts f\n                     JOIN msgs m ON m.id = f.rowid\n                     LEFT JOIN contacts ct\n                            ON m.from_id=ct.id\n                     LEFT JOIN chats c\n                            ON m.chat_id=c.id\n                     WHERE f.txt LIKE ?\n                       AND m.chat_id>9\n                       AND m.hidden=0\n                       AND c.blocked!=1\n                       AND ct.blocked=0\n                       AND IFNULL(m.txt_normalized, m.txt) LIKE ?\n                     ORDER BY m.id DESC LIMIT ?",\n                        (str_like_in_text.clone(), str_like_in_text.clone(), limit),\n                        |row| {\n                            let msg_id: MsgId = row.get("id")?;\n                            Ok(msg_id)\n                        },\n                    )\n                    .await\n            };\n            if let Ok(list) = indexed {\n                return Ok(list);\n            }\n        }\n\n        if let Some(chat_id) = chat_id {\n            self.sql\n                .query_map_vec(\n                    "SELECT m.id AS id\n                 FROM msgs m\n                 LEFT JOIN contacts ct\n                        ON m.from_id=ct.id\n                 WHERE m.chat_id=?\n                   AND m.hidden=0\n                   AND ct.blocked=0\n                   AND IFNULL(txt_normalized, txt) LIKE ?\n                 ORDER BY m.timestamp DESC, m.id DESC LIMIT ?",\n                    (chat_id, str_like_in_text, limit),\n                    |row| {\n                        let msg_id: MsgId = row.get("id")?;\n                        Ok(msg_id)\n                    },\n                )\n                .await\n        } else {\n            self.sql\n                .query_map_vec(\n                    "SELECT m.id AS id\n                 FROM msgs m\n                 LEFT JOIN contacts ct\n                        ON m.from_id=ct.id\n                 LEFT JOIN chats c\n                        ON m.chat_id=c.id\n                 WHERE m.chat_id>9\n                   AND m.hidden=0\n                   AND c.blocked!=1\n                   AND ct.blocked=0\n                   AND IFNULL(txt_normalized, txt) LIKE ?\n                 ORDER BY m.id DESC LIMIT ?",\n                    (str_like_in_text, limit),\n                    |row| {\n                        let msg_id: MsgId = row.get("id")?;\n                        Ok(msg_id)\n                    },\n                )\n                .await\n        }\n    }\n\n',
+        applied=r"""    // Velta patch (#1214): bounded newest-first search for incremental UI search.""",
+        anchor=r""").await?;
+        Ok(list)
+    }
+
+    //""",
+        where=r"""replace""",
+        text=r""").await?;
+        Ok(list)
+    }
+
+    // Velta patch (#1214): bounded newest-first search for incremental UI search.
+    /// Like [`Self::search_msgs`], but returns at most `limit` (capped at 1000)
+    /// newest matching ids, newest first, using SQL LIMIT so chat searches stop
+    /// after one page instead of materializing every matching id. Queries of 3+
+    /// characters use the trigram index; shorter or wildcard queries scan
+    /// newest-first via (chat_id, timestamp, id) and stop at LIMIT.
+    pub async fn search_msgs_bounded(
+        &self,
+        chat_id: Option<ChatId>,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<MsgId>> {
+        let limit = limit.min(1000) as i64;
+        let real_query = query.trim().to_lowercase();
+        if real_query.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let str_like_in_text = format!("%{real_query}%");
+
+        let use_substring_index =
+            real_query.chars().count() >= 3 && !real_query.contains(['%', '_']);
+        if use_substring_index {
+            // Same readiness gate as search_msgs: a partially backfilled
+            // contentless index has no f.txt and drops matches under LIKE.
+            let index_ready: Option<String> = self
+                .sql
+                .query_get_value(
+                    "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v2'",
+                    (),
+                )
+                .await
+                .ok()
+                .flatten();
+            if index_ready.as_deref() != Some("1") {
+                self.spawn_search_index_backfill();
+            } else {
+                let match_phrase = format!("\"{}\"", real_query.replace('"', "\"\""));
+                let indexed = if let Some(chat_id) = chat_id {
+                    self.sql
+                        .query_map_vec(
+                            "SELECT m.id AS id
+                         FROM msgs_velta_search_fts f
+                         JOIN msgs m ON m.id = f.rowid
+                         LEFT JOIN contacts ct
+                                ON m.from_id=ct.id
+                         WHERE msgs_velta_search_fts MATCH ?
+                           AND m.chat_id=?
+                           AND m.hidden=0
+                           AND ct.blocked=0
+                           AND IFNULL(m.txt_normalized, m.txt) LIKE ?
+                         ORDER BY m.timestamp DESC, m.id DESC LIMIT ?",
+                            (
+                                match_phrase.clone(),
+                                chat_id,
+                                str_like_in_text.clone(),
+                                limit,
+                            ),
+                            |row| {
+                                let msg_id: MsgId = row.get("id")?;
+                                Ok(msg_id)
+                            },
+                        )
+                        .await
+                } else {
+                    self.sql
+                        .query_map_vec(
+                            "SELECT m.id AS id
+                         FROM msgs_velta_search_fts f
+                         JOIN msgs m ON m.id = f.rowid
+                         LEFT JOIN contacts ct
+                                ON m.from_id=ct.id
+                         LEFT JOIN chats c
+                                ON m.chat_id=c.id
+                         WHERE msgs_velta_search_fts MATCH ?
+                           AND m.chat_id>9
+                           AND m.hidden=0
+                           AND c.blocked!=1
+                           AND ct.blocked=0
+                           AND IFNULL(m.txt_normalized, m.txt) LIKE ?
+                         ORDER BY m.id DESC LIMIT ?",
+                            (match_phrase, str_like_in_text.clone(), limit),
+                            |row| {
+                                let msg_id: MsgId = row.get("id")?;
+                                Ok(msg_id)
+                            },
+                        )
+                        .await
+                };
+                if let Ok(list) = indexed {
+                    return Ok(list);
+                }
+            }
+        }
+
+        if let Some(chat_id) = chat_id {
+            self.sql
+                .query_map_vec(
+                    "SELECT m.id AS id
+                 FROM msgs m
+                 LEFT JOIN contacts ct
+                        ON m.from_id=ct.id
+                 WHERE m.chat_id=?
+                   AND m.hidden=0
+                   AND ct.blocked=0
+                   AND IFNULL(txt_normalized, txt) LIKE ?
+                 ORDER BY m.timestamp DESC, m.id DESC LIMIT ?",
+                    (chat_id, str_like_in_text, limit),
+                    |row| {
+                        let msg_id: MsgId = row.get("id")?;
+                        Ok(msg_id)
+                    },
+                )
+                .await
+        } else {
+            self.sql
+                .query_map_vec(
+                    "SELECT m.id AS id
+                 FROM msgs m
+                 LEFT JOIN contacts ct
+                        ON m.from_id=ct.id
+                 LEFT JOIN chats c
+                        ON m.chat_id=c.id
+                 WHERE m.chat_id>9
+                   AND m.hidden=0
+                   AND c.blocked!=1
+                   AND ct.blocked=0
+                   AND IFNULL(txt_normalized, txt) LIKE ?
+                 ORDER BY m.id DESC LIMIT ?",
+                    (str_like_in_text, limit),
+                    |row| {
+                        let msg_id: MsgId = row.get("id")?;
+                        Ok(msg_id)
+                    },
+                )
+                .await
+        }
+    }
+
+    //""",
     ),
     dict(
         id='#1214 bounded newest-first search RPC (api.rs)',
