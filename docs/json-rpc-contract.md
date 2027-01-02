@@ -128,36 +128,40 @@ the real `JsonRpcCore` over a scripted core, with payloads that carry every
 field of the wire structs. `tests/rpc-screen-trace.test.mjs` pins the round
 trips, so a change that adds one fails.
 
-| Screen (web + Tauri data calls) | Core with the paging ops | Core without them |
+| Screen (web + Tauri data calls) | Core with `get_chatlist_all` + paging ops | Core without them |
 |---|---|---|
-| Chat list, full load (200 / 5000 chats) | 2 round trips: `get_chatlist_page` (ordered ids + 50 items, 30 KB / 53 KB) then one batched `get_chatlist_items_by_entries`; ~116 KB / ~2.9 MB total | 3, same bytes (a failed probe, then `get_chatlist_entries` + `get_chatlist_items_by_entries`) |
+| Chat list, full load (200 / 5000 chats) | 1 round trip: `get_chatlist_all` (ordered ids + all items hydrated in batched SQL, ~116 KB / ~2.95 MB response; ~117 KB / ~2.95 MB total) | 3 round trips: failed `get_chatlist_all` probe, then `get_chatlist_entries` + one `get_chatlist_items_by_entries` (~118 KB / ~2.97 MB total) |
 | Chat list, one chat changed | 2, 24 KB (ids + the changed item) | 2 |
 | Open chat, newest 50 of 50,000 | 1, 50 KB | 3, 338 KB: 289 KB of it is the full id list |
 | 5 older pages | 5, 248 KB | 5, 246 KB (the id list is cached) |
 | Open chat at the first unread | 2, 59 KB | 4, 348 KB |
 
-- The two quilt ops are `get_chat_history_page` (#899) and
-  `get_chatlist_page` (#903). Every client falls back to
-  `get_message_ids` + `get_messages` and `get_chatlist_entries` +
-  `get_chatlist_items_by_entries` when the method is missing; the failed
-  probe costs one round trip per session and method.
-- `get_chatlist_page` hydrates only `CHATLIST_FIRST_SCREEN` (50) rows into
-  `items` while `ids` keeps the whole ordered chatlist. `getChatList` and KMP
-  `chatlistPage` map the first-screen rows and fetch any ids missing from
-  `items` in one `get_chatlist_items_by_entries` call (an older core that
-  already hydrates all ids gets no second call). In core,
-  `get_chatlist_items_by_entries` loads chunks of 400 with bulk `IN` SQL
-  instead of ~10 serial queries and a double last-message load per chat.
-  Measured on 1,000 populated 1:1 chats (debug core): `get_chatlist_page`
-  went from 11,002 SQL round trips / 330 ms to 8 / 5.7 ms; remaining 950 rows
-  via `get_chatlist_items_by_entries` went from 10,450 / 313 ms to 18 / 42 ms.
-- The web app's default chat list does not use `get_chatlist_page`:
-  `incrementalChatList` in `app.js` fetches every id and full items only
-  for the first screen, which is smaller than a full page for large lists.
-  `getChatList` takes the page for a search, in P2P mode, or on a core
-  without chat-list events.
+- The aggregate quilt ops are `get_chat_history_page` (#899), `get_chatlist_page`
+  (#903) and `get_chatlist_all` (folded into the same #799/#903 quilt op).
+  Every client falls back to `get_message_ids` + `get_messages` and
+  `get_chatlist_entries` + `get_chatlist_items_by_entries` when a method is
+  missing; the failed probe costs one round trip per session and method.
+- Full-list consumers (`getChatList` in JS, KMP `chatlistAll` used by `loadChats`
+  and `loadArchivedChats`) call `get_chatlist_all`, which hydrates **all**
+  ordered `ids` through `get_chat_list_items_batch` (chunks of 400, bulk `IN` SQL)
+  and returns `{ids, items}` in one RPC. They never pre-call 50-item
+  `get_chatlist_page` and then fetch an eager `missing` batch in a second round
+  trip; their `-32601` fallback goes straight to `get_chatlist_entries` + one
+  `get_chatlist_items_by_entries` call. `get_chatlist_page` (first 50 rows in
+  `items`, `CHATLIST_FIRST_SCREEN`) remains for callers that hydrate on demand.
+- On-demand message text and batch group refs: `MessageObject` carries
+  `textTruncated` (`bool`) instead of duplicating the full DB body in `fullText`;
+  Edit taps `get_message_full_text(account_id, message_id)` for truncated rows
+  (#1095). Group chips resolve bursts through `find_chats_by_refs(account_id, refs)`
+  (one SQL query, one SHA-256 per group `grpid`, capped at 256 refs per RPC);
+  `find_chat_by_ref` shares the same `find_chats_by_refs` core helper (#1161).
+  `find_chats_by_refs` is in the `velta` quilt only until #1161 lands in `velta-core`.
+- The web app's default chat list uses incremental refresh:
+  `incrementalChatList` in `app.js` reconciles entry ids and fetches items only
+  for changed/visible chats. `getChatList` runs full-list loads for a search,
+  in P2P mode, or on a core without chat-list events.
 - Decoding is not a bottleneck. `JSON.parse` of the largest payload here, a
-  2.9 MB list of 5000 chats, takes about 5 ms on desktop Node; a 50-message
+  2.95 MB list of 5000 chats, takes about 6 ms on desktop Node; a 50-message
   page takes 0.1 ms. A binary encoding of the same API (MessagePack, CBOR)
   would save a fraction of that, so it is not adopted. Reconsider only with
   a profile that shows encode or decode time on a screen's critical path.
