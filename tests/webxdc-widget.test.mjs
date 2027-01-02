@@ -290,33 +290,97 @@ test("vote state also works when localStorage is unavailable", async () => {
   assert.equal(cachedWidget(1, 9).widget.options[0].mine, false);
 });
 
-test("concurrent poll votes and checklist ticks from two hosts merge without clobbering", async () => {
-  const basePoll = { serial: 1, payload: { veltaWidget: poll() } };
-  const coreA = coreWith([basePoll]);
-  const coreB = coreWith([basePoll]); // B has not seen A's vote yet
-  await loadWidget(coreA, 11, 1);
-  await loadWidget(coreB, 22, 2);
-  await sendWidgetAction(coreA, 11, 1, { op: "vote", id: "b" });
-  await sendWidgetAction(coreB, 22, 2, { op: "vote", id: "a" });
-  const uA = { ...JSON.parse(coreA.sent[0].body), serial: 2 };
-  const uB = { ...JSON.parse(coreB.sent[0].body), serial: 3 };
-  assert.deepEqual(widgetFromUpdates([basePoll, uA, uB]).widget.options.map((o) => o.count), [2, 1]);
-  assert.deepEqual(widgetFromUpdates([basePoll, uB, uA]).widget.options.map((o) => o.count), [2, 1]);
+test("confirmed folds ignore sender-supplied from/toggle deltas and fold snapshots by serial", () => {
+  const basePoll = { serial: 1, payload: { veltaWidget: poll({ options: [{ id: "a", label: "Soup", count: 5 }, { id: "b", label: "Salad", count: 0 }] }) } };
+  const forgedVote = {
+    serial: 2,
+    payload: {
+      veltaWidget: {
+        ...poll({ options: [{ id: "a", label: "Soup", count: 5 }, { id: "b", label: "Salad", count: 1 }] }),
+        action: { aid: "f1", op: "vote", from: "b", to: "a" },
+      },
+    },
+  };
+  const out = widgetFromUpdates([basePoll, forgedVote]).widget;
+  assert.deepEqual(out.options.map((o) => o.count), [5, 1], "snapshot counts kept; forged from=b delta not applied onto prior state");
 
+  const decoyKind = {
+    serial: 3,
+    payload: {
+      veltaWidget: {
+        kind: "checklist",
+        title: "Other",
+        items: [{ id: "x", label: "X", done: false }],
+        action: { aid: "f2", op: "vote", from: "a", to: "b" },
+      },
+    },
+  };
   const list = { kind: "checklist", title: "Pack", items: [{ id: "1", label: "Tent", done: false }, { id: "2", label: "Map", done: false }] };
-  const baseList = { serial: 1, payload: { veltaWidget: list } };
-  const lA = coreWith([baseList]);
-  const lB = coreWith([baseList]);
-  await loadWidget(lA, 11, 3);
-  await loadWidget(lB, 22, 4);
-  await sendWidgetAction(lA, 11, 3, { op: "toggle", id: "1" });
-  await sendWidgetAction(lB, 22, 4, { op: "toggle", id: "2" });
-  const folded = widgetFromUpdates([
-    baseList,
-    { ...JSON.parse(lA.sent[0].body), serial: 2 },
-    { ...JSON.parse(lB.sent[0].body), serial: 3 },
-  ]).widget;
-  assert.equal(folded.done, 2, "both items stay checked");
+  const snapOnly = { serial: 4, payload: { veltaWidget: { ...list, action: { aid: "f3", op: "toggle", id: "1", done: true } } } };
+  const foldedList = widgetFromUpdates([{ serial: 1, payload: { veltaWidget: list } }, snapOnly]).widget;
+  assert.equal(foldedList.items[0].done, false, "checklist action.toggle.done not applied over snapshot");
+  assert.equal(foldedList.items[1].done, false);
+  assert.equal(widgetFromUpdates([{ serial: 1, payload: { veltaWidget: list } }, decoyKind]).widget.kind, "checklist");
+});
+
+test("aid is random 64-bit hex and forged ack with mismatched action cannot clear pending", async () => {
+  const base = { serial: 1, payload: { veltaWidget: poll() } };
+  let storedBody = null;
+  const core = {
+    updates: [base],
+    sent: [],
+    async getWebxdcStatusUpdates(_msgId, lastSerial = 0) {
+      return JSON.stringify(this.updates.filter((u) => (u.serial || 0) > lastSerial));
+    },
+    async sendWebxdcStatusUpdate(_msgId, body) {
+      this.sent.push({ body });
+      storedBody = body;
+      // Do not store: simulate no committed update visible yet.
+    },
+  };
+  await loadWidget(core, 1, 777);
+  assert.equal(await sendWidgetAction(core, 1, 777, { op: "vote", id: "a" }, { interval: 0 }), true);
+  const sentWidget = JSON.parse(storedBody).payload.veltaWidget;
+  const aid = sentWidget.action.aid;
+  assert.match(aid, /^[0-9a-f]{16}$/, "aid is 64-bit random hex, not timestamp/sequence");
+
+  // Optimistic action survives loadWidget refresh while no ack exists.
+  await loadWidget(core, 1, 777, { refresh: true });
+  assert.equal(cachedWidget(1, 777).widget.options[0].count, 2);
+  assert.equal(cachedWidget(1, 777).widget.options[0].mine, true);
+
+  // Attacker replays the observed aid with a DIFFERENT action payload.
+  const mismatched = {
+    serial: 2,
+    payload: {
+      veltaWidget: {
+        ...poll({ options: [{ id: "a", label: "Soup", count: 0 }, { id: "b", label: "Salad", count: 9 }] }),
+        action: { aid, op: "vote", from: "b", to: null },
+      },
+    },
+  };
+  core.updates = [base, mismatched];
+  await loadWidget(core, 1, 777, { refresh: true });
+  assert.equal(cachedWidget(1, 777).widget.options[0].count, 1, "mismatched aid reuse did not clear pending action");
+  assert.equal(cachedWidget(1, 777).widget.options[0].mine, true, "local vote not saved from forged mismatched action");
+
+  // Real matching update acks and removes pending without double counting.
+  core.updates = [base, { ...JSON.parse(storedBody), serial: 3 }];
+  await loadWidget(core, 1, 777, { refresh: true });
+  assert.deepEqual(cachedWidget(1, 777).widget.options.map((o) => o.count), [2, 0]);
+  assert.equal(cachedWidget(1, 777).widget.options[0].mine, true);
+  assert.equal(cachedWidget(1, 777).widget.options[1].count, 0, "forged b=9 snapshot replaced by newer real snapshot");
+
+  // Distinct aids across many sends.
+  const aids = new Set([aid]);
+  clearWidgets();
+  const core2 = coreWith([base]);
+  await loadWidget(core2, 1, 778);
+  for (let i = 0; i < 40; i++) {
+    await sendWidgetAction(core2, 1, 778, { op: "vote", id: i % 2 ? "a" : "b" }, { interval: 0 });
+    aids.add(JSON.parse(core2.sent.at(-1).body).payload.veltaWidget.action.aid);
+  }
+  assert.equal(aids.size, 41, "every send generates a fresh aid");
 });
 
 test("plain snapshot updates still replace state and action fallback handles unknown ids", () => {

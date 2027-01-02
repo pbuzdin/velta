@@ -123,7 +123,7 @@ test("Issue #916: plaintext storage is retired — standard marker upgrades to e
   assert.ok(!dbKey.includes("starting keyless"), "startup never logs or takes a keyless standard path");
   assert.ok(dbKey.includes("upgrading legacy standard marker to velta-encrypted"));
   assert.ok(libRs.includes("PLAINTEXT_STORAGE_RETIRED"), "convert-to-standard command is refused");
-  assert.ok(libRs.includes('"can_convert": false'), "status reports conversion to plaintext unavailable");
+  assert.ok(dbKey.includes('"can_convert": false'), "status reports conversion to plaintext unavailable");
   assert.match(app, /convertBtn\.hidden = true;/, "UI never shows convert to standard storage");
 });
 

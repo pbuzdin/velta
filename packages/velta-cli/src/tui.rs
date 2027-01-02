@@ -135,7 +135,7 @@ struct App {
     update_cache: Option<PathBuf>,
     /// Wrapped row count per message, keyed by (message id, width, content hash),
     /// so drawing does not re-run the word wrapper on the whole history.
-    wrap_rows_cache: HashMap<(u32, u16, u64), usize>,
+    wrap_rows_cache: HashMap<(u32, u16), WrapCacheEntry>,
     /// Quit and start the newly installed binary.
     restart: bool,
     /// Executable installed by the update, captured before the swap.
@@ -414,9 +414,10 @@ fn restart_into_new_binary(installed: Option<&Path>, db_key_stdin: bool) -> Resu
         use std::os::unix::process::CommandExt;
         let mut cmd = cmd;
         if db_key_stdin {
-            // Set by `install_core_key` in this process, never inherited.
-            let key = std::env::var("VELTA_DB_KEY").map(zeroize::Zeroizing::new);
-            if let Some(key) = key.ok().and_then(|k| crate::security::DbKey::parse(&k)) {
+            // Session key held in memory only, never in VELTA_DB_KEY env.
+            let key = crate::core_client::session_key_hex_for_restart()
+                .and_then(|hex| crate::security::DbKey::parse(hex.as_str()));
+            if let Some(key) = key {
                 cmd.stdin(key_pipe(&key).context("updated; start velta again")?);
             }
         }
@@ -2112,15 +2113,15 @@ fn wrap_text(text: &str, max_w: usize) -> Vec<String> {
     if text.is_empty() {
         return vec![String::new()];
     }
-    let char_w = |c: char| Span::raw(c.to_string()).width();
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut cur_w = 0usize;
 
     let push_long_token =
         |tok: &str, out: &mut Vec<String>, cur: &mut String, cur_w: &mut usize| {
-            for ch in tok.chars() {
-                let cw = char_w(ch);
+            for (i, ch) in tok.char_indices() {
+                // Measure a borrowed &str slice of this char — no String alloc.
+                let cw = Span::raw(&tok[i..i + ch.len_utf8()]).width();
                 if *cur_w > 0 && *cur_w + cw > max_w {
                     out.push(std::mem::take(cur));
                     *cur_w = 0;
@@ -2188,8 +2189,8 @@ fn truncate_ellipsis(text: &str, max_width: u16) -> String {
     let limit = max_w - 1;
     let mut out = String::new();
     let mut used = 0usize;
-    for ch in text.chars() {
-        let cw = Span::raw(ch.to_string()).width();
+    for (i, ch) in text.char_indices() {
+        let cw = Span::raw(&text[i..i + ch.len_utf8()]).width();
         if used + cw > limit {
             break;
         }
@@ -2254,41 +2255,69 @@ fn msg_lines(m: &MsgRow, width: u16) -> Vec<Line<'static>> {
     lines
 }
 
+struct WrapCacheEntry {
+    meta_hash: u64,
+    text: String,
+    rows: usize,
+}
+
+const WRAP_CACHE_MAX_ENTRIES: usize = 4096;
+
 /// Wrapped row counts per message at `width` (already `.max(1)`), memoized by
-/// message id, width, and a hash of every field `msg_lines` renders. Wrapping
-/// never joins adjacent logical lines, so per-message counts sum to the full
-/// paragraph's `line_count`.
+/// `(id, width)` with a hash of short metadata fields and exact `text` memcmp
+/// (never SipHash-hashing full `m.text` on every draw). When full, prunes ids
+/// no longer in `msgs` and evicts single entries — never whole-map `clear()`,
+/// so paging past 4096 messages never re-wraps everything on every frame.
+/// Wrapping never joins adjacent logical lines, so per-message counts sum to
+/// the full paragraph's `line_count`.
 fn msg_row_counts(
-    cache: &mut HashMap<(u32, u16, u64), usize>,
+    cache: &mut HashMap<(u32, u16), WrapCacheEntry>,
     msgs: &[MsgRow],
     width: u16,
 ) -> Vec<usize> {
     use std::hash::{Hash, Hasher};
     let w = width.max(1);
-    if cache.len() > 4096 {
-        cache.clear();
+    if cache.len() > WRAP_CACHE_MAX_ENTRIES {
+        let live: std::collections::HashSet<u32> = msgs.iter().map(|m| m.id).collect();
+        cache.retain(|(id, _), _| live.contains(id));
     }
     msgs.iter()
         .map(|m| {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            let key = (m.id, w);
+            let mut meta_hasher = std::collections::hash_map::DefaultHasher::new();
             (
                 &m.timestamp,
                 &m.from,
                 &m.mention,
                 &m.quote,
                 &m.attachment,
-                &m.text,
                 &m.is_image,
             )
-                .hash(&mut hasher);
-            let key = (m.id, w, hasher.finish());
-            if let Some(&n) = cache.get(&key) {
-                return n;
+                .hash(&mut meta_hasher);
+            let meta_hash = meta_hasher.finish();
+            if let Some(e) = cache
+                .get(&key)
+                .filter(|e| e.meta_hash == meta_hash && e.text.as_str() == m.text.as_str())
+            {
+                return e.rows;
             }
             let n = Paragraph::new(msg_lines(m, w))
                 .wrap(Wrap { trim: false })
                 .line_count(w);
-            cache.insert(key, n);
+            if cache.len() >= WRAP_CACHE_MAX_ENTRIES {
+                // Per-entry eviction of one key; never wipe all 4096 cached rows.
+                if let Some(victim) = cache.keys().next().copied() {
+                    cache.remove(&victim);
+                }
+            }
+            cache.insert(
+                key,
+                WrapCacheEntry {
+                    meta_hash,
+                    text: m.text.clone(),
+                    rows: n,
+                },
+            );
             n
         })
         .collect()
@@ -2508,7 +2537,8 @@ async fn receive_overlay(
         let mut tap_gone = false;
         let mut tap_closed = false;
         let mut finished: Option<anyhow::Result<()>> = None;
-        let mut lan_stopped_now = false;
+        let mut lan_change: Option<bool> = None;
+        let mut lan_closed = false;
         {
             let (acceptor, taps, events) = (&mut sess.acceptor, &mut sess.tap_rx, &sess.events);
             let lan_stopped = &mut sess.lan_stopped;
@@ -2548,30 +2578,37 @@ async fn receive_overlay(
                         }
                     }
                 }
-                _ = async {
+                change = async {
                     match lan_stopped.as_mut() {
-                        Some(rx) if !*rx.borrow() => {
-                            while rx.changed().await.is_ok() {
-                                if *rx.borrow() {
-                                    return;
-                                }
+                        Some(rx) => {
+                            if rx.changed().await.is_err() {
+                                None
+                            } else {
+                                Some(*rx.borrow())
                             }
-                            std::future::pending::<()>().await;
                         }
-                        _ => std::future::pending::<()>().await,
+                        None => std::future::pending::<Option<bool>>().await,
                     }
-                } => lan_stopped_now = true,
+                } => match change {
+                    Some(v) => lan_change = Some(v),
+                    None => lan_closed = true,
+                },
             }
         }
         if tap_closed {
             sess.tap_rx = None;
         }
-        if lan_stopped_now {
-            // LAN receive stopped itself after several unfinished handshakes.
-            // Warn and keep the QR code available.
+        if lan_closed {
             sess.lan_stopped = None;
-            ui.lan_active = false;
-            ui.note = velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED.into();
+        }
+        if let Some(paused) = lan_change {
+            // Stay subscribed across pause -> auto-resume transitions.
+            ui.lan_active = !paused && sess.lan_beacons_live;
+            ui.note = if paused {
+                velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED.into()
+            } else {
+                velta_transfer::LAN_RESUMED_AFTER_PAUSE.into()
+            };
         }
         if tap_gone {
             if let Some(tap) = active_tap.take() {
@@ -4083,7 +4120,7 @@ mod tests {
             .join("\n")
             .contains("Tap this name on the sending device: MyTermux"));
 
-        // LAN receive stopped (or disabled): QR-only header, no dead tap hint.
+        // LAN receive paused (or disabled): QR-only header, no dead tap hint.
         let stopped_ui = ReceiveUi {
             qr_blocks: qr_blocks.clone(),
             device_name: "MyTermux".into(),
@@ -4099,7 +4136,7 @@ mod tests {
             !stopped.contains("Tap this name on the sending device"),
             "{stopped}"
         );
-        assert!(stopped.contains("LAN receive stopped"), "{stopped}");
+        assert!(stopped.contains("LAN receive paused"), "{stopped}");
     }
 
     #[test]
@@ -5809,6 +5846,35 @@ sys.exit(p.wait())
                 assert_eq!(new_we, old_we, "wrapped_end msg {sel} width {w}");
             }
         }
+    }
+
+    #[test]
+    fn wrap_row_cache_caps_and_evicts_per_entry_without_full_clear() {
+        let mut app = sample_app();
+        app.msgs.clear();
+        for i in 0..(WRAP_CACHE_MAX_ENTRIES + 500) {
+            push_test_msg(
+                &mut app,
+                (i + 1) as u32,
+                "body text long enough to wrap a little bit at narrow widths",
+            );
+        }
+        let mut cache = HashMap::new();
+        let counts1 = msg_row_counts(&mut cache, &app.msgs, 20);
+        assert!(
+            cache.len() <= WRAP_CACHE_MAX_ENTRIES,
+            "cache must stay bounded: {}",
+            cache.len()
+        );
+        let fresh = msg_row_counts(&mut HashMap::new(), &app.msgs, 20);
+        assert_eq!(counts1, fresh, "evicted entries recomputed to exact counts");
+        // Metadata-only change (attachment change with identical text) invalidates entry.
+        app.msgs[0].attachment = Some("attachment-changed".into());
+        let updated = msg_row_counts(&mut cache, &app.msgs, 20);
+        assert_eq!(
+            updated[0],
+            msg_row_counts(&mut HashMap::new(), &app.msgs, 20)[0]
+        );
     }
 
     #[test]

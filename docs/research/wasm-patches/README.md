@@ -24,7 +24,7 @@ meaning a **Velta-owned forward-port of chatmail/core 2.62+** targeting
 | `tools/apply-wasm-core-patches.py` | **Opt-in** applicator — **apply-on-copy only** by default |
 | `packages/velta-wasm/` (MPL) | Minimal JSON-RPC wasm wrapper; copied into apply-on-copy dest |
 | `scripts/smoke-velta-wasm.mjs` | Headless `get_system_info` smoke (`PACKAGE_ROOT` supported) |
-| `scripts/e2e-velta-wasm-backup.mjs` | #331: passphrase / encrypted import rejected clearly; plaintext tar does not hit `sqlcipher_export` (`PACKAGE_ROOT`) |
+| `scripts/e2e-velta-wasm-backup.mjs` | #331: passphrase / encrypted import rejected clearly; failed imports (future `backup_version`, missing `config` schema) leave live `displayname` and open pool intact; plaintext tar does not hit `sqlcipher_export` (`PACKAGE_ROOT`) |
 | `scripts/e2e-velta-wasm-network.mjs` | alice→bob e2e over a local `ws-tcp-proxy` → public chatmail (`PACKAGE_ROOT`, `WS_TCP_PROXY`) |
 | [`../wasm-core-landing-checklist.md`](../wasm-core-landing-checklist.md) | What must be green before **any** merge into production `core/` |
 
@@ -174,7 +174,7 @@ See [`series.txt`](series.txt). Rough mapping to inventory WASM-CORE ids:
 | 0012 `wasm(imex,sql)` | #331: `VACUUM INTO` + MemVfs↔memfs copy for unencrypted backup export/import; clear error for passphrase / SQLCipher files |
 | 0013–0014 `wasm(imex)` / `wasm(iroh)` | #331 blob loop without Tokio runtime; #1077 compile-gate iroh / peer_channels / backup-transfer |
 | 0015 `wasm(net)` | bounded `read_url_blob_capped` in `http_wasm.rs` (#1189 parity — unbreaks wasm32 `net.rs` re-export and `get_http_response`, caps browser `fetch` streams at 32 MiB via Content-Length pre-check + `ReadableStream` abort) |
-| 0016 `wasm(imex)` | #1176 staged-restore port off `tempfile`/`std::fs` for wasm32: restore directly via `import_backup_stream_inner` into open pool; `sql.import` checks SQLite header before closing pool so failed import keeps live DB open |
+| 0016 `wasm(sql)` | #1176 staged-restore port off `tempfile`/`std::fs` for wasm32 lives in quilted `imex.rs` (separate MemVfs staging DB + staging shim-fs blobdir, commits only after `backup_version`/migration checks pass, rolls back live blobs/DB on failure); `0016` checks SQLite header before closing pool in `sql.import` so failed import keeps target pool open and adds `wasm_sqlite_drop` for staging MemVfs cleanup (`0008` `imex.rs` hunk re-anchored for the new unpack loop) |
 
 Day 10 hygiene: subjects carry WASM-CORE ids + a "Native impact" line;
 0 warnings (wasm + native), no new rustfmt diffs. Gating audit and the

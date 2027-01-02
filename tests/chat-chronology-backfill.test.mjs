@@ -91,3 +91,54 @@ test("onMsgsChanged: backfilled Dec 27 message inside tail inserts chronological
   assert.deepEqual(view.items.map(i => i.msg.id), [499, 501, 500]);
   assert.deepEqual(view.items.map(i => i.dayFirst), [true, true, true]);
 });
+
+test("40 late bursts merge into (ts, id) order and keep every dayFirst flag consistent", async t => {
+  const base = Date.UTC(2026, 11, 20, 6, 0, 0);
+  const initial = [];
+  for (let i = 0; i < 400; i++) initial.push(msg(1000 + i * 3, base + i * 600_000));
+  const { view } = setup(t, initial, { hasMore: false });
+  assert.equal(await view.open(7), true);
+
+  const expected = [...initial];
+  for (let burst = 0; burst < 40; burst++) {
+    const batch = [];
+    for (let n = 0; n < 3; n++) {
+      const m = msg(50000 + burst * 10 + n, base + ((burst * 7 + n * 13) % 380) * 600_000 + n);
+      batch.push(m);
+      expected.push(m);
+    }
+    if (burst % 5 === 0) batch.reverse();
+    const got = view._mergeChronoMessages(batch);
+    assert.equal(got.length, 3);
+    expected.sort((a, b) => (a.ts - b.ts) || (a.id - b.id));
+    assert.deepEqual(view.items.map(i => i.msg.id), expected.map(m => m.id), `burst ${burst} order`);
+
+    let prevDay = null;
+    for (const it of view.items) {
+      const dk = new Date(it.msg.ts).toDateString();
+      assert.equal(it.dayKey, dk);
+      assert.equal(it.dayFirst, dk !== prevDay, `dayFirst on msg ${it.msg.id} at burst ${burst}`);
+      prevDay = dk;
+    }
+  }
+});
+
+test("late merge breaks equal timestamps by id and puts same-id existing row first", () => {
+  const ts = DEC28;
+  const existing = [
+    { type: "msg", key: "m1", msg: msg(10, ts), dayKey: new Date(ts).toDateString(), dayFirst: true },
+    { type: "msg", key: "m3", msg: msg(30, ts), dayKey: new Date(ts).toDateString(), dayFirst: false },
+  ];
+  const a = { ...msg(20, ts), tag: "new" };
+  const view = Object.create(ChatView.prototype);
+  Object.assign(view, {
+    items: existing, hasMore: false, msgIndex: new Map(), _rowCache: new Map(), _rowSigCache: new Map(),
+    _firstUnreadId: null, readMarkerId: null, _unreadIds: new Set(), _replyCounts: new Map(),
+    chat: null, listEl: { querySelector: () => null }, thread: null,
+  });
+  view._insertItems = () => {};
+  view._scheduleCoreReplyRefresh = () => {};
+  view._mergeChronoMessages([a, msg(15, ts)]);
+  assert.deepEqual(view.items.map(i => i.msg.id), [10, 15, 20, 30]);
+  assert.deepEqual(view.items.map(i => i.dayFirst), [true, false, false, false]);
+});

@@ -418,6 +418,52 @@ pub fn legacy_encrypted_info(data_dir: &Path) -> LegacyEncryptedInfo {
     }
 }
 
+type StorageStatusCache = std::sync::Mutex<Option<(PathBuf, serde_json::Value)>>;
+
+static STORAGE_STATUS_CACHE: StorageStatusCache = std::sync::Mutex::new(None);
+
+pub fn invalidate_storage_status_cache() {
+    if let Ok(mut slot) = STORAGE_STATUS_CACHE.lock() {
+        *slot = None;
+    }
+}
+
+fn cached_storage_status(
+    cache: &StorageStatusCache,
+    data_dir: &Path,
+    compute: impl FnOnce(&Path) -> serde_json::Value,
+) -> serde_json::Value {
+    if let Ok(slot) = cache.lock() {
+        if let Some((dir, value)) = slot.as_ref() {
+            if dir.as_path() == data_dir {
+                return value.clone();
+            }
+        }
+    }
+    // Never hold the mutex across SQLCipher opens or directory walks.
+    let value = compute(data_dir);
+    if let Ok(mut slot) = cache.lock() {
+        *slot = Some((data_dir.to_path_buf(), value.clone()));
+    }
+    value
+}
+
+fn compute_storage_status(data_dir: &Path) -> serde_json::Value {
+    let (mode, has_encrypted) = storage_summary(data_dir);
+    let legacy = legacy_encrypted_info(data_dir);
+    serde_json::json!({
+        "mode": mode.as_str(),
+        "has_encrypted": has_encrypted,
+        "legacy": legacy,
+        // #916: plaintext storage is retired — no conversion into standard mode.
+        "can_convert": false,
+    })
+}
+
+pub fn storage_status_json(data_dir: &Path) -> serde_json::Value {
+    cached_storage_status(&STORAGE_STATUS_CACHE, data_dir, compute_storage_status)
+}
+
 /// Separate explicit action (#889): delete the preserved old Velta-only
 /// encrypted profiles after the user has verified the converted standard
 /// profiles. Never called automatically.
@@ -429,11 +475,32 @@ pub fn delete_legacy_encrypted(data_dir: &Path) -> Result<u64, String> {
     let freed = dir_size_bytes(&dir);
     std::fs::remove_dir_all(&dir)
         .map_err(|e| format!("failed to delete old encrypted profiles: {e}"))?;
+    invalidate_storage_status_cache();
     log(&format!("deleted legacy encrypted profiles ({freed} bytes freed)"));
     Ok(freed)
 }
 
 /// Effective storage mode for this install (#889).
+/// Single-pass status pair: runs `has_encrypted*` once instead of rescanning
+/// every account DB again after `storage_mode` already computed it.
+#[cfg(not(target_os = "android"))]
+pub fn storage_summary(data_dir: &Path) -> (StorageMode, bool) {
+    let has_encrypted = has_encrypted_any(data_dir);
+    let mode = resolve_storage_mode(
+        data_dir,
+        has_encrypted,
+        hello_locked(data_dir) || pin_locked(data_dir),
+    );
+    (mode, has_encrypted)
+}
+
+#[cfg(target_os = "android")]
+pub fn storage_summary(data_dir: &Path) -> (StorageMode, bool) {
+    let has_encrypted = has_encrypted(data_dir);
+    let mode = resolve_storage_mode(data_dir, has_encrypted, false);
+    (mode, has_encrypted)
+}
+
 #[cfg(not(target_os = "android"))]
 pub fn storage_mode(data_dir: &Path) -> StorageMode {
     resolve_storage_mode(
@@ -869,6 +936,7 @@ pub fn pin_set(data_dir: &Path, old_pin: Option<&str>, new_pin: &str, identity: 
         }
     };
     pin_wrap_write(&path, new_pin, &dek)?;
+    invalidate_storage_status_cache();
     // Paranoia: the wrap must open with the exact PIN we just wrote.
     if !matches!(pin_wrap_open(&path, new_pin), PinOpen::Dek(_)) {
         let _ = std::fs::remove_file(&path);
@@ -897,6 +965,7 @@ pub fn pin_clear(data_dir: &Path, pin: &str, identity: &str) -> Result<(), Strin
     };
     if hello_locked(data_dir) {
         let _ = std::fs::remove_file(&path);
+        invalidate_storage_status_cache();
         log("app-lock PIN removed; Windows Hello remains the key root");
         return Ok(());
     }
@@ -909,6 +978,7 @@ pub fn pin_clear(data_dir: &Path, pin: &str, identity: &str) -> Result<(), Strin
         return Err("keychain-unavailable".to_string());
     }
     let _ = std::fs::remove_file(&path);
+    invalidate_storage_status_cache();
     log("app-lock PIN removed; DEK back in the keychain");
     Ok(())
 }
@@ -1044,6 +1114,7 @@ pub fn hello_set(data_dir: &Path, pin: Option<&str>, identity: &str) -> Result<(
     file.extend_from_slice(&ct);
     let path = hello_wrap_path(data_dir);
     write_atomic(&path, &file)?;
+    invalidate_storage_status_cache();
     drop_keychain(identity);
     log("Windows Hello is now a key root; keychain item removed");
     Ok(())
@@ -1057,6 +1128,7 @@ pub fn hello_clear(data_dir: &Path, identity: &str) -> Result<(), String> {
     let path = hello_wrap_path(data_dir);
     if pin_locked(data_dir) {
         let _ = std::fs::remove_file(&path);
+        invalidate_storage_status_cache();
         log("Windows Hello removed; app-lock PIN remains the key root");
         return Ok(());
     }
@@ -1069,6 +1141,7 @@ pub fn hello_clear(data_dir: &Path, identity: &str) -> Result<(), String> {
         return Err("keychain-unavailable".to_string());
     }
     let _ = std::fs::remove_file(&path);
+    invalidate_storage_status_cache();
     log("Windows Hello removed; DEK back in the keychain");
     Ok(())
 }
@@ -1790,6 +1863,47 @@ mod tests {
         assert!(opens(&mine, Some(KEY)));
         assert!(opens(&stray, None), "unlisted dir untouched");
         assert!(opens(&nested, None), "nested tree without its own toml untouched");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn storage_summary_matches_individual_queries() {
+        let dir = tmpdir();
+        let empty = storage_summary(&dir);
+        assert!(empty == (storage_mode(&dir), has_encrypted_profiles(&dir)));
+        assert!(!empty.1);
+
+        let _ = plant_plain_db(&dir.join("uuid-mine"), 1);
+        std::fs::write(dir.join("accounts.toml"), "uuid-mine").unwrap();
+        let p = prepare_all(&dir, Some(KEY));
+        assert_eq!(p.migrated, 1);
+        let keyed = storage_summary(&dir);
+        assert!(keyed.1, "encrypted db detected after prepare_all");
+        assert!(keyed == (storage_mode(&dir), has_encrypted_profiles(&dir)));
+    }
+
+    #[test]
+    fn storage_status_cache_hits_until_cleared() {
+        use std::cell::Cell;
+        let cache: StorageStatusCache = std::sync::Mutex::new(None);
+        let calls = Cell::new(0usize);
+        let dir_a = PathBuf::from("/tmp/pa-storage-cache-a");
+        let dir_b = PathBuf::from("/tmp/pa-storage-cache-b");
+        let load = |dir: &Path| {
+            cached_storage_status(&cache, dir, |d| {
+                calls.set(calls.get() + 1);
+                let n = calls.get();
+                serde_json::json!({ "dir": d.to_string_lossy(), "n": n })
+            })
+        };
+        assert_eq!(load(&dir_a)["n"], 1);
+        assert_eq!(load(&dir_a)["n"], 1);
+        assert_eq!(calls.get(), 1, "cache hit skips scan");
+        assert_eq!(load(&dir_b)["n"], 2, "different root recomputes");
+        assert_eq!(load(&dir_b)["n"], 2);
+        *cache.lock().unwrap() = None;
+        assert_eq!(load(&dir_a)["n"], 3, "cleared cache recomputes");
+        invalidate_storage_status_cache();
     }
 
     #[cfg(target_os = "android")]

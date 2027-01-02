@@ -2032,5 +2032,8 @@
   "Open {app} settings": "Открыть настройки {app}",
   "Couldn't open settings: ": "Не удалось открыть настройки: ",
   "Couldn't open settings": "Не удалось открыть настройки",
-  "Open phone's background settings": "Открыть фоновые настройки телефона"
+  "Open phone's background settings": "Открыть фоновые настройки телефона",
+  "Pick which profile joins the group. Your address and key are shared with the group during joining.": "Выберите профиль для вступления в группу. Ваш адрес и ключ передаются группе при вступлении.",
+  "Join as {addr}": "Вступить как {addr}",
+  "Could not switch to the selected account": "Не удалось переключиться на выбранный профиль"
 }

@@ -75,7 +75,17 @@ static OPEN_APP: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(No
 /// Called by the manager (webxdc_begin command) right before the app frame
 /// loads — the only way OPEN_APP gets set (V-05/#63 gate).
 pub fn set_open_app(account: u32, msg: u32) {
-    *OPEN_APP.lock().unwrap() = Some((account, msg));
+    let switched = {
+        let mut open = OPEN_APP.lock().unwrap_or_else(|e| e.into_inner());
+        let switched = open.is_some_and(|(a, m)| a != account || m != msg);
+        *open = Some((account, msg));
+        switched
+    };
+    // Switching to another instance drops the previous instance's decrypted
+    // archive cache immediately.
+    if switched {
+        clear_archive_cache();
+    }
 }
 
 /// Called by the manager (webxdc_end command) when the app frame closes:
@@ -280,41 +290,76 @@ enum LocalBlob {
 /// The core's built-in webxdc icon (core/src/webxdc.rs webxdc_default_icon_vec).
 const DEFAULT_ICON: &[u8] = include_bytes!("../../../core/assets/icon-webxdc.png");
 const WEBXDC_DEFAULT_ICON: &str = "__webxdc__/default-icon.png";
-const WEBXDC_API_VERSION: u64 = 1;
 
-/// Decrypted archive of the most recently served instance, keyed by blob
-/// path + mtime + size, so each asset request does not decrypt and re-read
-/// the whole .xdc again. One entry: Velta shows one app at a time, and chat
-/// list icons of other instances simply replace it.
+/// Decrypted archive of the most recently served instance, keyed by account,
+/// message, canonical blob path + mtime + size. One entry: Velta shows one app
+/// at a time; cache is cleared on app close, instance switch and app lock.
 struct CachedArchive {
-    path: String,
+    account: u32,
+    msg: u32,
+    canon: std::path::PathBuf,
     modified: Option<std::time::SystemTime>,
     len: u64,
     bytes: std::sync::Arc<Vec<u8>>,
 }
 
 static ARCHIVE_CACHE: std::sync::Mutex<Option<CachedArchive>> = std::sync::Mutex::new(None);
+/// Serializes cold archive loads (single-flight) so N concurrent asset requests
+/// decrypt/read the archive once. Lock order is ALWAYS ARCHIVE_LOAD_LOCK ->
+/// ARCHIVE_CACHE (never the reverse). Dropped loads happen on spawn_blocking.
+static ARCHIVE_LOAD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn read_archive(app: &tauri::AppHandle, file: &str) -> Option<std::sync::Arc<Vec<u8>>> {
-    let canon = crate::scoped_accounts_path(app, file).ok()?;
+/// Drops the cached decrypted archive bytes from memory (close/lock/switch).
+pub fn clear_archive_cache() {
+    *ARCHIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Warm-cache hit check: local metadata stat only, ZERO `get_message` RPC.
+fn warm_archive(account: u32, msg: u32) -> Option<std::sync::Arc<Vec<u8>>> {
+    let (canon, mtime, len, bytes) = {
+        let cache = ARCHIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let c = cache.as_ref()?;
+        if c.account != account || c.msg != msg {
+            return None;
+        }
+        (c.canon.clone(), c.modified, c.len, c.bytes.clone())
+    };
     let meta = std::fs::metadata(&canon).ok()?;
-    let key = canon.to_string_lossy().into_owned();
+    if meta.is_file() && meta.modified().ok() == mtime && meta.len() == len {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
+fn read_archive(
+    app: &tauri::AppHandle,
+    file: &str,
+    account: u32,
+    msg: u32,
+) -> Option<std::sync::Arc<Vec<u8>>> {
+    let canon = crate::scoped_accounts_path(app, file).ok()?;
+    // Serialize cold loads; re-check cache under the load lock before reading.
+    let _load_guard = ARCHIVE_LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let meta = std::fs::metadata(&canon).ok()?;
     let mtime = meta.modified().ok();
     {
         let cache = ARCHIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = cache.as_ref() {
-            if c.path == key && c.modified == mtime && c.len == meta.len() {
+            if c.canon == canon && c.modified == mtime && c.len == meta.len() {
                 return Some(c.bytes.clone());
             }
         }
     }
     let reader = crate::open_attachment(&canon).ok()?;
-    if reader.len() > crate::webxdc_archive::MAX_ENTRY_BYTES {
+    if reader.len() > crate::webxdc_archive::MAX_ARCHIVE_BYTES {
         return None;
     }
     let bytes = std::sync::Arc::new(reader.read_all().ok()?);
     *ARCHIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedArchive {
-        path: key,
+        account,
+        msg,
+        canon: canon.clone(),
         modified: mtime,
         len: meta.len(),
         bytes: bytes.clone(),
@@ -322,34 +367,45 @@ fn read_archive(app: &tauri::AppHandle, file: &str) -> Option<std::sync::Arc<Vec
     Some(bytes)
 }
 
-/// `min_api` from manifest.toml, parsed like the core (a manifest that does
-/// not parse counts as no min_api).
-fn manifest_min_api(bytes: &[u8]) -> Option<u64> {
-    let s = std::str::from_utf8(bytes).ok()?;
-    let line = s.lines().map(str::trim).find(|l| {
-        l.strip_prefix("min_api")
-            .is_some_and(|r| r.trim_start().starts_with('='))
-    })?;
-    line.split('=').nth(1)?.split('#').next()?.trim().parse().ok()
+/// Pure route: icons (format/size checks) and index.html (TOML min_api) always
+/// use core `get_webxdc_blob` instead of local archive reads.
+fn local_uses_core_fallback(name: &str) -> bool {
+    matches!(name, "index.html" | "icon.png" | "icon.jpg")
 }
 
-/// Resolves one webxdc file locally. Mirrors core Message::get_webxdc_blob;
-/// anything it cannot reproduce returns Fallback.
+fn local_entry_blob(archive: &[u8], name: &str) -> LocalBlob {
+    use crate::webxdc_archive::{read_zip_entry, Entry};
+    match read_zip_entry(archive, name) {
+        Entry::Found(blob) => LocalBlob::Bytes(blob),
+        Entry::Missing => LocalBlob::Missing,
+        Entry::Unsupported => LocalBlob::Fallback,
+    }
+}
+
+/// Resolves one webxdc static subasset locally. `index.html` and icons always
+/// go through core `get_webxdc_blob` fallback so core's real TOML `min_api`
+/// parser and format checks are authoritative (one RPC per app open for
+/// `index.html`; warm static subassets never repeat `get_message` RPCs).
 async fn local_webxdc_blob(
     app: &tauri::AppHandle,
     account: u32,
     msg: u32,
     path: &str,
 ) -> LocalBlob {
-    use crate::webxdc_archive::{read_zip_entry, Entry};
     if path == WEBXDC_DEFAULT_ICON {
         return LocalBlob::Bytes(DEFAULT_ICON.to_vec());
     }
     let name = path.strip_prefix('/').unwrap_or(path).to_string();
-    // Icon format/size checks stay in the core (like KMP); avoid local work.
-    if name == "icon.png" || name == "icon.jpg" {
+    if local_uses_core_fallback(&name) {
         return LocalBlob::Fallback;
     }
+
+    // Warm hit: local file stat validation only, no `get_message` RPC.
+    if let Some(archive) = warm_archive(account, msg) {
+        return local_entry_blob(&archive, &name);
+    }
+
+    // Cold path only: fetch blob path + viewType once and cache archive bytes.
     let info = match webxdc_rpc(app, "get_message", serde_json::json!([account, msg])).await {
         Ok(v) => v,
         Err(_) => return LocalBlob::Fallback,
@@ -365,25 +421,11 @@ async fn local_webxdc_blob(
         return LocalBlob::Fallback;
     };
     let app2 = app.clone();
-    let read = tauri::async_runtime::spawn_blocking(move || read_archive(&app2, &file)).await;
+    let read = tauri::async_runtime::spawn_blocking(move || read_archive(&app2, &file, account, msg)).await;
     let Ok(Some(archive)) = read else {
         return LocalBlob::Fallback;
     };
-
-    if name == "index.html" {
-        if let Entry::Found(manifest) = read_zip_entry(&archive, "manifest.toml") {
-            if manifest_min_api(&manifest).is_some_and(|v| v > WEBXDC_API_VERSION) {
-                return LocalBlob::Bytes(
-                    b"<!DOCTYPE html>This Webxdc requires a newer Delta Chat version.".to_vec(),
-                );
-            }
-        }
-    }
-    match read_zip_entry(&archive, &name) {
-        Entry::Found(blob) => LocalBlob::Bytes(blob),
-        Entry::Missing => LocalBlob::Missing,
-        Entry::Unsupported => LocalBlob::Fallback,
-    }
+    local_entry_blob(&archive, &name)
 }
 
 // ---------- #1012: app browser .xdc downloads ----------
@@ -540,12 +582,77 @@ mod tests {
     }
 
     #[test]
-    fn manifest_min_api_is_read() {
-        assert_eq!(
-            manifest_min_api(b"name = x\nmin_api = 2 # later\n"),
-            Some(2)
+    fn index_html_and_icons_fall_back_to_core_min_api_parser() {
+        assert!(local_uses_core_fallback("index.html"));
+        assert!(local_uses_core_fallback("icon.png"));
+        assert!(local_uses_core_fallback("icon.jpg"));
+        assert!(!local_uses_core_fallback("app.js"));
+        assert!(!local_uses_core_fallback("manifest.toml"));
+
+        let zip = crate::webxdc_archive::testzip::build(&[("app.js", b"ok()", true)]);
+        assert!(matches!(
+            local_entry_blob(&zip, "app.js"),
+            LocalBlob::Bytes(b) if b == b"ok()"
+        ));
+        assert!(matches!(
+            local_entry_blob(&zip, "missing.js"),
+            LocalBlob::Missing
+        ));
+    }
+
+    #[test]
+    fn warm_cache_hits_without_rpc_and_clear_drops_decrypted_bytes() {
+        static TEST_CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _t = TEST_CACHE_LOCK.lock().unwrap();
+
+        let unique = format!(
+            "velta-webxdc-cache-test-{}-{}.xdc",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         );
-        assert_eq!(manifest_min_api(b"min_api_extra = 3\n"), None);
-        assert_eq!(manifest_min_api(b"name = x\n"), None);
+        let tmp = std::env::temp_dir().join(unique);
+        std::fs::write(&tmp, b"archive-bytes").unwrap();
+        let canon = tmp.canonicalize().unwrap();
+        let meta = std::fs::metadata(&canon).unwrap();
+        let arc = std::sync::Arc::new(vec![1u8, 2, 3]);
+
+        *ARCHIVE_CACHE.lock().unwrap() = Some(CachedArchive {
+            account: 3,
+            msg: 44,
+            canon: canon.clone(),
+            modified: meta.modified().ok(),
+            len: meta.len(),
+            bytes: arc.clone(),
+        });
+
+        // Matching account/msg + unchanged size/mtime returns same Arc in RAM.
+        let hit = warm_archive(3, 44).expect("warm hit");
+        assert!(std::sync::Arc::ptr_eq(&hit, &arc));
+        // Different account/msg never returns cached bytes.
+        assert!(warm_archive(4, 44).is_none());
+        assert!(warm_archive(3, 45).is_none());
+
+        // File size change invalidates warm hit without serving stale bytes.
+        std::fs::write(&canon, b"archive-bytes-longer").unwrap();
+        assert!(warm_archive(3, 44).is_none());
+
+        // clear_archive_cache drops the entry completely.
+        *ARCHIVE_CACHE.lock().unwrap() = Some(CachedArchive {
+            account: 3,
+            msg: 44,
+            canon: canon.clone(),
+            modified: std::fs::metadata(&canon).unwrap().modified().ok(),
+            len: std::fs::metadata(&canon).unwrap().len(),
+            bytes: arc,
+        });
+        assert!(warm_archive(3, 44).is_some());
+        clear_archive_cache();
+        assert!(ARCHIVE_CACHE.lock().unwrap().is_none());
+        assert!(warm_archive(3, 44).is_none());
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

@@ -988,12 +988,12 @@
                 "u@r1.example": {
                   "karma": -7.9622769439902665,
                   "lastUpdatedAt": 1700005700000,
-                  "lastKeepaliveAt": 1700003000000,
+                  "lastKeepaliveAt": 1700005700000,
                   "keepaliveIntervalMs": 347609165,
                   "pinned": false,
                   "manualDisabled": false,
                   "drainingUntil": null,
-                  "keepaliveUntil": null,
+                  "keepaliveUntil": 1700005720000,
                   "cleanStreak": 1,
                   "lastCleanAt": 1700005700000
                 },
@@ -1071,14 +1071,11 @@
               "u@r6.example"
             ],
             "drainingAddrs": [],
-            "keepaliveAddrs": [],
+            "keepaliveAddrs": [
+              "u@r1.example"
+            ],
             "offline": false,
             "actions": [
-              {
-                "type": "disable",
-                "addr": "u@r1.example",
-                "reason": "cap"
-              },
               {
                 "type": "disable",
                 "addr": "u@r4.example",
@@ -2758,12 +2755,12 @@
                 "u@r1.example": {
                   "karma": -1.0765662781527092,
                   "lastUpdatedAt": 1700000130000,
-                  "lastKeepaliveAt": 1700000050000,
+                  "lastKeepaliveAt": 1700000130000,
                   "keepaliveIntervalMs": 347609165,
                   "pinned": false,
                   "manualDisabled": false,
                   "drainingUntil": null,
-                  "keepaliveUntil": null,
+                  "keepaliveUntil": 1700000150000,
                   "cleanStreak": 1,
                   "lastCleanAt": 1700000130000
                 },
@@ -2802,15 +2799,11 @@
               "u@r1.example"
             ],
             "drainingAddrs": [],
-            "keepaliveAddrs": [],
-            "offline": false,
-            "actions": [
-              {
-                "type": "disable",
-                "addr": "u@r1.example",
-                "reason": "cap"
-              }
+            "keepaliveAddrs": [
+              "u@r1.example"
             ],
+            "offline": false,
+            "actions": [],
             "swapped": null
           }
         }
@@ -3452,12 +3445,12 @@
                 "u@r3.example": {
                   "karma": -4.992784927609513,
                   "lastUpdatedAt": 1700000090000,
-                  "lastKeepaliveAt": 1700000000000,
+                  "lastKeepaliveAt": 1700000090000,
                   "keepaliveIntervalMs": 355503955,
                   "pinned": false,
                   "manualDisabled": false,
                   "drainingUntil": null,
-                  "keepaliveUntil": null,
+                  "keepaliveUntil": 1700000110000,
                   "cleanStreak": 1,
                   "lastCleanAt": 1699999960000
                 }
@@ -3472,9 +3465,17 @@
               "u@r3.example"
             ],
             "drainingAddrs": [],
-            "keepaliveAddrs": [],
+            "keepaliveAddrs": [
+              "u@r3.example"
+            ],
             "offline": false,
-            "actions": [],
+            "actions": [
+              {
+                "type": "enable",
+                "addr": "u@r3.example",
+                "reason": "keepalive_start"
+              }
+            ],
             "swapped": null
           }
         },
@@ -3548,12 +3549,12 @@
                 "u@r3.example": {
                   "karma": -5.654647331084768,
                   "lastUpdatedAt": 1700000150000,
-                  "lastKeepaliveAt": 1700000000000,
+                  "lastKeepaliveAt": 1700000150000,
                   "keepaliveIntervalMs": 355503955,
                   "pinned": false,
                   "manualDisabled": false,
                   "drainingUntil": null,
-                  "keepaliveUntil": null,
+                  "keepaliveUntil": 1700000170000,
                   "cleanStreak": 0,
                   "lastCleanAt": 0
                 }
@@ -3568,15 +3569,11 @@
               "u@r3.example"
             ],
             "drainingAddrs": [],
-            "keepaliveAddrs": [],
-            "offline": false,
-            "actions": [
-              {
-                "type": "disable",
-                "addr": "u@r3.example",
-                "reason": "cap"
-              }
+            "keepaliveAddrs": [
+              "u@r3.example"
             ],
+            "offline": false,
+            "actions": [],
             "swapped": null
           }
         }
@@ -5992,6 +5989,1708 @@
             "keepaliveAddrs": [],
             "offline": false,
             "actions": [],
+            "swapped": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "default opt-in OFF pool is passive and never toggles relays",
+      "initial": {
+        "version": 1,
+        "enabled": false,
+        "activeAddrs": [],
+        "lastSwapAt": 0,
+        "relays": {},
+        "createdAt": 1700000000000
+      },
+      "steps": [
+        {
+          "op": "reconcile",
+          "now": 1700000000000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "down",
+              "probeOk": false,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": false,
+              "activeAddrs": [],
+              "lastSwapAt": 0,
+              "relays": {
+                "u@r1.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000000000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000000000
+                },
+                "u@r2.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000000000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 0,
+                  "lastCleanAt": 0
+                },
+                "u@r3.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000000000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000000000
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r1.example",
+              "u@r2.example",
+              "u@r3.example"
+            ],
+            "standbyAddrs": [],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [],
+            "swapped": null
+          }
+        },
+        {
+          "op": "reconcile",
+          "now": 1700000120000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "down",
+              "probeOk": false,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": false,
+              "activeAddrs": [],
+              "lastSwapAt": 0,
+              "relays": {
+                "u@r1.example": {
+                  "karma": -1.3333333333333333,
+                  "lastUpdatedAt": 1700000120000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 0,
+                  "lastCleanAt": 0
+                },
+                "u@r2.example": {
+                  "karma": 0.13333333333333333,
+                  "lastUpdatedAt": 1700000120000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000120000
+                },
+                "u@r3.example": {
+                  "karma": 0.13333333333333333,
+                  "lastUpdatedAt": 1700000120000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000120000
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r1.example",
+              "u@r2.example",
+              "u@r3.example"
+            ],
+            "standbyAddrs": [],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [],
+            "swapped": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "send pin protected from pool disable and re-enabled when paused",
+      "initial": {
+        "version": 1,
+        "enabled": true,
+        "activeAddrs": [
+          "u@r1.example"
+        ],
+        "lastSwapAt": 0,
+        "relays": {
+          "u@r1.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 347609165,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 0,
+            "lastCleanAt": 0
+          },
+          "u@r2.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 364985266,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 2,
+            "lastCleanAt": 1700000000000
+          }
+        },
+        "createdAt": 1700000000000
+      },
+      "steps": [
+        {
+          "op": "reconcile",
+          "now": 1700000010000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": true,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": true,
+              "activeAddrs": [
+                "u@r2.example",
+                "u@r1.example"
+              ],
+              "lastSwapAt": 0,
+              "relays": {
+                "u@r1.example": {
+                  "karma": 0.011111111111111112,
+                  "lastUpdatedAt": 1700000010000,
+                  "lastKeepaliveAt": 1700000010000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000010000
+                },
+                "u@r2.example": {
+                  "karma": 0.011111111111111112,
+                  "lastUpdatedAt": 1700000010000,
+                  "lastKeepaliveAt": 1700000010000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000000000
+                },
+                "u@r3.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000010000,
+                  "lastKeepaliveAt": 1700000010000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000010000
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r2.example",
+              "u@r1.example"
+            ],
+            "standbyAddrs": [
+              "u@r3.example"
+            ],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [
+              {
+                "type": "disable",
+                "addr": "u@r3.example",
+                "reason": "cap"
+              }
+            ],
+            "swapped": null
+          }
+        },
+        {
+          "op": "reconcile",
+          "now": 1700000020000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": false,
+              "state": "ok",
+              "probeOk": null,
+              "sending": true,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": true,
+              "activeAddrs": [
+                "u@r2.example",
+                "u@r1.example"
+              ],
+              "lastSwapAt": 0,
+              "relays": {
+                "u@r1.example": {
+                  "karma": 0.022220439579281003,
+                  "lastUpdatedAt": 1700000020000,
+                  "lastKeepaliveAt": 1700000020000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000010000
+                },
+                "u@r2.example": {
+                  "karma": 0.022220439579281003,
+                  "lastUpdatedAt": 1700000020000,
+                  "lastKeepaliveAt": 1700000020000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000000000
+                },
+                "u@r3.example": {
+                  "karma": 0.011111111111111112,
+                  "lastUpdatedAt": 1700000020000,
+                  "lastKeepaliveAt": 1700000010000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000010000
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r2.example",
+              "u@r1.example"
+            ],
+            "standbyAddrs": [
+              "u@r3.example"
+            ],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [
+              {
+                "type": "enable",
+                "addr": "u@r2.example",
+                "reason": "cap"
+              },
+              {
+                "type": "disable",
+                "addr": "u@r3.example",
+                "reason": "cap"
+              }
+            ],
+            "swapped": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "hard-down swaps bypass cooldown on sequential double outage",
+      "initial": {
+        "version": 1,
+        "enabled": true,
+        "activeAddrs": [
+          "u@r1.example",
+          "u@r2.example"
+        ],
+        "lastSwapAt": 0,
+        "relays": {
+          "u@r1.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 347609165,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 0,
+            "lastCleanAt": 0
+          },
+          "u@r2.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 364985266,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 0,
+            "lastCleanAt": 0
+          },
+          "u@r3.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 355503955,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 2,
+            "lastCleanAt": 1700000000000
+          },
+          "u@r4.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 437267927,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 2,
+            "lastCleanAt": 1700000000000
+          }
+        },
+        "createdAt": 1700000000000
+      },
+      "steps": [
+        {
+          "op": "reconcile",
+          "now": 1700000030000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "down",
+              "probeOk": false,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": false,
+              "state": null,
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r4.example",
+              "enabled": false,
+              "state": null,
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": true,
+              "activeAddrs": [
+                "u@r3.example",
+                "u@r2.example"
+              ],
+              "lastSwapAt": 1700000030000,
+              "relays": {
+                "u@r1.example": {
+                  "karma": -0.3333333333333333,
+                  "lastUpdatedAt": 1700000030000,
+                  "lastKeepaliveAt": 1700000030000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 0,
+                  "lastCleanAt": 0
+                },
+                "u@r2.example": {
+                  "karma": 0.03333333333333333,
+                  "lastUpdatedAt": 1700000030000,
+                  "lastKeepaliveAt": 1700000030000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000030000
+                },
+                "u@r3.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000030000,
+                  "lastKeepaliveAt": 1700000030000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000000000
+                },
+                "u@r4.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000030000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 437267927,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000000000
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r3.example",
+              "u@r2.example"
+            ],
+            "standbyAddrs": [
+              "u@r1.example",
+              "u@r4.example"
+            ],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [
+              {
+                "type": "disable",
+                "addr": "u@r1.example",
+                "reason": "failover"
+              },
+              {
+                "type": "enable",
+                "addr": "u@r3.example",
+                "reason": "failover"
+              }
+            ],
+            "swapped": {
+              "outAddr": "u@r1.example",
+              "inAddr": "u@r3.example",
+              "reason": "down",
+              "draining": false
+            }
+          }
+        },
+        {
+          "op": "reconcile",
+          "now": 1700000040000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": false,
+              "state": "down",
+              "probeOk": false,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "down",
+              "probeOk": false,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r4.example",
+              "enabled": false,
+              "state": null,
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": true,
+              "activeAddrs": [
+                "u@r3.example",
+                "u@r4.example"
+              ],
+              "lastSwapAt": 1700000040000,
+              "relays": {
+                "u@r1.example": {
+                  "karma": -0.44439096515620785,
+                  "lastUpdatedAt": 1700000040000,
+                  "lastKeepaliveAt": 1700000030000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 0,
+                  "lastCleanAt": 0
+                },
+                "u@r2.example": {
+                  "karma": -0.07778312570660145,
+                  "lastUpdatedAt": 1700000040000,
+                  "lastKeepaliveAt": 1700000040000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 0,
+                  "lastCleanAt": 0
+                },
+                "u@r3.example": {
+                  "karma": 0.011111111111111112,
+                  "lastUpdatedAt": 1700000040000,
+                  "lastKeepaliveAt": 1700000040000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000040000
+                },
+                "u@r4.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000040000,
+                  "lastKeepaliveAt": 1700000040000,
+                  "keepaliveIntervalMs": 437267927,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000000000
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r3.example",
+              "u@r4.example"
+            ],
+            "standbyAddrs": [
+              "u@r1.example",
+              "u@r2.example"
+            ],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [
+              {
+                "type": "disable",
+                "addr": "u@r2.example",
+                "reason": "failover"
+              },
+              {
+                "type": "enable",
+                "addr": "u@r4.example",
+                "reason": "failover"
+              }
+            ],
+            "swapped": {
+              "outAddr": "u@r2.example",
+              "inAddr": "u@r4.example",
+              "reason": "down",
+              "draining": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "maxActive 3 swaps two hard-down actives in one pass under cooldown",
+      "initial": {
+        "version": 1,
+        "enabled": true,
+        "activeAddrs": [
+          "u@r1.example",
+          "u@r2.example",
+          "u@r3.example"
+        ],
+        "lastSwapAt": 1700000005000,
+        "relays": {
+          "u@r1.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 347609165,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 0,
+            "lastCleanAt": 0
+          },
+          "u@r2.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 364985266,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 0,
+            "lastCleanAt": 0
+          },
+          "u@r3.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 355503955,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 0,
+            "lastCleanAt": 0
+          },
+          "u@r4.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 437267927,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 2,
+            "lastCleanAt": 1700000000000
+          },
+          "u@r5.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 343533720,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 2,
+            "lastCleanAt": 1700000000000
+          }
+        },
+        "createdAt": 1700000000000
+      },
+      "steps": [
+        {
+          "op": "reconcile",
+          "now": 1700000030000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "down",
+              "probeOk": false,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "down",
+              "probeOk": false,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r4.example",
+              "enabled": false,
+              "state": null,
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r5.example",
+              "enabled": false,
+              "state": null,
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 3,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": true,
+              "activeAddrs": [
+                "u@r4.example",
+                "u@r5.example",
+                "u@r3.example"
+              ],
+              "lastSwapAt": 1700000030000,
+              "relays": {
+                "u@r1.example": {
+                  "karma": -0.3333333333333333,
+                  "lastUpdatedAt": 1700000030000,
+                  "lastKeepaliveAt": 1700000030000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 0,
+                  "lastCleanAt": 0
+                },
+                "u@r2.example": {
+                  "karma": -0.3333333333333333,
+                  "lastUpdatedAt": 1700000030000,
+                  "lastKeepaliveAt": 1700000030000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 0,
+                  "lastCleanAt": 0
+                },
+                "u@r3.example": {
+                  "karma": 0.03333333333333333,
+                  "lastUpdatedAt": 1700000030000,
+                  "lastKeepaliveAt": 1700000030000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000030000
+                },
+                "u@r4.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000030000,
+                  "lastKeepaliveAt": 1700000030000,
+                  "keepaliveIntervalMs": 437267927,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000000000
+                },
+                "u@r5.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000030000,
+                  "lastKeepaliveAt": 1700000030000,
+                  "keepaliveIntervalMs": 343533720,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000000000
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r4.example",
+              "u@r5.example",
+              "u@r3.example"
+            ],
+            "standbyAddrs": [
+              "u@r1.example",
+              "u@r2.example"
+            ],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [
+              {
+                "type": "disable",
+                "addr": "u@r1.example",
+                "reason": "failover"
+              },
+              {
+                "type": "disable",
+                "addr": "u@r2.example",
+                "reason": "failover"
+              },
+              {
+                "type": "enable",
+                "addr": "u@r4.example",
+                "reason": "failover"
+              },
+              {
+                "type": "enable",
+                "addr": "u@r5.example",
+                "reason": "failover"
+              }
+            ],
+            "swapped": {
+              "outAddr": "u@r1.example",
+              "inAddr": "u@r4.example",
+              "reason": "down",
+              "draining": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "connecting observation preserves cleanStreak but failed probe resets it",
+      "initial": {
+        "version": 1,
+        "enabled": true,
+        "activeAddrs": [
+          "u@r1.example",
+          "u@r2.example"
+        ],
+        "lastSwapAt": 0,
+        "relays": {
+          "u@r1.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 347609165,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 0,
+            "lastCleanAt": 0
+          },
+          "u@r2.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 364985266,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 0,
+            "lastCleanAt": 0
+          },
+          "u@r3.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 355503955,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 2,
+            "lastCleanAt": 1700000000000
+          }
+        },
+        "createdAt": 1700000000000
+      },
+      "steps": [
+        {
+          "op": "reconcile",
+          "now": 1700000045000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": false,
+              "state": "connecting",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": true,
+              "activeAddrs": [
+                "u@r1.example",
+                "u@r2.example"
+              ],
+              "lastSwapAt": 0,
+              "relays": {
+                "u@r1.example": {
+                  "karma": 0.05,
+                  "lastUpdatedAt": 1700000045000,
+                  "lastKeepaliveAt": 1700000045000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000045000
+                },
+                "u@r2.example": {
+                  "karma": 0.05,
+                  "lastUpdatedAt": 1700000045000,
+                  "lastKeepaliveAt": 1700000045000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000045000
+                },
+                "u@r3.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000045000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000000000
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r1.example",
+              "u@r2.example"
+            ],
+            "standbyAddrs": [
+              "u@r3.example"
+            ],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [],
+            "swapped": null
+          }
+        },
+        {
+          "op": "reconcile",
+          "now": 1700000050000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": true,
+              "state": "connecting",
+              "probeOk": false,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": true,
+              "activeAddrs": [
+                "u@r1.example",
+                "u@r2.example"
+              ],
+              "lastSwapAt": 0,
+              "relays": {
+                "u@r1.example": {
+                  "karma": 0.05555154444804798,
+                  "lastUpdatedAt": 1700000050000,
+                  "lastKeepaliveAt": 1700000050000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000045000
+                },
+                "u@r2.example": {
+                  "karma": 0.05555154444804798,
+                  "lastUpdatedAt": 1700000050000,
+                  "lastKeepaliveAt": 1700000050000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000045000
+                },
+                "u@r3.example": {
+                  "karma": -0.04166666666666667,
+                  "lastUpdatedAt": 1700000050000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 0,
+                  "lastCleanAt": 0
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r1.example",
+              "u@r2.example"
+            ],
+            "standbyAddrs": [
+              "u@r3.example"
+            ],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [
+              {
+                "type": "disable",
+                "addr": "u@r3.example",
+                "reason": "cap"
+              }
+            ],
+            "swapped": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "ungraduated standby gets graduation probe after 60s gap",
+      "initial": {
+        "version": 1,
+        "enabled": true,
+        "activeAddrs": [
+          "u@r1.example",
+          "u@r2.example"
+        ],
+        "lastSwapAt": 0,
+        "relays": {
+          "u@r1.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 347609165,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 0,
+            "lastCleanAt": 0
+          },
+          "u@r2.example": {
+            "karma": 0,
+            "lastUpdatedAt": 1700000000000,
+            "lastKeepaliveAt": 1700000000000,
+            "keepaliveIntervalMs": 364985266,
+            "pinned": false,
+            "manualDisabled": false,
+            "drainingUntil": null,
+            "keepaliveUntil": null,
+            "cleanStreak": 0,
+            "lastCleanAt": 0
+          }
+        },
+        "createdAt": 1700000000000
+      },
+      "steps": [
+        {
+          "op": "reconcile",
+          "now": 1700000000000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": false,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": true,
+              "activeAddrs": [
+                "u@r1.example",
+                "u@r2.example"
+              ],
+              "lastSwapAt": 0,
+              "relays": {
+                "u@r1.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000000000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000000000
+                },
+                "u@r2.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000000000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000000000
+                },
+                "u@r3.example": {
+                  "karma": 0,
+                  "lastUpdatedAt": 1700000000000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 1,
+                  "lastCleanAt": 1700000000000
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r1.example",
+              "u@r2.example"
+            ],
+            "standbyAddrs": [
+              "u@r3.example"
+            ],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [],
+            "swapped": null
+          }
+        },
+        {
+          "op": "reconcile",
+          "now": 1700000059999,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": false,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": true,
+              "activeAddrs": [
+                "u@r1.example",
+                "u@r2.example"
+              ],
+              "lastSwapAt": 0,
+              "relays": {
+                "u@r1.example": {
+                  "karma": 0.06666555555555556,
+                  "lastUpdatedAt": 1700000059999,
+                  "lastKeepaliveAt": 1700000059999,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000059999
+                },
+                "u@r2.example": {
+                  "karma": 0.06666555555555556,
+                  "lastUpdatedAt": 1700000059999,
+                  "lastKeepaliveAt": 1700000059999,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000059999
+                },
+                "u@r3.example": {
+                  "karma": 0.06666555555555556,
+                  "lastUpdatedAt": 1700000059999,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000059999
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r1.example",
+              "u@r2.example"
+            ],
+            "standbyAddrs": [
+              "u@r3.example"
+            ],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [],
+            "swapped": null
+          }
+        },
+        {
+          "op": "reconcile",
+          "now": 1700000060000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": false,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": true,
+              "activeAddrs": [
+                "u@r1.example",
+                "u@r2.example"
+              ],
+              "lastSwapAt": 0,
+              "relays": {
+                "u@r1.example": {
+                  "karma": 0.06666666559701293,
+                  "lastUpdatedAt": 1700000060000,
+                  "lastKeepaliveAt": 1700000060000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000059999
+                },
+                "u@r2.example": {
+                  "karma": 0.06666666559701293,
+                  "lastUpdatedAt": 1700000060000,
+                  "lastKeepaliveAt": 1700000060000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000059999
+                },
+                "u@r3.example": {
+                  "karma": 0.06666666559701293,
+                  "lastUpdatedAt": 1700000060000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000059999
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r1.example",
+              "u@r2.example"
+            ],
+            "standbyAddrs": [
+              "u@r3.example"
+            ],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [],
+            "swapped": null
+          }
+        },
+        {
+          "op": "reconcile",
+          "now": 1700000065000,
+          "relays": [
+            {
+              "addr": "u@r1.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r2.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            },
+            {
+              "addr": "u@r3.example",
+              "enabled": true,
+              "state": "ok",
+              "probeOk": null,
+              "sending": false,
+              "coreKarma": null
+            }
+          ],
+          "rawOnline": true,
+          "transitionAt": 0,
+          "maxActive": 2,
+          "allowAutoSwap": true,
+          "expect": {
+            "state": {
+              "version": 1,
+              "enabled": true,
+              "activeAddrs": [
+                "u@r1.example",
+                "u@r2.example"
+              ],
+              "lastSwapAt": 0,
+              "relays": {
+                "u@r1.example": {
+                  "karma": 0.07221687300931084,
+                  "lastUpdatedAt": 1700000065000,
+                  "lastKeepaliveAt": 1700000065000,
+                  "keepaliveIntervalMs": 347609165,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000059999
+                },
+                "u@r2.example": {
+                  "karma": 0.07221687300931084,
+                  "lastUpdatedAt": 1700000065000,
+                  "lastKeepaliveAt": 1700000065000,
+                  "keepaliveIntervalMs": 364985266,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000059999
+                },
+                "u@r3.example": {
+                  "karma": 0.07221687300931084,
+                  "lastUpdatedAt": 1700000065000,
+                  "lastKeepaliveAt": 1700000000000,
+                  "keepaliveIntervalMs": 355503955,
+                  "pinned": false,
+                  "manualDisabled": false,
+                  "drainingUntil": null,
+                  "keepaliveUntil": null,
+                  "cleanStreak": 2,
+                  "lastCleanAt": 1700000059999
+                }
+              },
+              "createdAt": 1700000000000
+            },
+            "activeAddrs": [
+              "u@r1.example",
+              "u@r2.example"
+            ],
+            "standbyAddrs": [
+              "u@r3.example"
+            ],
+            "drainingAddrs": [],
+            "keepaliveAddrs": [],
+            "offline": false,
+            "actions": [
+              {
+                "type": "disable",
+                "addr": "u@r3.example",
+                "reason": "cap"
+              }
+            ],
             "swapped": null
           }
         }

@@ -365,12 +365,25 @@ reported as a sync bug. Pool owns **which transports are warm/enabled**
 (`set_transport_enabled`); core owns **SMTP dial order and cooldowns**
 (`velta_karma_sort`, `velta_smtp_cooldown`). Scores are not merged into one
 model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
+**Pool is opt-in, default OFF** (`createRelayPoolState` / `RelayPoolState.enabled`
+defaults `false`; explicit saved `enabled: true` honored) until the user turns
+it on in Relay settings. `saveRelayPoolState` skips the `localStorage.setItem` /
+`platform.setPref` write when serialized JSON is unchanged; JS `syncRelayPool`
+accepts optional pre-fetched `{transports, states}` (`known`) and resolves
+`sending` from `state.account.addr` (JS) / `card.sending` (KMP) — no extra RPC.
 
 - **Enabled set vs active set:** pool's lever is `set_transport_enabled`.
-  `reconcilePool` step 8 enables only active relays (`activeAddrs`, default max 2)
-  plus relays inside `drainingUntil` or `keepaliveUntil` windows; every other
-  non-`manualDisabled` standby is **paused in core as a cold standby** between
-  3–6 day keepalive sweeps (one at a time, `keepaliveIntervalFor`). Web modal
+  `reconcilePool` step 8 enables active relays (`activeAddrs`, default max 2),
+  relays inside `drainingUntil` or `keepaliveUntil` windows, AND the core
+  send-pinned (`sending`) relay unless pool `manualDisabled`: pool **never
+  auto-disables the core send pin** and re-enables a pool-paused pin.
+  `setSendRelay` (`rpc-core.js` and KMP `VeltaCore.setSendRelay`) also calls
+  `set_transport_enabled(addr, true)` immediately to unpause core; web
+  `[data-sendvia]` and KMP `setSendRelayNow` clear pool `manualDisabled` via
+  `manualToggle(..., true)` and re-sync pool right away. Every other
+  non-`manualDisabled`, non-`sending` standby is **paused in core as a cold
+  standby** between 3–6 day keepalive sweeps or 60 s graduation probes
+  (one at a time, `keepaliveIntervalFor`). Web modal
   `Pause`/`Resume`/`Wake for now` calls `setTransportEnabled` + `manualToggle`
   (pool opt-out is `manualDisabled`; `userPaused` in the view model separates
   user pause from pool cold standby — see modal card contracts above); KMP
@@ -476,8 +489,15 @@ model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
   `cleanStreak` (capped at `PROBATION_CLEAN_REQUIRED` = 2) and sets
   `lastCleanAt = now` only if `lastCleanAt == 0` or at least
   `CLEAN_STREAK_MIN_GAP_MS` (30 s) has passed since `lastCleanAt`; an unknown
-  observation (`state == null` and `probeOk !== false`) keeps both unchanged;
-  any other non-clean observation resets both to 0. Stale probe guard (#1128):
+  observation (`state == null` and `probeOk !== false`) OR transient
+  `state == "connecting"` with `probeOk !== false` keeps both unchanged (no
+  streak reset on connect churn); any other non-clean observation resets both
+  to 0. Ungraduated standbys (`cleanStreak < PROBATION_CLEAN_REQUIRED`) get a
+  keepalive graduation probe after `GRADUATION_PROBE_GAP_MS` (60 s) gap
+  instead of waiting 3–6 days for their keepalive interval (step 7, one
+  standby at a time), so a new or reset standby graduates in ~1–3 min rather
+  than days/weeks; 3–6 day keepalive sweeps still apply to graduated ones.
+  Stale probe guard (#1128):
   at `byKey` construction in `reconcilePool`, a relay with `enabled === false`
   and `state == null` (paused and absent from the connectivity page) gets its
   `probeOk` treated as unmeasured (`undefined`/`null`) because
@@ -486,15 +506,22 @@ model, but pool ranking consumes core's SMTP score via `coreKarma` (below).
   `cleanStreak`, dropping tier to 3, and falsely applying the `unreachable`
   level penalty (−30/h) to a parked relay. Enabled relays with `probeOk ===
   false` keep the live failure signal (reset streak, known-unhealthy). Auto-swap
-  (`healthyStandbys`) requires `cleanStreak >= 2` and that the standby is not
+  (`healthyStandbys`, excluding standbys already swapped in during the current
+  pass so one pass never swaps two actives into the same standby) requires
+  `cleanStreak >= 2` and that the standby is not
   known-unhealthy (`state` not in `UNHEALTHY_STATES`, `probeOk !== false`) — a
   graduated paused standby with unknown state (even with a stale failed probe
   from before pausing) can swap in, while ungraduated or live-failing relays
-  cannot. When the outgoing active relay is hard-down
-  (in `HARD_FAIL_STATES` or `probeOk === false`), the swap skips both the
-  `SWAP_HYSTERESIS_MARGIN` and the karma comparison so failover happens on
-  the first eligible reconcile; soft degradation and ranking swaps keep the
-  margin. Manual **Promote** bypasses probation
+  cannot. Hard-down unpinned active relays (`HARD_FAIL_STATES` or
+  `probeOk === false`) run first in step 5a: they bypass **`SWAP_COOLDOWN_MS`**
+  as well as `SWAP_HYSTERESIS_MARGIN` and the karma comparison, and all
+  concurrently hard-down unpinned actives that can be filled (when `offline`
+  gate allows) swap in one pass to distinct standbys — a second outage inside
+  the 5 min cooldown no longer waits 5 min (still gated by `offline` /
+  `allActiveFailing` device-offline detection). Soft degradation and ranking
+  swaps (step 5b) keep `cooldownOk`, the margin and one swap per pass. Return
+  `swapped` reports the first executed swap in the pass; step 8 failover
+  reasons use the full per-pass swapped in/out key sets. Manual **Promote** bypasses probation
   (`pinned` first in fill, `allowAutoSwap: false`). Persistence: JS
   `parseRelayPoolState` must whitelist `cleanStreak` (clamped `0..2`) and
   `lastCleanAt` (`>= 0`); KMP `RelayPoolEntry` has defaults `0`/`0L` with

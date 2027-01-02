@@ -50,6 +50,7 @@ val KARMA_RATES_PER_HOUR: Map<String, Double> = mapOf(
 const val KARMA_MAX_ACCRUAL_MS = 15L * 60 * 1000
 const val PROBATION_CLEAN_REQUIRED = 2
 const val CLEAN_STREAK_MIN_GAP_MS = 30L * 1000
+const val GRADUATION_PROBE_GAP_MS = 60L * 1000
 const val NET_TRANSITION_FREEZE_MS = 15L * 1000
 const val CORE_KARMA_SCALE = 10.0
 
@@ -114,7 +115,8 @@ data class RelayPoolEntry(
 @Serializable
 data class RelayPoolState(
     val version: Int = 1,
-    val enabled: Boolean = true,
+    /** Opt-in default OFF until user enables Smart Relay Pool. */
+    val enabled: Boolean = false,
     val activeAddrs: List<String> = emptyList(),
     val lastSwapAt: Long = 0L,
     val relays: Map<String, RelayPoolEntry> = emptyMap(),
@@ -454,9 +456,9 @@ fun reconcilePool(
                 cleanStreak = minOf(PROBATION_CLEAN_REQUIRED, cleanStreak + 1)
                 lastCleanAt = nowMs
             }
-        } else if (isUnknownObservation(r)) {
-            // Paused cold standby: no state to judge, so keep the earned streak
-            // instead of resetting it on every reconcile.
+        } else if (isUnknownObservation(r) || (r.state == "connecting" && r.probeOk != false)) {
+            // Paused cold standby (unknown) or transient IMAP "connecting" with
+            // no failed probe: keep earned streak, do not reset on churn.
             cleanStreak = existing.cleanStreak
             lastCleanAt = existing.lastCleanAt
         }
@@ -538,11 +540,74 @@ fun reconcilePool(
 
     var lastSwapAt = state.lastSwapAt
     var swapped: RelaySwapEvent? = null
+    val swappedInKeys = HashSet<String>()
+    val swappedOutKeys = HashSet<String>()
     val standbyPool = order
         .filter { it !in active && !map[it]!!.manualDisabled }
         .take(maxStandby)
 
+    fun sortedHealthyStandbys(): List<String> =
+        standbyPool
+            .filter { k ->
+                if (k in swappedInKeys || k in active) return@filter false
+                val r = byKey[k]!!
+                val knownUnhealthy = (r.state in UNHEALTHY_STATES) || r.probeOk == false
+                !knownUnhealthy && map[k]!!.cleanStreak >= PROBATION_CLEAN_REQUIRED
+            }
+            .sortedWith(
+                compareByDescending<String> { effectiveKarma(map[it]!!, byKey[it]) }
+                    .thenBy { order.indexOf(it) },
+            )
+
+    fun applySwap(outKey: String, inKey: String): Boolean {
+        val idx = active.indexOf(outKey)
+        if (idx < 0) return false
+        val outRelay = byKey[outKey]!!
+        val outEntry = map[outKey]!!
+        val stillReachable = (outRelay.state !in HARD_FAIL_STATES) && outRelay.probeOk != false
+        active[idx] = inKey
+        lastSwapAt = nowMs
+        map[inKey] = map[inKey]!!.copy(
+            lastKeepaliveAt = nowMs,
+            keepaliveUntil = null,
+            drainingUntil = null,
+        )
+        map[outKey] = outEntry.copy(
+            drainingUntil = if (stillReachable) nowMs + drainWindowMs else null,
+        )
+        swappedInKeys.add(inKey)
+        swappedOutKeys.add(outKey)
+        if (swapped == null) {
+            swapped = RelaySwapEvent(
+                outAddr = outRelay.addr,
+                inAddr = byKey[inKey]!!.addr,
+                reason = outRelay.state ?: "karma",
+                draining = stillReachable,
+            )
+        }
+        return true
+    }
+
     if (allowAutoSwap && !offline && standbyPool.isNotEmpty()) {
+        // 5a. Hard-down unpinned actives: bypass cooldown + margin, swap all
+        // concurrently hard-down actives in one pass to distinct standbys.
+        val hardFailActives = active
+            .filter { !map[it]!!.pinned }
+            .filter { k ->
+                val r = byKey[k]!!
+                (r.state in HARD_FAIL_STATES) || r.probeOk == false
+            }
+            .sortedWith(
+                compareBy<String> { effectiveKarma(map[it]!!, byKey[it]) }
+                    .thenBy { order.indexOf(it) },
+            )
+        for (outKey in hardFailActives) {
+            if (outKey !in active) continue
+            val inKey = sortedHealthyStandbys().firstOrNull() ?: break
+            applySwap(outKey, inKey)
+        }
+
+        // 5b. Remaining soft/karma failover: one per pass, cooldown + margin.
         val cooldownOk = lastSwapAt == 0L || (nowMs - lastSwapAt) >= cooldownMs
         if (cooldownOk) {
             val unhealthyActives = active
@@ -559,55 +624,14 @@ fun reconcilePool(
                 val outKey = unhealthyActives.first()
                 val outRelay = byKey[outKey]!!
                 val outEntry = map[outKey]!!
-
-                // Auto-swap only into probation-graduated standbys that are not
-                // currently known-unhealthy. A paused cold standby has no state
-                // (unknown) but keeps its earned streak, so it can still swap in.
-                val healthyStandbys = standbyPool
-                    .filter { k ->
-                        val r = byKey[k]!!
-                        val knownUnhealthy = (r.state in UNHEALTHY_STATES) || r.probeOk == false
-                        !knownUnhealthy && map[k]!!.cleanStreak >= PROBATION_CLEAN_REQUIRED
-                    }
-                    .sortedWith(
-                        compareByDescending<String> { effectiveKarma(map[it]!!, byKey[it]) }
-                            .thenBy { order.indexOf(it) },
-                    )
-
-                val inKey = healthyStandbys.firstOrNull()
-                // A hard-down outgoing relay (down/offline/unreachable/error or a
-                // failed probe) skips the hysteresis margin so failover happens on
-                // the first eligible reconcile; soft degradation and ranking swaps
-                // keep the margin to avoid flapping.
+                val inKey = sortedHealthyStandbys().firstOrNull()
                 val outHardFail = (outRelay.state in HARD_FAIL_STATES) || outRelay.probeOk == false
-                // The karma comparison itself is skipped too: a paused standby does
-                // not accrue uptime karma while the active relay does, so requiring
-                // standby >= outgoing would still stall failover for many minutes.
-                if (inKey != null && (
-                        outHardFail ||
-                        effectiveKarma(map[inKey]!!, byKey[inKey]) >=
-                        effectiveKarma(outEntry, outRelay) + hysteresisMargin
-                    )
-                ) {
-                    val idx = active.indexOf(outKey)
-                    active[idx] = inKey
-                    lastSwapAt = nowMs
-                    map[inKey] = map[inKey]!!.copy(
-                        lastKeepaliveAt = nowMs,
-                        keepaliveUntil = null,
-                        drainingUntil = null,
-                    )
-                    val stillReachable = (outRelay.state !in HARD_FAIL_STATES) && outRelay.probeOk != false
-                    map[outKey] = outEntry.copy(
-                        drainingUntil = if (stillReachable) nowMs + drainWindowMs else null,
-                    )
-                    swapped = RelaySwapEvent(
-                        outAddr = outRelay.addr,
-                        inAddr = byKey[inKey]!!.addr,
-                        reason = outRelay.state ?: "karma",
-                        draining = stillReachable,
-                    )
-                }
+                val karmaAllows = inKey != null && (
+                    outHardFail ||
+                    effectiveKarma(map[inKey]!!, byKey[inKey]) >=
+                    effectiveKarma(outEntry, outRelay) + hysteresisMargin
+                )
+                if (inKey != null && karmaAllows) applySwap(outKey, inKey)
             }
         }
     }
@@ -641,7 +665,9 @@ fun reconcilePool(
         for (k in currentStandby) {
             val e = map[k]!!
             if (e.drainingUntil != null) continue
-            if (nowMs - e.lastKeepaliveAt >= e.keepaliveIntervalMs) {
+            val ungraduatedProbeDue = e.cleanStreak < PROBATION_CLEAN_REQUIRED &&
+                (nowMs - e.lastKeepaliveAt) >= GRADUATION_PROBE_GAP_MS
+            if (ungraduatedProbeDue || nowMs - e.lastKeepaliveAt >= e.keepaliveIntervalMs) {
                 map[k] = e.copy(
                     keepaliveUntil = nowMs + keepaliveWindowMs,
                     lastKeepaliveAt = nowMs,
@@ -666,11 +692,13 @@ fun reconcilePool(
         if (isDraining) drainingAddrs.add(r.addr)
         if (isKeepalive) keepaliveAddrs.add(r.addr)
 
-        val shouldEnable = isActive || isDraining || isKeepalive
+        // Never auto-disable core send pin (`sending`) unless user toggled
+        // pool manualDisabled; also re-enables a pool-paused pin.
+        val shouldEnable = isActive || isDraining || isKeepalive || (r.sending && !e.manualDisabled)
         if (shouldEnable && !r.enabled) {
             val reason = when {
                 k in keepaliveStarted || isKeepalive -> "keepalive_start"
-                swapped != null && normRelayAddr(swapped.inAddr) == k -> "failover"
+                k in swappedInKeys -> "failover"
                 else -> "cap"
             }
             actions.add(RelayPoolAction("enable", r.addr, reason))
@@ -678,7 +706,7 @@ fun reconcilePool(
             val reason = when {
                 k in drainCompleted -> "drain_complete"
                 k in keepaliveCompleted -> "keepalive_end"
-                swapped != null && normRelayAddr(swapped.outAddr) == k -> "failover"
+                k in swappedOutKeys -> "failover"
                 else -> "cap"
             }
             actions.add(RelayPoolAction("disable", r.addr, reason))
