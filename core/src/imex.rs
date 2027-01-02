@@ -283,56 +283,64 @@ pub(crate) async fn import_backup_stream<R: tokio::io::AsyncRead + Unpin>(
         EncryptedOrPlainReader::Plain(reader)
     };
 
-    // Restore into a separate temporary context first. The live pool is
-    // never closed or reopened without the profile's key, and the live DB
-    // file and blobs are untouched unless staging fully succeeds. Stage inside
-    // the profile's own parent directory (writable app-private storage on
-    // Android <=12, same filesystem as blobdir for O(1) rename) and encrypt
-    // the staging DB with an ephemeral random passphrase so plaintext DB bytes
-    // are never written to disk.
-    let parent_dir = staging_parent_dir(context)?;
-    fs::create_dir_all(&parent_dir)
-        .await
-        .with_context(|| format!("Failed to create staging parent directory {parent_dir:?}"))?;
-    cleanup_stale_staging_dirs(context, &parent_dir).await;
-
-    let staging_dir = tempfile::Builder::new()
-        .prefix(STAGING_DIR_PREFIX)
-        .tempdir_in(&parent_dir)
-        .with_context(|| format!("Failed to create staging directory in {parent_dir:?}"))?;
-    let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
-        .build()
-        .await
-        .context("Failed to create staging context")?;
-    let staging_passphrase = StagingPassphrase::generate();
-    staging
-        .sql
-        .open(&staging, staging_passphrase.as_str().to_string())
-        .await?;
-
-    let staged =
-        import_backup_stream_inner(context, &staging, backup_file, file_size, passphrase).await;
-    staging.sql.close().await;
-    let staging_blobdir = staging.get_blobdir().to_path_buf();
-    let staging_db = staging.get_dbfile().to_path_buf();
-    drop(staging);
-
-    let res = match staged {
-        Err(e) => Err(e),
-        Ok(blobs) => {
-            commit_staged_backup(
-                context,
-                &staging_blobdir,
-                &staging_db,
-                staging_passphrase.as_str(),
-                &blobs,
-            )
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Restore into a separate temporary context first. The live pool is
+        // never closed or reopened without the profile's key, and the live DB
+        // file and blobs are untouched unless staging fully succeeds. Stage inside
+        // the profile's own parent directory (writable app-private storage on
+        // Android <=12, same filesystem as blobdir for O(1) rename) and encrypt
+        // the staging DB with an ephemeral random passphrase so plaintext DB bytes
+        // are never written to disk.
+        let parent_dir = staging_parent_dir(context)?;
+        fs::create_dir_all(&parent_dir)
             .await
-        }
-    };
-    drop(staging_passphrase);
-    staging_dir.close().log_err(context).ok();
-    res
+            .with_context(|| format!("Failed to create staging parent directory {parent_dir:?}"))?;
+        cleanup_stale_staging_dirs(context, &parent_dir).await;
+
+        let staging_dir = tempfile::Builder::new()
+            .prefix(STAGING_DIR_PREFIX)
+            .tempdir_in(&parent_dir)
+            .with_context(|| format!("Failed to create staging directory in {parent_dir:?}"))?;
+        let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
+            .build()
+            .await
+            .context("Failed to create staging context")?;
+        let staging_passphrase = StagingPassphrase::generate();
+        staging
+            .sql
+            .open(&staging, staging_passphrase.as_str().to_string())
+            .await?;
+
+        let staged =
+            import_backup_stream_inner(context, &staging, backup_file, file_size, passphrase).await;
+        staging.sql.close().await;
+        let staging_blobdir = staging.get_blobdir().to_path_buf();
+        let staging_db = staging.get_dbfile().to_path_buf();
+        drop(staging);
+
+        let res = match staged {
+            Err(e) => Err(e),
+            Ok(blobs) => {
+                commit_staged_backup(
+                    context,
+                    &staging_blobdir,
+                    &staging_db,
+                    staging_passphrase.as_str(),
+                    &blobs,
+                )
+                .await
+            }
+        };
+        drop(staging_passphrase);
+        staging_dir.close().log_err(context).ok();
+        res
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        import_backup_stream_wasm(context, backup_file, file_size, passphrase).await
+    }
 }
 
 /// Reader that emits progress events as bytes are read from it.
@@ -413,34 +421,52 @@ async fn import_backup_stream_inner<R: tokio::io::AsyncRead + Unpin>(
     let mut entries = archive.entries().context("Failed to get archive entries")?;
     let unpack_dir = staging.get_blobdir();
     let mut staged_blobs = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
+    let mut unpacked_db_path: Option<PathBuf> = None;
     while let Some(mut f) = entries
         .try_next()
         .await
         .context("Failed to get next entry")?
     {
-        let path = f.path().context("Failed to get entry path")?.to_path_buf();
-        f.unpack_in(unpack_dir)
+        // Regular files only: skip symlinks, hardlinks, directories and special
+        // entries BEFORE unpack so no link or device node is ever created.
+        if !f.header().entry_type().is_file() {
+            continue;
+        }
+        // Use ONLY the sanitized path returned by unpack_in (None = skipped,
+        // e.g. `..` traversal). Never join raw header `path` onto unpack_dir.
+        let Some(unpacked) = f
+            .unpack_in(unpack_dir)
             .await
-            .context("Failed to unpack file")?;
-        if path.file_name() == Some(OsStr::new(DBFILE_BACKUP_NAME)) {
+            .context("Failed to unpack file")?
+        else {
+            continue;
+        };
+        if unpacked.file_name() == Some(OsStr::new(DBFILE_BACKUP_NAME)) {
+            ensure!(unpacked_db_path.is_none(), "Duplicate database in backup");
+            unpacked_db_path = Some(unpacked.clone());
             continue;
         }
         // async_tar unpacked to $BLOBDIR/BLOBS_BACKUP_NAME/, so we move the file afterwards.
-        let from_path = unpack_dir.join(&path);
-        if from_path.is_file() {
-            if let Some(name) = from_path.file_name() {
-                let to_path = unpack_dir.join(name);
-                fs::rename(&from_path, &to_path)
-                    .await
-                    .context("Failed to move file to blobdir")?;
-                staged_blobs.push(PathBuf::from(name));
-            } else {
-                warn!(context, "No file name");
-            }
+        let Some(name) = unpacked.file_name().map(OsStr::to_os_string) else {
+            warn!(context, "No file name");
+            continue;
+        };
+        ensure!(
+            seen_names.insert(name.clone()),
+            "Duplicate file name in backup archive: {}",
+            name.to_string_lossy()
+        );
+        let to_path = unpack_dir.join(&name);
+        if unpacked != to_path {
+            fs::rename(&unpacked, &to_path)
+                .await
+                .context("Failed to move file to blobdir")?;
         }
+        staged_blobs.push(PathBuf::from(name));
     }
 
-    let unpacked_database = unpack_dir.join(DBFILE_BACKUP_NAME);
+    let unpacked_database = unpacked_db_path.unwrap_or_else(|| unpack_dir.join(DBFILE_BACKUP_NAME));
     staging
         .sql
         .import(&unpacked_database, passphrase)
@@ -456,12 +482,15 @@ async fn import_backup_stream_inner<R: tokio::io::AsyncRead + Unpin>(
     Ok(staged_blobs)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const STAGING_DIR_PREFIX: &str = ".velta-restore-staging-";
 
 /// Ephemeral random passphrase for the restore staging SQLite database.
 /// Overwrites its backing buffer on drop so the key does not linger in memory.
+#[cfg(not(target_arch = "wasm32"))]
 struct StagingPassphrase(String);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl StagingPassphrase {
     fn generate() -> Self {
         let mut raw: [u8; 32] = rand::random();
@@ -477,6 +506,7 @@ impl StagingPassphrase {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for StagingPassphrase {
     fn drop(&mut self) {
         let mut bytes = std::mem::take(&mut self.0).into_bytes();
@@ -486,6 +516,7 @@ impl Drop for StagingPassphrase {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn staging_parent_dir(context: &Context) -> Result<PathBuf> {
     match context.get_dbfile().parent() {
         Some(parent) if !parent.as_os_str().is_empty() => Ok(parent.to_path_buf()),
@@ -493,6 +524,7 @@ fn staging_parent_dir(context: &Context) -> Result<PathBuf> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn cleanup_stale_staging_dirs(context: &Context, parent_dir: &Path) {
     let mut entries = match fs::read_dir(parent_dir).await {
         Ok(entries) => entries,
@@ -543,9 +575,92 @@ async fn move_staged_blob(from: &Path, to: &Path, target_blobdir: &Path) -> Resu
     }
 }
 
+/// Moves staged blobs into `target_blobdir` and runs `import_db` under the
+/// `attachment_migration` lock. Any existing live target blob is first renamed
+/// aside into `rollback_dir` (zero copy on the same filesystem), and every
+/// installed new blob is tracked. On ANY error from blob moves or `import_db`,
+/// installed blobs are removed and all aside originals are renamed back, so the
+/// live blob set matches the pre-commit state. `rollback_dir` is removed on both
+/// success and failure.
+async fn commit_blobs_with_rollback<F, Fut>(
+    context: &Context,
+    target_blobdir: &Path,
+    staging_blobdir: &Path,
+    rollback_dir: &Path,
+    blobs: &[PathBuf],
+    import_db: F,
+) -> Result<()>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    // Serialize with any background plaintext-blob migration started at
+    // open, or it could encrypt an old blob over the committed copy.
+    let _migration = context.attachment_migration.lock().await;
+    if fs::try_exists(rollback_dir).await? {
+        fs::remove_dir_all(rollback_dir).await.ok();
+    }
+    fs::create_dir_all(rollback_dir)
+        .await
+        .context("Failed to create blob rollback directory")?;
+
+    let mut installed: Vec<PathBuf> = Vec::new();
+    let mut moved_aside: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut seen_targets = std::collections::HashSet::new();
+
+    let committed: Result<()> = async {
+        for rel in blobs {
+            ensure!(
+                rel.components().count() == 1 && rel.file_name().is_some(),
+                "Unexpected staged blob path: {rel:?}"
+            );
+            ensure!(
+                seen_targets.insert(rel.clone()),
+                "Duplicate staged blob target: {rel:?}"
+            );
+            let from = staging_blobdir.join(rel);
+            let to = target_blobdir.join(rel);
+            if fs::try_exists(&to).await? {
+                let aside = rollback_dir.join(format!("aside-{}", moved_aside.len()));
+                fs::rename(&to, &aside)
+                    .await
+                    .context("Failed to set existing blob aside")?;
+                moved_aside.push((aside, to.clone()));
+            }
+            move_staged_blob(&from, &to, target_blobdir).await?;
+            installed.push(to);
+        }
+        import_db().await
+    }
+    .await;
+
+    if let Err(e) = committed {
+        for path in installed.iter().rev() {
+            if let Err(re) = fs::remove_file(path).await {
+                if re.kind() != std::io::ErrorKind::NotFound {
+                    warn!(context, "Rollback failed to remove new blob {path:?}: {re}");
+                }
+            }
+        }
+        for (aside, to) in moved_aside.iter().rev() {
+            if let Err(re) = fs::rename(aside, to).await {
+                warn!(context, "Rollback failed to restore blob {to:?}: {re}");
+            }
+        }
+        fs::remove_dir_all(rollback_dir).await.log_err(context).ok();
+        return Err(e);
+    }
+
+    fs::remove_dir_all(rollback_dir).await.log_err(context).ok();
+    Ok(())
+}
+
 /// Commits a validated staging restore to the live profile. Importing the
 /// staged DB through the already-open live pool keeps its original key (and
-/// encryption state) without needing to know or reopen with that key.
+/// encryption state) without needing to know or reopen with that key. Staging
+/// already ran `run_migrations` and `sqlcipher_export` copied its schema and
+/// `dbversion`, so nothing fallible runs after the live DB is replaced.
+#[cfg(not(target_arch = "wasm32"))]
 async fn commit_staged_backup(
     context: &Context,
     staging_blobdir: &Path,
@@ -553,40 +668,47 @@ async fn commit_staged_backup(
     staging_passphrase: &str,
     blobs: &[PathBuf],
 ) -> Result<()> {
-    let target_blobdir = context.get_blobdir();
-    let mut added_blobs = Vec::new();
-    let committed: Result<()> = async {
-        // Serialize with any background plaintext-blob migration started at
-        // open, or it could encrypt an old blob over the committed copy.
-        let _migration = context.attachment_migration.lock().await;
-        for rel in blobs {
-            let from = staging_blobdir.join(rel);
-            let to = target_blobdir.join(rel);
-            let existed = fs::try_exists(&to).await?;
-            move_staged_blob(&from, &to, target_blobdir).await?;
-            if !existed {
-                added_blobs.push(to);
-            }
-        }
-        context
-            .sql
-            .import(staging_db, staging_passphrase.to_string())
-            .await
-            .context("cannot import staged database")?;
-        Ok(())
-    }
-    .await;
-    if let Err(e) = committed {
-        for added in &added_blobs {
-            fs::remove_file(added).await.log_err(context).ok();
-        }
-        return Err(e);
-    }
+    let target_blobdir = context.get_blobdir().to_path_buf();
+    // Named with STAGING_DIR_PREFIX so cleanup_stale_staging_dirs also sweeps
+    // crash-leftover rollback dirs on the next restore; same filesystem as
+    // blobdir (staging parent dir), so `fs::rename` aside is zero-copy.
+    let rollback_dir = staging_parent_dir(context)?.join(format!(
+        "{STAGING_DIR_PREFIX}rollback-{:016x}",
+        rand::random::<u64>()
+    ));
+    commit_blobs_with_rollback(
+        context,
+        &target_blobdir,
+        staging_blobdir,
+        &rollback_dir,
+        blobs,
+        async || {
+            context
+                .sql
+                .import(staging_db, staging_passphrase.to_string())
+                .await
+                .context("cannot import staged database")
+        },
+    )
+    .await?;
+
+    // After sql.import replaced main via VACUUM + sqlcipher_export, bump the
+    // schema_version cookie outside a transaction so all pooled connections
+    // reload virtual-table schema (standalone #1174/#1200 restore no longer
+    // runs live run_migrations which used to do this). Non-fallible after commit.
+    context
+        .sql
+        .call(false, |conn| {
+            let cur: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            conn.pragma_update(None, "schema_version", cur.wrapping_add(1))?;
+            Ok(())
+        })
+        .await
+        .log_err(context)
+        .ok();
 
     context.emit_event(EventType::ImexProgress(999));
-    let migrated = context.sql.run_migrations(context).await;
     context.emit_event(EventType::AccountsItemChanged);
-    migrated?;
 
     crate::blob::migrate_plaintext_blobs(context)
         .await
@@ -603,6 +725,159 @@ async fn commit_staged_backup(
         .log_err(context)
         .ok();
     Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn import_backup_stream_wasm<R: tokio::io::AsyncRead + Unpin>(
+    context: &Context,
+    backup_file: R,
+    file_size: u64,
+    passphrase: String,
+) -> Result<()> {
+    // Never pass live `context` as staging. Staging has its OWN MemVfs DB name
+    // and its OWN blobdir in tokio shim fs; live pool, live MemVfs DB and live
+    // blobdir are untouched until staging passes unpack, DB header/passphrase
+    // checks, backup_version check and migrations.
+    let tag = format!("{:016x}", rand::random::<u64>());
+    let staging_db_name = format!("velta-imex-staging-{tag}.sqlite");
+    let staging = ContextBuilder::new(PathBuf::from(&staging_db_name))
+        .build()
+        .await
+        .context("Failed to create wasm staging context")?;
+    let staging_blobdir = staging.get_blobdir().to_path_buf();
+    let work_dir = PathBuf::from(format!(".velta-imex-work-{tag}"));
+    tokio::fs::create_dir_all(&work_dir).await.ok();
+
+    let res = run_wasm_staged_restore(
+        context,
+        &staging,
+        &staging_db_name,
+        &work_dir,
+        backup_file,
+        file_size,
+        passphrase,
+    )
+    .await;
+
+    staging.sql.close().await;
+    sql::wasm_sqlite_drop(&staging_db_name);
+    tokio::fs::remove_dir_all(&staging_blobdir).await.ok();
+    tokio::fs::remove_dir_all(&work_dir).await.ok();
+    res
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn run_wasm_staged_restore<R: tokio::io::AsyncRead + Unpin>(
+    context: &Context,
+    staging: &Context,
+    staging_db_name: &str,
+    work_dir: &Path,
+    backup_file: R,
+    file_size: u64,
+    passphrase: String,
+) -> Result<()> {
+    let blobs = import_backup_stream_inner(context, staging, backup_file, file_size, passphrase)
+        .await
+        .context("wasm backup staging failed")?;
+
+    // Validated + migrated staging DB snapshot (plain SQLite via VACUUM INTO,
+    // no config mutation). Also snapshot current live DB from its open pool so
+    // even an unexpected live pool reopen failure can be rolled back.
+    let staged_bytes = wasm_vacuum_snapshot_to_bytes(&staging.sql, work_dir).await?;
+    let live_bytes = wasm_vacuum_snapshot_to_bytes(&context.sql, work_dir).await?;
+
+    // Pre-write both snapshot files to tokio shim fs BEFORE touching live so
+    // rollback never has to write a new file after a failure.
+    let staged_shim_db = work_dir.join("staged.sqlite");
+    let live_rollback_shim = work_dir.join("live-rollback.sqlite");
+    tokio::fs::write(&staged_shim_db, &staged_bytes)
+        .await
+        .context("Failed to write staged wasm snapshot")?;
+    tokio::fs::write(&live_rollback_shim, &live_bytes)
+        .await
+        .context("Failed to write live rollback snapshot")?;
+    drop(staged_bytes);
+    drop(live_bytes);
+
+    let target_blobdir = context.get_blobdir().to_path_buf();
+    let staging_blobdir = staging.get_blobdir().to_path_buf();
+    let rollback_dir = work_dir.join(format!("blob-rollback-{staging_db_name}"));
+    // Keep blob rollback dir inside work_dir's sibling storage: blobdir parent
+    // (shim fs root) is fine for in-memory shim fs renames on wasm; place it in
+    // work_dir? rollback_dir must be on same fs — tokio shim fs is ONE in-memory
+    // store, so work_dir is same filesystem as target_blobdir.
+    commit_blobs_with_rollback(
+        context,
+        &target_blobdir,
+        &staging_blobdir,
+        &rollback_dir,
+        &blobs,
+        async || {
+            if let Err(e) = context.sql.import(&staged_shim_db, String::new()).await {
+                // Restore prior live MemVfs DB from pre-written snapshot and
+                // reopen pool on it; commit_blobs_with_rollback then restores blobs.
+                if let Err(re) = context.sql.import(&live_rollback_shim, String::new()).await {
+                    warn!(
+                        context,
+                        "wasm live DB rollback after failed import failed: {re:#}"
+                    );
+                }
+                return Err(e).context("cannot import staged database");
+            }
+            Ok(())
+        },
+    )
+    .await?;
+
+    // Nothing fallible runs after commit (migrations already ran on staging).
+    context.emit_event(EventType::ImexProgress(999));
+    context.emit_event(EventType::AccountsItemChanged);
+
+    crate::blob::migrate_plaintext_blobs(context)
+        .await
+        .log_err(context)
+        .ok();
+
+    delete_and_reset_all_device_msgs(context)
+        .await
+        .log_err(context)
+        .ok();
+
+    autocrypt2::ratchet_after_import(context, pgp_time())
+        .await
+        .log_err(context)
+        .ok();
+    Ok(())
+}
+
+/// Consistent plain-SQLite snapshot of an open `Sql` pool into bytes. Uses
+/// `VACUUM INTO` on a fresh MemVfs name (never reads main file bypassing WAL),
+/// then `sql::wasm_sqlite_export_to_memfs` moves it out of MemVfs into tokio
+/// shim fs where it is read into memory and removed from both filesystems.
+#[cfg(target_arch = "wasm32")]
+async fn wasm_vacuum_snapshot_to_bytes(db: &sql::Sql, work_dir: &Path) -> Result<Vec<u8>> {
+    tokio::fs::create_dir_all(work_dir)
+        .await
+        .context("Failed to create wasm snapshot directory")?;
+    let vac_name = format!(
+        "{}/vac-{:016x}.sqlite",
+        work_dir.to_string_lossy(),
+        rand::random::<u64>()
+    );
+    let dest = vac_name.clone();
+    db.call(false, move |conn| {
+        conn.execute("VACUUM INTO ?", (dest,))
+            .context("failed to vacuum into wasm snapshot")?;
+        Ok(())
+    })
+    .await?;
+    sql::wasm_sqlite_export_to_memfs(&vac_name)?;
+    let bytes = tokio::fs::read(&vac_name)
+        .await
+        .with_context(|| format!("failed to read wasm snapshot {vac_name}"))?;
+    tokio::fs::remove_file(&vac_name).await.ok();
+    sql::wasm_sqlite_drop(&vac_name);
+    Ok(bytes)
 }
 
 /*******************************************************************************
@@ -2427,6 +2702,268 @@ mod tests {
         );
         assert_eq!(read_plaintext_blob(&target, &blob_name)?, backup_blob);
         assert_db_file_unreadable_without_key(target.get_dbfile());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_unpack_ignores_traversal_and_symlink_entries() -> Result<()> {
+        let (_backup_dir, backup, _blob_name, _backup_blob) = export_alice_with_avatar().await?;
+        let src_unpack = tempfile::tempdir()?;
+        let mut ar = Archive::new(File::open(&backup).await?);
+        ar.unpack(src_unpack.path()).await?;
+        let db_bytes = fs::read(src_unpack.path().join(DBFILE_BACKUP_NAME)).await?;
+
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+        let staging_dir = tempfile::tempdir()?;
+        let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
+            .build()
+            .await?;
+        let staging_pass = StagingPassphrase::generate();
+        staging
+            .sql
+            .open(&staging, staging_pass.as_str().to_string())
+            .await?;
+        let unpack_dir = staging.get_blobdir().to_path_buf();
+        // File OUTSIDE unpack_dir that a `../` raw header path would reach under the
+        // old unpack_dir.join(raw_header_path) code:
+        let outside_path = staging_dir.path().join("outside_sentinel.bin");
+        let secret_bytes = b"ORIGINAL OUTSIDE SECRET BYTES";
+        fs::write(&outside_path, secret_bytes).await?;
+
+        let crafted_dir = tempfile::tempdir()?;
+        let crafted_tar = crafted_dir.path().join("crafted.tar");
+        {
+            let file = File::create(&crafted_tar).await?;
+            let mut builder = tokio_tar::Builder::new(file);
+
+            // 1. Real backup DB at tar root.
+            let mut h_db = tokio_tar::Header::new_gnu();
+            h_db.set_mode(0o644);
+            h_db.set_size(db_bytes.len() as u64);
+            builder
+                .append_data(&mut h_db, DBFILE_BACKUP_NAME, &db_bytes[..])
+                .await?;
+
+            // 2. Traversal regular-file entry `../outside_sentinel.bin` via raw header name bytes.
+            let trav_name = b"../outside_sentinel.bin";
+            let evil_body = b"ATTACKER PAYLOAD";
+            let mut h_trav = tokio_tar::Header::new_gnu();
+            {
+                let b = h_trav.as_mut_bytes();
+                b[..100].fill(0);
+                b[..trav_name.len()].copy_from_slice(trav_name);
+                b[156] = b'0'; // regular file
+            }
+            h_trav.set_mode(0o644);
+            h_trav.set_size(evil_body.len() as u64);
+            h_trav.set_cksum();
+            builder.append(&h_trav, &evil_body[..]).await?;
+
+            // 3. Symlink entry inside blobs_backup pointing outside.
+            let sym_name = b"blobs_backup/evil_link.bin";
+            let mut h_sym = tokio_tar::Header::new_gnu();
+            {
+                let b = h_sym.as_mut_bytes();
+                b[..100].fill(0);
+                b[..sym_name.len()].copy_from_slice(sym_name);
+                b[156] = b'2'; // symlink
+            }
+            h_sym.set_link_name("outside_sentinel.bin")?;
+            h_sym.set_mode(0o644);
+            h_sym.set_size(0);
+            h_sym.set_cksum();
+            builder.append(&h_sym, &[][..]).await?;
+
+            // 4. One legitimate blob that MUST still be imported.
+            let mut h_good = tokio_tar::Header::new_gnu();
+            h_good.set_mode(0o644);
+            h_good.set_size(b"good blob".len() as u64);
+            builder
+                .append_data(
+                    &mut h_good,
+                    format!("{BLOBS_BACKUP_NAME}/good_keep.bin"),
+                    &b"good blob"[..],
+                )
+                .await?;
+
+            builder.finish().await?;
+        }
+
+        let file = File::open(&crafted_tar).await?;
+        let size = file.metadata().await?.len();
+        let blobs =
+            import_backup_stream_inner(&target, &staging, file, size, String::new()).await?;
+
+        assert_eq!(blobs, vec![PathBuf::from("good_keep.bin")]);
+        assert_eq!(
+            fs::read(unpack_dir.join("good_keep.bin")).await?,
+            b"good blob".to_vec()
+        );
+        // Outside file untouched at original location, not moved or deleted.
+        assert_eq!(fs::read(&outside_path).await?, secret_bytes.to_vec());
+        // Symlink entry never created any filesystem node in staging blobdir.
+        assert!(
+            fs::symlink_metadata(unpack_dir.join("evil_link.bin"))
+                .await
+                .is_err()
+        );
+        assert!(
+            fs::symlink_metadata(unpack_dir.join("outside_sentinel.bin"))
+                .await
+                .is_err()
+        );
+
+        staging.sql.close().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_unpack_rejects_duplicate_blob_basenames() -> Result<()> {
+        let (_backup_dir, backup, _blob_name, _backup_blob) = export_alice_with_avatar().await?;
+        let src_unpack = tempfile::tempdir()?;
+        let mut ar = Archive::new(File::open(&backup).await?);
+        ar.unpack(src_unpack.path()).await?;
+        let db_bytes = fs::read(src_unpack.path().join(DBFILE_BACKUP_NAME)).await?;
+
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+        target
+            .sql
+            .set_raw_config("pre_import_marker", Some("before"))
+            .await?;
+        fs::write(target.get_blobdir().join("shared.bin"), b"ORIGINAL SHARED").await?;
+
+        let dup_dir = tempfile::tempdir()?;
+        let dup_tar = dup_dir.path().join("dup.tar");
+        {
+            let file = File::create(&dup_tar).await?;
+            let mut builder = tokio_tar::Builder::new(file);
+            let mut h_db = tokio_tar::Header::new_gnu();
+            h_db.set_mode(0o644);
+            h_db.set_size(db_bytes.len() as u64);
+            builder
+                .append_data(&mut h_db, DBFILE_BACKUP_NAME, &db_bytes[..])
+                .await?;
+            for sub in ["dir_a", "dir_b"] {
+                let mut h = tokio_tar::Header::new_gnu();
+                h.set_mode(0o644);
+                h.set_size(b"payload".len() as u64);
+                builder
+                    .append_data(
+                        &mut h,
+                        format!("{BLOBS_BACKUP_NAME}/{sub}/shared.bin"),
+                        &b"payload"[..],
+                    )
+                    .await?;
+            }
+            builder.finish().await?;
+        }
+
+        let err = imex(&target, ImexMode::ImportBackup, &dup_tar, None)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Duplicate file name"),
+            "expected duplicate rejection, got: {err:#}"
+        );
+        assert_eq!(
+            read_plaintext_blob(&target, "shared.bin")?,
+            b"ORIGINAL SHARED".to_vec()
+        );
+        assert_eq!(
+            target.sql.get_raw_config("pre_import_marker").await?,
+            Some("before".to_string())
+        );
+        assert!(!target.is_configured().await?);
+        assert!(target.sql.is_open().await);
+
+        let parent_dir = staging_parent_dir(&target)?;
+        let mut entries = fs::read_dir(&parent_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            assert!(
+                !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(STAGING_DIR_PREFIX),
+                "no staging/rollback directory may remain after failed restore: {entry:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_commit_rollback_restores_overwritten_blobs_on_db_failure() -> Result<()> {
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+        target
+            .sql
+            .set_raw_config("pre_import_marker", Some("before"))
+            .await?;
+
+        fs::write(target.get_blobdir().join("victim.bin"), b"OLD VICTIM").await?;
+        fs::write(target.get_blobdir().join("second.bin"), b"OLD SECOND").await?;
+        assert_eq!(
+            read_plaintext_blob(&target, "victim.bin")?,
+            b"OLD VICTIM".to_vec()
+        );
+
+        let staged_dir = tempfile::tempdir_in(target_dir.path())?;
+        fs::write(staged_dir.path().join("victim.bin"), b"NEW VICTIM").await?;
+        fs::write(staged_dir.path().join("second.bin"), b"NEW SECOND").await?;
+        fs::write(staged_dir.path().join("added.bin"), b"NEW ADDED").await?;
+        let staged_blobdir = staged_dir.path().to_path_buf();
+        // Nonexistent parent dir -> ATTACH in sql.import fails BEFORE resetting live DB.
+        let missing_staging_db = target_dir
+            .path()
+            .join("no-such-staging-subdir")
+            .join("staging.sqlite");
+
+        let err = commit_staged_backup(
+            &target,
+            &staged_blobdir,
+            &missing_staging_db,
+            "staging-pass",
+            &[
+                PathBuf::from("victim.bin"),
+                PathBuf::from("second.bin"),
+                PathBuf::from("added.bin"),
+            ],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("cannot import staged database"),
+            "unexpected error: {err:#}"
+        );
+
+        assert_eq!(
+            read_plaintext_blob(&target, "victim.bin")?,
+            b"OLD VICTIM".to_vec()
+        );
+        assert_eq!(
+            read_plaintext_blob(&target, "second.bin")?,
+            b"OLD SECOND".to_vec()
+        );
+        assert!(!fs::try_exists(target.get_blobdir().join("added.bin")).await?);
+        assert!(target.sql.is_open().await);
+        assert_eq!(
+            target.sql.get_raw_config("pre_import_marker").await?,
+            Some("before".to_string())
+        );
+
+        drop(staged_dir);
+        let parent_dir = staging_parent_dir(&target)?;
+        let mut entries = fs::read_dir(&parent_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            assert!(
+                !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(STAGING_DIR_PREFIX),
+                "rollback directory must be cleaned up: {entry:?}"
+            );
+        }
         Ok(())
     }
 }

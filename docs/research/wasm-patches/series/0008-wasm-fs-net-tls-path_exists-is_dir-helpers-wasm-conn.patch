@@ -17,6 +17,10 @@ branch (no into_std on the facade; the sync blob reader copies through
 memory). WASM-CORE: prototype 0004/0006 leftovers (MPL ideas). Native impact:
 call-site refactors only; mail-builder version equals stock (2.0.0,
 #330 re-vendor after core 2.68).
+Re-anchored on hardened Velta unpack loop: `path_is_file` unpack hunk dropped
+because unpack now uses `unpack_in`'s returned path + `tokio::fs::rename` and never
+calls `Path::is_file()`; `path_exists` import and `get_next_backup_path` port kept.
+
 ---
  Cargo.toml      |  2 ++
  src/accounts.rs | 25 ++++++++++++++++++-------
@@ -131,19 +135,11 @@ index 00afc43..5edb7c7 100644
  use crate::tools::{
 -    TempPathGuard, create_folder, delete_file, get_filesuffix_lc, read_file, time, usize_to_u64,
 -    write_file,
-+    TempPathGuard, create_folder, delete_file, get_filesuffix_lc, path_exists, path_is_file,
++    TempPathGuard, create_folder, delete_file, get_filesuffix_lc, path_exists,
 +    read_file, time, usize_to_u64, write_file,
  };
  
  mod transfer;
-@@ -400,6 +400,6 @@
-         }
-         // async_tar unpacked to $BLOBDIR/BLOBS_BACKUP_NAME/, so we move the file afterwards.
-         let from_path = unpack_dir.join(&path);
--        if from_path.is_file() {
-+        if path_is_file(&from_path) {
-             if let Some(name) = from_path.file_name() {
-                 let to_path = unpack_dir.join(name);
 @@ -435,7 +435,7 @@ fn get_next_backup_path(
          let mut destfile = folder.clone();
          destfile.push(format!("{stem}-{i:02}-{fingerprint}.tar"));

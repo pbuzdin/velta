@@ -431,8 +431,15 @@ test("wasm series 0015 and wrapper expose bounded zero-base64 byte methods witho
   const n16 = "0016-wasm-imex-direct-restore-without-tempfile-staging.patch";
   assert.ok(series.includes(n16));
   const p16 = read(`docs/research/wasm-patches/series/${n16}`);
-  assert.match(p16, /import_backup_stream_inner\(context, context,/);
+  assert.doesNotMatch(p16, /import_backup_stream_inner\(context, context,/, "wasm restore never stages into live context");
+  assert.match(p16, /pub\(crate\) fn wasm_sqlite_drop\(/, "0016 adds staging MemVfs cleanup helper");
   assert.match(p16, /!bytes\.starts_with\(SQLITE_PLAIN_HEADER\)/);
+  assert.ok(!p16.includes("diff --git a/src/imex.rs"), "wasm staged restore lives in quilted imex.rs, not series override");
+  const imexSrc = read("core/src/imex.rs");
+  assert.ok(!imexSrc.includes("import_backup_stream_inner(context, context,"), "no live-into-live staging call");
+  assert.match(imexSrc, /import_backup_stream_wasm\(context, backup_file, file_size, passphrase\)/);
+  assert.match(imexSrc, /sql::wasm_sqlite_drop\(&staging_db_name\)/);
+  assert.match(imexSrc, /wasm_vacuum_snapshot_to_bytes\(&context\.sql, work_dir\)/);
 });
 
 test("CI browser smoke exercises direct http_get_bytes and webxdc_blob_bytes methods", () => {
