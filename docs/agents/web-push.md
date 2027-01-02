@@ -114,6 +114,7 @@ talks to Google.
   before the lock is released. If the system stops the job early,
   `onStopJob` calls JNI `stopFetch` (`Accounts::stop_background_fetch`),
   interrupts the worker and asks for a reschedule.
+- **Push job race/drain hardening (#1229)** — `PushJobGate` assigns per-run tokens so state writes from a previous/stopped run cannot clobber a newer run, and `jobFinished` eligibility is decided inside the shared gate lock. The fixed 1.5 s `sleep` after every fetch pass inside `pushFetchBlocking` is removed; instead the poller signals batch drain via a `Notify`/counter and native `waitPollDrain` waits (bounded grace) **once after the last fetch pass** before `endWake` (`jobFinished`) so posted notifications flush without holding the wake lock for fixed sleeps per pass. Grace/drain never runs after `stopFetch`/`onStopJob` for a superseded run.
 - **KMP UnifiedPush push wake-up (`velta-kmp`, separate code path since
   #998)** — same concept, DIFFERENT `PushFetchJob` class: KMP's is
   `org.velta.kmp.core.PushFetchJob` (`velta-kmp/.../androidMain/kotlin/org/velta/kmp/core/PushFetchJob.kt`,
@@ -125,10 +126,7 @@ talks to Google.
   drops KMP push fetches (periodic wakes still skip `SkipOff`; wakes still
   skip while `uiVisible` or locked). Passes are bounded per pass by
   `BackgroundPolicy.JOB_MAX_MS` (`withTimeoutOrNull`), coalesce `rerunRequested`
-  into up to `MAX_PASSES` (3) passes, linger `FETCH_NOTIFY_GRACE_MS` (1.5 s)
-  after a successful fetch so notifications post, and finish with
-  `jobFinished(params, false)`; `onStopJob` cancels and returns `true` for
-  reschedule. Details and settings mapping in `velta-kmp/AGENTS.md`
+  into up to `MAX_PASSES` (3) passes via `gate.runPasses` with a per-run gate (`gate.isCurrent(self)` rejects superseded runs). After the last pass only (never per pass, never after stop) `beforeComplete` runs when `anyDone && gate.isCurrent(self)`: it writes `KEY_LAST_PUSH` (`last_push_ms`) with synchronous `SharedPreferences.commit()` **before** the grace delay and before wake-lock/job release, then delays `FETCH_NOTIFY_GRACE_MS` (1.5 s) once so notifications post, and finishes with `jobFinished(params, false)`. `VeltaPushService` no longer stamps `lastPush` on push receipt, so a failed fetch never advances `last_push_ms` (#1229). Details and settings mapping in `velta-kmp/AGENTS.md`
   ("Use background connection" paragraph).
 - **Core surface** — the vendored core already exposed everything needed
   (`set_push_device_token`, `background_fetch`/`stop_background_fetch` in

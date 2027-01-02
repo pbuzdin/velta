@@ -51,6 +51,8 @@ don't — run `assembleRelease` locally before shipping build-file changes.
 - The PWA (`/app`) stays build-less and untouched — different client, same core.
 - App lock (`AppLockRow` + PIN dialog) lives on Privacy & security (`Screen.Storage`), not Profiles; `PinDialog` stays outside the scrollable `Column` (#1109, [docs/agent-protocol.md](docs/agent-protocol.md)).
 - Shim VLTA blob readers (`readBlob`, `unsealBlobToFile`, Dash, Loop) use `session_db_key()`, never `env::var("VELTA_DB_KEY")` (#1114). `stopCoreOnce()` wipes unsealed scratch (`unsealed-blobs`, `open-docs`, `edits`) after `stopCore()` and bumps the `BlobUnseal` wipe generation so late in-flight unseals discard output (#1116, [docs/agent-protocol.md](docs/agent-protocol.md)).
+- Webxdc local serving bounds and lifecycle (#1217): entries read via central-directory index (`WebxdcIndex` — never per-request `ZipInputStream` rescan), 32 MiB entry / 256 MiB archive caps; `index.html` and icons go through core `get_webxdc_blob` so core parses `min_api` (no local TOML line parser). `WebxdcArchiveCache` is cleared on screen close, lock and `stopRpcServer`, and warm hits skip per-asset RPC.
+- Unseal/Dash native lock & path gates (#1234): Dash offers are canonical-scope checked (`validate_offer_path` — account `-blobs` roots, `xfer-in`/`xfer/out`, `cache/` `attach-*`/`share-*` and `edits/` only). Native unseal `dst` is confined to canonical `unsealed-blobs`/`open-docs` non-symlink targets and checks `velta_xfer::app_locked()` before copy and pre-rename (plus per-chunk stream checks); `setAppLocked` drives `velta-xfer` app lock on lock/unlock/stop immediately. Saves stream via `unsealBlobToStream` (SAF deletes partial target on failure). `BlobUnseal` cache is a 256 MiB byte-bounded RAM LRU keyed by `(path,len,mtime)`; `MsgDeleted` wipes are `forCurrent`-gated and coalesced. Detail: [docs/agent-protocol.md](docs/agent-protocol.md).
 - `.so` files are NEVER committed (`jniLibs/**` gitignored; same rule as the
   Tauri `binaries/`). Build per machine/CI.
 - External `dclogin:`/`dcaccount:`/`dcbackup:` VIEW intents and shares only pre-fill (`external = true`); user taps Continue/Pair — never auto-import/login/pair (#1169). Loop `VELTAP2P1:` opens prefilled paste dialog; camera scans still auto-submit.
@@ -189,7 +191,7 @@ Full verified RPC/core/keystore/invite/SQLite facts moved VERBATIM to
 - Keystore key encoding: do NOT "fix" `VeltaKeystore.hex()` nibble layout — stored
   wraps and PIN unwrap must round-trip to the identical string (`agent-protocol.md`).
 - Push token format `webpush:<url>|<pubKey>|<auth>`; UnifiedPush fetch runs via
-  one-shot `core/PushFetchJob` (id `0x564E`) with `push = true` (`agent-ui.md`
+  one-shot `core/PushFetchJob` (id `0x564E`) with `push = true` and once-after-loop grace + synchronous `last_push` commit (#1229, `agent-ui.md`
   Background delivery + root `web-push.md`).
 
 ## Test conventions

@@ -353,13 +353,12 @@ joined opens that chat (`secure_join` returns the existing id).
   launching on the model scope from the service: the UnifiedPush connector
   releases its wake lock on `onMessage` return and unbinds after 5 s, while
   JobScheduler holds the wake lock and keeps the process unfrozen for the
-  whole job without a background FGS start. The job lingers 1.5 s after a
-  successful fetch so the notifications post; the ongoing notification
+  whole job without a background FGS start. Completion grace and push-health stamp run once after the last pass via `beforeComplete` (#1229): when `anyDone && gate.isCurrent(self)` it commits `KEY_LAST_PUSH` synchronously (`.commit()`) before grace/wake release and delays `FETCH_NOTIFY_GRACE_MS` once (never per pass); `VeltaPushService` does not stamp last push on receipt and failed fetches never stamp it. the ongoing notification
   opens the app (MAIN/LAUNCHER PendingIntent).
   Settings › Push notifications (stable push-settings.js +
   UnifiedPushBridge): `push/AndroidPushBridge` reports distributors,
   saved, explicit Off, last push, registration ok/failed/none (prefs
-  "velta_push", written by VeltaPushService); radios + Off or the ntfy
+  "velta_push"; endpoint prefs written by VeltaPushService, `KEY_LAST_PUSH` stamped by `PushFetchJob` after a completed fetch (#1229)); radios + Off or the ntfy
   link; Off wins over auto-registration. The relay line uses the relays'
   supports_push metadata. `pushHealthWarning`: Velta background-restricted
   (API 28+) wins, else a saved distributor that is not battery-exempt

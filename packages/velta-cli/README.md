@@ -15,7 +15,7 @@ packages. Latest published release is `cli-v1.0.3`; on master the crate
 version is `1.0.4` (untagged — draft notes at
 `.github/release-notes/cli-v1.0.4.md`).
 
-**Unreleased in 1.0.4 on master (summary):** `velta update` now requires and verifies a minisign Ed25519 signature (`SHA256SUMS.txt.minisig`) on `SHA256SUMS.txt` before installing anything (unsigned releases and pre-signing `--version` pins refused); `--db-key-file` and per-user `db.key` fallback (#1010); safer update staging/rollback and masked relay credentials with `--relay-stdin` (#1092); TUI Help/cursor/wrap/preview/empty-state polish (#1071–#1075) and LAN sender-aware prompts (#1005); `versions.txt` publish serialization and retry (#1142). Full details below and in the draft notes.
+**Unreleased in 1.0.4 on master (summary):** `velta update` verifies the minisign Ed25519 signature (`SHA256SUMS.txt.minisig`) on `SHA256SUMS.txt` before installing (unsigned releases and pre-signing `--version` pins refused; post-swap `.prev` rename failure now warns instead of failing an already-installed update, #1226); `--db-key-file` and per-user `db.key` fallback (#1010); DEK handed to core in memory via `set_velta_db_key` with `VELTA_DB_KEY` removed from process/child env, unencrypted keyfile save prompt defaulting to `[y/N]` (Enter = No), and TUI update restart passing the session key over stdin from process-private zeroizing memory (#1226); TUI wrap cache keyed by `(id, width)` with per-entry eviction above 4096 entries and zero per-character `String` allocations (#1226); safer update staging/rollback and masked relay credentials with `--relay-stdin` (#1092); TUI Help/cursor/wrap/preview/empty-state polish (#1071–#1075) and LAN sender-aware prompts (#1005); `versions.txt` publish serialization and retry (#1142). The `velta-transfer`/`velta-xfer` crates also gained LAN cooldown auto-resume and global pending-pool caps (#1220). Full details below and in the draft notes.
 
 ### macOS and Linux: Homebrew formula
 
@@ -317,7 +317,10 @@ prerelease would blind it (that is how `cli-v1.0.1` went dark — see issue
   saves the binary it replaces as `<name>.prev` next to the executable, keeping
   only one previous copy. The backup is staged first and moved to `<name>.prev`
   only after the swap succeeds, so a failed swap leaves the old `<name>.prev`
-  intact. **`velta update --rollback`** puts that copy back,
+  intact. If saving `.prev` itself fails after the new binary is already
+  installed, update warns on stderr and still returns success (leaving the
+  older `.prev` in place — a later `--rollback` would then step back to that
+  older version, #1226). **`velta update --rollback`** puts that copy back,
   offline, and saves the binary it replaced, so running it again undoes the
   rollback. Rollback restores the local `.prev` file and does not re-check
   signatures or use the network. Without a saved copy it fails with `no previous

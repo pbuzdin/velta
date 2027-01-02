@@ -148,7 +148,7 @@ upstream replaces the whole tree and wipes them. **The quilt
 `tools/apply-core-patches.py` is the single source of truth: every Velta
 change inside `core/` must be an op there** (anchor + marker); a hand edit
 that is not an op is lost on the next re-vendor — that is how #12 and #13
-vanished in 2.63.0. Current quilt at core 2.73.0 — **398 ops in 55 files**
+vanished in 2.63.0. Current quilt at core 2.73.0 — **502 ops in 64 files**
 (intent per patch in VENDORISSUES.MD; upstream status — none implemented,
 multi-relay heading "fully automatic" upstream, escalation posture — in
 VENDORISSUES.MD "Upstream status (assessed 2026-10-29)"):
@@ -166,7 +166,7 @@ VENDORISSUES.MD "Upstream status (assessed 2026-10-29)"):
 | #17 | 1 | deltachat-jsonrpc/src/api.rs | `maybe_network` clones the contexts under `accounts.read()` and interrupts after releasing it — an IO restart holds the scheduler lock up to 30 s/task while tasks wind down, and the old lock-across-interrupt blocked every RPC on every account (Android chat-open stalls; trackers #175/#176) |
 | #18 | 7 | core/src/scheduler.rs | scheduler interrupts (`inbox`/`smtp`/`ephemeral_task`/`location`/`recently_seen`/`inbox_idle`/`maybe_network_lost`) use `try_read()` and skip while a start/stop holds the write lock |
 | #19 | 4 | tools.rs, mimeparser.rs, tools/tools_tests.rs | admin groups (#177): **disabled and archived at 2.71.0**; only the group-ID compat ops stay (42 ops in `archive/admin-groups/core-patch-ops.py`) |
-| #20 | 3 | accounts.rs | keyed SQLCipher open via `VELTA_DB_KEY` (#178) |
+| #20 | 4 | accounts.rs | keyed SQLCipher open via in-memory `set_velta_db_key` (never `VELTA_DB_KEY` env) (#178) |
 | #21 | 2 | deltachat-jsonrpc/src/api.rs, scheduler.rs | start/stop_io_for_all_accounts release the account lock (#181) |
 | #22 (attachments) | 51 | blob.rs and blob consumers, Cargo.toml/lock, context.rs | native attachment encryption VLTA (#178), including attachment-key re-derivation on passphrase change |
 | #22 (config) | 8 | sql.rs, sql/sql_tests.rs, lib.rs | config cache no longer held across SQL; serialized setters/cache fills and slow-SQL diagnostics (#229) |
